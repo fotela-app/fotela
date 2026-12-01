@@ -1,0 +1,27 @@
+{
+  "v": 1,
+  "asset_id": "01M8GGZ4A6MWYK0GMFRMVDD1XH",
+  "imported_at": "2026-11-28T07:29:58Z",
+  "extractor": 3,
+  "blobs": [
+    {
+      "role": "primary",
+      "content_hash": "d9d765d54c02adf8b08186002a939d8155a63cb928924f99c2d487d15493aadb",
+      "size": 3097,
+      "mime": "image/jpeg",
+      "locator": "p:2021/03/20210301-100000-d9d765d5.jpg",
+      "original_name": "upright.jpg"
+    }
+  ],
+  "exif": {
+    "captured_local": "2021-03-01T10:00:00",
+    "width": 400,
+    "height": 200
+  },
+  "sources": [
+    {
+      "kind": "dir",
+      "at": "2026-11-28T07:29:58Z"
+    }
+  ]
+}

@@ -1,0 +1,126 @@
+// Chromium through playwright-core, and pages that remember everything that went wrong.
+import { type BrowserContext, type BrowserContextOptions, chromium, type Page } from "playwright-core";
+
+/** An answer, or a request the page itself gave up (a video that was left), that is as it should be. */
+export type Allowed = { path: RegExp; status: number | "aborted" };
+
+type Entry = { kind: string; text: string; path?: string; status?: number };
+
+export type Recorder = {
+  console(type: string, text: string, url?: string): void;
+  pageError(text: string): void;
+  violation(text: string): void;
+  request(url: string): void;
+  response(url: string, status: number): void;
+  failed(url: string, why: string): void;
+  /** What was recorded and is not allowed, one line each. */
+  unexpected(allow?: Allowed[]): string[];
+  clear(): void;
+};
+
+function pathOf(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+}
+
+/** The records of one page; no browser in it, so that it can be tried alone. */
+export function makeRecorder(origin: string): Recorder {
+  let entries: Entry[] = [];
+  const add = (entry: Entry) => entries.push(entry);
+  return {
+    console(type, text, url) {
+      if (type === "error" || type === "warning") add({ kind: `console ${type}`, text, path: url === undefined ? undefined : pathOf(url) });
+    },
+    pageError: (text) => add({ kind: "page error", text }),
+    violation: (text) => add({ kind: "policy violation", text }),
+    request(url) {
+      if (/^(data|blob|about):/.test(url)) return;
+      let found: string;
+      try {
+        found = new URL(url).origin;
+      } catch {
+        found = url;
+      }
+      if (found !== new URL(origin).origin) add({ kind: "request elsewhere", text: url });
+    },
+    response(url, status) {
+      if (status >= 400) add({ kind: "bad answer", text: `${status} ${pathOf(url)}`, path: pathOf(url), status });
+    },
+    failed: (url, why) => add({ kind: "failed request", text: `${pathOf(url)}: ${why}`, path: pathOf(url) }),
+    unexpected(allow = []) {
+      const left = entries.filter((entry) => {
+        for (const one of allow) {
+          if (entry.kind === "bad answer" && entry.status === one.status && one.path.test(entry.path ?? "")) return false;
+          if (entry.kind === "failed request" && one.status === "aborted" && entry.text.includes("ERR_ABORTED") && one.path.test(entry.path ?? "")) return false;
+          // Chromium also reports an allowed answer as a console error.
+          if (entry.kind.startsWith("console") && entry.path !== undefined && one.path.test(entry.path) && entry.text.includes(`status of ${one.status}`)) {
+            return false;
+          }
+        }
+        return true;
+      });
+      return left.map((entry) => `${entry.kind}: ${entry.text}`);
+    },
+    clear() {
+      entries = [];
+    },
+  };
+}
+
+export type RecordingPage = Page & { expectClean(allow?: Allowed[]): void; recorder: Recorder; label: string };
+
+export type Opened = {
+  /** A browser context whose pages are held to the server at `origin`. */
+  context(origin: string, options?: BrowserContextOptions): Promise<{ pw: BrowserContext; origin: string }>;
+  close(): Promise<void>;
+};
+
+const HOW = "no browser could be started; install one with: npx playwright-core install chromium (or pass --channel chrome)";
+
+export async function open(options: { channel?: string; headed?: boolean } = {}): Promise<Opened> {
+  const headless = options.headed !== true;
+  const tries = options.channel !== undefined ? [options.channel] : [undefined, "chrome"];
+  const failures: string[] = [];
+  for (const channel of tries) {
+    try {
+      const browser = await chromium.launch({ headless, ...(channel === undefined ? {} : { channel }) });
+      return {
+        context: async (origin, contextOptions) => ({ pw: await browser.newContext(contextOptions), origin }),
+        close: () => browser.close(),
+      };
+    } catch (error) {
+      failures.push(`${channel ?? "bundled chromium"}: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`);
+    }
+  }
+  throw new Error(`${HOW}\n${failures.join("\n")}`);
+}
+
+/** A page that records; `expectClean` throws listing what it recorded and was not allowed. */
+export async function newPage(context: { pw: BrowserContext; origin: string }, name: string): Promise<RecordingPage> {
+  const page = await context.pw.newPage();
+  const recorder = makeRecorder(context.origin);
+  page.on("console", (message) => recorder.console(message.type(), message.text(), message.location().url));
+  page.on("pageerror", (error) => recorder.pageError(error.message));
+  page.on("request", (request) => recorder.request(request.url()));
+  page.on("response", (response) => recorder.response(response.url(), response.status()));
+  page.on("requestfailed", (request) => recorder.failed(request.url(), request.failure()?.errorText ?? "failed"));
+  await page.exposeFunction("__fotelaViolation", (text: string) => recorder.violation(text));
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      void (window as unknown as { __fotelaViolation(text: string): Promise<void> }).__fotelaViolation(
+        `${event.violatedDirective} blocked ${event.blockedURI}`,
+      );
+    });
+  });
+  return Object.assign(page, {
+    recorder,
+    label: name,
+    expectClean(allow?: Allowed[]) {
+      const left = recorder.unexpected(allow);
+      if (left.length > 0) throw new Error(`${name}: ${left.length} thing(s) went wrong:\n  ${left.join("\n  ")}`);
+    },
+  });
+}

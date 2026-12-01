@@ -1,0 +1,546 @@
+//! A backup made while the server runs (design: OpenSpec
+//! `backup-local-directory`).
+//!
+//! The cut is taken by one job of the writer thread; everything after it runs
+//! beside the server. Nothing may be purged until a backup has ended, so it
+//! and the emptying of the trash take the same lock ([`BackupDesk::purging`]).
+//! Whatever goes wrong with a backup is kept here for the administrator to
+//! see; it never stops the writer. Restic is this process's child: it is
+//! killed when the writer stops, and does not outlive the process.
+
+use crate::auth::Identity;
+use crate::interim::Peer;
+use crate::login::{Attempt, attempt, bad_request, busy, client_addr, too_many};
+use crate::serve::{App, Failure, fail_stop, only_keys};
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use fotela_core::backup::{Progress, Report, Step, Target, View};
+use fotela_core::{Error, Instance, Writer};
+use fotela_protocol::{BackupDoc, InstanceId, LibraryDoc, Timestamp};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// At most this many problems are answered; the count is of all.
+const MAX_PROBLEMS: usize = 100;
+
+struct Running {
+    started: Timestamp,
+    step: Step,
+    progress: Progress,
+}
+
+struct Last {
+    backup_id: String,
+    time: String,
+    complete: bool,
+    /// Known only for a backup this process made.
+    report: Option<Report>,
+}
+
+struct Failed {
+    time: Timestamp,
+    message: String,
+}
+
+#[derive(Default)]
+struct Now {
+    /// The backup that is set up.
+    view: Option<View>,
+    /// A folder is being set: no backup starts and no other folder is set.
+    setting: bool,
+    /// Counts the folders set, so that a look at an older one is discarded.
+    generation: u64,
+    running: Option<Running>,
+    last: Option<Last>,
+    /// Why the latest attempt made no backup; gone once one is made.
+    failed: Option<Failed>,
+}
+
+/// One backup at a time, and what is known of the last.
+pub(crate) struct BackupDesk {
+    now: Mutex<Now>,
+    /// Held by whoever purges for a whole run, and by a backup for all of it.
+    pub(crate) purging: Arc<tokio::sync::Mutex<()>>,
+    /// What restic is, for a person; `None` when this build came without.
+    tool: Option<String>,
+    /// Where restic is looked for, when not beside the executable.
+    pub(crate) tool_dir: Option<PathBuf>,
+    /// Slugs of the external libraries.
+    external: Vec<String>,
+    /// For the tags of a backup.
+    instance: InstanceId,
+    stop: Arc<AtomicBool>,
+}
+
+/// Held while a folder is being set; the flag goes when it is dropped, on
+/// every way out.
+struct Setting(Arc<BackupDesk>);
+
+impl Drop for Setting {
+    fn drop(&mut self) {
+        self.0.now().setting = false;
+    }
+}
+
+fn time_now() -> Timestamp {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Timestamp::from_unix_seconds(seconds)
+}
+
+impl BackupDesk {
+    /// Reads `backup.json` only; what the folder holds is looked at by [`look`].
+    pub(crate) fn new(
+        instance: &Instance,
+        libraries: &[LibraryDoc],
+        tool: Option<String>,
+        tool_dir: Option<PathBuf>,
+    ) -> (Arc<BackupDesk>, Option<Target>) {
+        let mut now = Now::default();
+        let mut target = None;
+        match instance.backup().and_then(|view| Ok((view, instance.backup_target()?))) {
+            Ok((view, found)) => {
+                now.view = view;
+                target = found;
+            }
+            // Not a reason to refuse to serve: it is said to the administrator.
+            Err(e) => {
+                eprintln!("warning: {e}");
+                now.failed = Some(Failed {
+                    time: time_now(),
+                    message: e.to_string(),
+                });
+            }
+        }
+        let desk = BackupDesk {
+            now: Mutex::new(now),
+            purging: Arc::default(),
+            tool,
+            tool_dir,
+            external: libraries
+                .iter()
+                .filter(|l| l.external_root.is_some())
+                .map(|l| l.slug.to_string())
+                .collect(),
+            instance: instance.backup_instance(),
+            stop: Arc::default(),
+        };
+        (Arc::new(desk), target)
+    }
+
+    fn now(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What `GET /api/backup` answers. `settable`: whether whoever asks could set the folder.
+    pub(crate) fn answer(&self, settable: bool) -> serde_json::Value {
+        let now = self.now();
+        let mut out = serde_json::json!({
+            "supported": self.tool.is_some(),
+            "settable": settable && self.tool.is_some(),
+            "external_libraries": self.external,
+        });
+        if let Some(view) = &now.view {
+            out["dir"] = view.dir.as_str().into();
+            out["password"] = view.password.into();
+            out["external"] = view.external.into();
+        }
+        if let Some(r) = &now.running {
+            out["running"] = serde_json::json!({
+                "started": r.started,
+                "step": r.step.name(),
+                "files_done": r.progress.files_done,
+                "files_total": r.progress.files_total,
+                "bytes_done": r.progress.bytes_done,
+                "bytes_total": r.progress.bytes_total,
+            });
+        }
+        if let Some(l) = &now.last {
+            out["last"] = serde_json::json!({ "backup_id": l.backup_id, "time": l.time, "complete": l.complete });
+            if let Some(report) = &l.report {
+                let shown = &report.problems[..report.problems.len().min(MAX_PROBLEMS)];
+                out["last"]["problems"] = serde_json::to_value(shown).expect("problems serialise");
+                out["last"]["problem_count"] = report.problems.len().into();
+                out["last"]["not_covered"] = report.not_covered.clone().into();
+            }
+        }
+        if let Some(f) = &now.failed {
+            out["failed"] = serde_json::json!({ "time": f.time, "message": f.message });
+        }
+        out
+    }
+
+    /// Tell a running backup to stop and wait, for at most `limit`, until it has.
+    pub(crate) fn halt(&self, limit: Duration) {
+        self.stop.store(true, Ordering::SeqCst);
+        let end = std::time::Instant::now() + limit;
+        while self.now().running.is_some() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The folder just recorded is the one that is set up; what was known of
+    /// the old one is forgotten.
+    fn replaced(&self, view: View) {
+        let mut now = self.now();
+        now.view = Some(view);
+        now.last = None;
+        now.failed = None;
+        now.generation += 1;
+    }
+
+    fn fail(&self, message: String) {
+        eprintln!("error: backup: {message}");
+        let mut now = self.now();
+        now.running = None;
+        now.failed = Some(Failed {
+            time: time_now(),
+            message,
+        });
+    }
+
+    fn made(&self, report: Report) {
+        eprintln!(
+            "backup {}: {}, {} problems, {} bytes added in {} s",
+            report.backup_id,
+            if report.complete { "complete" } else { "INCOMPLETE" },
+            report.problems.len(),
+            report.bytes_added,
+            report.seconds
+        );
+        let mut now = self.now();
+        now.running = None;
+        now.failed = None;
+        now.last = Some(Last {
+            backup_id: report.backup_id.clone(),
+            time: time_now().to_string(),
+            complete: report.complete,
+            report: Some(report),
+        });
+    }
+}
+
+/// Look at the newest backup in the folder, on a thread of its own: a share
+/// that hangs holds nothing else up.
+pub(crate) fn look(desk: Arc<BackupDesk>, target: Target) {
+    if desk.tool.is_none() {
+        return;
+    }
+    let generation = desk.now().generation;
+    std::thread::spawn(move || {
+        let found = target.newest();
+        let mut now = desk.now();
+        // Another folder was set meanwhile: this is not about it.
+        if now.generation != generation {
+            return;
+        }
+        // A backup was made, tried, or set up elsewhere in the meantime.
+        if now.running.is_some() || now.last.is_some() || now.failed.is_some() {
+            return;
+        }
+        match found {
+            Ok(Some(newest)) => {
+                now.last = Some(Last {
+                    backup_id: newest.backup_id,
+                    time: newest.time,
+                    complete: newest.complete,
+                    report: None,
+                });
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("warning: {e}");
+                now.failed = Some(Failed {
+                    time: time_now(),
+                    message: e.to_string(),
+                });
+            }
+        }
+    });
+}
+
+/// Why a backup was not started.
+pub(crate) enum Refused {
+    NoTool,
+    NotSet,
+    Running,
+    Setting,
+}
+
+/// Start a backup; it goes on by itself.
+pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refused> {
+    {
+        let mut now = desk.now();
+        if desk.tool.is_none() {
+            return Err(Refused::NoTool);
+        }
+        if now.running.is_some() {
+            return Err(Refused::Running);
+        }
+        if now.setting {
+            return Err(Refused::Setting);
+        }
+        if now.view.is_none() {
+            return Err(Refused::NotSet);
+        }
+        now.running = Some(Running {
+            started: time_now(),
+            step: Step::Files,
+            progress: Progress::default(),
+        });
+    }
+    let (desk, writer) = (desk.clone(), writer.clone());
+    tokio::spawn(async move {
+        // An emptying of the trash ends first, and none begins until this has ended.
+        let _purging = desk.purging.clone().lock_owned().await;
+        let watched = tokio::spawn(stop_with(desk.stop.clone(), writer.clone()));
+        let (d, w) = (desk.clone(), writer.clone());
+        let done = tokio::task::spawn_blocking(move || {
+            // Quick, and refused rather than failed: it must not stop the writer.
+            // A panic in the cut would end the writer thread for good.
+            let begun = w.run(|inst| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.backup_begin()))
+                    .unwrap_or_else(|_| Err(Error::Rejected("the backup could not be set up".into())))
+            })?;
+            begun.run(
+                &|step, progress| {
+                    if let Some(r) = d.now().running.as_mut() {
+                        (r.step, r.progress) = (step, progress);
+                    }
+                },
+                &d.stop,
+            )
+        })
+        .await;
+        watched.abort();
+        match done {
+            Ok(Ok(report)) => desk.made(report),
+            Ok(Err(e)) => desk.fail(e.to_string()),
+            Err(_) => desk.fail("the backup was abandoned".into()),
+        }
+    });
+    Ok(())
+}
+
+/// Set `stop` once the writer has stopped: what the backup would go on reading
+/// may be another process's by then.
+async fn stop_with(stop: Arc<AtomicBool>, writer: Writer) {
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        tick.tick().await;
+        if writer.stopped() || crate::signals::stopping() {
+            stop.store(true, Ordering::SeqCst);
+            return;
+        }
+    }
+}
+
+fn answer(status: StatusCode, body: serde_json::Value) -> Response {
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
+/// `GET /api/backup`
+pub(crate) async fn status(State(app): State<Arc<App>>, Extension(identity): Extension<Identity>) -> Response {
+    let settable = !app.auth.no_login() && matches!(identity, Identity::Account(_));
+    answer(StatusCode::OK, app.backup.answer(settable))
+}
+
+/// `POST /api/backup/start`
+pub(crate) async fn start_route(State(app): State<Arc<App>>) -> Response {
+    if app.writer.stopped() {
+        return fail_stop(&app, &Error::Environment("the writer has stopped".into())).into_response();
+    }
+    match start(&app.backup, &app.writer) {
+        Ok(()) => answer(StatusCode::ACCEPTED, serde_json::json!({})),
+        Err(Refused::Running) => Failure(StatusCode::CONFLICT, "a backup is running".into()).into_response(),
+        Err(Refused::Setting) => Failure(StatusCode::CONFLICT, "the backup folder is being set".into()).into_response(),
+        Err(Refused::NotSet) => Failure(StatusCode::CONFLICT, "no backup folder is set".into()).into_response(),
+        Err(Refused::NoTool) => Failure(StatusCode::SERVICE_UNAVAILABLE, "this build came without restic".into()).into_response(),
+    }
+}
+
+/// The fewest characters a backup password may have.
+const PASSWORD_MIN: usize = 8;
+
+struct Folder {
+    dir: String,
+    external: bool,
+    password: String,
+    backup_password: Option<String>,
+}
+
+/// What `POST /api/backup/folder` asks. Nothing here looks at the file system,
+/// and no value is repeated in a message.
+fn parse_folder(body: &[u8]) -> Result<Folder, String> {
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
+    let object = value.as_object().ok_or("the body is not a JSON object")?;
+    only_keys(object, &["dir", "external", "password", "backup_password"])?;
+    let text = |name: &str| match object.get(name) {
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("\"{name}\" is not a string")),
+        None => Ok(None),
+    };
+    let dir = text("dir")?.ok_or("\"dir\" is missing")?;
+    let password = text("password")?.ok_or("\"password\" is missing")?;
+    let backup_password = text("backup_password")?;
+    let external = match object.get("external") {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(_) => return Err("\"external\" is not true or false".into()),
+        None => return Err("\"external\" is missing".into()),
+    };
+    if dir.is_empty() || !std::path::Path::new(&dir).is_absolute() {
+        return Err("\"dir\" must be an absolute path".into());
+    }
+    if backup_password.as_ref().is_some_and(|p| p.chars().count() < PASSWORD_MIN) {
+        return Err(format!("the backup password must be at least {PASSWORD_MIN} characters"));
+    }
+    Ok(Folder {
+        dir,
+        external,
+        password,
+        backup_password,
+    })
+}
+
+fn abandoned() -> Response {
+    Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response()
+}
+
+/// An error that came back from the writer: only what is about the request is
+/// the person's; anything else has stopped the writer.
+fn refused(app: &App, e: &Error) -> Response {
+    match e {
+        Error::Rejected(message) => bad_request(message.clone()),
+        e => fail_stop(app, e).into_response(),
+    }
+}
+
+/// `POST /api/backup/folder`
+pub(crate) async fn folder_route(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let asked = match parse_folder(&body) {
+        Ok(asked) => asked,
+        Err(message) => return bad_request(message),
+    };
+    // Only a person who proved who they are just now may point the server at a folder.
+    let Identity::Account(account) = identity else {
+        return Failure(StatusCode::FORBIDDEN, "log in to set the backup folder".into()).into_response();
+    };
+    if app.auth.no_login() {
+        return Failure(StatusCode::FORBIDDEN, "log in to set the backup folder".into()).into_response();
+    }
+    let addr = client_addr(&app, peer, &headers);
+    match attempt(
+        &app,
+        addr,
+        account.login.clone(),
+        asked.password.clone(),
+        Some(account.account_id.clone()),
+    )
+    .await
+    {
+        Ok(Attempt::Right(_)) => app.login.throttle.succeeded(addr, &account.login),
+        Ok(Attempt::Wrong) => return Failure(StatusCode::FORBIDDEN, "the password is wrong".into()).into_response(),
+        Ok(Attempt::Wait { ms }) => return too_many(ms),
+        Ok(Attempt::Busy) => return busy(),
+        Err(failure) => return failure.into_response(),
+    }
+    if app.backup.tool.is_none() {
+        return Failure(StatusCode::SERVICE_UNAVAILABLE, "this build came without restic".into()).into_response();
+    }
+    let setting = {
+        let mut now = app.backup.now();
+        if now.running.is_some() {
+            return Failure(StatusCode::CONFLICT, "a backup is running".into()).into_response();
+        }
+        if now.setting {
+            return Failure(StatusCode::CONFLICT, "the backup folder is being set".into()).into_response();
+        }
+        now.setting = true;
+        Setting(app.backup.clone())
+    };
+    // A task of its own: a client that goes away does not stop it half way.
+    let shared = app.clone();
+    match tokio::spawn(set_folder(shared, setting, asked)).await {
+        Ok(response) => response,
+        Err(_) => abandoned(),
+    }
+}
+
+async fn set_folder(app: Arc<App>, _setting: Setting, asked: Folder) -> Response {
+    let dir = std::path::PathBuf::from(&asked.dir);
+    let writer = app.writer.clone();
+    let checking = tokio::task::spawn_blocking(move || {
+        writer.run(move |inst| {
+            // Whatever goes wrong here is about the request, not the writer's.
+            let rules = inst.backup_folder_rules().map_err(|e| Error::Rejected(e.to_string()))?;
+            let recorded = inst.backup_recorded().map_err(|e| Error::Rejected(e.to_string()))?;
+            Ok((rules, recorded))
+        })
+    })
+    .await;
+    let (rules, recorded) = match checking {
+        Ok(Ok(found)) => found,
+        Ok(Err(e)) => return refused(&app, &e),
+        Err(_) => return abandoned(),
+    };
+    let tool_dir = app.backup.tool_dir.clone();
+    let instance = app.backup.instance.clone();
+    let (external, password) = (asked.external, asked.backup_password);
+    // Off the writer: a folder on a share that hangs holds only this request up.
+    let prepared = tokio::task::spawn_blocking(move || {
+        let folder = rules.check(&dir)?;
+        fotela_core::backup::prepare_known(
+            tool_dir.as_deref(),
+            &instance,
+            &folder,
+            password.as_deref(),
+            external,
+            recorded.as_ref(),
+        )
+    })
+    .await;
+    let doc: BackupDoc = match prepared {
+        Ok(Ok(doc)) => doc,
+        Ok(Err(Error::Rejected(message) | Error::Environment(message))) => return bad_request(message),
+        Ok(Err(e)) => return Failure::from(e).into_response(),
+        Err(_) => return abandoned(),
+    };
+    let view = View {
+        dir: doc.dir.clone(),
+        password: doc.password.is_some(),
+        external: doc.external,
+    };
+    let (writer, desk) = (app.writer.clone(), app.backup.clone());
+    let recording = tokio::task::spawn_blocking(move || {
+        writer.run(move |inst| {
+            inst.backup_record(&doc)?;
+            let target = inst.backup_target().ok().flatten();
+            desk.replaced(view);
+            Ok(target)
+        })
+    })
+    .await;
+    match recording {
+        Ok(Ok(target)) => {
+            if let Some(target) = target {
+                look(app.backup.clone(), target);
+            }
+            answer(StatusCode::OK, app.backup.answer(true))
+        }
+        Ok(Err(e)) => refused(&app, &e),
+        Err(_) => abandoned(),
+    }
+}

@@ -1,0 +1,12 @@
+[
+  "/",
+  "/login",
+  "/more",
+  "/photos/{slug}",
+  "/photos/{slug}/{asset_id}",
+  "/no-date/{slug}",
+  "/no-date/{slug}/{asset_id}",
+  "/trash/{slug}",
+  "/trash/{slug}/{asset_id}",
+  "/settings/{section}"
+]

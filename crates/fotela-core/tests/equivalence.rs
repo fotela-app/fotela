@@ -1,0 +1,249 @@
+//! The central property of P0 (design doc §8.2): after any sequence of
+//! imports, operations, purges, restarts and index losses, the index that was
+//! kept up to date equals the index rebuilt from the truth files.
+//!
+//! Merges are among the steps. A merge rebuilds the index, which would hide
+//! any difference that had built up before it, so the live index is compared
+//! with a rebuilt one right before each merge. The ids of absorbed assets
+//! stay in the pool operations draw from: they must resolve to the kept
+//! asset live exactly as they do in a rebuild.
+
+mod common;
+use common::*;
+use fotela_core::{Error, GroupItem, Instance, MergePair, VerifyOptions};
+use fotela_protocol::Op;
+use serde_json::json;
+
+/// How many merges the runs of this process made.
+static MERGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
+        if items.is_empty() {
+            None
+        } else {
+            Some(&items[self.below(items.len())])
+        }
+    }
+    fn some<T: Clone>(&mut self, items: &[T], max: usize) -> Vec<T> {
+        (0..1 + self.below(max)).filter_map(|_| self.pick(items).cloned()).collect()
+    }
+}
+
+const TAGS: [&str; 6] = ["Beach", "beach", "BEACH", "家", "trip ", "Zürich"];
+const ALBUMS: [&str; 3] = ["A1", "A2", "A3"];
+
+fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
+    // Mostly live assets, sometimes one that was purged: the live path must
+    // refuse those, and that refusal must not disturb anything.
+    let pool: Vec<String> = if rng.below(10) == 0 && !gone.is_empty() {
+        gone.to_vec()
+    } else {
+        assets.to_vec()
+    };
+    let some = rng.some(&pool, 3);
+    let one = rng.pick(&pool).cloned()?;
+    let album = ALBUMS[rng.below(3)];
+    let tag = TAGS[rng.below(TAGS.len())];
+    let (name, args) = match rng.below(15) {
+        0 | 1 => ("tag.add", json!({"assets": some, "tag": tag})),
+        2 => ("tag.remove", json!({"assets": some, "tag": tag})),
+        3 => ("favorite.set", json!({"assets": some, "value": rng.below(2) == 0})),
+        4 => (
+            "album.create",
+            json!({"album_id": album, "title": format!("Album {}", rng.below(100))}),
+        ),
+        5 => (
+            "album.rename",
+            json!({"album_id": album, "title": format!("Renamed {}", rng.below(100))}),
+        ),
+        6 => ("album.delete", json!({"album_id": album})),
+        7 | 8 => ("album.add", json!({"album_id": album, "assets": some})),
+        9 => ("album.remove", json!({"album_id": album, "assets": some})),
+        10 => {
+            let (name, value) = match rng.below(4) {
+                0 => ("title", json!(format!("Title {}", rng.below(50)))),
+                1 => ("description", json!("words")),
+                2 => (
+                    "captured",
+                    json!({"local": format!("20{:02}-03-04T05:06:07", rng.below(30)), "offset_min": 60 * (rng.below(25) as i64 - 12)}),
+                ),
+                _ => (
+                    "gps",
+                    json!({"lat": rng.below(180) as f64 - 90.0, "lon": rng.below(360) as f64 / 2.0 - 90.0}),
+                ),
+            };
+            ("field.set", json!({"asset": one, "name": name, "value": value}))
+        }
+        11 => {
+            let name = ["title", "description", "captured", "gps"][rng.below(4)];
+            ("field.clear", json!({"asset": one, "name": name}))
+        }
+        12 => ("asset.trash", json!({"assets": some})),
+        13 => ("asset.restore", json!({"assets": some})),
+        _ => ("asset.purge", json!({"asset": one})),
+    };
+    Some(Op::parse(name, &args).unwrap().unwrap())
+}
+
+fn check(inst: &Instance, context: &str) {
+    let report = inst.verify(None, VerifyOptions { full: true }).unwrap();
+    assert!(report.ok(), "{context}: {:#?}", report.errors);
+}
+
+fn run(seed: u64, steps: usize) {
+    let sb = Sandbox::new();
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut inst = Some(sb.open());
+    let mut next_file = 0u32;
+    let mut gone: Vec<String> = Vec::new();
+
+    for step in 0..steps {
+        let context = format!("seed {seed}, step {step}");
+        let live = sb.asset_ids();
+        match rng.below(20) {
+            // Import a few new files: dated, undated, and a Live Photo pair.
+            0..=3 => {
+                for _ in 0..1 + rng.below(6) {
+                    next_file += 1;
+                    let n = next_file;
+                    match rng.below(6) {
+                        0 => drop(sb.write(&format!("d{}/s{n}.png", n % 3), &screenshot(n))),
+                        // A short video with no picture of its name: what a merge absorbs.
+                        2 => drop(sb.write(&format!("d{}/VID_{n}.MOV", n % 3), &live_video(n))),
+                        1 => {
+                            sb.write(&format!("IMG_{n}.HEIC"), &photo(n));
+                            sb.write(&format!("IMG_{n}.MOV"), &live_video(n));
+                        }
+                        _ => drop(sb.write(&format!("d{}/p{n}.jpg", n % 3), &photo(n))),
+                    }
+                }
+                inst.as_ref().unwrap().import("family", &sb.src()).unwrap();
+            }
+            // A new process.
+            4 => {
+                drop(inst.take());
+                inst = Some(sb.open());
+            }
+            // Lose the index.
+            5 => {
+                drop(inst.take());
+                std::fs::remove_file(sb.data().join("db/index.db")).unwrap();
+                inst = Some(sb.open());
+            }
+            // An explicit rebuild must not change anything observable.
+            6 => {
+                let i = inst.as_mut().unwrap();
+                let before = i.dump().unwrap();
+                i.rebuild_index().unwrap();
+                assert_eq!(i.dump().unwrap(), before, "{context}");
+            }
+            // Merge a video into a picture. Refused when one is in the trash.
+            10 => {
+                let (pictures, videos) = sb.merge_candidates();
+                let (Some(kept), Some(absorbed)) = (rng.pick(&pictures).cloned(), rng.pick(&videos).cloned()) else {
+                    continue;
+                };
+                let i = inst.as_mut().unwrap();
+                check(i, &format!("{context}, before a merge"));
+                match i.merge("family", &[MergePair { kept, absorbed }], true) {
+                    Ok(report) => {
+                        assert_eq!(report.merged.len(), 1, "{context}");
+                        MERGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        check(i, &format!("{context}, after a merge"));
+                    }
+                    Err(Error::Rejected(_)) => {}
+                    Err(e) => panic!("{context}: {e}"),
+                }
+            }
+            // Several operations in one flush; each sees the ones before it.
+            7..=9 => {
+                let mut items = Vec::new();
+                let mut purging = Vec::new();
+                for _ in 0..1 + rng.below(12) {
+                    let Some(op) = random_op(&mut rng, &live, &gone) else {
+                        continue;
+                    };
+                    purging.push(match &op {
+                        Op::AssetPurge { asset, .. } => Some(asset.clone()),
+                        _ => None,
+                    });
+                    items.push(GroupItem {
+                        op,
+                        op_id: None,
+                        actor: "user:test".into(),
+                    });
+                }
+                let results = match inst.as_ref().unwrap().submit_group("family", items) {
+                    Ok(results) => results,
+                    Err(e) => panic!("{context}: {e}"),
+                };
+                for (result, purged) in results.into_iter().zip(purging) {
+                    if result.is_ok() {
+                        gone.extend(purged);
+                    }
+                }
+            }
+            _ => {
+                let Some(op) = random_op(&mut rng, &live, &gone) else {
+                    continue;
+                };
+                let purged = match &op {
+                    Op::AssetPurge { asset, .. } => Some(asset.clone()),
+                    _ => None,
+                };
+                match inst.as_ref().unwrap().submit("family", op, None, "user:test") {
+                    Ok(_) => gone.extend(purged),
+                    Err(Error::Rejected(_)) => {}
+                    Err(e) => panic!("{context}: {e}"),
+                }
+            }
+        }
+        if step % 7 == 6 {
+            check(inst.as_ref().unwrap(), &context);
+        }
+    }
+
+    let i = inst.as_mut().unwrap();
+    check(i, &format!("seed {seed}, end"));
+    let live = i.dump().unwrap();
+    i.rebuild_index().unwrap();
+    let first = i.dump().unwrap();
+    i.rebuild_index().unwrap();
+    assert_eq!(first, i.dump().unwrap(), "seed {seed}: rebuilding twice gives the same index");
+    assert_eq!(live, first, "seed {seed}: the live index equals the rebuilt one");
+}
+
+#[test]
+fn live_index_equals_rebuilt_index() {
+    for seed in 1..=24 {
+        run(seed, 90);
+    }
+    let merges = MERGES.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!("the 24 seeds made {merges} merges");
+    assert!(merges >= 10, "only {merges} merges: the runs no longer exercise merging");
+}
+
+/// More seeds, longer runs: `cargo test -- --ignored`.
+#[test]
+#[ignore]
+fn live_index_equals_rebuilt_index_long() {
+    for seed in 100..=400 {
+        run(seed, 250);
+    }
+    eprintln!(
+        "the long run made {} merges",
+        MERGES.load(std::sync::atomic::Ordering::Relaxed)
+    );
+}

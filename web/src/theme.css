@@ -1,0 +1,113 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css" layer(base);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+/* The design canvas's tokens. Dark is the same names with other values, so a
+   component never says which theme it is in. */
+:root {
+  color-scheme: light;
+  --bg: #f6f5f2; --surface: #ffffff; --field: #f0eee9; --hover: #eceae4;
+  --ink: #1d1c1a; --muted: #65625c; --line: #dedbd4; --edge: #8a867e; --tile: #e7e4dd;
+  --accent: #2f5d50; --on-accent: #ffffff; --tint: #dde7e2; --tint-ink: #1f4439;
+  --danger: #b3261e; --warn: #f6ead0; --warn-ink: #5c4310; --scrim: rgb(29 28 26 / 0.42);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #151514; --surface: #1e1d1c; --field: #272624; --hover: #2b2a27;
+    --ink: #ecebe7; --muted: #a8a49c; --line: #33312e; --edge: #7d7972; --tile: #272624;
+    --accent: #8fc7b3; --on-accent: #10211b; --tint: #26352f; --tint-ink: #bfe0d3;
+    --danger: #f2a39b; --warn: #3a2f17; --warn-ink: #f0d9a6; --scrim: rgb(0 0 0 / 0.6);
+  }
+}
+
+@theme {
+  /* Nothing of Tailwind's own palette, sizes or breakpoints: what is not below
+     cannot be written. */
+  --*: initial;
+  --spacing: 0.25rem;
+  --breakpoint-rail: 600px;
+  --breakpoint-wide: 1100px;
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  --default-font-family: var(--font-sans);
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-md: 0.9375rem;
+  /* What is typed into: iOS zooms the page in on a field smaller than 16 px, and leaves it zoomed. */
+  --text-input: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.375rem;
+  --text-3xl: 1.75rem;
+  --font-weight-normal: 400;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --leading-tight: 1.25;
+  --leading-normal: 1.45;
+  --radius: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --shadow-panel: 0 8px 28px rgb(0 0 0 / 0.2);
+  --animate-pulse: pulse 2s ease-in-out infinite;
+  --aspect-video: 16 / 9;
+  @keyframes pulse { 50% { opacity: 0.5; } }
+}
+@theme inline {
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-inherit: inherit;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-field: var(--field);
+  --color-hover: var(--hover);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-edge: var(--edge);
+  --color-tile: var(--tile);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-tint: var(--tint);
+  --color-tint-ink: var(--tint-ink);
+  --color-danger: var(--danger);
+  --color-warn: var(--warn);
+  --color-warn-ink: var(--warn-ink);
+  --color-scrim: var(--scrim);
+  /* The same in both themes. */
+  --color-icon-hover: rgb(128 126 120 / 0.22);
+  --color-viewer: #0c0c0b;
+  --color-viewer-ink: #eceae6;
+  --color-viewer-muted: #a5a29b;
+  --color-badge: rgb(12 12 11 / 0.78);
+  --color-on-badge: #ffffff;
+}
+
+/* The viewer is dark in both themes: what is inside it has the dark values. */
+.viewer-dark {
+  color-scheme: dark;
+  --surface: #1e1d1c; --hover: #2b2a27; --ink: #ecebe7; --muted: #a8a49c; --line: #33312e; --edge: #7d7972;
+  --accent: #8fc7b3; --on-accent: #10211b; --danger: #f2a39b;
+}
+
+@layer base {
+  html { background: var(--bg); color: var(--ink); font-size: 100%; accent-color: var(--accent); -webkit-text-size-adjust: 100%; touch-action: manipulation; }
+  body { margin: 0; font-size: 0.875rem; line-height: 1.45; }
+  ::selection { background: var(--accent); color: var(--on-accent); }
+  ::placeholder { color: var(--muted); opacity: 1; }
+  h1 { font-size: 1.375rem; line-height: 1.25; font-weight: 650; text-wrap: balance; }
+  h2 { font-size: 0.9375rem; line-height: 1.35; font-weight: 600; }
+  /* A long word breaks rather than pushing the page wide, also in a column that does not stretch its items. */
+  body { overflow-wrap: break-word; }
+  p, h1, h2, h3, output, code { max-width: 100%; }
+  button, select, summary { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  svg { flex: none; }
+  time, [data-format] { font-variant-numeric: tabular-nums; }
+  /* A rule that gives an element a display of its own must not undo this. */
+  [hidden] { display: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
+}

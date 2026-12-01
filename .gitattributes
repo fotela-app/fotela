@@ -1,0 +1,3 @@
+# The fixture is bytes, not text: no checkout may rewrite its line endings.
+# Sidecars and journal segments are hashed and chained byte for byte.
+crates/fotela/tests/fixtures/** -text

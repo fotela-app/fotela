@@ -1,0 +1,15 @@
+[package]
+name = "fotela-index"
+description = "The SQLite index of fotela: a cache that can always be rebuilt from meta/."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fotela-protocol.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

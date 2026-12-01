@@ -1,0 +1,12 @@
+/target
+/web/node_modules
+/web/src/generated
+
+# Working material kept on the maintainer's machine, not published:
+# the handoff notes, agent instructions and tooling, and task briefs.
+/HANDOFF.md
+/AGENTS.md
+/.claude/
+/.agents/
+/skills-lock.json
+/openspec/changes/**/briefs/

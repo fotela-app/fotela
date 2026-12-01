@@ -1,0 +1,480 @@
+// The page in the made-up language (`vite build --mode pseudo`): every string must come from the catalogue, and dates are the language's.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { extname, join, resolve } from "node:path";
+import type { Route } from "playwright-core";
+import { accounts as accountsWords } from "../../src/i18n/en/accounts.ts";
+import { common } from "../../src/i18n/en/common.ts";
+import { login as loginWords } from "../../src/i18n/en/login.ts";
+import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
+import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
+import { zones as zonesWords } from "../../src/i18n/en/zones.ts";
+import type { Opened, RecordingPage } from "../browser.ts";
+import type { Report } from "../report.ts";
+import { repoRoot } from "../server.ts";
+import {
+  addMember,
+  addressOf,
+  browse,
+  type Client,
+  client,
+  type Ctx,
+  focusPage,
+  freshData,
+  fotela,
+  itemNamed,
+  PASSWORD,
+  pageOf,
+  quiet,
+  say,
+  scenarios,
+  serve,
+  setUpAdministrator,
+  succeeded,
+  ulid,
+  until,
+  withSessionOf,
+} from "../walks.ts";
+
+// ---- the made-up build, and the browser's route to it -------------------------
+
+let built: string | undefined;
+
+/**
+ * The folder of the made-up build: `FOTELA_PSEUDO_DIR` when that names one (a copy that was changed to see that the walk notices),
+ * else `npx vite build --mode pseudo` in `web/`, which writes only `web/dist/pseudo`.
+ */
+export function pseudoFolder(): string {
+  if (built !== undefined) return built;
+  const given = process.env["FOTELA_PSEUDO_DIR"];
+  if (given !== undefined && given !== "") {
+    if (!existsSync(join(given, "index.html"))) throw new Error(`FOTELA_PSEUDO_DIR=${given} has no index.html`);
+    built = resolve(given);
+    return built;
+  }
+  const web = join(repoRoot, "web");
+  // The page links to a file that is made, not committed; the walk may run where nothing else has made it.
+  const notices = spawnSync(process.execPath, ["scripts/notices.mjs"], { cwd: web, encoding: "utf8" });
+  if (notices.error) throw notices.error;
+  if (notices.status !== 0) throw new Error(`scripts/notices.mjs exited ${notices.status}\n${notices.stdout}${notices.stderr}`);
+  const done = spawnSync("npx", ["vite", "build", "--mode", "pseudo"], { cwd: web, encoding: "utf8" });
+  if (done.error) throw done.error;
+  if (done.status !== 0) throw new Error(`vite build --mode pseudo exited ${done.status}\n${done.stdout}${done.stderr}`);
+  built = join(web, "dist", "pseudo");
+  return built;
+}
+
+const TYPES: Record<string, string> = {
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".txt": "text/plain; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".woff2": "font/woff2",
+  ".html": "text/html; charset=utf-8",
+};
+
+// The headers of the real server's answer for the document, less what describes a body that is not the one sent.
+const OWN_TO_BODY = new Set(["content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive", "content-type"]);
+
+async function documentHeaders(origin: string): Promise<Record<string, string>> {
+  const answer = await fetch(`${origin}/`);
+  const headers: Record<string, string> = {};
+  for (const [name, value] of answer.headers) if (!OWN_TO_BODY.has(name)) headers[name] = value;
+  if (headers["content-security-policy"] === undefined) throw new Error("the server's answer for the page carries no content security policy");
+  await answer.arrayBuffer();
+  return headers;
+}
+
+/**
+ * Puts the made-up build in front of the real server: the document and `/assets/*` come from the folder (with the real
+ * server's policy header), everything else goes to the server. With `alias` the page is at another host name, which is
+ * all a request for the server then needs: it is sent on to `origin`. Without `pseudo`, the real page is used as it is.
+ */
+export async function routeTo(page: RecordingPage, origin: string, options: { pseudo: boolean; alias?: string }): Promise<void> {
+  const headers = options.pseudo ? await documentHeaders(origin) : {};
+  const folder = options.pseudo ? pseudoFolder() : "";
+  const forward = async (route: Route, path: string) => {
+    if (options.alias === undefined) return route.continue();
+    try {
+      return await route.fulfill({ response: await route.fetch({ url: `${origin}${path}` }) });
+    } catch {
+      return route.abort();
+    }
+  };
+  await page.route("**/*", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = `${url.pathname}${url.search}`;
+    if (options.pseudo && request.method() === "GET") {
+      if (url.pathname.startsWith("/assets/")) {
+        const file = join(folder, url.pathname);
+        if (file.startsWith(`${folder}/`) && existsSync(file)) {
+          return route.fulfill({ body: readFileSync(file), contentType: TYPES[extname(file)] ?? "application/octet-stream", headers: { "cache-control": "no-cache" } });
+        }
+      } else if (request.resourceType() === "document" && !/^\/(api|t|o)\//.test(url.pathname)) {
+        return route.fulfill({ body: readFileSync(join(folder, "index.html")), contentType: TYPES[".html"] ?? "text/html", headers });
+      }
+    }
+    return forward(route, path);
+  });
+}
+
+/** What the page calls `text` in either language: its vowels may carry the made-up language's accents, and it may be inside `⟦…⟧`. */
+export function named(text: string): RegExp {
+  const body = text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[aeiouAEIOU]/g, "[aeiouAEIOUáéíóúÁÉÍÓÚ]");
+  return new RegExp(`^(?:⟦)?${body}(?:~+⟧)?$`);
+}
+
+// ---- every screen ------------------------------------------------------------
+
+export type Visit = { screen: string; pseudo: boolean; page: RecordingPage };
+
+export type Walked = { visits: number; expected: number; unopened: string[] };
+
+type World = { origin: string; alias: string; emptyOrigin: string; address: Record<string, string> };
+
+type Need = "no accounts" | "no session" | "session" | "no library";
+
+type Screen = { name: string; needs: Need; alias?: true; open(page: RecordingPage, world: World): Promise<void>; undo?(page: RecordingPage): Promise<void> };
+
+const TILE = "[data-asset]";
+const DIALOG = "dialog[open]";
+
+/** Where the page goes: the address, and the first thing that shows it is there. */
+async function at(page: RecordingPage, world: World, path: string, ready: string): Promise<void> {
+  await page.goto(`${world.origin}${path}`);
+  await page.locator(ready).first().waitFor();
+}
+
+/** A viewer on a sample, with its details open. `wait` is what shows that this kind of asset has been drawn. */
+const viewing = (name: string, wait: (page: RecordingPage) => Promise<void>): Screen => ({
+  name: `the viewer with details, ${name}`,
+  needs: "session",
+  async open(page, world) {
+    await page.goto(`${world.origin}${world.address[name]}`);
+    await page.locator(DIALOG).waitFor();
+    await wait(page);
+    const toggle = page.locator(`${DIALOG} button[aria-pressed]`);
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+    await page.locator(`${DIALOG} aside dl`).waitFor();
+  },
+});
+
+const blocked = new WeakMap<RecordingPage, (route: Route) => unknown>();
+
+const screens: Screen[] = [
+  {
+    name: "the set-up dialog",
+    needs: "no accounts",
+    async open(page, world) {
+      await at(page, world, "/", TILE);
+      await page.locator("header button").click();
+      await page.locator(DIALOG).waitFor();
+    },
+  },
+  {
+    name: "the login form",
+    needs: "no session",
+    open: (page, world) => at(page, world, "/", 'input[type="password"]'),
+  },
+  {
+    name: "the login form with the unencrypted warning",
+    needs: "no session",
+    alias: true,
+    async open(page, world) {
+      await page.goto(`${world.alias}/`);
+      await page.locator('input[type="password"]').waitFor();
+      // The warning is the point of this screen: if it is not there, the screen was not reached.
+      await page.getByText(named(loginWords.clear)).waitFor({ timeout: 3000 });
+    },
+  },
+  { name: "the timeline", needs: "session", open: (page, world) => at(page, world, "/photos/family", TILE) },
+  { name: "photos with no date", needs: "session", open: (page, world) => at(page, world, "/no-date/family", TILE) },
+  { name: "the trash, with two photos in it", needs: "session", open: (page, world) => at(page, world, "/trash/family", TILE) },
+  {
+    name: "the trash, a photo's dialog",
+    needs: "session",
+    open: (page, world) => at(page, world, `/trash/family/${world.address["trashed"]}`, DIALOG),
+  },
+  viewing("wide.jpg", (page) => page.locator(`${DIALOG} img`).waitFor()),
+  viewing("vp9.webm", (page) => page.locator(`${DIALOG} video`).waitFor()),
+  viewing("h263.3gp", (page) => page.locator(DIALOG).getByText(named(viewerWords.cannotPlay)).waitFor()),
+  viewing("IMG_1.JPG", (page) => page.locator(DIALOG).getByRole("button", { name: named(viewerWords.playLive) }).waitFor()),
+  viewing("broken.jpg", (page) => page.locator(DIALOG).getByText(named(viewerWords.cannotShow)).waitFor()),
+  { name: "More", needs: "session", open: (page, world) => at(page, world, "/more", "main h1") },
+  { name: "settings: your account", needs: "session", open: (page, world) => at(page, world, "/settings/account", "main h1") },
+  {
+    name: "settings: devices, with one device",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/devices", "main h1");
+      await page.getByText("Phone A", { exact: true }).waitFor();
+    },
+  },
+  {
+    name: "settings: time zones, with a preview",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/time-zones?library=family", "main input");
+      await page.locator("main input").first().fill("America/New_York");
+      await page.getByRole("button", { name: named(zonesWords.preview) }).click();
+      const apply = page.getByRole("button", { name: named(zonesWords.apply) });
+      await until("Apply to be pressable after the preview", async () => ((await apply.isEnabled()) ? true : undefined));
+    },
+  },
+  {
+    name: "settings: accounts",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/accounts", "main h1");
+      await page.getByRole("button", { name: named(say(accountsWords.editName, { name: "Ben" })) }).waitFor();
+    },
+  },
+  {
+    name: "settings: accounts, the add dialog",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/accounts", "main h1");
+      await page.getByRole("button", { name: named(accountsWords.add) }).click();
+      await page.locator(DIALOG).waitFor();
+    },
+  },
+  {
+    name: "settings: accounts, the edit dialog",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/accounts", "main h1");
+      await page.getByRole("button", { name: named(say(accountsWords.editName, { name: "Ben" })) }).click();
+      await page.locator(DIALOG).waitFor();
+    },
+  },
+  {
+    name: "an address with nothing",
+    needs: "session",
+    async open(page, world) {
+      await page.goto(`${world.origin}/photos/nowhere`);
+      await page.getByText(named(common.notFound)).waitFor();
+    },
+  },
+  {
+    name: "the unreachable bar",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/photos/family", TILE);
+      await quiet(page);
+      const refuse = (route: Route) => route.abort();
+      blocked.set(page, refuse);
+      await page.route("**/api/**", refuse);
+      await focusPage(page);
+      await page.locator("output:has(button)").waitFor();
+    },
+    async undo(page) {
+      const refuse = blocked.get(page);
+      if (refuse !== undefined) await page.unroute("**/api/**", refuse);
+    },
+  },
+  {
+    name: "a library with nothing in it",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/photos/trips", "main h1");
+      await page.getByText(named(timelineWords.empty)).waitFor();
+    },
+  },
+  {
+    name: "no library",
+    needs: "no library",
+    async open(page, world) {
+      await page.goto(`${world.emptyOrigin}/`);
+      await page.locator("main h1").waitFor();
+    },
+  },
+];
+
+/** The screens `visitScreens` opens, for the count it reports. */
+export const SCREEN_COUNT = screens.length;
+
+/**
+ * Opens every screen, once for each language in `languages` (true: the made-up one), as the people and servers that each
+ * needs, and calls `each` on it, then `finish`. A screen that cannot be opened is listed, not thrown. One server walks
+ * through its states (no accounts, accounts and nobody logged in, an administrator); a second has no library.
+ */
+export async function visitScreens(
+  ctx: Ctx,
+  browser: Opened,
+  languages: boolean[],
+  each: (visit: Visit) => Promise<void>,
+  finish?: (visit: Visit) => Promise<void>,
+): Promise<Walked> {
+  const walked: Walked = { visits: 0, expected: screens.length * languages.length, unopened: [] };
+  const server = await serve(ctx, freshData(ctx));
+  const emptyData = mkdtempSync(join(ctx.dir, "empty-"));
+  fotela(ctx, emptyData, ["init", emptyData]);
+  const empty = await serve(ctx, emptyData);
+  try {
+    const origin = server.url;
+    const world: World = { origin, alias: `http://nas.test:${new URL(origin).port}`, emptyOrigin: empty.url, address: {} };
+    const phase = async (needs: Need, session?: Client): Promise<void> => {
+      for (const pseudo of languages) {
+        const page = await pageOf(browser, needs === "no library" ? empty.url : origin, `${needs}, ${pseudo ? "made-up" : "English"}`, {
+          viewport: { width: 1440, height: 900 },
+        });
+        if (session !== undefined) await withSessionOf(page, origin, session);
+        await routeTo(page, needs === "no library" ? empty.url : origin, { pseudo });
+        // The login form reached by a host name the server does not know: only the page's own requests go on to it.
+        const aliased = await pageOf(browser, origin, `${needs}, aliased`, { viewport: { width: 1440, height: 900 } });
+        await routeTo(aliased, origin, { pseudo, alias: world.alias });
+        for (const screen of screens.filter((one) => one.needs === needs)) {
+          const where = screen.alias === true ? aliased : page;
+          const label = `${pseudo ? "made-up" : "English"}: ${screen.name}`;
+          try {
+            await screen.open(where, world);
+            await quiet(where);
+            const lang = await where.evaluate(() => document.documentElement.lang);
+            if (pseudo ? lang !== "de-DE" : !lang.startsWith("en")) throw new Error(`the page says its language is "${lang}"`);
+            const visit = { screen: screen.name, pseudo, page: where };
+            await each(visit);
+            if (finish !== undefined) {
+              // `each` may have changed the window's size, and a dialog gives the focus back to what opened it, which a
+              // layout of another size may have replaced: `finish` gets the screen as it is opened.
+              await screen.undo?.(where).catch(() => {});
+              await screen.open(where, world);
+              await quiet(where);
+              await finish(visit);
+            }
+            walked.visits += 1;
+          } catch (error) {
+            walked.unopened.push(`${label}: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`);
+          } finally {
+            await screen.undo?.(where).catch(() => {});
+          }
+        }
+        await page.context().close();
+        await aliased.context().close();
+      }
+    };
+    await phase("no accounts");
+    const anna = await setUpAdministrator(origin);
+    succeeded(await client(origin).post("/api/v1/devices", { login: "anna", password: PASSWORD, name: "Phone A" }), "a device");
+    await addMember(anna, "ben", "Ben", ["family"]);
+    for (const name of ["wide.jpg", "vp9.webm", "h263.3gp", "IMG_1.JPG", "broken.jpg"]) world.address[name] = addressOf("family", await itemNamed(anna, "family", name));
+    await phase("no session");
+    // Two photos for the trash screens (nothing else on a screen names them), the second a clip.
+    const toTrash = [(await itemNamed(anna, "family", "tall.jpg")).item.id, (await itemNamed(anna, "family", "one-second.mp4")).item.id];
+    succeeded(await anna.post("/api/v1/libraries/family/ops", { op_id: ulid(), op: "asset.trash", args: { assets: toTrash } }), "trash two photos");
+    world.address["trashed"] = toTrash[0] ?? "";
+    await phase("session", anna);
+    await phase("no library");
+  } finally {
+    await empty.stop();
+    await server.stop();
+  }
+  return walked;
+}
+
+// ---- what is on a screen ------------------------------------------------------
+
+type Found = { offenders: string[]; months: string[]; times: string[] };
+
+/** In the page: the strings that are not the catalogue's, the month headings, and the text of every <time>. */
+function readLanguage(): Found {
+  const LETTER = /\p{L}/u;
+  // A message that holds another (a tile's "type, name") has runs inside runs: the innermost go first.
+  const INNERMOST = /⟦[^⟦⟧]*⟧/g;
+  const bad = (text: string) => {
+    let left = text;
+    for (let before = ""; before !== left; ) {
+      before = left;
+      left = left.replace(INNERMOST, "");
+    }
+    return LETTER.test(left);
+  };
+  // Data, not words: a name or a format the page marks, a time, a number.
+  const data = (element: Element | null) => element !== null && element.closest('[translate="no"], time, [data-format]') !== null;
+  const shown = (element: Element) => element.checkVisibility({ visibilityProperty: true });
+  // The options of a closed list are not drawn, and are as much words (or data) as any.
+  const counts = (element: Element) => element.tagName === "OPTION" || element.tagName === "OPTGROUP" || shown(element);
+  const offenders: string[] = [];
+  const say = (kind: string, element: Element, text: string) =>
+    offenders.push(`${kind} “${text.trim().replace(/\s+/g, " ").slice(0, 60)}” in <${element.tagName.toLowerCase()}>`);
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    const text = node.textContent ?? "";
+    if (parent === null || ["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(parent.tagName) || !LETTER.test(text)) continue;
+    if (counts(parent) && !data(parent) && bad(text)) say("text", parent, text);
+  }
+  for (const element of Array.from(document.body.querySelectorAll("*"))) {
+    if (!counts(element)) continue;
+    for (const attribute of ["aria-label", "title", "placeholder", "alt"]) {
+      const value = element.getAttribute(attribute);
+      if (value !== null && !data(element) && bad(value)) say(attribute, element, value);
+    }
+  }
+  const text = (element: Element) => (element.textContent ?? "").trim();
+  return {
+    offenders,
+    months: Array.from(document.querySelectorAll("h2 time")).map(text),
+    times: Array.from(document.querySelectorAll("time")).map(text),
+  };
+}
+
+// German names that no English month or weekday shares, and English ones that no German one does.
+const GERMAN_ONLY = /\b(Januar|Februar|März|Mai|Juni|Juli|Oktober|Dezember)\b/;
+const GERMAN = /\b(Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\b/;
+const ENGLISH_ONLY = /\b(January|February|March|May|June|July|October|December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/;
+
+export async function language(report: Report, ctx: Ctx): Promise<void> {
+  const browser = await browse(ctx);
+  try {
+    const english = new Map<string, Set<string>>();
+    const dates: string[] = [];
+    let walked: Walked = { visits: 0, expected: 0, unopened: [] };
+    let months = 0;
+    let germanOnly = 0;
+    await scenarios(report, [
+      [
+        "Every screen is opened in the made-up language",
+        async () => {
+          walked = await visitScreens(ctx, browser, [true], async ({ screen, page }) => {
+            const found = await page.evaluate(readLanguage);
+            for (const offender of found.offenders) {
+              const screensWith = english.get(offender) ?? new Set<string>();
+              screensWith.add(screen);
+              english.set(offender, screensWith);
+            }
+            if (screen === "the timeline") {
+              months = found.months.length;
+              for (const month of found.months) {
+                if (GERMAN_ONLY.test(month)) germanOnly += 1;
+                if (!GERMAN.test(month) || ENGLISH_ONLY.test(month)) dates.push(`${screen}: the month heading “${month}” is not a German month`);
+              }
+            }
+            for (const time of found.times) if (ENGLISH_ONLY.test(time)) dates.push(`${screen}: “${time}” has an English month or weekday`);
+          });
+          report.note(`language: ${walked.visits} of ${walked.expected} screen visits made (${SCREEN_COUNT} screens, made-up language)`);
+          if (walked.unopened.length > 0) throw new Error(`${walked.unopened.length} screen(s) could not be opened:\n  ${walked.unopened.join("\n  ")}`);
+        },
+      ],
+      [
+        "Every string is from the catalogue",
+        async () => {
+          if (english.size > 0) {
+            const lines = [...english].map(([what, where]) => `${what}, on ${[...where].join("; ")}`);
+            throw new Error(`${lines.length} string(s) are not from the catalogue:\n  ${lines.join("\n  ")}`);
+          }
+        },
+      ],
+      [
+        "Dates are the language's",
+        async () => {
+          if (months === 0) throw new Error("the timeline has no month heading to read");
+          if (germanOnly === 0) throw new Error(`none of the ${months} month heading(s) names a month that only German writes that way`);
+          if (dates.length > 0) throw new Error(`${dates.length} date(s) are not the language's:\n  ${[...new Set(dates)].join("\n  ")}`);
+        },
+      ],
+    ]);
+  } finally {
+    await browser.close();
+  }
+}

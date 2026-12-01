@@ -1,0 +1,1037 @@
+//! Read-only queries for showing a library. Nothing here writes.
+
+use crate::{IndexError, Result};
+use fotela_protocol::{ContentHash, LibraryId, Locator, sidecar::role};
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// Position of one asset in a timeline; the next page starts after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineCursor {
+    pub sort_ts: i64,
+    pub asset_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineRow {
+    pub asset_id: String,
+    pub sort_ts: i64,
+    /// Wall-clock capture time, `None` for an undated asset.
+    pub captured_local: Option<String>,
+    pub duration_ms: Option<u64>,
+    /// EXIF orientation, 1 to 8.
+    pub orientation: Option<u32>,
+    /// Of the primary blob.
+    pub mime: String,
+    pub content_hash: String,
+    pub original_name: Option<String>,
+    /// Whether the asset has a `live_video` blob.
+    pub live_video: bool,
+}
+
+/// One page of a library's timeline, newest first, without trashed assets.
+///
+/// Dated and undated assets are two separate timelines: an undated asset
+/// sorts by its import time, which says nothing about when it was taken.
+/// The order is `(sort_ts DESC, asset_id ASC)`; the id breaks ties, of which
+/// there are many (a burst within one second, or everything undated from one
+/// import).
+pub fn timeline(
+    conn: &Connection,
+    lib: &LibraryId,
+    undated: bool,
+    after: Option<&TimelineCursor>,
+    limit: u32,
+) -> Result<Vec<TimelineRow>> {
+    let (ts, id) = match after {
+        Some(c) => (c.sort_ts, c.asset_id.as_str()),
+        // Before every possible row.
+        None => (i64::MAX, ""),
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.asset_id, a.sort_ts, a.captured_local, a.duration_ms, b.mime, b.content_hash, b.original_name,
+                a.orientation,
+                EXISTS (SELECT 1 FROM blob v WHERE v.asset_id = a.asset_id AND v.role = ?7)
+         FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?6
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL
+           AND (a.captured_local IS NULL) = ?2
+           AND a.sort_ts <= ?3 AND (a.sort_ts < ?3 OR a.asset_id > ?4)
+         ORDER BY a.sort_ts DESC, a.asset_id
+         LIMIT ?5",
+    )?;
+    let rows = stmt
+        .query_map(
+            params![lib.as_str(), undated, ts, id, limit, role::PRIMARY, role::LIVE_VIDEO],
+            |r| {
+                Ok(TimelineRow {
+                    asset_id: r.get(0)?,
+                    sort_ts: r.get(1)?,
+                    captured_local: r.get(2)?,
+                    duration_ms: r.get::<_, Option<i64>>(3)?.map(|d| d as u64),
+                    mime: r.get(4)?,
+                    content_hash: r.get(5)?,
+                    original_name: r.get(6)?,
+                    orientation: r.get::<_, Option<i64>>(7)?.and_then(|o| u32::try_from(o).ok()),
+                    live_video: r.get(8)?,
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// `(dated, undated)` assets a timeline will show.
+pub fn timeline_counts(conn: &Connection, lib: &LibraryId) -> Result<(u64, u64)> {
+    Ok(conn.query_row(
+        "SELECT count(a.captured_local), count(*) - count(a.captured_local)
+         FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL",
+        params![lib.as_str(), role::PRIMARY],
+        |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+    )?)
+}
+
+/// Position of one asset in a library's trash; the next page starts after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashCursor {
+    pub trashed_at: String,
+    pub asset_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashRow {
+    pub row: TimelineRow,
+    pub trashed_at: String,
+}
+
+/// One page of a library's trash, most recently trashed first.
+///
+/// The order is `(trashed_at DESC, asset_id ASC)`; `trashed_at` is text in one
+/// fixed UTC form, so it compares as text, and the id breaks ties.
+pub fn trash(conn: &Connection, lib: &LibraryId, after: Option<&TrashCursor>, limit: u32) -> Result<Vec<TrashRow>> {
+    let (ts, id) = match after {
+        Some(c) => (c.trashed_at.as_str(), c.asset_id.as_str()),
+        // Before every possible row: '~' sorts after every digit.
+        None => ("~", ""),
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.asset_id, a.sort_ts, a.captured_local, a.duration_ms, b.mime, b.content_hash, b.original_name,
+                a.orientation,
+                EXISTS (SELECT 1 FROM blob v WHERE v.asset_id = a.asset_id AND v.role = ?6),
+                a.trashed_at
+         FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?5
+         WHERE a.library_id = ?1 AND a.trashed_at IS NOT NULL
+           AND a.trashed_at <= ?2 AND (a.trashed_at < ?2 OR a.asset_id > ?3)
+         ORDER BY a.trashed_at DESC, a.asset_id
+         LIMIT ?4",
+    )?;
+    let rows = stmt
+        .query_map(params![lib.as_str(), ts, id, limit, role::PRIMARY, role::LIVE_VIDEO], |r| {
+            Ok(TrashRow {
+                row: TimelineRow {
+                    asset_id: r.get(0)?,
+                    sort_ts: r.get(1)?,
+                    captured_local: r.get(2)?,
+                    duration_ms: r.get::<_, Option<i64>>(3)?.map(|d| d as u64),
+                    mime: r.get(4)?,
+                    content_hash: r.get(5)?,
+                    original_name: r.get(6)?,
+                    orientation: r.get::<_, Option<i64>>(7)?.and_then(|o| u32::try_from(o).ok()),
+                    live_video: r.get(8)?,
+                },
+                trashed_at: r.get(9)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// How many assets `trash` lists in all.
+pub fn trash_count(conn: &Connection, lib: &LibraryId) -> Result<u64> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT count(*) FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
+             WHERE a.library_id = ?1 AND a.trashed_at IS NOT NULL",
+        )?
+        .query_row(params![lib.as_str(), role::PRIMARY], |r| r.get::<_, i64>(0))? as u64)
+}
+
+/// An asset in the trash that has been there long enough to be purged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expired {
+    pub asset_id: String,
+    pub trashed_at: String,
+    /// The sizes of all the asset's blobs added up.
+    pub bytes: u64,
+}
+
+/// Assets of the library trashed at or before `not_after`, oldest first, then
+/// by id. An asset without a primary blob is included.
+pub fn expired(conn: &Connection, lib: &LibraryId, not_after: &str) -> Result<Vec<Expired>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.asset_id, a.trashed_at,
+                COALESCE((SELECT sum(b.size) FROM blob b WHERE b.asset_id = a.asset_id), 0)
+         FROM asset a
+         WHERE a.library_id = ?1 AND a.trashed_at IS NOT NULL AND a.trashed_at <= ?2
+         ORDER BY a.trashed_at, a.asset_id",
+    )?;
+    let rows = stmt
+        .query_map(params![lib.as_str(), not_after], |r| {
+            Ok(Expired {
+                asset_id: r.get(0)?,
+                trashed_at: r.get(1)?,
+                bytes: r.get::<_, i64>(2)? as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The asset holding this content under any role, if that asset is in the trash.
+pub fn trashed_with(conn: &Connection, lib: &LibraryId, hash: &ContentHash) -> Result<Option<String>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT a.asset_id FROM blob b JOIN asset a ON a.asset_id = b.asset_id
+             WHERE b.library_id = ?1 AND b.content_hash = ?2 AND a.library_id = ?1 AND a.trashed_at IS NOT NULL
+             ORDER BY a.asset_id LIMIT 1",
+        )?
+        .query_row(params![lib.as_str(), hash.as_str()], |r| r.get(0))
+        .optional()?)
+}
+
+/// Those of `ids` that are assets of the library in the trash, in the order
+/// given, without repeats.
+pub fn trashed_among(conn: &Connection, lib: &LibraryId, ids: &[String]) -> Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT 1 FROM asset WHERE asset_id = ?1 AND library_id = ?2 AND trashed_at IS NOT NULL")?;
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        if !out.contains(id) && stmt.exists(params![id, lib.as_str()])? {
+            out.push(id.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// The content a row of the library names at this locator.
+pub fn blob_at(conn: &Connection, lib: &LibraryId, locator: &Locator) -> Result<Option<ContentHash>> {
+    let hash: Option<String> = conn
+        .prepare_cached("SELECT content_hash FROM blob WHERE library_id = ?1 AND locator = ?2 LIMIT 1")?
+        .query_row(params![lib.as_str(), locator.as_str()], |r| r.get(0))
+        .optional()?;
+    let bad = |e: fotela_protocol::IdError| IndexError::Other(e.to_string());
+    hash.map(|h| ContentHash::parse(&h).map_err(bad)).transpose()
+}
+
+/// What is needed to read a blob of an asset, the primary one unless asked
+/// otherwise, and turn it upright.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrimaryBlob {
+    /// The asset the blob belongs to, after merge aliases are followed.
+    pub asset_id: String,
+    pub library_id: LibraryId,
+    pub content_hash: ContentHash,
+    pub locator: Locator,
+    pub mime: String,
+    pub size: u64,
+    pub orientation: Option<u32>,
+    /// Pixel size as stored in the file, when its metadata gave one.
+    pub dimensions: Option<(u32, u32)>,
+    /// The file name the original had when it was imported, if recorded.
+    pub original_name: Option<String>,
+    /// Length of a video in milliseconds, if recorded.
+    pub duration_ms: Option<u64>,
+}
+
+pub fn primary_blob(conn: &Connection, asset_id: &str) -> Result<Option<PrimaryBlob>> {
+    PrimaryBlob::with_role(conn, asset_id, role::PRIMARY)
+}
+
+/// The asset `asset_id` was merged into, followed until an id that is not an
+/// alias; at most 8 steps, so a cycle in bad data ends.
+fn resolve_alias(conn: &Connection, asset_id: &str) -> Result<Option<String>> {
+    let mut id = asset_id.to_owned();
+    for _ in 0..=8 {
+        let next: Option<String> = conn
+            .prepare_cached("SELECT asset_id FROM asset_alias WHERE alias_id = ?1")?
+            .query_row([&id], |r| r.get(0))
+            .optional()?;
+        match next {
+            Some(n) => id = n,
+            None => return Ok(Some(id)),
+        }
+    }
+    Ok(None)
+}
+
+/// The library of `asset_id`, after merge aliases are followed. `None` when there is no such
+/// asset or the id is not well formed (any string is accepted and simply not found).
+/// An asset in the trash still has a library.
+pub fn asset_library(conn: &Connection, asset_id: &str) -> Result<Option<LibraryId>> {
+    let Some(asset_id) = resolve_alias(conn, asset_id)? else {
+        return Ok(None);
+    };
+    let library_id: Option<String> = conn
+        .prepare_cached("SELECT library_id FROM asset WHERE asset_id = ?1")?
+        .query_row([&asset_id], |r| r.get(0))
+        .optional()?;
+    let bad = |e: fotela_protocol::IdError| IndexError::Other(e.to_string());
+    library_id.map(|l| LibraryId::parse(&l).map_err(bad)).transpose()
+}
+
+impl PrimaryBlob {
+    /// The blob of `asset_id` with this role, with what is needed to read it.
+    /// Follows merge aliases. `None` when there is no such asset, it is in
+    /// the trash, or it has no blob of that role.
+    pub fn with_role(conn: &Connection, asset_id: &str, role: &str) -> Result<Option<PrimaryBlob>> {
+        let Some(asset_id) = resolve_alias(conn, asset_id)? else {
+            return Ok(None);
+        };
+        Self::read(conn, &asset_id, role, false)
+    }
+
+    /// The primary blob of `asset_id`, only when that asset is in the trash.
+    /// Follows merge aliases. `None` when there is no such asset or it is not in the trash.
+    pub fn in_trash(conn: &Connection, asset_id: &str) -> Result<Option<PrimaryBlob>> {
+        let Some(asset_id) = resolve_alias(conn, asset_id)? else {
+            return Ok(None);
+        };
+        Self::read(conn, &asset_id, role::PRIMARY, true)
+    }
+
+    fn read(conn: &Connection, asset_id: &str, role: &str, trashed: bool) -> Result<Option<PrimaryBlob>> {
+        let row = conn
+            .prepare_cached(
+                "SELECT a.library_id, b.content_hash, b.locator, b.mime, b.size, a.orientation, a.width, a.height,
+                    b.original_name, a.duration_ms
+             FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
+             WHERE a.asset_id = ?1 AND (a.trashed_at IS NOT NULL) = ?3",
+            )?
+            .query_row(params![asset_id, role, trashed], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, Option<i64>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, Option<i64>>(9)?,
+                ))
+            })
+            .optional()?;
+        let Some((library_id, hash, locator, mime, size, orientation, width, height, original_name, duration_ms)) = row else {
+            return Ok(None);
+        };
+        let bad = |e: fotela_protocol::IdError| IndexError::Other(e.to_string());
+        Ok(Some(PrimaryBlob {
+            asset_id: asset_id.to_owned(),
+            library_id: LibraryId::parse(&library_id).map_err(bad)?,
+            content_hash: ContentHash::parse(&hash).map_err(bad)?,
+            locator: Locator::from_raw(locator),
+            mime,
+            size: size as u64,
+            orientation: orientation.and_then(|o| u32::try_from(o).ok()),
+            dimensions: match (width.map(u32::try_from), height.map(u32::try_from)) {
+                (Some(Ok(w)), Some(Ok(h))) => Some((w, h)),
+                _ => None,
+            },
+            original_name,
+            duration_ms: duration_ms.map(|d| d as u64),
+        }))
+    }
+}
+
+/// A library's primary file with this imported name and size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedBlob {
+    pub asset_id: String,
+    pub content_hash: ContentHash,
+}
+
+/// Primary blobs of assets of `lib` that are not in the trash, whose
+/// `original_name` is exactly `name` and whose size is `size`. Ordered by
+/// asset id.
+pub fn primary_blobs_named(conn: &Connection, lib: &LibraryId, name: &str, size: u64) -> Result<Vec<NamedBlob>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT b.asset_id, b.content_hash
+         FROM blob b JOIN asset a ON a.asset_id = b.asset_id
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND b.role = ?2
+           AND b.original_name = ?3 AND b.size = ?4
+         ORDER BY b.asset_id",
+    )?;
+    let rows = stmt
+        .query_map(params![lib.as_str(), role::PRIMARY, name, size as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(asset_id, hash)| {
+            Ok(NamedBlob {
+                asset_id,
+                content_hash: ContentHash::parse(&hash).map_err(|e| IndexError::Other(e.to_string()))?,
+            })
+        })
+        .collect()
+}
+
+/// What an asset has now, as far as reading Takeout metadata needs to know.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssetValues {
+    /// Effective capture time and offset (`asset.captured_local`, `asset.captured_offset`).
+    pub captured_local: Option<String>,
+    pub captured_offset: Option<i32>,
+    /// The `local` of the EXIF layer of `captured`, if the file had one.
+    pub exif_captured_local: Option<String>,
+    /// Effective description; an empty string counts as none.
+    pub description: Option<String>,
+    /// Whether the asset has a place (`asset.lat` is not null).
+    pub has_place: bool,
+    pub favorite: bool,
+    /// Case-folded names of the asset's tags, sorted.
+    pub tags: Vec<String>,
+}
+
+/// `None` for an asset that does not exist. Trashed assets are answered too
+/// (callers decide).
+pub fn asset_values(conn: &Connection, asset_id: &str) -> Result<Option<AssetValues>> {
+    let row = conn
+        .prepare_cached(
+            "SELECT captured_local, captured_offset, description, lat IS NOT NULL, favorite
+             FROM asset WHERE asset_id = ?1",
+        )?
+        .query_row([asset_id], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, bool>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })
+        .optional()?;
+    let Some((captured_local, captured_offset, description, has_place, favorite)) = row else {
+        return Ok(None);
+    };
+    let exif: Option<String> = conn
+        .prepare_cached("SELECT value FROM asset_field WHERE asset_id = ?1 AND name = 'captured' AND source = ?2")?
+        .query_row(params![asset_id, crate::source::EXIF], |r| r.get(0))
+        .optional()?;
+    let exif_captured_local = exif
+        .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
+        .and_then(|v| v.get("local").and_then(|l| l.as_str()).map(str::to_owned));
+    let tags = conn
+        .prepare_cached(
+            "SELECT t.fold FROM asset_tag x JOIN tag t ON t.tag_id = x.tag_id
+             WHERE x.asset_id = ?1 ORDER BY t.fold",
+        )?
+        .query_map([asset_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Some(AssetValues {
+        captured_local,
+        captured_offset: captured_offset.and_then(|o| i32::try_from(o).ok()),
+        exif_captured_local,
+        description: description.filter(|d| !d.is_empty()),
+        has_place,
+        favorite,
+        tags,
+    }))
+}
+
+/// An asset of `lib`, not in the trash, that carries the tag whose folded
+/// name is `fold`, with its effective capture time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaggedAsset {
+    pub asset_id: String,
+    pub captured_local: Option<String>,
+    pub captured_offset: Option<i32>,
+}
+
+/// Ordered by asset id.
+pub fn assets_tagged(conn: &Connection, lib: &LibraryId, fold: &str) -> Result<Vec<TaggedAsset>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.asset_id, a.captured_local, a.captured_offset
+         FROM asset_tag x JOIN tag t ON t.tag_id = x.tag_id JOIN asset a ON a.asset_id = x.asset_id
+         WHERE t.library_id = ?1 AND t.fold = ?2 AND a.library_id = ?1 AND a.trashed_at IS NULL
+         ORDER BY a.asset_id",
+    )?;
+    let rows = stmt
+        .query_map(params![lib.as_str(), fold], |r| {
+            Ok(TaggedAsset {
+                asset_id: r.get(0)?,
+                captured_local: r.get(1)?,
+                captured_offset: r.get::<_, Option<i64>>(2)?.and_then(|o| i32::try_from(o).ok()),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Whether the asset carries the tag whose folded form is `fold`.
+pub fn asset_has_tag(conn: &Connection, asset_id: &str, fold: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM asset_tag JOIN tag USING (tag_id) WHERE asset_tag.asset_id = ?1 AND tag.fold = ?2")?
+        .exists(params![asset_id, fold])?)
+}
+
+/// The content hashes of a library that were purged, in order: what its
+/// export of `purged` holds.
+pub fn purged_hashes(conn: &Connection, lib: &LibraryId) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached("SELECT content_hash FROM purged WHERE library_id = ?1 ORDER BY content_hash")?;
+    let rows = stmt
+        .query_map(params![lib.as_str()], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Index;
+
+    fn lib() -> LibraryId {
+        LibraryId::from_u128(7)
+    }
+
+    /// Rows are written directly: these queries only ever see what
+    /// `put_sidecar` and `apply_record` left behind, and their column
+    /// contract is the schema.
+    fn fixture() -> Index {
+        let ix = Index::create_in_memory().unwrap();
+        let c = ix.conn();
+        c.execute(
+            "INSERT INTO library (library_id, slug, name) VALUES (?1, 'family', 'Family')",
+            [lib().as_str()],
+        )
+        .unwrap();
+        let add = |id: &str, sort_ts: i64, captured: Option<&str>, trashed: bool| {
+            c.execute(
+                "INSERT INTO asset (asset_id, library_id, sidecar_key, imported_at, sort_ts, captured_local, trashed_at, orientation)
+                 VALUES (?1, ?2, ?1 || '.json', '2026-01-01T00:00:00Z', ?3, ?4, ?5, 6)",
+                params![id, lib().as_str(), sort_ts, captured, trashed.then_some("2026-02-01T00:00:00Z")],
+            )
+            .unwrap();
+            let hash = ContentHash::from_bytes(&fake_hash(id));
+            c.execute(
+                "INSERT INTO blob (library_id, content_hash, asset_id, role, locator, size, mime, original_name)
+                 VALUES (?1, ?2, ?3, 'primary', 'p:' || ?3, 10, 'image/jpeg', ?3 || '.JPG')",
+                params![lib().as_str(), hash.as_str(), id],
+            )
+            .unwrap();
+            // A second blob must not make the asset appear twice.
+            let hash = ContentHash::from_bytes(&fake_hash(&format!("{id}-video")));
+            c.execute(
+                "INSERT INTO blob (library_id, content_hash, asset_id, role, locator, size, mime)
+                 VALUES (?1, ?2, ?3, 'live_video', 'p:v' || ?3, 10, 'video/quicktime')",
+                params![lib().as_str(), hash.as_str(), id],
+            )
+            .unwrap();
+        };
+        // Seven dated assets, five of them within the same instant.
+        add("D1", 9000, Some("2020-01-03T00:00:00"), false);
+        for id in ["T5", "T2", "T4", "T1", "T3"] {
+            add(id, 5000, Some("2020-01-02T00:00:00"), false);
+        }
+        add("D2", 1000, Some("2020-01-01T00:00:00"), false);
+        add("GONE", 5000, Some("2020-01-02T00:00:00"), true);
+        // Undated ones all carry the import time.
+        for id in ["U2", "U1", "U3"] {
+            add(id, 7000, None, false);
+        }
+        ix
+    }
+
+    fn fake_hash(seed: &str) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for (i, b) in seed.bytes().cycle().take(32).enumerate() {
+            out[i] = b.wrapping_add(i as u8);
+        }
+        out
+    }
+
+    fn walk(ix: &Index, undated: bool, page: u32) -> Vec<String> {
+        let mut seen = Vec::new();
+        let mut after: Option<TimelineCursor> = None;
+        loop {
+            let rows = timeline(ix.conn(), &lib(), undated, after.as_ref(), page).unwrap();
+            let Some(last) = rows.last() else { break };
+            after = Some(TimelineCursor {
+                sort_ts: last.sort_ts,
+                asset_id: last.asset_id.clone(),
+            });
+            seen.extend(rows.into_iter().map(|r| r.asset_id));
+        }
+        seen
+    }
+
+    #[test]
+    fn pages_join_up_whatever_their_size_even_inside_a_run_of_equal_times() {
+        let ix = fixture();
+        let dated = ["D1", "T1", "T2", "T3", "T4", "T5", "D2"];
+        for page in 1..=8 {
+            assert_eq!(walk(&ix, false, page), dated, "page size {page}");
+            assert_eq!(walk(&ix, true, page), ["U1", "U2", "U3"], "page size {page}");
+        }
+    }
+
+    #[test]
+    fn counts_match_what_the_timeline_shows() {
+        let ix = fixture();
+        assert_eq!(timeline_counts(ix.conn(), &lib()).unwrap(), (7, 3));
+        assert_eq!(timeline_counts(ix.conn(), &LibraryId::from_u128(8)).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn rows_carry_the_primary_blob() {
+        let ix = fixture();
+        let first = &timeline(ix.conn(), &lib(), false, None, 1).unwrap()[0];
+        assert_eq!(first.mime, "image/jpeg");
+        assert_eq!(first.orientation, Some(6));
+        assert_eq!(first.original_name.as_deref(), Some("D1.JPG"));
+        assert_eq!(first.captured_local.as_deref(), Some("2020-01-03T00:00:00"));
+
+        let blob = primary_blob(ix.conn(), "D1").unwrap().unwrap();
+        assert_eq!(blob.locator.as_str(), "p:D1");
+        assert_eq!(blob.orientation, Some(6));
+        assert_eq!(blob.dimensions, None, "only when the file said so");
+        ix.conn()
+            .execute("UPDATE asset SET width = 4032, height = 3024 WHERE asset_id = 'D1'", [])
+            .unwrap();
+        assert_eq!(primary_blob(ix.conn(), "D1").unwrap().unwrap().dimensions, Some((4032, 3024)));
+        assert_eq!(blob.library_id, lib());
+        assert_eq!(blob.content_hash.as_str(), first.content_hash);
+        assert_eq!(primary_blob(ix.conn(), "GONE").unwrap(), None, "trashed");
+        assert_eq!(primary_blob(ix.conn(), "nope").unwrap(), None);
+    }
+
+    fn alias(ix: &Index, from: &str, to: &str) {
+        ix.conn()
+            .execute(
+                "INSERT INTO asset_alias (alias_id, library_id, asset_id, sidecar_key) VALUES (?1, ?2, ?3, ?1 || '.json')",
+                params![from, lib().as_str(), to],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn an_asset_names_its_library() {
+        let ix = fixture();
+        assert_eq!(asset_library(ix.conn(), "D1").unwrap(), Some(lib()));
+    }
+
+    #[test]
+    fn a_merged_id_names_the_library_of_the_asset_it_was_merged_into() {
+        let ix = fixture();
+        alias(&ix, "OLD", "D1");
+        assert_eq!(asset_library(ix.conn(), "OLD").unwrap(), Some(lib()));
+    }
+
+    #[test]
+    fn an_unknown_or_malformed_id_has_no_library() {
+        let ix = fixture();
+        let long = "x".repeat(300);
+        for id in ["", "nope", long.as_str(), "'; DROP TABLE asset; --"] {
+            assert_eq!(asset_library(ix.conn(), id).unwrap(), None, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn an_asset_in_the_trash_still_has_a_library() {
+        let ix = fixture();
+        assert_eq!(asset_library(ix.conn(), "GONE").unwrap(), Some(lib()));
+    }
+
+    #[test]
+    fn a_row_says_whether_the_asset_has_a_video_half() {
+        let ix = bare_index();
+        insert_asset(&ix, "LIVE", &lib(), false);
+        insert_blob(&ix, "LIVE", "primary", "LIVE.HEIC", 10);
+        insert_blob(&ix, "LIVE", "live_video", "LIVE.MOV", 10);
+        insert_asset(&ix, "PLAIN", &lib(), false);
+        insert_blob(&ix, "PLAIN", "primary", "PLAIN.JPG", 10);
+        let rows = timeline(ix.conn(), &lib(), true, None, 10).unwrap();
+        let flags: Vec<(&str, bool)> = rows.iter().map(|r| (r.asset_id.as_str(), r.live_video)).collect();
+        assert_eq!(flags, [("LIVE", true), ("PLAIN", false)]);
+    }
+
+    #[test]
+    fn a_blob_is_found_by_its_role() {
+        let ix = fixture();
+        let primary = PrimaryBlob::with_role(ix.conn(), "D1", "primary").unwrap().unwrap();
+        let video = PrimaryBlob::with_role(ix.conn(), "D1", "live_video").unwrap().unwrap();
+        assert_eq!(primary.locator.as_str(), "p:D1");
+        assert_eq!(primary.mime, "image/jpeg");
+        assert_eq!(primary.content_hash, ContentHash::from_bytes(&fake_hash("D1")));
+        assert_eq!(video.locator.as_str(), "p:vD1");
+        assert_eq!(video.mime, "video/quicktime");
+        assert_eq!(video.content_hash, ContentHash::from_bytes(&fake_hash("D1-video")));
+        assert_eq!(PrimaryBlob::with_role(ix.conn(), "D1", "raw").unwrap(), None);
+    }
+
+    #[test]
+    fn the_id_of_a_merged_asset_finds_the_asset_it_was_merged_into() {
+        let ix = fixture();
+        alias(&ix, "OLD", "D1");
+        let kept = primary_blob(ix.conn(), "D1").unwrap();
+        assert!(kept.is_some());
+        assert_eq!(primary_blob(ix.conn(), "OLD").unwrap(), kept);
+        alias(&ix, "OLDER", "OLD");
+        assert_eq!(primary_blob(ix.conn(), "OLDER").unwrap(), kept, "a chain");
+        assert_eq!(
+            PrimaryBlob::with_role(ix.conn(), "OLDER", "live_video").unwrap(),
+            PrimaryBlob::with_role(ix.conn(), "D1", "live_video").unwrap()
+        );
+        alias(&ix, "C1", "C2");
+        alias(&ix, "C2", "C1");
+        assert_eq!(primary_blob(ix.conn(), "C1").unwrap(), None, "a cycle ends");
+    }
+
+    #[test]
+    fn a_trashed_asset_has_no_blob_under_any_role() {
+        let ix = fixture();
+        for role in ["primary", "live_video", "raw"] {
+            assert_eq!(PrimaryBlob::with_role(ix.conn(), "GONE", role).unwrap(), None, "{role}");
+        }
+    }
+
+    #[test]
+    fn the_timeline_reads_the_index_in_order_instead_of_sorting() {
+        let ix = fixture();
+        let plan: Vec<String> = ix
+            .conn()
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT a.asset_id FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = 'primary'
+                 WHERE a.library_id = 'x' AND a.trashed_at IS NULL AND (a.captured_local IS NULL) = 0
+                   AND a.sort_ts <= 5 AND (a.sort_ts < 5 OR a.asset_id > 'y')
+                 ORDER BY a.sort_ts DESC, a.asset_id LIMIT 10",
+            )
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let plan = plan.join(" / ");
+        assert!(plan.contains("asset_timeline"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+    }
+
+    /// Trash `id` at `at` (it must exist).
+    fn trash_at(ix: &Index, id: &str, at: &str) {
+        ix.conn()
+            .execute("UPDATE asset SET trashed_at = ?2 WHERE asset_id = ?1", params![id, at])
+            .unwrap();
+    }
+
+    /// Five trashed assets over three instants, one with two blobs, one
+    /// restored, one of another library.
+    fn trash_fixture() -> Index {
+        let ix = bare_index();
+        for id in ["A1", "A2", "A3", "A4", "A5", "LIVE", "BACK"] {
+            insert_asset(&ix, id, &lib(), false);
+            insert_blob(&ix, id, "primary", &format!("{id}.JPG"), 10);
+        }
+        insert_blob(&ix, "LIVE", "live_video", "LIVE.MOV", 5);
+        insert_asset(&ix, "OTHER", &LibraryId::from_u128(8), false);
+        insert_blob(&ix, "OTHER", "primary", "OTHER.JPG", 10);
+        trash_at(&ix, "OTHER", "2026-02-01T00:00:00Z");
+        for (id, at) in [
+            ("A1", "2026-02-01T00:00:00Z"),
+            ("A3", "2026-02-02T00:00:00Z"),
+            ("A2", "2026-02-02T00:00:00Z"),
+            ("LIVE", "2026-02-02T00:00:00Z"),
+            ("A4", "2026-02-03T00:00:00Z"),
+        ] {
+            trash_at(&ix, id, at);
+        }
+        ix
+    }
+
+    #[test]
+    fn paging_through_the_trash_two_at_a_time_gives_every_asset_once() {
+        let ix = trash_fixture();
+        let mut seen = Vec::new();
+        let mut after: Option<TrashCursor> = None;
+        loop {
+            let rows = trash(ix.conn(), &lib(), after.as_ref(), 2).unwrap();
+            let Some(last) = rows.last() else { break };
+            after = Some(TrashCursor {
+                trashed_at: last.trashed_at.clone(),
+                asset_id: last.row.asset_id.clone(),
+            });
+            seen.extend(rows.into_iter().map(|r| r.row.asset_id));
+        }
+        assert_eq!(seen, ["A4", "A2", "A3", "LIVE", "A1"]);
+        assert_eq!(trash_count(ix.conn(), &lib()).unwrap(), 5);
+        assert_eq!(trash_count(ix.conn(), &LibraryId::from_u128(9)).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_trash_row_has_the_timeline_columns_and_the_time_it_was_trashed() {
+        let ix = trash_fixture();
+        let rows = trash(ix.conn(), &lib(), None, 10).unwrap();
+        let live = rows.iter().find(|r| r.row.asset_id == "LIVE").unwrap();
+        assert!(live.row.live_video);
+        assert_eq!(live.row.mime, "image/jpeg");
+        assert_eq!(live.row.original_name.as_deref(), Some("LIVE.JPG"));
+        assert_eq!(live.trashed_at, "2026-02-02T00:00:00Z");
+        assert!(rows.iter().all(|r| r.row.asset_id != "BACK" && r.row.asset_id != "OTHER"));
+    }
+
+    #[test]
+    fn the_trash_reads_the_timeline_index() {
+        let ix = trash_fixture();
+        let plan: Vec<String> = ix
+            .conn()
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT a.asset_id FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = 'primary'
+                 WHERE a.library_id = 'x' AND a.trashed_at IS NOT NULL
+                   AND a.trashed_at <= 'y' AND (a.trashed_at < 'y' OR a.asset_id > 'z')
+                 ORDER BY a.trashed_at DESC, a.asset_id LIMIT 10",
+            )
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let plan = plan.join(" / ");
+        assert!(plan.contains("asset_timeline"), "{plan}");
+    }
+
+    #[test]
+    fn expired_includes_the_instant_itself_and_adds_up_every_blob() {
+        let ix = trash_fixture();
+        let got = expired(ix.conn(), &lib(), "2026-02-02T00:00:00Z").unwrap();
+        let got: Vec<(&str, u64)> = got.iter().map(|e| (e.asset_id.as_str(), e.bytes)).collect();
+        assert_eq!(got, [("A1", 10), ("A2", 10), ("A3", 10), ("LIVE", 15)]);
+        let none = expired(ix.conn(), &lib(), "2026-02-01T23:59:59Z").unwrap();
+        assert_eq!(none.len(), 1, "one second earlier leaves out the second day");
+        assert_eq!(none[0].asset_id, "A1");
+    }
+
+    #[test]
+    fn an_expired_asset_without_a_primary_blob_still_counts() {
+        let ix = bare_index();
+        insert_asset(&ix, "NOPRIMARY", &lib(), true);
+        insert_blob(&ix, "NOPRIMARY", "live_video", "V.MOV", 7);
+        insert_asset(&ix, "EMPTY", &lib(), true);
+        let got = expired(ix.conn(), &lib(), "2026-02-01T00:00:00Z").unwrap();
+        let got: Vec<(&str, u64)> = got.iter().map(|e| (e.asset_id.as_str(), e.bytes)).collect();
+        assert_eq!(got, [("EMPTY", 0), ("NOPRIMARY", 7)]);
+    }
+
+    #[test]
+    fn content_is_trashed_with_the_asset_that_holds_it_under_any_role() {
+        let ix = trash_fixture();
+        let primary = ContentHash::from_bytes(&fake_hash("A1-primary"));
+        let video = ContentHash::from_bytes(&fake_hash("LIVE-live_video"));
+        let kept = ContentHash::from_bytes(&fake_hash("BACK-primary"));
+        let other = ContentHash::from_bytes(&fake_hash("OTHER-primary"));
+        assert_eq!(trashed_with(ix.conn(), &lib(), &primary).unwrap().as_deref(), Some("A1"));
+        assert_eq!(trashed_with(ix.conn(), &lib(), &video).unwrap().as_deref(), Some("LIVE"));
+        assert_eq!(trashed_with(ix.conn(), &lib(), &kept).unwrap(), None, "not in the trash");
+        assert_eq!(trashed_with(ix.conn(), &lib(), &other).unwrap(), None, "another library's");
+    }
+
+    #[test]
+    fn those_among_some_ids_in_the_trash_come_back_in_order_without_repeats() {
+        let ix = trash_fixture();
+        let ids: Vec<String> = ["A4", "BACK", "A1", "OTHER", "A4", "nope", "A2"].map(String::from).to_vec();
+        assert_eq!(trashed_among(ix.conn(), &lib(), &ids).unwrap(), ["A4", "A1", "A2"]);
+        assert!(trashed_among(ix.conn(), &lib(), &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_locator_names_the_content_of_the_row_that_holds_it() {
+        let ix = trash_fixture();
+        let hash = ContentHash::from_bytes(&fake_hash("A1-primary"));
+        let at = Locator::from_raw(format!("p:{}", hash.as_str()));
+        assert_eq!(blob_at(ix.conn(), &lib(), &at).unwrap(), Some(hash));
+        assert_eq!(blob_at(ix.conn(), &LibraryId::from_u128(8), &at).unwrap(), None);
+        assert_eq!(
+            blob_at(ix.conn(), &lib(), &Locator::from_raw("p:nothing".to_owned())).unwrap(),
+            None
+        );
+    }
+
+    fn bare_index() -> Index {
+        let ix = Index::create_in_memory().unwrap();
+        for (id, slug) in [(lib(), "family"), (LibraryId::from_u128(8), "other")] {
+            ix.conn()
+                .execute(
+                    "INSERT INTO library (library_id, slug, name) VALUES (?1, ?2, ?2)",
+                    params![id.as_str(), slug],
+                )
+                .unwrap();
+        }
+        ix
+    }
+
+    fn insert_asset(ix: &Index, id: &str, library: &LibraryId, trashed: bool) {
+        ix.conn()
+            .execute(
+                "INSERT INTO asset (asset_id, library_id, sidecar_key, imported_at, sort_ts, trashed_at)
+                 VALUES (?1, ?2, ?1 || '.json', '2026-01-01T00:00:00Z', 0, ?3)",
+                params![id, library.as_str(), trashed.then_some("2026-02-01T00:00:00Z")],
+            )
+            .unwrap();
+    }
+
+    fn insert_blob(ix: &Index, id: &str, role: &str, name: &str, size: i64) -> ContentHash {
+        let hash = ContentHash::from_bytes(&fake_hash(&format!("{id}-{role}")));
+        ix.conn()
+            .execute(
+                "INSERT INTO blob (library_id, content_hash, asset_id, role, locator, size, mime, original_name)
+                 VALUES ((SELECT library_id FROM asset WHERE asset_id = ?3), ?2, ?3, ?4, 'p:' || ?2, ?5, 'image/jpeg', ?6)",
+                params![hash.as_str(), hash.as_str(), id, role, size, name],
+            )
+            .unwrap();
+        hash
+    }
+
+    fn tag(ix: &Index, library: &LibraryId, tag_id: i64, name: &str) {
+        ix.conn()
+            .execute(
+                "INSERT INTO tag (tag_id, library_id, name, fold) VALUES (?1, ?2, ?3, lower(?3))",
+                params![tag_id, library.as_str(), name],
+            )
+            .unwrap();
+    }
+
+    fn carry(ix: &Index, id: &str, tag_id: i64) {
+        ix.conn()
+            .execute(
+                "INSERT INTO asset_tag (asset_id, tag_id, source) VALUES (?1, ?2, 2)",
+                params![id, tag_id],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn blobs_are_found_by_imported_name_and_size_only() {
+        let ix = bare_index();
+        for id in ["A1", "A2", "A3", "A4", "A5"] {
+            insert_asset(&ix, id, &lib(), id == "A4");
+        }
+        let hit = insert_blob(&ix, "A1", "primary", "IMG_1.JPG", 100);
+        insert_blob(&ix, "A2", "primary", "IMG_1.JPG", 101);
+        insert_blob(&ix, "A3", "primary", "IMG_2.JPG", 100);
+        insert_blob(&ix, "A4", "primary", "IMG_1.JPG", 100);
+        insert_blob(&ix, "A5", "live_video", "IMG_1.JPG", 100);
+        let found = primary_blobs_named(ix.conn(), &lib(), "IMG_1.JPG", 100).unwrap();
+        assert_eq!(
+            found,
+            [NamedBlob {
+                asset_id: "A1".into(),
+                content_hash: hit
+            }]
+        );
+        let other = LibraryId::from_u128(8);
+        assert!(primary_blobs_named(ix.conn(), &other, "IMG_1.JPG", 100).unwrap().is_empty());
+        insert_asset(&ix, "O1", &other, false);
+        let theirs = insert_blob(&ix, "O1", "primary", "IMG_1.JPG", 100);
+        assert_eq!(
+            primary_blobs_named(ix.conn(), &other, "IMG_1.JPG", 100).unwrap(),
+            [NamedBlob {
+                asset_id: "O1".into(),
+                content_hash: theirs
+            }]
+        );
+        assert_eq!(primary_blobs_named(ix.conn(), &lib(), "IMG_1.JPG", 100).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_asset_s_values_say_what_it_has() {
+        let ix = bare_index();
+        insert_asset(&ix, "FULL", &lib(), false);
+        insert_asset(&ix, "EMPTY", &lib(), false);
+        let c = ix.conn();
+        c.execute(
+            "UPDATE asset SET captured_local = '2015-07-04T20:00:00', captured_offset = 60,
+                              description = 'Sand', lat = 1.5, lon = 2.5, favorite = 1
+             WHERE asset_id = 'FULL'",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO asset_field (asset_id, name, source, value)
+             VALUES ('FULL', 'captured', 1, '{\"local\":\"2015-07-04T19:00:00\",\"offset_min\":0}')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO asset_field (asset_id, name, source, value)
+             VALUES ('FULL', 'captured', 2, '{\"local\":\"2015-07-04T20:00:00\",\"offset_min\":60}')",
+            [],
+        )
+        .unwrap();
+        tag(&ix, &lib(), 1, "Beach");
+        tag(&ix, &lib(), 2, "time zone unknown");
+        carry(&ix, "FULL", 2);
+        carry(&ix, "FULL", 1);
+        assert_eq!(
+            asset_values(c, "FULL").unwrap().unwrap(),
+            AssetValues {
+                captured_local: Some("2015-07-04T20:00:00".into()),
+                captured_offset: Some(60),
+                exif_captured_local: Some("2015-07-04T19:00:00".into()),
+                description: Some("Sand".into()),
+                has_place: true,
+                favorite: true,
+                tags: vec!["beach".into(), "time zone unknown".into()],
+            }
+        );
+        let nothing = AssetValues {
+            captured_local: None,
+            captured_offset: None,
+            exif_captured_local: None,
+            description: None,
+            has_place: false,
+            favorite: false,
+            tags: vec![],
+        };
+        assert_eq!(asset_values(c, "EMPTY").unwrap().unwrap(), nothing);
+        c.execute("UPDATE asset SET description = '' WHERE asset_id = 'EMPTY'", [])
+            .unwrap();
+        assert_eq!(
+            asset_values(c, "EMPTY").unwrap().unwrap(),
+            nothing,
+            "empty description is none"
+        );
+        assert_eq!(asset_values(c, "nope").unwrap(), None);
+    }
+
+    #[test]
+    fn tagged_assets_are_listed_with_their_capture_times() {
+        let ix = bare_index();
+        let other = LibraryId::from_u128(8);
+        for id in ["B1", "B2", "B3"] {
+            insert_asset(&ix, id, &lib(), id == "B2");
+        }
+        insert_asset(&ix, "O1", &other, false);
+        ix.conn()
+            .execute(
+                "UPDATE asset SET captured_local = '2020-01-02T03:04:05', captured_offset = -300 WHERE asset_id = 'B1'",
+                [],
+            )
+            .unwrap();
+        tag(&ix, &lib(), 1, "time zone unknown");
+        tag(&ix, &lib(), 2, "Beach");
+        tag(&ix, &other, 3, "time zone unknown");
+        carry(&ix, "B1", 1);
+        carry(&ix, "B2", 1);
+        carry(&ix, "B3", 2);
+        carry(&ix, "O1", 3);
+        assert_eq!(
+            assets_tagged(ix.conn(), &lib(), "time zone unknown").unwrap(),
+            [TaggedAsset {
+                asset_id: "B1".into(),
+                captured_local: Some("2020-01-02T03:04:05".into()),
+                captured_offset: Some(-300),
+            }]
+        );
+        assert!(assets_tagged(ix.conn(), &lib(), "nothing").unwrap().is_empty());
+    }
+}

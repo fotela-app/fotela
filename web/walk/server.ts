@@ -1,0 +1,162 @@
+// The real fotela binary on a synthetic library, in a folder that is removed at the end.
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+
+export const repoRoot = resolve(import.meta.dirname, "..", "..");
+
+const TUNING = "durable=0,password_memory_kib=64,password_passes=1";
+
+/** Reads the pretty-printed JSON a server announces itself with, up to its line `}`. Gives its `url` once the line has come, in however many chunks. */
+export function announcementReader(): { push(chunk: string): { url: string } | null } {
+  let text = "";
+  return {
+    push(chunk) {
+      text += chunk;
+      const end = /^\}[ \t]*\r?$/m.exec(text);
+      if (end === null) return null;
+      const json = text.slice(0, end.index + 1);
+      let said: unknown;
+      try {
+        said = JSON.parse(json);
+      } catch {
+        throw new Error(`the server's announcement is not JSON: ${json}`);
+      }
+      const url = (said as { url?: unknown } | null)?.url;
+      if (typeof url !== "string") throw new Error(`the server's announcement has no url: ${json}`);
+      return { url };
+    },
+  };
+}
+
+// ---- folders and servers still to be cleaned up ----------------------------
+
+const folders = new Set<string>();
+const running = new Set<{ kill(): void }>();
+
+/** Removes the folders and kills the servers that are left. Also called on a signal. */
+export function cleanUp(): void {
+  for (const server of running) server.kill();
+  running.clear();
+  for (const folder of folders) rmSync(folder, { recursive: true, force: true });
+  folders.clear();
+}
+
+/** Runs `fn` in a new temp folder, removed afterwards whatever happens. */
+export async function inTempFolder<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "fotela-walk-"));
+  folders.add(dir);
+  try {
+    return await fn(dir);
+  } finally {
+    cleanUp();
+  }
+}
+
+function environment(extra: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+  env.PATH = `${join(homedir(), ".cargo", "bin")}${delimiter}${env.PATH ?? ""}`;
+  return { ...env, ...extra };
+}
+
+function run(command: string, args: string[], env: Record<string, string>, cwd?: string): void {
+  const done = spawnSync(command, args, { env, cwd, encoding: "utf8" });
+  if (done.error) throw done.error;
+  if (done.status !== 0) {
+    throw new Error(`${command} ${args.join(" ")} exited ${done.status}\n${done.stdout}${done.stderr}`);
+  }
+}
+
+/** Writes the made-up photos to `<dir>/samples`: from `FOTELA_SAMPLES` when that names a folder, else with the example program. */
+export function makeSamples(dir: string): string {
+  const samples = join(dir, "samples");
+  const given = process.env.FOTELA_SAMPLES;
+  if (given !== undefined && given !== "") {
+    cpSync(given, samples, { recursive: true });
+  } else {
+    run("cargo", ["run", "-q", "-p", "fotela", "--example", "sample_photos", "--", samples], environment({}), repoRoot);
+  }
+  if (!existsSync(join(samples, "family"))) throw new Error(`no family/ folder in ${samples}`);
+  return samples;
+}
+
+/** A new data directory under `dir` with both libraries filled in; its path. */
+export function makeData(dir: string, bin: string): string {
+  const samples = join(dir, "samples");
+  const data = mkdtempSync(join(dir, "data-"));
+  const env = environment({ FOTELA_DATA: data, FOTELA_DEBUG_TUNING: TUNING });
+  const steps = [
+    ["init", data],
+    ["library", "create", "family"],
+    ["library", "create", "trips"],
+    ["import", join(samples, "family"), "--library", "family"],
+    ["import", join(samples, "flagged"), "--library", "family"],
+    ["takeout", join(samples, "takeout"), "--library", "family", "--apply"],
+  ];
+  for (const step of steps) run(bin, step, env);
+  return data;
+}
+
+export type Running = {
+  url: string;
+  stop(): Promise<void>;
+  kill(): void;
+  /** What the server wrote to stderr so far. */
+  stderr(): string;
+};
+
+/** Starts `serve --json` on `data`, with `args` after it, on a free port unless one is given. */
+export async function start(data: string, bin: string, args: string[] = [], port = 0): Promise<Running> {
+  const child: ChildProcess = spawn(bin, ["serve", "--port", String(port), "--json", ...args], {
+    env: environment({ FOTELA_DATA: data, FOTELA_DEBUG_TUNING: TUNING }),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let errors = "";
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    errors += chunk;
+  });
+  const exited = new Promise<void>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) resolve();
+    child.once("close", () => resolve());
+  });
+  const handle = {
+    url: "",
+    kill() {
+      child.kill("SIGKILL");
+    },
+    async stop() {
+      running.delete(handle);
+      child.kill("SIGTERM");
+      const timer = setTimeout(() => child.kill("SIGKILL"), 15000);
+      await exited;
+      clearTimeout(timer);
+    },
+    stderr: () => errors,
+  };
+  running.add(handle);
+  try {
+    handle.url = await new Promise<string>((resolve, reject) => {
+      const reader = announcementReader();
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        try {
+          const said = reader.push(chunk);
+          if (said !== null) resolve(said.url);
+        } catch (error) {
+          reject(error);
+        }
+      });
+      void exited.then(() => reject(new Error(`the server exited before announcing itself\n${errors}`)));
+      child.once("error", reject);
+    });
+  } catch (error) {
+    handle.kill();
+    await exited;
+    running.delete(handle);
+    throw error;
+  }
+  return handle;
+}

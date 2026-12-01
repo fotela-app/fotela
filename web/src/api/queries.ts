@@ -1,0 +1,376 @@
+// The query client, and the queries and changes every screen uses.
+import {
+  focusManager,
+  type InfiniteData,
+  QueryClient,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { opId } from "./opId.ts";
+import { ApiError, getJson, onLoggedOut, sendJson } from "./client.ts";
+import {
+  asset,
+  backup,
+  conversion,
+  devices,
+  flagged,
+  libraries,
+  managedAccounts,
+  oneAccount,
+  session,
+  submitted,
+  timelinePage,
+  trashPage,
+  zoneNames,
+} from "./shapes.ts";
+import type { Session, TimelinePage, TrashPage } from "./shapes.ts";
+
+export function createQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        networkMode: "always",
+        refetchOnWindowFocus: true,
+        staleTime: 0,
+        retry: (count, error) => count < 1 && error instanceof ApiError && error.kind === "network",
+      },
+      mutations: { networkMode: "always", retry: false },
+    },
+  });
+}
+
+/** Both a page becoming visible and the window's focus count. */
+export function listenForFocus(): void {
+  focusManager.setEventListener((handleFocus) => {
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") handleFocus();
+    };
+    const onFocus = () => handleFocus();
+    window.addEventListener("visibilitychange", onVisibility, false);
+    window.addEventListener("focus", onFocus, false);
+    return () => {
+      window.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
+    };
+  });
+}
+
+const nobody: Session = { setup: false, no_login: false };
+
+/**
+ * Empties every query but the session. A query a component is looking at is
+ * reset rather than removed: the component would otherwise go on showing what
+ * it last had, since removing a query tells nobody.
+ */
+function dropAllButSession(client: QueryClient) {
+  const cache = client.getQueryCache();
+  for (const query of cache.getAll()) {
+    if (query.queryKey[0] === "session") continue;
+    query.reset();
+    if (query.getObserversCount() === 0) cache.remove(query);
+  }
+}
+
+/** Nothing of the previous person stays: not on its way, not in a cache, not on the screen. */
+export async function forgetEverything(client: QueryClient): Promise<void> {
+  // The session first: whoever shows the rest is told there is nobody to show it to.
+  await client.cancelQueries({ queryKey: ["session"] });
+  client.setQueryData(["session"], nobody);
+  dropAllButSession(client);
+  client.getMutationCache().clear();
+}
+
+export function useLoggedOut(): void {
+  const client = useQueryClient();
+  useEffect(() => onLoggedOut(() => void forgetEverything(client)), [client]);
+}
+
+type Options = { enabled?: boolean };
+
+const enc = encodeURIComponent;
+
+// ---- reading ---------------------------------------------------------------
+
+export function useSession({ enabled = true }: Options = {}) {
+  const client = useQueryClient();
+  return useQuery({
+    queryKey: ["session"],
+    enabled,
+    queryFn: async () => {
+      const seen = client.getQueryData<Session>(["session"])?.account?.account_id;
+      const now = await getJson("/api/v1/session", session);
+      if (seen !== undefined && seen !== now.account?.account_id) {
+        dropAllButSession(client);
+        // What is on the screen is read again, as the person now here.
+        if (now.account) void client.refetchQueries({ type: "active", predicate: (query) => query.queryKey[0] !== "session" });
+      }
+      return now;
+    },
+  });
+}
+
+export function useLibraries({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["libraries"],
+    enabled,
+    queryFn: () => getJson("/api/v1/libraries", libraries),
+    select: (answer) => answer.libraries,
+  });
+}
+
+export function useTimeline(slug: string, undated: boolean, { enabled = true }: Options = {}) {
+  return useInfiniteQuery({
+    queryKey: ["timeline", slug, undated],
+    enabled,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => {
+      const after = pageParam === undefined ? "" : `&after=${enc(pageParam)}`;
+      return getJson(
+        `/api/v1/libraries/${enc(slug)}/timeline?undated=${undated ? 1 : 0}&limit=240${after}`,
+        timelinePage,
+      );
+    },
+    getNextPageParam: (page) => (page.more ? page.next : undefined),
+  });
+}
+
+export function useTrash(slug: string, { enabled = true }: Options = {}) {
+  return useInfiniteQuery({
+    queryKey: ["trash", slug],
+    enabled,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => {
+      const after = pageParam === undefined ? "" : `&after=${enc(pageParam)}`;
+      return getJson(`/api/v1/libraries/${enc(slug)}/trash?limit=240${after}`, trashPage);
+    },
+    getNextPageParam: (page) => (page.more ? page.next : undefined),
+  });
+}
+
+export function useAsset(id: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["asset", id],
+    enabled,
+    queryFn: () => getJson(`/api/v1/assets/${enc(id)}`, asset),
+  });
+}
+
+export function useDevices({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["devices"],
+    enabled,
+    queryFn: () => getJson("/api/v1/devices", devices),
+    select: (answer) => answer.devices,
+  });
+}
+
+export function useAccounts({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["accounts"],
+    enabled,
+    queryFn: () => getJson("/api/accounts", managedAccounts),
+    select: (answer) => answer.accounts,
+  });
+}
+
+/** Only an administrator asks. It is read again every 2 s while a backup runs, and not otherwise. */
+export function useBackup({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["backup"],
+    enabled,
+    queryFn: () => getJson("/api/backup", backup),
+    refetchInterval: (query) => (query.state.data?.running !== undefined ? 2000 : false),
+  });
+}
+
+export function useZoneNames({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["zones"],
+    enabled,
+    staleTime: Infinity,
+    queryFn: () => getJson("/api/time-zones", zoneNames),
+    select: (answer) => answer.zones,
+  });
+}
+
+export function useFlagged(slug: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["flagged", slug],
+    enabled,
+    queryFn: () => getJson(`/api/libraries/${enc(slug)}/time-zone`, flagged),
+  });
+}
+
+// ---- changing --------------------------------------------------------------
+// A mutation that carries a password has gcTime 0, so that it is not kept.
+
+function useStartOver() {
+  const client = useQueryClient();
+  return async () => {
+    dropAllButSession(client);
+    await client.invalidateQueries({ queryKey: ["session"] });
+    // What is on the screen now (accounts being set up happens on the timeline) was emptied above.
+    void client.refetchQueries({ type: "active", predicate: (query) => query.queryKey[0] !== "session" });
+  };
+}
+
+export function useLogIn() {
+  const startOver = useStartOver();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: { login: string; password: string }) =>
+      sendJson("POST", "/api/v1/session", body, null),
+    onSuccess: startOver,
+  });
+}
+
+export function useLogOut() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => sendJson("DELETE", "/api/v1/session", {}, null),
+    onSettled: () => forgetEverything(client),
+  });
+}
+
+export function useSetUp() {
+  const startOver = useStartOver();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: { login: string; name: string; password: string }) =>
+      sendJson("POST", "/api/setup", body, null),
+    onSuccess: startOver,
+  });
+}
+
+export function useChangePassword() {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: { current: string; new: string }) =>
+      sendJson("POST", "/api/account/password", body, null),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["devices"] }),
+  });
+}
+
+export function useRevokeDevice() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => sendJson("DELETE", `/api/v1/devices/${enc(id)}`, {}, null),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["devices"] }),
+  });
+}
+
+export function useAddAccount() {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: { login: string; name: string; role: string; password: string }) =>
+      sendJson("POST", "/api/accounts", body, oneAccount),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["accounts"] }),
+  });
+}
+
+export function useStartBackup() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => sendJson("POST", "/api/backup/start", {}, null),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["backup"] }),
+  });
+}
+
+export type BackupFolder = { dir: string; external: boolean; password: string; backup_password?: string };
+
+export function useSetBackupFolder() {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: BackupFolder) => sendJson("POST", "/api/backup/folder", body, backup),
+    onSuccess: (answer) => {
+      if (answer !== null) client.setQueryData(["backup"], answer);
+      return client.invalidateQueries({ queryKey: ["backup"] });
+    },
+  });
+}
+
+export type AccountChange = {
+  name?: string;
+  role?: string;
+  disabled?: boolean;
+  password?: string;
+  grants?: { library: string; level: string }[];
+};
+
+export function useChangeAccount() {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: ({ id, ...fields }: { id: string } & AccountChange) =>
+      sendJson("POST", `/api/accounts/${enc(id)}`, fields, oneAccount),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["accounts"] }),
+  });
+}
+
+export type ZoneRequest = { zone: string; from: string | null; to: string | null };
+
+export function usePreviewZone(slug: string) {
+  return useMutation({
+    mutationFn: (body: ZoneRequest) =>
+      sendJson("POST", `/api/libraries/${enc(slug)}/time-zone`, { ...body, apply: false }, conversion),
+  });
+}
+
+export function useApplyZone(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ZoneRequest) =>
+      sendJson("POST", `/api/libraries/${enc(slug)}/time-zone`, { ...body, apply: true }, conversion),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["libraries"] }),
+        client.invalidateQueries({ queryKey: ["flagged", slug] }),
+        client.invalidateQueries({ queryKey: ["timeline", slug] }),
+      ]),
+  });
+}
+
+/** One `asset.trash` or `asset.restore` of one asset. The `op_id` is made at the press and kept until it succeeds, so that a retry is the same operation. */
+function useTrashOp(slug: string, op: "asset.trash" | "asset.restore") {
+  const client = useQueryClient();
+  const pending = useRef<{ asset: string; id: string } | null>(null);
+  return useMutation({
+    mutationFn: (asset: string) => {
+      if (pending.current === null || pending.current.asset !== asset) pending.current = { asset, id: opId() };
+      return sendJson(
+        "POST",
+        `/api/v1/libraries/${enc(slug)}/ops`,
+        { op_id: pending.current.id, op, args: { assets: [asset] } },
+        submitted,
+      );
+    },
+    // Nothing here is waited for: the screen goes on at once.
+    onSuccess: (_answer, asset) => {
+      pending.current = null;
+      const trashed = op === "asset.trash";
+      // Out of the pages that are there, so that they need not all be read again before it shows.
+      const without = <T extends { items: { id: string }[] }>(data: InfiniteData<T> | undefined) =>
+        data && { ...data, pages: data.pages.map((page) => ({ ...page, items: page.items.filter((item) => item.id !== asset) })) };
+      if (trashed) client.setQueriesData<InfiniteData<TimelinePage>>({ queryKey: ["timeline", slug] }, without);
+      else client.setQueryData<InfiniteData<TrashPage>>(["trash", slug], without);
+      void client.invalidateQueries({ queryKey: ["timeline", slug], refetchType: trashed ? "none" : "active" });
+      void client.invalidateQueries({ queryKey: ["libraries"] });
+      void client.invalidateQueries({ queryKey: ["trash", slug] });
+      void client.invalidateQueries({ queryKey: ["asset", asset] });
+    },
+  });
+}
+
+export function useMoveToTrash(slug: string) {
+  return useTrashOp(slug, "asset.trash");
+}
+
+export function useRestore(slug: string) {
+  return useTrashOp(slug, "asset.restore");
+}

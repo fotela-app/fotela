@@ -1,0 +1,79 @@
+# Licence and advisory policy. Checked in CI with `cargo deny check`.
+#
+# The allow-list holds permissive licences only. Copyleft dependencies are
+# decided one by one (plan D16): LGPL code is linked dynamically or run in a
+# helper process, never built into the main binary.
+
+[graph]
+all-features = true
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "CC0-1.0",
+    "Unlicense",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+
+# axum's router. "MIT AND BSD-3-Clause": permissive, attribution only. Allowed
+# for this one crate rather than for everything, so that the next BSD-licensed
+# dependency is still looked at.
+[[licenses.exceptions]]
+crate = "matchit"
+allow = ["BSD-3-Clause"]
+
+# The RAW developer behind DNG thumbnails (plan D16). Copyleft, so it is
+# linked into the `fotela-raw` helper only, a separate program that fotela
+# runs as a child process; the ban below keeps it out of everything else.
+# The built helper is distributed with the LGPL text and a notice
+# (crates/fotela-raw/NOTICE). Accepted by the user on 2026-11-25.
+[[licenses.exceptions]]
+crate = "rawler"
+allow = ["LGPL-2.1"]
+
+# Brotli allocators, reached only through rawler -> jxl-oxide (JPEG XL inside
+# DNG), which rawler does not make optional. BSD-3-Clause: permissive,
+# attribution only. Allowed per crate, as for matchit. Accepted by the user
+# on 2026-11-25.
+[[licenses.exceptions]]
+crate = "alloc-no-stdlib"
+allow = ["BSD-3-Clause"]
+
+[[licenses.exceptions]]
+crate = "alloc-stdlib"
+allow = ["BSD-3-Clause"]
+
+# Linux file-system notifications, reached only through notify (the watched
+# folder, plan D15). ISC: permissive, attribution only. Allowed per crate, as
+# for matchit. Accepted by the user on 2026-11-28.
+[[licenses.exceptions]]
+crate = "inotify"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+crate = "inotify-sys"
+allow = ["ISC"]
+
+[bans]
+multiple-versions = "warn"
+# LGPL code never goes into the fotela executable (plan D16): rawler may be a
+# direct dependency of fotela-raw and of nothing else. fotela-raw has no
+# library target, so nothing can link it in turn.
+deny = [{ crate = "rawler", wrappers = ["fotela-raw"] }]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[advisories]
+ignore = [
+    # chrono is flagged unmaintained. It reaches us through nom-exif, whose
+    # public types use it; fotela-media touches it only to read those values.
+    # Not a vulnerability. Revisit when nom-exif moves off chrono, or if an
+    # actual vulnerability is reported against it.
+    { id = "RUSTSEC-2026-0543", reason = "transitive via nom-exif; unmaintained notice, no known vulnerability" },
+]

@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "asset_id": "01M8GGZ4A6MWYK0GMFRMVDD1XG",
+  "imported_at": "2026-11-28T07:29:58Z",
+  "extractor": 3,
+  "blobs": [
+    {
+      "role": "primary",
+      "content_hash": "cd71127268e66e78b126b94865deadc07b536c20c74e761a33cac3e3a1a2c8e7",
+      "size": 89,
+      "mime": "image/jpeg",
+      "locator": "p:2019/06/20190610-080009-cd711272.jpg",
+      "original_name": "p9.jpg"
+    }
+  ],
+  "exif": {
+    "captured_local": "2019-06-10T08:00:09"
+  },
+  "sources": [
+    {
+      "kind": "dir",
+      "at": "2026-11-28T07:29:58Z"
+    }
+  ]
+}

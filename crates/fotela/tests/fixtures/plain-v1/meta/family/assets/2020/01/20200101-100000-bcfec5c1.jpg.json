@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "asset_id": "01M8GGZ49XFHD6ANRABGW1P7RM",
+  "imported_at": "2026-11-28T07:29:58Z",
+  "extractor": 3,
+  "blobs": [
+    {
+      "role": "primary",
+      "content_hash": "bcfec5c1d4be6dcd754777df975933dba0402c6146e5eb27b0a55de20fdf9e21",
+      "size": 92,
+      "mime": "image/jpeg",
+      "locator": "p:2020/01/20200101-100000-bcfec5c1.jpg",
+      "original_name": "IMG_1.HEIC"
+    },
+    {
+      "role": "live_video",
+      "content_hash": "01eb877c24c13768f5c33f70a4476bc0fafca35b75ab8bfdb9cff7d501d11565",
+      "size": 154,
+      "mime": "video/quicktime",
+      "locator": "p:2020/01/20200101-100000-bcfec5c1.mov",
+      "original_name": "IMG_1.MOV"
+    }
+  ],
+  "exif": {
+    "captured_local": "2020-01-01T10:00:00"
+  },
+  "sources": [
+    {
+      "kind": "dir",
+      "at": "2026-11-28T07:29:58Z"
+    }
+  ]
+}

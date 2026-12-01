@@ -1,0 +1,102 @@
+//! The core of fotela: everything between the command line and the storage,
+//! media and index layers.
+//!
+//! Three rules hold throughout (design doc §2):
+//!
+//! 1. The truth is the originals and the files under `meta/`. The index and
+//!    `derived/` can be deleted at any time.
+//! 2. Nothing here touches a path inside the data directory; blobs and
+//!    metadata go through `BlobStore` / `MetaStore`.
+//! 3. Truth files are written first, the index last. Whatever a crash leaves
+//!    behind is either repaired on the next start or reported by `verify`.
+
+pub mod accounts;
+pub mod backup;
+mod changes;
+mod detail;
+mod dirlock;
+mod env;
+pub mod failpoint;
+mod import;
+mod instance;
+mod lease;
+mod merge;
+mod ops;
+mod pair;
+mod rebuild;
+mod reextract;
+mod repair;
+mod scan;
+pub mod takeout;
+pub mod time_zone;
+pub mod trash;
+pub mod upload;
+mod verify;
+mod view;
+pub mod watch;
+pub mod writer;
+
+pub use changes::{AlbumEntry, ChangeEntry, Changes, ChangesPage, feed_view};
+pub use detail::AssetDetail;
+pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};
+pub use fotela_store::BlobRead;
+pub use fotela_store::{FsChecks, FsFamily, FsKind};
+pub use import::{FileOutcome, ImportReport, Skipped, UnitFile};
+pub use instance::{Instance, LibraryStatus, Status};
+pub use lease::LeaseHandle;
+pub use merge::{MergePair, MergeReport, Merged};
+pub use ops::{GroupItem, ItemResult, Submitted};
+pub use pair::{PairReport, PairSkipped};
+pub use rebuild::RebuildReport;
+pub use reextract::{Held, ReextractReport};
+pub use repair::AdoptReport;
+pub use scan::{ORIGINAL_MISSING, ScanOptions, ScanReport};
+pub use verify::{Issue, VerifyOptions, VerifyReport};
+pub use view::{
+    HashReport, LibrarySummary, MAX_PAGE, Original, Thumb, ThumbSize, TimelineItem, TimelinePage, Viewer, heif_decoder,
+    raw_helper, video_decoder,
+};
+pub use writer::Writer;
+
+use std::path::PathBuf;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Store(#[from] fotela_store::StoreError),
+    #[error(transparent)]
+    Index(#[from] fotela_index::IndexError),
+    #[error(transparent)]
+    Format(#[from] fotela_protocol::FormatError),
+    #[error("{}: {source}", path.display())]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// The data directory is not usable as asked (missing, wrong mode, held
+    /// by another process, ...).
+    #[error("{0}")]
+    Environment(String),
+    /// The request itself is wrong (unknown library, invalid operation, ...).
+    #[error("{0}")]
+    Rejected(String),
+    /// Truth files are damaged in a way that needs a human.
+    #[error("{0}")]
+    Damaged(String),
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Error::Index(e.into())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) fn io_err(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+    move |source| Error::Io {
+        path: path.to_owned(),
+        source,
+    }
+}

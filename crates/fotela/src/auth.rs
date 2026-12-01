@@ -1,0 +1,970 @@
+//! Who a request is from and what it may do: the one guard's decision.
+//!
+//! Every route of the server says what it needs ([`Needs`]); the guard in
+//! `serve.rs` finds out who asks ([`Auth::identify`]) and which library the
+//! request names, and [`decide`] answers. While no account exists everyone is
+//! [`Identity::Open`] and everything is allowed, as before accounts.
+//!
+//! There are two ways in, never mixed: the session cookie of the server's own
+//! page, and a device token in `Authorization: Bearer` ([`Auth::carried`],
+//! [`Auth::device`]). A token is never [`Identity::Open`].
+
+use crate::session::Sessions;
+use axum::http::HeaderMap;
+use axum::http::header;
+use fotela_core::accounts::device_token_hash;
+use fotela_protocol::{Account, AccountsDoc, DeviceId, Level, LibraryDoc, LibraryId, Role, Timestamp};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// What every device token starts with.
+const TOKEN_PREFIX: &str = "fd1_";
+/// `fd1_` and 64 lower-case hexadecimal characters.
+const TOKEN_LEN: usize = 68;
+
+/// Where a request names its library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Where {
+    /// The `slug` path parameter.
+    Slug,
+    /// The library of the `asset_id` path parameter.
+    Asset,
+    /// The library of the upload in the `id` path parameter.
+    Upload,
+}
+
+/// What a route takes as its request body, when the request changes something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Body {
+    /// `application/json`; any other `Content-Type` is refused with 415.
+    Json,
+    /// A file's bytes, any `Content-Type`.
+    File,
+    /// Nothing is read.
+    Empty,
+}
+
+impl Body {
+    pub fn name(self) -> &'static str {
+        match self {
+            Body::Json => "json",
+            Body::File => "file",
+            Body::Empty => "empty",
+        }
+    }
+}
+
+/// Who created the upload a request names; `None` inside: it was created
+/// without an account (no accounts existed, or `serve --no-login` without a session).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadOwner(pub Option<String>);
+
+/// What a route needs from whoever asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needs {
+    Nothing,
+    Session,
+    Reader(Where),
+    Writer(Where),
+    Administrator,
+}
+
+impl Needs {
+    pub fn name(self) -> &'static str {
+        match self {
+            Needs::Nothing => "nothing",
+            Needs::Session => "session",
+            Needs::Reader(_) => "reader",
+            Needs::Writer(_) => "writer",
+            Needs::Administrator => "administrator",
+        }
+    }
+}
+
+/// Who may send a change to a route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    /// The server's own page, or a device with a token.
+    Page,
+    /// As `Page`, and also a request with no `Origin` header at all and no token: how a device logs in.
+    PageOrDevice,
+}
+
+impl From {
+    pub fn name(self) -> &'static str {
+        match self {
+            From::Page => "page",
+            From::PageOrDevice => "page or device",
+        }
+    }
+}
+
+/// One entry of the route table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Route {
+    /// "GET", "POST", "DELETE"; a HEAD request counts as GET.
+    pub method: &'static str,
+    /// The path pattern, in axum's syntax.
+    pub path: &'static str,
+    pub needs: Needs,
+    pub from: From,
+    pub body: Body,
+}
+
+/// What a request carries besides a cookie.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Carried<'a> {
+    /// No `Authorization` header of the `Bearer` scheme.
+    NoToken,
+    /// Exactly one, and what follows the scheme, trimmed of spaces and tabs (perhaps nothing).
+    Token(&'a str),
+    /// Two or more: which one counts would depend on who reads them.
+    Several,
+}
+
+/// Who a request is from.
+#[derive(Debug, Clone)]
+pub enum Identity {
+    /// No account exists, or the server runs with --no-login and the request has no session:
+    /// everything is allowed, as before accounts.
+    Open,
+    Account(Arc<Account>),
+}
+
+impl Identity {
+    pub fn is_administrator(&self) -> bool {
+        match self {
+            Identity::Open => true,
+            Identity::Account(account) => account.role == Role::Administrator,
+        }
+    }
+
+    /// Open and administrators have every library as owners; a member has its grant.
+    pub fn level(&self, library: &LibraryId) -> Option<Level> {
+        match self {
+            Identity::Account(account) if account.role == Role::Member => account
+                .grants
+                .iter()
+                .filter(|g| &g.library_id == library)
+                .map(|g| g.level)
+                .max(),
+            _ => Some(Level::Owner),
+        }
+    }
+
+    /// The actor journal records of this identity's changes name.
+    pub fn actor(&self) -> String {
+        match self {
+            Identity::Open => "web".into(),
+            Identity::Account(account) => format!("user:{}", account.account_id),
+        }
+    }
+}
+
+/// The guard's answer: go on, 401, 404 or 403.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    Unauthorized,
+    NotFound,
+    Forbidden,
+}
+
+/// May `identity` (`None`: no one is logged in) do what a route that `needs`
+/// this does? `library`: the library the request names, when it names one
+/// that exists. A member is told "not found" for a library it has no grant
+/// on, so that it cannot learn which libraries exist.
+///
+/// `upload`: who created the upload a `Upload` route names, when it exists.
+/// Only its creator may touch it; everyone else, administrators too, is told
+/// "not found".
+pub fn decide(needs: Needs, identity: Option<&Identity>, library: Option<&LibraryId>, upload: Option<&UploadOwner>) -> Decision {
+    if needs == Needs::Nothing {
+        return Decision::Allow;
+    }
+    let Some(identity) = identity else {
+        return Decision::Unauthorized;
+    };
+    if let Needs::Reader(Where::Upload) | Needs::Writer(Where::Upload) = needs {
+        let theirs = match (upload, identity) {
+            (Some(UploadOwner(None)), Identity::Open) => true,
+            (Some(UploadOwner(Some(owner))), Identity::Account(a)) => *owner == a.account_id.to_string(),
+            _ => false,
+        };
+        if !theirs {
+            return Decision::NotFound;
+        }
+    }
+    let wanted = match needs {
+        Needs::Nothing | Needs::Session => return Decision::Allow,
+        Needs::Administrator if identity.is_administrator() => return Decision::Allow,
+        Needs::Administrator => return Decision::Forbidden,
+        Needs::Reader(_) => Level::Reader,
+        Needs::Writer(_) => Level::Writer,
+    };
+    // The handler answers for a library or asset that does not exist as it always has.
+    if identity.is_administrator() {
+        return Decision::Allow;
+    }
+    match library.and_then(|l| identity.level(l)) {
+        None => Decision::NotFound,
+        Some(level) if level < wanted => Decision::Forbidden,
+        Some(_) => Decision::Allow,
+    }
+}
+
+/// What the guard knows: the accounts, who is logged in, the libraries.
+pub struct Auth {
+    accounts: RwLock<Arc<AccountsDoc>>,
+    sessions: Sessions,
+    no_login: bool,
+    cookie_name: String,
+    libraries: Vec<LibraryDoc>,
+    start: Instant,
+    /// Unix seconds of each device's last use since the server started; in memory only.
+    last_used: Mutex<HashMap<DeviceId, i64>>,
+}
+
+impl Auth {
+    /// `port`: the port the server listens on; the cookie is named after it,
+    /// so that two servers on one machine do not share sessions.
+    pub fn new(accounts: AccountsDoc, libraries: Vec<LibraryDoc>, no_login: bool, port: u16, session_idle_ms: u64) -> Self {
+        Auth {
+            accounts: RwLock::new(Arc::new(accounts)),
+            sessions: Sessions::new(session_idle_ms),
+            no_login,
+            cookie_name: format!("fotela_session_{port}"),
+            libraries,
+            start: Instant::now(),
+            last_used: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Milliseconds since `new`, from a clock that never goes back.
+    pub fn now_ms(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    pub fn accounts(&self) -> Arc<AccountsDoc> {
+        // A holder that panicked leaves a whole document: it is replaced in one assignment.
+        self.accounts.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// After a change was written.
+    pub fn replace(&self, doc: AccountsDoc) {
+        *self.accounts.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(doc);
+    }
+
+    pub fn sessions(&self) -> &Sessions {
+        &self.sessions
+    }
+
+    pub fn no_login(&self) -> bool {
+        self.no_login
+    }
+
+    pub fn cookie_name(&self) -> &str {
+        &self.cookie_name
+    }
+
+    pub fn libraries(&self) -> &[LibraryDoc] {
+        &self.libraries
+    }
+
+    pub fn library(&self, slug: &str) -> Option<&LibraryDoc> {
+        self.libraries().iter().find(|l| l.slug.as_str() == slug)
+    }
+
+    /// The session token a request carries: the value of the cookie named `cookie_name()`.
+    pub fn token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(';'))
+            .filter_map(|pair| pair.trim().split_once('='))
+            .find(|(name, _)| *name == self.cookie_name())
+            .map(|(_, value)| value)
+    }
+
+    /// The device token a request carries. A header that is not text, or of
+    /// another scheme (a reverse proxy's own `Basic` password), is no token.
+    /// `Bearer` with nothing after it is an empty token, not none: the HTTP
+    /// parser drops the trailing spaces of `Bearer `, and such a request must
+    /// not fall back to [`Identity::Open`].
+    pub fn carried<'a>(&self, headers: &'a HeaderMap) -> Carried<'a> {
+        let mut tokens = headers
+            .get_all(header::AUTHORIZATION)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .filter_map(|value| {
+                let scheme = value.get(..6)?;
+                let rest = &value[6..];
+                let blank = [' ', '\t'];
+                (scheme.eq_ignore_ascii_case("Bearer") && (rest.is_empty() || rest.starts_with(blank)))
+                    .then(|| rest.trim_matches(blank))
+            });
+        match (tokens.next(), tokens.next()) {
+            (None, _) => Carried::NoToken,
+            (Some(token), None) => Carried::Token(token),
+            (Some(_), Some(_)) => Carried::Several,
+        }
+    }
+
+    /// The account a device token is for, and note that the device was used now.
+    /// Something that does not look like a token is not looked up.
+    pub fn device(&self, token: &str) -> Option<Identity> {
+        if token.len() != TOKEN_LEN || !token.starts_with(TOKEN_PREFIX) {
+            return None;
+        }
+        let doc = self.accounts();
+        let hash = device_token_hash(token);
+        let device = doc.devices.iter().find(|d| d.token == hash)?;
+        let account = doc
+            .accounts
+            .iter()
+            .find(|a| a.account_id == device.account_id && !a.disabled)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        self.last_used
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(device.device_id.clone(), now);
+        Some(Identity::Account(Arc::new(account.clone())))
+    }
+
+    /// When a device was last used since the server started.
+    pub fn last_used(&self, device: &DeviceId) -> Option<Timestamp> {
+        self.last_used
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(device)
+            .map(|&seconds| Timestamp::from_unix_seconds(seconds))
+    }
+
+    /// `None`: the request must log in first. A device token is its device's
+    /// account or no one, never [`Identity::Open`].
+    pub fn identify(&self, headers: &HeaderMap) -> Option<Identity> {
+        match self.carried(headers) {
+            Carried::Token(token) => return self.device(token),
+            Carried::Several => return None,
+            Carried::NoToken => {}
+        }
+        let doc = self.accounts();
+        if let Some(token) = self.token(headers)
+            && let Some(id) = self.sessions().find(token, self.now_ms())
+            && let Some(account) = doc.accounts.iter().find(|a| a.account_id == id && !a.disabled)
+        {
+            return Some(Identity::Account(Arc::new(account.clone())));
+        }
+        if doc.accounts.is_empty() || self.no_login() {
+            Some(Identity::Open)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use fotela_protocol::{AccountId, Device, Grant, Slug};
+    use std::collections::BTreeMap;
+
+    const PORT: u16 = 8470;
+    const IDLE: u64 = 60_000;
+
+    fn library_id(n: u128) -> LibraryId {
+        LibraryId::from_u128(n)
+    }
+
+    fn library(n: u128, slug: &str) -> LibraryDoc {
+        LibraryDoc {
+            v: 1,
+            library_id: library_id(n),
+            slug: Slug::parse(slug).unwrap(),
+            name: slug.into(),
+            created_at: Timestamp::from_unix_seconds(0),
+            external_root: None,
+        }
+    }
+
+    fn account(n: u128, role: Role, grants: &[(u128, Level)]) -> Account {
+        Account {
+            account_id: AccountId::from_u128(n),
+            login: format!("person{n}"),
+            name: format!("Person {n}"),
+            role,
+            password: "$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2g".into(),
+            disabled: false,
+            created: Timestamp::from_unix_seconds(0),
+            grants: grants
+                .iter()
+                .map(|&(library, level)| Grant {
+                    library_id: library_id(library),
+                    level,
+                    extra: BTreeMap::new(),
+                })
+                .collect(),
+            extra: BTreeMap::new(),
+        }
+    }
+
+    fn doc(accounts: Vec<Account>) -> AccountsDoc {
+        AccountsDoc {
+            accounts,
+            ..AccountsDoc::empty()
+        }
+    }
+
+    fn auth(accounts: Vec<Account>, no_login: bool) -> Auth {
+        Auth::new(
+            doc(accounts),
+            vec![library(1, "family"), library(2, "trips")],
+            no_login,
+            PORT,
+            IDLE,
+        )
+    }
+
+    fn cookies(values: &[&str]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(header::COOKIE, HeaderValue::from_str(value).unwrap());
+        }
+        headers
+    }
+
+    fn session(auth: &Auth, n: u128) -> HeaderMap {
+        let token = auth.sessions().create(&AccountId::from_u128(n), auth.now_ms());
+        cookies(&[&format!("{}={token}", auth.cookie_name())])
+    }
+
+    fn of(identity: Option<Identity>) -> Option<AccountId> {
+        match identity {
+            Some(Identity::Account(a)) => Some(a.account_id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Who may ask, by name, for the decision matrix.
+    fn identities() -> Vec<(&'static str, Option<Identity>)> {
+        let member = |grants: &[(u128, Level)]| Some(Identity::Account(Arc::new(account(2, Role::Member, grants))));
+        vec![
+            ("no one", None),
+            ("open", Some(Identity::Open)),
+            (
+                "administrator",
+                Some(Identity::Account(Arc::new(account(1, Role::Administrator, &[])))),
+            ),
+            ("member without a grant", member(&[(2, Level::Owner)])),
+            ("reader", member(&[(1, Level::Reader)])),
+            ("writer", member(&[(1, Level::Writer)])),
+            ("owner", member(&[(1, Level::Owner)])),
+        ]
+    }
+
+    /// What `decide` must answer, written out case by case.
+    fn expected(needs: Needs, who: &str, library_named: bool) -> Decision {
+        use Decision::*;
+        let level = match who {
+            "reader" => Some(Level::Reader),
+            "writer" => Some(Level::Writer),
+            "owner" => Some(Level::Owner),
+            _ => None,
+        };
+        match (needs, who) {
+            (Needs::Nothing, _) => Allow,
+            (_, "no one") => Unauthorized,
+            (Needs::Session, _) => Allow,
+            (Needs::Administrator, "open" | "administrator") => Allow,
+            (Needs::Administrator, _) => Forbidden,
+            (_, "open" | "administrator") => Allow,
+            (Needs::Reader(_) | Needs::Writer(_), _) if !library_named => NotFound,
+            (Needs::Reader(_), _) => level.map_or(NotFound, |_| Allow),
+            (Needs::Writer(_), _) => match level {
+                None => NotFound,
+                Some(Level::Reader) => Forbidden,
+                Some(_) => Allow,
+            },
+        }
+    }
+
+    #[test]
+    fn the_decision_is_what_the_table_of_cases_says_for_every_need_identity_and_library() {
+        let all_needs = [
+            Needs::Nothing,
+            Needs::Session,
+            Needs::Administrator,
+            Needs::Reader(Where::Slug),
+            Needs::Reader(Where::Asset),
+            Needs::Writer(Where::Slug),
+            Needs::Writer(Where::Asset),
+        ];
+        let family = library_id(1);
+        let mut cases = 0;
+        for needs in all_needs {
+            for (who, identity) in identities() {
+                for library in [Some(&family), None] {
+                    assert_eq!(
+                        decide(needs, identity.as_ref(), library, None),
+                        expected(needs, who, library.is_some()),
+                        "{needs:?} for {who} with library {library:?}"
+                    );
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 7 * 7 * 2);
+    }
+
+    #[test]
+    fn a_member_is_told_not_found_for_a_library_it_has_no_grant_on_and_not_allowed_below_its_level() {
+        let reader = Identity::Account(Arc::new(account(2, Role::Member, &[(1, Level::Reader)])));
+        let family = library_id(1);
+        let trips = library_id(2);
+        let needs = Needs::Writer(Where::Slug);
+        assert_eq!(decide(needs, Some(&reader), Some(&trips), None), Decision::NotFound);
+        assert_eq!(decide(needs, Some(&reader), Some(&family), None), Decision::Forbidden);
+        assert_eq!(
+            decide(Needs::Reader(Where::Slug), Some(&reader), Some(&family), None),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn open_and_administrators_own_every_library_and_a_member_has_its_grants() {
+        let family = library_id(1);
+        let trips = library_id(2);
+        assert_eq!(Identity::Open.level(&trips), Some(Level::Owner));
+        let admin = Identity::Account(Arc::new(account(1, Role::Administrator, &[(1, Level::Reader)])));
+        assert_eq!(admin.level(&family), Some(Level::Owner));
+        assert!(admin.is_administrator() && Identity::Open.is_administrator());
+        let member = Identity::Account(Arc::new(account(2, Role::Member, &[(1, Level::Writer)])));
+        assert_eq!(member.level(&family), Some(Level::Writer));
+        assert_eq!(member.level(&trips), None);
+        assert!(!member.is_administrator());
+    }
+
+    #[test]
+    fn the_actor_is_web_while_open_and_names_the_account_otherwise() {
+        assert_eq!(Identity::Open.actor(), "web");
+        let anna = Identity::Account(Arc::new(account(7, Role::Member, &[])));
+        assert_eq!(anna.actor(), format!("user:{}", AccountId::from_u128(7)));
+    }
+
+    fn owned_by(n: u128) -> UploadOwner {
+        UploadOwner(Some(AccountId::from_u128(n).to_string()))
+    }
+
+    #[test]
+    fn an_upload_is_not_found_for_anyone_but_its_creator() {
+        let family = library_id(1);
+        let creator = Identity::Account(Arc::new(account(2, Role::Member, &[(1, Level::Writer)])));
+        let admin = Identity::Account(Arc::new(account(1, Role::Administrator, &[])));
+        let other = Identity::Account(Arc::new(account(3, Role::Member, &[(1, Level::Owner)])));
+        for needs in [Needs::Writer(Where::Upload), Needs::Reader(Where::Upload)] {
+            let owner = owned_by(2);
+            assert_eq!(decide(needs, Some(&creator), Some(&family), Some(&owner)), Decision::Allow);
+            for who in [&admin, &other, &Identity::Open] {
+                assert_eq!(decide(needs, Some(who), Some(&family), Some(&owner)), Decision::NotFound);
+            }
+            assert_eq!(decide(needs, Some(&creator), None, None), Decision::NotFound);
+            assert_eq!(decide(needs, Some(&admin), None, None), Decision::NotFound);
+            assert_eq!(decide(needs, None, Some(&family), Some(&owner)), Decision::Unauthorized);
+        }
+        let own_admin = owned_by(1);
+        assert_eq!(
+            decide(Needs::Writer(Where::Upload), Some(&admin), Some(&family), Some(&own_admin)),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn an_upload_made_without_an_account_is_only_for_requests_without_one() {
+        let family = library_id(1);
+        let anonymous = UploadOwner(None);
+        let needs = Needs::Writer(Where::Upload);
+        assert_eq!(
+            decide(needs, Some(&Identity::Open), Some(&family), Some(&anonymous)),
+            Decision::Allow
+        );
+        let admin = Identity::Account(Arc::new(account(1, Role::Administrator, &[])));
+        assert_eq!(
+            decide(needs, Some(&admin), Some(&family), Some(&anonymous)),
+            Decision::NotFound
+        );
+        // And an account's upload is not for a request without one.
+        assert_eq!(
+            decide(needs, Some(&Identity::Open), Some(&family), Some(&owned_by(1))),
+            Decision::NotFound
+        );
+    }
+
+    #[test]
+    fn a_creator_who_lost_write_access_is_refused() {
+        let family = library_id(1);
+        let owner = owned_by(2);
+        let needs = Needs::Writer(Where::Upload);
+        let reader = Identity::Account(Arc::new(account(2, Role::Member, &[(1, Level::Reader)])));
+        assert_eq!(decide(needs, Some(&reader), Some(&family), Some(&owner)), Decision::Forbidden);
+        let none = Identity::Account(Arc::new(account(2, Role::Member, &[])));
+        assert_eq!(decide(needs, Some(&none), Some(&family), Some(&owner)), Decision::NotFound);
+        assert_eq!(
+            decide(Needs::Reader(Where::Upload), Some(&reader), Some(&family), Some(&owner)),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn the_names_of_the_bodies_are_json_file_and_empty() {
+        assert_eq!(
+            [Body::Json, Body::File, Body::Empty].map(Body::name),
+            ["json", "file", "empty"]
+        );
+    }
+
+    #[test]
+    fn the_names_of_the_needs_are_the_five_words() {
+        let names: Vec<&str> = [
+            Needs::Nothing,
+            Needs::Session,
+            Needs::Reader(Where::Asset),
+            Needs::Writer(Where::Slug),
+            Needs::Administrator,
+        ]
+        .into_iter()
+        .map(Needs::name)
+        .collect();
+        assert_eq!(names, ["nothing", "session", "reader", "writer", "administrator"]);
+    }
+
+    #[test]
+    fn without_accounts_everyone_is_open_whatever_they_carry() {
+        let auth = auth(vec![], false);
+        let made_up = format!("{}={}", auth.cookie_name(), "a".repeat(64));
+        for headers in [HeaderMap::new(), session(&auth, 1), cookies(&[&made_up])] {
+            assert!(matches!(auth.identify(&headers), Some(Identity::Open)));
+        }
+    }
+
+    #[test]
+    fn with_accounts_only_a_valid_session_of_an_enabled_account_is_someone() {
+        let mut disabled = account(2, Role::Member, &[]);
+        disabled.disabled = true;
+        let auth = auth(vec![account(1, Role::Administrator, &[]), disabled], false);
+        assert_eq!(of(auth.identify(&session(&auth, 1))), Some(AccountId::from_u128(1)));
+        assert!(auth.identify(&session(&auth, 2)).is_none(), "a disabled account");
+        assert!(auth.identify(&session(&auth, 3)).is_none(), "an account not in the document");
+        let made_up = format!("{}={}", auth.cookie_name(), "a".repeat(64));
+        assert!(auth.identify(&cookies(&[&made_up])).is_none(), "a made-up token");
+        assert!(auth.identify(&HeaderMap::new()).is_none(), "no cookie");
+    }
+
+    #[test]
+    fn an_account_removed_from_the_document_loses_its_session() {
+        let auth = auth(
+            vec![account(1, Role::Administrator, &[]), account(2, Role::Member, &[])],
+            false,
+        );
+        let headers = session(&auth, 2);
+        assert!(of(auth.identify(&headers)).is_some());
+        auth.replace(doc(vec![account(1, Role::Administrator, &[])]));
+        assert!(auth.identify(&headers).is_none());
+    }
+
+    #[test]
+    fn with_no_login_a_session_is_its_account_and_anything_else_is_open() {
+        let mut disabled = account(2, Role::Member, &[]);
+        disabled.disabled = true;
+        let auth = auth(vec![account(1, Role::Administrator, &[]), disabled], true);
+        assert!(auth.no_login());
+        assert_eq!(of(auth.identify(&session(&auth, 1))), Some(AccountId::from_u128(1)));
+        let made_up = format!("{}={}", auth.cookie_name(), "a".repeat(64));
+        for headers in [session(&auth, 2), session(&auth, 3), cookies(&[&made_up]), HeaderMap::new()] {
+            assert!(matches!(auth.identify(&headers), Some(Identity::Open)));
+        }
+    }
+
+    #[test]
+    fn the_token_is_the_value_of_the_cookie_named_for_this_port() {
+        let auth = auth(vec![], false);
+        assert_eq!(auth.cookie_name(), "fotela_session_8470");
+        assert_eq!(auth.libraries().len(), 2);
+        let several = cookies(&["theme=dark; fotela_session_8470=abc ;other=1"]);
+        assert_eq!(auth.token(&several), Some("abc"));
+        let other_port = cookies(&["fotela_session_8471=abc; fotela_session_84700=def"]);
+        assert_eq!(auth.token(&other_port), None);
+        let two_headers = cookies(&["theme=dark", "fotela_session_8470=second"]);
+        assert_eq!(auth.token(&two_headers), Some("second"));
+        let first_wins = cookies(&["fotela_session_8470=one; fotela_session_8470=two"]);
+        assert_eq!(auth.token(&first_wins), Some("one"));
+        assert_eq!(auth.token(&HeaderMap::new()), None);
+        assert_eq!(auth.token(&cookies(&["fotela_session_8470="])), Some(""));
+    }
+
+    #[test]
+    fn a_cookie_header_that_is_not_text_is_skipped() {
+        let auth = auth(vec![], false);
+        let mut headers = HeaderMap::new();
+        headers.append(header::COOKIE, HeaderValue::from_bytes(b"fotela_session_8470=\xff").unwrap());
+        headers.append(header::COOKIE, HeaderValue::from_static("fotela_session_8470=later"));
+        assert_eq!(auth.token(&headers), Some("later"));
+    }
+
+    /// A well-formed device token, different for each `n`.
+    fn device_token(n: u128) -> String {
+        format!("fd1_{n:064x}")
+    }
+
+    /// A device of account `account`, numbered `n`, whose token is `token`.
+    fn device(n: u128, account: u128, token: &str) -> Device {
+        Device {
+            device_id: DeviceId::from_u128(n),
+            account_id: AccountId::from_u128(account),
+            name: format!("Phone {n}"),
+            token: device_token_hash(token),
+            created: Timestamp::from_unix_seconds(0),
+            extra: BTreeMap::new(),
+        }
+    }
+
+    fn with_devices(accounts: Vec<Account>, devices: Vec<Device>) -> AccountsDoc {
+        AccountsDoc {
+            accounts,
+            devices,
+            ..AccountsDoc::empty()
+        }
+    }
+
+    fn authorization(values: &[&[u8]]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(header::AUTHORIZATION, HeaderValue::from_bytes(value).unwrap());
+        }
+        headers
+    }
+
+    fn bearer(token: &str) -> HeaderMap {
+        authorization(&[format!("Bearer {token}").as_bytes()])
+    }
+
+    #[test]
+    fn a_bearer_token_of_an_enabled_accounts_device_is_that_account() {
+        let auth = auth(vec![], false);
+        auth.replace(with_devices(
+            vec![account(1, Role::Administrator, &[]), account(2, Role::Member, &[])],
+            vec![device(10, 1, &device_token(1)), device(20, 2, &device_token(2))],
+        ));
+        assert_eq!(of(auth.device(&device_token(2))), Some(AccountId::from_u128(2)));
+        assert_eq!(of(auth.identify(&bearer(&device_token(1)))), Some(AccountId::from_u128(1)));
+        assert_eq!(of(auth.identify(&bearer(&device_token(2)))), Some(AccountId::from_u128(2)));
+    }
+
+    #[test]
+    fn a_bearer_token_is_never_open_also_with_no_login_and_also_without_accounts() {
+        let unknown = device_token(9);
+        let cases = [
+            ("no accounts", auth(vec![], false)),
+            ("no accounts, no login", auth(vec![], true)),
+            ("accounts", auth(vec![account(1, Role::Administrator, &[])], false)),
+            ("accounts, no login", auth(vec![account(1, Role::Administrator, &[])], true)),
+        ];
+        let mut seen = 0;
+        for (what, auth) in &cases {
+            for token in [unknown.as_str(), "", "fd1_", "not a token"] {
+                assert!(auth.identify(&bearer(token)).is_none(), "{what}: {token:?}");
+                assert!(auth.device(token).is_none(), "{what}: {token:?}");
+                seen += 1;
+            }
+            // Nor is the scheme with nothing after it, as it arrives.
+            assert!(auth.identify(&authorization(&[b"Bearer"])).is_none(), "{what}: bare");
+            // Two tokens are no one either.
+            let two = authorization(&[format!("Bearer {unknown}").as_bytes(), b"Bearer x"]);
+            assert!(auth.identify(&two).is_none(), "{what}: two");
+            // The control: without a token the same server is open.
+            if *what != "accounts" {
+                assert!(matches!(auth.identify(&HeaderMap::new()), Some(Identity::Open)), "{what}");
+            }
+        }
+        assert_eq!(seen, 4 * 4);
+    }
+
+    #[test]
+    fn a_token_of_a_disabled_or_missing_account_is_no_one() {
+        let mut disabled = account(2, Role::Member, &[]);
+        disabled.disabled = true;
+        let auth = auth(vec![], false);
+        auth.replace(with_devices(
+            vec![account(1, Role::Administrator, &[]), disabled],
+            vec![device(20, 2, &device_token(2)), device(30, 3, &device_token(3))],
+        ));
+        assert!(auth.identify(&bearer(&device_token(2))).is_none(), "a disabled account");
+        assert!(
+            auth.identify(&bearer(&device_token(3))).is_none(),
+            "an account not in the document"
+        );
+        assert_eq!(auth.last_used(&DeviceId::from_u128(20)), None);
+        assert_eq!(auth.last_used(&DeviceId::from_u128(30)), None);
+    }
+
+    #[test]
+    fn a_token_that_does_not_look_like_one_is_no_one_and_is_not_looked_up() {
+        // Devices whose stored hashes are of strings that are not tokens: were
+        // they hashed and looked up, they would be found.
+        let wrong = [
+            "fd1_short".to_owned(),
+            format!("fd2_{}", "a".repeat(64)),
+            format!("fd1_{}", "a".repeat(65)),
+            format!("fd1_{}", "a".repeat(63)),
+            format!("FD1_{}", "a".repeat(64)),
+            "a".repeat(68),
+        ];
+        let auth = auth(vec![], false);
+        auth.replace(with_devices(
+            vec![account(1, Role::Administrator, &[])],
+            wrong.iter().enumerate().map(|(i, t)| device(10 + i as u128, 1, t)).collect(),
+        ));
+        for (i, token) in wrong.iter().enumerate() {
+            assert!(auth.device(token).is_none(), "{token:?}");
+            assert!(auth.identify(&bearer(token)).is_none(), "{token:?}");
+            assert_eq!(auth.last_used(&DeviceId::from_u128(10 + i as u128)), None);
+        }
+        assert_eq!(wrong.len(), 6);
+    }
+
+    #[test]
+    fn the_scheme_is_matched_without_regard_to_case_and_the_token_is_trimmed() {
+        let auth = auth(vec![], false);
+        let token = device_token(1);
+        let mut cases = 0;
+        for value in [
+            format!("Bearer {token}"),
+            format!("bearer {token}"),
+            format!("BEARER {token}"),
+            format!("bEaReR {token}"),
+            format!("Bearer    {token}"),
+            format!("Bearer {token}   "),
+            format!("bearer   {token}  "),
+            format!("Bearer\t{token}\t"),
+        ] {
+            assert_eq!(
+                auth.carried(&authorization(&[value.as_bytes()])),
+                Carried::Token(&token),
+                "{value:?}"
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 8);
+        // The scheme with nothing after it, as the HTTP parser delivers `Bearer `:
+        // an empty token, which is no one, not no token.
+        for value in [b"Bearer".as_slice(), b"bearer", b"BEARER  ", b"Bearer \t "] {
+            let headers = authorization(&[value]);
+            assert_eq!(auth.carried(&headers), Carried::Token(""), "{value:?}");
+            assert!(auth.identify(&headers).is_none(), "{value:?}");
+        }
+        auth.replace(with_devices(
+            vec![account(1, Role::Administrator, &[])],
+            vec![device(10, 1, &token)],
+        ));
+        let spaced = authorization(&[format!("BEARER   {token} ").as_bytes()]);
+        assert_eq!(of(auth.identify(&spaced)), Some(AccountId::from_u128(1)));
+    }
+
+    #[test]
+    fn another_scheme_and_a_header_that_is_not_text_are_not_tokens() {
+        let auth = auth(vec![], false);
+        let token = device_token(1);
+        let mut not_text = b"Bearer fd1_".to_vec();
+        not_text.extend_from_slice(&[0xff; 64]);
+        for value in [
+            b"Basic YW5uYTpzZWNyZXQ=".as_slice(),
+            format!("Token {token}").as_bytes(),
+            format!("Bearer{token}").as_bytes(),
+            format!("Bearers {token}").as_bytes(),
+            b"Bear",
+            b"",
+            &not_text,
+        ] {
+            assert_eq!(
+                auth.carried(&authorization(&[value])),
+                Carried::NoToken,
+                "{}",
+                String::from_utf8_lossy(value)
+            );
+        }
+        assert_eq!(auth.carried(&HeaderMap::new()), Carried::NoToken);
+        // So a proxy's own password leaves the request as it was: open here.
+        let basic = authorization(&[b"Basic YW5uYTpzZWNyZXQ="]);
+        assert!(matches!(auth.identify(&basic), Some(Identity::Open)));
+    }
+
+    #[test]
+    fn two_bearer_headers_are_several_and_a_basic_beside_a_bearer_is_one() {
+        let auth = auth(vec![], false);
+        let (one, two) = (device_token(1), device_token(2));
+        let several = authorization(&[format!("Bearer {one}").as_bytes(), format!("bearer {two}").as_bytes()]);
+        assert_eq!(auth.carried(&several), Carried::Several);
+        let same_twice = authorization(&[format!("Bearer {one}").as_bytes(), format!("Bearer {one}").as_bytes()]);
+        assert_eq!(auth.carried(&same_twice), Carried::Several);
+        let basic_first = authorization(&[b"Basic YW5uYTpzZWNyZXQ=", format!("Bearer {one}").as_bytes()]);
+        assert_eq!(auth.carried(&basic_first), Carried::Token(&one));
+        let basic_after = authorization(&[format!("Bearer {one}").as_bytes(), b"Basic YW5uYTpzZWNyZXQ="]);
+        assert_eq!(auth.carried(&basic_after), Carried::Token(&one));
+        let mut not_text = b"Bearer ".to_vec();
+        not_text.push(0xff);
+        let beside_not_text = authorization(&[&not_text, format!("Bearer {one}").as_bytes()]);
+        assert_eq!(auth.carried(&beside_not_text), Carried::Token(&one));
+    }
+
+    #[test]
+    fn a_device_dropped_from_the_document_stops_working_at_once() {
+        let auth = auth(vec![], false);
+        let admin = account(1, Role::Administrator, &[]);
+        auth.replace(with_devices(
+            vec![admin.clone()],
+            vec![device(10, 1, &device_token(1)), device(11, 1, &device_token(2))],
+        ));
+        assert!(of(auth.identify(&bearer(&device_token(1)))).is_some());
+        auth.replace(with_devices(vec![admin], vec![device(11, 1, &device_token(2))]));
+        assert!(auth.identify(&bearer(&device_token(1))).is_none());
+        assert!(of(auth.identify(&bearer(&device_token(2)))).is_some(), "the other device");
+    }
+
+    #[test]
+    fn a_device_is_marked_used_when_its_token_is_and_not_before() {
+        let auth = auth(vec![], false);
+        auth.replace(with_devices(
+            vec![account(1, Role::Administrator, &[])],
+            vec![device(10, 1, &device_token(1)), device(11, 1, &device_token(2))],
+        ));
+        let (used, unused) = (DeviceId::from_u128(10), DeviceId::from_u128(11));
+        assert_eq!(auth.last_used(&used), None);
+        // Failed attempts and other ways in do not count.
+        assert!(auth.identify(&bearer(&device_token(3))).is_none());
+        assert!(of(auth.identify(&session(&auth, 1))).is_some());
+        assert_eq!(auth.last_used(&used), None);
+        let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        assert!(of(auth.identify(&bearer(&device_token(1)))).is_some());
+        let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let seen = auth.last_used(&used).expect("marked").unix_seconds();
+        assert!((before..=after).contains(&seen), "{before} <= {seen} <= {after}");
+        assert_eq!(auth.last_used(&unused), None, "only the device whose token was used");
+    }
+
+    #[test]
+    fn the_two_kinds_of_route_are_named_page_and_page_or_device() {
+        assert_eq!(From::Page.name(), "page");
+        assert_eq!(From::PageOrDevice.name(), "page or device");
+    }
+
+    #[test]
+    fn a_library_is_found_by_its_slug() {
+        let auth = auth(vec![], false);
+        assert_eq!(auth.library("trips").map(|l| l.library_id.clone()), Some(library_id(2)));
+        assert!(auth.library("nowhere").is_none());
+    }
+}

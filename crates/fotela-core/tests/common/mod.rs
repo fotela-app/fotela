@@ -1,0 +1,225 @@
+//! Shared test scaffolding: a deterministic environment and a sandbox with a
+//! data directory and a source directory.
+#![allow(dead_code)]
+
+use fotela_core::{Clock, Env, IdSource, Instance, Tuning};
+use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
+use fotela_protocol::Timestamp;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+
+/// 2026-11-25T08:00:00Z, then one second later on every reading.
+pub struct TickClock(AtomicI64);
+
+impl Clock for TickClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_seconds(self.0.fetch_add(1, Ordering::SeqCst))
+    }
+}
+
+pub struct CounterIds(u128);
+
+impl IdSource for CounterIds {
+    fn next(&mut self) -> u128 {
+        self.0 += 1;
+        self.0
+    }
+}
+
+/// A deterministic environment. `salt` keeps ids of different instances apart.
+pub fn env(salt: u128) -> Env {
+    Env {
+        clock: Box::new(TickClock(AtomicI64::new(1_795_593_600))),
+        ids: std::sync::Mutex::new(Box::new(CounterIds(salt << 64))),
+        tuning: Tuning {
+            batch_files: 4,
+            workers: 3,
+            segment_max_records: 5,
+            op_window: 12,
+            durable: false,
+            password_memory_kib: 64,
+            password_passes: 1,
+            ..Tuning::default()
+        },
+        ..Env::default()
+    }
+}
+
+pub struct Sandbox {
+    pub dir: tempfile::TempDir,
+    opens: std::cell::Cell<u128>,
+}
+
+impl Sandbox {
+    /// An initialised data directory with one library, `family`.
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let this = Self {
+            dir,
+            opens: std::cell::Cell::new(1),
+        };
+        Instance::init(&this.data(), &env(0)).unwrap();
+        this.open().create_library("family", Some("Family")).unwrap();
+        std::fs::create_dir_all(this.src()).unwrap();
+        this
+    }
+    /// The same, plus an external library `shared` on the (empty) folder
+    /// [`Sandbox::external`].
+    pub fn with_external() -> Self {
+        let this = Self::new();
+        std::fs::create_dir_all(this.external()).unwrap();
+        this.open()
+            .create_external_library("shared", Some("Shared"), &this.external())
+            .unwrap();
+        this
+    }
+    pub fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+    /// A folder of the user's photos, outside the data directory.
+    pub fn external(&self) -> PathBuf {
+        self.dir.path().join("photos")
+    }
+    pub fn src(&self) -> PathBuf {
+        self.dir.path().join("src")
+    }
+    /// Open for writing. Every call gets a fresh id range, as a new process
+    /// would, while staying deterministic.
+    pub fn open(&self) -> Instance {
+        let n = self.opens.get();
+        self.opens.set(n + 1);
+        Instance::open(&self.data(), env(n)).unwrap()
+    }
+    pub fn open_read_only(&self) -> Instance {
+        Instance::open_read_only(&self.data(), env(999)).unwrap()
+    }
+    pub fn write(&self, rel: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.src().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+    pub fn originals(&self) -> Vec<String> {
+        list(&self.data().join("originals/family"))
+    }
+    pub fn sidecars(&self) -> Vec<String> {
+        list(&self.data().join("meta/family/assets"))
+    }
+    pub fn asset_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .sidecars()
+            .iter()
+            .map(|rel| {
+                let text = std::fs::read_to_string(self.data().join("meta/family/assets").join(rel)).unwrap();
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                v["asset_id"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        ids.sort();
+        ids
+    }
+    /// The assets a merge would accept, going by the sidecars: pictures
+    /// without a video half, and assets that are one video file.
+    pub fn merge_candidates(&self) -> (Vec<String>, Vec<String>) {
+        let (mut pictures, mut videos) = (Vec::new(), Vec::new());
+        for rel in self.sidecars() {
+            let text = std::fs::read_to_string(self.data().join("meta/family/assets").join(rel)).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let Some(blobs) = v["blobs"].as_array() else { continue };
+            let id = v["asset_id"].as_str().unwrap().to_owned();
+            let mime = |b: &serde_json::Value| b["mime"].as_str().unwrap_or_default().to_owned();
+            let primary = blobs.iter().find(|b| b["role"] == "primary").map(mime).unwrap_or_default();
+            if primary.starts_with("image/") && blobs.iter().all(|b| b["role"] != "live_video") {
+                pictures.push(id);
+            } else if primary.starts_with("video/") && blobs.len() == 1 {
+                videos.push(id);
+            }
+        }
+        (pictures, videos)
+    }
+}
+
+/// Everything below `root`, dot-files and folders included: name, size,
+/// modification time and content. Two of these are equal exactly when a
+/// folder is as it was.
+pub fn folder_snapshot(root: &Path) -> Vec<(String, u64, std::time::SystemTime, Vec<u8>)> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, u64, std::time::SystemTime, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            if meta.is_dir() {
+                out.push((format!("{rel}/"), 0, meta.modified().unwrap(), Vec::new()));
+                walk(&path, root, out);
+            } else {
+                let bytes = if meta.is_file() {
+                    std::fs::read(&path).unwrap()
+                } else {
+                    Vec::new()
+                };
+                out.push((rel, meta.len(), meta.modified().unwrap(), bytes));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+/// Relative paths of all regular, non-hidden files below `root`, sorted.
+pub fn list(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                walk(&path, root, out);
+            } else {
+                out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+/// A dated JPEG, distinct for every `n`.
+pub fn photo(n: u32) -> Vec<u8> {
+    let date = format!("2019:06:{:02} 08:{:02}:{:02}", 1 + n % 28, n / 60 % 60, n % 60);
+    jpeg(&JpegSpec {
+        date_time_original: Some(&date),
+        offset_time_original: Some("+08:00"),
+        make: Some("Apple"),
+        model: Some("iPhone 8"),
+        payload: format!("photo {n}").as_bytes(),
+        ..Default::default()
+    })
+}
+
+pub fn screenshot(n: u32) -> Vec<u8> {
+    png(format!("screenshot {n}").as_bytes())
+}
+
+pub fn live_video(n: u32) -> Vec<u8> {
+    mov(&MovSpec {
+        creationdate: Some("2019-06-12T08:31:00+0800"),
+        duration_ms: 2_800,
+        payload: format!("live {n}").as_bytes(),
+        ..Default::default()
+    })
+}
+
+pub fn long_video(n: u32) -> Vec<u8> {
+    mov(&MovSpec {
+        created_utc: Some(1_560_299_460),
+        duration_ms: 60_000,
+        payload: format!("clip {n}").as_bytes(),
+        ..Default::default()
+    })
+}

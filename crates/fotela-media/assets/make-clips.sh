@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Rebuilds the synthetic video clips in this folder (see README.md).
+# Made on macOS 27.2.1 with Homebrew's ffmpeg 9.1 (libx264, libx265, libvpx).
+# Run from this folder: ./make-clips.sh
+set -euo pipefail
+
+ff() { ffmpeg -hide_banner -loglevel error -y "$@"; }
+plain=(-an -map_metadata -1 -fflags +bitexact -flags:v +bitexact)
+
+# Grey for the first half second, then four quarters: blue top left, red top
+# right, yellow bottom left, green bottom right (the colours of the HEIC and
+# DNG test pictures).
+quarters="r='if(lt(T,0.5),128,if(lt(Y,H/2),if(lt(X,W/2),16,224),if(lt(X,W/2),224,16)))'"
+quarters+=":g='if(lt(T,0.5),128,if(lt(Y,H/2),16,if(lt(X,W/2),224,192)))'"
+quarters+=":b='if(lt(T,0.5),128,if(lt(Y,H/2),if(lt(X,W/2),224,16),16))'"
+
+# The known clip: 64 x 96 upright, stored turned a quarter clockwise as
+# 96 x 64, with a display matrix that turns it back. One keyframe, so a
+# decoder that seeks only to keyframes returns the grey first frame.
+ff -f lavfi -i "nullsrc=s=64x96:r=30:d=3,format=gbrp,geq=$quarters,transpose=1,format=yuv420p" \
+   -c:v libx264 -preset veryslow -crf 18 -g 300 -bf 0 "${plain[@]}" stored.mov
+ff -display_rotation 90 -i stored.mov -c copy -map_metadata -1 -fflags +bitexact quarters-sideways.mov
+rm stored.mov
+
+# One second long: orange from 0.25 s to 0.75 s, grey before and after.
+ff -f lavfi -i "nullsrc=s=64x48:r=30:d=1,format=gbrp,geq=r='if(between(T,0.25,0.75),224,128)':g='128':b='if(between(T,0.25,0.75),16,128)',format=yuv420p" \
+   -c:v libx264 -crf 18 -g 300 -bf 0 "${plain[@]}" one-second.mp4
+
+# Tagged as HLG (BT.2020, ARIB STD-B67) like an HDR phone video; the pixels
+# are the ordinary quarters.
+ff -f lavfi -i "nullsrc=s=64x48:r=30:d=2,format=gbrp,geq=$quarters,format=yuv420p,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc" \
+   -c:v libx264 -crf 18 -g 300 -bf 0 "${plain[@]}" hlg.mp4
+
+# One clip per codec the bundled decoder is built for, 3 s of the quarters.
+ff -f lavfi -i "nullsrc=s=64x48:r=30:d=3,format=gbrp,geq=$quarters,format=yuv420p" \
+   -c:v libx265 -x265-params log-level=error:keyint=300 -crf 18 -tag:v hvc1 "${plain[@]}" hevc.mp4
+ff -f lavfi -i "nullsrc=s=64x48:r=10:d=3,format=gbrp,geq=$quarters,format=yuvj420p" \
+   -c:v mjpeg -q:v 3 "${plain[@]}" mjpeg.avi
+ff -f lavfi -i "nullsrc=s=64x48:r=10:d=3,format=gbrp,geq=$quarters,format=yuv420p" \
+   -c:v mpeg4 -q:v 3 -g 300 "${plain[@]}" mpeg4.avi
+ff -f lavfi -i "nullsrc=s=128x96:r=10:d=3,format=gbrp,geq=$quarters,format=yuv420p" \
+   -c:v h263 -q:v 3 -g 300 "${plain[@]}" h263.3gp
+ff -f lavfi -i "nullsrc=s=64x48:r=10:d=3,format=gbrp,geq=$quarters,format=yuv420p" \
+   -c:v libvpx-vp9 -crf 20 -b:v 0 -g 300 "${plain[@]}" vp9.webm

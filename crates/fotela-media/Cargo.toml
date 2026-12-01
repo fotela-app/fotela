@@ -1,0 +1,25 @@
+[package]
+name = "fotela-media"
+description = "Type sniffing and metadata extraction for fotela."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Builders for small synthetic media files, used by tests across the workspace.
+testkit = []
+
+[dependencies]
+fotela-protocol.workspace = true
+chrono.workspace = true
+image.workspace = true
+infer.workspace = true
+nom-exif.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+fotela-media = { path = ".", features = ["testkit"] }
+tempfile.workspace = true

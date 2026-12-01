@@ -1,0 +1,125 @@
+import { catalogue } from "#catalogue";
+import type { Messages } from "./en/index";
+
+export const language: string = catalogue.language;
+
+type Area = keyof Messages & string;
+type Plural = { readonly other: string };
+type Message = string | Plural;
+type Forms<M> = M extends string ? M : M extends Plural ? M[keyof M & string] : never;
+type Names<S> = S extends `${string}{${infer N}}${infer Rest}` ? N | Names<Rest> : never;
+
+export type MessageKey = { [A in Area]: `${A}.${keyof Messages[A] & string}` }[Area];
+type MessageOf<K extends MessageKey> = K extends `${infer A}.${infer N}`
+  ? A extends Area ? N extends keyof Messages[A] ? Messages[A][N] : never : never
+  : never;
+type Placeholders<K extends MessageKey> =
+  | Names<Forms<MessageOf<K>>>
+  | (MessageOf<K> extends string ? never : "count");
+type Values<P extends string> = { [N in P]: N extends "count" ? number : string | number };
+export type ArgsOf<K extends MessageKey> = [Placeholders<K>] extends [never] ? [] : [values: Values<Placeholders<K>>];
+
+const numberFormat = new Intl.NumberFormat(language);
+const pluralRules = new Intl.PluralRules(language);
+const monthFormat = new Intl.DateTimeFormat(language, { month: "long", year: "numeric", timeZone: "UTC" });
+const momentFormat = new Intl.DateTimeFormat(language, { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
+const dayFormat = new Intl.DateTimeFormat(language, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+const timeFormat = new Intl.DateTimeFormat(language, { timeStyle: "short", timeZone: "UTC" });
+const instantFormat = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
+const coordinateFormat = new Intl.NumberFormat(language, { maximumFractionDigits: 5 });
+const digitsFormat = new Intl.NumberFormat(language, { useGrouping: false });
+const paddedFormat = new Intl.NumberFormat(language, { useGrouping: false, minimumIntegerDigits: 2 });
+const byteFormats = [
+  // Short, English writes "999 byte".
+  new Intl.NumberFormat(language, { style: "unit", unit: "byte", unitDisplay: "long" }),
+  new Intl.NumberFormat(language, { style: "unit", unit: "kilobyte", unitDisplay: "short", maximumFractionDigits: 1 }),
+  new Intl.NumberFormat(language, { style: "unit", unit: "megabyte", unitDisplay: "short", maximumFractionDigits: 1 }),
+  new Intl.NumberFormat(language, { style: "unit", unit: "gigabyte", unitDisplay: "short", maximumFractionDigits: 1 }),
+];
+
+/** The objects the formatters use, so a test can see that they write in UTC. */
+export const formatObjects = { monthFormat, momentFormat, dayFormat, timeFormat, instantFormat } as const;
+
+export function t<K extends MessageKey>(key: K, ...args: ArgsOf<K>): string {
+  const dot = key.indexOf(".");
+  const areaName = key.slice(0, dot);
+  const name = key.slice(dot + 1);
+  const messages = catalogue.messages as unknown as Record<string, Record<string, Message> | undefined>;
+  const area = Object.hasOwn(messages, areaName) ? messages[areaName] : undefined;
+  const message = area !== undefined && Object.hasOwn(area, name) ? area[name] : undefined;
+  if (message === undefined) return key;
+  const values = (args[0] ?? {}) as Record<string, string | number>;
+  let text: string;
+  if (typeof message === "string") text = message;
+  else {
+    const count = values["count"];
+    const form = typeof count === "number" ? pluralRules.select(count) : "other";
+    const forms = message as unknown as Record<string, string | undefined>;
+    text = forms[form] ?? message.other;
+  }
+  return text.replace(/\{(\w+)\}/g, (whole, placeholder: string) => {
+    if (!Object.hasOwn(values, placeholder)) return whole;
+    const value = values[placeholder];
+    return typeof value === "number" ? formatNumber(value) : String(value);
+  });
+}
+
+export function wallClock(captured: string | undefined): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(captured || "");
+  return m ? new Date(Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!, +m[6]!)) : null;
+}
+
+function wall(format: Intl.DateTimeFormat, captured: string): string | null {
+  const date = wallClock(captured);
+  return date === null || Number.isNaN(date.getTime()) ? null : format.format(date);
+}
+
+export const formatMonth = (captured: string): string | null => wall(monthFormat, captured);
+export const formatMoment = (captured: string): string | null => wall(momentFormat, captured);
+export const formatDay = (captured: string): string | null => wall(dayFormat, captured);
+export const formatTime = (captured: string): string | null => wall(timeFormat, captured);
+
+export function formatInstant(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : instantFormat.format(date);
+}
+
+/** Degrees, to about a metre. */
+export function formatCoordinate(degrees: number): string {
+  return coordinateFormat.format(degrees);
+}
+
+export function formatNumber(n: number): string {
+  return numberFormat.format(n);
+}
+
+export function formatDuration(ms: number): string {
+  const s = Number.isFinite(ms) ? Math.max(0, Math.round(ms / 1000)) : 0;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor(s / 60) % 60;
+  const rest = s % 60;
+  return h
+    ? `${digitsFormat.format(h)}:${paddedFormat.format(m)}:${paddedFormat.format(rest)}`
+    : `${digitsFormat.format(Math.floor(s / 60))}:${paddedFormat.format(rest)}`;
+}
+
+export function formatBytes(n: number): string {
+  let value = Number.isFinite(n) ? Math.max(0, n) : 0;
+  let unit = 0;
+  while (value >= 1000 && unit < byteFormats.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
+  return byteFormats[unit]!.format(value);
+}
+
+export function formatOffset(minutes: number): string {
+  if (!Number.isFinite(minutes) || minutes === 0) return "UTC";
+  const sign = minutes < 0 ? "-" : "+";
+  const total = Math.round(Math.abs(minutes));
+  const hours = Math.floor(total / 60);
+  const rest = total % 60;
+  return rest === 0
+    ? `UTC${sign}${formatNumber(hours)}`
+    : `UTC${sign}${formatNumber(hours)}:${paddedFormat.format(rest)}`;
+}

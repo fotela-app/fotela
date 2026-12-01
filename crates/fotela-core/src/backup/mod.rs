@@ -1,0 +1,400 @@
+//! A backup of the data directory into a restic repository in a folder
+//! (design: OpenSpec `backup-local-directory`). Brief 05.
+//!
+//! Setting one up and its cut are quick and run where nothing else writes (the
+//! command line, or the writer thread); the slow part, [`Begun::run`], touches
+//! neither the index nor the [`Instance`] and runs anywhere.
+//!
+//! `backup.json` names the folder and holds the password, so on Unix the store
+//! writes it readable by its owner only.
+
+mod keep;
+mod push;
+mod restore;
+
+use crate::{Error, Instance, Result, io_err};
+use fotela_protocol::backup::{BACKUP_DOC, BACKUP_VERSION, BackupTags, Part};
+use fotela_protocol::{BackupDoc, InstanceId};
+use fotela_store::DocScope;
+pub use fotela_store::backup::Progress;
+use fotela_store::backup::{BackupTool, Repo, ToolError};
+pub use keep::{Backup, Kept, Listed, ListedPart, Listing, Plan, Pruned, Reason, Verified, list, plan, prune, verify};
+pub use push::{Begun, Problem, Report, Step};
+pub use restore::{RestoreOptions, RestoreReport, Watched, restore};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+/// What a person is told about the backup that is set up. Never the password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct View {
+    pub dir: String,
+    pub password: bool,
+    pub external: bool,
+}
+
+enum Near {
+    Own(&'static str),
+    External(String),
+    Watched(String),
+}
+
+/// What a backup folder must keep clear of.
+pub struct FolderRules {
+    clear: Vec<(Near, PathBuf)>,
+}
+
+impl FolderRules {
+    /// The folder as it can be used, or why not: it is a folder, and neither
+    /// is, contains nor lies inside the data directory, the cache, the folder
+    /// of an external library or a watched folder; it is empty, or holds a
+    /// repository. It is never created. What a repository holds is looked at by
+    /// [`prepare`].
+    pub fn check(&self, dir: &Path) -> Result<PathBuf> {
+        let (canonical, _) = canonical_folder(dir)?;
+        let shown = dir.display();
+        for (near, path) in &self.clear {
+            if overlaps(&canonical, &canonical_or(path)) {
+                return Err(Error::Rejected(match near {
+                    Near::Own(what) => format!("{shown}: the backup folder and {what} must not contain one another"),
+                    Near::External(slug) => format!("{shown} overlaps the folder of the external library {slug}"),
+                    Near::Watched(dir) => format!("{shown} overlaps the watched folder {dir}"),
+                }));
+            }
+        }
+        let names = visible(&canonical).map_err(rejected)?;
+        if !names.is_empty() && !(names.iter().any(|n| n == "config") && names.iter().any(|n| n == "keys")) {
+            return Err(Error::Rejected(format!(
+                "{shown} is not empty and is not a backup repository"
+            )));
+        }
+        Ok(canonical)
+    }
+}
+
+/// What `backup.json` holds, for [`prepare_known`] alone: it has no way to be
+/// shown, so the password in it cannot leave by accident.
+pub struct Recorded {
+    dir: String,
+    repo_id: String,
+    password: Option<String>,
+}
+
+/// The newest backup that has its cut.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Newest {
+    pub backup_id: String,
+    pub time: String,
+    pub complete: bool,
+}
+
+/// `fotela backup status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupStatus {
+    pub dir: String,
+    pub password: bool,
+    pub external: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newest: Option<Newest>,
+    /// Why the folder could not be read, when it could not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+const NO_RESTIC: &str = "this build came without restic, so no backup can be made";
+/// Not part of a repository, and not a reason to call a folder non-empty.
+const IGNORED: [&str; 2] = [".DS_Store", "lost+found"];
+
+pub(crate) fn no_restic() -> Error {
+    Error::Environment(NO_RESTIC.into())
+}
+
+/// What restic's trouble is called, naming the folder and never the password.
+pub(crate) fn tool_error(dir: &str, e: ToolError) -> Error {
+    match e {
+        ToolError::Stopped => Error::Environment("the backup was stopped".into()),
+        e => Error::Environment(format!("backup folder {dir}: {e}")),
+    }
+}
+
+fn rejected(e: impl std::fmt::Display) -> Error {
+    Error::Rejected(e.to_string())
+}
+
+/// Whether one path equals, contains or lies inside the other.
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+fn canonical_or(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// What is in the folder besides what is ignored.
+fn visible(dir: &Path) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(io_err(dir))? {
+        let name = entry.map_err(io_err(dir))?.file_name().to_string_lossy().into_owned();
+        if !IGNORED.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn canonical_folder(dir: &Path) -> Result<(PathBuf, String)> {
+    let shown = dir.display();
+    let canonical = match std::fs::canonicalize(dir) {
+        Ok(path) if path.is_dir() => path,
+        _ => return Err(Error::Rejected(format!("{shown}: not a folder that can be read"))),
+    };
+    let Some(text) = canonical.to_str().map(str::to_owned) else {
+        return Err(Error::Rejected(format!("{shown}: the folder's path is not valid UTF-8")));
+    };
+    Ok((canonical, text))
+}
+
+impl Instance {
+    pub(crate) fn backup_doc(&self) -> Result<Option<BackupDoc>> {
+        let Some(bytes) = self.meta().get_doc(&DocScope::Instance, BACKUP_DOC)? else {
+            return Ok(None);
+        };
+        BackupDoc::parse(&bytes)
+            .map(Some)
+            .map_err(|e| Error::Damaged(format!("{BACKUP_DOC} cannot be read: {e}")))
+    }
+
+    /// Where this data directory is backed up, if anywhere. Works on a read-only instance.
+    pub fn backup(&self) -> Result<Option<View>> {
+        Ok(self.backup_doc()?.map(|doc| View {
+            dir: doc.dir,
+            password: doc.password.is_some(),
+            external: doc.external,
+        }))
+    }
+
+    /// The id of this data directory, which its backups are tagged with.
+    pub fn backup_instance(&self) -> InstanceId {
+        self.doc.instance_id.clone()
+    }
+
+    /// What `backup.json` holds, to be handed to [`prepare_known`].
+    pub fn backup_recorded(&self) -> Result<Option<Recorded>> {
+        Ok(self.backup_doc()?.map(|doc| Recorded {
+            dir: doc.dir,
+            repo_id: doc.repo_id,
+            password: doc.password,
+        }))
+    }
+
+    /// The folder as it can be used, or why not: see [`FolderRules::check`].
+    pub fn backup_check_folder(&self, dir: &Path) -> Result<PathBuf> {
+        self.backup_folder_rules()?.check(dir)
+    }
+
+    /// What a backup folder must keep clear of, to be checked elsewhere: looking
+    /// at a folder on a share that hangs must not hold the writer up.
+    pub fn backup_folder_rules(&self) -> Result<FolderRules> {
+        let mut clear = vec![
+            (Near::Own("the data directory"), self.root.clone()),
+            (Near::Own("the cache folder"), self.cache_dir.clone()),
+        ];
+        if let Some(cache) = &self.env.storage.cache_root {
+            clear.push((Near::Own("the cache folder"), cache.clone()));
+        }
+        for lib in self.libraries() {
+            if let Some(root) = &lib.external_root {
+                clear.push((Near::External(lib.slug.to_string()), PathBuf::from(root)));
+            }
+        }
+        for watched in self.watch_folders().map_err(rejected)? {
+            clear.push((Near::Watched(watched.dir.clone()), PathBuf::from(watched.dir)));
+        }
+        Ok(FolderRules { clear })
+    }
+
+    /// Write `backup.json`; on Unix only its owner can read it.
+    pub fn backup_record(&self, doc: &BackupDoc) -> Result<()> {
+        self.writable().map_err(rejected)?;
+        if doc.v != BACKUP_VERSION {
+            return Err(Error::Rejected(format!("{BACKUP_DOC}: version {} is not known", doc.v)));
+        }
+        if !Path::new(&doc.dir).is_absolute() {
+            return Err(Error::Rejected("the backup folder must be given as an absolute path".into()));
+        }
+        self.meta().put_doc(&DocScope::Instance, BACKUP_DOC, &doc.to_bytes())?;
+        Ok(())
+    }
+
+    /// Stop backing up; the backup in the folder stays. `false` when none was set up.
+    pub fn backup_unset(&self) -> Result<bool> {
+        self.writable().map_err(rejected)?;
+        if self.meta().get_doc(&DocScope::Instance, BACKUP_DOC)?.is_none() {
+            return Ok(false);
+        }
+        self.meta().delete_doc(&DocScope::Instance, BACKUP_DOC)?;
+        Ok(true)
+    }
+
+    /// The backup that is set up, if any, for looking at on another thread.
+    pub fn backup_target(&self) -> Result<Option<Target>> {
+        Ok(self.backup_doc()?.map(|doc| Target {
+            tool_dir: self.env.storage.backup_tool.clone(),
+            instance: self.doc.instance_id.clone(),
+            doc,
+        }))
+    }
+
+    /// The backup that is set up and the newest backup in it.
+    pub fn backup_status(&self) -> Result<Option<BackupStatus>> {
+        let Some(doc) = self.backup_doc()? else {
+            return Ok(None);
+        };
+        let mut status = BackupStatus {
+            dir: doc.dir.clone(),
+            password: doc.password.is_some(),
+            external: doc.external,
+            newest: None,
+            problem: None,
+        };
+        let instance = &self.doc.instance_id;
+        match newest(self.env.storage.backup_tool.as_deref(), instance, &doc) {
+            Ok(found) => status.newest = found,
+            Err(e) => status.problem = Some(e.to_string()),
+        }
+        Ok(Some(status))
+    }
+}
+
+/// The snapshots of this instance, oldest first, with their tags.
+pub(crate) fn own_snapshots(
+    repo: &Repo,
+    dir: &str,
+    instance: &InstanceId,
+) -> Result<Vec<(fotela_store::backup::Snapshot, BackupTags)>> {
+    let all = repo.snapshots().map_err(|e| tool_error(dir, e))?;
+    Ok(all
+        .into_iter()
+        .filter_map(|s| {
+            let tags = BackupTags::parse(&s.tags)?;
+            (&tags.instance == instance).then_some((s, tags))
+        })
+        .collect())
+}
+
+/// A time restic wrote, as fotela writes times; as it is when it cannot be read.
+fn utc(time: &str) -> String {
+    match time.parse::<jiff::Timestamp>() {
+        Ok(t) => fotela_protocol::Timestamp::from_unix_seconds(t.as_second()).to_string(),
+        Err(_) => time.to_owned(),
+    }
+}
+
+/// What restic this build came with, for a person; `None` without one.
+pub fn included(tool_dir: Option<&Path>) -> Option<String> {
+    BackupTool::find(tool_dir).map(|t| t.describe())
+}
+
+/// The backup that is set up, for looking at without the instance.
+#[derive(Clone)]
+pub struct Target {
+    tool_dir: Option<PathBuf>,
+    instance: InstanceId,
+    doc: BackupDoc,
+}
+
+impl Target {
+    /// The newest backup in the folder. Runs restic, and waits as long as the folder does.
+    pub fn newest(&self) -> Result<Option<Newest>> {
+        newest(self.tool_dir.as_deref(), &self.instance, &self.doc)
+    }
+}
+
+fn newest(tool_dir: Option<&Path>, instance: &InstanceId, doc: &BackupDoc) -> Result<Option<Newest>> {
+    let tool = BackupTool::find(tool_dir).ok_or_else(no_restic)?;
+    let repo = Repo::new(tool, Path::new(&doc.dir), doc.password.as_deref());
+    let id = repo.id().map_err(|e| tool_error(&doc.dir, e))?;
+    if id != doc.repo_id {
+        return Err(Error::Environment(format!(
+            "backup folder {}: it holds another repository than the one fotela set up",
+            doc.dir
+        )));
+    }
+    Ok(own_snapshots(&repo, &doc.dir, instance)?
+        .into_iter()
+        .filter(|(_, t)| t.part == Part::Cut)
+        .max_by(|a, b| a.1.backup.cmp(&b.1.backup))
+        .map(|(s, t)| Newest {
+            backup_id: t.backup,
+            time: utc(&s.time),
+            complete: t.complete == Some(true),
+        }))
+}
+
+/// Off the writer thread: open the repository in the folder, or make one in an
+/// empty folder. A repository without snapshots is taken only when `recorded`
+/// (what `backup.json` holds, if anything) names its id. Without a `password`,
+/// the recorded one is used for the recorded folder, when a repository is
+/// already there; it is never used for another folder.
+pub fn prepare_known(
+    env_tool: Option<&Path>,
+    instance: &InstanceId,
+    dir: &Path,
+    password: Option<&str>,
+    external: bool,
+    recorded: Option<&Recorded>,
+) -> Result<BackupDoc> {
+    let tool = BackupTool::find(env_tool).ok_or_else(no_restic)?;
+    let (canonical, text) = canonical_folder(dir)?;
+    let empty = visible(&canonical)?.is_empty();
+    let kept = recorded
+        .filter(|r| !empty && r.dir == text)
+        .and_then(|r| r.password.as_deref());
+    let password = password.filter(|p| !p.is_empty()).or(kept);
+    let repo = Repo::new(tool, &canonical, password);
+    let repo_id = if empty {
+        repo.init().map_err(|e| tool_error(&text, e))?
+    } else {
+        let id = repo.id().map_err(|e| match e {
+            // About what was asked for, unlike the other ways restic fails.
+            ToolError::WrongPassword if password.is_none() => {
+                Error::Rejected("this backup has a password, and none was given".into())
+            }
+            ToolError::WrongPassword => Error::Rejected("the backup password is wrong".into()),
+            e => tool_error(&text, e),
+        })?;
+        let snapshots = repo.snapshots().map_err(|e| tool_error(&text, e))?;
+        for snapshot in &snapshots {
+            if !BackupTags::parse(&snapshot.tags).is_some_and(|t| &t.instance == instance) {
+                return Err(Error::Rejected(format!(
+                    "{text} holds a backup that is not of this data directory, so fotela will not write into it"
+                )));
+            }
+        }
+        if snapshots.is_empty() && recorded.is_none_or(|r| r.repo_id != id) {
+            return Err(Error::Rejected(format!(
+                "{text} holds a backup repository without a backup in it, so fotela cannot tell whose it is; if it is from an interrupted set-up, empty the folder"
+            )));
+        }
+        id
+    };
+    Ok(BackupDoc {
+        v: BACKUP_VERSION,
+        dir: text,
+        repo_id,
+        external,
+        password: password.map(str::to_owned),
+        extra: Default::default(),
+    })
+}
+
+/// [`prepare_known`] for a folder nothing is recorded about.
+pub fn prepare(
+    env_tool: Option<&Path>,
+    instance: &InstanceId,
+    dir: &Path,
+    password: Option<&str>,
+    external: bool,
+) -> Result<BackupDoc> {
+    prepare_known(env_tool, instance, dir, password, external, None)
+}

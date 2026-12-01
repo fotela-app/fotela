@@ -1,0 +1,27 @@
+[package]
+name = "fotela-store"
+description = "Storage layer of fotela: BlobStore / MetaStore and the plaintext implementation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Exposes the black-box conformance suite so other implementations can run it.
+conformance = []
+
+[dependencies]
+fotela-protocol.workspace = true
+blake3.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+walkdir.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# Turns the conformance suite on for this crate's own integration tests.
+fotela-store = { path = ".", features = ["conformance"] }

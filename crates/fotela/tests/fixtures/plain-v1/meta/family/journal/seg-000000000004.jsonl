@@ -1,0 +1,4 @@
+{"type":"segment","v":1,"first_seq":4,"prev":{"name":"seg-000000000001.jsonl","records":3,"last_seq":3,"blake3":"4ba149507ca96ec4c9dd0f8053d4491534a294d8cc16058d1e0dc08828d492ca"}}
+{"v":1,"seq":4,"ts":"2026-11-28T07:29:58Z","actor":"user:local","op_id":"01M8GGZ4B75DKS6WE0MAM0E1KK","op":"favorite.set","args":{"assets":["01M8GGZ49XFHD6ANRABGW1P7RP"],"value":true}}
+{"v":1,"seq":5,"ts":"2026-11-28T07:29:58Z","actor":"user:local","op_id":"01M8GGZ4BEVXJBR5CHEQSG394M","op":"field.set","args":{"asset":"01M8GGZ49XFHD6ANRABGW1P7RP","name":"title","value":"First"}}
+{"v":1,"seq":6,"ts":"2026-11-28T07:29:58Z","actor":"user:local","op_id":"01M8GGZ4BMGBBPMK695XZKYPCZ","op":"field.set","args":{"asset":"01M8GGZ49XFHD6ANRABGW1P7RP","name":"description","value":"Été à la plage"}}

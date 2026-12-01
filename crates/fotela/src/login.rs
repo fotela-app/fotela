@@ -1,0 +1,480 @@
+//! Logging in and out, the first administrator, changing one's own password.
+//!
+//! Every password hash and every password check runs on a blocking thread,
+//! never on the writer thread or an async worker, and only while holding one
+//! of the two `hashing` permits: a hash takes tens of megabytes and tens of
+//! milliseconds, and a flood of attempts must queue rather than exhaust the
+//! machine. Guessing is slowed by the [`Throttle`], per address and login name.
+
+use crate::auth::Identity;
+use crate::interim::Peer;
+use crate::serve::{App, Failure, fail_stop, only_keys};
+use crate::throttle::{Limits, Throttle, Verdict};
+use axum::Extension;
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, State};
+use axum::http::header::{self, HeaderValue};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use fotela_core::accounts::{self, AccountChange, NewAccount, PasswordCost, Refusal, check_login, check_name, check_password};
+use fotela_core::{Error, Tuning};
+use fotela_protocol::{Account, AccountId, Role};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// Passwords longer than this are never hashed: no account can have one.
+const MAX_PASSWORD_BYTES: usize = 256;
+
+/// What the dummy hash is made from; checked against when a login name is unknown.
+const DUMMY_PASSWORD: &str = "fotela: no account has this login name";
+
+/// The login routes' own state.
+pub struct Login {
+    pub(crate) throttle: Throttle,
+    /// Two permits: at most two password hashes run at once. Owned permits are
+    /// moved into the blocking task, so a client that goes away does not free
+    /// one while its hash still runs.
+    hashing: Arc<Semaphore>,
+    /// `login_queue` permits: how many requests may wait for a `hashing` permit.
+    waiting: Arc<Semaphore>,
+    cost: PasswordCost,
+    /// A hash of a fixed string, made once at start with `cost`, so that an
+    /// unknown login name costs one verification like a known one.
+    dummy: String,
+    /// The cookie's `Max-Age`: the session idle time, in seconds.
+    max_age_s: u64,
+}
+
+impl Login {
+    pub fn new(tuning: &Tuning) -> fotela_core::Result<Self> {
+        let cost = PasswordCost::from(tuning);
+        Ok(Login {
+            throttle: Throttle::new(Limits::from(tuning)),
+            hashing: Arc::new(Semaphore::new(2)),
+            waiting: Arc::new(Semaphore::new(tuning.login_queue)),
+            cost,
+            dummy: accounts::hash_password(DUMMY_PASSWORD, cost)?,
+            max_age_s: tuning.session_idle_ms / 1000,
+        })
+    }
+}
+
+fn abandoned() -> Failure {
+    Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())
+}
+
+/// The address the throttle counts a request under: the connection's peer, unless the peer is a
+/// trusted proxy that says who it forwards for.
+pub(crate) fn client_addr(app: &App, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
+    let peer_ip = peer.ip().to_canonical();
+    if !app.trusted_proxies.iter().any(|p| p.to_canonical() == peer_ip) {
+        return peer_ip;
+    }
+    // The last entry of the last header is the one the trusted proxy itself appended;
+    // whatever came before it was supplied by the client.
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|text| text.rsplit(',').next())
+        .and_then(|entry| entry.trim().parse::<IpAddr>().ok())
+        .map_or(peer_ip, |forwarded| forwarded.to_canonical())
+}
+
+/// A hashing permit, waiting for one among at most `login_queue` others. `Err`: too many wait already.
+async fn hashing_permit(app: &App) -> Result<OwnedSemaphorePermit, Failure> {
+    // A free permit is taken at once, whatever the queue's size.
+    if let Ok(permit) = app.login.hashing.clone().try_acquire_owned() {
+        return Ok(permit);
+    }
+    let waiting = app.login.waiting.clone().try_acquire_owned().map_err(|_| {
+        Failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many logins are waiting; try again in a moment".into(),
+        )
+    })?;
+    let permit = app.login.hashing.clone().acquire_owned().await.map_err(|_| abandoned())?;
+    drop(waiting);
+    Ok(permit)
+}
+
+/// 503, with how long to wait: a second.
+pub(crate) fn busy() -> Response {
+    let mut response = Failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "too many logins are waiting; try again in a moment".into(),
+    )
+    .into_response();
+    response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(1u64));
+    response
+}
+
+/// A failure as an answer; the 503 of a full queue says when to come back.
+fn answer(failure: Failure) -> Response {
+    let busy = failure.0 == StatusCode::SERVICE_UNAVAILABLE;
+    let mut response = failure.into_response();
+    if busy {
+        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(1u64));
+    }
+    response
+}
+
+/// Hash on a blocking thread, holding one of the two permits. Used by this brief and by brief 09.
+pub(crate) async fn hash(app: &Arc<App>, password: String) -> Result<String, Failure> {
+    let permit = hashing_permit(app).await?;
+    let cost = app.login.cost;
+    let hashed = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        accounts::hash_password(&password, cost)
+    })
+    .await;
+    match hashed {
+        Ok(Ok(phc)) => Ok(phc),
+        Ok(Err(e)) => Err(Failure::from(e)),
+        Err(_) => Err(abandoned()),
+    }
+}
+
+/// The status a refusal is answered with.
+pub(crate) fn refusal(r: &Refusal) -> Failure {
+    let status = match r {
+        Refusal::BadLogin | Refusal::BadName | Refusal::BadPassword | Refusal::NoSuchLibrary(_) | Refusal::BadDeviceName => {
+            StatusCode::BAD_REQUEST
+        }
+        Refusal::NoSuchAccount | Refusal::NoSuchDevice => StatusCode::NOT_FOUND,
+        Refusal::LoginTaken
+        | Refusal::LastAdministrator
+        | Refusal::FirstMustBeAdministrator
+        | Refusal::AccountsExist
+        | Refusal::TooManyDevices => StatusCode::CONFLICT,
+        Refusal::NotVerified => StatusCode::UNAUTHORIZED,
+    };
+    Failure(status, r.to_string())
+}
+
+/// An account as the page sees it: never its hash.
+pub(crate) fn shown(account: &Account) -> serde_json::Value {
+    let role = match account.role {
+        Role::Administrator => "administrator",
+        Role::Member => "member",
+    };
+    serde_json::json!({
+        "account_id": account.account_id.to_string(),
+        "login": account.login,
+        "name": account.name,
+        "role": role,
+    })
+}
+
+/// Read a JSON object with exactly the string fields `keys`, saying what is
+/// wrong with it if anything is.
+pub(crate) fn parse_strings<const N: usize>(body: &[u8], keys: [&str; N]) -> Result<[String; N], String> {
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
+    let object = value.as_object().ok_or("the body is not a JSON object")?;
+    only_keys(object, &keys)?;
+    let mut values = Vec::with_capacity(N);
+    for name in keys {
+        match object.get(name) {
+            Some(serde_json::Value::String(s)) => values.push(s.clone()),
+            Some(_) => return Err(format!("\"{name}\" is not a string")),
+            None => return Err(format!("\"{name}\" is missing")),
+        }
+    }
+    Ok(values.try_into().expect("one value per key"))
+}
+
+pub(crate) fn bad_request(message: String) -> Response {
+    Failure(StatusCode::BAD_REQUEST, message).into_response()
+}
+
+/// 429, with how many seconds to wait, rounded up.
+pub(crate) fn too_many(ms: u64) -> Response {
+    let mut response = Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts; try again later".into()).into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(ms.div_ceil(1000)));
+    response
+}
+
+/// The outcome of one throttled password check.
+pub(crate) enum Attempt {
+    Right(Account),
+    Wrong,
+    Wait {
+        ms: u64,
+    },
+    /// Too many logins wait already; nothing was checked or counted.
+    Busy,
+}
+
+/// Throttle and check `password`: for the account `id` names when there is
+/// one, else for the account whose login name is `login` (ASCII case aside).
+/// `login` is also the throttle's key. Exactly one verification is made when
+/// the throttle lets the attempt through, against the dummy hash when there
+/// is no such account. A failure is counted here, on the blocking thread
+/// right after the verification, so that a client that goes away while it
+/// runs is counted as well; a success is not.
+pub(crate) async fn attempt(
+    app: &Arc<App>,
+    addr: IpAddr,
+    login: String,
+    password: String,
+    id: Option<AccountId>,
+) -> Result<Attempt, Failure> {
+    let throttle = &app.login.throttle;
+    if let Verdict::Wait { ms } = throttle.check(addr, &login, app.auth.now_ms()) {
+        return Ok(Attempt::Wait { ms });
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        throttle.failed(addr, &login, app.auth.now_ms());
+        return Ok(Attempt::Wrong);
+    }
+    // Refused for want of room in the queue: not an attempt, nothing is counted.
+    let permit = match hashing_permit(app).await {
+        Ok(permit) => permit,
+        Err(failure) if failure.0 == StatusCode::SERVICE_UNAVAILABLE => return Ok(Attempt::Busy),
+        Err(failure) => return Err(failure),
+    };
+    // Attempts that queued behind the permit must not all get through.
+    if let Verdict::Wait { ms } = throttle.check(addr, &login, app.auth.now_ms()) {
+        return Ok(Attempt::Wait { ms });
+    }
+    let shared = app.clone();
+    let key = login;
+    let found = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let doc = shared.auth.accounts();
+        let account = match &id {
+            Some(id) => doc.accounts.iter().find(|a| &a.account_id == id),
+            None => {
+                let lower = key.to_ascii_lowercase();
+                doc.accounts.iter().find(|a| a.login.to_ascii_lowercase() == lower)
+            }
+        };
+        let phc = account.map_or(shared.login.dummy.as_str(), |a| a.password.as_str());
+        let right = accounts::verify_password(&password, phc);
+        let found = account.filter(|a| right && !a.disabled).cloned();
+        if found.is_none() {
+            shared.login.throttle.failed(addr, &key, shared.auth.now_ms());
+        }
+        found
+    })
+    .await
+    .map_err(|_| abandoned())?;
+    Ok(found.map_or(Attempt::Wrong, Attempt::Right))
+}
+
+/// A new session for `account`, answered as a successful login.
+fn logged_in(app: &App, account: &Account, secure: bool) -> Response {
+    let token = app.auth.sessions().create(&account.account_id, app.auth.now_ms());
+    session_opened(app, account, &token, secure)
+}
+
+/// Whether the request came from an https page: its one `Origin` header starts with `https://`.
+fn from_https(headers: &HeaderMap) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    match (origins.next(), origins.next()) {
+        (Some(origin), None) => origin
+            .to_str()
+            .is_ok_and(|o| o.get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))),
+        _ => false,
+    }
+}
+
+/// The answer to a successful login whose session is `token`.
+fn session_opened(app: &App, account: &Account, token: &str, secure: bool) -> Response {
+    let cookie = format!(
+        "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
+        app.auth.cookie_name(),
+        app.login.max_age_s,
+        if secure { "; Secure" } else { "" }
+    );
+    (
+        [
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (header::SET_COOKIE, HeaderValue::from_str(&cookie).expect("a cookie is ASCII")),
+        ],
+        Json(serde_json::json!({ "account": shown(account) })),
+    )
+        .into_response()
+}
+
+/// One answer for a wrong password, an unknown login and a disabled account.
+pub(crate) fn wrong_login() -> Response {
+    Failure(StatusCode::UNAUTHORIZED, "wrong login name or password".into()).into_response()
+}
+
+pub(crate) fn no_content(extra: Option<HeaderValue>) -> Response {
+    let mut response = (StatusCode::NO_CONTENT, [(header::CACHE_CONTROL, "no-store")]).into_response();
+    if let Some(cookie) = extra {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    response
+}
+
+/// `POST /api/v1/session` `{"login", "password"}`: log in.
+pub(crate) async fn log_in(
+    State(app): State<Arc<App>>,
+    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let [login, password] = match parse_strings(&body, ["login", "password"]) {
+        Ok(fields) => fields,
+        Err(message) => return bad_request(message),
+    };
+    let addr = client_addr(&app, peer, &headers);
+    match attempt(&app, addr, login.clone(), password, None).await {
+        Ok(Attempt::Right(account)) => {
+            let token = app.auth.sessions().create(&account.account_id, app.auth.now_ms());
+            // The password was checked against the document of a moment ago. A
+            // password change or a disabling written since then has already ended
+            // the account's sessions, but not this one, made after: end it too.
+            let doc = app.auth.accounts();
+            let current = doc.accounts.iter().find(|a| a.account_id == account.account_id);
+            if !current.is_some_and(|a| !a.disabled && a.password == account.password) {
+                app.auth.sessions().end(&token);
+                return wrong_login();
+            }
+            app.login.throttle.succeeded(addr, &login);
+            session_opened(&app, &account, &token, from_https(&headers))
+        }
+        // One answer for a wrong password, an unknown login and a disabled account.
+        Ok(Attempt::Wrong) => wrong_login(),
+        Ok(Attempt::Wait { ms }) => too_many(ms),
+        Ok(Attempt::Busy) => busy(),
+        Err(failure) => answer(failure),
+    }
+}
+
+/// `DELETE /api/v1/session`: end the session the cookie names and clear the cookie.
+pub(crate) async fn log_out(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if let Some(token) = app.auth.token(&headers) {
+        app.auth.sessions().end(token);
+    }
+    let cookie = format!(
+        "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
+        app.auth.cookie_name(),
+        if from_https(&headers) { "; Secure" } else { "" }
+    );
+    no_content(Some(HeaderValue::from_str(&cookie).expect("a cookie is ASCII")))
+}
+
+/// `POST /api/setup` `{"login", "name", "password"}`: the first administrator, while no account exists.
+pub(crate) async fn setup(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+    if !app.auth.accounts().accounts.is_empty() {
+        return refusal(&Refusal::AccountsExist).into_response();
+    }
+    let [login, name, password] = match parse_strings(&body, ["login", "name", "password"]) {
+        Ok(fields) => fields,
+        Err(message) => return bad_request(message),
+    };
+    let checked = check_login(&login).and_then(|login| {
+        check_name(&name)?;
+        check_password(&password)?;
+        Ok(login)
+    });
+    let login = match checked {
+        Ok(login) => login,
+        Err(r) => return refusal(&r).into_response(),
+    };
+    let password_hash = match hash(&app, password).await {
+        Ok(phc) => phc,
+        Err(failure) => return answer(failure),
+    };
+    let new = NewAccount {
+        login,
+        name,
+        role: Role::Administrator,
+        password_hash,
+    };
+    let writer = app.writer.clone();
+    let shared = app.clone();
+    // The document the guard reads is replaced on the writer thread, right
+    // after it was written: in the order the changes were written, and even
+    // when the client goes away while this handler waits.
+    let result = tokio::task::spawn_blocking(move || {
+        writer.run(move |inst| {
+            Ok(inst.account_setup(new)?.map(|(doc, id)| {
+                let account = doc.accounts.iter().find(|a| a.account_id == id).cloned();
+                shared.auth.replace(doc);
+                account
+            }))
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(Ok(Some(account)))) => logged_in(&app, &account, from_https(&headers)),
+        Ok(Ok(Ok(None))) => abandoned().into_response(),
+        Ok(Ok(Err(r))) => refusal(&r).into_response(),
+        Ok(Err(Error::Rejected(message))) => bad_request(message),
+        Ok(Err(e)) => fail_stop(&app, &e).into_response(),
+        Err(_) => abandoned().into_response(),
+    }
+}
+
+/// `POST /api/account/password` `{"current", "new"}`: change one's own
+/// password; every other session of the account ends.
+pub(crate) async fn change_password(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let [current, new] = match parse_strings(&body, ["current", "new"]) {
+        Ok(fields) => fields,
+        Err(message) => return bad_request(message),
+    };
+    let Identity::Account(account) = identity else {
+        return bad_request("log in to change a password".into());
+    };
+    let id = account.account_id.clone();
+    let addr = client_addr(&app, peer, &headers);
+    match attempt(&app, addr, account.login.clone(), current, Some(id.clone())).await {
+        // The current password proves who asks, as a login does: the failures counted
+        // for this address and login name are forgotten.
+        Ok(Attempt::Right(_)) => app.login.throttle.succeeded(addr, &account.login),
+        Ok(Attempt::Wrong) => {
+            return Failure(StatusCode::FORBIDDEN, "the current password is wrong".into()).into_response();
+        }
+        Ok(Attempt::Wait { ms }) => return too_many(ms),
+        Ok(Attempt::Busy) => return busy(),
+        Err(failure) => return answer(failure),
+    }
+    if let Err(r) = check_password(&new) {
+        return refusal(&r).into_response();
+    }
+    let password_hash = match hash(&app, new).await {
+        Ok(phc) => phc,
+        Err(failure) => return answer(failure),
+    };
+    let change = AccountChange {
+        password_hash: Some(password_hash),
+        ..Default::default()
+    };
+    let writer = app.writer.clone();
+    let shared = app.clone();
+    let keep = app.auth.token(&headers).map(str::to_owned);
+    // As in `setup`: the new document and the end of the other sessions take
+    // effect on the writer thread, in order, whether or not the client waits.
+    let result = tokio::task::spawn_blocking(move || {
+        writer.run(move |inst| {
+            Ok(inst.account_change(&id, change)?.map(|doc| {
+                shared.auth.replace(doc);
+                shared.auth.sessions().end_account(&id, keep.as_deref());
+            }))
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(Ok(()))) => no_content(None),
+        Ok(Ok(Err(r))) => refusal(&r).into_response(),
+        Ok(Err(Error::Rejected(message))) => bad_request(message),
+        Ok(Err(e)) => fail_stop(&app, &e).into_response(),
+        Err(_) => abandoned().into_response(),
+    }
+}

@@ -1,0 +1,2017 @@
+//! `fotela serve`: the timeline in the browser, and the changes made there.
+//!
+//! The server (design doc §10) reads through a [`Viewer`] and writes only
+//! through the [`Writer`], one journal operation per request; the only other
+//! things it writes are the thumbnail cache and what it imports from the
+//! watched folders the data directory is configured with, which happens on the
+//! writer thread through `fotela_core::watch`, and the account document, also
+//! on the writer thread (`login.rs`, `admin.rs`). It listens where it is told
+//! to (the loopback interface unless `--listen` says otherwise), answers only
+//! requests addressed to it by a name it was given (the loopback names and
+//! each `--origin`). There are two ways in, never mixed: the session cookie of
+//! its own page, which takes changes only from that page, and a device token in
+//! `Authorization: Bearer`, which skips the page's checks and is never taken from
+//! a request that also carries the cookie. Every route is in one table that
+//! says what it needs; the guard decides who may use it (`auth.rs`).
+
+use crate::admin;
+use crate::auth::{self, Auth, Body as BodyKind, Decision, Identity, Needs, Route, UploadOwner, Where};
+use crate::devices;
+use crate::embedded;
+use crate::interface;
+use crate::interim::{InterimListener, Peer};
+use crate::login::{self, Login};
+use crate::origin::Origin;
+use crate::range::{self, Range};
+use crate::upload;
+use axum::body::{Body, Bytes};
+use axum::extract::{MatchedPath, Path, Query, Request, State};
+use axum::http::header::{self, HeaderName, HeaderValue};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{MethodRouter, delete, get, options, patch, post};
+use axum::{Extension, Json, RequestExt, Router};
+use fotela_core::upload::UploadId;
+use fotela_core::{Error, Instance, ThumbSize, Viewer, Writer, time_zone};
+use fotela_protocol::{AccountsDoc, LibraryId, Op};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Semaphore;
+
+/// The page's own addresses: its router decides in the browser what each of
+/// them shows, so all are answered with the one document.
+const PAGE_PATHS: [&str; 10] = [
+    "/",
+    "/login",
+    "/more",
+    "/photos/{slug}",
+    "/photos/{slug}/{asset_id}",
+    "/no-date/{slug}",
+    "/no-date/{slug}/{asset_id}",
+    "/trash/{slug}",
+    "/trash/{slug}/{asset_id}",
+    "/settings/{section}",
+];
+
+/// The address of a thumbnail or of one of the page's assets names its content,
+/// so it never has to be asked for twice.
+const IMMUTABLE: &str = "private, max-age=31536000, immutable";
+
+pub(crate) struct App {
+    pub(crate) viewer: Viewer,
+    /// The one thread that records operations.
+    pub(crate) writer: Writer,
+    /// Imports from the watched folders, if any are configured; it lives as long as the server.
+    watch: Option<fotela_core::watch::run::WatchHandle>,
+    /// Decoding a photo takes a core and tens of megabytes; a grid asks for
+    /// dozens at once.
+    decoders: Semaphore,
+    /// The `Host` values this server answers to.
+    hosts: Vec<String>,
+    /// The `Origin` values a change is taken from: this server's own page.
+    pub(crate) origins: Vec<String>,
+    /// Reverse proxies whose forwarded client address is believed.
+    pub(crate) trusted_proxies: Vec<IpAddr>,
+    /// What a request for a `Host` this server does not answer to is told.
+    host_refusal: &'static str,
+    /// Who may log in, who is logged in, and the libraries.
+    pub(crate) auth: Auth,
+    /// Logging in: the throttle, the hashing permits.
+    pub(crate) login: Login,
+    /// Uploads in progress: the guard finds who created one.
+    pub(crate) uploads: fotela_core::upload::Desk,
+    /// The backup that is running, and the last one.
+    pub(crate) backup: Arc<crate::backup::BackupDesk>,
+    /// The uploads being received now.
+    pub(crate) receiving: upload::Receiving,
+    /// What each route needs: the first halves of [`table`].
+    routes: Vec<Route>,
+    /// The identity of what the thumbnails and the feed are made of; read once at start, as it may run decoders.
+    pub(crate) feed_view: String,
+}
+
+pub(crate) struct Failure(pub(crate) StatusCode, pub(crate) String);
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let body = Json(serde_json::json!({ "error": self.1 }));
+        (self.0, [(header::CACHE_CONTROL, "no-store")], body).into_response()
+    }
+}
+
+impl From<Error> for Failure {
+    fn from(e: Error) -> Self {
+        match e {
+            Error::Rejected(message) => Failure(StatusCode::BAD_REQUEST, message),
+            other => {
+                eprintln!("error: {other}");
+                Failure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the server could not read the library".into(),
+                )
+            }
+        }
+    }
+}
+
+/// Run something that reads files or the index off the async threads.
+pub(crate) async fn blocking<T: Send + 'static>(
+    app: &Arc<App>,
+    f: impl FnOnce(&Viewer) -> fotela_core::Result<T> + Send + 'static,
+) -> Result<T, Failure> {
+    let app = app.clone();
+    match tokio::task::spawn_blocking(move || f(&app.viewer)).await {
+        Ok(result) => Ok(result?),
+        Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
+    }
+}
+
+/// The page's document, the same for everyone and for every address of the
+/// page: what is in the library and who asks shows only in what the page then
+/// asks for.
+async fn document() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        embedded::DOCUMENT,
+    )
+        .into_response()
+}
+
+/// One of the files the document names, from the table in the executable and
+/// nowhere else.
+async fn page_asset(Path(file): Path<String>) -> Result<Response, Failure> {
+    let (content_type, bytes) = embedded::asset(&file).ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such file".into()))?;
+    Ok((
+        [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, IMMUTABLE)],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn watch(State(app): State<Arc<App>>) -> Response {
+    let folders = app.watch.as_ref().map(|w| w.status()).unwrap_or_default();
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "folders": folders })),
+    )
+        .into_response()
+}
+
+/// What a client that does not ship with the server may rely on.
+async fn supported() -> Response {
+    let max = fotela_core::MAX_PAGE;
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "versions": [1],
+            "limits": { "timeline": max, "changes": max },
+            "features": ["timeline", "ops", "uploads", "assets", "changes"],
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct ThumbQuery {
+    v: Option<String>,
+    /// Asks for an asset that is in the trash, and only for one.
+    trash: Option<String>,
+}
+
+async fn thumbnail(
+    State(app): State<Arc<App>>,
+    Path((asset_id, edge)): Path<(String, u32)>,
+    Query(q): Query<ThumbQuery>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let missing = || Failure(StatusCode::NOT_FOUND, "no thumbnail".into());
+    let size = ThumbSize::from_edge(edge).ok_or_else(missing)?;
+    let trashed = q.trash.as_deref() == Some("1");
+    let thumb = {
+        let _permit = app.decoders.acquire().await.map_err(|_| missing())?;
+        blocking(&app, move |v| {
+            if trashed {
+                v.trashed_thumbnail(&asset_id, size)
+            } else {
+                v.thumbnail(&asset_id, size)
+            }
+        })
+        .await?
+    };
+    // Not cacheable: a type that has no thumbnail today may get one later.
+    let thumb = thumb.ok_or_else(missing)?;
+
+    // Made without the colour profile: shown, but never kept or revalidated,
+    // because a better thumbnail may exist after a restart, under the same
+    // address.
+    if thumb.provisional {
+        return Ok((
+            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+            [(header::CONTENT_TYPE, "image/jpeg")],
+            thumb.bytes,
+        )
+            .into_response());
+    }
+
+    let etag = format!("\"{}-{}\"", thumb.version, size.edge());
+    // Only an address that names this very content may be kept forever.
+    // What is in the trash may be purged, and the address then names nothing: revalidate
+    // whatever `v` says.
+    let cache = if trashed {
+        "private, no-cache"
+    } else if q.v.as_deref() == Some(&thumb.version) {
+        IMMUTABLE
+    } else {
+        "no-cache"
+    };
+    let common = [
+        (header::ETAG, HeaderValue::from_str(&etag).expect("an etag is ASCII")),
+        (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
+    ];
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(&etag) {
+        return Ok((StatusCode::NOT_MODIFIED, common).into_response());
+    }
+    Ok((common, [(header::CONTENT_TYPE, "image/jpeg")], thumb.bytes).into_response())
+}
+
+/// How much of an original is read, and held in memory, at a time.
+const CHUNK: usize = 256 * 1024;
+
+/// `Content-Disposition` for saving: the imported name, as plain ASCII for old
+/// clients and percent-encoded UTF-8 (RFC 6266, RFC 5987) for the rest.
+fn disposition(name: Option<&str>) -> HeaderValue {
+    let Some(name) = name else {
+        return HeaderValue::from_static("inline");
+    };
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if (' '..='~').contains(&c) && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut encoded = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    HeaderValue::from_str(&format!("inline; filename=\"{ascii}\"; filename*=UTF-8''{encoded}"))
+        .expect("the value is printable ASCII")
+}
+
+#[derive(Deserialize)]
+struct OriginalQuery {
+    role: Option<String>,
+}
+
+async fn original(
+    State(app): State<Arc<App>>,
+    Path(asset_id): Path<String>,
+    Query(q): Query<OriginalQuery>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    // No decoder permit: that bounds decoding, and a paused video would hold
+    // one for minutes.
+    let found = blocking(&app, move |v| {
+        v.original_of(&asset_id, q.role.as_deref().unwrap_or("primary"))
+    })
+    .await?;
+    let original = found.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such asset".into()))?;
+    let length = original.length;
+    let etag = format!("\"{}\"", original.content_hash);
+    let common = [
+        (header::ETAG, HeaderValue::from_str(&etag).expect("an etag is ASCII")),
+        (header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache")),
+        (header::ACCEPT_RANGES, HeaderValue::from_static("bytes")),
+    ];
+
+    let text = |name: HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
+    if let Some(candidates) = text(header::IF_NONE_MATCH)
+        && (candidates.trim() == "*" || candidates.split(',').any(|c| c.trim() == etag))
+    {
+        return Ok((StatusCode::NOT_MODIFIED, common).into_response());
+    }
+
+    let mut range = range::parse(text(header::RANGE), length);
+    if text(header::IF_RANGE).is_some_and(|v| v.trim() != etag) {
+        range = Range::Whole;
+    }
+    let (status, start, end) = match range {
+        Range::Unsatisfiable => {
+            return Ok((
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [
+                    (
+                        header::CONTENT_RANGE,
+                        HeaderValue::from_str(&format!("bytes */{length}")).expect("ASCII"),
+                    ),
+                    (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                ],
+            )
+                .into_response());
+        }
+        Range::Whole => (StatusCode::OK, 0, length.saturating_sub(1)),
+        Range::Part { start, end } => (StatusCode::PARTIAL_CONTENT, start, end),
+    };
+    let size = if length == 0 { 0 } else { end - start + 1 };
+
+    let body = if size == 0 {
+        Body::empty()
+    } else {
+        let mut reader = original.reader;
+        let abandoned = || Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into());
+        let reader = tokio::task::spawn_blocking(move || reader.seek(SeekFrom::Start(start)).map(|_| reader))
+            .await
+            .map_err(|_| abandoned())?
+            .map_err(|e| {
+                eprintln!("error: {e}");
+                Failure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the server could not read the library".into(),
+                )
+            })?;
+        // The reader is `None` once something went wrong: the stream ends after
+        // its error, which aborts the response.
+        let stream = futures_util::stream::unfold((Some(reader), size), |(reader, remaining)| async move {
+            let mut reader = reader?;
+            if remaining == 0 {
+                return None;
+            }
+            let n = remaining.min(CHUNK as u64) as usize;
+            let read = tokio::task::spawn_blocking(move || {
+                let mut buf = vec![0u8; n];
+                reader.read_exact(&mut buf).map(|_| (reader, buf))
+            })
+            .await;
+            match read {
+                Ok(Ok((reader, buf))) => Some((
+                    Ok::<_, std::io::Error>(Bytes::from(buf)),
+                    (Some(reader), remaining - n as u64),
+                )),
+                Ok(Err(e)) => Some((Err(e), (None, 0))),
+                Err(e) => Some((Err(std::io::Error::other(e)), (None, 0))),
+            }
+        });
+        Body::from_stream(stream)
+    };
+
+    let mut response = (status, common, body).into_response();
+    let h = response.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&original.mime).unwrap_or(HeaderValue::from_static("application/octet-stream")),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    if status == StatusCode::PARTIAL_CONTENT {
+        h.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{end}/{length}")).expect("ASCII"),
+        );
+    }
+    h.insert(header::CONTENT_DISPOSITION, disposition(original.name.as_deref()));
+    Ok(response)
+}
+
+/// Read `{"op_id": ..., "op": ..., "args": {...}}`, saying what is wrong with
+/// it if anything is. A purge is refused: it deletes originals, which only
+/// the command line does.
+/// A change says exactly what it means: a key this server does not know is a
+/// mistake (a misspelt `from` would otherwise convert a whole library), not
+/// something to skip.
+pub(crate) fn only_keys(object: &serde_json::Map<String, serde_json::Value>, known: &[&str]) -> Result<(), String> {
+    match object.keys().find(|k| !known.contains(&k.as_str())) {
+        Some(key) => Err(format!("unknown key {key:?}")),
+        None => Ok(()),
+    }
+}
+
+fn parse_op(body: &[u8]) -> Result<(String, Op), String> {
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
+    let object = value.as_object().ok_or("the body is not a JSON object")?;
+    only_keys(object, &["op_id", "op", "args"])?;
+    let text = |name: &str| match object.get(name) {
+        Some(serde_json::Value::String(s)) => Ok(s.clone()),
+        Some(_) => Err(format!("\"{name}\" is not a string")),
+        None => Err(format!("\"{name}\" is missing")),
+    };
+    let op_id = text("op_id")?;
+    let name = text("op")?;
+    let args = match object.get("args") {
+        Some(args @ serde_json::Value::Object(_)) => args,
+        Some(_) => return Err("\"args\" is not an object".into()),
+        None => return Err("\"args\" is missing".into()),
+    };
+    match Op::parse(&name, args) {
+        Ok(None) => Err(format!("unknown operation {name:?}")),
+        Err(e) => Err(e.to_string()),
+        Ok(Some(Op::AssetPurge { .. })) => Err("asset.purge is not accepted here; purge from the command line".into()),
+        Ok(Some(op)) => Ok((op_id, op)),
+    }
+}
+
+async fn submit_op(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    Path(slug): Path<String>,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m))?;
+    let writer = app.writer.clone();
+    let actor = identity.actor();
+    let result = tokio::task::spawn_blocking(move || writer.submit(&slug, op, Some(&op_id), &actor)).await;
+    match result {
+        Ok(Ok(submitted)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(submitted)).into_response()),
+        Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message)),
+        Ok(Err(e)) => Err(fail_stop(&app, &e)),
+        Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
+    }
+}
+
+async fn time_zones() -> Response {
+    (
+        [(header::CACHE_CONTROL, "no-cache")],
+        Json(serde_json::json!({ "zones": time_zone::zones() })),
+    )
+        .into_response()
+}
+
+async fn flagged_months(State(app): State<Arc<App>>, Path(slug): Path<String>) -> Result<Response, Failure> {
+    let flagged = blocking(&app, move |v| time_zone::flagged(v, &slug)).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(flagged)).into_response())
+}
+
+/// Read `{"zone": ..., "from": ..., "to": ..., "apply": ...}`; `from`, `to` and
+/// `apply` may be left out, and `from` and `to` may be null.
+fn parse_conversion(body: &[u8]) -> Result<(String, Option<String>, Option<String>, bool), String> {
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
+    let object = value.as_object().ok_or("the body is not a JSON object")?;
+    only_keys(object, &["zone", "from", "to", "apply"])?;
+    let bound = |name: &str| match object.get(name) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("\"{name}\" is not a string")),
+    };
+    let zone = match object.get("zone") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(_) => return Err("\"zone\" is not a string".into()),
+        None => return Err("\"zone\" is missing".into()),
+    };
+    let apply = match object.get("apply") {
+        None => false,
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(_) => return Err("\"apply\" is not true or false".into()),
+    };
+    Ok((zone, bound("from")?, bound("to")?, apply))
+}
+
+async fn convert_time_zone(State(app): State<Arc<App>>, Path(slug): Path<String>, body: Bytes) -> Result<Response, Failure> {
+    let (zone, from, to, apply) = parse_conversion(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m))?;
+    let writer = app.writer.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        writer.run(move |inst| time_zone::run(inst, &slug, &zone, from.as_deref(), to.as_deref(), apply))
+    })
+    .await;
+    match result {
+        Ok(Ok(report)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(report)).into_response()),
+        Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message)),
+        Ok(Err(e)) => Err(fail_stop(&app, &e)),
+        Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
+    }
+}
+
+/// Once a second, in lease mode: a lost lease ends the server. It answers no
+/// further change (the store and the writer refuse already), stops the
+/// writer, and exits 1; it neither takes the lease back nor falls back to
+/// another lock mode.
+fn watch_lease(lease: fotela_core::LeaseHandle, writer: Writer, backup: Arc<crate::backup::BackupDesk>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tick.tick().await;
+            if let Some(why) = lease.lost() {
+                eprintln!("error: {why}");
+                // Restic must not go on reading what is another process's by now.
+                let desk = backup.clone();
+                let _ = tokio::task::spawn_blocking(move || desk.halt(Duration::from_secs(3))).await;
+                // The writer may be stuck in a `hard` mount: give it a few
+                // seconds to stop, then go anyway.
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::signals::within(Duration::from_secs(5), move || writer.shutdown())
+                })
+                .await;
+                std::process::exit(1);
+            }
+        }
+    });
+}
+
+/// The answer to an error that is not the caller's fault. Nothing more can be
+/// recorded once the writer has stopped: end the process once this answer has
+/// had time to go out.
+pub(crate) fn fail_stop(app: &App, e: &Error) -> Failure {
+    eprintln!("error: {e}");
+    if app.writer.stopped() && !crate::signals::stopping() {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            std::process::exit(1)
+        });
+    }
+    Failure(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the server could not record the change and is stopping".into(),
+    )
+}
+
+/// The value of the header `name` when it is there exactly once and is text:
+/// with two, which one counts would depend on who reads them.
+fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    match (values.next(), values.next()) {
+        (Some(v), None) => v.to_str().ok(),
+        _ => None,
+    }
+}
+
+/// Why a request that would change something is refused as not from this
+/// server's own page, if it is.
+///
+/// A change is taken only from this server's own page: another site's page
+/// can send a form or a simple request to 127.0.0.1, but it cannot claim this
+/// server's `Origin` nor, without a CORS preflight this server never grants,
+/// add the custom header.
+///
+/// Each of these headers must be there exactly once.
+fn refuse_foreign_page(app: &App, headers: &HeaderMap) -> Option<Failure> {
+    let origin = single(headers, "origin");
+    let own_page = origin.is_some_and(|o| app.origins.iter().any(|allowed| allowed.eq_ignore_ascii_case(o)))
+        && single(headers, "x-fotela-request") == Some("1");
+    if !own_page {
+        return Some(Failure(
+            StatusCode::FORBIDDEN,
+            "this server only takes changes from its own page".into(),
+        ));
+    }
+    None
+}
+
+/// Why a request that would change something is refused as not JSON, if it is.
+fn refuse_not_json(headers: &HeaderMap) -> Option<Failure> {
+    let json = single(headers, "content-type").is_some_and(|t| {
+        t.split(';')
+            .next()
+            .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"))
+    });
+    if !json {
+        return Some(Failure(StatusCode::UNSUPPORTED_MEDIA_TYPE, "send application/json".into()));
+    }
+    None
+}
+
+/// Why a request that would change something is refused for its body, if it
+/// is: only a route that takes JSON looks at the `Content-Type`. A request
+/// that matches no route is checked as JSON.
+fn refuse_body(app: &App, request: &Request) -> Option<Failure> {
+    match route_of(app, request).map_or(BodyKind::Json, |r| r.body) {
+        BodyKind::Json => refuse_not_json(request.headers()),
+        BodyKind::File | BodyKind::Empty => None,
+    }
+}
+
+/// The path parameter `name`, decoded as the handler's own `Path` decodes it.
+async fn path_param(request: &mut Request, name: &str) -> Option<String> {
+    let Path(mut params) = request.extract_parts::<Path<HashMap<String, String>>>().await.ok()?;
+    params.remove(name)
+}
+
+/// The entry of the route table `request` is for: its matched path and its
+/// method, a HEAD request counted as GET. `None` when no route matches or the
+/// route does not have the method.
+fn route_of<'a>(app: &'a App, request: &Request) -> Option<&'a Route> {
+    let method = if request.method() == Method::HEAD {
+        "GET"
+    } else {
+        request.method().as_str()
+    };
+    request
+        .extensions()
+        .get::<MatchedPath>()
+        .and_then(|matched| app.routes.iter().find(|r| r.method == method && r.path == matched.as_str()))
+}
+
+/// May whoever sent `request` use the route it is for? Gives the request
+/// back, with who it is from among its extensions, when they may. `device`:
+/// the account of the device token the request carries, found by the guard;
+/// without one, who asks is found from the session cookie.
+///
+/// A request no route matches, or with a method its route does not have, is
+/// let through untouched: the router answers it as it always has.
+async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>) -> Result<Request, Failure> {
+    let Some(needs) = route_of(app, &request).map(|r| r.needs) else {
+        return Ok(request);
+    };
+    let identity = match device {
+        Some(device) => Some(device),
+        None => app.auth.identify(request.headers()),
+    };
+
+    // Which library the request names matters only for a member: no one is
+    // refused anyway, and Open and administrators have every library.
+    let mut library: Option<LibraryId> = None;
+    let mut upload: Option<UploadOwner> = None;
+    if let (Needs::Reader(Where::Upload) | Needs::Writer(Where::Upload), Some(_)) = (needs, &identity) {
+        // Only its creator may touch an upload, so whoever asks is checked.
+        let id = path_param(&mut request, "id").await.and_then(|id| UploadId::parse(&id));
+        if let Some(id) = id {
+            let desk = app.uploads.clone();
+            let found = match tokio::task::spawn_blocking(move || desk.find(&id)).await {
+                Ok(found) => found?,
+                Err(_) => {
+                    return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()));
+                }
+            };
+            if let Some((lib, state)) = found {
+                library = Some(lib);
+                upload = Some(UploadOwner(state.owner));
+            }
+        }
+    } else if let (Needs::Reader(at) | Needs::Writer(at), Some(who)) = (needs, &identity)
+        && !who.is_administrator()
+    {
+        library = match at {
+            Where::Slug => path_param(&mut request, "slug")
+                .await
+                .and_then(|slug| app.auth.library(&slug).map(|l| l.library_id.clone())),
+            Where::Asset => match path_param(&mut request, "asset_id").await {
+                Some(asset_id) => blocking(app, move |v| v.library_of(&asset_id)).await?,
+                None => None,
+            },
+            // Handled above.
+            Where::Upload => None,
+        };
+    }
+
+    match auth::decide(needs, identity.as_ref(), library.as_ref(), upload.as_ref()) {
+        Decision::Allow => {
+            if let Some(identity) = identity {
+                request.extensions_mut().insert(identity);
+            }
+            Ok(request)
+        }
+        Decision::Unauthorized => Err(Failure(StatusCode::UNAUTHORIZED, "log in first".into())),
+        Decision::NotFound => Err(Failure(StatusCode::NOT_FOUND, "not found".into())),
+        Decision::Forbidden => Err(Failure(StatusCode::FORBIDDEN, "not allowed".into())),
+    }
+}
+
+/// Refuse requests that were not addressed to this machine by a name it was
+/// given, and say on every answer that nothing here is for other sites.
+///
+/// Listening on 127.0.0.1 keeps other machines out but not other web pages:
+/// a page that makes its own host name resolve to 127.0.0.1 could otherwise
+/// read the library through the visitor's browser.
+///
+/// Then there are two ways in, never mixed. A request with a device token
+/// (`Authorization: Bearer`) is that token's account or is refused with 401,
+/// whatever the route, and is not held to the own-page check, which a device
+/// cannot pass and a browser page cannot get around: it cannot add that header
+/// to a request to another site without a CORS preflight this server never
+/// grants. A token beside the session cookie, or two tokens, are refused.
+/// Without a token a change must come from this server's own page, except on
+/// a route for devices when the request has no `Origin` at all. Then the
+/// route's needs are checked against who asks ([`admit`]).
+async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    // `OPTIONS` counts as a change: a browser's preflight from another site
+    // is refused as any change from it is. The upload preflight is a route
+    // for devices, so Apple's, which has no `Origin`, gets through.
+    let changes = request.method() != Method::GET && request.method() != Method::HEAD;
+    let (refusal, device) = if !host.is_some_and(|h| app.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(h))) {
+        (Some(Failure(StatusCode::FORBIDDEN, app.host_refusal.into())), None)
+    } else {
+        match app.auth.carried(headers) {
+            auth::Carried::Several => (
+                Some(Failure(
+                    StatusCode::BAD_REQUEST,
+                    "one Authorization header, not several".into(),
+                )),
+                None,
+            ),
+            auth::Carried::Token(_) if app.auth.token(headers).is_some() => (
+                Some(Failure(
+                    StatusCode::BAD_REQUEST,
+                    "send a session cookie or a device token, not both".into(),
+                )),
+                None,
+            ),
+            auth::Carried::Token(token) => match app.auth.device(token) {
+                None => (Some(Failure(StatusCode::UNAUTHORIZED, "log in first".into())), None),
+                Some(device) => (changes.then(|| refuse_body(&app, &request)).flatten(), Some(device)),
+            },
+            auth::Carried::NoToken if !changes => (None, None),
+            auth::Carried::NoToken => {
+                let for_devices = route_of(&app, &request).is_some_and(|r| r.from == auth::From::PageOrDevice);
+                let refusal = if for_devices && !headers.contains_key(header::ORIGIN) {
+                    refuse_body(&app, &request)
+                } else {
+                    refuse_foreign_page(&app, headers).or_else(|| refuse_body(&app, &request))
+                };
+                (refusal, None)
+            }
+        }
+    };
+    let mut response = match refusal {
+        Some(failure) => failure.into_response(),
+        None => match admit(&app, request, device).await {
+            Ok(request) => next.run(request).await,
+            Err(failure) => failure.into_response(),
+        },
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        ("cross-origin-resource-policy", "same-origin"),
+        (
+            "content-security-policy",
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; \
+             base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        ),
+    ] {
+        headers.insert(HeaderName::from_static(name), HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// Every route, what it needs, and what answers it. The router is built from
+/// this list and nothing else, so no route can be served without an entry.
+fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
+    use Needs::{Administrator, Nothing, Reader, Session, Writer};
+    use Where::{Asset, Slug, Upload};
+    let entry = |method, path, needs, handler| {
+        (
+            Route {
+                method,
+                path,
+                needs,
+                from: auth::From::Page,
+                body: if method == "GET" { BodyKind::Empty } else { BodyKind::Json },
+            },
+            handler,
+        )
+    };
+    // A route a program without a browser may call: a change is allowed without an `Origin`.
+    let for_devices = |method, path, needs, handler| {
+        let mut route = entry(method, path, needs, handler);
+        route.0.from = auth::From::PageOrDevice;
+        route
+    };
+    let mut table: Vec<_> = PAGE_PATHS
+        .into_iter()
+        .map(|path| entry("GET", path, Nothing, get(document)))
+        .collect();
+    table.extend([
+        entry("GET", "/assets/{file}", Nothing, get(page_asset)),
+        // Browsers ask for one unprompted; there is none.
+        entry("GET", "/favicon.ico", Nothing, get(|| async { StatusCode::NO_CONTENT })),
+        entry("GET", "/api/time-zones", Session, get(time_zones)),
+        entry("GET", "/api/watch", Administrator, get(watch)),
+        entry("GET", "/t/{asset_id}/{edge}", Reader(Asset), get(thumbnail)),
+        entry("GET", "/o/{asset_id}", Reader(Asset), get(original)),
+        entry("GET", "/api/libraries/{slug}/time-zone", Reader(Slug), get(flagged_months)),
+        entry(
+            "POST",
+            "/api/libraries/{slug}/time-zone",
+            Writer(Slug),
+            post(convert_time_zone),
+        ),
+        entry("GET", "/api/backup", Administrator, get(crate::backup::status)),
+        entry("POST", "/api/backup/start", Administrator, post(crate::backup::start_route)),
+        entry("POST", "/api/backup/folder", Administrator, post(crate::backup::folder_route)),
+        entry("POST", "/api/setup", Nothing, post(login::setup)),
+        entry("POST", "/api/account/password", Session, post(login::change_password)),
+        entry("GET", "/api/accounts", Administrator, get(admin::list)),
+        entry("POST", "/api/accounts", Administrator, post(admin::create)),
+        entry("POST", "/api/accounts/{account_id}", Administrator, post(admin::change)),
+        entry("GET", "/api/v1", Nothing, get(supported)),
+        entry("GET", "/api/v1/session", Nothing, get(interface::session)),
+        entry("POST", "/api/v1/session", Nothing, post(login::log_in)),
+        entry("DELETE", "/api/v1/session", Session, delete(login::log_out)),
+        for_devices("POST", "/api/v1/devices", Nothing, post(devices::issue)),
+        entry("GET", "/api/v1/devices", Session, get(interface::devices)),
+        entry("DELETE", "/api/v1/devices/{device_id}", Session, delete(devices::revoke)),
+        entry("GET", "/api/v1/libraries", Session, get(interface::libraries)),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/timeline",
+            Reader(Slug),
+            get(interface::timeline),
+        ),
+        entry("GET", "/api/v1/libraries/{slug}/trash", Reader(Slug), get(interface::trash)),
+        entry("POST", "/api/v1/libraries/{slug}/ops", Writer(Slug), post(submit_op)),
+        entry("GET", "/api/v1/assets/{asset_id}", Reader(Asset), get(interface::asset)),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/changes",
+            Reader(Slug),
+            get(interface::changes),
+        ),
+        {
+            let mut route = for_devices(
+                "OPTIONS",
+                "/api/v1/libraries/{slug}/uploads",
+                Nothing,
+                options(upload::preflight),
+            );
+            route.0.body = BodyKind::Empty;
+            route
+        },
+        {
+            let mut route = entry("POST", "/api/v1/libraries/{slug}/uploads", Writer(Slug), post(upload::create));
+            route.0.body = BodyKind::File;
+            route
+        },
+        entry("POST", "/api/v1/libraries/{slug}/has", Writer(Slug), post(upload::has)),
+        {
+            let mut route = entry("GET", "/api/v1/uploads/{id}", Writer(Upload), get(upload::offset));
+            route.0.body = BodyKind::Empty;
+            route
+        },
+        {
+            let mut route = entry("PATCH", "/api/v1/uploads/{id}", Writer(Upload), patch(upload::append));
+            route.0.body = BodyKind::File;
+            route
+        },
+        {
+            let mut route = entry("DELETE", "/api/v1/uploads/{id}", Writer(Upload), delete(upload::cancel));
+            route.0.body = BodyKind::Empty;
+            route
+        },
+    ]);
+    table
+}
+
+/// Every route the server has and what it needs.
+pub fn routes() -> Vec<Route> {
+    table().into_iter().map(|(route, _)| route).collect()
+}
+
+fn router(app: Arc<App>) -> Router {
+    table()
+        .into_iter()
+        // Two entries for one path with different methods become one route.
+        .fold(Router::new(), |router, (route, handler)| router.route(route.path, handler))
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
+/// How to serve.
+pub struct Options {
+    /// Address and port to listen on; port 0 picks a free one.
+    pub listen: SocketAddr,
+    /// The names the server is reached by, besides the loopback ones.
+    pub origins: Vec<Origin>,
+    /// Reverse proxies whose forwarded client address is believed.
+    pub trusted_proxies: Vec<IpAddr>,
+    /// A request without a session is the administrator.
+    pub no_login: bool,
+    /// The account document as read at start.
+    pub accounts: AccountsDoc,
+    /// Empty what has been in the trash long enough, every day.
+    /// What restic is, for a person; `None` when this build came without one.
+    pub backup_tool: Option<String>,
+    /// Where restic is looked for, when not beside the executable.
+    pub backup_tool_dir: Option<std::path::PathBuf>,
+    pub empty_trash: bool,
+}
+
+/// Where the server is, said once it is listening.
+pub struct Announcement {
+    /// `http://127.0.0.1:<port>` when the address is loopback or unspecified (0.0.0.0, ::), else `http://<listen>`.
+    pub url: String,
+    /// The address actually bound, with its real port.
+    pub listen: String,
+    /// The named origins' texts.
+    pub origins: Vec<String>,
+}
+
+/// Empty the trash of every library after `first_ms`, then every `every_ms`,
+/// until the writer stops; a run that is refused is tried again next time. Each step is a writer job of its own, so requests
+/// and writes are answered in between.
+fn empty_trash_every(
+    writer: Writer,
+    purging: Arc<tokio::sync::Mutex<()>>,
+    slugs: Vec<String>,
+    (first_ms, every_ms, retention_s): (u64, u64, u64),
+) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(first_ms)).await;
+        loop {
+            for slug in &slugs {
+                // A backup that is running ends first: nothing may be purged under it.
+                let _purging = purging.lock().await;
+                match empty_one(&writer, slug, retention_s).await {
+                    Ok(Some(report)) => eprintln!(
+                        "trash {slug}: purged {}, kept {}, {} files could not be removed",
+                        report.purged,
+                        report.kept,
+                        report.leftovers.len()
+                    ),
+                    Ok(None) => {}
+                    Err(e) => {
+                        eprintln!("error: emptying the trash {slug}: {e}");
+                        if writer.stopped() {
+                            return;
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(every_ms.max(1))).await;
+        }
+    });
+}
+
+/// One library's emptying, in writer jobs of their own. `Ok(None)` when nothing was to do.
+async fn empty_one(writer: &Writer, slug: &str, retention_s: u64) -> Result<Option<fotela_core::trash::EmptyReport>, String> {
+    let blocking = |e: tokio::task::JoinError| e.to_string();
+    let (w, slug) = (writer.clone(), slug.to_owned());
+    let begun =
+        tokio::task::spawn_blocking(move || w.run(move |inst| fotela_core::trash::begin(inst, &slug, retention_s, "trash")))
+            .await
+            .map_err(blocking)?
+            .map_err(|e| e.to_string())?;
+    let Some(mut run) = begun else {
+        return Ok(None);
+    };
+    loop {
+        let w = writer.clone();
+        let (back, more) = tokio::task::spawn_blocking(move || {
+            w.run(move |inst| {
+                let more = run.step(inst)?;
+                Ok((run, more))
+            })
+        })
+        .await
+        .map_err(blocking)?
+        .map_err(|e| e.to_string())?;
+        run = back;
+        if !more {
+            break;
+        }
+    }
+    let w = writer.clone();
+    let report = tokio::task::spawn_blocking(move || w.run(move |inst| run.finish(inst)))
+        .await
+        .map_err(blocking)?
+        .map_err(|e| e.to_string())?;
+    Ok(Some(report))
+}
+
+/// Serve `instance` (opened with `Instance::open`) on `options.listen` until
+/// the process is stopped. `ready` is told where the server is once it is
+/// listening.
+pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcement)) -> std::io::Result<()> {
+    let Options {
+        listen,
+        origins,
+        trusted_proxies,
+        no_login,
+        accounts,
+        empty_trash,
+        backup_tool,
+        backup_tool_dir,
+    } = options;
+    let libraries = instance.libraries().to_vec();
+    let libraries_for_trash: Vec<String> = libraries.iter().map(|l| l.slug.to_string()).collect();
+    let session_idle_ms = instance.tuning().session_idle_ms;
+    let sweep_every_ms = instance.tuning().upload_sweep_every_ms;
+    let trash_timing = (
+        instance.tuning().trash_empty_first_ms,
+        instance.tuning().trash_empty_every_ms,
+        instance.tuning().trash_retention_s,
+    );
+    let login = Login::new(instance.tuning()).map_err(std::io::Error::other)?;
+    let viewer = Viewer::beside(&instance).map_err(std::io::Error::other)?;
+    let uploads = instance.upload_desk();
+    let lease = instance.lease();
+    let (backup, backup_target) = crate::backup::BackupDesk::new(&instance, &libraries, backup_tool, backup_tool_dir);
+    if let Some(target) = backup_target {
+        crate::backup::look(backup.clone(), target);
+    }
+    let writer = Writer::start(instance);
+    if lease.is_some() {
+        // A signal stops the writer, which releases the lease after its last write.
+        let (w, desk) = (writer.clone(), backup.clone());
+        crate::signals::on_stop(move || {
+            // Restic stops reading before the lease is released.
+            desk.halt(Duration::from_secs(3));
+            w.shutdown()
+        });
+    }
+    let swept = writer
+        .run(|inst| inst.sweep_uploads(upload::now_ms(), true))
+        .map_err(std::io::Error::other)?;
+    upload::say_sweep(&swept);
+    let watch = fotela_core::watch::run::WatchHandle::start(writer.clone()).map_err(std::io::Error::other)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_io()
+        .enable_time()
+        .build()?;
+    runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::bind(listen).await?;
+        let bound = listener.local_addr()?;
+        let port = bound.port();
+        let host_refusal = if origins.is_empty() && listen.ip().is_loopback() {
+            "this server only answers on localhost"
+        } else {
+            "this server is not reached by that name"
+        };
+        let mut hosts = vec![
+            format!("127.0.0.1:{port}"),
+            format!("localhost:{port}"),
+            format!("[::1]:{port}"),
+        ];
+        hosts.extend(origins.iter().map(|o| o.host.clone()));
+        let mut allowed = vec![
+            format!("http://127.0.0.1:{port}"),
+            format!("http://localhost:{port}"),
+            format!("http://[::1]:{port}"),
+        ];
+        allowed.extend(origins.iter().map(|o| o.text.clone()));
+        let url = if bound.ip().is_loopback() || bound.ip().is_unspecified() {
+            format!("http://127.0.0.1:{port}")
+        } else {
+            format!("http://{bound}")
+        };
+        let announcement = Announcement {
+            url,
+            listen: bound.to_string(),
+            origins: origins.iter().map(|o| o.text.clone()).collect(),
+        };
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let app = Arc::new(App {
+            viewer,
+            writer,
+            watch,
+            decoders: Semaphore::new(cores.min(8)),
+            hosts,
+            origins: allowed,
+            trusted_proxies,
+            host_refusal,
+            auth: Auth::new(accounts, libraries, no_login, port, session_idle_ms),
+            login,
+            uploads,
+            backup,
+            receiving: upload::Receiving::new(),
+            routes: routes(),
+            feed_view: fotela_core::feed_view(),
+        });
+        upload::sweep_every(app.writer.clone(), sweep_every_ms);
+        if empty_trash {
+            empty_trash_every(
+                app.writer.clone(),
+                app.backup.purging.clone(),
+                libraries_for_trash,
+                trash_timing,
+            );
+        }
+        if let Some(lease) = lease {
+            watch_lease(lease, app.writer.clone(), app.backup.clone());
+        }
+        ready(&announcement);
+        // Handlers that throttle by address read it from the connection, and
+        // the upload handler sends its interim response through it.
+        axum::serve(
+            InterimListener(listener),
+            router(app).into_make_service_with_connect_info::<Peer>(),
+        )
+        .await
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    use fotela_core::Env;
+    use fotela_media::testkit::{JpegSpec, photo_jpeg};
+    use fotela_protocol::{Account, AccountId, Device, DeviceId, Grant, Level, Role, Timestamp};
+    use std::collections::BTreeMap;
+    use std::io::Write as _;
+    use std::net::{Ipv4Addr, TcpStream};
+    use std::path::{Path as FsPath, PathBuf};
+
+    #[test]
+    fn a_library_named_in_the_query_never_changes_the_one_the_guard_checked() {
+        let lib = Library::new(vec![member(2, &[("family", Level::Reader)])]);
+        let token = lib.session(2);
+        let (status, plain) = lib.send("GET", "/api/v1/libraries/family/timeline", &token, None);
+        assert_eq!(status, 200);
+        for query in ["library=trips", "slug=trips", "library=family&library=trips"] {
+            let (status, body) = lib.send("GET", &format!("/api/v1/libraries/family/timeline?{query}"), &token, None);
+            assert_eq!((status, body), (200, plain.clone()), "{query}");
+            let (status, _) = lib.send(
+                "GET",
+                &format!("/api/v1/libraries/trips/timeline?{}", query.replace("trips", "family")),
+                &token,
+                None,
+            );
+            assert_eq!(status, 404, "{query}");
+        }
+    }
+
+    // A member cannot log in through the real server yet (that is brief 08), so
+    // these drive the router of a real `App` with a session made in place.
+
+    /// Two libraries, `family` and `trips`, one picture in each, served on a
+    /// free loopback port with the given accounts.
+    pub(crate) struct Library {
+        dir: tempfile::TempDir,
+        pub(crate) app: Arc<App>,
+        pub(crate) addr: String,
+        /// The asset ids of the picture in `family` and in `trips`.
+        family: String,
+        trips: String,
+        _runtime: tokio::runtime::Runtime,
+    }
+
+    fn quick_env() -> Env {
+        let mut env = Env::default();
+        env.tuning.durable = false;
+        env
+    }
+
+    fn account(n: u128, role: Role, grants: Vec<Grant>) -> Account {
+        Account {
+            account_id: AccountId::from_u128(n),
+            login: format!("person{n}"),
+            name: format!("Person {n}"),
+            role,
+            password: "$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2g".into(),
+            disabled: false,
+            created: Timestamp::from_unix_seconds(0),
+            grants,
+            extra: BTreeMap::new(),
+        }
+    }
+
+    /// A member with grants named by slug; turned into ids by [`Library::new`].
+    /// An account to make: its number, its role and its grants by slug.
+    pub(crate) type Person = (u128, Role, Vec<(&'static str, Level)>);
+
+    fn member(n: u128, grants: &[(&'static str, Level)]) -> Person {
+        (n, Role::Member, grants.to_vec())
+    }
+
+    impl Library {
+        pub(crate) fn new(accounts: Vec<Person>) -> Self {
+            Library::serving(accounts, false)
+        }
+
+        /// As [`Library::new`], with `no_login` as `serve --no-login` gives it.
+        fn serving(accounts: Vec<Person>, no_login: bool) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().join("data");
+            Instance::init(&data, &quick_env()).unwrap();
+            {
+                let mut inst = Instance::open(&data, quick_env()).unwrap();
+                inst.create_library("family", None).unwrap();
+                inst.create_library("trips", None).unwrap();
+            }
+            let inst = Instance::open(&data, quick_env()).unwrap();
+            for slug in ["family", "trips"] {
+                let src = dir.path().join(format!("src-{slug}"));
+                std::fs::create_dir_all(&src).unwrap();
+                let spec = JpegSpec {
+                    date_time_original: Some("2021:03:01 10:00:00"),
+                    payload: slug.as_bytes(),
+                    ..Default::default()
+                };
+                std::fs::write(src.join(format!("{slug}.jpg")), photo_jpeg(&spec, 64, 32)).unwrap();
+                inst.import(slug, &src).unwrap();
+            }
+            let ids: BTreeMap<&str, LibraryId> = ["family", "trips"]
+                .into_iter()
+                .map(|slug| (slug, inst.library(slug).unwrap().library_id.clone()))
+                .collect();
+            drop(inst);
+            let accounts = accounts
+                .into_iter()
+                .map(|(n, role, grants)| {
+                    let grants = grants
+                        .into_iter()
+                        .map(|(slug, level)| Grant {
+                            library_id: ids[slug].clone(),
+                            level,
+                            extra: BTreeMap::new(),
+                        })
+                        .collect();
+                    account(n, role, grants)
+                })
+                .collect();
+
+            let inst = Instance::open(&data, quick_env()).unwrap();
+            let libraries = inst.libraries().to_vec();
+            let viewer = Viewer::beside(&inst).unwrap();
+            let first = |slug: &str| viewer.timeline(slug, false, None, 10).unwrap().items[0].id.clone();
+            let (family, trips) = (first("family"), first("trips"));
+            let uploads = inst.upload_desk();
+            let (backup, _) = crate::backup::BackupDesk::new(&inst, inst.libraries(), None, None);
+            let writer = Writer::start(inst);
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .unwrap();
+            let listener = runtime
+                .block_on(tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
+                .unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let app = Arc::new(App {
+                viewer,
+                writer,
+                watch: None,
+                decoders: Semaphore::new(2),
+                hosts: vec![format!("127.0.0.1:{port}")],
+                origins: vec![format!("http://127.0.0.1:{port}")],
+                trusted_proxies: Vec::new(),
+                host_refusal: "this server only answers on localhost",
+                auth: Auth::new(
+                    AccountsDoc {
+                        accounts,
+                        ..AccountsDoc::empty()
+                    },
+                    libraries,
+                    no_login,
+                    port,
+                    60_000,
+                ),
+                login: Login::new(&quick_env().tuning).unwrap(),
+                uploads,
+                backup,
+                receiving: upload::Receiving::new(),
+                routes: routes(),
+                feed_view: String::from("test"),
+            });
+            let served = router(app.clone());
+            runtime.spawn(async move {
+                axum::serve(
+                    InterimListener(listener),
+                    served.into_make_service_with_connect_info::<Peer>(),
+                )
+                .await
+            });
+            Library {
+                dir,
+                app,
+                addr: format!("127.0.0.1:{port}"),
+                family,
+                trips,
+                _runtime: runtime,
+            }
+        }
+
+        /// The token of a new session of account `n`.
+        fn session(&self, n: u128) -> String {
+            let auth = &self.app.auth;
+            auth.sessions().create(&AccountId::from_u128(n), auth.now_ms())
+        }
+
+        /// Status and body; a `body` is sent the way the page sends a change.
+        fn send(&self, method: &str, path: &str, token: &str, body: Option<&str>) -> (u16, Vec<u8>) {
+            let mut text = format!(
+                "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nCookie: theme=dark; {}={token}\r\n",
+                self.addr,
+                self.app.auth.cookie_name()
+            );
+            if let Some(body) = body {
+                text.push_str(&format!(
+                    "Origin: http://{}\r\nX-Fotela-Request: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    self.addr,
+                    body.len()
+                ));
+            } else {
+                text.push_str("\r\n");
+            }
+            let (status, _, body) = self.exchange(&text);
+            (status, body)
+        }
+
+        /// Status, head and body of a request with exactly the header `lines`
+        /// besides `Host`, `Connection` and, with a `body`, `Content-Length`.
+        fn send_lines(&self, method: &str, path: &str, lines: &[&str], body: Option<&str>) -> (u16, String, Vec<u8>) {
+            let mut text = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n", self.addr);
+            for line in lines {
+                text.push_str(&format!("{line}\r\n"));
+            }
+            if let Some(body) = body {
+                text.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+            } else {
+                text.push_str("\r\n");
+            }
+            self.exchange(&text)
+        }
+
+        /// Status and JSON body of [`Library::send_lines`].
+        fn json_lines(&self, method: &str, path: &str, lines: &[&str], body: Option<&str>) -> (u16, serde_json::Value) {
+            let (status, _, reply) = self.send_lines(method, path, lines, body);
+            (status, serde_json::from_slice(&reply).unwrap_or(serde_json::Value::Null))
+        }
+
+        fn exchange(&self, text: &str) -> (u16, String, Vec<u8>) {
+            let mut stream = TcpStream::connect(&self.addr).unwrap();
+            stream.write_all(text.as_bytes()).unwrap();
+            let mut reply = Vec::new();
+            stream.read_to_end(&mut reply).unwrap();
+            let split = reply.windows(4).position(|w| w == b"\r\n\r\n").expect("a whole answer");
+            let head = String::from_utf8_lossy(&reply[..split]).into_owned();
+            let status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).expect("a status line");
+            (status, head, reply[split + 4..].to_vec())
+        }
+
+        /// Put device `n` of account `account` in the document; its token.
+        fn device(&self, n: u128, account: u128) -> String {
+            let token = format!("fd1_{n:064x}");
+            let mut doc = (*self.app.auth.accounts()).clone();
+            doc.devices.push(Device {
+                device_id: DeviceId::from_u128(n),
+                account_id: AccountId::from_u128(account),
+                name: format!("Phone {n}"),
+                token: fotela_core::accounts::device_token_hash(&token),
+                created: Timestamp::from_unix_seconds(0),
+                extra: BTreeMap::new(),
+            });
+            self.app.auth.replace(doc);
+            token
+        }
+
+        /// The cookie line of a session of account `n`.
+        fn cookie(&self, n: u128) -> String {
+            format!("Cookie: {}={}", self.app.auth.cookie_name(), self.session(n))
+        }
+
+        /// Every journal file of both libraries and its bytes.
+        fn journal(&self) -> Vec<(PathBuf, Vec<u8>)> {
+            let mut files = Vec::new();
+            for slug in ["family", "trips"] {
+                let root = self.dir.path().join(format!("data/meta/{slug}/journal"));
+                for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+                    let bytes = std::fs::read(entry.path()).unwrap();
+                    files.push((entry.path(), bytes));
+                }
+            }
+            files.sort();
+            files
+        }
+
+        /// A path the route `pattern` answers, about `family`'s picture.
+        fn concrete(&self, pattern: &str) -> String {
+            pattern
+                .replace("{asset_id}", &self.family)
+                .replace("{edge}", "256")
+                .replace("{slug}", "family")
+                .replace("{account_id}", AccountId::from_u128(2).as_str())
+                .replace("{device_id}", "x")
+                .replace("{id}", &"0".repeat(32))
+                .replace("{section}", "account")
+                .replace("{file}", "no-such-file.js")
+        }
+
+        fn get(&self, path: &str, token: &str) -> (u16, serde_json::Value) {
+            let (status, body) = self.send("GET", path, token, None);
+            (status, serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null))
+        }
+
+        fn favorite(&self, slug: &str, asset: &str, token: &str, op_id: &str) -> (u16, serde_json::Value) {
+            let body = format!(r#"{{"op_id":"{op_id}","op":"favorite.set","args":{{"assets":["{asset}"],"value":true}}}}"#);
+            let (status, reply) = self.send("POST", &format!("/api/v1/libraries/{slug}/ops"), token, Some(&body));
+            (status, serde_json::from_slice(&reply).unwrap_or(serde_json::Value::Null))
+        }
+
+        /// Every file under `data/derived`.
+        fn derived(&self) -> Vec<PathBuf> {
+            fn walk(dir: &FsPath, out: &mut Vec<PathBuf>) {
+                for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        walk(&path, out);
+                    } else {
+                        out.push(path);
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk(&self.dir.path().join("data/derived"), &mut out);
+            out
+        }
+
+        /// The last record of `slug`'s journal.
+        fn last_record(&self, slug: &str) -> String {
+            let root = self.dir.path().join(format!("data/meta/{slug}/journal"));
+            let mut segments: Vec<PathBuf> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).collect();
+            segments.sort();
+            let text = std::fs::read_to_string(segments.last().expect("a segment")).unwrap();
+            text.lines().rfind(|l| !l.trim().is_empty()).unwrap().to_owned()
+        }
+    }
+
+    const UNKNOWN: &str = "01JDXK3M8Q4T7W2N5R9B6C0FHZ";
+
+    fn not_found() -> serde_json::Value {
+        serde_json::json!({ "error": "not found" })
+    }
+
+    #[test]
+    fn a_member_sees_only_its_libraries_and_the_others_as_if_they_did_not_exist() {
+        let lib = Library::new(vec![member(2, &[("family", Level::Reader)])]);
+        let token = lib.session(2);
+        let (status, list) = lib.get("/api/v1/libraries", &token);
+        assert_eq!(status, 200);
+        let slugs: Vec<&str> = list["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["slug"].as_str().unwrap())
+            .collect();
+        assert_eq!(slugs, ["family"]);
+        assert_eq!(lib.get("/api/time-zones", &token).0, 200);
+        assert_eq!(
+            lib.get("/api/watch", &token),
+            (403, serde_json::json!({ "error": "not allowed" }))
+        );
+
+        assert_eq!(lib.get("/api/v1/libraries/family/timeline", &token).0, 200);
+        assert_eq!(lib.get("/api/v1/libraries/fam%69ly/timeline", &token).0, 200);
+        for path in [
+            "/api/v1/libraries/trips/timeline".to_owned(),
+            "/api/v1/libraries/tr%69ps/timeline".to_owned(),
+            "/api/v1/libraries/nowhere/timeline".to_owned(),
+            "/api/v1/libraries//timeline".to_owned(),
+            "/api/v1/libraries/%20/timeline".to_owned(),
+            "/api/libraries/trips/time-zone".to_owned(),
+            "/api/libraries/nowhere/time-zone".to_owned(),
+            format!("/t/{}/256", lib.trips),
+            format!("/t/{UNKNOWN}/256"),
+            format!("/o/{}", lib.trips),
+            format!("/o/{}?role=live_video", lib.trips),
+            format!("/o/{UNKNOWN}"),
+        ] {
+            assert_eq!(lib.get(&path, &token), (404, not_found()), "{path}");
+        }
+        assert_eq!(lib.send("HEAD", &format!("/o/{}", lib.trips), &token, None).0, 404);
+        assert_eq!(lib.get("/api/libraries/family/time-zone", &token).0, 200);
+        assert!(lib.derived().is_empty(), "{:?}", lib.derived());
+
+        // The control: a picture it may see is thumbnailed and kept.
+        assert_eq!(lib.send("GET", &format!("/t/{}/256", lib.family), &token, None).0, 200);
+        assert_eq!(lib.send("GET", &format!("/o/{}", lib.family), &token, None).0, 200);
+        assert_eq!(lib.derived().len(), 1, "{:?}", lib.derived());
+
+        // A reader may not change, and a library it has no grant on does not exist.
+        let op = "01JDXM00000000000000000001";
+        let refused = (403, serde_json::json!({ "error": "not allowed" }));
+        assert_eq!(lib.favorite("family", &lib.family, &token, op), refused);
+        assert_eq!(lib.favorite("trips", &lib.trips, &token, op), (404, not_found()));
+        assert_eq!(lib.favorite("nowhere", &lib.trips, &token, op), (404, not_found()));
+    }
+
+    #[test]
+    fn a_writer_changes_only_its_library_and_the_record_names_its_account() {
+        let lib = Library::new(vec![
+            member(2, &[("family", Level::Writer), ("trips", Level::Reader)]),
+            (1, Role::Administrator, vec![]),
+        ]);
+        let token = lib.session(2);
+        let (status, reply) = lib.favorite("family", &lib.family, &token, "01JDXM00000000000000000001");
+        assert_eq!(status, 200, "{reply}");
+        let record = lib.last_record("family");
+        assert!(
+            record.contains(&format!("\"actor\":\"user:{}\"", AccountId::from_u128(2))),
+            "{record}"
+        );
+        // Through the library it may write, at an asset of one it may only read.
+        let (status, reply) = lib.favorite("family", &lib.trips, &token, "01JDXM00000000000000000002");
+        assert_eq!(status, 400, "{reply}");
+        assert_eq!(lib.favorite("trips", &lib.trips, &token, "01JDXM00000000000000000003").0, 403);
+
+        let admin = lib.session(1);
+        let (status, list) = lib.get("/api/v1/libraries", &admin);
+        assert_eq!((status, list["libraries"].as_array().map(Vec::len)), (200, Some(2)));
+        assert_eq!(lib.get("/api/watch", &admin).0, 200);
+        assert_eq!(lib.get("/api/v1/libraries/trips/timeline", &admin).0, 200);
+        // An administrator is told about a library that does not exist as before accounts.
+        let (status, reply) = lib.get("/api/v1/libraries/nowhere/timeline", &admin);
+        assert_eq!(status, 400, "{reply}");
+        let (status, reply) = lib.favorite("trips", &lib.trips, &admin, "01JDXM00000000000000000004");
+        assert_eq!(status, 200, "{reply}");
+        let record = lib.last_record("trips");
+        assert!(
+            record.contains(&format!("\"actor\":\"user:{}\"", AccountId::from_u128(1))),
+            "{record}"
+        );
+    }
+
+    #[test]
+    fn a_session_of_a_disabled_or_removed_account_is_no_session() {
+        let lib = Library::new(vec![(1, Role::Administrator, vec![]), member(2, &[("family", Level::Owner)])]);
+        let token = lib.session(2);
+        assert_eq!(lib.get("/api/v1/libraries/family/timeline", &token).0, 200);
+        let mut doc = (*lib.app.auth.accounts()).clone();
+        doc.accounts[1].disabled = true;
+        lib.app.auth.replace(doc.clone());
+        let refused = (401, serde_json::json!({ "error": "log in first" }));
+        assert_eq!(lib.get("/api/v1/libraries/family/timeline", &token), refused);
+        doc.accounts.truncate(1);
+        lib.app.auth.replace(doc);
+        assert_eq!(lib.get("/api/v1/libraries/family/timeline", &token), refused);
+        assert_eq!(lib.get(&format!("/t/{}/256", lib.family), &token), refused);
+        assert!(lib.derived().is_empty());
+    }
+
+    fn bearer(token: &str) -> String {
+        format!("Authorization: Bearer {token}")
+    }
+
+    const JSON: &str = "Content-Type: application/json";
+
+    fn log_in_first() -> (u16, serde_json::Value) {
+        (401, serde_json::json!({ "error": "log in first" }))
+    }
+
+    #[test]
+    fn a_token_reads_what_its_account_may_and_gets_the_same_404_for_the_rest() {
+        let lib = Library::new(vec![member(2, &[("family", Level::Reader)])]);
+        let token = lib.device(20, 2);
+        let cookie = lib.session(2);
+        let by_token = |path: &str| lib.json_lines("GET", path, &[&bearer(&token)], None);
+        for path in [
+            "/api/v1/libraries".to_owned(),
+            "/api/time-zones".to_owned(),
+            "/api/watch".to_owned(),
+            "/api/v1/libraries/family/timeline".to_owned(),
+            "/api/libraries/family/time-zone".to_owned(),
+            "/api/v1/libraries/trips/timeline".to_owned(),
+            "/api/v1/libraries/nowhere/timeline".to_owned(),
+            "/api/libraries/trips/time-zone".to_owned(),
+            format!("/t/{}/256", lib.trips),
+            format!("/t/{UNKNOWN}/256"),
+            format!("/o/{}", lib.trips),
+            format!("/o/{UNKNOWN}"),
+        ] {
+            assert_eq!(by_token(&path), lib.get(&path, &cookie), "{path}");
+        }
+        assert_eq!(by_token("/api/v1/libraries/family/timeline").0, 200);
+        assert_eq!(by_token(&format!("/o/{}", lib.trips)), (404, not_found()));
+        assert_eq!(by_token("/api/watch").0, 403);
+        let (status, list) = by_token("/api/v1/libraries");
+        assert_eq!(status, 200);
+        let slugs: Vec<&str> = list["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["slug"].as_str().unwrap())
+            .collect();
+        assert_eq!(slugs, ["family"]);
+        assert!(lib.derived().is_empty(), "{:?}", lib.derived());
+        assert_eq!(
+            lib.send_lines("GET", &format!("/t/{}/256", lib.family), &[&bearer(&token)], None)
+                .0,
+            200
+        );
+        assert_eq!(
+            lib.send_lines("GET", &format!("/o/{}", lib.family), &[&bearer(&token)], None)
+                .0,
+            200
+        );
+        assert_eq!(lib.derived().len(), 1);
+    }
+
+    #[test]
+    fn a_token_writes_without_origin_or_the_custom_header_and_the_record_names_the_account() {
+        let lib = Library::new(vec![member(2, &[("family", Level::Writer), ("trips", Level::Reader)])]);
+        let token = lib.device(20, 2);
+        let favorite = |slug: &str, asset: &str, op_id: &str, extra: &[&str]| {
+            let body = format!(r#"{{"op_id":"{op_id}","op":"favorite.set","args":{{"assets":["{asset}"],"value":true}}}}"#);
+            let mut lines = vec![bearer(&token), JSON.to_owned()];
+            lines.extend(extra.iter().map(|l| l.to_string()));
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            lib.json_lines("POST", &format!("/api/v1/libraries/{slug}/ops"), &lines, Some(&body))
+        };
+        let (status, reply) = favorite("family", &lib.family, "01JDXM00000000000000000001", &[]);
+        assert_eq!(status, 200, "{reply}");
+        let record = lib.last_record("family");
+        assert!(
+            record.contains(&format!("\"actor\":\"user:{}\"", AccountId::from_u128(2))),
+            "{record}"
+        );
+        // Another site's `Origin` does not matter to a token: no page can send one.
+        let (status, reply) = favorite(
+            "family",
+            &lib.family,
+            "01JDXM00000000000000000002",
+            &["Origin: http://elsewhere.example", "X-Fotela-Request: 1"],
+        );
+        assert_eq!(status, 200, "{reply}");
+        // What the account may not do, it may not do with a token either.
+        let refused = (403, serde_json::json!({ "error": "not allowed" }));
+        assert_eq!(favorite("trips", &lib.trips, "01JDXM00000000000000000003", &[]), refused);
+        assert_eq!(
+            favorite("nowhere", &lib.trips, "01JDXM00000000000000000004", &[]),
+            (404, not_found())
+        );
+    }
+
+    #[test]
+    fn a_token_and_a_cookie_together_are_refused_before_anything_is_done() {
+        let lib = Library::new(vec![(1, Role::Administrator, vec![])]);
+        let token = lib.device(10, 1);
+        let before = lib.journal();
+        let both = (
+            400,
+            serde_json::json!({ "error": "send a session cookie or a device token, not both" }),
+        );
+        let name = lib.app.auth.cookie_name().to_owned();
+        let body = format!(
+            r#"{{"op_id":"01JDXM00000000000000000001","op":"favorite.set","args":{{"assets":["{}"],"value":true}}}}"#,
+            lib.family
+        );
+        let origin = format!("Origin: http://{}", lib.addr);
+        let mut cases = 0;
+        for cookie in [
+            lib.cookie(1),
+            format!("Cookie: {name}={}", "a".repeat(64)),
+            format!("Cookie: {name}="),
+            format!("Cookie: theme=dark; {name}="),
+        ] {
+            for token in [token.as_str(), "fd1_not_a_token"] {
+                let auth = bearer(token);
+                for path in [
+                    "/api/v1/libraries/family/timeline".to_owned(),
+                    format!("/t/{}/256", lib.family),
+                ] {
+                    assert_eq!(lib.json_lines("GET", &path, &[&auth, &cookie], None), both, "{cookie} {path}");
+                    cases += 1;
+                }
+                let lines = [auth.as_str(), cookie.as_str(), JSON, &origin, "X-Fotela-Request: 1"];
+                assert_eq!(
+                    lib.json_lines("POST", "/api/v1/libraries/family/ops", &lines, Some(&body)),
+                    both,
+                    "{cookie}"
+                );
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 4 * 2 * 3);
+        // Two tokens are refused as well, with a cookie or without, the same token twice too.
+        let several = (400, serde_json::json!({ "error": "one Authorization header, not several" }));
+        let (first, second) = (bearer(&token), format!("authorization: bearer fd1_{}", "1".repeat(64)));
+        let cookie = lib.cookie(1);
+        for pair in [[first.as_str(), second.as_str()], [first.as_str(), first.as_str()]] {
+            for with_cookie in [false, true] {
+                let mut lines = pair.to_vec();
+                if with_cookie {
+                    lines.push(&cookie);
+                }
+                let get = lib.json_lines("GET", "/api/v1/libraries/family/timeline", &lines, None);
+                assert_eq!(get, several, "{lines:?}");
+                lines.extend([JSON, &origin, "X-Fotela-Request: 1"]);
+                let post = lib.json_lines("POST", "/api/v1/libraries/family/ops", &lines, Some(&body));
+                assert_eq!(post, several, "{lines:?}");
+            }
+        }
+        assert_eq!(lib.journal(), before, "nothing was recorded");
+        assert!(lib.derived().is_empty(), "{:?}", lib.derived());
+        assert_eq!(lib.app.auth.last_used(&DeviceId::from_u128(10)), None);
+        // The control: each alone gets in.
+        let path = "/api/v1/libraries/family/timeline";
+        assert_eq!(lib.send_lines("GET", path, &[&bearer(&token)], None).0, 200);
+        assert_eq!(lib.send_lines("GET", path, &[&lib.cookie(1)], None).0, 200);
+    }
+
+    #[test]
+    fn a_cookie_without_a_token_is_still_held_to_the_own_page_check() {
+        let lib = Library::new(vec![(1, Role::Administrator, vec![])]);
+        let cookie = lib.cookie(1);
+        let before = lib.journal();
+        let body = format!(
+            r#"{{"op_id":"01JDXM00000000000000000001","op":"favorite.set","args":{{"assets":["{}"],"value":true}}}}"#,
+            lib.family
+        );
+        let foreign = (
+            403,
+            serde_json::json!({ "error": "this server only takes changes from its own page" }),
+        );
+        let path = "/api/v1/libraries/family/ops";
+        for lines in [
+            vec![cookie.as_str(), JSON],
+            vec![cookie.as_str(), JSON, "X-Fotela-Request: 1"],
+            vec![
+                cookie.as_str(),
+                JSON,
+                "Origin: http://elsewhere.example",
+                "X-Fotela-Request: 1",
+            ],
+            vec![
+                cookie.as_str(),
+                JSON,
+                "Authorization: Basic YW5uYTpzZWNyZXQ=",
+                "X-Fotela-Request: 1",
+            ],
+        ] {
+            assert_eq!(lib.json_lines("POST", path, &lines, Some(&body)), foreign, "{lines:?}");
+        }
+        assert_eq!(lib.journal(), before);
+        let origin = format!("Origin: http://{}", lib.addr);
+        let own = [cookie.as_str(), JSON, &origin, "X-Fotela-Request: 1"];
+        assert_eq!(lib.json_lines("POST", path, &own, Some(&body)).0, 200, "the control");
+    }
+
+    #[test]
+    fn a_cookie_with_a_basic_header_is_answered_as_the_session() {
+        let lib = Library::new(vec![member(2, &[("family", Level::Writer)])]);
+        let cookie = lib.cookie(2);
+        let basic = "Authorization: Basic YW5uYTpzZWNyZXQ=";
+        let (status, page) = lib.json_lines("GET", "/api/v1/libraries/family/timeline", &[&cookie, basic], None);
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(
+            lib.json_lines("GET", "/api/v1/libraries/trips/timeline", &[&cookie, basic], None),
+            (404, not_found())
+        );
+        let body = format!(
+            r#"{{"op_id":"01JDXM00000000000000000001","op":"favorite.set","args":{{"assets":["{}"],"value":true}}}}"#,
+            lib.family
+        );
+        let origin = format!("Origin: http://{}", lib.addr);
+        let lines = [cookie.as_str(), basic, JSON, &origin, "X-Fotela-Request: 1"];
+        let (status, reply) = lib.json_lines("POST", "/api/v1/libraries/family/ops", &lines, Some(&body));
+        assert_eq!(status, 200, "{reply}");
+        let record = lib.last_record("family");
+        assert!(
+            record.contains(&format!("\"actor\":\"user:{}\"", AccountId::from_u128(2))),
+            "{record}"
+        );
+        // Without the cookie a proxy's password is no one.
+        assert_eq!(
+            lib.json_lines("GET", "/api/v1/libraries/family/timeline", &[basic], None),
+            log_in_first()
+        );
+    }
+
+    #[test]
+    fn a_bad_token_is_401_on_every_route_also_one_that_needs_nothing() {
+        // With accounts: an unknown token, one that does not look like a token,
+        // a device of a disabled account and one of an account not in the document.
+        let with = Library::new(vec![(1, Role::Administrator, vec![]), member(2, &[("family", Level::Owner)])]);
+        let disabled = with.device(20, 2);
+        let missing = with.device(30, 3);
+        let mut doc = (*with.app.auth.accounts()).clone();
+        doc.accounts[1].disabled = true;
+        with.app.auth.replace(doc);
+        // Without accounts everything is open, but not to a token.
+        let without = Library::new(vec![]);
+        let orphan = without.device(40, 4);
+        let unknown = format!("fd1_{}", "0".repeat(64));
+        let short = "fd1_short".to_owned();
+        let mut cases = 0;
+        for (lib, tokens) in [
+            (&with, vec![unknown.clone(), short.clone(), disabled, missing]),
+            (&without, vec![unknown.clone(), short.clone(), orphan]),
+        ] {
+            let before = lib.journal();
+            for route in &lib.app.routes {
+                let path = lib.concrete(route.path);
+                for token in &tokens {
+                    let auth = bearer(token);
+                    let reply = if route.method == "GET" {
+                        lib.json_lines(route.method, &path, &[&auth], None)
+                    } else {
+                        lib.json_lines(route.method, &path, &[&auth, JSON], Some("{}"))
+                    };
+                    assert_eq!(reply, log_in_first(), "{} {path} with {token:?}", route.method);
+                    cases += 1;
+                }
+            }
+            assert_eq!(lib.journal(), before);
+            assert!(lib.derived().is_empty(), "{:?}", lib.derived());
+        }
+        assert_eq!(cases, 45 * 4 + 45 * 3);
+        assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
+        // The control: without a token the server without accounts is open.
+        assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
+    }
+
+    #[test]
+    fn a_token_still_has_to_send_json() {
+        let lib = Library::new(vec![(1, Role::Administrator, vec![])]);
+        let token = bearer(&lib.device(10, 1));
+        let before = lib.journal();
+        let body = format!(
+            r#"{{"op_id":"01JDXM00000000000000000001","op":"favorite.set","args":{{"assets":["{}"],"value":true}}}}"#,
+            lib.family
+        );
+        let not_json = (415, serde_json::json!({ "error": "send application/json" }));
+        let path = "/api/v1/libraries/family/ops";
+        for lines in [
+            vec![token.as_str()],
+            vec![token.as_str(), "Content-Type: text/plain"],
+            vec![token.as_str(), "Content-Type: application/x-www-form-urlencoded"],
+            vec![token.as_str(), JSON, JSON],
+        ] {
+            assert_eq!(lib.json_lines("POST", path, &lines, Some(&body)), not_json, "{lines:?}");
+        }
+        assert_eq!(lib.journal(), before);
+        assert_eq!(
+            lib.json_lines("POST", path, &[&token, JSON], Some(&body)).0,
+            200,
+            "the control"
+        );
+    }
+
+    #[test]
+    fn a_route_that_is_for_the_page_only_refuses_a_change_without_origin_and_without_token() {
+        let lib = Library::new(vec![(1, Role::Administrator, vec![])]);
+        let cookie = lib.cookie(1);
+        let before = lib.journal();
+        let foreign = (
+            403,
+            serde_json::json!({ "error": "this server only takes changes from its own page" }),
+        );
+        // The routes for devices have no need of an Origin: the empty body reaches the handler,
+        // and the upload preflight answers 200 with nothing in its body.
+        let reached = (400, serde_json::json!({ "error": "\"login\" is missing" }));
+        let preflight = (200, serde_json::Value::Null);
+        let mut changes = 0;
+        let mut for_devices = 0;
+        for route in &lib.app.routes {
+            let device_route = route.from == auth::From::PageOrDevice;
+            if !device_route {
+                assert_eq!(route.from, auth::From::Page, "{} {}", route.method, route.path);
+            }
+            if route.method == "GET" {
+                continue;
+            }
+            let path = lib.concrete(route.path);
+            for lines in [vec![cookie.as_str(), JSON], vec![JSON], vec![JSON, "X-Fotela-Request: 1"]] {
+                let expected = match (device_route, route.method) {
+                    (true, "OPTIONS") => &preflight,
+                    (true, _) => &reached,
+                    (false, _) => &foreign,
+                };
+                assert_eq!(
+                    &lib.json_lines(route.method, &path, &lines, Some("{}")),
+                    expected,
+                    "{} {path} {lines:?}",
+                    route.method
+                );
+            }
+            if device_route {
+                assert!(
+                    [("POST", "/api/v1/devices"), ("OPTIONS", "/api/v1/libraries/{slug}/uploads"),]
+                        .contains(&(route.method, route.path))
+                );
+                for_devices += 1;
+            } else {
+                changes += 1;
+            }
+        }
+        assert_eq!((changes, for_devices), (15, 2));
+        assert_eq!(lib.journal(), before);
+    }
+
+    #[test]
+    fn every_answer_of_the_device_path_carries_the_security_headers() {
+        let lib = Library::new(vec![member(2, &[("family", Level::Writer)])]);
+        let token = bearer(&lib.device(20, 2));
+        let other = bearer(&format!("fd1_{}", "1".repeat(64)));
+        let cookie = lib.cookie(2);
+        let body = format!(
+            r#"{{"op_id":"01JDXM00000000000000000001","op":"favorite.set","args":{{"assets":["{}"],"value":true}}}}"#,
+            lib.family
+        );
+        let ops = "/api/v1/libraries/family/ops";
+        let timeline = "/api/v1/libraries/family/timeline";
+        let answers = [
+            (400, lib.send_lines("GET", timeline, &[&token, &other], None)),
+            (400, lib.send_lines("GET", timeline, &[&token, &cookie], None)),
+            (401, lib.send_lines("GET", "/", &[&other], None)),
+            (401, lib.send_lines("POST", ops, &[&other, JSON], Some(&body))),
+            (
+                404,
+                lib.send_lines("GET", "/api/v1/libraries/trips/timeline", &[&token], None),
+            ),
+            (415, lib.send_lines("POST", ops, &[&token], Some(&body))),
+            (200, lib.send_lines("GET", timeline, &[&token], None)),
+            (200, lib.send_lines("POST", ops, &[&token, JSON], Some(&body))),
+        ];
+        for (expected, (status, head, _)) in &answers {
+            assert_eq!(status, expected, "{head}");
+            let head = head.to_ascii_lowercase();
+            for line in [
+                "x-content-type-options: nosniff",
+                "referrer-policy: no-referrer",
+                "cross-origin-resource-policy: same-origin",
+                "content-security-policy: default-src 'none';",
+            ] {
+                assert!(head.contains(line), "{line} missing from {head}");
+            }
+        }
+        assert_eq!(answers.len(), 8);
+    }
+
+    #[test]
+    fn with_no_login_a_token_is_its_account_and_a_bad_one_is_401_not_the_administrator() {
+        let lib = Library::serving(
+            vec![(1, Role::Administrator, vec![]), member(2, &[("family", Level::Writer)])],
+            true,
+        );
+        let token = bearer(&lib.device(20, 2));
+        // The control: without a token, --no-login makes anyone the administrator.
+        assert_eq!(lib.send_lines("GET", "/api/watch", &[], None).0, 200);
+
+        let by_token = |path: &str| lib.json_lines("GET", path, &[&token], None);
+        assert_eq!(by_token("/api/watch"), (403, serde_json::json!({ "error": "not allowed" })));
+        assert_eq!(by_token("/api/v1/libraries/trips/timeline"), (404, not_found()));
+        assert_eq!(by_token("/api/v1/libraries/family/timeline").0, 200);
+        let body = format!(
+            r#"{{"op_id":"01JDXM00000000000000000001","op":"favorite.set","args":{{"assets":["{}"],"value":true}}}}"#,
+            lib.family
+        );
+        let (status, reply) = lib.json_lines("POST", "/api/v1/libraries/family/ops", &[&token, JSON], Some(&body));
+        assert_eq!(status, 200, "{reply}");
+        let record = lib.last_record("family");
+        assert!(
+            record.contains(&format!("\"actor\":\"user:{}\"", AccountId::from_u128(2))),
+            "{record}"
+        );
+
+        let before = lib.journal();
+        let unknown = bearer(&format!("fd1_{}", "0".repeat(64)));
+        let mut cases = 0;
+        for bad in [unknown.as_str(), "Authorization: Bearer fd1_short", "Authorization: Bearer "] {
+            for path in ["/", "/api/v1/libraries", "/api/watch"] {
+                assert_eq!(lib.json_lines("GET", path, &[bad], None), log_in_first(), "{path}");
+                cases += 1;
+            }
+            assert_eq!(
+                lib.json_lines("POST", "/api/v1/libraries/family/ops", &[bad, JSON], Some(&body)),
+                log_in_first()
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 3 * 4);
+        assert_eq!(lib.journal(), before);
+    }
+
+    #[test]
+    fn bearer_with_nothing_after_it_is_a_bad_token_and_not_no_token() {
+        // No account: without a token everything is open.
+        let lib = Library::new(vec![]);
+        assert_eq!(lib.send_lines("GET", "/api/v1/libraries", &[], None).0, 200, "the control");
+        let made_up = format!("Cookie: {}=", lib.app.auth.cookie_name());
+        let both = (
+            400,
+            serde_json::json!({ "error": "send a session cookie or a device token, not both" }),
+        );
+        let mut cases = 0;
+        // The HTTP parser drops the trailing blanks: each arrives as the scheme alone.
+        for bare in [
+            "Authorization: Bearer ",
+            "Authorization: Bearer",
+            "Authorization: bearer    ",
+            "Authorization: BEARER \t",
+        ] {
+            for path in ["/", "/api/v1/libraries"] {
+                assert_eq!(lib.json_lines("GET", path, &[bare], None), log_in_first(), "{bare:?} {path}");
+                assert_eq!(lib.json_lines("GET", path, &[bare, &made_up], None), both, "{bare:?} {path}");
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 4 * 2);
+    }
+
+    #[test]
+    fn every_route_of_the_table_is_listed_once_with_its_needs() {
+        let listed = routes();
+        for (i, a) in listed.iter().enumerate() {
+            assert!(
+                !listed[i + 1..].iter().any(|b| a.method == b.method && a.path == b.path),
+                "{a:?} twice"
+            );
+        }
+        assert_eq!(listed.len(), 45);
+    }
+}

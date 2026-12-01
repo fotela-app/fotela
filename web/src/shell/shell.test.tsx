@@ -1,0 +1,301 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createQueryClient } from "../api/queries";
+import { createAppRouter } from "../router";
+
+const boom = vi.hoisted(() => ({ on: false }));
+
+vi.mock("../screens/Login", () => ({ Login: () => <main>login form</main> }));
+vi.mock("../screens/SetUpDialog", () => ({ SetUpDialog: () => <p>set up dialog</p> }));
+vi.mock("../screens/Account", () => ({ Account: () => <main>account screen</main> }));
+vi.mock("../screens/Timeline", async () => {
+  const { Outlet } = await import("@tanstack/react-router");
+  return {
+    Timeline: ({ slug, undated }: { slug: string; undated: boolean }) => {
+      if (boom.on) throw new Error("boom");
+      return (
+        <main>
+          timeline {slug} {undated ? "undated" : "dated"}
+          <Outlet />
+        </main>
+      );
+    },
+  };
+});
+vi.mock("../screens/Viewer", () => ({ Viewer: ({ assetId }: { assetId: string }) => <p>viewer {assetId}</p> }));
+
+const lib = (slug: string, level = "owner") => ({ library_id: `L${slug}`, slug, name: `Name ${slug}`, level, uploads: true, dated: 1234, undated: 5, trashed: 0 });
+const member = { account_id: "A1", login: "anna", name: "Anna", role: "member" };
+const admin = { ...member, role: "administrator" };
+
+type World = {
+  session: unknown;
+  libraries: unknown[];
+  flagged: unknown;
+  libraryStatus: number;
+};
+
+function world(over: Partial<World> = {}): World {
+  return {
+    session: { setup: false, no_login: false, account: member },
+    libraries: [lib("family")],
+    flagged: { months: [], other: 0 },
+    libraryStatus: 200,
+    ...over,
+  };
+}
+
+function open(path: string, w: World) {
+  const calls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      calls.push(url);
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, statusText: "Text" });
+      if (url === "/api/v1/session") return json(w.session);
+      if (url === "/api/v1/libraries") return w.libraryStatus === 200 ? json({ libraries: w.libraries }) : json({ error: "no" }, w.libraryStatus);
+      if (url.endsWith("/time-zone")) return json(w.flagged);
+      return json({ error: "unknown" }, 404);
+    }),
+  );
+  const client = createQueryClient();
+  const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return { calls, client, router };
+}
+
+afterEach(() => {
+  boom.on = false;
+  vi.unstubAllGlobals();
+});
+
+describe("who is asked for what", () => {
+  it("shows only the login form and asks for no library when accounts exist and nobody is logged in", async () => {
+    const { calls } = open("/photos/family", world({ session: { setup: false, no_login: false } }));
+    await screen.findByText("login form");
+    expect(calls).toEqual(["/api/v1/session"]);
+    expect(screen.queryByRole("link", { name: "Photos" })).toBeNull();
+  });
+
+  it("keeps the address of the login form for after the login", async () => {
+    const { router } = open("/no-date/family", world({ session: { setup: false, no_login: false } }));
+    await screen.findByText("login form");
+    expect(router.state.location.pathname).toBe("/no-date/family");
+  });
+
+  it("shows the timeline and the set-up button while accounts are being set up", async () => {
+    open("/", world({ session: { setup: true, no_login: false } }));
+    await screen.findByText(/timeline family dated/);
+    fireEvent.click(screen.getByRole("button", { name: "Set up accounts" }));
+    expect(screen.getByText("set up dialog")).toBeTruthy();
+  });
+
+  it("says that login is off and offers Accounts when there is no login", async () => {
+    open("/more", world({ session: { setup: false, no_login: true } }));
+    await screen.findByText("Login is off");
+    expect(screen.getByRole("link", { name: "Accounts" })).toBeTruthy();
+  });
+
+  it("does not offer Accounts to a member, and offers it to an administrator", async () => {
+    open("/more", world());
+    await screen.findByRole("link", { name: "Your account" });
+    expect(screen.queryByRole("link", { name: "Accounts" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Devices" })).toBeTruthy();
+    cleanup();
+    open("/more", world({ session: { setup: false, no_login: false, account: admin } }));
+    expect(await screen.findByRole("link", { name: "Accounts" })).toBeTruthy();
+  });
+
+  it("offers Backup after Accounts to an administrator and not to a member", async () => {
+    open("/more", world());
+    await screen.findByRole("link", { name: "Your account" });
+    expect(screen.queryByRole("link", { name: "Backup" })).toBeNull();
+    cleanup();
+    open("/more", world({ session: { setup: false, no_login: false, account: admin } }));
+    const accounts = await screen.findByRole("link", { name: "Accounts" });
+    const backup = screen.getByRole("link", { name: "Backup" });
+    expect(backup.getAttribute("href")).toContain("/settings/backup");
+    expect(accounts.compareDocumentPosition(backup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("does not offer Time zones to a reader, nor when no photo is flagged", async () => {
+    const flagged = { months: [{ month: "2020-01", count: 3 }], other: 2 };
+    open("/more", world({ libraries: [lib("family", "reader")], flagged }));
+    await screen.findByRole("link", { name: "Your account" });
+    expect(screen.queryByRole("link", { name: /Time zones/ })).toBeNull();
+    cleanup();
+    open("/more", world());
+    await screen.findByRole("link", { name: "Your account" });
+    expect(screen.queryByRole("link", { name: /Time zones/ })).toBeNull();
+  });
+
+  it("offers Time zones with the number of flagged photos", async () => {
+    open("/more", world({ flagged: { months: [{ month: "2020-01", count: 3 }], other: 2 } }));
+    const link = await screen.findByRole("link", { name: /Time zones/ });
+    expect(link.textContent).toContain("5");
+  });
+
+  it("offers the trash after No date with the number in it, to a reader too, and in More", async () => {
+    const trashed = { ...lib("family", "reader"), trashed: 7 };
+    open("/photos/family", world({ libraries: [trashed] }));
+    const link = await screen.findByRole("link", { name: "Trash" });
+    expect(link.getAttribute("href")).toBe("/trash/family");
+    expect(link.textContent).toContain("7");
+    const names = within(screen.getAllByRole("navigation", { name: "Views" })[0]!).getAllByRole("link").map((one) => one.getAttribute("aria-label"));
+    expect(names.indexOf("Trash")).toBe(names.indexOf("No date") + 1);
+    cleanup();
+    open("/more", world({ libraries: [trashed] }));
+    await screen.findAllByRole("link", { name: /Trash/ });
+    const more = screen.getAllByRole("link", { name: /Trash/ }).at(-1)!;
+    expect(more.getAttribute("href")).toBe("/trash/family");
+  });
+
+  it("offers no library picker for one library and a picker for two", async () => {
+    open("/photos/family", world());
+    await screen.findByText(/timeline family/);
+    expect(screen.queryByRole("button", { name: /Change library/ })).toBeNull();
+    cleanup();
+    open("/photos/family", world({ libraries: [lib("family"), lib("trips")] }));
+    const picker = await screen.findByRole("button", { name: "Library: Name family. Change library" });
+    fireEvent.click(picker);
+    const dialog = await screen.findByRole("dialog", { hidden: true });
+    expect(within(dialog).getAllByRole("link", { hidden: true }).length).toBe(2);
+  });
+});
+
+describe("the states", () => {
+  it("shows the not-found state inside the frame for a library that does not exist", async () => {
+    open("/photos/nowhere", world());
+    await screen.findByText("There is nothing at this address.");
+    expect(screen.getAllByRole("link", { name: "Photos" }).length).toBeGreaterThan(0);
+  });
+
+  it("shows the not-found state for an address and for a settings section that do not exist", async () => {
+    open("/nothing/here", world());
+    await screen.findByText("There is nothing at this address.");
+    cleanup();
+    open("/settings/nothing", world());
+    await screen.findByText("There is nothing at this address.");
+  });
+
+  it("goes from the root to the first library", async () => {
+    const { router } = open("/", world({ libraries: [lib("family"), lib("trips")] }));
+    await screen.findByText(/timeline family dated/);
+    expect(router.state.location.pathname).toBe("/photos/family");
+  });
+
+  it("says how to create a library when there is none", async () => {
+    open("/", world({ libraries: [] }));
+    await screen.findByText("There is no library yet.");
+    expect(screen.getByText("fotela library create <name>").getAttribute("translate")).toBe("no");
+  });
+
+  it("brings the login form back after a 401 from a later request, at the same address", async () => {
+    const w = world();
+    const { client, router } = open("/photos/family", w);
+    await screen.findByText(/timeline family/);
+    w.session = { setup: false, no_login: false };
+    w.libraryStatus = 401;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["libraries"] }).catch(() => undefined);
+    });
+    await screen.findByText("login form");
+    expect(router.state.location.pathname).toBe("/photos/family");
+  });
+
+  it("shows our text, not the library's, when a screen throws", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    boom.on = true;
+    open("/photos/family", world());
+    await screen.findByText("This page could not be shown.");
+    expect(screen.getByText("Something went wrong on this page.")).toBeTruthy();
+    expect(screen.queryByText(/Something went wrong!/)).toBeNull();
+  });
+
+  it("shows the unreachable bar when the server cannot be reached, and reads again from its button", async () => {
+    const { client } = open("/photos/family", world());
+    await screen.findByText(/timeline family/);
+    expect(screen.queryByRole("status")).toBeNull();
+    const up = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("down"); }));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["libraries"] }).catch(() => undefined);
+    });
+    const bar = await screen.findByRole("status");
+    expect(bar.textContent).toContain("Can't reach the server.");
+    // What was loaded stays, also when asking who is here fails.
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["session"] }).catch(() => undefined);
+    });
+    expect(screen.getByText(/timeline family/)).toBeTruthy();
+    vi.stubGlobal("fetch", up);
+    fireEvent.click(within(bar).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+});
+
+describe("the frame", () => {
+  it("marks the current link and names every link of the rail", async () => {
+    open("/no-date/family", world());
+    await screen.findByText(/timeline family undated/);
+    const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
+    const current = within(nav).getByRole("link", { name: "No date" });
+    expect(current.getAttribute("aria-current")).toBe("page");
+    expect(within(nav).getByRole("link", { name: "Photos" }).getAttribute("aria-current")).toBeNull();
+    for (const link of within(nav).getAllByRole("link")) {
+      expect(link.getAttribute("aria-label")).toBeTruthy();
+      expect(link.getAttribute("title")).toBe(link.getAttribute("aria-label"));
+    }
+  });
+
+  it("leads to the settings from the sidebar when there is no account, and from the top bar when there is one", async () => {
+    for (const session of [{ setup: true, no_login: false }, { setup: false, no_login: true }]) {
+      open("/photos/family", world({ session, flagged: { months: [{ month: "2020-01", count: 1 }], other: 0 } }));
+      await screen.findByText(/timeline family/);
+      const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
+      fireEvent.click(within(nav).getByRole("link", { name: "More" }));
+      await screen.findByRole("link", { name: /Time zones/ });
+      cleanup();
+    }
+    open("/photos/family", world());
+    await screen.findByText(/timeline family/);
+    expect(within(screen.getAllByRole("navigation", { name: "Views" })[0]!).queryByRole("link", { name: "More" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Account: Anna" }).getAttribute("href")).toContain("/settings/account");
+  });
+
+  it("moves the focus to the content from the skip link", async () => {
+    open("/photos/family", world());
+    await screen.findByText(/timeline family/);
+    fireEvent.click(screen.getByRole("link", { name: "Skip to the content" }));
+    expect(document.activeElement?.id).toBe("content");
+  });
+
+  it("sets the language and the title of the document", async () => {
+    open("/photos/family", world());
+    await screen.findByText(/timeline family/);
+    expect(document.title).toBe("fotela");
+    expect(document.documentElement.lang).toBe("en-GB");
+  });
+
+  it("keeps the library when moving between settings sections", async () => {
+    const { router } = open("/settings/account?library=trips", world({ libraries: [lib("family"), lib("trips")] }));
+    await screen.findByText("account screen");
+    await waitFor(() => expect(screen.getAllByRole("link", { name: "Devices" })[0]!.getAttribute("href")).toContain("library=trips"));
+    fireEvent.click(screen.getAllByRole("link", { name: "Devices" })[0]!);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/devices"));
+    expect(router.state.location.search).toEqual({ library: "trips" });
+  });
+
+  it("marks the settings section that is open, whether or not the address names a library", async () => {
+    open("/settings/account", world());
+    await screen.findByText("account screen");
+    expect((await screen.findByRole("link", { name: "Your account" })).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("link", { name: "Devices" }).getAttribute("aria-current")).toBeNull();
+  });
+});

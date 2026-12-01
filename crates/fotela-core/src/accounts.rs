@@ -1,0 +1,692 @@
+//! Who may use this data directory: the account document under `meta/system/`,
+//! the rules for changing it, and password hashing (design doc §27).
+//!
+//! Every reader and writer of the document goes through this module. A rule
+//! a change breaks is a [`Refusal`] inside `Ok`, never an `Err`: an `Err` from
+//! a closure given to `Writer::run` stops the server's writer for good.
+//!
+//! A device is how a phone app stays logged in: the document keeps the hash of
+//! a token the app holds, and drops an account's devices when its password is
+//! set or it is disabled.
+
+use crate::{Error, Instance, Result, Tuning};
+use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
+use fotela_protocol::{Account, AccountId, AccountsDoc, Device, DeviceId, Grant, Level, LibraryDoc, LibraryId, Role, Timestamp};
+use fotela_store::DocScope;
+use std::collections::BTreeMap;
+
+/// The document's name, given to `put_doc` / `get_doc` with `DocScope::System`.
+pub const ACCOUNTS_DOC: &str = "accounts.json";
+/// How messages and `verify` name it for a person. Never used to open anything.
+pub const ACCOUNTS_SHOWN: &str = "meta/system/accounts.json";
+
+/// What every stored password hash starts with.
+const ARGON2ID_PREFIX: &str = "$argon2id$";
+
+/// Why a change was not made. Never an `Err`: an `Err` from a closure given to `Writer::run` stops the server's writer for good.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    BadLogin,
+    BadName,
+    BadPassword,
+    LoginTaken,
+    NoSuchAccount,
+    NoSuchLibrary(String),
+    LastAdministrator,
+    FirstMustBeAdministrator,
+    AccountsExist,
+    BadDeviceName,
+    TooManyDevices,
+    NoSuchDevice,
+    /// The password a device was added with is no longer the account's, or
+    /// the account is gone or disabled: said as a wrong password is.
+    NotVerified,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::BadLogin => f.write_str("a login name is 1 to 32 of a-z 0-9 . _ -"),
+            Refusal::BadName => {
+                f.write_str("a name is 1 to 64 characters, none of them a control character, and not only spaces")
+            }
+            Refusal::BadPassword => f.write_str("a password is 8 to 256 bytes"),
+            Refusal::LoginTaken => f.write_str("that login name is taken"),
+            Refusal::NoSuchAccount => f.write_str("there is no such account"),
+            Refusal::NoSuchLibrary(slug) => write!(f, "no library \"{slug}\""),
+            Refusal::LastAdministrator => f.write_str("the last administrator cannot be disabled or made a member"),
+            Refusal::FirstMustBeAdministrator => f.write_str("the first account must be an administrator"),
+            Refusal::AccountsExist => f.write_str("an account already exists"),
+            Refusal::BadDeviceName => {
+                f.write_str("a device name is 1 to 64 characters, none of them a control character, and not only spaces")
+            }
+            Refusal::TooManyDevices => f.write_str("this account already has 50 devices; revoke one first"),
+            Refusal::NoSuchDevice => f.write_str("there is no such device"),
+            Refusal::NotVerified => f.write_str("wrong login name or password"),
+        }
+    }
+}
+
+/// What one password hash costs.
+#[derive(Debug, Clone, Copy)]
+pub struct PasswordCost {
+    pub memory_kib: u32,
+    pub passes: u32,
+}
+
+impl From<&Tuning> for PasswordCost {
+    fn from(tuning: &Tuning) -> Self {
+        Self {
+            memory_kib: tuning.password_memory_kib,
+            passes: tuning.password_passes,
+        }
+    }
+}
+
+/// Returns the ASCII-lower-cased login: 1 to 32 characters of a-z 0-9 . _ -
+/// after lower-casing.
+pub fn check_login(login: &str) -> std::result::Result<String, Refusal> {
+    let lower = login.to_ascii_lowercase();
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-');
+    if (1..=32).contains(&lower.chars().count()) && lower.chars().all(allowed) {
+        Ok(lower)
+    } else {
+        Err(Refusal::BadLogin)
+    }
+}
+
+/// 1 to 64 characters, none of them a control character, not only whitespace.
+pub fn check_name(name: &str) -> std::result::Result<(), Refusal> {
+    let fine =
+        (1..=64).contains(&name.chars().count()) && !name.chars().any(char::is_control) && !name.chars().all(char::is_whitespace);
+    if fine { Ok(()) } else { Err(Refusal::BadName) }
+}
+
+/// 8 to 256 bytes.
+pub fn check_password(password: &str) -> std::result::Result<(), Refusal> {
+    if (8..=256).contains(&password.len()) {
+        Ok(())
+    } else {
+        Err(Refusal::BadPassword)
+    }
+}
+
+/// The most memory a hash may ask for, in KiB (256 MiB; the default is 19 MiB).
+/// The costs of a stored hash come from the document, which a person can edit:
+/// above these a hash is refused rather than computed.
+const MAX_MEMORY_KIB: u32 = 262_144;
+/// The most passes a hash may ask for (the default is 2).
+const MAX_PASSES: u32 = 8;
+/// The most lanes a hash may ask for (fotela makes 1).
+const MAX_LANES: u32 = 8;
+
+fn within_ceiling(memory_kib: u32, passes: u32, lanes: u32) -> bool {
+    memory_kib <= MAX_MEMORY_KIB && passes <= MAX_PASSES && lanes <= MAX_LANES
+}
+
+/// A PHC string of the Argon2id hash of `password`, with a fresh 16-byte salt.
+/// Costs above what [`verify_password`] accepts are an error, so that no hash
+/// is made that could never verify.
+pub fn hash_password(password: &str, cost: PasswordCost) -> Result<String> {
+    if !within_ceiling(cost.memory_kib, cost.passes, 1) {
+        return Err(Error::Environment(format!(
+            "the password hash costs are too high: at most {MAX_MEMORY_KIB} KiB and {MAX_PASSES} passes"
+        )));
+    }
+    let params = Params::new(cost.memory_kib, cost.passes, 1, Some(32))
+        .map_err(|e| Error::Environment(format!("the password hash costs are not usable: {e}")))?;
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).map_err(|e| Error::Environment(format!("no random salt for a password hash: {e}")))?;
+    let hash = Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_with_salt(password.as_bytes(), &salt)
+        .map_err(|e| Error::Environment(format!("a password could not be hashed: {e}")))?;
+    Ok(hash.to_string())
+}
+
+/// Whether `password` is the one `phc` was made from. False as well for a
+/// string that is not a usable Argon2id hash. The costs are read from `phc`;
+/// the comparison is the crate's own, in constant time. Costs above the
+/// ceiling are refused without hashing.
+pub fn verify_password(password: &str, phc: &str) -> bool {
+    let Some(hash) = usable_hash(phc) else {
+        return false;
+    };
+    Argon2::default().verify_password(password.as_bytes(), &hash).is_ok()
+}
+
+/// `phc` parsed, when it is an Argon2id hash whose costs are within the
+/// ceiling. Allocates nothing for the hash itself.
+fn usable_hash(phc: &str) -> Option<argon2::PasswordHash> {
+    if !phc.starts_with(ARGON2ID_PREFIX) {
+        return None;
+    }
+    let hash = argon2::PasswordHash::new(phc).ok()?;
+    let params = Params::try_from(&hash).ok()?;
+    within_ceiling(params.m_cost(), params.t_cost(), params.p_cost()).then_some(hash)
+}
+
+/// An account to add. The password is already hashed: hashing takes tens of
+/// milliseconds and must not run on the server's writer thread.
+pub struct NewAccount {
+    pub login: String,
+    pub name: String,
+    pub role: Role,
+    pub password_hash: String,
+}
+
+/// What to change in one account; `None` leaves a field as it is.
+#[derive(Default)]
+pub struct AccountChange {
+    pub name: Option<String>,
+    pub role: Option<Role>,
+    pub disabled: Option<bool>,
+    pub password_hash: Option<String>,
+    /// Library slug and level; replaces the whole list.
+    pub grants: Option<Vec<(String, Level)>>,
+}
+
+/// Never shows the hash, only whether there is one.
+impl std::fmt::Debug for AccountChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountChange")
+            .field("name", &self.name)
+            .field("role", &self.role)
+            .field("disabled", &self.disabled)
+            .field("password_hash", &self.password_hash.as_ref().map(|_| "<hidden>"))
+            .field("grants", &self.grants)
+            .finish()
+    }
+}
+
+/// What is shown of an account: never the hash.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AccountView {
+    pub account_id: String,
+    pub login: String,
+    pub name: String,
+    pub role: Role,
+    pub disabled: bool,
+    pub created: Timestamp,
+    pub grants: Vec<GrantView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct GrantView {
+    /// The library's slug.
+    pub library: String,
+    pub level: Level,
+}
+
+/// The accounts as shown, in document order. A grant on a library id no
+/// library has is left out.
+pub fn views(doc: &AccountsDoc, libraries: &[LibraryDoc]) -> Vec<AccountView> {
+    doc.accounts
+        .iter()
+        .map(|account| AccountView {
+            account_id: account.account_id.to_string(),
+            login: account.login.clone(),
+            name: account.name.clone(),
+            role: account.role,
+            disabled: account.disabled,
+            created: account.created,
+            grants: account
+                .grants
+                .iter()
+                .filter_map(|grant| {
+                    let lib = libraries.iter().find(|l| l.library_id == grant.library_id)?;
+                    Some(GrantView {
+                        library: lib.slug.to_string(),
+                        level: grant.level,
+                    })
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// Devices one account may have.
+pub const MAX_DEVICES: usize = 50;
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// A new device token: `fd1_` followed by 64 lower-case hexadecimal characters (32 bytes from `getrandom::fill`).
+pub fn new_device_token() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| Error::Environment(format!("no random bytes for a device token: {e}")))?;
+    Ok(format!("fd1_{}", hex(&bytes)))
+}
+
+/// What the document stores for `token`: `blake3:` followed by the 64 lower-case hexadecimal
+/// characters of the BLAKE3 hash of the token's bytes.
+pub fn device_token_hash(token: &str) -> String {
+    format!("blake3:{}", hex(blake3::hash(token.as_bytes()).as_bytes()))
+}
+
+/// The name with surrounding whitespace trimmed, when what is left passes `check_name`'s rule;
+/// otherwise `Refusal::BadDeviceName`.
+pub fn check_device_name(name: &str) -> std::result::Result<String, Refusal> {
+    let trimmed = name.trim();
+    check_name(trimmed).map_err(|_| Refusal::BadDeviceName)?;
+    Ok(trimmed.to_owned())
+}
+
+/// A device to add.
+pub struct NewDevice {
+    pub account_id: AccountId,
+    pub name: String,
+    /// From `device_token_hash`.
+    pub token_hash: String,
+    /// The account's stored password hash (the PHC string) the person's password was just checked against.
+    pub verified: String,
+}
+
+/// Never shows either hash.
+impl std::fmt::Debug for NewDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewDevice")
+            .field("account_id", &self.account_id)
+            .field("name", &self.name)
+            .field("token_hash", &"<hidden>")
+            .field("verified", &"<hidden>")
+            .finish()
+    }
+}
+
+/// What is shown of a device: never the hash.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DeviceView {
+    pub device_id: String,
+    pub account_id: String,
+    /// The login name of its account; empty when the document has no such account.
+    pub login: String,
+    pub name: String,
+    pub created: Timestamp,
+}
+
+/// The devices as shown, in document order.
+pub fn device_views(doc: &AccountsDoc) -> Vec<DeviceView> {
+    doc.devices
+        .iter()
+        .map(|device| DeviceView {
+            device_id: device.device_id.to_string(),
+            account_id: device.account_id.to_string(),
+            login: doc
+                .accounts
+                .iter()
+                .find(|a| a.account_id == device.account_id)
+                .map(|a| a.login.clone())
+                .unwrap_or_default(),
+            name: device.name.clone(),
+            created: device.created,
+        })
+        .collect()
+}
+
+fn check_hash(hash: &str) -> std::result::Result<(), Refusal> {
+    if hash.starts_with(ARGON2ID_PREFIX) {
+        Ok(())
+    } else {
+        Err(Refusal::BadPassword)
+    }
+}
+
+/// Whether at least one account can still administer, when there are accounts.
+fn has_enabled_administrator(doc: &AccountsDoc) -> bool {
+    doc.accounts.is_empty() || doc.accounts.iter().any(|a| a.role == Role::Administrator && !a.disabled)
+}
+
+impl Instance {
+    /// The document; `AccountsDoc::empty()` when the file does not exist. Works on a read-only instance.
+    /// `Err(Error::Damaged("meta/system/accounts.json cannot be read: <why>"))` when it exists and does not parse.
+    pub fn accounts(&self) -> Result<AccountsDoc> {
+        let Some(bytes) = self.meta().get_doc(&DocScope::System, ACCOUNTS_DOC)? else {
+            return Ok(AccountsDoc::empty());
+        };
+        AccountsDoc::parse(&bytes).map_err(|e| Error::Damaged(format!("{ACCOUNTS_SHOWN} cannot be read: {e}")))
+    }
+
+    /// Add an account. Refused: Bad*, LoginTaken, FirstMustBeAdministrator (no account exists and `new.role` is Member).
+    pub fn account_create(&self, new: NewAccount) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
+        self.add_account(new, false)
+    }
+
+    /// Add the first administrator (the role in `new` is ignored). Refused: Bad*, AccountsExist.
+    pub fn account_setup(&self, new: NewAccount) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
+        self.add_account(
+            NewAccount {
+                role: Role::Administrator,
+                ..new
+            },
+            true,
+        )
+    }
+
+    /// Change one account. Refused: NoSuchAccount, BadName, NoSuchLibrary(slug), LastAdministrator.
+    pub fn account_change(&self, id: &AccountId, change: AccountChange) -> Result<std::result::Result<AccountsDoc, Refusal>> {
+        self.writable()?;
+        let mut doc = self.accounts()?;
+        let Some(account) = doc.accounts.iter_mut().find(|a| &a.account_id == id) else {
+            return Ok(Err(Refusal::NoSuchAccount));
+        };
+        let drops_devices = change.password_hash.is_some() || change.disabled == Some(true);
+        if let Some(name) = change.name {
+            if let Err(refusal) = check_name(&name) {
+                return Ok(Err(refusal));
+            }
+            account.name = name;
+        }
+        if let Some(hash) = change.password_hash {
+            if let Err(refusal) = check_hash(&hash) {
+                return Ok(Err(refusal));
+            }
+            account.password = hash;
+        }
+        if let Some(role) = change.role {
+            account.role = role;
+        }
+        if let Some(disabled) = change.disabled {
+            account.disabled = disabled;
+        }
+        if let Some(wanted) = change.grants {
+            // By id, so that the list comes out sorted and the last naming of a
+            // library wins. A library granted before keeps its unknown keys.
+            let mut grants: BTreeMap<LibraryId, Grant> = BTreeMap::new();
+            for (slug, level) in wanted {
+                let Some(lib) = self.libraries().iter().find(|l| l.slug.as_str() == slug) else {
+                    return Ok(Err(Refusal::NoSuchLibrary(slug)));
+                };
+                let grant = account
+                    .grants
+                    .iter()
+                    .find(|g| g.library_id == lib.library_id)
+                    .cloned()
+                    .unwrap_or_else(|| Grant {
+                        library_id: lib.library_id.clone(),
+                        level,
+                        extra: BTreeMap::new(),
+                    });
+                grants.insert(lib.library_id.clone(), Grant { level, ..grant });
+            }
+            account.grants = grants.into_values().collect();
+        }
+        if drops_devices {
+            doc.devices.retain(|d| &d.account_id != id);
+        }
+        if !has_enabled_administrator(&doc) {
+            return Ok(Err(Refusal::LastAdministrator));
+        }
+        self.write_accounts(&doc)?;
+        Ok(Ok(doc))
+    }
+
+    /// Add a device. Refused, in this order:
+    /// NotVerified (no account with that id, or it is disabled, or its stored password is not `new.verified`),
+    /// BadDeviceName, TooManyDevices (the account already has MAX_DEVICES).
+    pub fn device_add(&self, new: NewDevice) -> Result<std::result::Result<(AccountsDoc, DeviceId), Refusal>> {
+        self.writable()?;
+        let mut doc = self.accounts()?;
+        let verified = doc
+            .accounts
+            .iter()
+            .any(|a| a.account_id == new.account_id && !a.disabled && a.password == new.verified);
+        if !verified {
+            return Ok(Err(Refusal::NotVerified));
+        }
+        let name = match check_device_name(&new.name) {
+            Ok(name) => name,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        if doc.devices.iter().filter(|d| d.account_id == new.account_id).count() >= MAX_DEVICES {
+            return Ok(Err(Refusal::TooManyDevices));
+        }
+        let device_id = DeviceId::from_u128(self.env.new_id());
+        doc.devices.push(Device {
+            device_id: device_id.clone(),
+            account_id: new.account_id,
+            name,
+            token: new.token_hash,
+            created: self.env.clock.now(),
+            extra: BTreeMap::new(),
+        });
+        self.write_accounts(&doc)?;
+        Ok(Ok((doc, device_id)))
+    }
+
+    /// Remove a device. `owner`: when given, the device must belong to that account.
+    /// Refused: NoSuchDevice (no device with that id, or it belongs to another account than `owner`).
+    pub fn device_remove(
+        &self,
+        device: &DeviceId,
+        owner: Option<&AccountId>,
+    ) -> Result<std::result::Result<AccountsDoc, Refusal>> {
+        self.writable()?;
+        let mut doc = self.accounts()?;
+        let Some(at) = doc
+            .devices
+            .iter()
+            .position(|d| &d.device_id == device && owner.is_none_or(|o| &d.account_id == o))
+        else {
+            return Ok(Err(Refusal::NoSuchDevice));
+        };
+        doc.devices.remove(at);
+        self.write_accounts(&doc)?;
+        Ok(Ok(doc))
+    }
+
+    fn add_account(&self, new: NewAccount, setup: bool) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
+        self.writable()?;
+        let mut doc = self.accounts()?;
+        let login = match check_login(&new.login) {
+            Ok(login) => login,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        if let Err(refusal) = check_name(&new.name).and_then(|()| check_hash(&new.password_hash)) {
+            return Ok(Err(refusal));
+        }
+        if setup && !doc.accounts.is_empty() {
+            return Ok(Err(Refusal::AccountsExist));
+        }
+        if doc.accounts.iter().any(|a| a.login.to_ascii_lowercase() == login) {
+            return Ok(Err(Refusal::LoginTaken));
+        }
+        if doc.accounts.is_empty() && new.role == Role::Member {
+            return Ok(Err(Refusal::FirstMustBeAdministrator));
+        }
+        let account_id = AccountId::from_u128(self.env.new_id());
+        doc.accounts.push(Account {
+            account_id: account_id.clone(),
+            login,
+            name: new.name,
+            role: new.role,
+            password: new.password_hash,
+            disabled: false,
+            created: self.env.clock.now(),
+            grants: Vec::new(),
+            extra: BTreeMap::new(),
+        });
+        self.write_accounts(&doc)?;
+        Ok(Ok((doc, account_id)))
+    }
+
+    fn write_accounts(&self, doc: &AccountsDoc) -> Result<()> {
+        self.meta().put_doc(&DocScope::System, ACCOUNTS_DOC, &doc.to_bytes())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHEAP: PasswordCost = PasswordCost {
+        memory_kib: 64,
+        passes: 1,
+    };
+
+    #[test]
+    fn a_hash_verifies_its_password_and_no_other() {
+        let hash = hash_password("correct horse", CHEAP).unwrap();
+        assert!(hash.starts_with("$argon2id$v=19$m=64,t=1,p=1$"), "{hash}");
+        assert!(verify_password("correct horse", &hash));
+        assert!(!verify_password("correct horsf", &hash));
+        assert!(!verify_password("", &hash));
+    }
+
+    #[test]
+    fn two_hashes_of_one_password_differ() {
+        let a = hash_password("correct horse", CHEAP).unwrap();
+        let b = hash_password("correct horse", CHEAP).unwrap();
+        assert_ne!(a, b);
+        assert!(verify_password("correct horse", &a) && verify_password("correct horse", &b));
+    }
+
+    #[test]
+    fn a_hash_made_with_other_costs_still_verifies() {
+        let other = PasswordCost {
+            memory_kib: 128,
+            passes: 2,
+        };
+        let hash = hash_password("correct horse", other).unwrap();
+        assert!(hash.contains("m=128,t=2,p=1"), "{hash}");
+        assert!(verify_password("correct horse", &hash));
+        assert!(!verify_password("correct horsf", &hash));
+    }
+
+    #[test]
+    fn what_is_not_an_argon2id_hash_never_verifies() {
+        let hash = hash_password("password", CHEAP).unwrap();
+        let truncated = &hash[..hash.len() - 10];
+        let argon2i = hash.replacen("$argon2id$", "$argon2i$", 1);
+        for phc in [
+            "",
+            "password",
+            truncated,
+            &argon2i,
+            "$argon2id$",
+            "$argon2id$v=19$m=64,t=1,p=1$",
+        ] {
+            assert!(!verify_password("password", phc), "{phc:?}");
+        }
+    }
+
+    #[test]
+    fn a_hash_is_argon2id_v19_with_a_16_byte_salt_and_a_32_byte_output() {
+        let hash = hash_password("correct horse", CHEAP).unwrap();
+        let parts: Vec<&str> = hash.split('$').collect();
+        assert_eq!(parts[..4], ["", "argon2id", "v=19", "m=64,t=1,p=1"], "{hash}");
+        // Unpadded base64: 16 bytes are 22 characters, 32 bytes 43.
+        assert_eq!((parts[4].len(), parts[5].len(), parts.len()), (22, 43, 6), "{hash}");
+    }
+
+    /// A real hash with these costs, made directly with the crate.
+    fn crate_hash(password: &str, memory_kib: u32, passes: u32, lanes: u32) -> String {
+        let params = Params::new(memory_kib, passes, lanes, Some(32)).unwrap();
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password_with_salt(password.as_bytes(), &[7u8; 16])
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn a_hash_asking_for_costs_above_the_ceiling_is_refused_without_hashing() {
+        // Gigabytes of memory: refused by parsing alone, nothing is allocated.
+        let hostile = "$argon2id$v=19$m=4194304,t=1,p=1$BwcHBwcHBwcHBwcHBwcHBw$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assert!(argon2::PasswordHash::new(hostile).is_ok());
+        assert!(usable_hash(hostile).is_none());
+        assert!(!verify_password("password", hostile));
+        // Real hashes just over the ceiling in passes or lanes are refused
+        // although the password is right; at the ceiling they verify.
+        assert!(!verify_password("password", &crate_hash("password", 64, MAX_PASSES + 1, 1)));
+        assert!(!verify_password(
+            "password",
+            &crate_hash("password", 8 * (MAX_LANES + 1), 1, MAX_LANES + 1)
+        ));
+        assert!(verify_password("password", &crate_hash("password", 64, MAX_PASSES, 1)));
+        assert!(verify_password(
+            "password",
+            &crate_hash("password", 8 * MAX_LANES, 1, MAX_LANES)
+        ));
+        assert!(
+            usable_hash(&format!(
+                "$argon2id$v=19$m={MAX_MEMORY_KIB},t=1,p=1$BwcHBwcHBwcHBwcHBwcHBw$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            ))
+            .is_some()
+        );
+        // And no hash is made that could never verify.
+        let too_much = PasswordCost {
+            memory_kib: MAX_MEMORY_KIB + 1,
+            passes: 1,
+        };
+        assert!(hash_password("password", too_much).is_err());
+        let too_long = PasswordCost {
+            memory_kib: 64,
+            passes: MAX_PASSES + 1,
+        };
+        assert!(hash_password("password", too_long).is_err());
+    }
+
+    #[test]
+    fn a_change_shown_for_debugging_carries_no_hash() {
+        let hash = hash_password("correct horse", CHEAP).unwrap();
+        let change = AccountChange {
+            password_hash: Some(hash),
+            ..Default::default()
+        };
+        let shown = format!("{change:?}");
+        assert!(!shown.contains("$argon2id$") && shown.contains("<hidden>"), "{shown}");
+    }
+
+    #[test]
+    fn login_names_are_lower_cased_and_checked() {
+        let good = [
+            ("anna", "anna"),
+            ("Anna", "anna"),
+            ("ANNA.B_c-9", "anna.b_c-9"),
+            ("a", "a"),
+            ("0", "0"),
+            ("abcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz012345"),
+        ];
+        for (login, stored) in good {
+            assert_eq!(check_login(login), Ok(stored.to_owned()), "{login:?}");
+        }
+        let bad = [
+            "",
+            "abcdefghijklmnopqrstuvwxyz0123456",
+            "anna b",
+            " anna",
+            "anna@home",
+            "ánna",
+            "Ä",
+            "an/na",
+            "anna\n",
+        ];
+        for login in bad {
+            assert_eq!(check_login(login), Err(Refusal::BadLogin), "{login:?}");
+        }
+    }
+
+    #[test]
+    fn names_and_passwords_are_checked() {
+        assert_eq!(check_name("Anna 本"), Ok(()));
+        assert_eq!(check_name(&"本".repeat(64)), Ok(()));
+        for name in ["", "   ", "\t", "An\nna", "a\u{7}", &"a".repeat(65)] {
+            assert_eq!(check_name(name), Err(Refusal::BadName), "{name:?}");
+        }
+        assert_eq!(check_password("12345678"), Ok(()));
+        assert_eq!(check_password(&"a".repeat(256)), Ok(()));
+        assert_eq!(check_password("1234567"), Err(Refusal::BadPassword));
+        assert_eq!(check_password(&"a".repeat(257)), Err(Refusal::BadPassword));
+    }
+
+    #[test]
+    fn a_refusal_reads_as_one_plain_sentence() {
+        assert_eq!(Refusal::LoginTaken.to_string(), "that login name is taken");
+        assert_eq!(Refusal::NoSuchLibrary("trips".into()).to_string(), "no library \"trips\"");
+    }
+}

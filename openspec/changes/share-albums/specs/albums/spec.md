@@ -1,0 +1,59 @@
+# Spec Delta
+
+## Purpose
+
+Reading an album back, changing it, and who may do so when a library has several people writing it — the household half of deal breaker B1 (plan D21, D22).
+
+## ADDED Requirements
+
+### Requirement: An album can be read back
+The server SHALL return the albums of a library, each with its name, its cover asset and its asset count, and one album's assets as a timeline ordered like the library timeline and paged by the same cursor.
+
+#### Scenario: An album made through the journal
+- **WHEN** an album was created and assets were added to it through the existing operations
+- **THEN** it appears in the list with the right count, and its timeline shows exactly those assets
+
+#### Scenario: An empty album
+- **WHEN** an album has no assets
+- **THEN** it is listed with a count of zero and no cover, and asking for its timeline answers an empty page, not 404
+
+#### Scenario: A cover that is no longer in the album
+- **WHEN** the cover asset is removed from the album
+- **THEN** the list shows the album with no cover until a new one is set, and the request succeeds
+
+### Requirement: An album belongs to its library, not to the account that made it
+Every account that may write a library SHALL be able to read and change every album in that library, whichever account created it, and the journal SHALL record which account sent each change.
+
+#### Scenario: Two writers, one album
+- **WHEN** one account creates an album and adds assets, and another account that may write the library renames it
+- **THEN** both accounts see the renamed album, and the journal shows the second account as the author of the rename
+
+#### Scenario: A reader account
+- **WHEN** an account that may only read the library sends an album change
+- **THEN** the answer is 403 and nothing is written
+
+#### Scenario: An album of an ungranted library
+- **WHEN** an account asks for an album of a library it has no grant on
+- **THEN** the answer is 404, the same as an album that does not exist
+
+### Requirement: A library can have more than one writer
+A library SHALL accept any number of accounts holding the write level, and an account that may write SHALL be able to delete an asset uploaded by another account, with the change going to the shared trash and the journal naming the account that did it.
+
+#### Scenario: Deleting someone else's upload
+- **WHEN** an account trashes an asset that another account uploaded to the same library
+- **THEN** the asset leaves the timeline for both, `verify` still passes, and the journal says who trashed it
+
+#### Scenario: Undoing someone else's trash
+- **WHEN** an asset another account trashed is restored
+- **THEN** it comes back for every account that can see the library
+
+#### Scenario: The owner
+- **WHEN** the owner removes the write grant from an account
+- **THEN** that account can no longer change the library or its albums, and its next read of them answers 404 for the library
+
+### Requirement: Two accounts see the same shared library
+The list of albums, an album's timeline, the counts and the covers SHALL be the same for every account that may read the library, apart from what the account is not granted.
+
+#### Scenario: Comparing two accounts
+- **WHEN** two accounts that may read one library ask for its albums and for one album
+- **THEN** the answers name the same albums, the same counts and the same covers in the same order

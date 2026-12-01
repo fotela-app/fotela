@@ -1,0 +1,230 @@
+//! The list of watched folders: remembered, written as documented, and
+//! refused for every folder that would be dangerous to watch.
+
+mod common;
+use common::*;
+use fotela_core::{Error, Instance};
+use std::fs;
+use std::path::PathBuf;
+
+fn phone(sb: &Sandbox, name: &str) -> PathBuf {
+    let dir = sb.dir.path().join(name);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn rejected(result: fotela_core::Result<impl std::fmt::Debug>) -> String {
+    match result {
+        Err(Error::Rejected(why)) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_watched_folder_is_remembered_across_opens() {
+    let sb = Sandbox::new();
+    let dir = phone(&sb, "phone");
+    let added = sb.open().watch_add(&dir, "family", true).unwrap();
+    assert_eq!(added.dir, fs::canonicalize(&dir).unwrap().to_str().unwrap());
+    assert!(added.delete_after_import);
+    assert_eq!(sb.open().watch_folders().unwrap(), vec![added]);
+}
+
+#[test]
+fn the_document_is_the_documented_json() {
+    let sb = Sandbox::new();
+    let dir = phone(&sb, "phone");
+    let added = sb.open().watch_add(&dir, "family", false).unwrap();
+    let text = fs::read_to_string(sb.data().join("watch.json")).unwrap();
+    assert!(text.ends_with("}\n"));
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["v"], 1);
+    let folder = &v["folders"][0];
+    assert_eq!(folder["dir"], added.dir.as_str());
+    assert_eq!(folder["library_id"], added.library_id.to_string());
+    assert_eq!(folder["delete_after_import"], false);
+    assert_eq!(v["folders"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn no_document_means_no_watched_folders() {
+    let sb = Sandbox::new();
+    assert!(!sb.data().join("watch.json").exists());
+    assert!(sb.open().watch_folders().unwrap().is_empty());
+}
+
+#[test]
+fn a_folder_that_does_not_exist_is_refused() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let why = rejected(inst.watch_add(&sb.dir.path().join("nowhere"), "family", false));
+    assert!(why.ends_with(": not a folder that can be read"), "{why}");
+    let file = sb.write("a.jpg", &photo(1));
+    let why = rejected(inst.watch_add(&file, "family", false));
+    assert!(why.ends_with(": not a folder that can be read"), "{why}");
+    assert!(inst.watch_folders().unwrap().is_empty());
+}
+
+#[test]
+fn the_data_directory_and_folders_inside_or_around_it_are_refused() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    for dir in [sb.data(), sb.data().join("originals"), sb.dir.path().to_owned()] {
+        let why = rejected(inst.watch_add(&dir, "family", false));
+        assert_eq!(why, "the watched folder and the data directory must not contain one another");
+    }
+    assert!(inst.watch_folders().unwrap().is_empty());
+}
+
+#[test]
+fn an_external_library_is_refused_as_the_target() {
+    let sb = Sandbox::with_external();
+    let inst = sb.open();
+    let dir = phone(&sb, "phone");
+    let why = rejected(inst.watch_add(&dir, "shared", false));
+    assert_eq!(
+        why,
+        "library shared is an external library: a watched folder cannot import into it"
+    );
+    assert!(inst.watch_folders().unwrap().is_empty());
+}
+
+#[test]
+fn the_folder_of_an_external_library_is_refused() {
+    let sb = Sandbox::with_external();
+    let inst = sb.open();
+    let inside = sb.external().join("trip");
+    fs::create_dir_all(&inside).unwrap();
+    for dir in [sb.external(), inside] {
+        let why = rejected(inst.watch_add(&dir, "family", false));
+        assert_eq!(
+            why,
+            format!("{} overlaps the folder of the external library shared", dir.display())
+        );
+    }
+    assert!(inst.watch_folders().unwrap().is_empty());
+}
+
+#[test]
+fn a_folder_watched_already_or_overlapping_one_is_refused() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let dir = phone(&sb, "phone");
+    let child = dir.join("camera");
+    fs::create_dir_all(&child).unwrap();
+    let added = inst.watch_add(&dir, "family", false).unwrap();
+    let before = inst.watch_folders().unwrap();
+
+    let why = rejected(inst.watch_add(&dir, "family", false));
+    assert_eq!(why, format!("{} is already watched", dir.display()));
+    let why = rejected(inst.watch_add(&child, "family", false));
+    assert_eq!(why, format!("{} overlaps the watched folder {}", child.display(), added.dir));
+    inst.watch_remove(&dir).unwrap();
+    inst.watch_add(&child, "family", false).unwrap();
+    let before_parent = inst.watch_folders().unwrap();
+    let why = rejected(inst.watch_add(&dir, "family", false));
+    assert!(why.contains("overlaps the watched folder"), "{why}");
+    assert_eq!(inst.watch_folders().unwrap(), before_parent);
+    assert_eq!(before.len(), 1);
+}
+
+#[test]
+fn a_sibling_whose_name_starts_the_same_is_accepted() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let a = inst.watch_add(&phone(&sb, "phone"), "family", false).unwrap();
+    let b = inst.watch_add(&phone(&sb, "phone2"), "family", false).unwrap();
+    assert_eq!(inst.watch_folders().unwrap(), vec![a, b]);
+}
+
+#[test]
+fn removing_a_watch_keeps_the_assets_and_forgets_what_was_seen() {
+    let sb = Sandbox::new();
+    sb.write("a.jpg", &photo(1));
+    let inst = sb.open();
+    inst.import("family", &sb.src()).unwrap();
+    let assets = sb.asset_ids();
+    assert!(!assets.is_empty());
+    let folder = inst.watch_add(&phone(&sb, "phone"), "family", false).unwrap();
+    inst.watch_remember(
+        &folder.dir,
+        &[(
+            "a.jpg".into(),
+            fotela_index::WatchSeen {
+                size: 1,
+                modified_ns: 1,
+                outcome: "skipped".into(),
+                reason: Some("x".into()),
+                content_hash: None,
+            },
+        )],
+    )
+    .unwrap();
+    assert_eq!(inst.watch_seen(&folder.dir).unwrap().len(), 1);
+    let removed = inst.watch_remove(&sb.dir.path().join("phone")).unwrap();
+    assert_eq!(removed, folder);
+    assert!(inst.watch_seen(&folder.dir).unwrap().is_empty());
+    assert!(inst.watch_folders().unwrap().is_empty());
+    assert!(
+        sb.data().join("watch.json").is_file(),
+        "an empty list is written, not deleted"
+    );
+    assert_eq!(sb.asset_ids(), assets);
+}
+
+#[test]
+fn removing_a_folder_that_is_gone_from_disk_works_by_its_recorded_name() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let dir = phone(&sb, "phone");
+    let folder = inst.watch_add(&dir, "family", false).unwrap();
+    fs::remove_dir(&dir).unwrap();
+    let removed = inst.watch_remove(&PathBuf::from(&folder.dir)).unwrap();
+    assert_eq!(removed, folder);
+    assert!(inst.watch_folders().unwrap().is_empty());
+}
+
+#[test]
+fn removing_a_folder_that_is_not_watched_is_refused() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let watched = inst.watch_add(&phone(&sb, "phone"), "family", false).unwrap();
+    let other = phone(&sb, "other");
+    let why = rejected(inst.watch_remove(&other));
+    assert_eq!(why, format!("{} is not a watched folder", other.display()));
+    assert_eq!(inst.watch_folders().unwrap(), vec![watched]);
+}
+
+#[test]
+fn a_read_only_instance_can_list_but_not_change() {
+    let sb = Sandbox::new();
+    let dir = phone(&sb, "phone");
+    let added = sb.open().watch_add(&dir, "family", false).unwrap();
+    let ro: Instance = sb.open_read_only();
+    assert_eq!(ro.watch_folders().unwrap(), vec![added.clone()]);
+    assert!(ro.watch_add(&phone(&sb, "phone2"), "family", false).is_err());
+    assert!(ro.watch_remove(&dir).is_err());
+    assert_eq!(ro.watch_folders().unwrap(), vec![added]);
+}
+
+#[test]
+fn a_document_that_does_not_parse_is_reported_as_damaged() {
+    let sb = Sandbox::new();
+    fs::write(sb.data().join("watch.json"), b"{ not json").unwrap();
+    match sb.open().watch_folders() {
+        Err(Error::Damaged(why)) => assert!(why.starts_with("watch.json cannot be read: "), "{why}"),
+        other => panic!("expected damaged, got {other:?}"),
+    }
+    fs::write(sb.data().join("watch.json"), b"{\"v\": 2, \"folders\": []}\n").unwrap();
+    assert!(matches!(sb.open().watch_folders(), Err(Error::Damaged(_))));
+}
+
+#[test]
+fn a_library_that_does_not_exist_is_refused_as_the_target() {
+    let sb = Sandbox::new();
+    let dir = phone(&sb, "phone");
+    let inst = sb.open();
+    let why = rejected(inst.watch_add(&dir, "nobody", false));
+    assert!(why.contains("nobody"), "{why}");
+    assert!(inst.watch_folders().unwrap().is_empty());
+}

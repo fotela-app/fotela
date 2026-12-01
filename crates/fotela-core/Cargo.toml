@@ -1,0 +1,30 @@
+[package]
+name = "fotela-core"
+description = "Import pipeline, journal, rebuild, verify and repair for fotela."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fotela-protocol.workspace = true
+fotela-store.workspace = true
+fotela-media.workspace = true
+fotela-index.workspace = true
+argon2.workspace = true
+blake3.workspace = true
+getrandom.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+notify.workspace = true
+thiserror.workspace = true
+ulid.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+fotela-media = { workspace = true, features = ["testkit"] }
+tempfile.workspace = true

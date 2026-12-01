@@ -1,0 +1,11 @@
+export const shell = {
+  photos: "Photos", noDate: "No date", trash: "Trash", more: "More", libraries: "Libraries", showing: "Showing",
+  changeLibrary: "Library: {name}. Change library",
+  settings: "Settings", yourAccount: "Your account", devices: "Devices", timeZones: "Time zones",
+  administratorsOnly: "Administrators only", accounts: "Accounts", backup: "Backup", logOut: "Log out",
+  loggedInAs: "Logged in as {name}", accountOf: "Account: {name}", setUp: "Set up accounts", loginOff: "Login is off",
+  unreachableMore: "You can look at photos that are already loaded.",
+  skip: "Skip to the content", views: "Views", notices: "Licences of the software in this page",
+  noLibrary: "There is no library yet.", noLibraryHow: "Create one on the computer fotela runs on:",
+  errorTitle: "This page could not be shown.",
+} as const;

@@ -1,0 +1,40 @@
+schema: spec-driven
+
+context: |
+  fotela is a file-first personal photo library (Rust workspace). Read HANDOFF.md first.
+  docs/design.md stays the authority on how things work; specs here describe behaviour
+  change by change and do not restate it. Where they disagree on formats, design.md wins.
+
+  Every change must hold these, and its proposal must say so explicitly when it comes near them:
+  - The on-disk format is frozen (design.md section 11): original naming, sidecar v1,
+    journal record and segment-header formats, semantics of existing ops, locator opacity.
+    A path once assigned never changes.
+  - Rows change only through fotela_index::put_sidecar and fotela_index::apply_record.
+  - `serve` writes eight things only: the journal, through the writer thread and
+    Instance::submit_group; thumbnails under derived/; imports from configured watched
+    folders and from uploads, through the writer thread and the same import pipeline, upload
+    bodies being received into the library's staging folder until they are imported; the
+    account document, through Instance::account_* and device_* inside a Writer::run closure;
+    lock state under .fotela-lock/ with its twins beside the index; and, with --empty-trash
+    only, what emptying the trash removes and records; and, where a backup is set up, the
+  backup folder (through restic) and backup.json. No route purges.
+  - Every route is declared in serve.rs's table with what it needs, and auth::decide is the
+    one place that says who may use it. A route outside the table, or a handler that decides
+    for itself, is wrong. An account document that cannot be read is never "no accounts".
+  - Users install nothing; nothing is downloaded at first run.
+  - A new licence in deny.toml, and anything LGPL, is the user's decision. LGPL code is
+    never linked into the main binary.
+  - A thumbnail is right or absent. Changing what bytes a thumbnail has bumps THUMB_VERSION.
+  - The acceptance library (~/workspace/fotela-acceptance) is private. Verify against it
+    numerically (counts, sizes, profiles, SSIM); never look at or copy out its pictures.
+
+rules:
+  proposal:
+    - State what is out of scope.
+    - State whether anything in design.md section 11 is touched (the answer should be no).
+  tasks:
+    - Test names are sentences stating the property.
+    - A test that depends on an external tool reports what it exercised; a skip must not read as a pass.
+    - End with fmt, clippy -D warnings, cargo test --workspace and cargo deny check.
+    - Update docs/design.md and HANDOFF.md (both in Chinese) where the change makes them stale.
+    - Do not commit or push unless the user asks.

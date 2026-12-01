@@ -1,0 +1,25 @@
+# Fixtures
+
+## `plain-v1/`
+
+The truth files of a small synthetic data directory: `instance.json`, `originals/` and `meta/`
+(13 assets, one of them a Live Photo pair, and 6 journal records in three segments). No `db/` and no
+`derived/`: those are caches, and the test rebuilds them.
+
+Made once, on 2026-11-28 (UTC, as in the journal; 2026-11-27 local), on macOS (arm64, APFS) by the release binary built from `e2794bb`:
+
+```sh
+FOTELA_MAKE_FIXTURE=<an empty folder> cargo test --release -p fotela --test fixture -- --ignored
+```
+
+`make_the_fixture` in `../fixture.rs` is the record of how. The asset ids and the journal's times
+are those of that run.
+
+**It is never made again.** Its point is that other systems, and later versions, read bytes that
+this system and this version wrote. If a later change cannot read it, the change is wrong, not the
+fixture. A new format feature gets a new folder beside this one.
+
+`plain-v1.dump` is the canonical dump (`fotela debug dump`) of the index that run had.
+
+`.gitattributes` at the repository root marks everything here `-text`, so no checkout converts line
+endings. The pictures are synthetic; nothing here comes from a real photo.

@@ -1,0 +1,541 @@
+//! Drive the real binary.
+#![allow(dead_code)]
+
+use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output};
+
+pub struct Cli {
+    pub dir: tempfile::TempDir,
+}
+
+pub struct Run {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Run {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.stdout).unwrap_or_else(|e| panic!("not JSON ({e}):\n{}\n{}", self.stdout, self.stderr))
+    }
+    #[track_caller]
+    pub fn ok(self) -> Self {
+        assert_eq!(self.code, 0, "stdout:\n{}\nstderr:\n{}", self.stdout, self.stderr);
+        self
+    }
+}
+
+impl Cli {
+    /// A data directory with one library, and a source directory holding
+    /// twelve assets' worth of files: ten photos, a Live Photo, a screenshot.
+    pub fn new() -> Self {
+        let this = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        this.run(&["init", this.data().to_str().unwrap()]).ok();
+        this.run(&["library", "create", "family"]).ok();
+        for n in 0..10u32 {
+            let date = format!("2019:06:{:02} 08:00:{n:02}", 1 + n);
+            let bytes = jpeg(&JpegSpec {
+                date_time_original: Some(&date),
+                payload: format!("photo {n}").as_bytes(),
+                ..Default::default()
+            });
+            this.write(&format!("d{}/p{n}.jpg", n % 2), &bytes);
+        }
+        this.write(
+            "IMG_1.HEIC",
+            &jpeg(&JpegSpec {
+                date_time_original: Some("2020:01:01 10:00:00"),
+                payload: b"live still",
+                ..Default::default()
+            }),
+        );
+        this.write(
+            "IMG_1.MOV",
+            &mov(&MovSpec {
+                duration_ms: 2500,
+                payload: b"live video",
+                ..Default::default()
+            }),
+        );
+        this.write("shot.png", &png(b"shot"));
+        this
+    }
+    pub fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+    pub fn src(&self) -> PathBuf {
+        self.dir.path().join("src")
+    }
+    pub fn write(&self, rel: &str, bytes: &[u8]) {
+        let path = self.src().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fotela"));
+        cmd.args(args)
+            .env("FOTELA_DATA", self.data())
+            // Small batches so that a crash can fall between them; no
+            // flushing, since a killed process says nothing about fsync.
+            // A password hash at its real cost takes long enough to outlast
+            // the waits the login tests measure.
+            .env(
+                "FOTELA_DEBUG_TUNING",
+                "batch_files=4,durable=0,segment_max_records=3,password_memory_kib=64,password_passes=1",
+            )
+            .env_remove("FOTELA_FAILPOINT");
+        cmd
+    }
+    fn finish(out: Output) -> Run {
+        Run {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+    pub fn run(&self, args: &[&str]) -> Run {
+        Self::finish(self.command(args).output().unwrap())
+    }
+    /// Like `run`, with extra environment variables set for the command.
+    pub fn run_with(&self, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Run {
+        let mut command = self.command(args);
+        for (k, v) in env {
+            command.env(k, v);
+        }
+        Self::finish(command.output().unwrap())
+    }
+    /// Run with `input` on standard input.
+    pub fn run_with_input(&self, args: &[&str], input: &str) -> Run {
+        let mut child = self
+            .command(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A child that refuses before reading closes the pipe; its reply is what counts.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        Self::finish(child.wait_with_output().unwrap())
+    }
+    /// Run with a failpoint armed; the process is expected to die there.
+    pub fn crash(&self, failpoint: &str, args: &[&str]) -> Run {
+        Self::finish(self.command(args).env("FOTELA_FAILPOINT", failpoint).output().unwrap())
+    }
+    /// Start a command that keeps running, with its output piped.
+    pub fn spawn(&self, args: &[&str]) -> std::process::Child {
+        self.command(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+    /// Like `spawn`, with extra environment variables set for the child.
+    pub fn spawn_with(&self, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> std::process::Child {
+        let mut command = self.command(args);
+        for (k, v) in env {
+            command.env(k, v);
+        }
+        command
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+    pub fn import(&self) -> Run {
+        self.run(&["import", self.src().to_str().unwrap(), "--library", "family"])
+    }
+    pub fn files(&self, sub: &str) -> Vec<String> {
+        list(&self.data().join(sub))
+    }
+    /// `(asset_id, number of blobs)` of every sidecar.
+    pub fn assets(&self) -> Vec<(String, usize)> {
+        let root = self.data().join("meta/family/assets");
+        list(&root)
+            .iter()
+            .map(|rel| {
+                let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(rel)).unwrap()).unwrap();
+                (
+                    v["asset_id"].as_str().unwrap().to_owned(),
+                    v["blobs"].as_array().unwrap().len(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// Relative paths of all regular files below `root` (hidden ones too), sorted.
+pub fn list(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, root, out);
+            } else {
+                out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+pub struct Server {
+    pub child: Child,
+    /// `127.0.0.1:<port>`
+    pub addr: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// What a server started with [`Server::start_captured`] wrote.
+pub struct Captured {
+    out: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    err: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    readers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Captured {
+    /// Whether standard error has said `text` yet; the server may still be running.
+    pub fn has_said(&self, text: &str) -> bool {
+        String::from_utf8_lossy(&self.err.lock().unwrap()).contains(text)
+    }
+
+    /// Standard output, then standard error, in full. The server must have been killed: this waits for both pipes to close.
+    pub fn finish(self) -> Vec<u8> {
+        for reader in self.readers {
+            reader.join().unwrap();
+        }
+        let mut all = self.out.lock().unwrap().clone();
+        all.extend_from_slice(&self.err.lock().unwrap());
+        all
+    }
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Reply {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+    }
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("not JSON ({e}): {}", String::from_utf8_lossy(&self.body)))
+    }
+}
+
+impl Server {
+    /// Serve the data directory of `cli` on a free port.
+    pub fn start(cli: &Cli) -> Self {
+        Self::start_args(cli, &[])
+    }
+
+    /// Like [`Server::start`], with `args` after `serve --port 0 --json`.
+    pub fn start_args(cli: &Cli, args: &[&str]) -> Self {
+        let mut command = vec!["serve", "--port", "0", "--json"];
+        command.extend_from_slice(args);
+        let mut child = cli.spawn(&command);
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        // The announcement is pretty-printed JSON; read up to its last line.
+        let mut announced = String::new();
+        while !announced.trim_end().ends_with('}') {
+            if out.read_line(&mut announced).unwrap() == 0 {
+                let mut err = String::new();
+                child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+                panic!("the server exited before announcing itself: {announced}{err}");
+            }
+        }
+        let url = serde_json::from_str::<serde_json::Value>(&announced).unwrap()["url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        Self {
+            child,
+            addr: url.strip_prefix("http://").unwrap().to_owned(),
+        }
+    }
+
+    /// Serve with `args` after `serve --json` (no `--port`: pass `--listen` yourself), and the given environment.
+    /// `addr` becomes `127.0.0.1:<the port bound>`, read from the announcement's `listen`.
+    pub fn start_listening(cli: &Cli, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Self {
+        let mut command = vec!["serve", "--json"];
+        command.extend_from_slice(args);
+        let mut server = Self {
+            child: cli.spawn_with(&command, env),
+            addr: String::new(),
+        };
+        let mut out = BufReader::new(server.child.stdout.take().unwrap());
+        // The announcement is pretty-printed JSON; read up to its last line.
+        let mut announced = String::new();
+        while !announced.trim_end().ends_with('}') {
+            if out.read_line(&mut announced).unwrap() == 0 {
+                let mut err = String::new();
+                server.child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+                panic!("the server exited before announcing itself: {announced}{err}");
+            }
+        }
+        let said: serde_json::Value = serde_json::from_str(&announced).unwrap();
+        let bound: std::net::SocketAddr = said["listen"].as_str().unwrap().parse().unwrap();
+        server.addr = format!("127.0.0.1:{}", bound.port());
+        server
+    }
+
+    /// Serve without `--json`, with extra environment, and return the lines printed before
+    /// "serving at ..." as well.
+    pub fn start_plain(cli: &Cli, env: &[(&str, &std::ffi::OsStr)]) -> (Self, Vec<String>) {
+        Self::start_plain_args(cli, &[], env)
+    }
+
+    /// Like [`Server::start_plain`], with `args` after `serve --port 0`.
+    pub fn start_plain_args(cli: &Cli, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> (Self, Vec<String>) {
+        let mut command = vec!["serve", "--port", "0"];
+        command.extend_from_slice(args);
+        // Owning the child from the start means `Drop` reaps it on every path.
+        let mut server = Self {
+            child: cli.spawn_with(&command, env),
+            addr: String::new(),
+        };
+        let mut out = BufReader::new(server.child.stdout.take().unwrap());
+        let mut lines = Vec::new();
+        loop {
+            let mut line = String::new();
+            if out.read_line(&mut line).unwrap() == 0 {
+                let mut err = String::new();
+                server.child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+                panic!("the server exited before announcing itself: {lines:?}{err}");
+            }
+            let line = line.trim_end().to_owned();
+            if let Some(rest) = line.strip_prefix("serving at ") {
+                let url = rest.split(' ').next().unwrap();
+                server.addr = url.strip_prefix("http://").unwrap().to_owned();
+                return (server, lines);
+            }
+            lines.push(line);
+        }
+    }
+
+    /// Like [`Server::start_plain_args`], and everything the server writes to its standard
+    /// output and error from now on is kept: [`Captured::finish`] hands it over once the server is dead.
+    pub fn start_captured(cli: &Cli, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> (Self, Captured) {
+        let mut command = vec!["serve", "--port", "0"];
+        command.extend_from_slice(args);
+        let mut server = Self {
+            child: cli.spawn_with(&command, env),
+            addr: String::new(),
+        };
+        let out_buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let err_buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut out = BufReader::new(server.child.stdout.take().unwrap());
+        loop {
+            let mut line = String::new();
+            if out.read_line(&mut line).unwrap() == 0 {
+                let mut err = String::new();
+                server.child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+                panic!("the server exited before announcing itself: {err}");
+            }
+            out_buffer.lock().unwrap().extend_from_slice(line.as_bytes());
+            if let Some(rest) = line.trim_end().strip_prefix("serving at ") {
+                let url = rest.split(' ').next().unwrap();
+                server.addr = url.strip_prefix("http://").unwrap().to_owned();
+                break;
+            }
+        }
+        let drain = |mut pipe: Box<dyn Read + Send>, buffer: std::sync::Arc<std::sync::Mutex<Vec<u8>>>| {
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = pipe.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    buffer.lock().unwrap().extend_from_slice(&chunk[..n]);
+                }
+            })
+        };
+        let readers = vec![
+            drain(Box::new(out), out_buffer.clone()),
+            drain(Box::new(server.child.stderr.take().unwrap()), err_buffer.clone()),
+        ];
+        (
+            server,
+            Captured {
+                out: out_buffer,
+                err: err_buffer,
+                readers,
+            },
+        )
+    }
+
+    pub fn request(&self, path: &str, extra: &[(&str, &str)]) -> Reply {
+        self.send("GET", path, extra, None)
+    }
+
+    pub fn head(&self, path: &str, extra: &[(&str, &str)]) -> Reply {
+        self.send("HEAD", path, extra, None)
+    }
+
+    /// POST `body` as JSON the way the page does: with this server's own Origin
+    /// and the X-Fotela-Request header. `extra` replaces a default header of the same name.
+    /// A value of `""` in `extra` means "send no such header".
+    pub fn post(&self, path: &str, body: &str, extra: &[(&str, &str)]) -> Reply {
+        self.change("POST", path, body, extra)
+    }
+
+    /// Like [`Server::post`], with any method: for asking what the guard does
+    /// with PUT, DELETE, OPTIONS and the like.
+    pub fn change(&self, method: &str, path: &str, body: &str, extra: &[(&str, &str)]) -> Reply {
+        let origin = format!("http://{}", self.addr);
+        let defaults = [
+            ("Origin", origin.as_str()),
+            ("X-Fotela-Request", "1"),
+            ("Content-Type", "application/json"),
+        ];
+        let mut headers: Vec<(&str, &str)> = defaults
+            .into_iter()
+            .filter(|(name, _)| !extra.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+            .collect();
+        headers.extend(extra.iter().copied().filter(|(_, value)| !value.is_empty()));
+        self.send(method, path, &headers, Some(body.as_bytes()))
+    }
+
+    fn send(&self, method: &str, path: &str, extra: &[(&str, &str)], body: Option<&[u8]>) -> Reply {
+        let mut headers = vec![("Host", self.addr.as_str())];
+        headers.extend_from_slice(extra);
+        // A caller's `Host` replaces the default one.
+        if extra.iter().any(|(n, _)| *n == "Host") {
+            headers.remove(0);
+        }
+        let mut stream = TcpStream::connect(&self.addr).unwrap();
+        let mut text = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+        for (name, value) in headers {
+            text.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if let Some(body) = body {
+            text.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        text.push_str("\r\n");
+        // One write: a refusal is answered without reading the body, and the
+        // connection must not be closed while part of the request is unsent.
+        let mut request = text.into_bytes();
+        request.extend_from_slice(body.unwrap_or_default());
+        stream.write_all(&request).unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).unwrap();
+
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").expect("a header block");
+        let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+        let mut lines = head.split("\r\n");
+        let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
+        let headers: Vec<(String, String)> = lines
+            .filter_map(|l| l.split_once(": "))
+            .map(|(n, v)| (n.to_ascii_lowercase(), v.to_owned()))
+            .collect();
+        let body = raw[split + 4..].to_vec();
+        let reply = Reply { status, headers, body };
+        if method == "HEAD" {
+            assert!(reply.body.is_empty(), "{path}");
+        } else if let Some(len) = reply.header("content-length") {
+            assert_eq!(len.parse::<usize>().unwrap(), reply.body.len(), "{path}");
+        }
+        reply
+    }
+
+    pub fn get(&self, path: &str) -> Reply {
+        self.request(path, &[])
+    }
+
+    /// Log in; returns the `Cookie` header value ("name=token") to send with later requests. Panics unless the answer is 200.
+    pub fn login(&self, login: &str, password: &str) -> String {
+        let body = serde_json::json!({ "login": login, "password": password }).to_string();
+        Self::cookie_of(&self.post("/api/v1/session", &body, &[]), "logging in")
+    }
+
+    /// Create the first administrator through the page's route; returns the cookie as `login` does.
+    pub fn setup(&self, login: &str, name: &str, password: &str) -> String {
+        let body = serde_json::json!({ "login": login, "name": name, "password": password }).to_string();
+        Self::cookie_of(&self.post("/api/setup", &body, &[]), "setting up")
+    }
+
+    /// Send a request with exactly `headers` besides `Host`: no Origin, no X-Fotela-Request unless given.
+    /// `Content-Type: application/json` is added when there is a body and `headers` has no content type.
+    pub fn bare(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&str>) -> Reply {
+        let mut all = headers.to_vec();
+        if body.is_some() && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("content-type")) {
+            all.push(("Content-Type", "application/json"));
+        }
+        self.send(method, path, &all, body.map(str::as_bytes))
+    }
+
+    /// Log a device in as an app does (no Origin, no cookie); returns (token, device_id). Panics unless the answer is 201.
+    pub fn device_login(&self, login: &str, password: &str, name: &str) -> (String, String) {
+        let body = serde_json::json!({ "login": login, "password": password, "name": name }).to_string();
+        let reply = self.bare("POST", "/api/v1/devices", &[], Some(&body));
+        assert_eq!(
+            reply.status,
+            201,
+            "logging in a device: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        let said = reply.json();
+        (
+            said["token"].as_str().expect("a token").to_owned(),
+            said["device_id"].as_str().expect("a device id").to_owned(),
+        )
+    }
+
+    /// What is before the first `;` of the `set-cookie` header of a 200.
+    #[track_caller]
+    fn cookie_of(reply: &Reply, what: &str) -> String {
+        assert_eq!(reply.status, 200, "{what}: {}", String::from_utf8_lossy(&reply.body));
+        let set = reply.header("set-cookie").unwrap_or_else(|| panic!("{what}: no set-cookie"));
+        set.split(';').next().unwrap().to_owned()
+    }
+}
+
+pub fn jpeg_size(bytes: &[u8]) -> (u32, u32) {
+    assert_eq!(&bytes[..2], [0xFF, 0xD8], "a JPEG");
+    let at = bytes
+        .windows(2)
+        .position(|w| w == [0xFF, 0xC0])
+        .expect("a baseline frame header");
+    let be = |i: usize| u32::from(u16::from_be_bytes([bytes[at + i], bytes[at + i + 1]]));
+    (be(7), be(5))
+}
+
+/// The timeline item called `name`.
+pub fn item_named(server: &Server, name: &str) -> serde_json::Value {
+    let timeline = server.get("/api/v1/libraries/family/timeline?limit=100").json();
+    let items = timeline["items"].as_array().unwrap();
+    let found: Vec<&serde_json::Value> = items.iter().filter(|i| i["name"] == name).collect();
+    assert_eq!(found.len(), 1, "{name} in {items:?}");
+    found[0].clone()
+}
+
+/// Make every sidecar look as extractor 1 wrote it, and rebuild the index
+/// from them.
+pub fn as_if_extractor_1(cli: &Cli) {
+    let root = cli.data().join("meta/family/assets");
+    for rel in cli.files("meta/family/assets") {
+        let path = root.join(rel);
+        let parsed = fotela_protocol::SidecarFile::parse(&std::fs::read(&path).unwrap()).unwrap();
+        if let fotela_protocol::SidecarFile::Asset(mut s) = parsed {
+            s.extractor = 1;
+            std::fs::write(&path, s.to_bytes()).unwrap();
+        }
+    }
+    cli.run(&["rebuild"]).ok();
+}

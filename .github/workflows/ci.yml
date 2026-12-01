@@ -1,0 +1,234 @@
+name: ci
+
+# A branch is checked through its pull request, which tests the result of
+# merging it; a push is checked only on main. With both unfiltered, every push
+# to a branch that had a pull request ran everything twice.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # `closed` runs nothing: it only ends what still runs for it (below). What
+    # was merged is tested on main.
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+  # Everything, once a week, whatever changed: it also refreshes cargo's cache
+  # that pull requests start from.
+  schedule:
+    - cron: "17 10 * * 1"
+
+# A newer push to a pull request, or its end, cancels the run before it. Runs
+# on main, weekly ones and those asked for by hand are never cancelled: each has a group of
+# its own, so that every merge has its result.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# Every leg runs on GitHub's hosted runners. The repository is public, so a
+# pull request from anyone runs here: never on a machine of ours, and with a
+# token that can only read.
+#
+# What a change cannot affect is not run (scripts/ci-changes.sh decides, from
+# the files it touches; what it does not know runs everything):
+#   documents and OpenSpec only   nothing but the decision
+#   the page (web/) only          the page's checks, and `page` on Linux
+#   anything else                 everything: the page is in the binary, and
+#                                 the walk holds the server's answers to it
+# A pull request is looked at as a whole, so a last push of a document still
+# runs what the rest of it needs. A merge to main that has exactly the files
+# its pull request passed with is not tested again (scripts/ci-tested.sh).
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    # What needs it is skipped with it.
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # To ask whether the pull request passed.
+      actions: read
+    outputs:
+      code: ${{ steps.decide.outputs.code }}
+      backend: ${{ steps.decide.outputs.backend }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull request's checkout is its merge, whose first parent is the
+          # base; a push is compared with what was there before it.
+          fetch-depth: 0
+      - run: sh scripts/ci-changes.sh --self-test
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case $EVENT in
+            pull_request) base=HEAD^1 ;;
+            push) base=$BEFORE ;;
+            *) base= ;;
+          esac
+          # Weekly, asked for by hand, the first push of a branch, or a base that is
+          # gone after a forced push: an empty list, which runs everything.
+          if [ -n "$base" ] && git rev-parse -q --verify "$base^{commit}" >/dev/null; then
+            git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD
+          fi >"$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
+          # Not through a pipe, which would hide a failure. (Below, only a
+          # plain `false` leaves anything out.)
+          if [ "$EVENT" = push ] && sh scripts/ci-tested.sh; then
+            printf 'code=false\nbackend=false\n' >"$RUNNER_TEMP/decided"
+          else
+            sh scripts/ci-changes.sh <"$RUNNER_TEMP/changed" >"$RUNNER_TEMP/decided"
+          fi
+          cat "$RUNNER_TEMP/decided"
+          cat "$RUNNER_TEMP/decided" >>"$GITHUB_OUTPUT"
+
+  # The front end is built and checked once; the test legs embed what comes out
+  # of here. Package install scripts never run.
+  web:
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run licences
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: page
+          path: web/dist/page
+          if-no-files-found: error
+          retention-days: 1
+
+  test:
+    name: test (${{ matrix.os }})
+    needs: [changes, web]
+    if: needs.changes.outputs.backend != 'false'
+    # The page that was just built is what the tests must find: without it the
+    # build fails, and a stand-in fails the page's tests.
+    env:
+      FOTELA_REQUIRE_WEB: 1
+      FOTELA_TEST_WEB: works
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            runs-on: ubuntu-24.04
+          - os: macos
+            runs-on: macos-15
+          - os: windows
+            runs-on: windows-2025
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # cargo's registry and dependencies, kept between runs. Saved only on
+      # main (the weekly run, runs by hand, and a merge that was not tested
+      # before), whose cache every pull request can read; the workspace's own
+      # crates are always rebuilt.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: page
+          path: web/dist/page
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      # The backup program that ships (the official restic, pinned by checksum):
+      # the backup tests must find it working. On Windows the script runs in
+      # the bash that comes with Git.
+      - name: fetch restic
+        shell: bash
+        run: |
+          sh scripts/fetch-restic.sh target/backup-tool
+          dir=$(cd target/backup-tool/fotela-backup && (pwd -W 2>/dev/null || pwd))
+          echo "FOTELA_BACKUP_TOOL_DIR=$dir" >> "$GITHUB_ENV"
+          echo "FOTELA_TEST_BACKUP=works" >> "$GITHUB_ENV"
+      # Every test binary runs even after one fails, so one run shows
+      # everything a platform gets wrong.
+      # The RAW helper (fotela-raw) is built by the same cargo run, so the
+      # DNG tests must find it working: a skip here would be a failure.
+      - run: cargo test --workspace --no-fail-fast
+        env:
+          FOTELA_TEST_RAW: works
+      # Everything above ran the debug build. This is the one place a release
+      # build is run: a whole first use (import, verify, rebuild, serve) of
+      # the binary as it would be shipped.
+      - run: cargo test --release -p fotela --test smoke
+      # The page in a real browser, on the debug build the tests above made. The
+      # walk prints whether that browser plays H.264 and which branch it tested.
+      - if: matrix.os == 'linux'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: walk the page
+        if: matrix.os == 'linux'
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright-core install --with-deps chromium-headless-shell
+          node walk/run.ts --bin "$GITHUB_WORKSPACE/target/debug/fotela"
+
+  # A change of the page alone: what of the binary has to do with the page, and
+  # the walk, on one platform.
+  page:
+    needs: [changes, web]
+    if: needs.changes.outputs.backend == 'false'
+    runs-on: ubuntu-24.04
+    env:
+      FOTELA_REQUIRE_WEB: 1
+      FOTELA_TEST_WEB: works
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # cargo's registry and dependencies, kept between runs. Saved only on
+      # main (the weekly run, runs by hand, and a merge that was not tested
+      # before), whose cache every pull request can read; the workspace's own
+      # crates are always rebuilt.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: page
+          path: web/dist/page
+      - name: fetch restic
+        run: |
+          sh scripts/fetch-restic.sh target/backup-tool
+          echo "FOTELA_BACKUP_TOOL_DIR=$PWD/target/backup-tool/fotela-backup" >> "$GITHUB_ENV"
+          echo "FOTELA_TEST_BACKUP=works" >> "$GITHUB_ENV"
+      - run: cargo build -p fotela -p fotela-raw
+      - run: cargo test -p fotela --bin fotela --test page --test embedding
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: walk the page
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright-core install --with-deps chromium-headless-shell
+          node walk/run.ts --bin "$GITHUB_WORKSPACE/target/debug/fotela"
+
+  # The licence and advisory check.
+  deny:
+    needs: changes
+    if: needs.changes.outputs.backend != 'false'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2

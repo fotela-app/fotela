@@ -1,0 +1,154 @@
+//! An external library before anything is scanned: it can be created, it
+//! is still there after a restart, and nothing that writes originals will
+//! touch it.
+
+mod common;
+use common::*;
+use fotela_core::{Error, Instance, Viewer};
+use std::fs;
+use std::path::Path;
+
+/// Every entry below `dir`, dot-files included, with its size and
+/// modification time: what "the folder is unchanged" is judged by.
+fn entries(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, u64, std::time::SystemTime)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let rel = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            out.push((rel, if meta.is_dir() { 0 } else { meta.len() }, meta.modified().unwrap()));
+            if meta.is_dir() {
+                walk(&path, root, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+fn photos(sb: &Sandbox) {
+    fs::create_dir_all(sb.external().join("2019/trip")).unwrap();
+    fs::write(sb.external().join("a.jpg"), photo(1)).unwrap();
+    fs::write(sb.external().join("2019/trip/b.jpg"), photo(2)).unwrap();
+}
+
+fn rejected(result: fotela_core::Result<impl std::fmt::Debug>) -> String {
+    match result {
+        Err(Error::Rejected(why)) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn creating_an_external_library_changes_nothing_in_the_folder() {
+    let sb = Sandbox::new();
+    photos(&sb);
+    let before = entries(&sb.external());
+    let doc = sb
+        .open()
+        .create_external_library("shared", Some("Shared"), &sb.external())
+        .unwrap();
+    assert_eq!(entries(&sb.external()), before);
+    let root = fs::canonicalize(sb.external()).unwrap();
+    assert_eq!(doc.external_root.as_deref(), root.to_str(), "the absolute path is recorded");
+    assert!(sb.data().join("meta/shared/library.json").is_file());
+    assert!(!sb.data().join("originals/shared").exists(), "no originals of its own");
+}
+
+#[test]
+fn an_external_library_is_still_there_after_reopening() {
+    let sb = Sandbox::with_external();
+    let inst = sb.open();
+    assert_eq!(inst.recovery_notes(), [] as [String; 0], "nothing to repair");
+    let lib = inst.library("shared").unwrap();
+    assert!(lib.external_root.is_some());
+    assert!(inst.library("family").unwrap().external_root.is_none());
+    let status = inst.status().unwrap();
+    let shared = status.libraries.iter().find(|l| l.slug == "shared").unwrap();
+    assert_eq!(shared.assets, 0);
+}
+
+#[test]
+fn a_folder_inside_the_data_directory_is_refused() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    let inside = sb.data().join("derived");
+    fs::create_dir_all(&inside).unwrap();
+    let why = rejected(inst.create_external_library("shared", None, &inside));
+    assert!(why.contains("must not contain one another"), "{why}");
+    // The folder that holds the data directory is no better.
+    let why = rejected(inst.create_external_library("shared", None, sb.dir.path()));
+    assert!(why.contains("must not contain one another"), "{why}");
+    let why = rejected(inst.create_external_library("shared", None, &sb.dir.path().join("nowhere")));
+    assert!(why.contains("is not a folder"), "{why}");
+    let file = sb.write("a.jpg", &photo(1));
+    let why = rejected(inst.create_external_library("shared", None, &file));
+    assert!(why.contains("is not a folder"), "{why}");
+    assert!(inst.library("shared").is_err(), "nothing was created");
+    assert!(!sb.data().join("meta/shared").exists());
+}
+
+#[test]
+fn two_external_libraries_cannot_overlap() {
+    let sb = Sandbox::with_external();
+    photos(&sb);
+    let mut inst = sb.open();
+    for dir in [sb.external(), sb.external().join("2019"), sb.dir.path().to_owned()] {
+        let result = inst.create_external_library("second", None, &dir);
+        let why = rejected(result);
+        assert!(
+            why.contains("overlaps the folder of library shared") || why.contains("must not contain one another"),
+            "{why}"
+        );
+    }
+    let why = rejected(inst.create_external_library("second", None, &sb.external().join("2019")));
+    assert!(why.contains("overlaps the folder of library shared"), "{why}");
+    let apart = sb.dir.path().join("other-photos");
+    fs::create_dir_all(&apart).unwrap();
+    inst.create_external_library("second", None, &apart).unwrap();
+}
+
+#[test]
+fn import_into_an_external_library_is_refused_and_copies_nothing() {
+    let sb = Sandbox::with_external();
+    photos(&sb);
+    sb.write("new.jpg", &photo(9));
+    let before = entries(&sb.external());
+    let data_before = list(&sb.data());
+    let why = rejected(sb.open().import("shared", &sb.src()));
+    assert!(why.contains("is an external library"), "{why}");
+    assert!(why.contains("fotela scan --library shared"), "{why}");
+    assert_eq!(entries(&sb.external()), before);
+    assert_eq!(list(&sb.data()), data_before, "nothing was staged or stored");
+}
+
+#[test]
+fn adopting_orphans_leaves_an_external_library_alone() {
+    let sb = Sandbox::with_external();
+    photos(&sb);
+    let before = entries(&sb.external());
+    let inst = sb.open();
+    // Its files have no sidecars yet, and still they are not orphans.
+    let report = inst.adopt_orphans(None).unwrap();
+    assert_eq!((report.adopted.len(), report.left.len()), (0, 0), "{report:?}");
+    let why = rejected(inst.adopt_orphans(Some("shared")));
+    assert!(why.contains("fotela scan --library shared"), "{why}");
+    assert_eq!(entries(&sb.external()), before);
+    assert_eq!(inst.status().unwrap().libraries.iter().map(|l| l.assets).sum::<u64>(), 0);
+}
+
+#[test]
+fn opening_does_not_need_the_folder_to_be_there() {
+    let sb = Sandbox::with_external();
+    fs::remove_dir(sb.external()).unwrap();
+    let inst = sb.open();
+    assert!(inst.library("shared").is_ok());
+    drop(inst);
+    drop(Instance::open_read_only(&sb.data(), env(700)).unwrap());
+    let viewer = Viewer::open(&sb.data(), env(701)).unwrap();
+    let libraries = viewer.libraries().unwrap();
+    assert!(libraries.iter().any(|l| l.slug == "shared"), "{libraries:?}");
+    assert!(!sb.external().exists(), "and it is not created");
+}

@@ -1,0 +1,4 @@
+{"type":"segment","v":1,"first_seq":1}
+{"v":1,"seq":1,"ts":"2026-11-28T07:29:58Z","actor":"user:local","op_id":"01M8GGZ4AGWKMZATEB455WCTVZ","op":"album.create","args":{"album_id":"A1","title":"Holiday"}}
+{"v":1,"seq":2,"ts":"2026-11-28T07:29:58Z","actor":"user:local","op_id":"01M8GGZ4ARDMMCJ4CM4XMC01N1","op":"album.add","args":{"album_id":"A1","assets":["01M8GGZ49XFHD6ANRABGW1P7RP"]}}
+{"v":1,"seq":3,"ts":"2026-11-28T07:29:58Z","actor":"user:local","op_id":"01M8GGZ4AZAKTXTHBFTFNVZT7B","op":"tag.add","args":{"assets":["01M8GGZ49XFHD6ANRABGW1P7RP"],"tag":"海边"}}

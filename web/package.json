@@ -1,0 +1,40 @@
+{
+  "name": "fotela-web",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "npm run notices && vite",
+    "notices": "node scripts/notices.mjs",
+    "build": "npm run notices && vite build",
+    "check": "npm run notices && tsc --noEmit && oxlint --deny-warnings && node scripts/check-strings.mjs",
+    "check:files": "node scripts/check-files.mjs",
+    "test": "npm run notices && vitest run",
+    "licences": "node scripts/check-licences.mjs",
+    "walk": "node walk/run.ts"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "5.108.4",
+    "@tanstack/react-router": "1.170.46",
+    "@tanstack/react-virtual": "3.14.31",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.13",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "happy-dom": "21.0.4",
+    "oxlint": "1.96.0",
+    "playwright-core": "1.65.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}

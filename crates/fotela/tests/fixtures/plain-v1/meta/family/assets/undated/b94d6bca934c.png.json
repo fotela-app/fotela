@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "asset_id": "01M8GGZ49XFHD6ANRABGW1P7RN",
+  "imported_at": "2026-11-28T07:29:58Z",
+  "extractor": 3,
+  "blobs": [
+    {
+      "role": "primary",
+      "content_hash": "b94d6bca934cca49bf8590bbba7c7685cbc5aa53101ee5557965a02ef4328c12",
+      "size": 69,
+      "mime": "image/png",
+      "locator": "p:undated/b94d6bca934c.png",
+      "original_name": "shot.png"
+    }
+  ],
+  "exif": {},
+  "sources": [
+    {
+      "kind": "dir",
+      "at": "2026-11-28T07:29:58Z"
+    }
+  ]
+}

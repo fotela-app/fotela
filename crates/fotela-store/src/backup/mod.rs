@@ -1,0 +1,11 @@
+//! Backups through an external restic.
+//!
+//! Like HEIC and video, the backup program is only ever run as a child
+//! process, never linked in. A release carries its own in a folder named
+//! `fotela-backup` next to the executable; it is never looked for on `PATH`.
+
+mod restic;
+mod set;
+
+pub use restic::{BackupTool, Progress, Push, Pushed, RESTIC_VERSION, Repo, Snapshot, ToolError};
+pub use set::{BackupSource, Cut, FileSet, Gone, Problem, PushedFiles, Run, Wrong, complete_restored};

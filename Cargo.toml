@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+fotela-protocol = { path = "crates/fotela-protocol" }
+fotela-store = { path = "crates/fotela-store" }
+fotela-media = { path = "crates/fotela-media" }
+fotela-index = { path = "crates/fotela-index" }
+fotela-core = { path = "crates/fotela-core" }
+
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
+blake3 = "1.8"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+getrandom = "0.4"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "pnm"] }
+infer = { version = "0.22", default-features = false }
+nom-exif = "3.8"
+# Below 9 on purpose: 9 needs BSL-1.0 (xxhash-rust) and Rust 1.91 (decided 2026-11-28).
+notify = { version = ">=8.2, <9", default-features = false, features = ["macos_fsevent"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+# statfs: what kind of file system the data directory is on (local, NFS, SMB,
+# FUSE), without unsafe code. Unix only; already in the tree through tempfile.
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "system"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "net", "sync", "signal"] }
+ulid = "3"
+walkdir = "2"
+
+[profile.release]
+debug = "line-tables-only"

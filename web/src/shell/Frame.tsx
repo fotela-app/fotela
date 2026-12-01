@@ -1,0 +1,52 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useRef, type ReactNode } from "react";
+import { useReachable } from "../api/client";
+import { t } from "../i18n";
+import { Button } from "../ui";
+import { PhoneTabs } from "./PhoneTabs";
+import { TopBar } from "./TopBar";
+
+/** The frame around every screen: the document scrolls, the bar and the sidebar stay. */
+export function Frame({ nav, children }: { nav: ReactNode; children: ReactNode }) {
+  const reachable = useReachable();
+  const client = useQueryClient();
+  const content = useRef<HTMLDivElement>(null);
+  return (
+    <div className="flex min-h-dvh flex-col">
+      <a
+        href="#content"
+        onClick={(event) => {
+          event.preventDefault();
+          content.current?.focus();
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-30 focus:rounded focus:bg-surface focus:px-4 focus:py-3 focus:text-ink"
+      >
+        {t("shell.skip")}
+      </a>
+      <TopBar />
+      {reachable ? null : (
+        <output className="sticky top-16 z-10 flex flex-wrap items-center gap-x-4 gap-y-2 bg-warn px-4 py-2 text-warn-ink">
+          <span className="min-w-0 flex-1 break-words">
+            <span className="block font-semibold">{t("common.unreachable")}</span>
+            <span className="block">{t("shell.unreachableMore")}</span>
+          </span>
+          <Button onClick={() => void client.refetchQueries({ type: "active" })}>{t("common.tryAgain")}</Button>
+        </output>
+      )}
+      <div className="flex flex-1 items-start">
+        <aside className="sticky top-16 hidden h-[calc(100dvh-4rem)] w-18 flex-none overflow-y-auto border-r border-line bg-surface rail:block wide:w-58">
+          {nav}
+        </aside>
+        <div
+          id="content"
+          ref={content}
+          tabIndex={-1}
+          className="min-w-0 flex-1 pb-[calc(3.5rem+env(safe-area-inset-bottom))] outline-none rail:pb-0"
+        >
+          {children}
+        </div>
+      </div>
+      <PhoneTabs />
+    </div>
+  );
+}

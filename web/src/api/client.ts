@@ -1,0 +1,130 @@
+// How the page talks to the server: typed requests, errors, reachability.
+import { useSyncExternalStore } from "react";
+import type { Infer, Shape } from "./shapes.ts";
+
+export class ApiError extends Error {
+  kind: "network" | "answer";
+  status: number;
+  retryAfter: number | null;
+  loggedOut: boolean;
+
+  constructor(
+    message: string,
+    kind: "network" | "answer",
+    status = 0,
+    retryAfter: number | null = null,
+    loggedOut = false,
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.kind = kind;
+    this.status = status;
+    this.retryAfter = retryAfter;
+    this.loggedOut = loggedOut;
+  }
+}
+
+// ---- reachability ----------------------------------------------------------
+
+let reachable = true;
+const reachListeners = new Set<() => void>();
+
+function setReachable(value: boolean) {
+  if (reachable === value) return;
+  reachable = value;
+  for (const listener of reachListeners) listener();
+}
+
+function subscribeReachable(listener: () => void) {
+  reachListeners.add(listener);
+  return () => {
+    reachListeners.delete(listener);
+  };
+}
+
+/** False after a network error, true after any answer. */
+export function useReachable(): boolean {
+  return useSyncExternalStore(subscribeReachable, () => reachable);
+}
+
+// ---- logged out ------------------------------------------------------------
+
+const loggedOutListeners = new Set<() => void>();
+
+export function onLoggedOut(listener: () => void): () => void {
+  loggedOutListeners.add(listener);
+  return () => {
+    loggedOutListeners.delete(listener);
+  };
+}
+
+// ---- requests --------------------------------------------------------------
+
+async function request(method: string, path: string, init: RequestInit): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(path, { ...init, method, credentials: "same-origin" });
+  } catch (error) {
+    if ((error as { name?: unknown } | null)?.name === "AbortError") throw error;
+    setReachable(false);
+    throw new ApiError(error instanceof Error ? error.message : "network", "network");
+  }
+  setReachable(true);
+  if (response.ok) return response;
+  const loggedOut = response.status === 401 && !(method === "POST" && path === "/api/v1/session");
+  let message = `${response.status} ${response.statusText}`;
+  try {
+    const body: unknown = await response.json();
+    const sentence = (body as { error?: unknown } | null)?.error;
+    if (typeof sentence === "string" && sentence !== "") message = sentence;
+  } catch {
+    // not JSON
+  }
+  const seconds = Number(response.headers.get("Retry-After") ?? Number.NaN);
+  const error = new ApiError(
+    message,
+    "answer",
+    response.status,
+    Number.isFinite(seconds) ? seconds : null,
+    loggedOut,
+  );
+  if (loggedOut) for (const listener of loggedOutListeners) listener();
+  throw error;
+}
+
+async function readBody(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    throw new ApiError(`${response.status} ${response.statusText}`, "answer", response.status);
+  }
+}
+
+// The shape gives the type only: version 1 may add fields, so answers are not checked.
+export async function getJson<S extends Shape>(path: string, _shape: S): Promise<Infer<S>> {
+  const response = await request("GET", path, { headers: { accept: "application/json" } });
+  return (await readBody(response)) as Infer<S>;
+}
+
+// The write routes take JSON only and want a header a cross-site form cannot set.
+export async function sendJson<S extends Shape>(
+  method: "POST" | "DELETE",
+  path: string,
+  body: unknown,
+  shape: S | null,
+): Promise<Infer<S> | null> {
+  const response = await request(method, path, {
+    headers: {
+      accept: "application/json",
+      "content-type": "application/json",
+      "X-Fotela-Request": "1",
+    },
+    body: JSON.stringify(body),
+  });
+  if (response.status === 204 || shape === null) {
+    // Read to its end: an answer left unread keeps its request open until the next page.
+    await response.arrayBuffer();
+    return null;
+  }
+  return (await readBody(response)) as Infer<S>;
+}

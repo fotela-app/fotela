@@ -1,0 +1,20 @@
+1. The source code of fotela-raw is licensed "MIT OR Apache-2.0", like the rest of fotela.
+
+2. The compiled fotela-raw executable statically links rawler 0.8.0, which is
+   licensed under the GNU Lesser General Public License version 2.1 (text in
+   LICENSE-LGPL-2.1 next to this file). The executable is therefore distributed
+   under the terms of the LGPL-2.1 with respect to rawler.
+
+3. rawler's source: https://github.com/dnglab/dnglab (crate "rawler" on
+   crates.io, version 0.8.0).
+
+4. To rebuild the helper against a changed rawler: obtain fotela's source,
+   change the rawler dependency in crates/fotela-raw/Cargo.toml (for example to
+   a path = "..." dependency on your modified copy), and run
+   "cargo build --release -p fotela-raw". Replace the fotela-raw executable next
+   to fotela with the result.
+
+5. The main fotela executable does not contain rawler; it runs fotela-raw as a
+   separate program.
+
+This notice describes how the licences are applied; it is not legal advice.

@@ -1,0 +1,182 @@
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import type { Item } from "../../api/shapes";
+import { t } from "../../i18n";
+import { typeLabel } from "../timeline/groups";
+import { listen, letGo } from "./video";
+
+export const isVideo = (item: Item): boolean => item.mime.startsWith("video/");
+const still = (item: Item) => `/t/${item.id}/1440?v=${item.version}`;
+
+/** The original's bytes, as stored, as a download. */
+export function OriginalLink({ item, title, className, children }: { item: Item; title?: string; className?: string; children: ReactNode }) {
+  return (
+    <a href={`/o/${item.id}`} download={item.name ?? ""} title={title} className={className}>
+      {children}
+    </a>
+  );
+}
+
+/** What stands where a picture cannot be shown. */
+function Blank({ item }: { item: Item }) {
+  const label = typeLabel(item);
+  return (
+    <div className="flex max-w-full min-w-0 flex-col items-center gap-2 p-4 text-center break-words">
+      <b translate={label === null ? undefined : "no"}>{label ?? t("viewer.video")}</b>
+      <span>{t("viewer.cannotShow")}</span>
+    </div>
+  );
+}
+
+/** The 1440 thumbnail, or the placeholder when there is none or it fails. Never the original, a GIF apart. */
+function Picture({ item }: { item: Item }) {
+  // The version that failed: another version is another try.
+  const [failed, setFailed] = useState<string | null>(null);
+  if (!item.thumb || failed === item.version) return <Blank item={item} />;
+  return (
+    <img
+      alt={item.name ?? ""}
+      translate={item.name === undefined ? undefined : "no"}
+      src={still(item)}
+      onError={() => setFailed(item.version)}
+      className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
+    />
+  );
+}
+
+/** A video that stops, and stops downloading, when it goes. The source is set here, never by React. */
+function Clip({ id, name, fallback, src, onFail, ...props }: {
+  id: string;
+  /** The file's name; without one the video is called what it is. */
+  name: string | undefined;
+  fallback: string;
+  src: string;
+  onFail: () => void;
+  controls: boolean;
+  preload: "metadata" | "auto";
+  poster?: string;
+  play?: boolean;
+  onEnded?: () => void;
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const { controls, preload, poster, play, onEnded } = props;
+  // The handlers only set state: the newest are called, and the listeners stay as they were.
+  const wantsEnd = onEnded !== undefined;
+  const latest = useRef({ onFail, onEnded });
+  useEffect(() => {
+    latest.current = { onFail, onEnded };
+  });
+  useEffect(() => {
+    const video = ref.current;
+    if (!video) return;
+    listen(video, "error", () => latest.current.onFail());
+    if (wantsEnd) listen(video, "ended", () => latest.current.onEnded?.());
+    video.src = src;
+    if (play) {
+      try {
+        void Promise.resolve(video.play()).catch(() => {});
+      } catch {
+        // A refused play is ignored.
+      }
+    }
+    return () => letGo(video);
+  }, [id, src, play, wantsEnd]);
+  return (
+    <video
+      ref={ref}
+      controls={controls}
+      preload={preload}
+      playsInline
+      poster={poster}
+      aria-label={name ?? fallback}
+      translate={name === undefined ? undefined : "no"}
+      className="max-h-full max-w-full min-h-0 min-w-0"
+    />
+  );
+}
+
+function VideoStage({ item }: { item: Item }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <div className="flex max-h-full min-w-0 flex-col items-center gap-3 p-4 text-center break-words">
+        {item.thumb ? <Picture item={item} /> : <Blank item={item} />}
+        <p>{t("viewer.cannotPlay")}</p>
+        <OriginalLink item={item} className="inline-flex min-h-11 items-center text-accent underline">
+          {t("viewer.downloadOriginal")}
+        </OriginalLink>
+      </div>
+    );
+  }
+  return (
+    <Clip
+      id={item.id}
+      name={item.name}
+      fallback={t("viewer.video")}
+      src={`/o/${item.id}`}
+      controls
+      preload="metadata"
+      {...(item.thumb ? { poster: still(item) } : {})}
+      onFail={() => setFailed(true)}
+    />
+  );
+}
+
+/** A GIF: the original, which moves. Its thumbnail is one still frame, and stands in when the original fails or the person wants less motion. */
+function Gif({ item }: { item: Item }) {
+  const [failed, setFailed] = useState(false);
+  if (failed || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return <Picture item={item} />;
+  return (
+    <img
+      alt={item.name ?? ""}
+      translate={item.name === undefined ? undefined : "no"}
+      src={`/o/${item.id}`}
+      onError={() => setFailed(true)}
+      className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
+    />
+  );
+}
+
+function PictureStage({ item }: { item: Item }) {
+  // "idle": the picture and the button; "playing": the clip; "gone": the clip failed, no button.
+  const [live, setLive] = useState<"idle" | "playing" | "gone">("idle");
+  const hasLive = item.live_video === true && item.thumb;
+  return (
+    <>
+      {live === "playing" ? (
+        <Clip
+          id={item.id}
+          name={item.name}
+          fallback={t("viewer.livePhoto")}
+          src={`/o/${item.id}?role=live_video`}
+          controls={false}
+          preload="auto"
+          play
+          onFail={() => setLive("gone")}
+          onEnded={() => setLive("idle")}
+        />
+      ) : item.mime === "image/gif" ? (
+        <Gif item={item} />
+      ) : (
+        <Picture item={item} />
+      )}
+      {hasLive && live === "idle" ? (
+        <button
+          type="button"
+          onClick={() => setLive("playing")}
+          className="absolute bottom-2 left-1/2 inline-flex min-h-11 -translate-x-1/2 cursor-pointer items-center rounded-full border border-edge bg-badge px-4 text-base text-on-badge"
+        >
+          {t("viewer.playLive")}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+/** What the window shows of one asset. Keyed by the asset's id by its owner. */
+export function Stage({ item }: { item: Item }) {
+  return (
+    <div className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center">
+      {isVideo(item) ? <VideoStage item={item} /> : <PictureStage item={item} />}
+    </div>
+  );
+}
