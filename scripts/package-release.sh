@@ -1,0 +1,112 @@
+#!/bin/sh
+# Put a built fotela and everything it runs into one folder, and archive it.
+#
+#   scripts/package-release.sh <version> <target> <out-dir> [--bundles <dir>]
+#
+# <target> is linux-x86_64, linux-arm64 or macos-arm64: the machine this runs
+# on, which is the one the archive is for (nothing is cross-compiled). Needs
+# `cargo build --release -p fotela -p fotela-raw` done first, with the page
+# built (FOTELA_REQUIRE_WEB=1). Produces
+#
+#   <out-dir>/fotela-<version>-<target>/
+#     fotela, fotela-raw       the program and its RAW helper
+#     fotela-heif/             the HEIC decoder (scripts/build-heif-bundle.sh)
+#     fotela-video/            the video decoder (scripts/build-video-bundle.sh)
+#     fotela-backup/           restic (scripts/fetch-restic.sh)
+#     licenses/                fotela's own licences, and fotela-raw's LGPL notice
+#     README.txt
+#   <out-dir>/fotela-<version>-<target>.tar.gz
+#
+# With --bundles, fotela-heif/ and fotela-video/ are copied from <dir> (where
+# the two scripts already put them) instead of being built here.
+set -eu
+
+usage() { echo "usage: $0 <version> <target> <out-dir> [--bundles <dir>]" >&2; exit 2; }
+[ $# -eq 3 ] || [ $# -eq 5 ] || usage
+VERSION=$1 TARGET=$2
+mkdir -p "$3"
+OUTDIR=$(cd "$3" && pwd)
+BUNDLES=
+if [ $# -eq 5 ]; then
+  [ "$4" = --bundles ] || usage
+  BUNDLES=$(cd "$5" && pwd)
+fi
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BIN=${CARGO_TARGET_DIR:-$ROOT/target}/release
+
+case $TARGET in
+  linux-x86_64)  want="Linux x86_64";  restic=linux-amd64 ;;
+  linux-arm64)   want="Linux aarch64"; restic=linux-arm64 ;;
+  macos-arm64)   want="Darwin arm64";  restic=darwin-arm64 ;;
+  *) echo "unknown target $TARGET" >&2; exit 2 ;;
+esac
+have="$(uname -s) $(uname -m)"
+[ "$have" = "$want" ] || { echo "$TARGET is built on $want, this is $have" >&2; exit 2; }
+
+NAME=fotela-$VERSION-$TARGET
+STAGE=$OUTDIR/$NAME
+rm -rf "$STAGE" "$STAGE.tar.gz"
+mkdir -p "$STAGE/licenses"
+
+for exe in fotela fotela-raw; do
+  [ -f "$BIN/$exe" ] || { echo "$BIN/$exe is missing: build it first" >&2; exit 1; }
+  cp "$BIN/$exe" "$STAGE/$exe"
+  strip "$STAGE/$exe"
+done
+
+if [ -n "$BUNDLES" ]; then
+  for b in fotela-heif fotela-video; do
+    [ -f "$BUNDLES/$b/MANIFEST.txt" ] || { echo "$BUNDLES/$b is not a finished bundle" >&2; exit 1; }
+    cp -R "$BUNDLES/$b" "$STAGE/$b"
+  done
+else
+  sh "$ROOT/scripts/build-heif-bundle.sh" "$STAGE"
+  sh "$ROOT/scripts/build-video-bundle.sh" "$STAGE"
+fi
+# The downloaded archive is kept outside the folder that ships.
+FOTELA_RESTIC_WORK=${FOTELA_RESTIC_WORK:-$OUTDIR/.restic-work} \
+  sh "$ROOT/scripts/fetch-restic.sh" "$STAGE" --target "$restic"
+
+cp "$ROOT/LICENSE-MIT" "$ROOT/LICENSE-APACHE" "$STAGE/licenses/"
+cp "$ROOT/crates/fotela-raw/LICENSE-LGPL-2.1" "$STAGE/licenses/fotela-raw-LICENSE-LGPL-2.1"
+cp "$ROOT/crates/fotela-raw/NOTICE" "$STAGE/licenses/fotela-raw-NOTICE"
+
+cat >"$STAGE/README.txt" <<README
+fotela $VERSION for $TARGET
+
+A file-first personal photo library. Everything it needs is in this folder;
+nothing is installed and nothing is downloaded when it runs. Keep the folder
+together: fotela looks for its helpers next to itself.
+
+  fotela          the program: command line and web server
+  fotela-raw      develops DNG photos (a separate program; LGPL-2.1, see licenses/)
+  fotela-heif/    decodes HEIC photos (see its MANIFEST.txt)
+  fotela-video/   takes a frame of a video for its thumbnail (see its MANIFEST.txt)
+  fotela-backup/  restic, which makes backups (see its MANIFEST.txt)
+  licenses/       fotela's licence (MIT or Apache-2.0, at your option) and notices
+
+First use:
+
+  export FOTELA_DATA=~/fotela-data
+  ./fotela init "\$FOTELA_DATA"
+  ./fotela library create family
+  ./fotela import ~/Pictures/some-folder --library family
+  ./fotela serve                  # then open http://127.0.0.1:8470
+
+To upgrade: stop fotela serve, replace this folder with the new one, start it
+again.
+
+Source: https://github.com/yangqi/fotela
+README
+
+# A downloaded executable must be signed to run on Apple silicon; strip and
+# the scripts above leave some unsigned. Ad hoc: not a Developer ID yet.
+if [ "$(uname -s)" = Darwin ]; then
+  find "$STAGE" -type f \( -perm -u+x -o -name '*.dylib' \) | while read -r f; do
+    if file -b "$f" | grep -q Mach-O; then codesign --force --sign - "$f"; fi
+  done
+fi
+
+# No AppleDouble (._) files from macOS tar.
+(cd "$OUTDIR" && COPYFILE_DISABLE=1 tar -czf "$NAME.tar.gz" "$NAME")
+echo "$OUTDIR/$NAME.tar.gz"
