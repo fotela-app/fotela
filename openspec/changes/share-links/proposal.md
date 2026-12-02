@@ -8,19 +8,19 @@ Plan P3 and 3.6: share an album with someone who has no account, by a capability
 
 ## What Changes
 
-- Create, list and revoke share links for an album (CLI and page); optional password and expiry. Only a hash of the token is stored.
+- Create, list and revoke share links for an album, one photo or a chosen set of photos (CLI and page); optional password; an end time 30 days out by default, which the person making the link can change or set to "never", then and later while the link is live (decided 2026-12-02); one list of every live link with its last use (plan D23 S5, decided 2026-12-02). Only a hash of the token is stored.
 - A second listener, `serve --share-listen <addr>`, serving only the read-only share page, its thumbnails and (if the link allows) originals.
 - Share responses forbid shared caches (`private, no-store` or equivalent), so a revoked link cannot keep being read from a cache.
 - An audit record per view: which link, when, from where, what.
 - Rate limits separate from the management side.
 
-D23 (2026-12-02, `docs/plans/2026-12-02-sharing-must-haves.md`) makes this change the home of three must-haves: **S5**, a link shows and does not accept (reading only, never adding, never a place in a stranger's account, revocation 403 at once); **S2**, what a link serves for download is the original byte for byte, and any limit is stated and not silent; and the link half of **S3**, a link's album can be taken whole, with what every contributor added. All three must hold before public promotion (plan D21 tier three). The requirements are in `specs/sharing/spec.md`.
+D23 (2026-12-02, `docs/plans/2026-12-02-sharing-must-haves.md`) makes this change the home of three must-haves: **S5**, a link shows and does not accept (reading only, never adding, never a place in a stranger's account, revocation 403 at once); **S2**, what a link serves for download is the original byte for byte, and any limit is stated and not silent, with a labelled JPEG copy offered beside it; and the link half of **S3**, a link's album can be taken whole, with what every contributor added. All three must hold before public promotion (plan D21 tier three). The requirements are in `specs/sharing/spec.md`.
 
 Out of scope:
 
-- Sharing to accounts (grants cover that).
+- Sharing to accounts (library grants and the album grant of `share-albums` cover that).
 - Uploads through a share link.
-- Comments or reactions.
+- Comments or reactions (plan P10, a later phase).
 
 design.md section 11 (the frozen on-disk format): comes near it. Shares are something a person decides, so they belong in the truth files. Plan P0 lists "share" among the protocol's formats, but none of the journal's thirteen operations is a share operation and no share document exists in `fotela-protocol`. Design 10 and 13.2 already say where shares go: whole-file snapshots under `meta/system/` through `MetaStore::put_doc`, holding only the token's hash, restored from there and not from a journal. That document is a format addition for the user to approve; where the audit trail goes is not said anywhere.
 

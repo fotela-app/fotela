@@ -51,16 +51,73 @@ A library SHALL accept any number of accounts holding the write level, and an ac
 - **WHEN** the owner removes the write grant from an account
 - **THEN** that account can no longer change the library or its albums, and its next read of them answers 404 for the library
 
-### Requirement: Access is a level per person, not a switch per album
-Every account SHALL hold its own level on the library, `read` or `write`; a level SHALL be granted explicitly and SHALL never follow from another grant; removal SHALL take effect on the next request, including through a link already held; and holding `write` SHALL NOT let an account grant it to anybody else unless the owner allows delegation.
+### Requirement: Access is a level per person, on the library or on one album
+Every account SHALL hold its own level on the library, `read` or `write`; a level SHALL be granted explicitly and SHALL never follow from another grant; removal SHALL take effect on the next request; and holding `write` SHALL NOT let an account grant it to anybody else unless the owner allows delegation (D23 S4).
 
-#### Scenario: A reader, a writer and a removee
-- **WHEN** three accounts hold `read`, `write` and `read` on one library, and the writer's grant is then removed
-- **THEN** the reader lists and opens albums but cannot change them, the writer could change them before removal and cannot after, and each refused request answers 403
+#### Scenario: A reader and a writer
+- **WHEN** two accounts hold `read` and `write` on one library
+- **THEN** the reader lists and opens albums and its album changes answer 403, and the writer's changes are written
+
+#### Scenario: A writer removed
+- **WHEN** the writer's grant is removed
+- **THEN** its next request about the library answers 404, the same as a library that does not exist
 
 #### Scenario: Handing a level on
 - **WHEN** an account holding `write` tries to grant `write` to another account while the owner allows no delegation
 - **THEN** the answer is 403, and the owner sees no new grant
+
+### Requirement: An album can be shown to an account outside the library
+An album SHALL carry a switch, shared or not, and a list of accounts it is shown to, each named explicitly with the level `read`. An account so named, holding no grant on the library, SHALL be able to list that album among those shared with it, read its assets, thumbnails and originals, and nothing else of the library. The album and its assets SHALL stay in the library that holds them, and an album grant SHALL never become a grant on the library and SHALL NOT be handed on (D23 S4).
+
+#### Scenario: One album shown to an outside account
+- **WHEN** an album is shared and an account with no grant on the library is named on it
+- **THEN** that account sees the album under what is shared with it, with the same assets, count and cover as a member sees
+
+#### Scenario: The rest of the library
+- **WHEN** that account asks for the library's timeline, another album, or an asset that is not in the shared album
+- **THEN** each answer is 404, the same as for a library that does not exist
+
+#### Scenario: A change through an album grant
+- **WHEN** that account sends an album change or trashes one of the album's assets
+- **THEN** the answer is 403 and nothing is written
+
+#### Scenario: An asset taken out of the album
+- **WHEN** a member removes an asset from the shared album
+- **THEN** the outside account's next request for that asset, its thumbnail or its original answers 404
+
+#### Scenario: One person removed
+- **WHEN** one of two named accounts is removed from the album
+- **THEN** that account's next request for the album answers 404 and the other account still reads it
+
+#### Scenario: The switch turned off
+- **WHEN** the album's sharing is switched off
+- **THEN** every named account's next request answers 404, the list of accounts is kept, and switching it on again restores exactly those accounts
+
+#### Scenario: The album deleted
+- **WHEN** the shared album is deleted
+- **THEN** no account outside the library can read any of its assets, and no grant on it remains
+
+### Requirement: What is saved is the original
+An account that may read an asset, through the library or through an album shown to it, SHALL be able to save the original byte for byte. A JPEG copy MAY be offered beside it; it SHALL be labelled as a copy and SHALL NOT be what the default action saves (D23 S2).
+
+#### Scenario: The original through an album grant
+- **WHEN** one asset is saved by a member of the library and by an account the album is shown to
+- **THEN** the two files have the same bytes and the same hash
+
+#### Scenario: A HEIC original
+- **WHEN** a HEIC asset is saved with the default action, and then with the copy
+- **THEN** the first file is the HEIC original unchanged, and the second is a JPEG that the page named as a copy before it was saved
+
+### Requirement: An album can be taken whole by an account that may read it
+An account that may read an album, as a member of the library or because the album is shown to it, SHALL be able to take the whole album in one action, and what it gets SHALL be the originals of every asset in the album, whichever account added them (D23 S3).
+
+#### Scenario: Two contributors, taken by a reader
+- **WHEN** an album holding assets uploaded by two accounts is taken whole by a third account that may only read
+- **THEN** the count matches the album, every file has the bytes of its original, and no contributor's asset is missing
+
+#### Scenario: Taken through an album grant
+- **WHEN** an account the album is shown to takes it whole
+- **THEN** it gets the same files as a member, and nothing that is not in the album
 
 ### Requirement: Two accounts see the same shared library
 The list of albums, an album's timeline, the counts and the covers SHALL be the same for every account that may read the library, apart from what the account is not granted.

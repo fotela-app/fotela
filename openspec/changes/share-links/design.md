@@ -15,7 +15,7 @@ After `accounts-and-auth` every route is behind a session guard. Albums exist. T
 
 - Sharing to accounts (grants cover that).
 - Uploads through a share link.
-- Comments or reactions.
+- Comments or reactions (plan P10, a later phase).
 
 ## Decisions
 
