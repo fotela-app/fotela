@@ -87,7 +87,11 @@ HEIC needs a decoder next to the executable; it is built separately (needs cmake
 scripts/build-heif-bundle.sh target/release      # creates target/release/fotela-heif/
 scripts/build-video-bundle.sh target/release     # creates target/release/fotela-video/ (decode-only LGPL ffmpeg, ~30 s)
 scripts/fetch-restic.sh target/release           # creates target/release/fotela-backup/ (the official restic, pinned by SHA-256)
+scripts/package-release.sh <version> macos-arm64 dist --bundles target/release   # after a release build: the folder and .tar.gz that ship (linux-x86_64, linux-arm64, macos-arm64)
+python3 -I scripts/check-release.py dist/fotela-<version>-macos-arm64.tar.gz <version>   # unpack it and use it as a person would: every helper must be "(included)"
 ```
+
+Releases are made by `.github/workflows/release.yml`: a tag `v<version>` equal to the `Cargo.toml` version builds the three archives on hosted runners (Linux on Ubuntu 22.04 for its glibc, macOS for 13.0 and later), checks each as shipped, runs the workspace tests with the shipped helpers (`FOTELA_TEST_*=works`), and makes a **draft** release with `SHA256SUMS`; run by hand, or by a pull request touching the packaging, it is a rehearsal that uploads nothing. macOS archives are ad-hoc signed only (no Developer ID yet); there is no Windows or macOS x86_64 archive yet, and no list of the Rust crates' licences inside the archive (OpenSpec `release-packaging`).
 
 The HEIC tests pass vacuously when no decoder is present. State what the environment has and they fail if it is not so:
 

@@ -1,0 +1,174 @@
+name: release
+
+# A tag `v<version>` makes a draft release with one archive per platform; the
+# version must be the one in Cargo.toml. Run by hand, or by a pull request
+# that changes how an archive is made, it builds and checks the same archives
+# as a rehearsal and keeps them as the run's artifacts only.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package-release.sh
+      - scripts/check-release.py
+      - scripts/build-heif-bundle.sh
+      - scripts/build-video-bundle.sh
+      - scripts/fetch-restic.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time per tag or branch; a newer push to a pull request
+# replaces its rehearsal.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.decide.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: decide
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [ -n "$crate" ] || { echo "::error::no version in Cargo.toml"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+            if [ "$version" != "$crate" ]; then
+              echo "::error::the tag says $version, Cargo.toml says $crate"
+              exit 1
+            fi
+          else
+            version=$crate-dev.$(git rev-parse --short=7 HEAD)
+          fi
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+
+  # The page is built once and embedded by every build below.
+  web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run licences
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: page
+          path: web/dist/page
+          if-no-files-found: error
+          retention-days: 1
+
+  deny:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  # Each archive is built on the platform it is for (nothing is
+  # cross-compiled), then unpacked and checked as a person would get it.
+  build:
+    name: build (${{ matrix.target }})
+    needs: [version, web]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu GitHub offers: the glibc an archive needs is the
+          # one it was built against.
+          - target: linux-x86_64
+            runs-on: ubuntu-22.04
+          - target: linux-arm64
+            runs-on: ubuntu-22.04-arm
+          - target: macos-arm64
+            runs-on: macos-15
+    runs-on: ${{ matrix.runs-on }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      FOTELA_REQUIRE_WEB: 1
+      # The oldest macOS the archive runs on, for Rust and the C decoders alike.
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v8
+        with:
+          name: page
+          path: web/dist/page
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake nasm
+      # The decoders change only with their scripts, which pin every source
+      # by checksum: the scripts' contents are an exact key.
+      - id: decoders
+        uses: actions/cache@v6
+        with:
+          path: bundles
+          key: decoders-${{ matrix.target }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('scripts/build-heif-bundle.sh', 'scripts/build-video-bundle.sh') }}
+      - if: steps.decoders.outputs.cache-hit != 'true'
+        run: |
+          sh scripts/build-heif-bundle.sh bundles
+          sh scripts/build-video-bundle.sh bundles
+      - run: cargo build --release --locked -p fotela -p fotela-raw
+      - run: sh scripts/package-release.sh "$VERSION" "$TARGET" dist --bundles bundles
+      - name: check the archive as shipped
+        run: python3 -I scripts/check-release.py "dist/fotela-$VERSION-$TARGET.tar.gz" "$VERSION"
+      # The whole test suite once more, with the decoders, the RAW helper and
+      # restic taken from the folder that ships: each must be found working.
+      - name: test with the shipped helpers
+        run: |
+          shipped=$PWD/dist/fotela-$VERSION-$TARGET
+          FOTELA_HEIF_DIR=$shipped/fotela-heif \
+          FOTELA_VIDEO_DIR=$shipped/fotela-video \
+          FOTELA_RAW_DIR=$shipped \
+          FOTELA_BACKUP_TOOL_DIR=$shipped/fotela-backup \
+          FOTELA_TEST_HEIF=included=works \
+          FOTELA_TEST_VIDEO=included=works \
+          FOTELA_TEST_RAW=works \
+          FOTELA_TEST_BACKUP=works \
+          FOTELA_TEST_WEB=works \
+            cargo test --release --locked --workspace --no-fail-fast
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fotela-${{ matrix.target }}
+          path: dist/fotela-${{ env.VERSION }}-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Only for a tag: a draft release, which a person reads and publishes.
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [version, build, deny]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: fotela-*
+          path: dist
+          merge-multiple: true
+      - working-directory: dist
+        run: |
+          sha256sum fotela-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          case $VERSION in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag $pre --title "fotela $VERSION" \
+            --notes "Download the archive for your platform, check it against SHA256SUMS, unpack it and read README.txt inside." \
+            fotela-*.tar.gz SHA256SUMS
