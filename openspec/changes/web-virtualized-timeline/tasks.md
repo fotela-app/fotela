@@ -23,7 +23,7 @@
 - [x] 2.7 The undated timeline in justified rows, virtualised, without headings or scrubber [12]
 - [x] 2.8 Loading, empty and unreachable states; light and dark; phone and in-between widths; the grid from the keyboard [13]
 - [x] 2.9 Headless walk of the production build at 100,000 synthetic assets: bounded tiles, a jump fetches no month between, nothing on screen moves, coming back, reload, 375 px, keyboard, no console error and no policy violation [14]
-- [ ] 2.10 A manual iPhone Safari check by the user of the finished page [leader, phase 5]
+- [x] 2.10 A manual iPhone Safari check by the user of the finished page [leader, phase 5]
 
 ## 3. Docs and checks
 
