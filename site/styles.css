@@ -1,0 +1,750 @@
+@font-face {
+  font-family: "Fraunces";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("fonts/fraunces-latin.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Instrument Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("fonts/instrument-sans-latin.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Spline Sans Mono";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("fonts/spline-sans-mono-latin.woff2") format("woff2");
+}
+
+:root {
+  --paper: #ffffff;
+  --tint: #f5f5f4;
+  --ink: #111318;
+  --ink-2: #4e5563;
+  --ink-3: #626879;
+  --line: #e3e6eb;
+  /* Buttons are the accent; text and rules stay neutral greys. */
+  --accent: #1f3b63;
+  --accent-soft: #e7ecf4;
+  --dark: #0c0c0b;
+  --dark-ink: #f2f1ed;
+  --dark-ink-2: #a8a6a0;
+
+  --display: "Fraunces", Georgia, serif;
+  --text: "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Spline Sans Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --column: 1160px;
+  --measure: 58ch;
+  --gutter: clamp(20px, 5vw, 64px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--text);
+  font-size: 17px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+a {
+  color: inherit;
+}
+
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 0.86em;
+}
+
+.skip {
+  position: absolute;
+  left: -9999px;
+}
+
+/* The browser's own ring is the default; make it ours where it lands on
+   dark buttons and dark bands. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.btn:focus-visible,
+.band-dark :focus-visible {
+  outline-color: #9fb6d8;
+}
+
+.skip:focus {
+  left: 16px;
+  top: 16px;
+  z-index: 10;
+  padding: 10px 14px;
+  background: var(--ink);
+  color: var(--paper);
+}
+
+/* ---------- the top bar ---------- */
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  max-width: var(--column);
+  margin: 0 auto;
+  padding: 22px var(--gutter);
+}
+
+.mark {
+  font-family: var(--display);
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: clamp(14px, 2.4vw, 32px);
+}
+
+.nav a {
+  text-decoration: none;
+  font-size: 15px;
+  color: var(--ink-2);
+}
+
+.nav .btn {
+  color: #fff;
+}
+
+.bar .mark {
+  margin-right: auto;
+}
+
+.nav a:hover {
+  color: var(--ink);
+}
+
+/* ---------- buttons ---------- */
+
+.btn {
+  display: inline-block;
+  padding: 13px 22px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 500;
+  text-decoration: none;
+  border-radius: 2px;
+}
+
+.btn:hover {
+  background: #162c4b;
+}
+
+.btn-small {
+  padding: 9px 16px;
+  font-size: 14px;
+}
+
+.quiet-link {
+  color: var(--ink);
+  font-size: 15px;
+  text-decoration: none;
+  background: linear-gradient(var(--ink-3), var(--ink-3)) 0 100% / 100% 1px no-repeat;
+  padding-bottom: 3px;
+}
+
+.quiet-link:hover {
+  background-image: linear-gradient(var(--ink), var(--ink));
+  background-size: 100% 2px;
+}
+
+/* ---------- the opening ---------- */
+
+.hero {
+  max-width: var(--column);
+  margin: 0 auto;
+  padding: clamp(40px, 7vh, 76px) var(--gutter) clamp(30px, 4vh, 44px);
+  text-align: center;
+}
+
+.hero h1 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 300;
+  font-size: clamp(38px, 6.2vw, 76px);
+  line-height: 1.04;
+  letter-spacing: -0.022em;
+}
+
+.hero .lead {
+  max-width: 56ch;
+  margin: clamp(20px, 3vh, 30px) auto 0;
+  color: var(--ink-2);
+  font-size: clamp(17px, 1.5vw, 19px);
+  line-height: 1.6;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px 26px;
+  margin: clamp(26px, 4vh, 36px) 0 0;
+}
+
+/* ---------- the wide pictures ---------- */
+
+.bleed {
+  margin: 0;
+}
+
+.hero-shot {
+  margin-top: clamp(34px, 6vh, 62px);
+}
+
+/* Two complete rows of photographs, ending exactly on the gap between them. */
+.hero-shot img {
+  width: 100%;
+  height: auto;
+}
+
+figcaption {
+  max-width: var(--column);
+  margin: 0 auto;
+  padding: 14px var(--gutter) 0;
+  color: var(--ink-3);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.hero-shot figcaption {
+  padding-top: 18px;
+  padding-bottom: clamp(28px, 4vh, 44px);
+  text-align: center;
+}
+
+/* ---------- bands ---------- */
+
+.band {
+  padding: clamp(56px, 9vh, 104px) 0;
+}
+
+.band-tint {
+  background: var(--tint);
+}
+
+.band-dark {
+  background: var(--dark);
+  color: var(--dark-ink);
+  padding-bottom: 0;
+}
+
+.wrap {
+  max-width: var(--column);
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+}
+
+.wrap.narrow > * {
+  max-width: 760px;
+}
+
+.col {
+  max-width: var(--measure);
+}
+
+.col h2 {
+  max-width: 26ch;
+  text-wrap: balance;
+}
+
+h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 300;
+  font-size: clamp(28px, 3.6vw, 46px);
+  line-height: 1.08;
+  letter-spacing: -0.018em;
+}
+
+.band p {
+  margin: 18px 0 0;
+  color: var(--ink-2);
+  font-size: 17px;
+}
+
+.band-dark p {
+  color: var(--dark-ink-2);
+}
+
+.col p:first-of-type {
+  margin-top: 20px;
+}
+
+/* ---------- roles ---------- */
+
+.roles {
+  display: grid;
+  gap: 0;
+  margin: clamp(34px, 5vh, 52px) 0 0;
+  border-top: 1px solid #d9dde4;
+}
+
+.role {
+  display: grid;
+  gap: 4px 28px;
+  padding: 18px 0;
+  border-bottom: 1px solid #d9dde4;
+}
+
+@media (min-width: 640px) {
+  .role {
+    grid-template-columns: 220px 1fr;
+    column-gap: clamp(28px, 5vw, 64px);
+  }
+}
+
+.role dt {
+  font-family: var(--display);
+  font-size: 19px;
+  letter-spacing: -0.01em;
+}
+
+.role dd {
+  margin: 0;
+  max-width: 68ch;
+  color: var(--ink-2);
+  font-size: 16px;
+}
+
+.after {
+  max-width: 62ch;
+}
+
+.shot-fig {
+  margin-top: clamp(44px, 7vh, 72px);
+}
+
+.shot-fig img {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  border: 1px solid #dfe3ea;
+}
+
+/* ---------- the dark band ---------- */
+
+.band-dark h2 {
+  color: var(--dark-ink);
+}
+
+.band-dark .col {
+  max-width: 46ch;
+}
+
+.viewer-shot {
+  width: 100%;
+  margin: clamp(36px, 6vh, 64px) 0 0;
+}
+
+.viewer-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.viewer-shot figcaption {
+  color: var(--dark-ink-2);
+  text-align: center;
+  padding: 22px var(--gutter) clamp(48px, 7vh, 76px);
+}
+
+/* ---------- plain lists ---------- */
+
+.pair {
+  display: grid;
+  gap: clamp(36px, 6vh, 56px);
+  margin-top: clamp(34px, 5vh, 52px);
+  align-items: start;
+}
+
+@media (min-width: 820px) {
+  .pair {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.65fr);
+    gap: clamp(48px, 7vw, 88px);
+  }
+}
+
+.plain {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-width: 66ch;
+  border-top: 1px solid #d9dde4;
+}
+
+.plain li {
+  padding: 22px 0;
+  border-bottom: 1px solid #d9dde4;
+  color: var(--ink-2);
+  font-size: 17px;
+  line-height: 1.62;
+}
+
+.plain li:first-child {
+  padding-top: 24px;
+}
+
+.plain strong {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 17px;
+  letter-spacing: -0.005em;
+}
+
+.plain-wide {
+  margin-top: clamp(34px, 5vh, 52px);
+}
+
+.plain-fig {
+  margin: clamp(26px, 4vh, 36px) 0 0;
+  max-width: 400px;
+}
+
+.plain-fig img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.plain-fig figcaption {
+  margin-top: 12px;
+  color: var(--ink-3);
+  font-size: 13.5px;
+}
+
+.lede {
+  max-width: 58ch;
+  color: var(--ink-2);
+  font-size: 18px;
+  line-height: 1.6;
+}
+
+/* ---------- the terminal, folded away ---------- */
+
+.for-dev {
+  margin-top: clamp(30px, 4vh, 44px);
+  border-top: 1px solid #d9dde4;
+  padding-top: 22px;
+}
+
+.for-dev summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-size: 15.5px;
+  list-style: none;
+  padding-left: 22px;
+  position: relative;
+}
+
+.for-dev summary::-webkit-details-marker {
+  display: none;
+}
+
+.for-dev summary::before {
+  content: "+";
+  position: absolute;
+  left: 0;
+  width: 14px;
+  font-family: var(--mono);
+  color: var(--ink-3);
+}
+
+.for-dev[open] summary::before {
+  content: "\2212";
+}
+
+.for-dev summary:hover {
+  color: var(--ink);
+}
+
+.for-dev summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.for-dev > p {
+  font-size: 15.5px;
+}
+
+.for-dev .after {
+  margin-top: 18px;
+  max-width: 62ch;
+  color: var(--ink-3);
+  font-size: 14.5px;
+}
+
+/* ---------- the two lists ---------- */
+
+.state {
+  display: grid;
+  gap: 32px clamp(32px, 6vw, 80px);
+  margin-top: clamp(34px, 5vh, 52px);
+}
+
+@media (min-width: 760px) {
+  .state {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.state-col h3 {
+  margin: 0 0 14px;
+  font-family: var(--display);
+  font-weight: 400;
+  font-size: 21px;
+  letter-spacing: -0.01em;
+}
+
+.state-col ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid #d9dde4;
+}
+
+.state-col li {
+  padding: 11px 0;
+  border-bottom: 1px solid #d9dde4;
+  color: var(--ink-2);
+  font-size: 16px;
+}
+
+/* ---------- the commands ---------- */
+
+.code {
+  position: relative;
+  margin-top: clamp(28px, 4vh, 40px);
+}
+
+.code pre {
+  margin: 0;
+  padding: 24px 24px 26px;
+  background: var(--tint);
+  border-left: 2px solid var(--accent);
+  overflow-x: auto;
+  line-height: 1.85;
+  font-size: 13.5px;
+}
+
+/* Long lines wrap instead of scrolling sideways; a command split over two
+   lines still copies as one line, because the copy button reads the text. */
+@media (max-width: 720px) {
+  .code pre {
+    padding: 46px 16px 20px;
+    font-size: 12px;
+    line-height: 1.7;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+.c {
+  color: var(--ink-3);
+}
+
+.copy {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 6px 12px;
+  background: var(--paper);
+  color: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.copy:hover {
+  color: var(--ink);
+  border-color: var(--ink-3);
+}
+
+/* On a phone the button goes above the block rather than over it. */
+@media (max-width: 720px) {
+  .copy {
+    top: 10px;
+    right: auto;
+    left: 16px;
+  }
+}
+
+/* ---------- the foot ---------- */
+
+.foot {
+  border-top: 1px solid var(--line);
+  padding: 40px 0 56px;
+}
+
+.foot-inner {
+  display: grid;
+  gap: 6px;
+}
+
+.foot-mark {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.foot p.foot-mark {
+  color: var(--ink);
+  font-size: 22px;
+}
+
+.foot p {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 14px;
+}
+
+.foot-links {
+  display: flex;
+  gap: 18px;
+  margin-top: 10px;
+}
+
+.foot-links a {
+  color: var(--ink-2);
+  font-size: 14px;
+  text-decoration: none;
+  border-bottom: 1px solid var(--line);
+}
+
+.foot-links a:hover {
+  border-color: var(--ink-3);
+}
+
+/* ---------- narrow screens ---------- */
+
+@media (max-width: 720px) {
+  .nav a:not(.btn) {
+    display: none;
+  }
+
+  /* One call to action is enough on a phone: the hero carries it. */
+  .nav .btn {
+    display: none;
+  }
+
+  .hero {
+    text-align: left;
+  }
+
+  .hero h1 br {
+    display: none;
+  }
+
+  .actions {
+    justify-content: flex-start;
+  }
+
+  .hero-shot img {
+    height: 300px;
+    object-fit: cover;
+    object-position: 22% top;
+  }
+
+  .hero-shot figcaption {
+    text-align: left;
+  }
+
+  .pair {
+    grid-template-columns: 1fr;
+  }
+
+  .plain li {
+    font-size: 16.5px;
+    padding: 18px 0;
+  }
+
+  .plain-fig {
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto;
+  }
+}
+
+/* ---------- the missing page ---------- */
+
+.not-found {
+  max-width: 44ch;
+  margin: 0 auto;
+  padding: clamp(80px, 18vh, 180px) var(--gutter);
+}
+
+.not-found .mark {
+  margin: 0 0 28px;
+  font-family: var(--display);
+  font-size: 22px;
+  font-weight: 500;
+}
+
+.not-found h1 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 300;
+  font-size: clamp(32px, 4.6vw, 48px);
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.not-found p {
+  margin: 18px 0 0;
+  color: var(--ink-2);
+}
+
+.not-found a {
+  color: var(--ink);
+}
