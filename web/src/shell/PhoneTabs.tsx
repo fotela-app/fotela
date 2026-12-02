@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { t } from "../i18n";
-import { MoreIcon, PhotosIcon } from "../ui";
+import { AlbumIcon, MoreIcon, PhotosIcon } from "../ui";
 import { navActive, navInactive } from "./SideNav";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
@@ -29,6 +29,12 @@ export function PhoneTabs() {
           {photos}
         </Link>
       )}
+      {library ? (
+        <Link to="/albums/$slug" params={{ slug: library.slug }} className={tab} activeProps={navActive} inactiveProps={navInactive}>
+          <AlbumIcon />
+          <span className="max-w-full break-words">{t("shell.albums")}</span>
+        </Link>
+      ) : null}
       <Link to="/more" className={tab} activeProps={navActive} inactiveProps={navInactive}>
         <MoreIcon />
         <span className="max-w-full break-words">{t("shell.more")}</span>

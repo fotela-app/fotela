@@ -1,7 +1,7 @@
 ---
 title: The index (SQLite)
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-02
 applies_to: [crates/fotela-index/src/, crates/fotela-core/tests/equivalence.rs]
 ---
 
@@ -20,7 +20,7 @@ So it is a single `db/index.db` (under the cache folder when `FOTELA_CACHE` is s
 
 ### 7.2 Schema
 
-Below is the text of `crates/fotela-index/src/schema.sql` as it is; `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 7, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
+Below is the text of `crates/fotela-index/src/schema.sql` as it is; `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 8, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
 
 ```sql
 CREATE TABLE library (
@@ -55,6 +55,9 @@ CREATE INDEX asset_timeline ON asset (library_id, trashed_at, sort_ts DESC, asse
 CREATE INDEX asset_local ON asset (library_id, trashed_at, captured_local DESC, asset_id);
 CREATE INDEX asset_content_identifier ON asset (library_id, upper(content_identifier))
   WHERE content_identifier IS NOT NULL;
+-- the favourites in collection order
+CREATE INDEX asset_favorite ON asset (library_id, captured_local DESC, sort_ts DESC, asset_id)
+  WHERE favorite = 1 AND trashed_at IS NULL;
 
 CREATE TABLE blob (
   library_id   TEXT NOT NULL,
@@ -100,6 +103,8 @@ CREATE TABLE asset_tag (
   source   INTEGER NOT NULL,
   PRIMARY KEY (asset_id, tag_id)
 ) STRICT;
+-- the assets of one tag
+CREATE INDEX asset_tag_tag ON asset_tag (tag_id, asset_id);
 
 CREATE TABLE album (
   album_id   TEXT PRIMARY KEY,
@@ -189,6 +194,8 @@ For the fields a user can override (`title`, `description`, `captured`, `gps`), 
 **The tables after `applied_op` are caches outside the canonical dump** (`dump.rs`): `external_seen` (what `scan` last saw, §24), `watch_seen` and `watch_baseline` (watched folders, §26), and `feed_head`, `feed_change` and `feed_open` (the changes feed, `feed.rs`, §31). They are not a function of sidecars and journal, so the equivalence test, which compares dumps, does not compare them. After a rebuild the first three are empty, and every feed position given before is refused (§31). Only `put_sidecar` and `apply_record` stamp `feed_change`.
 
 **Months** (`query.rs`, version 7): a dated asset's month is that of its wall-clock capture time (`captured_local`), not of `sort_ts`, which is UTC: a photo taken at 23:30 on 31 October at −04:00 is in October and one at 00:10 on 1 November at +09:00 in November, though the second was taken earlier. `months` reads `asset_local` in order and counts the runs of `substr(captured_local, 1, 7)` in Rust (grouping in SQL would sort every row); its counts add up to the dated count of `timeline_counts`. `month` reads one month in pages ordered `(captured_local DESC, asset_id)`, the cursor being those two values. Both read `asset_local` without a sort (`EXPLAIN QUERY PLAN` tests). At 100,000 synthetic assets (release, 2026-12-01) the list of 264 months took 53–63 ms and a page of 500 about 1.5 ms. Rows carry `width`, `height`, `orientation` and `rotation` so that the shown proportions can be worked out above the index (`fotela_media::shown_aspect`). Going from 6 to 7 rebuilds an existing index the first time it is opened, so an external library's next `scan` hashes every file again and the changes feed's positions are answered 410 once (as for any schema change).
+
+**Collections** (`query.rs`, version 8, OpenSpec `web-organise`): `collection` reads a page of one album, tag, the favourites or the undated, all not in the trash: first the dated, by `(captured_local DESC, asset_id)`, then the undated, by `(sort_ts DESC, asset_id)`; the cursor names which half it is in (`Dated` or `Undated` in `CollectionCursor`, `d.…`/`u.…` at the interface, §31), so a page may end among the dated and the next start among the undated. The filter is one `EXISTS` on `album_asset` or `asset_tag` (the tag as the journal folds it), or `favorite = 1`. Version 8 added two indexes for it: `asset_favorite`, partial on `favorite = 1 AND trashed_at IS NULL` in the timeline's order, which the favourites read names with `INDEXED BY` (without it SQLite chose `asset_local` and walked the whole library), and `asset_tag_tag (tag_id, asset_id)`, so that the tag list and a tag's members are not a scan of `asset_tag`. `collection_ids` gives every id in the same order (the page's select-all); `albums` lists a library's albums by folded title with the count not in the trash and the first item as cover, `tags` the tags some asset not in the trash carries, with counts. None of these were timed at 100,000 assets. Going from 7 to 8 rebuilds an existing index the first time it is opened, with the costs named above for 6 to 7.
 
 There is no full-text search table yet. The plan is an FTS5 table filled from the tables above; it would not be a new truth.
 

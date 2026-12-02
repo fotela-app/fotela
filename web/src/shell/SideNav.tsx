@@ -1,7 +1,7 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { useLibraries, useSession } from "../api/queries";
 import { formatNumber, t } from "../i18n";
-import { MoreIcon, NoDateIcon, PhotosIcon, TrashIcon } from "../ui";
+import { AlbumIcon, HeartIcon, MoreIcon, NoDateIcon, TagIcon, PhotosIcon, TrashIcon } from "../ui";
 import { LibraryList, LibraryPicker } from "./LibraryPicker";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
@@ -14,6 +14,8 @@ export function SideNav() {
   const libraries = useLibraries().data ?? [];
   const session = useSession().data;
   const current = useCurrentLibrary();
+  // The address of one tag is not under the tags' own, which the link's own match does not cover.
+  const onTag = useRouterState({ select: (state) => state.location.pathname.startsWith("/tag/") });
   return (
     <nav aria-label={t("shell.views")} className="flex flex-col gap-1 p-2 wide:p-3">
       {current ? (
@@ -32,6 +34,43 @@ export function SideNav() {
             <span data-format className="hidden text-muted wide:block">
               {formatNumber(current.dated)}
             </span>
+          </Link>
+          <Link
+            to="/albums/$slug"
+            params={{ slug: current.slug }}
+            aria-label={t("shell.albums")}
+            title={t("shell.albums")}
+            className={navLink}
+            activeProps={navActive}
+            inactiveProps={navInactive}
+          >
+            <AlbumIcon />
+            <span className="hidden min-w-0 flex-1 break-words wide:block">{t("shell.albums")}</span>
+          </Link>
+          <Link
+            to="/favorites/$slug"
+            params={{ slug: current.slug }}
+            aria-label={t("shell.favourites")}
+            title={t("shell.favourites")}
+            className={navLink}
+            activeProps={navActive}
+            inactiveProps={navInactive}
+          >
+            <HeartIcon />
+            <span className="hidden min-w-0 flex-1 break-words wide:block">{t("shell.favourites")}</span>
+          </Link>
+          <Link
+            to="/tags/$slug"
+            params={{ slug: current.slug }}
+            aria-label={t("shell.tags")}
+            title={t("shell.tags")}
+            className={onTag ? `${navLink} ${navActive.className}` : navLink}
+            aria-current={onTag ? "page" : undefined}
+            activeProps={navActive}
+            inactiveProps={navInactive}
+          >
+            <TagIcon />
+            <span className="hidden min-w-0 flex-1 break-words wide:block">{t("shell.tags")}</span>
           </Link>
           <Link
             to="/no-date/$slug"

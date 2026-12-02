@@ -31,15 +31,17 @@ pub struct TimelineRow {
     pub original_name: Option<String>,
     /// Whether the asset has a `live_video` blob.
     pub live_video: bool,
+    /// Whether the asset is a favourite.
+    pub favorite: bool,
 }
 
 /// The columns every query returning [`TimelineRow`] selects first, in this
 /// order; `?PRIMARY` and `?LIVE` name the two roles' parameters.
 const ROW_COLUMNS: &str = "a.asset_id, a.sort_ts, a.captured_local, a.duration_ms, b.mime, b.content_hash, b.original_name,
      a.orientation, EXISTS (SELECT 1 FROM blob v WHERE v.asset_id = a.asset_id AND v.role = ?LIVE),
-     a.width, a.height, a.rotation";
+     a.width, a.height, a.rotation, a.favorite";
 /// How many columns [`ROW_COLUMNS`] is.
-const ROW_WIDTH: usize = 12;
+const ROW_WIDTH: usize = 13;
 
 fn small(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<u32>> {
     Ok(r.get::<_, Option<i64>>(i)?.and_then(|v| u32::try_from(v).ok()))
@@ -59,6 +61,7 @@ fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<TimelineRow> {
         width: small(r, 9)?,
         height: small(r, 10)?,
         rotation: small(r, 11)?,
+        favorite: r.get::<_, i64>(12)? != 0,
     })
 }
 
@@ -591,6 +594,239 @@ pub fn purged_hashes(conn: &Connection, lib: &LibraryId) -> Result<Vec<String>> 
     Ok(rows)
 }
 
+/// What a collection read is about; exactly one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Collection {
+    /// An `album_id`.
+    Album(String),
+    /// The tag as a person wrote it; matched case-folded.
+    Tag(String),
+    Favorite,
+    Undated,
+}
+
+/// Position of one asset in a collection; the next page starts after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CollectionCursor {
+    Dated { captured_local: String, asset_id: String },
+    Undated { sort_ts: i64, asset_id: String },
+}
+
+/// Must stay equal to `fold_tag` in `apply.rs`, which is private.
+fn fold(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+const COLLECTION_DATED_SQL: &str = "SELECT {ROW}
+     FROM asset a {INDEX} JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
+     WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.captured_local IS NOT NULL
+       AND {FILTER}
+       AND a.captured_local <= ?5 AND (a.captured_local < ?5 OR a.asset_id > ?6)
+     ORDER BY a.captured_local DESC, a.asset_id
+     LIMIT ?7";
+
+const COLLECTION_UNDATED_SQL: &str = "SELECT {ROW}
+     FROM asset a {INDEX} JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
+     WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.captured_local IS NULL
+       AND {FILTER}
+       AND a.sort_ts <= ?5 AND (a.sort_ts < ?5 OR a.asset_id > ?6)
+     ORDER BY a.sort_ts DESC, a.asset_id
+     LIMIT ?7";
+
+/// The filter of a collection and the value bound as `?4` (unused when empty).
+/// The index a collection is read by. Without statistics SQLite picks `asset_local` for the favourites,
+/// which walks every asset of the library; the partial `asset_favorite` holds only the favourites.
+fn index_of(which: &Collection) -> &'static str {
+    match which {
+        Collection::Favorite => "INDEXED BY asset_favorite",
+        _ => "",
+    }
+}
+
+fn filter_of(which: &Collection) -> (&'static str, String) {
+    match which {
+        Collection::Album(id) => (
+            "a.asset_id IN (SELECT asset_id FROM album_asset WHERE album_id = ?4)",
+            id.clone(),
+        ),
+        Collection::Tag(name) => (
+            "a.asset_id IN (SELECT x.asset_id FROM asset_tag x JOIN tag t ON t.tag_id = x.tag_id
+                            WHERE t.library_id = ?1 AND t.fold = ?4)",
+            fold(name),
+        ),
+        Collection::Favorite => ("a.favorite = 1", String::new()),
+        Collection::Undated => ("1", String::new()),
+    }
+}
+
+/// One page of a collection: the dated assets, `(captured_local DESC,
+/// asset_id ASC)`, then the undated, `(sort_ts DESC, asset_id ASC)`, without
+/// trashed assets. A page may end among the dated and the next begin among
+/// the undated.
+pub fn collection(
+    conn: &Connection,
+    lib: &LibraryId,
+    which: &Collection,
+    after: Option<&CollectionCursor>,
+    limit: u32,
+) -> Result<Vec<TimelineRow>> {
+    let (filter, value) = filter_of(which);
+    let mut out: Vec<TimelineRow> = Vec::new();
+    let skip_dated = matches!(which, Collection::Undated) || matches!(after, Some(CollectionCursor::Undated { .. }));
+    if !skip_dated {
+        let (local, id) = match after {
+            Some(CollectionCursor::Dated {
+                captured_local,
+                asset_id,
+            }) => (captured_local.as_str(), asset_id.as_str()),
+            // Before every row: '~' sorts after every digit.
+            _ => ("~", ""),
+        };
+        let sql = with_row_columns(
+            &COLLECTION_DATED_SQL
+                .replace("{FILTER}", filter)
+                .replace("{INDEX}", index_of(which)),
+            2,
+            3,
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
+        out = stmt
+            .query_map(
+                params![lib.as_str(), role::PRIMARY, role::LIVE_VIDEO, value, local, id, limit],
+                row_of,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+    }
+    let remaining = limit as usize - out.len();
+    if remaining > 0 {
+        let (ts, id) = match after {
+            Some(CollectionCursor::Undated { sort_ts, asset_id }) => (*sort_ts, asset_id.as_str()),
+            // Before every possible row.
+            _ => (i64::MAX, ""),
+        };
+        let sql = with_row_columns(
+            &COLLECTION_UNDATED_SQL
+                .replace("{FILTER}", filter)
+                .replace("{INDEX}", index_of(which)),
+            2,
+            3,
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt
+            .query_map(
+                params![lib.as_str(), role::PRIMARY, role::LIVE_VIDEO, value, ts, id, remaining as i64],
+                row_of,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out.extend(rows);
+    }
+    Ok(out)
+}
+
+/// Every asset id of the collection, in the same order: the queries of
+/// `collection` reading only the id, so a select-all of a large collection
+/// builds no rows.
+pub fn collection_ids(conn: &Connection, lib: &LibraryId, which: &Collection) -> Result<Vec<String>> {
+    let (filter, value) = filter_of(which);
+    let mut out: Vec<String> = Vec::new();
+    let halves: &[(&str, &dyn rusqlite::ToSql, &dyn rusqlite::ToSql)] =
+        &[(COLLECTION_DATED_SQL, &"~", &""), (COLLECTION_UNDATED_SQL, &i64::MAX, &"")];
+    for (i, (sql, from, id)) in halves.iter().enumerate() {
+        if i == 0 && matches!(which, Collection::Undated) {
+            continue;
+        }
+        let sql = sql
+            .replace("{ROW}", "a.asset_id")
+            .replace("{FILTER}", filter)
+            .replace("{INDEX}", index_of(which))
+            .replace("?PRIMARY", "?2");
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let ids = stmt
+            .query_map(
+                params![lib.as_str(), role::PRIMARY, Option::<i64>::None, value, from, id, i64::MAX],
+                |r| r.get::<_, String>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out.extend(ids);
+    }
+    Ok(out)
+}
+
+/// Whether the library has this album.
+pub fn has_album(conn: &Connection, lib: &LibraryId, album_id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM album WHERE album_id = ?1 AND library_id = ?2")?
+        .exists(params![album_id, lib.as_str()])?)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumRow {
+    pub album_id: String,
+    pub title: String,
+    /// Assets not in the trash.
+    pub count: u64,
+    /// The album's first asset in collection order, if it has one.
+    pub cover: Option<TimelineRow>,
+}
+
+/// The library's albums, ordered by title case-folded (Rust `to_lowercase`),
+/// then album_id.
+pub fn albums(conn: &Connection, lib: &LibraryId) -> Result<Vec<AlbumRow>> {
+    let mut found: Vec<(String, String)> = conn
+        .prepare_cached("SELECT album_id, title FROM album WHERE library_id = ?1")?
+        .query_map(params![lib.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    found.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+    let mut out = Vec::with_capacity(found.len());
+    for (album_id, title) in found {
+        let count: i64 = conn
+            .prepare_cached(
+                "SELECT count(*) FROM album_asset x
+                 JOIN asset a ON a.asset_id = x.asset_id
+                 JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?3
+                 WHERE x.album_id = ?1 AND a.library_id = ?2 AND a.trashed_at IS NULL",
+            )?
+            .query_row(params![album_id, lib.as_str(), role::PRIMARY], |r| r.get(0))?;
+        let cover = collection(conn, lib, &Collection::Album(album_id.clone()), None, 1)?
+            .into_iter()
+            .next();
+        out.push(AlbumRow {
+            album_id,
+            title,
+            count: count as u64,
+            cover,
+        });
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagCount {
+    pub name: String,
+    pub count: u64,
+}
+
+/// Tags carried by at least one asset of the library that is not trashed,
+/// with how many, ordered by the folded name.
+pub fn tags(conn: &Connection, lib: &LibraryId) -> Result<Vec<TagCount>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT t.name, count(*)
+         FROM tag t JOIN asset_tag x ON x.tag_id = t.tag_id JOIN asset a ON a.asset_id = x.asset_id
+         WHERE t.library_id = ?1 AND a.library_id = ?1 AND a.trashed_at IS NULL
+         GROUP BY t.tag_id
+         ORDER BY t.fold",
+    )?;
+    let rows = stmt
+        .query_map(params![lib.as_str()], |r| {
+            Ok(TagCount {
+                name: r.get(0)?,
+                count: r.get::<_, i64>(1)? as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,11 +847,11 @@ mod tests {
             [lib().as_str()],
         )
         .unwrap();
-        let add = |id: &str, sort_ts: i64, captured: Option<&str>, trashed: bool| {
+        let add = |id: &str, sort_ts: i64, captured: Option<&str>, trashed: bool, favorite: bool| {
             c.execute(
-                "INSERT INTO asset (asset_id, library_id, sidecar_key, imported_at, sort_ts, captured_local, trashed_at, orientation)
-                 VALUES (?1, ?2, ?1 || '.json', '2026-01-01T00:00:00Z', ?3, ?4, ?5, 6)",
-                params![id, lib().as_str(), sort_ts, captured, trashed.then_some("2026-02-01T00:00:00Z")],
+                "INSERT INTO asset (asset_id, library_id, sidecar_key, imported_at, sort_ts, captured_local, trashed_at, orientation, favorite)
+                 VALUES (?1, ?2, ?1 || '.json', '2026-01-01T00:00:00Z', ?3, ?4, ?5, 6, ?6)",
+                params![id, lib().as_str(), sort_ts, captured, trashed.then_some("2026-02-01T00:00:00Z"), favorite],
             )
             .unwrap();
             let hash = ContentHash::from_bytes(&fake_hash(id));
@@ -635,15 +871,50 @@ mod tests {
             .unwrap();
         };
         // Seven dated assets, five of them within the same instant.
-        add("D1", 9000, Some("2020-01-03T00:00:00"), false);
+        add("D1", 9000, Some("2020-01-03T00:00:00"), false, false);
         for id in ["T5", "T2", "T4", "T1", "T3"] {
-            add(id, 5000, Some("2020-01-02T00:00:00"), false);
+            add(id, 5000, Some("2020-01-02T00:00:00"), false, id == "T1");
         }
-        add("D2", 1000, Some("2020-01-01T00:00:00"), false);
-        add("GONE", 5000, Some("2020-01-02T00:00:00"), true);
+        add("D2", 1000, Some("2020-01-01T00:00:00"), false, true);
+        add("GONE", 5000, Some("2020-01-02T00:00:00"), true, true);
         // Undated ones all carry the import time.
         for id in ["U2", "U1", "U3"] {
-            add(id, 7000, None, false);
+            add(id, 7000, None, false, id == "U3");
+        }
+        // Albums: A1 holds dated, undated and a trashed asset; A0 is empty;
+        // A2 holds only a trashed one. Titles differ in case on purpose.
+        for (id, title) in [("A1", "b"), ("A0", "A"), ("A2", "c")] {
+            c.execute(
+                "INSERT INTO album (album_id, library_id, title) VALUES (?1, ?2, ?3)",
+                params![id, lib().as_str(), title],
+            )
+            .unwrap();
+        }
+        for (album, asset) in [
+            ("A1", "D1"),
+            ("A1", "T2"),
+            ("A1", "U1"),
+            ("A1", "U2"),
+            ("A1", "GONE"),
+            ("A2", "GONE"),
+        ] {
+            c.execute("INSERT INTO album_asset (album_id, asset_id) VALUES (?1, ?2)", [album, asset])
+                .unwrap();
+        }
+        // Tags: `Beach` on some assets, one of them trashed; `beach2` apart.
+        for (n, (name, fold)) in [("Beach", "beach"), ("beach2", "beach2")].into_iter().enumerate() {
+            c.execute(
+                "INSERT INTO tag (tag_id, library_id, name, fold) VALUES (?1, ?2, ?3, ?4)",
+                params![n as i64 + 1, lib().as_str(), name, fold],
+            )
+            .unwrap();
+        }
+        for (tag, asset) in [(1, "D1"), (1, "T3"), (1, "U1"), (1, "GONE"), (2, "D2")] {
+            c.execute(
+                "INSERT INTO asset_tag (asset_id, tag_id, source) VALUES (?1, ?2, 0)",
+                params![asset, tag],
+            )
+            .unwrap();
         }
         ix
     }
@@ -669,6 +940,105 @@ mod tests {
             seen.extend(rows.into_iter().map(|r| r.asset_id));
         }
         seen
+    }
+
+    fn collection_walk(ix: &Index, which: &Collection, page: u32) -> Vec<String> {
+        let mut seen = Vec::new();
+        let mut after: Option<CollectionCursor> = None;
+        loop {
+            let rows = collection(ix.conn(), &lib(), which, after.as_ref(), page).unwrap();
+            let Some(last) = rows.last() else { break };
+            after = Some(match &last.captured_local {
+                Some(c) => CollectionCursor::Dated {
+                    captured_local: c.clone(),
+                    asset_id: last.asset_id.clone(),
+                },
+                None => CollectionCursor::Undated {
+                    sort_ts: last.sort_ts,
+                    asset_id: last.asset_id.clone(),
+                },
+            });
+            seen.extend(rows.into_iter().map(|r| r.asset_id));
+        }
+        seen
+    }
+
+    #[test]
+    fn a_collection_pages_join_up_at_every_page_size_and_puts_the_undated_last() {
+        let ix = fixture();
+        let cases = [
+            (Collection::Album("A1".into()), vec!["D1", "T2", "U1", "U2"]),
+            (Collection::Tag("Beach".into()), vec!["D1", "T3", "U1"]),
+            (Collection::Favorite, vec!["T1", "D2", "U3"]),
+            (Collection::Undated, vec!["U1", "U2", "U3"]),
+        ];
+        for (which, expected) in cases {
+            assert_eq!(collection_ids(ix.conn(), &lib(), &which).unwrap(), expected, "{which:?}");
+            for page in 1..=8 {
+                assert_eq!(collection_walk(&ix, &which, page), expected, "{which:?} page size {page}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tag_is_matched_whatever_its_case_and_spaces() {
+        let ix = fixture();
+        let ids = collection_ids(ix.conn(), &lib(), &Collection::Tag(" BEACH ".into())).unwrap();
+        assert_eq!(ids, ["D1", "T3", "U1"]);
+    }
+
+    #[test]
+    fn albums_are_listed_by_title_with_counts_and_a_cover() {
+        let ix = fixture();
+        let found = albums(ix.conn(), &lib()).unwrap();
+        let titles: Vec<&str> = found.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(titles, ["A", "b", "c"]);
+        let (a0, a1, a2) = (&found[0], &found[1], &found[2]);
+        assert_eq!((a0.album_id.as_str(), a0.count, a0.cover.is_none()), ("A0", 0, true));
+        assert_eq!((a2.album_id.as_str(), a2.count, a2.cover.is_none()), ("A2", 0, true));
+        assert_eq!((a1.album_id.as_str(), a1.count), ("A1", 4));
+        assert_eq!(a1.cover.as_ref().unwrap().asset_id, "D1");
+        assert!(has_album(ix.conn(), &lib(), "A0").unwrap());
+        assert!(!has_album(ix.conn(), &lib(), "nope").unwrap());
+        assert!(!has_album(ix.conn(), &LibraryId::from_u128(8), "A0").unwrap());
+    }
+
+    #[test]
+    fn tags_count_only_assets_not_in_the_trash_and_omit_empty_ones() {
+        let ix = fixture();
+        ix.conn()
+            .execute(
+                "INSERT INTO tag (tag_id, library_id, name, fold) VALUES (3, ?1, 'Empty', 'empty')",
+                [lib().as_str()],
+            )
+            .unwrap();
+        ix.conn()
+            .execute(
+                "INSERT INTO tag (tag_id, library_id, name, fold) VALUES (4, ?1, 'Gone', 'gone')",
+                [lib().as_str()],
+            )
+            .unwrap();
+        ix.conn()
+            .execute("INSERT INTO asset_tag (asset_id, tag_id, source) VALUES ('GONE', 4, 0)", [])
+            .unwrap();
+        let found = tags(ix.conn(), &lib()).unwrap();
+        let pairs: Vec<(&str, u64)> = found.iter().map(|t| (t.name.as_str(), t.count)).collect();
+        assert_eq!(pairs, [("Beach", 3), ("beach2", 1)]);
+    }
+
+    #[test]
+    fn rows_say_whether_the_asset_is_a_favourite() {
+        let ix = fixture();
+        let flags = |rows: Vec<TimelineRow>| rows.into_iter().map(|r| (r.asset_id, r.favorite)).collect::<Vec<_>>();
+        let dated = flags(timeline(ix.conn(), &lib(), false, None, 100).unwrap());
+        assert_eq!(
+            dated.iter().filter(|(_, f)| *f).map(|(i, _)| i.as_str()).collect::<Vec<_>>(),
+            ["T1", "D2"]
+        );
+        let all = flags(collection(ix.conn(), &lib(), &Collection::Album("A1".into()), None, 100).unwrap());
+        assert!(all.iter().all(|(_, f)| !f));
+        let favs = flags(collection(ix.conn(), &lib(), &Collection::Favorite, None, 100).unwrap());
+        assert!(favs.iter().all(|(_, f)| *f) && favs.len() == 3);
     }
 
     #[test]

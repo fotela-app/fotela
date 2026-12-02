@@ -33,6 +33,10 @@ let calendar: { months: { month: string; count: number }[]; items: Record<string
 let level = "admin";
 let posts: { path: string; body: { op_id: string; op: string; args: { assets: string[] } } }[] = [];
 let opAnswer: { status: number; body: unknown } = { status: 200, body: { seq: 1, op_id: "x", duplicate: false } };
+// Answers for the next posts, one each, before `opAnswer`; and what a post changes before it is answered.
+let opAnswers: { status: number; body: unknown }[] = [];
+let onPost: ((body: { op: string; args: Record<string, unknown> }) => void) | null = null;
+let albumList: { album_id: string; title: string; count: number }[] = [];
 const listed = (): { id: string; captured?: string }[] =>
   (calendar ? Object.values(calendar.items).flat() : (pages[""]?.items ?? [])) as { id: string; captured?: string }[];
 const monthOf = (one: { captured?: string }) => (one.captured ?? "").slice(0, 7);
@@ -43,9 +47,14 @@ function serve() {
       calls.push(path);
       const url = new URL(path, "http://x");
       if (init?.method === "POST") {
-        posts.push({ path: url.pathname, body: JSON.parse(String(init.body)) });
-        return new Response(JSON.stringify(opAnswer.body), { status: opAnswer.status });
+        const body = JSON.parse(String(init.body));
+        posts.push({ path: url.pathname, body });
+        const answer = opAnswers.shift() ?? opAnswer;
+        if (answer.status < 300) onPost?.(body);
+        return new Response(JSON.stringify(answer.body), { status: answer.status });
       }
+      if (url.pathname.endsWith("/albums")) return new Response(JSON.stringify({ albums: albumList }));
+      if (url.pathname.endsWith("/tags")) return new Response(JSON.stringify({ tags: [] }));
       if (url.pathname.endsWith("/timeline")) {
         const page = pages[url.searchParams.get("after") ?? ""];
         return new Response(JSON.stringify(page ?? { error: "none" }), { status: page ? 200 : 404 });
@@ -91,7 +100,7 @@ function start(at: string, state?: { fromTimeline: true }, strict = false, undat
     path: "$assetId",
     component: function Page() {
       const { assetId } = photo.useParams();
-      return <Viewer slug="family" undated={undated} assetId={assetId} />;
+      return <Viewer slug="family" source={{ kind: undated ? "undated" : "dated" }} assetId={assetId} />;
     },
   });
   const router = createRouter({
@@ -121,6 +130,9 @@ beforeEach(() => {
   posts = [];
   level = "admin";
   opAnswer = { status: 200, body: { seq: 1, op_id: "x", duplicate: false } };
+  opAnswers = [];
+  onPost = null;
+  albumList = [];
   pages = {};
   calendar = null;
   assets = {};
@@ -749,6 +761,8 @@ describe("the details", () => {
   });
 
   it("leave out a line for what is absent", async () => {
+    // A writer is shown the tags row to add to; a reader sees only what is there.
+    level = "reader";
     pages = { "": { items: [bare({ id: "a", name: "a.jpg" })], more: false } };
     assets = { a: { body: { ...fullAsset({ id: "a", name: "a.jpg" }), captured: undefined } } };
     start("/no-date/family/a", undefined, false, true);
@@ -834,5 +848,223 @@ describe("the viewer moves a picture to the trash", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("not allowed");
     expect(path(router)).toBe("/photos/family/b");
     expect(screen.queryByText("Moved to the trash.")).toBeNull();
+  });
+});
+
+describe("the viewer changes one photo", () => {
+  const args = (index: number) => posts[index]!.body.args as Record<string, unknown>;
+  const open = async (more: Record<string, unknown> = {}) => {
+    one({ id: "a", name: "a.jpg", captured: "2024-03-02T10:30:00" });
+    loaded();
+    assets = { a: { body: fullAsset({ id: "a", name: "a.jpg", captured: "2024-03-02T10:30:00" }, more) } };
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    await waitFor(() => expect(calls.some((c) => c.endsWith("/libraries"))).toBe(true));
+  };
+  const details = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    await waitFor(() => expect(dialog().querySelector("dl")).not.toBeNull());
+  };
+  const closeDetails = () => fireEvent.click(screen.getByRole("button", { name: "Details" }));
+
+  it("sends favorite.set with true from a writer's toggle and then shows it pressed once the asset is read again", async () => {
+    await open();
+    const toggle = await screen.findByRole("button", { name: "Favourite" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+    assets = { a: { body: fullAsset({ id: "a", name: "a.jpg", captured: "2024-03-02T10:30:00" }, { favorite: true }) } };
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body.op).toBe("favorite.set");
+    expect(args(0)).toEqual({ assets: ["a"], value: true });
+    const pressed = await screen.findByRole("button", { name: "Remove from favourites" });
+    expect(pressed.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("shows a reader no favourite, add to album, tag remove or edit", async () => {
+    level = "reader";
+    await open({ tags: ["beach"] });
+    await details();
+    await screen.findByText("beach");
+    // The library's name is shown once /libraries has answered: the level is known.
+    await screen.findByText("Family");
+    expect(screen.queryByRole("button", { name: "Favourite" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to album" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove tag beach" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByLabelText("Add a tag")).toBeNull();
+    closeDetails();
+  });
+
+  it("sends tag.remove with the tag that was removed", async () => {
+    await open({ tags: ["beach"] });
+    await details();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove tag beach" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body.op).toBe("tag.remove");
+    expect(args(0)).toEqual({ tag: "beach", assets: ["a"] });
+    closeDetails();
+  });
+
+  it("sends tag.add with the tag trimmed", async () => {
+    await open();
+    await details();
+    fireEvent.change(await screen.findByLabelText("Add a tag"), { target: { value: "  holiday " } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body.op).toBe("tag.add");
+    expect(args(0)).toEqual({ tag: "holiday", assets: ["a"] });
+    closeDetails();
+  });
+
+  it("sends one field.set for the title only when only the title changed", async () => {
+    await open({ title: "Old", description: "Same" });
+    await details();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "New" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body.op).toBe("field.set");
+    expect(args(0)).toEqual({ asset: "a", name: "title", value: "New" });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
+    expect(posts).toHaveLength(1);
+    closeDetails();
+  });
+
+  it("sends field.clear for an emptied description", async () => {
+    await open({ description: "Words" });
+    await details();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Description" }), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body.op).toBe("field.clear");
+    expect(args(0)).toEqual({ asset: "a", name: "description" });
+    closeDetails();
+  });
+
+  it("sends field.set for a new capture time with the asset's offset kept", async () => {
+    await open({ captured_offset_min: 120 });
+    await details();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(screen.getByText("UTC+2")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Taken"), { target: { value: "2024-03-03T08:15:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(args(0)).toEqual({ asset: "a", name: "captured", value: { local: "2024-03-03T08:15:00", offset_min: 120 } });
+    closeDetails();
+  });
+
+  it("sends field.set for a new capture time with no offset when the asset has none", async () => {
+    await open();
+    await details();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(screen.getByText("Time zone not known")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Taken"), { target: { value: "2024-03-03T08:15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(args(0)).toEqual({ asset: "a", name: "captured", value: { local: "2024-03-03T08:15:00" } });
+    closeDetails();
+  });
+
+  it("leaves the capture time unchanged when its field is emptied", async () => {
+    await open({ title: "Old" });
+    await details();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Taken"), { target: { value: "" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "New" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
+    expect(posts.map((post) => args(posts.indexOf(post)).name)).toEqual(["title"]);
+    closeDetails();
+  });
+
+  it("does not resend a field that was not touched even when it has spaces around it", async () => {
+    await open({ title: " Old ", description: "Words" });
+    await details();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Description" }), { target: { value: "Other words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
+    expect(posts).toHaveLength(1);
+    expect(args(0)).toEqual({ asset: "a", name: "description", value: "Other words" });
+    closeDetails();
+  });
+
+  it("keeps what saved before an error and sends only the rest, with the same op_id, when saved again", async () => {
+    await open({ title: "Old", description: "Words" });
+    opAnswers = [{ status: 200, body: { seq: 1, op_id: "x", duplicate: false } }, { status: 500, body: { error: "broke" } }];
+    onPost = (body) => {
+      if (body.args.name === "title") {
+        assets = { a: { body: fullAsset({ id: "a", name: "a.jpg", captured: "2024-03-02T10:30:00" }, { title: "New", description: "Words" }) } };
+      }
+    };
+    await details();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "New" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Description" }), { target: { value: "Other words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("alert");
+    expect(posts.map((post) => post.body.op)).toEqual(["field.set", "field.set"]);
+    expect((screen.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement).value).toBe("Other words");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
+    expect(posts).toHaveLength(3);
+    expect(args(2)).toEqual({ asset: "a", name: "description", value: "Other words" });
+    expect(posts[2]!.body.op_id).toBe(posts[1]!.body.op_id);
+    expect(posts[2]!.body.op_id).not.toBe(posts[0]!.body.op_id);
+    closeDetails();
+  });
+
+  it("sends no tag longer than 256 bytes and says why", async () => {
+    await open();
+    await details();
+    fireEvent.change(await screen.findByLabelText("Add a tag"), { target: { value: "é".repeat(129) } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByText("A tag can be at most 256 bytes.")).toBeTruthy();
+    expect(posts).toHaveLength(0);
+    closeDetails();
+  });
+
+  it("adds to the album the photo the dialog was opened on, and the arrows do not step while it is open", async () => {
+    albumList = [{ album_id: "al", title: "Trip", count: 1 }];
+    pages = { "": { items: [entry({ id: "a", name: "a.jpg" }), entry({ id: "b", name: "b.jpg" })], more: false } };
+    loaded();
+    const router = start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    await ready("Next");
+    fireEvent.click(await screen.findByRole("button", { name: "Add to album" }));
+    const trip = await screen.findByRole("button", { name: /Trip/ });
+    fireEvent.keyDown(trip, { key: "ArrowRight" });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(path(router)).toBe("/photos/family/a");
+    fireEvent.click(trip);
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body.op).toBe("album.add");
+    expect(args(0)).toEqual({ album_id: "al", assets: ["a"] });
+    expect(screen.queryByRole("button", { name: /Trip/ })).toBeNull();
+  });
+
+  it("closes only the album dialog on Escape, not the viewer", async () => {
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Add to album" }));
+    const chooser = await screen.findByRole("dialog", { name: "Add to album" });
+    fireEvent(chooser, new Event("cancel", { cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add to album" })).toBeNull());
+    expect(document.querySelector('dialog[aria-label="Photo"]')).not.toBeNull();
+    expect(posts).toHaveLength(0);
+  });
+
+  it("shows the error and keeps the form when a save fails", async () => {
+    opAnswer = { status: 403, body: { error: "not allowed" } };
+    await open({ title: "Old" });
+    await details();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "New" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("not allowed");
+    expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("New");
+    closeDetails();
   });
 });

@@ -4,11 +4,13 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useTimeline } from "../../api/queries";
 import type { Item } from "../../api/shapes";
 import { t } from "../../i18n";
+import { selectAll, selection, useScope } from "../../organise/selection";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button } from "../../ui";
-import { move, page } from "./keys";
+import { move, page, selectionKey } from "./keys";
 import { layoutDays, optionsFor, type Band } from "./layout";
 import { anchorOf, BAR, tileBox, type Row } from "./place";
+import { rangeBetween } from "./range";
 import { Skeleton, Tile } from "./Tile";
 
 /** The room a phone's tabs take at the bottom of the window. */
@@ -37,19 +39,34 @@ const BandView = memo(function BandView({
   items,
   slug,
   tabStop,
+  selectable,
+  onPick,
 }: {
   band: Band;
   items: ReadonlyMap<string, Item>;
   slug: string;
   /** The tile of this band that Tab stops at, if it is in this band. */
   tabStop: string | undefined;
+  /** The scope is a writer's: each tile has a check. */
+  selectable: boolean;
+  /** Stable across renders, so that the band stays memoised. */
+  onPick: (id: string, how: { shift: boolean }) => void;
 }) {
   return (
     <>
       {band.cells.map((cell) => {
         const item = items.get(cell.id);
         return item === undefined ? null : (
-          <Tile key={cell.id} item={item} slug={slug} undated={true} box={cell} tabIndex={cell.id === tabStop ? 0 : -1} />
+          <Tile
+            key={cell.id}
+            item={item}
+            slug={slug}
+            undated={true}
+            box={cell}
+            tabIndex={cell.id === tabStop ? 0 : -1}
+            selectable={selectable}
+            onPick={onPick}
+          />
         );
       })}
     </>
@@ -67,6 +84,8 @@ export function Undated({ slug }: { slug: string }) {
   const loaded = items.length;
   const router = useRouter();
   const open = useOpenAsset();
+  // The screen declares the scope; only a writer's is ever set.
+  const writer = useScope()?.writer === true;
 
   // The list's width, and where it starts in the document.
   const [element, setElement] = useState<HTMLDivElement | null>(null);
@@ -94,13 +113,33 @@ export function Undated({ slug }: { slug: string }) {
 
   const more = data !== undefined && hasNextPage && !isFetchNextPageError;
   // A key that ran past the last band, to be tried once more when the next page is in.
-  const retry = useRef<{ from: string; key: string } | null>(null);
+  const retry = useRef<{ from: string; key: string; extend: boolean } | null>(null);
   // The tile last focused: the one Tab stops at.
   const [roving, setRoving] = useState<string | null>(null);
   const now = useRef({ rows, margin, more, isFetching, open, height: layout.height, element });
   useLayoutEffect(() => {
     now.current = { rows, margin, more, isFetching, open, height: layout.height, element };
   });
+
+  // What is loaded and who is looking, read through a ref so that the callbacks below stay the same and the bands memoised.
+  const picking = useRef({ items, byId, writer });
+  useLayoutEffect(() => {
+    picking.current = { items, byId, writer };
+  });
+  /** Selects the loaded tiles from the anchor to `id`; the anchor stays. */
+  const selectTo = useCallback((id: string) => {
+    const { items, byId } = picking.current;
+    const range = rangeBetween(items.map((one) => one.id), selection.anchor(), id);
+    selection.select(range, range.flatMap((one) => byId.get(one) ?? []));
+  }, []);
+  /** What a pick means here: with Shift and an anchor, the range to it; otherwise the one tile toggled. */
+  const onPick = useCallback(
+    (id: string, how: { shift: boolean }) => {
+      if (how.shift && selection.anchor() !== null) selectTo(id);
+      else selection.toggle(id, picking.current.byId.get(id));
+    },
+    [selectTo],
+  );
 
   // The next page, when the last band is within two windows of the bottom of the window.
   const reach = useCallback(() => {
@@ -256,7 +295,7 @@ export function Undated({ slug }: { slug: string }) {
 
   /** What a key does from the tile `from`; false for a key that is not the grid's. */
   const keyMove = useCallback(
-    (from: string, key: string, again: boolean): boolean => {
+    (from: string, key: string, again: boolean, extend = false): boolean => {
       const { rows, more, isFetching } = now.current;
       const list = rows.map((row) => ({ cells: row.band?.cells ?? [], height: row.size }));
       const step = page(list, from, key, window.innerHeight) ?? move(list, from, key);
@@ -268,13 +307,16 @@ export function Undated({ slug }: { slug: string }) {
         pending.current?.();
       }
       if ("id" in step) {
+        // With Shift, the tiles from the anchor to where the focus lands are selected (here, so that a key that waited
+        // for the next page selects when it is tried again).
+        if (extend) selectTo(step.id);
         goTo(step.id);
         return true;
       }
       // Past the last band, the next page is asked for as scrolling does (unless it already is: reading starts two
       // windows ahead), and the key is tried again when it is in.
       if (step.edge === "down" && more) {
-        retry.current = { from, key };
+        retry.current = { from, key, extend };
         if (!isFetching) {
           now.current.isFetching = true;
           void fetchNextPage();
@@ -282,13 +324,13 @@ export function Undated({ slug }: { slug: string }) {
       }
       return true;
     },
-    [goTo, fetchNextPage],
+    [goTo, fetchNextPage, selectTo],
   );
   useEffect(() => {
     const again = retry.current;
     if (again === null) return;
     retry.current = null;
-    keyMove(again.from, again.key, true);
+    keyMove(again.from, again.key, true, again.extend);
   }, [rows, keyMove]);
 
   // The keys of the grid, and which tile Tab stops at.
@@ -298,11 +340,37 @@ export function Undated({ slug }: { slug: string }) {
     const onKey = (event: KeyboardEvent) => {
       const tile = tileOf(event);
       const from = tile?.dataset["asset"];
-      if (tile === null || from === undefined || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (tile === null || from === undefined) return;
+      // A writer's keys of the selection come first: x and Space (while selecting) toggle, Shift with a moving key
+      // extends, Ctrl/Cmd+A selects every photo without a date.
+      const chosen = picking.current.writer ? selectionKey(event, selection.count() > 0) : null;
+      if (chosen === "toggle") {
+        event.preventDefault();
+        onPick(from, { shift: false });
+        return;
+      }
+      if (chosen === "extend") {
+        event.preventDefault();
+        if (selection.anchor() === null) selection.setAnchor(from);
+        keyMove(from, event.key, false, true);
+        return;
+      }
+      if (chosen === "all") {
+        event.preventDefault();
+        void selectAll();
+        return;
+      }
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
       // Enter as the link's own (which shift turns into a new window), Space as a button's: both open the viewer.
+      // `data-open` tells a selectable tile that this click opens it even while something is selected.
       if (event.key === " " || (event.key === "Enter" && !event.shiftKey)) {
         event.preventDefault();
-        tile.click();
+        tile.dataset["open"] = "";
+        try {
+          tile.click();
+        } finally {
+          delete tile.dataset["open"];
+        }
       } else if (keyMove(from, event.key, false)) event.preventDefault();
     };
     const onFocus = (event: FocusEvent) => {
@@ -315,7 +383,7 @@ export function Undated({ slug }: { slug: string }) {
       element.removeEventListener("keydown", onKey);
       element.removeEventListener("focusin", onFocus);
     };
-  }, [element, keyMove]);
+  }, [element, keyMove, onPick]);
 
   const getItemKey = useCallback((index: number) => rows[index]?.key ?? index, [rows]);
   const estimateSize = useCallback((index: number) => rows[index]?.size ?? 0, [rows]);
@@ -368,7 +436,14 @@ export function Undated({ slug }: { slug: string }) {
                 const style = { height: virtual.size, transform: `translateY(${virtual.start - margin}px)` };
                 return (
                   <div key={virtual.key} className="absolute inset-x-0 top-0" style={style}>
-                    <BandView band={row.band} items={byId} slug={slug} tabStop={row.band.cells.some((cell) => cell.id === tabStop) ? tabStop : undefined} />
+                    <BandView
+                      band={row.band}
+                      items={byId}
+                      slug={slug}
+                      tabStop={row.band.cells.some((cell) => cell.id === tabStop) ? tabStop : undefined}
+                      selectable={writer}
+                      onPick={onPick}
+                    />
                   </div>
                 );
               })}

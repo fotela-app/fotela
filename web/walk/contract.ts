@@ -1,18 +1,19 @@
 // The page's types held to the real server's answers: every shape of shapes.ts against a real answer.
 import * as shapes from "../src/api/shapes.ts";
 import { mismatch, type Shape } from "../src/api/shapes.ts";
+import { opId } from "../src/api/opId.ts";
 import type { Report } from "./report.ts";
 import { makeData, start, type Running } from "./server.ts";
 
 /** Optional fields no answer here has, or always has, and why. Key: `<shape>.<path>`; a list's items add no `[]`. */
 export const NEVER_SEEN_HERE: Record<string, string> = {
-  "asset.trashed_at": "nothing is trashed in the samples, and the walk's contract only reads",
+  "asset.trashed_at": "nothing is trashed in the samples, and the contract trashes nothing",
   "trashPage.next": "nothing is trashed in the samples, so the one page is the last",
   "asset.title": "no sample has a title",
   "asset.description": "the Takeout sidecars of the samples have an empty description, which is not stored",
   "asset.name": "every sample is imported from a file, which gives it a name",
   "asset.files.name": "every sample file was imported with a name",
-  "backup.dir": "no backup folder is set in the samples, and the walk's contract only reads",
+  "backup.dir": "no backup folder is set in the samples, and the contract sets none",
   "backup.password": "no backup folder is set in the samples",
   "backup.external": "no backup folder is set in the samples",
   "backup.running": "no backup runs in the samples",
@@ -23,6 +24,7 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "backup.last.problems.library": "no backup was made in the samples",
   "backup.last.problems.asset_id": "no backup was made in the samples",
   "backup.failed": "no backup was tried in the samples",
+  "albums.albums.cover.name": "every sample is imported from a file, which gives it a name",
   "timelinePage.items.name": "every sample is imported from a file, which gives it a name",
 };
 
@@ -114,7 +116,7 @@ async function ok(api: Promise<Answer>, what: string): Promise<unknown> {
   return answer.body;
 }
 
-type Item = { id: string; name?: string; mime: string; live_video?: boolean };
+type Item = { id: string; name?: string; mime: string; live_video?: boolean; aspect?: number; captured?: string; duration_ms?: number };
 type Page = { items: Item[]; more: boolean; next?: string };
 
 // ---- the checks -------------------------------------------------------------
@@ -175,6 +177,85 @@ async function timelineChecks(report: Report, api: Api): Promise<void> {
   });
 }
 
+async function organiseChecks(report: Report, api: Api): Promise<void> {
+  const op = (name: string, args: Record<string, unknown>) => ok(api.post("/api/v1/libraries/family/ops", { op_id: opId(), op: name, args }), name);
+  let photo = "";
+  let album = "";
+  await report.check("albums with covers of every kind, an empty album and a tag are made through the operations", async () => {
+    const all: Item[] = [];
+    for (const undated of [0, 1]) {
+      let after = "";
+      for (let i = 0; i < 50; i++) {
+        const page = (await ok(api.get(`/api/v1/libraries/family/timeline?undated=${undated}&limit=240${after}`), "timeline")) as Page;
+        all.push(...page.items);
+        if (!page.more || page.next === undefined) break;
+        after = `&after=${encodeURIComponent(page.next)}`;
+      }
+    }
+    const pick = (what: string, test: (item: Item) => boolean): string => {
+      const found = all.find(test);
+      if (found === undefined) throw new Error(`no sample is ${what}`);
+      return found.id;
+    };
+    photo = pick("a dated picture with an aspect", (i) => i.mime.startsWith("image/") && i.captured !== undefined && i.aspect !== undefined && i.live_video !== true);
+    // One album per cover, so that each optional field of a cover is met present and absent (the photo becomes a favourite below).
+    const others = [
+      pick("undated", (i) => i.captured === undefined),
+      pick("a clip", (i) => i.duration_ms !== undefined),
+      pick("the Live Photo", (i) => i.live_video === true),
+      pick("without an aspect", (i) => i.aspect === undefined),
+    ];
+    album = opId();
+    await op("album.create", { album_id: album, title: "Contract album" });
+    await op("album.add", { album_id: album, assets: [photo] });
+    for (const [n, cover] of others.entries()) {
+      const id = opId();
+      await op("album.create", { album_id: id, title: `Contract cover ${n + 1}` });
+      await op("album.add", { album_id: id, assets: [cover] });
+    }
+    await op("album.create", { album_id: opId(), title: "Empty contract album" });
+    await op("tag.add", { assets: [photo], tag: "contract" });
+  });
+  if (photo === "" || album === "") return;
+  await report.check("the albums and the tags fit their shapes", async () => {
+    const albums = (await ok(api.get("/api/v1/libraries/family/albums"), "albums")) as shapes.Infer<typeof shapes.albums>;
+    expectShape("albums", shapes.albums, albums);
+    if (albums.albums.length !== 6) throw new Error(`${albums.albums.length} albums are listed, not the six made`);
+    const tags = (await ok(api.get("/api/v1/libraries/family/tags"), "tags")) as shapes.Infer<typeof shapes.tags>;
+    expectShape("tags", shapes.tags, tags);
+    if (!tags.tags.some((one) => one.name === "contract" && one.count === 1)) throw new Error("the tag is not listed with its one photo");
+  });
+  await report.check("the assets and the ids of an album fit their shapes", async () => {
+    const page = (await ok(api.get(`/api/v1/libraries/family/assets?album=${album}`), "assets of an album")) as Page;
+    expectShape("assets of an album", shapes.timelinePage, page);
+    if (page.items.length !== 1 || page.items[0]!.id !== photo) throw new Error("the album does not hold exactly the one photo");
+    const ids = (await ok(api.get(`/api/v1/libraries/family/assets/ids?album=${album}`), "ids of an album")) as { ids: string[] };
+    expectShape("ids of an album", shapes.ids, ids);
+    if (ids.ids.join() !== photo) throw new Error("the ids of the album are not the one photo");
+  });
+  await report.check("a batch answer fits its shape, and the same op_id again is a duplicate", async () => {
+    const body = { op_id: opId(), op: "favorite.set", args: { value: true, assets: [photo] } };
+    const answer = (await ok(api.post("/api/v1/libraries/family/batch", body), "batch")) as { duplicate: boolean };
+    expectShape("batch", shapes.batched, answer);
+    if (answer.duplicate) throw new Error("the first sending is a duplicate");
+    const again = await ok(api.post("/api/v1/libraries/family/batch", body), "batch again");
+    expectShape("batch again", shapes.batched, again);
+    if (!(again as { duplicate: boolean }).duplicate) throw new Error("the same op_id again is not a duplicate");
+    // Nothing left to record: no seq, and the asset is named as left out.
+    const missing = opId();
+    const nothing = (await ok(
+      api.post("/api/v1/libraries/family/batch", { op_id: opId(), op: "favorite.set", args: { value: true, assets: [missing] } }),
+      "batch of a missing asset",
+    )) as { left_out: string[]; seq?: number };
+    expectShape("batch (nothing recorded)", shapes.batched, nothing);
+    if (nothing.seq !== undefined || nothing.left_out.join() !== missing) throw new Error("a batch of a missing asset is not answered with no seq and the asset left out");
+    expectShape("timeline with a favourite", shapes.timelinePage, await ok(api.get("/api/v1/libraries/family/timeline?undated=0&limit=240"), "timeline"));
+    const albums = (await ok(api.get("/api/v1/libraries/family/albums"), "albums")) as shapes.Infer<typeof shapes.albums>;
+    expectShape("albums with a favourite cover", shapes.albums, albums);
+    if (albums.albums.find((one) => one.album_id === album)?.cover?.favorite !== true) throw new Error("the cover made a favourite is not marked so in the albums");
+  });
+}
+
 async function libraryChecks(report: Report, api: Api): Promise<void> {
   await report.check("the libraries fit their shape", async () => {
     const answer = await ok(api.get("/api/v1/libraries"), "libraries");
@@ -228,6 +309,7 @@ export async function contract(report: Report, dir: string, bin: string): Promis
       );
       await libraryChecks(report, api);
       await timelineChecks(report, api);
+      await organiseChecks(report, api);
     } finally {
       await server.stop();
     }

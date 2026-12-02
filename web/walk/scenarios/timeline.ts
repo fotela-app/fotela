@@ -310,7 +310,9 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
                 const tile = document.querySelector<HTMLElement>(`[data-asset="${wanted}"]`);
                 if (tile === null) return null;
                 const x = tile.getBoundingClientRect().left;
+                // A writer's tile is a link inside a box that also holds its check (web-organise): the band is above that box.
                 let band: Element | null = tile.parentElement;
+                if (band?.querySelector(":scope > button[aria-pressed]")) band = band.parentElement;
                 let own = true;
                 while (band !== null) {
                   const heads = Array.from(band.querySelectorAll<HTMLElement>("h2"));

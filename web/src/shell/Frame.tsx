@@ -3,6 +3,8 @@ import { useRef, type ReactNode } from "react";
 import { useReachable } from "../api/client";
 import { t } from "../i18n";
 import { Button } from "../ui";
+import { BatchResult, SelectionBar } from "../organise/SelectionBar";
+import { useSelectionCount } from "../organise/selection";
 import { PhoneTabs } from "./PhoneTabs";
 import { TopBar } from "./TopBar";
 
@@ -10,6 +12,7 @@ import { TopBar } from "./TopBar";
 export function Frame({ nav, children }: { nav: ReactNode; children: ReactNode }) {
   const reachable = useReachable();
   const client = useQueryClient();
+  const selected = useSelectionCount() > 0;
   const content = useRef<HTMLDivElement>(null);
   return (
     <div className="flex min-h-dvh flex-col">
@@ -23,7 +26,8 @@ export function Frame({ nav, children }: { nav: ReactNode; children: ReactNode }
       >
         {t("shell.skip")}
       </a>
-      <TopBar />
+      {selected ? <SelectionBar /> : <TopBar />}
+      <BatchResult />
       {reachable ? null : (
         <output className="sticky top-16 z-10 flex flex-wrap items-center gap-x-4 gap-y-2 bg-warn px-4 py-2 text-warn-ink">
           <span className="min-w-0 flex-1 break-words">

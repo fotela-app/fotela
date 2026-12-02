@@ -13,6 +13,11 @@ import type { Library } from "./api/shapes";
 import { Account } from "./screens/Account";
 import { Accounts } from "./screens/Accounts";
 import { Backup } from "./screens/Backup";
+import { Album } from "./screens/Album";
+import { Albums } from "./screens/Albums";
+import { Favourites } from "./screens/Favourites";
+import { Tag, tagSearch } from "./screens/Tag";
+import { Tags } from "./screens/Tags";
 import { Devices } from "./screens/Devices";
 import { TimeZones } from "./screens/TimeZones";
 import { Trash } from "./screens/Trash";
@@ -68,7 +73,7 @@ const photoRoute = createRoute({
   path: "$assetId",
   component: function PhotoPage() {
     const { slug, assetId } = photoRoute.useParams();
-    return <Viewer slug={slug} undated={false} assetId={assetId} />;
+    return <Viewer slug={slug} source={{ kind: "dated" }} assetId={assetId} />;
   },
 });
 
@@ -85,7 +90,83 @@ const noDateAssetRoute = createRoute({
   path: "$assetId",
   component: function NoDateAssetPage() {
     const { slug, assetId } = noDateAssetRoute.useParams();
-    return <Viewer slug={slug} undated assetId={assetId} />;
+    return <Viewer slug={slug} source={{ kind: "undated" }} assetId={assetId} />;
+  },
+});
+
+const favouritesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/favorites/$slug",
+  component: function FavouritesPage() {
+    const { slug } = favouritesRoute.useParams();
+    return <LibraryGate slug={slug}>{(library) => <Favourites slug={slug} writer={library.level !== "reader"} />}</LibraryGate>;
+  },
+});
+const favouriteRoute = createRoute({
+  getParentRoute: () => favouritesRoute,
+  path: "$assetId",
+  component: function FavouritePage() {
+    const { slug, assetId } = favouriteRoute.useParams();
+    const back = { to: "/favorites/$slug", params: { slug } };
+    return <Viewer slug={slug} source={{ kind: "collection", filter: { favorite: true }, back }} assetId={assetId} />;
+  },
+});
+
+const albumsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/albums/$slug",
+  component: function AlbumsPage() {
+    const { slug } = albumsRoute.useParams();
+    return <LibraryGate slug={slug}>{(library) => <Albums slug={slug} writer={library.level !== "reader"} />}</LibraryGate>;
+  },
+});
+const albumRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/albums/$slug/$albumId",
+  component: function AlbumPage() {
+    const { slug, albumId } = albumRoute.useParams();
+    return <LibraryGate slug={slug}>{(library) => <Album slug={slug} albumId={albumId} writer={library.level !== "reader"} />}</LibraryGate>;
+  },
+});
+const albumAssetRoute = createRoute({
+  getParentRoute: () => albumRoute,
+  path: "$assetId",
+  component: function AlbumAssetPage() {
+    const { slug, albumId, assetId } = albumAssetRoute.useParams();
+    const back = { to: "/albums/$slug/$albumId", params: { slug, albumId } };
+    return <Viewer slug={slug} source={{ kind: "collection", filter: { album: albumId }, back }} assetId={assetId} />;
+  },
+});
+
+const tagsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/tags/$slug",
+  component: function TagsPage() {
+    const { slug } = tagsRoute.useParams();
+    return <LibraryGate slug={slug}>{() => <Tags slug={slug} />}</LibraryGate>;
+  },
+});
+
+const tagRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/tag/$slug",
+  // The tag is the search parameter; without one there is no such page.
+  validateSearch: tagSearch,
+  component: function TagPage() {
+    const { slug } = tagRoute.useParams();
+    const { name } = tagRoute.useSearch();
+    if (name === "") return <NotFound />;
+    return <LibraryGate slug={slug}>{(library) => <Tag slug={slug} name={name} writer={library.level !== "reader"} />}</LibraryGate>;
+  },
+});
+const tagAssetRoute = createRoute({
+  getParentRoute: () => tagRoute,
+  path: "$assetId",
+  component: function TagAssetPage() {
+    const { slug, assetId } = tagAssetRoute.useParams();
+    const { name } = tagAssetRoute.useSearch();
+    const back = { to: "/tag/$slug", params: { slug }, search: { name } };
+    return <Viewer slug={slug} source={{ kind: "collection", filter: { tag: name }, back }} assetId={assetId} />;
   },
 });
 
@@ -137,6 +218,11 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   moreRoute,
   photosRoute.addChildren([photoRoute]),
+  favouritesRoute.addChildren([favouriteRoute]),
+  albumsRoute,
+  albumRoute.addChildren([albumAssetRoute]),
+  tagsRoute,
+  tagRoute.addChildren([tagAssetRoute]),
   noDateRoute.addChildren([noDateAssetRoute]),
   trashRoute.addChildren([trashAssetRoute]),
   settingsRoute,

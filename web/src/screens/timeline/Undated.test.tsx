@@ -11,9 +11,20 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient, listenForFocus } from "../../api/queries";
 import { formatMoment } from "../../i18n";
+import { selection } from "../../organise/selection";
 import { Undated } from "./Undated";
 
-type Entry = { id: string; aspect?: number; mime?: string; captured?: string; name?: string; thumb?: boolean; duration_ms?: number; live_video?: boolean };
+type Entry = {
+  id: string;
+  aspect?: number;
+  mime?: string;
+  captured?: string;
+  name?: string;
+  thumb?: boolean;
+  duration_ms?: number;
+  live_video?: boolean;
+  favorite?: boolean;
+};
 const entry = (e: Entry) => ({ mime: "image/jpeg", version: "v1", thumb: true, ...e });
 
 // ---- the window: happy-dom has no layout, so its width, height and scroll position are the test's ----
@@ -96,6 +107,8 @@ beforeEach(() => {
   serve();
 });
 afterEach(() => {
+  // No scope empties the selection, for the next test.
+  selection.setScope(null);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -546,5 +559,234 @@ describe("the undated timeline", () => {
     await new Promise((done) => setTimeout(done, 20));
     expect(tiles()).toEqual(["a"]);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  describe("selecting", () => {
+    const asWriter = () => selection.setScope({ key: "no-date:family", slug: "family", writer: true, all: { undated: true } });
+    const three = () => {
+      pages = {
+        "": {
+          body: { items: [entry({ id: "a", name: "a.jpg" }), entry({ id: "b", name: "b.jpg" }), entry({ id: "c", name: "c.jpg" })], more: false },
+        },
+      };
+    };
+    const check = (name: string) => screen.getByRole("button", { name: `Select JPEG, ${name}` });
+    const link = (id: string) => document.querySelector<HTMLElement>(`[data-asset=${id}]`)!;
+    /** Time for a navigation the router might have started to finish. */
+    const settle = () => new Promise((done) => setTimeout(done, 20));
+
+    it("gives a writer a check on a tile, and pressing it selects the tile", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      expect(check("a.jpg").getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(check("a.jpg"));
+      expect(selection.count()).toBe(1);
+      expect(selection.has("a")).toBe(true);
+      expect(check("a.jpg").getAttribute("aria-pressed")).toBe("true");
+    });
+
+    it("keeps Tab's one stop on a tile and leaves the checks out of it, and gives the focus to the tile whose check was pressed", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      expect(Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).filter((el) => el.tabIndex === 0)).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: /^Select / }).map((button) => button.tabIndex)).toEqual([-1, -1, -1]);
+      expect(check("b.jpg").closest("a")).toBeNull();
+      fireEvent.click(check("b.jpg"));
+      expect(document.activeElement).toBe(link("b"));
+      fireEvent.keyDown(document.activeElement!, { key: "x" });
+      expect(selection.count()).toBe(0);
+    });
+
+    it("selects another tile instead of opening the viewer while something is selected", async () => {
+      asWriter();
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      fireEvent.click(check("a.jpg"));
+      expect(fireEvent.click(screen.getByRole("link", { name: "JPEG, b.jpg" }))).toBe(false);
+      expect(selection.ids()).toEqual(["a", "b"]);
+      await settle();
+      expect(router.state.location.pathname).toBe("/no-date/family");
+    });
+
+    it("selects the range between the anchor and a Shift-click", async () => {
+      asWriter();
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      fireEvent.click(check("a.jpg"));
+      expect(fireEvent.click(screen.getByRole("link", { name: "JPEG, c.jpg" }), { shiftKey: true })).toBe(false);
+      expect(selection.ids()).toEqual(["a", "b", "c"]);
+      expect(selection.anchor()).toBe("a");
+      await settle();
+      expect(router.state.location.pathname).toBe("/no-date/family");
+    });
+
+    it("leaves a Ctrl-click or Cmd-click on a tile to the browser while something is selected", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      fireEvent.click(check("a.jpg"));
+      // The router does not open a new tab itself: it lets the browser do it, and so does the tile.
+      expect(fireEvent.click(link("b"), { ctrlKey: true })).toBe(true);
+      expect(fireEvent.click(link("c"), { metaKey: true })).toBe(true);
+      expect(selection.ids()).toEqual(["a"]);
+    });
+
+    it("toggles the focused tile with x, and with Space only while something is selected", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      link("b").focus();
+      fireEvent.keyDown(link("b"), { key: "x" });
+      expect(selection.ids()).toEqual(["b"]);
+      fireEvent.keyDown(link("b"), { key: " " });
+      expect(selection.count()).toBe(0);
+    });
+
+    it("opens the viewer with Space when nothing is selected", async () => {
+      asWriter();
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      link("b").focus();
+      fireEvent.keyDown(link("b"), { key: " " });
+      await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/b"));
+      expect(selection.count()).toBe(0);
+    });
+
+    it("opens the viewer with Enter while something is selected, and leaves the tile unmarked so that the next click picks", async () => {
+      asWriter();
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      fireEvent.click(check("a.jpg"));
+      link("b").focus();
+      fireEvent.keyDown(link("b"), { key: "Enter" });
+      await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/b"));
+      expect(selection.ids()).toEqual(["a"]);
+      expect(link("b").dataset["open"]).toBeUndefined();
+    });
+
+    it("focuses the tile again when the viewer closes", async () => {
+      asWriter();
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      await act(() => router.navigate({ to: "/no-date/$slug/$assetId", params: { slug: "family", assetId: "b" } }));
+      await screen.findByText("the viewer");
+      await act(() => router.navigate({ to: "/no-date/$slug", params: { slug: "family" } }));
+      await waitFor(() => expect(document.activeElement).toBe(link("b")));
+    });
+
+    it("extends the selection from the tile it starts on with Shift and an arrow", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      link("a").focus();
+      fireEvent.keyDown(link("a"), { key: "ArrowRight", shiftKey: true });
+      expect(selection.ids().sort()).toEqual(["a", "b"]);
+      expect(document.activeElement).toBe(link("b"));
+      fireEvent.keyDown(link("b"), { key: "ArrowRight", shiftKey: true });
+      expect(selection.ids().sort()).toEqual(["a", "b", "c"]);
+    });
+
+    it("extends the selection into the next page with Shift+ArrowDown on the last band while that page is still on its way", async () => {
+      asWriter();
+      pages = {
+        "": { body: { items: many("p", 14), more: true, next: "n1" } },
+        n1: { body: { items: many("q", 7), more: false } },
+      };
+      let release!: () => void;
+      const held = new Promise<void>((done) => {
+        release = done;
+      });
+      const ok = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (path) => {
+        if (String(path).includes("after=n1")) await held;
+        return ok(path);
+      });
+      start();
+      await waitFor(() => expect(tiles()).toContain("p8"));
+      await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes("after=n1"))).toBe(true));
+      link("p8").focus();
+      fireEvent.keyDown(link("p8"), { key: "ArrowDown", shiftKey: true });
+      expect(selection.count()).toBe(0);
+      release();
+      await waitFor(() => expect(document.activeElement).toBe(link("q1")));
+      expect(selection.ids().sort()).toEqual(["p10", "p11", "p12", "p13", "p8", "p9", "q0", "q1"]);
+    });
+
+    it("selects with a long press, and the click that ends the touch does not open the viewer", async () => {
+      asWriter();
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      fireEvent.pointerDown(link("b"), { pointerType: "touch", clientX: 10, clientY: 10 });
+      await waitFor(() => expect(selection.ids()).toEqual(["b"]), { timeout: 1500 });
+      fireEvent.pointerUp(link("b"), { pointerType: "touch" });
+      expect(fireEvent.click(link("b"))).toBe(false);
+      await settle();
+      expect(router.state.location.pathname).toBe("/no-date/family");
+      expect(selection.ids()).toEqual(["b"]);
+    });
+
+    it("does not select when the finger moves more than 10 px before the long press", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      fireEvent.pointerDown(link("b"), { pointerType: "touch", clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(link("b"), { pointerType: "touch", clientX: 10, clientY: 25 });
+      await new Promise((done) => setTimeout(done, 600));
+      expect(selection.count()).toBe(0);
+    });
+
+    it("fetches every undated id with Ctrl+A and selects them", async () => {
+      asWriter();
+      three();
+      const ok = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (path) => {
+        if (String(path).includes("/assets/ids")) {
+          calls.push(String(path));
+          return new Response(JSON.stringify({ ids: ["a", "b", "c", "d"] }));
+        }
+        return ok(path);
+      });
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      link("a").focus();
+      fireEvent.keyDown(link("a"), { key: "a", ctrlKey: true });
+      await waitFor(() => expect(selection.count()).toBe(4));
+      expect(calls.some((call) => call.includes("/assets/ids?undated=1"))).toBe(true);
+    });
+
+    it("gives a reader no check, and a click opens the viewer", async () => {
+      selection.setScope({ key: "no-date:family", slug: "family", writer: false });
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      expect(screen.queryByRole("button", { name: /^Select/ })).toBeNull();
+      link("a").focus();
+      fireEvent.keyDown(link("a"), { key: "x" });
+      expect(selection.count()).toBe(0);
+      fireEvent.click(screen.getByRole("link", { name: "JPEG, a.jpg" }));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/a"));
+    });
+
+    it("marks a favourite with a heart and says so in the tile's name", async () => {
+      pages = { "": { body: { items: [entry({ id: "a", name: "a.jpg", favorite: true })], more: false } } };
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a"]));
+      const tile = screen.getByRole("link", { name: "JPEG, a.jpg, favourite" });
+      expect(within(tile).getByRole("img", { name: "Favourite" })).toBeTruthy();
+    });
   });
 });

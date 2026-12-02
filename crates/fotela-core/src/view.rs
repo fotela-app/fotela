@@ -8,6 +8,7 @@
 
 use crate::scan::ORIGINAL_MISSING;
 use crate::{Env, Error, Instance, Result};
+pub use fotela_index::Collection;
 use fotela_index::{self as index, Index, TimelineCursor};
 use fotela_media::{THUMB_VERSION, ThumbError};
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Timestamp};
@@ -101,6 +102,9 @@ pub struct TimelineItem {
     /// Whether the asset has a video half (a Live Photo), served at `/o/<id>?role=live_video`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub live_video: bool,
+    /// Whether the asset is a favourite.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
     /// Whether a thumbnail can be made of this type at all.
     pub thumb: bool,
     /// Width over height as shown (turned upright), when the size is known.
@@ -165,6 +169,23 @@ pub struct TimelinePage {
     pub next: Option<String>,
 }
 
+/// An album with how many assets it holds and the first of them.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct AlbumSummary {
+    pub album_id: String,
+    pub title: String,
+    pub count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<TimelineItem>,
+}
+
+/// A tag with how many assets not in the trash carry it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TagSummary {
+    pub name: String,
+    pub count: u64,
+}
+
 /// Everything a thumbnail's bytes depend on: the original, how thumbnails
 /// are made, and which way up the index says the picture goes. The last one
 /// can change without the original changing, when a newer extractor reads
@@ -189,6 +210,7 @@ fn item_of(r: index::TimelineRow) -> TimelineItem {
         duration_ms: r.duration_ms,
         name: r.original_name,
         live_video: r.live_video,
+        favorite: r.favorite,
     }
 }
 
@@ -233,6 +255,41 @@ fn parse_month_cursor(s: &str, month: &str) -> Result<index::MonthCursor> {
         captured_local: at.to_owned(),
         asset_id: id.to_owned(),
     })
+}
+
+/// `d.<captured_local>.<asset_id>` or `u.<sort_ts>.<asset_id>`.
+fn parse_collection_cursor(s: &str) -> Result<index::CollectionCursor> {
+    let bad = || Error::Rejected(format!("{s:?} is not a collection cursor"));
+    let (kind, rest) = s.split_once('.').ok_or_else(bad)?;
+    let (at, id) = rest.split_once('.').ok_or_else(bad)?;
+    let valid_id = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric());
+    if !valid_id {
+        return Err(bad());
+    }
+    match kind {
+        "d" => {
+            let b = at.as_bytes();
+            let shaped = b.len() == 19
+                && b.iter().enumerate().all(|(i, c)| match i {
+                    4 | 7 => *c == b'-',
+                    10 => *c == b'T',
+                    13 | 16 => *c == b':',
+                    _ => c.is_ascii_digit(),
+                });
+            if !shaped {
+                return Err(bad());
+            }
+            Ok(index::CollectionCursor::Dated {
+                captured_local: at.to_owned(),
+                asset_id: id.to_owned(),
+            })
+        }
+        "u" => Ok(index::CollectionCursor::Undated {
+            sort_ts: at.parse().map_err(|_| bad())?,
+            asset_id: id.to_owned(),
+        }),
+        _ => Err(bad()),
+    }
 }
 
 fn parse_trash_cursor(s: &str) -> Result<index::TrashCursor> {
@@ -360,6 +417,75 @@ impl Viewer {
             .map(|last| format!("{}.{}", last.captured_local.as_deref().unwrap_or_default(), last.asset_id));
         let items = rows.into_iter().map(item_of).collect();
         Ok(TimelinePage { items, next })
+    }
+
+    /// Whether `which` can be asked about: an album the library lacks, or whose id cannot be one, cannot.
+    fn has_collection(&self, lib: &LibraryId, which: &Collection) -> Result<bool> {
+        let Collection::Album(id) = which else {
+            return Ok(true);
+        };
+        let valid = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if !valid {
+            return Ok(false);
+        }
+        Ok(index::has_album(self.index.lock().unwrap().conn(), lib, id)?)
+    }
+
+    /// One page of a collection of `slug`: dated before undated, newest first.
+    /// `None` for an album the library does not have; a tag nobody carries is an empty page.
+    pub fn collection(&self, slug: &str, which: &Collection, after: Option<&str>, limit: u32) -> Result<Option<TimelinePage>> {
+        let lib = self.library(slug)?;
+        let after = after.map(parse_collection_cursor).transpose()?;
+        let limit = limit.clamp(1, MAX_PAGE);
+        if !self.has_collection(lib, which)? {
+            return Ok(None);
+        }
+        let mut rows = index::collection(self.index.lock().unwrap().conn(), lib, which, after.as_ref(), limit + 1)?;
+        let more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        let next = rows.last().filter(|_| more).map(|last| match &last.captured_local {
+            Some(at) => format!("d.{at}.{}", last.asset_id),
+            None => format!("u.{}.{}", last.sort_ts, last.asset_id),
+        });
+        let items = rows.into_iter().map(item_of).collect();
+        Ok(Some(TimelinePage { items, next }))
+    }
+
+    /// Every id of the collection, in the order of [`Viewer::collection`]. `None` as there.
+    pub fn collection_ids(&self, slug: &str, which: &Collection) -> Result<Option<Vec<String>>> {
+        let lib = self.library(slug)?;
+        if !self.has_collection(lib, which)? {
+            return Ok(None);
+        }
+        Ok(Some(index::collection_ids(self.index.lock().unwrap().conn(), lib, which)?))
+    }
+
+    /// The albums of `slug`, by title.
+    pub fn albums(&self, slug: &str) -> Result<Vec<AlbumSummary>> {
+        let lib = self.library(slug)?;
+        let rows = index::albums(self.index.lock().unwrap().conn(), lib)?;
+        Ok(rows
+            .into_iter()
+            .map(|a| AlbumSummary {
+                album_id: a.album_id,
+                title: a.title,
+                count: a.count,
+                cover: a.cover.map(item_of),
+            })
+            .collect())
+    }
+
+    /// The tags of `slug` that some asset not in the trash carries.
+    pub fn tags(&self, slug: &str) -> Result<Vec<TagSummary>> {
+        let lib = self.library(slug)?;
+        let rows = index::tags(self.index.lock().unwrap().conn(), lib)?;
+        Ok(rows
+            .into_iter()
+            .map(|t| TagSummary {
+                name: t.name,
+                count: t.count,
+            })
+            .collect())
     }
 
     /// One page of the trash of `slug`, most recently trashed first.

@@ -485,9 +485,10 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
         },
       ],
       [
-        "Before albums exist",
+        "Before archive, search and upload exist",
         async () => {
-          const forbidden = /^(Albums?|Favou?rites?|Tags?|Archive|Search|Upload)$/i;
+          // Albums, favourites and tags exist since web-organise; these three do not yet.
+          const forbidden = /^(Archive|Search|Upload)$/i;
           const roles = ["link", "button", "tab", "menuitem", "searchbox", "textbox", "combobox", "checkbox", "switch", "heading"] as const;
           const offered = async (page: RecordingPage, screen: string) => {
             const found: string[] = [];

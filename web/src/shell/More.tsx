@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useLibraries, useLogOut, useSession } from "../api/queries";
 import { formatNumber, t } from "../i18n";
-import { Button, NoDateIcon, TrashIcon } from "../ui";
+import { Button, HeartIcon, NoDateIcon, TagIcon, TrashIcon } from "../ui";
 import { LibraryList } from "./LibraryPicker";
 import { navActive, navInactive } from "./SideNav";
 import { NoticesLink, SettingsLinks } from "./SettingsFrame";
@@ -18,6 +18,30 @@ export function More() {
       <h1>{t("shell.more")}</h1>
       {account ? (
         <p className="min-w-0 break-words text-muted">{t("shell.loggedInAs", { name: account.name })}</p>
+      ) : null}
+      {current ? (
+        <Link
+          to="/favorites/$slug"
+          params={{ slug: current.slug }}
+          className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
+          activeProps={navActive}
+          inactiveProps={navInactive}
+        >
+          <HeartIcon />
+          <span className="min-w-0 flex-1 break-words">{t("shell.favourites")}</span>
+        </Link>
+      ) : null}
+      {current ? (
+        <Link
+          to="/tags/$slug"
+          params={{ slug: current.slug }}
+          className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
+          activeProps={navActive}
+          inactiveProps={navInactive}
+        >
+          <TagIcon />
+          <span className="min-w-0 flex-1 break-words">{t("shell.tags")}</span>
+        </Link>
       ) : null}
       {current ? (
         <Link

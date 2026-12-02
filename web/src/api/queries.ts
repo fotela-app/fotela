@@ -12,8 +12,10 @@ import { useEffect, useRef } from "react";
 import { opId } from "./opId.ts";
 import { ApiError, getJson, onLoggedOut, sendJson } from "./client.ts";
 import {
+  albums,
   asset,
   backup,
+  ids,
   conversion,
   devices,
   flagged,
@@ -23,11 +25,12 @@ import {
   oneAccount,
   session,
   submitted,
+  tags,
   timelinePage,
   trashPage,
   zoneNames,
 } from "./shapes.ts";
-import type { Item, Months, Session, TimelinePage, TrashPage } from "./shapes.ts";
+import type { Item, Months, Session, Submitted, TimelinePage, TrashPage } from "./shapes.ts";
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -188,6 +191,62 @@ export function useTrash(slug: string, { enabled = true }: Options = {}) {
     },
     getNextPageParam: (page) => (page.more ? page.next : undefined),
   });
+}
+
+export type CollectionFilter = { album: string } | { tag: string } | { favorite: true } | { undated: true };
+
+/** The query string of a filter: "album=…", "tag=…" (encodeURIComponent), "favorite=1", "undated=1". */
+export function filterQuery(filter: CollectionFilter): string {
+  if ("album" in filter) return `album=${enc(filter.album)}`;
+  if ("tag" in filter) return `tag=${enc(filter.tag)}`;
+  if ("favorite" in filter) return "favorite=1";
+  return "undated=1";
+}
+
+/** A stable part of a query key for a filter: ["album", id] | ["tag", name] | ["favorite"] | ["undated"]. */
+export function filterKey(filter: CollectionFilter): string[] {
+  if ("album" in filter) return ["album", filter.album];
+  if ("tag" in filter) return ["tag", filter.tag];
+  if ("favorite" in filter) return ["favorite"];
+  return ["undated"];
+}
+
+export function useAlbums(slug: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["albums", slug],
+    enabled,
+    queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/albums`, albums),
+    select: (answer) => answer.albums,
+  });
+}
+
+export function useTags(slug: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["tags", slug],
+    enabled,
+    queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/tags`, tags),
+    select: (answer) => answer.tags,
+  });
+}
+
+/** The assets of an album, a tag, the favourites or the undated, dated newest first and then undated. */
+export function useCollection(slug: string, filter: CollectionFilter, { enabled = true }: Options = {}) {
+  return useInfiniteQuery({
+    queryKey: ["collection", slug, ...filterKey(filter)],
+    enabled,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => {
+      const after = pageParam === undefined ? "" : `&after=${enc(pageParam)}`;
+      return getJson(`/api/v1/libraries/${enc(slug)}/assets?${filterQuery(filter)}&limit=240${after}`, timelinePage);
+    },
+    getNextPageParam: (page) => (page.more ? page.next : undefined),
+  });
+}
+
+/** Every id of a collection, in the order of its pages. */
+export async function collectionIds(slug: string, filter: CollectionFilter): Promise<string[]> {
+  const answer = await getJson(`/api/v1/libraries/${enc(slug)}/assets/ids?${filterQuery(filter)}`, ids);
+  return answer.ids;
 }
 
 export function useAsset(id: string, { enabled = true }: Options = {}) {
@@ -440,4 +499,34 @@ export function useMoveToTrash(slug: string) {
 
 export function useRestore(slug: string) {
   return useTrashOp(slug, "asset.restore");
+}
+
+/** After a change to `slug`: what a reload would show. Invalidates ["timeline", slug], ["collection", slug],
+ *  ["albums", slug], ["tags", slug], ["trash", slug], ["libraries"] and every ["asset", …]. */
+export async function refreshAfterChange(client: QueryClient, slug: string): Promise<void> {
+  await Promise.all(
+    [["timeline", slug], ["collection", slug], ["albums", slug], ["tags", slug], ["trash", slug], ["libraries"], ["asset"]].map(
+      (queryKey) => client.invalidateQueries({ queryKey }),
+    ),
+  );
+}
+
+export type OneOp = { op: string; args: Record<string, unknown> };
+
+/** One operation through /ops. Its op_id is made when it is first sent and kept for as long as the same
+ *  operation (same op and args) is sent again without success, so a retry is the same operation. */
+export function useOp(slug: string) {
+  const client = useQueryClient();
+  const pending = useRef<{ key: string; id: string } | null>(null);
+  return useMutation<Submitted | null, ApiError, OneOp>({
+    mutationFn: ({ op, args }) => {
+      const key = JSON.stringify([op, args]);
+      if (pending.current === null || pending.current.key !== key) pending.current = { key, id: opId() };
+      return sendJson("POST", `/api/v1/libraries/${enc(slug)}/ops`, { op_id: pending.current.id, op, args }, submitted);
+    },
+    onSuccess: () => {
+      pending.current = null;
+      return refreshAfterChange(client, slug);
+    },
+  });
 }

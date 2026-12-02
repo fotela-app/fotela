@@ -45,7 +45,7 @@ pub use import::{FileOutcome, ImportReport, Skipped, UnitFile};
 pub use instance::{Instance, LibraryStatus, Status};
 pub use lease::LeaseHandle;
 pub use merge::{MergePair, MergeReport, Merged};
-pub use ops::{GroupItem, ItemResult, Submitted};
+pub use ops::{Batched, GroupItem, ItemResult, MAX_BATCH, Submitted};
 pub use pair::{PairReport, PairSkipped};
 pub use rebuild::RebuildReport;
 pub use reextract::{Held, ReextractReport};
@@ -53,8 +53,8 @@ pub use repair::AdoptReport;
 pub use scan::{ORIGINAL_MISSING, ScanOptions, ScanReport};
 pub use verify::{Issue, VerifyOptions, VerifyReport};
 pub use view::{
-    HashReport, LibrarySummary, MAX_PAGE, Original, Thumb, ThumbSize, TimelineItem, TimelinePage, Viewer, heif_decoder,
-    raw_helper, video_decoder,
+    AlbumSummary, Collection, HashReport, LibrarySummary, MAX_PAGE, Original, TagSummary, Thumb, ThumbSize, TimelineItem,
+    TimelinePage, Viewer, heif_decoder, raw_helper, video_decoder,
 };
 pub use writer::Writer;
 

@@ -15,14 +15,15 @@ mod dump;
 mod feed;
 mod query;
 
-pub use apply::{Applied, apply_record, parse_field_value, prune_ops, validate_op};
+pub use apply::{Applied, apply_record, missing_assets, parse_field_value, prune_ops, validate_op};
 pub use detail::{DetailFile, DetailRow, asset_detail};
 pub use dump::dump;
 pub use feed::{Change, ChangeKind, album, can_continue, changes_after, feed_head, newest_open, open_feed};
 pub use query::{
-    AssetValues, Expired, MonthCount, MonthCursor, NamedBlob, PrimaryBlob, TaggedAsset, TimelineCursor, TimelineRow, TrashCursor,
-    TrashRow, asset_has_tag, asset_library, asset_values, assets_tagged, blob_at, expired, month, months, primary_blob,
-    primary_blobs_named, purged_hashes, timeline, timeline_counts, trash, trash_count, trashed_among, trashed_with,
+    AlbumRow, AssetValues, Collection, CollectionCursor, Expired, MonthCount, MonthCursor, NamedBlob, PrimaryBlob, TagCount,
+    TaggedAsset, TimelineCursor, TimelineRow, TrashCursor, TrashRow, albums, asset_has_tag, asset_library, asset_values,
+    assets_tagged, blob_at, collection, collection_ids, expired, has_album, month, months, primary_blob, primary_blobs_named,
+    purged_hashes, tags, timeline, timeline_counts, trash, trash_count, trashed_among, trashed_with,
 };
 
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
@@ -30,7 +31,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
 /// Bump on any schema change. A mismatch means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 7;
+pub const SCHEMA_VERSION: i32 = 8;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {

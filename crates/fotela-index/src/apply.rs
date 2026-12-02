@@ -80,6 +80,18 @@ fn album_exists(conn: &Connection, lib: &LibraryId, id: &str) -> Result<bool> {
         .exists(params![id, lib.as_str()])?)
 }
 
+/// The ids among `ids` that denote no asset of this library, in the order
+/// given. An id merged into another (an alias) denotes that one: it is present.
+pub fn missing_assets(conn: &Connection, lib: &LibraryId, ids: &[String]) -> Result<Vec<String>> {
+    let mut missing = Vec::new();
+    for id in ids {
+        if existing_asset(conn, lib, id)?.is_none() {
+            missing.push(id.clone());
+        }
+    }
+    Ok(missing)
+}
+
 /// Would a live submission of `op` make sense right now? Replay is lenient
 /// (it skips what it cannot apply); the live path refuses up front so that
 /// the journal does not collect operations that never did anything.

@@ -45,12 +45,20 @@ use tokio::sync::Semaphore;
 
 /// The page's own addresses: its router decides in the browser what each of
 /// them shows, so all are answered with the one document.
-const PAGE_PATHS: [&str; 10] = [
+const PAGE_PATHS: [&str; 18] = [
     "/",
     "/login",
     "/more",
     "/photos/{slug}",
     "/photos/{slug}/{asset_id}",
+    "/favorites/{slug}",
+    "/favorites/{slug}/{asset_id}",
+    "/tags/{slug}",
+    "/tag/{slug}",
+    "/tag/{slug}/{asset_id}",
+    "/albums/{slug}",
+    "/albums/{slug}/{album_id}",
+    "/albums/{slug}/{album_id}/{asset_id}",
     "/no-date/{slug}",
     "/no-date/{slug}/{asset_id}",
     "/trash/{slug}",
@@ -173,7 +181,7 @@ async fn supported() -> Response {
         Json(serde_json::json!({
             "versions": [1],
             "limits": { "timeline": max, "changes": max },
-            "features": ["timeline", "ops", "uploads", "assets", "changes", "months"],
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections"],
         })),
     )
         .into_response()
@@ -435,6 +443,24 @@ async fn submit_op(
     let result = tokio::task::spawn_blocking(move || writer.submit(&slug, op, Some(&op_id), &actor)).await;
     match result {
         Ok(Ok(submitted)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(submitted)).into_response()),
+        Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message)),
+        Ok(Err(e)) => Err(fail_stop(&app, &e)),
+        Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
+    }
+}
+
+async fn submit_batch(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    Path(slug): Path<String>,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m))?;
+    let writer = app.writer.clone();
+    let actor = identity.actor();
+    let result = tokio::task::spawn_blocking(move || writer.run(move |inst| inst.submit_batch(&slug, op, &op_id, &actor))).await;
+    match result {
+        Ok(Ok(batched)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(batched)).into_response()),
         Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message)),
         Ok(Err(e)) => Err(fail_stop(&app, &e)),
         Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
@@ -830,6 +856,21 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         ),
         entry("GET", "/api/v1/libraries/{slug}/trash", Reader(Slug), get(interface::trash)),
         entry("POST", "/api/v1/libraries/{slug}/ops", Writer(Slug), post(submit_op)),
+        entry("POST", "/api/v1/libraries/{slug}/batch", Writer(Slug), post(submit_batch)),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/assets",
+            Reader(Slug),
+            get(interface::collection),
+        ),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/assets/ids",
+            Reader(Slug),
+            get(interface::collection_ids),
+        ),
+        entry("GET", "/api/v1/libraries/{slug}/albums", Reader(Slug), get(interface::albums)),
+        entry("GET", "/api/v1/libraries/{slug}/tags", Reader(Slug), get(interface::tags)),
         entry("GET", "/api/v1/assets/{asset_id}", Reader(Asset), get(interface::asset)),
         entry(
             "GET",
@@ -1816,7 +1857,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 47 * 4 + 47 * 3);
+        assert_eq!(cases, 60 * 4 + 60 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -1896,7 +1937,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (15, 2));
+        assert_eq!((changes, for_devices), (16, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2020,6 +2061,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 47);
+        assert_eq!(listed.len(), 60);
     }
 }

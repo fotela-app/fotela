@@ -125,3 +125,36 @@ export function TrashIcon({ size = 20 }: { size?: number }) {
     </Icon>
   );
 }
+
+export function HeartIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M10 16.5S3.5 12.6 3.5 8A3.3 3.3 0 0110 6.6 3.3 3.3 0 0116.5 8c0 4.6-6.5 8.5-6.5 8.5z" />
+    </Icon>
+  );
+}
+
+export function TagIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M3.5 3.5h6l7 7-6 6-7-7zM7 7v.1" />
+    </Icon>
+  );
+}
+
+export function AlbumIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <rect x="3" y="5.5" width="14" height="11" rx="1.5" />
+      <path d="M5.5 3.5h9M3 13l4-3 3 2.5 3-2 4 3" />
+    </Icon>
+  );
+}
+
+export function AddIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M10 4v12M4 10h12" />
+    </Icon>
+  );
+}

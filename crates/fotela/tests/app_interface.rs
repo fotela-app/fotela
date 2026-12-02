@@ -115,7 +115,7 @@ fn what_is_supported_is_said_without_logging_in() {
         json!({
             "versions": [1],
             "limits": { "timeline": 500, "changes": 500 },
-            "features": ["timeline", "ops", "uploads", "assets", "changes", "months"],
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections"],
         })
     );
     assert_eq!(reply.header("cache-control"), Some("no-store"));
@@ -826,9 +826,9 @@ fn version_1_answers_have_exactly_these_fields() {
          files[].mime: string; files[].name: string; files[].role: string; files[].size: number; id: string; \
          imported_at: string; live_video: bool; mime: string; name: string; sort_ts: number; tags: array; thumb: bool; \
          version: string";
-    const VIDEO: &str = "albums: array; duration_ms: number; favorite: bool; files: array; files[].content_hash: string; \
+    const VIDEO: &str = "albums: array; albums[]: string; duration_ms: number; favorite: bool; files: array; files[].content_hash: string; \
          files[].mime: string; files[].name: string; files[].role: string; files[].size: number; id: string; \
-         imported_at: string; mime: string; name: string; sort_ts: number; tags: array; thumb: bool; version: string";
+         imported_at: string; mime: string; name: string; sort_ts: number; tags: array; tags[]: string; thumb: bool; version: string";
     const ACCOUNT: &str = "account.account_id: string; account.login: string; account.name: string; account.role: string";
     let undated = get("/api/v1/libraries/family/timeline?undated=1");
     let video = undated["items"]
@@ -840,6 +840,10 @@ fn version_1_answers_have_exactly_these_fields() {
         .as_str()
         .unwrap()
         .to_owned();
+    record("album.create", json!({ "album_id": "A3", "title": "Three" }));
+    record("album.add", json!({ "album_id": "A3", "assets": [video] }));
+    record("tag.add", json!({ "assets": [video], "tag": "Shore" }));
+    record("favorite.set", json!({ "assets": [video], "value": true }));
     let months = get("/api/v1/libraries/family/months");
     let answers = [
         (
@@ -882,7 +886,7 @@ fn version_1_answers_have_exactly_these_fields() {
         (
             "the trash",
             get("/api/v1/libraries/family/trash"),
-            "items: array; items[].aspect: number; items[].captured: string; items[].id: string; items[].kept_until: string; items[].mime: string; \
+            "items: array; items[].aspect: number; items[].captured: string; items[].favorite: bool; items[].id: string; items[].kept_until: string; items[].mime: string; \
              items[].name: string; items[].thumb: bool; items[].trashed_at: string; items[].version: string; more: bool"
                 .to_owned(),
         ),
@@ -891,6 +895,35 @@ fn version_1_answers_have_exactly_these_fields() {
             "a page of a timeline",
             get("/api/v1/libraries/family/timeline?limit=2"),
             format!("{}; more: bool; next: string", ITEM.replace("items[].aspect: number; ", "")),
+        ),
+        (
+            "the albums",
+            get("/api/v1/libraries/family/albums"),
+            "albums: array; albums[].album_id: string; albums[].count: number; albums[].cover.duration_ms: number; \
+             albums[].cover.favorite: bool; albums[].cover.id: string; albums[].cover.mime: string; \
+             albums[].cover.name: string; albums[].cover.thumb: bool; albums[].cover.version: string; \
+             albums[].title: string"
+                .to_owned(),
+        ),
+        (
+            "the tags",
+            get("/api/v1/libraries/family/tags"),
+            "tags: array; tags[].count: number; tags[].name: string".to_owned(),
+        ),
+        (
+            "a page of an album",
+            get("/api/v1/libraries/family/assets?album=A3"),
+            format!("{}; more: bool", UNDATED.replace("items[].id: string;", "items[].favorite: bool; items[].id: string;")),
+        ),
+        (
+            "a page of the favourites",
+            get("/api/v1/libraries/family/assets?favorite=1"),
+            format!("{}; more: bool", UNDATED.replace("items[].id: string;", "items[].favorite: bool; items[].id: string;")),
+        ),
+        (
+            "the ids of an album",
+            get("/api/v1/libraries/family/assets/ids?album=A3"),
+            "ids: array; ids[]: string".to_owned(),
         ),
         ("an operation", recorded, "duplicate: bool; op_id: string; seq: number".to_owned()),
         ("an asset", get(&format!("/api/v1/assets/{full}")), FULL.to_owned()),
@@ -1164,5 +1197,105 @@ fn guesses_at_the_session_slow_the_device_login() {
     }
     for path in ["/api/v1/session", "/api/v1/devices"] {
         assert_eq!(guess(path, BEN), 429, "{path}, with the right password");
+    }
+}
+
+/// Every id of `path`'s pages, read `limit` at a time.
+fn every_page(server: &Server, c: &[(&str, &str)], path: &str, limit: usize) -> Vec<String> {
+    let mut read = Vec::new();
+    let mut after = String::new();
+    loop {
+        let reply = server.request(&format!("{path}&limit={limit}{after}"), c);
+        assert_eq!(reply.status, 200, "{path}: {}", text(&reply));
+        let page = reply.json();
+        let items = page["items"].as_array().unwrap();
+        assert!(items.len() <= limit);
+        read.extend(items.iter().map(|i| i["id"].as_str().unwrap().to_owned()));
+        match page["next"].as_str() {
+            Some(next) => {
+                assert_eq!(page["more"], true);
+                after = format!("&after={next}");
+            }
+            None => {
+                assert_eq!(page["more"], false);
+                return read;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_collection_is_read_in_pages_and_its_ids_agree() {
+    let cli = family();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let c = with(&people.ben);
+    let ids_of = |path: &str| -> Vec<String> {
+        server.request(path, &c).json()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let dated = ids_of("/api/v1/libraries/family/timeline");
+    let undated = ids_of("/api/v1/libraries/family/timeline?undated=1");
+    assert!(dated.len() >= 3 && undated.len() >= 2, "{dated:?} {undated:?}");
+    let chosen: Vec<String> = dated[..3].iter().chain(undated[..2].iter()).cloned().collect();
+    for (n, (name, args)) in [
+        ("album.create", json!({ "album_id": "A1", "title": "Mixed" })),
+        ("album.add", json!({ "album_id": "A1", "assets": chosen })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = json!({ "op_id": format!("01JDXM000000000000000000{n:02}"), "op": name, "args": args });
+        let reply = server.post("/api/v1/libraries/family/ops", &body.to_string(), &c);
+        assert_eq!(reply.status, 200, "{name}: {}", text(&reply));
+    }
+    let paged = every_page(&server, &c, "/api/v1/libraries/family/assets?album=A1", 2);
+    assert_eq!(paged.len(), 5);
+    let listed = server.request("/api/v1/libraries/family/assets/ids?album=A1", &c);
+    assert_eq!(listed.status, 200, "{}", text(&listed));
+    assert_eq!(listed.header("cache-control"), Some("no-store"));
+    let listed: Vec<String> = listed.json()["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(listed, paged);
+    let mut sorted = paged.clone();
+    sorted.sort();
+    let mut expected = chosen;
+    expected.sort();
+    assert_eq!(sorted, expected);
+    let undated_page = every_page(&server, &c, "/api/v1/libraries/family/assets?undated=1", 1);
+    assert_eq!(undated_page.len(), undated.len());
+}
+
+#[test]
+fn a_collection_needs_exactly_one_filter() {
+    let cli = family();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let c = with(&people.ben);
+    for query in ["", "?album=A1&tag=x", "?favorite=1&undated=1", "?favorite=2", "?undated=yes"] {
+        for route in ["assets", "assets/ids"] {
+            let path = format!("/api/v1/libraries/family/{route}{query}");
+            let reply = server.request(&path, &c);
+            assert_eq!(reply.status, 400, "{path}: {}", text(&reply));
+        }
+    }
+    for route in ["assets", "assets/ids"] {
+        let path = format!("/api/v1/libraries/family/{route}?album=nosuch");
+        let reply = server.request(&path, &c);
+        assert_eq!(reply.status, 404, "{path}: {}", text(&reply));
+        let path = format!("/api/v1/libraries/family/{route}?tag=nobody%20has%20this");
+        let reply = server.request(&path, &c);
+        assert_eq!(reply.status, 200, "{path}: {}", text(&reply));
+        let answer = reply.json();
+        let empty = answer.get("items").or(answer.get("ids")).unwrap();
+        assert_eq!(empty, &json!([]), "{path}");
     }
 }

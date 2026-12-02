@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { move, page } from "./keys";
+import { move, page, selectionKey } from "./keys";
 
 const cell = (id: string, x: number, width = 100) => ({ id, x, width });
 // Three bands: of three cells, of one wide cell, of two.
@@ -65,5 +65,45 @@ describe("the keys of the grid", () => {
     const tall = rows.map((row) => ({ ...row, height: 100 }));
     expect(page(tall, "a", "PageUp", 150)).toEqual({ edge: "up" });
     expect(page(tall, "e", "PageDown", 150)).toEqual({ edge: "down" });
+  });
+});
+
+describe("selectionKey", () => {
+  const key = (k: string, mods: Partial<{ shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean }> = {}) => ({
+    key: k,
+    shiftKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    ...mods,
+  });
+
+  it("toggles with x in either case", () => {
+    expect(selectionKey(key("x"), false)).toBe("toggle");
+    expect(selectionKey(key("X", { shiftKey: true }), false)).toBe("toggle");
+    expect(selectionKey(key("X"), false)).toBe("toggle");
+  });
+
+  it("toggles with Space only while something is selected", () => {
+    expect(selectionKey(key(" "), true)).toBe("toggle");
+    expect(selectionKey(key(" "), false)).toBeNull();
+  });
+
+  it("extends with Shift and a moving key", () => {
+    expect(selectionKey(key("ArrowDown", { shiftKey: true }), false)).toBe("extend");
+    expect(selectionKey(key("PageUp", { shiftKey: true }), false)).toBe("extend");
+    expect(selectionKey(key("End", { shiftKey: true }), true)).toBe("extend");
+  });
+
+  it("selects all with Ctrl+A or Cmd+A", () => {
+    expect(selectionKey(key("a", { ctrlKey: true }), false)).toBe("all");
+    expect(selectionKey(key("a", { metaKey: true }), false)).toBe("all");
+  });
+
+  it("answers null with Alt and for keys that are not the selection's", () => {
+    expect(selectionKey(key("x", { altKey: true }), false)).toBeNull();
+    expect(selectionKey(key("Enter", { shiftKey: true }), false)).toBeNull();
+    expect(selectionKey(key("Enter"), true)).toBeNull();
+    expect(selectionKey(key("ArrowDown"), true)).toBeNull();
   });
 });

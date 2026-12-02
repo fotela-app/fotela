@@ -110,6 +110,7 @@ const itemFields = {
   "duration_ms?": num,
   "name?": str,
   "live_video?": bool,
+  "favorite?": bool,
 } as const;
 
 export const item = object(itemFields);
@@ -131,8 +132,20 @@ export type TrashPage = Infer<typeof trashPage>;
 export const submitted = object({ seq: num, op_id: str, duplicate: bool });
 export type Submitted = Infer<typeof submitted>;
 
+const { "favorite?": _optionalFavorite, ...assetItemFields } = itemFields;
+
+export const album = object({ album_id: str, title: str, count: num, "cover?": item });
+export type Album = Infer<typeof album>;
+export const albums = object({ albums: list(album) });
+export const tagCount = object({ name: str, count: num });
+export type TagCount = Infer<typeof tagCount>;
+export const tags = object({ tags: list(tagCount) });
+export const ids = object({ ids: list(str) });
+export const batched = object({ op_id: str, "seq?": num, duplicate: bool, left_out: list(str) });
+export type Batched = Infer<typeof batched>;
+
 export const asset = object({
-  ...itemFields,
+  ...assetItemFields,
   sort_ts: num,
   imported_at: str,
   favorite: bool,

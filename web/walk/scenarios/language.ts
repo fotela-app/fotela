@@ -154,7 +154,8 @@ const viewing = (name: string, wait: (page: RecordingPage) => Promise<void>): Sc
     await page.goto(`${world.origin}${world.address[name]}`);
     await page.locator(DIALOG).waitFor();
     await wait(page);
-    const toggle = page.locator(`${DIALOG} button[aria-pressed]`);
+    // The details toggle is the header's first pressed-or-not button; Favourite (web-organise) follows it.
+    const toggle = page.locator(`${DIALOG} button[aria-pressed]`).first();
     if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
     await page.locator(`${DIALOG} aside dl`).waitFor();
   },

@@ -16,7 +16,7 @@ export PATH="$HOME/.cargo/bin:$PATH"     # cargo is not on the default PATH on t
 
 (cd web && npm ci --ignore-scripts && npm run build)                # the page (Node 24); without it cargo builds a stand-in page
 cargo build --release
-cargo test --workspace                                              # 1357 tests, a few minutes with restic
+cargo test --workspace                                              # 1382 tests, a few minutes with restic
 cargo test -p fotela-core --test view                               # one integration test file
 cargo test -p fotela-core --test view thumbnails_come_out_upright   # one test by name
 cargo test -p fotela-media heif -- --nocapture                      # unit tests of one module
@@ -49,7 +49,7 @@ npm run check          # types, lint, no string outside the catalogue; check:fil
 npm test               # vitest; npx vitest run src/screens/Viewer.test.tsx for one file
 npm run licences       # every package: what ships keeps to deny.toml, build tools to a list of their own
 npm run build          # into web/dist/page, which cargo embeds: build fotela again after it
-node walk/run.ts --bin ../target/debug/fotela --channel chrome [--only viewer|trash|backup|login|accounts|zones|devices|app|language|layout|contract]   # a real browser on the real binary, about 4 min
+node walk/run.ts --bin ../target/debug/fotela --channel chrome [--only viewer|trash|organise|backup|login|accounts|zones|devices|app|language|layout|contract]   # a real browser on the real binary, about 4 min
 FOTELA_REQUIRE_WEB=1 cargo build                       # fails when the page was not built (releases, CI)
 FOTELA_TEST_WEB=works cargo test -p fotela --test page # fails when the stand-in is embedded; without it those tests say NOT TESTED
 ```
@@ -58,7 +58,7 @@ Running the program (every command, the data-directory variables `FOTELA_CACHE`,
 
 ## Architecture in brief
 
-Two things are the truth: the originals (`originals/<slug>/YYYY/MM/<time>-<hash8>.<ext>`) and the files under `meta/<slug>/` (one JSON sidecar per asset, written by the importer; and the journal, append-only JSON Lines in sealed segments chained by hash, holding everything a person decides). `db/index.db` (SQLite) and `derived/` (thumbnails) are caches: the index is a deterministic function of sidecars + journal, has no migrations (a schema change bumps `SCHEMA_VERSION`, now 7, and rebuilds) and can be deleted.
+Two things are the truth: the originals (`originals/<slug>/YYYY/MM/<time>-<hash8>.<ext>`) and the files under `meta/<slug>/` (one JSON sidecar per asset, written by the importer; and the journal, append-only JSON Lines in sealed segments chained by hash, holding everything a person decides). `db/index.db` (SQLite) and `derived/` (thumbnails) are caches: the index is a deterministic function of sidecars + journal, has no migrations (a schema change bumps `SCHEMA_VERSION`, now 8, and rebuilds) and can be deleted.
 
 Layers: `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `fotela-index` ← `fotela-core` ← `fotela` (CLI and HTTP). `fotela-raw` is a separate program, the only crate that may depend on the LGPL `rawler`. Code above `fotela-store` never sees a path inside the data directory, only opaque `Locator`s and `SidecarKey`s. A sidecar becomes rows only through `fotela_index::put_sidecar` and a journal record only through `fotela_index::apply_record` (the `equivalence` test holds live index == rebuilt index). Import writes in a fixed order: content flushed in staging → renamed into place → sidecar (the commit point) → index; `crates/fotela/tests/crash.rs` kills the real binary at each failpoint. `serve` holds the data directory alone and hands its `Instance` to one writer thread (`fotela-core/src/writer.rs`); reads go through `Viewer`. The decoders (HEIC, video, DNG) and restic are separate programs that ship beside the executable; each decoder is used only after it decodes an embedded known file correctly.
 

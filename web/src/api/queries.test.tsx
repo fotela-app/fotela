@@ -6,14 +6,17 @@ import { ApiError, getJson } from "./client.ts";
 import { asset, devices } from "./shapes.ts";
 import {
   createQueryClient,
+  filterQuery,
   listenForFocus,
   useApplyZone,
+  useCollection,
   useLibraries,
   useLogIn,
   useLoggedOut,
   useMonth,
   useMonths,
   useMoveToTrash,
+  useOp,
   useRestore,
   useSession,
   useSetUp,
@@ -363,5 +366,64 @@ describe("the months", () => {
     for (const key of [["months"], ["month", "2024-10"], ["month", "2024-09"]]) {
       expect(client.getQueryState(["timeline", "family", ...key])?.isInvalidated).toBe(true);
     }
+  });
+});
+
+describe("the organising queries", () => {
+  it("encodes a tag with a slash and a percent sign in the query string", () => {
+    expect(filterQuery({ tag: "a/b%c" })).toBe("tag=a%2Fb%25c");
+    expect(filterQuery({ album: "A1" })).toBe("album=A1");
+    expect(filterQuery({ favorite: true })).toBe("favorite=1");
+    expect(filterQuery({ undated: true })).toBe("undated=1");
+  });
+
+  it("asks for an album with limit=240 and then after the next", async () => {
+    const calls = serve((path) =>
+      path.includes("after=")
+        ? json({ items: [], more: false })
+        : json({ items: [{ id: "a", mime: "image/jpeg", version: "v", thumb: true }], more: true, next: "n/1" }),
+    );
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useCollection("main", { album: "A1" }), { wrapper });
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    expect(calls).toEqual([
+      "GET /api/v1/libraries/main/assets?album=A1&limit=240",
+      "GET /api/v1/libraries/main/assets?album=A1&limit=240&after=n%2F1",
+    ]);
+  });
+
+  it("sends the same op_id when the same operation is retried and a new one after a success", async () => {
+    const seen: string[] = [];
+    let fail = true;
+    serve((path, init) => {
+      if (path.endsWith("/ops")) {
+        seen.push(JSON.parse(init.body as string).op_id);
+        if (fail) return json({ error: "x" }, 503);
+        return json({ seq: 1, op_id: seen[seen.length - 1], duplicate: false });
+      }
+      return json({});
+    });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useOp("main"), { wrapper });
+    const one = { op: "favorite.set", args: { value: true, assets: ["a"] } };
+    await act(async () => {
+      await result.current.mutateAsync(one).catch(() => {});
+    });
+    await act(async () => {
+      await result.current.mutateAsync(one).catch(() => {});
+    });
+    expect(seen[1]).toBe(seen[0]);
+    fail = false;
+    await act(async () => {
+      await result.current.mutateAsync(one);
+    });
+    expect(seen[2]).toBe(seen[0]);
+    await act(async () => {
+      await result.current.mutateAsync(one);
+    });
+    expect(seen[3]).not.toBe(seen[0]);
   });
 });

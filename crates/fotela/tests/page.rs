@@ -63,12 +63,17 @@ fn assets(html: &str) -> Vec<String> {
 /// The addresses of the page, each with a library and an asset that exist, and with ones that do not.
 fn addresses(asset: &str) -> Vec<String> {
     let mut all = Vec::new();
-    for (slug, id, section) in [("family", asset, "account"), ("nosuch", GHOST, "nosuch")] {
+    // The page answers an album's address whatever the album: no album is made here.
+    for (slug, id, section, album) in [
+        ("family", asset, "account", "01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+        ("nosuch", GHOST, "nosuch", GHOST),
+    ] {
         for pattern in patterns() {
             let path = pattern
                 .replace("{slug}", slug)
                 .replace("{asset_id}", id)
-                .replace("{section}", section);
+                .replace("{section}", section)
+                .replace("{album_id}", album);
             assert!(!path.contains('{'), "{pattern}: a placeholder is left");
             all.push(path);
         }

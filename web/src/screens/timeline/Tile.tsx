@@ -1,7 +1,9 @@
 import { Link } from "@tanstack/react-router";
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
 import type { Item } from "../../api/shapes";
 import { formatDuration, formatMoment, t } from "../../i18n";
+import { selection, useIsSelected } from "../../organise/selection";
+import { CheckIcon } from "../../ui";
 import { typeLabel } from "./groups";
 import { layoutDays, optionsFor } from "./layout";
 
@@ -18,6 +20,18 @@ const badge = "absolute rounded bg-badge px-1.5 text-xs text-on-badge";
 const ring = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
 const tile = `relative block aspect-square scroll-mt-28 scroll-mb-20 overflow-hidden bg-tile ${ring}`;
 const placed = `absolute block scroll-mt-28 scroll-mb-20 overflow-hidden bg-tile ${ring}`;
+// A selectable tile: the wrapper is placed and holds the link, which fills it, and the check beside it.
+const filling = `absolute inset-0 block scroll-mt-28 scroll-mb-20 select-none [-webkit-touch-callout:none] ${ring}`;
+
+/** A touch held this long picks the tile; moving further than this many px first is scrolling. */
+const HOLD_MS = 500;
+const HOLD_MOVE = 10;
+
+/** Is anything selected? A boolean, so that a toggle re-renders only the tile it changes, not every tile. */
+const anySelected = () => selection.count() > 0;
+
+/** An address of the router given at run time: a collection's grid, or its viewer. */
+export type Address = { to: string; params: Record<string, string>; search?: Record<string, string> };
 
 /** Where a tile is inside its band, in px. */
 export type Box = { x: number; y: number; width: number; height: number };
@@ -26,6 +40,10 @@ export type Box = { x: number; y: number; width: number; height: number };
  * One picture or clip of the timeline: a link that opens it in the viewer. With `box` it is placed
  * there; the picture covers the box and never changes its size. `tabIndex` is 0 for the one tile of the grid
  * that Tab stops at (the others are reached with the arrow keys), -1 for the rest.
+ *
+ * With `selectable` the link and a check are siblings in a wrapper placed with the box: while anything is
+ * selected, a click (without Ctrl/Cmd) picks the tile instead of opening it, and so does a long press on touch.
+ * A key the grid answers by opening the tile marks the link with `data-open` before clicking it.
  */
 export function Tile({
   item,
@@ -33,20 +51,44 @@ export function Tile({
   undated,
   box,
   tabIndex,
+  selectable = false,
+  onPick,
+  link,
 }: {
   item: Item;
   slug: string;
   undated: boolean;
   box?: Box;
   tabIndex?: 0 | -1;
+  /** The scope is a writer's: the tile has a check and can be picked. */
+  selectable?: boolean;
+  /** What a pick means is the grid's to say. */
+  onPick?: (id: string, how: { shift: boolean }) => void;
+  /** Where the tile opens the viewer, instead of the timeline's or the no-date address (a collection's). */
+  link?: Address;
 }) {
   // The version of the picture that failed: another version is another try.
   const [failed, setFailed] = useState<string | null>(null);
+  const selected = useIsSelected(item.id);
+  const selecting = useSyncExternalStore(selection.subscribe, anySelected);
+  const opener = useRef<HTMLAnchorElement>(null);
+  // A touch held down: its timer and where it started.
+  const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
+  // A long press picked the tile: the click that ends the touch must not open it.
+  const swallow = useRef(false);
+  useEffect(
+    () => () => {
+      if (hold.current !== null) clearTimeout(hold.current.timer);
+    },
+    [],
+  );
   const label = typeLabel(item);
   const type = label ?? t("timeline.video");
   const moment = item.captured === undefined ? null : formatMoment(item.captured);
   const when = moment ?? item.name ?? "";
-  const name = when ? t("timeline.tile", { type, when }) : type;
+  const own = when ? t("timeline.tile", { type, when }) : type;
+  const name = item.favorite ? `${own}${t("timeline.favouriteSuffix")}` : own;
+  const shrink = selectable ? ` transition-transform motion-reduce:transition-none${selected ? " scale-[0.88]" : ""}` : "";
   const inside = (
     <>
       {item.thumb && failed !== item.version ? (
@@ -56,7 +98,7 @@ export function Tile({
           alt=""
           src={`/t/${item.id}/256?v=${item.version}`}
           onError={() => setFailed(item.version)}
-          className="absolute inset-0 size-full object-cover"
+          className={`absolute inset-0 size-full object-cover${shrink}`}
         />
       ) : (
         <span className="absolute inset-0 flex min-w-0 flex-col items-center justify-center gap-1 p-1 text-center text-xs text-muted">
@@ -71,40 +113,120 @@ export function Tile({
           <span data-format>{formatDuration(item.duration_ms)}</span>
         </span>
       ) : null}
-      {item.live_video ? <span className={`${badge} top-1 left-1`}>{t("timeline.live")}</span> : null}
+      {item.live_video ? <span className={`${badge} top-1 right-1`}>{t("timeline.live")}</span> : null}
+      {item.favorite ? (
+        <svg
+          role="img"
+          aria-label={t("timeline.favourite")}
+          viewBox="0 0 18 18"
+          width={18}
+          height={18}
+          fill="white"
+          className="pointer-events-none absolute bottom-1 left-1"
+        >
+          <path d="M9 15.5S2.5 11.6 2.5 7.2A3.4 3.4 0 0 1 9 5.6a3.4 3.4 0 0 1 6.5 1.6c0 4.4-6.5 8.3-6.5 8.3z" />
+        </svg>
+      ) : null}
     </>
   );
-  const className = box === undefined ? tile : placed;
+  const className = selectable ? filling : box === undefined ? tile : placed;
   const style = box === undefined ? undefined : { left: box.x, top: box.y, width: box.width, height: box.height };
-  return undated ? (
-    <Link
-      to="/no-date/$slug/$assetId"
-      params={{ slug, assetId: item.id }}
-      resetScroll={false}
-      state={{ fromTimeline: true }}
-      data-asset={item.id}
-      tabIndex={tabIndex}
-      aria-label={name}
-      className={className}
-      style={style}
-    >
+
+  const onClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!selectable) return;
+    // Enter, and Space with nothing selected, open the viewer whatever is selected.
+    if (event.currentTarget.dataset["open"] !== undefined) {
+      delete event.currentTarget.dataset["open"];
+      return;
+    }
+    if (swallow.current) {
+      swallow.current = false;
+      event.preventDefault();
+      return;
+    }
+    // Ctrl/Cmd-click still opens a new tab.
+    if (selecting && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      onPick?.(item.id, { shift: event.shiftKey });
+    }
+  };
+  const stopHold = () => {
+    if (hold.current !== null) clearTimeout(hold.current.timer);
+    hold.current = null;
+  };
+  const onPointerDown = (event: PointerEvent<HTMLAnchorElement>) => {
+    // A press that follows a long press with no click after it is a new press.
+    swallow.current = false;
+    if (!selectable || event.pointerType !== "touch") return;
+    stopHold();
+    const timer = setTimeout(() => {
+      hold.current = null;
+      swallow.current = true;
+      onPick?.(item.id, { shift: false });
+    }, HOLD_MS);
+    hold.current = { timer, x: event.clientX, y: event.clientY };
+  };
+  const onPointerMove = (event: PointerEvent<HTMLAnchorElement>) => {
+    const from = hold.current;
+    if (from !== null && Math.hypot(event.clientX - from.x, event.clientY - from.y) > HOLD_MOVE) stopHold();
+  };
+  // Android opens the link's menu on a long press: not while a touch is held or has just picked.
+  const onContextMenu = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (selectable && (hold.current !== null || swallow.current)) event.preventDefault();
+  };
+  const common = {
+    ref: opener,
+    resetScroll: false,
+    state: { fromTimeline: true },
+    "data-asset": item.id,
+    tabIndex,
+    "aria-label": name,
+    className,
+    style: selectable ? undefined : style,
+    onClick,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp: stopHold,
+    onPointerCancel: stopHold,
+    onContextMenu,
+  } as const;
+  const linked = link ? (
+    <Link to={link.to} params={link.params} {...(link.search ? { search: link.search } : {})} {...common}>
+      {inside}
+    </Link>
+  ) : undated ? (
+    <Link to="/no-date/$slug/$assetId" params={{ slug, assetId: item.id }} {...common}>
       {inside}
     </Link>
   ) : (
-    <Link
-      to="/photos/$slug/$assetId"
-      params={{ slug, assetId: item.id }}
-      search={true}
-      resetScroll={false}
-      state={{ fromTimeline: true }}
-      data-asset={item.id}
-      tabIndex={tabIndex}
-      aria-label={name}
-      className={className}
-      style={style}
-    >
+    <Link to="/photos/$slug/$assetId" params={{ slug, assetId: item.id }} search={true} {...common}>
       {inside}
     </Link>
+  );
+  if (!selectable) return linked;
+  const wrapper = `group ${box === undefined ? "relative aspect-square" : "absolute"} overflow-hidden ${selected ? "bg-tint" : "bg-tile"}`;
+  return (
+    <div className={wrapper} style={style}>
+      {linked}
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-pressed={selected}
+        aria-label={t("timeline.select", { name: own })}
+        onClick={(event) => {
+          // The keys of the grid answer the tile focused, which a click on the check would otherwise leave.
+          opener.current?.focus({ preventScroll: true });
+          onPick?.(item.id, { shift: event.shiftKey });
+        }}
+        className={`absolute top-0 left-0 flex size-11 items-center justify-center ${selecting ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
+      >
+        <span
+          className={`flex size-6 items-center justify-center rounded-full border-2 border-white ${selected ? "bg-accent text-white" : "bg-black/30"}`}
+        >
+          {selected ? <CheckIcon size={14} /> : null}
+        </span>
+      </button>
+    </div>
   );
 }
 

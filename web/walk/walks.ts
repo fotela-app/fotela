@@ -16,6 +16,7 @@ import { devices } from "./scenarios/devices.ts";
 import { language } from "./scenarios/language.ts";
 import { layout } from "./scenarios/layout.ts";
 import { login } from "./scenarios/login.ts";
+import { organise } from "./scenarios/organise.ts";
 import { timeline } from "./scenarios/timeline.ts";
 import { trash } from "./scenarios/trash.ts";
 import { viewer } from "./scenarios/viewer.ts";
@@ -328,6 +329,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["language", language],
   ["layout", layout],
   ["timeline", timeline],
+  ["organise", organise],
 ];
 
 export const walks: Walk[] = groups.map(([name, run]) => ({

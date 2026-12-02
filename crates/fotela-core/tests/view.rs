@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use fotela_core::{Error, Instance, ThumbSize, Viewer};
+use fotela_core::{Collection, Error, Instance, ThumbSize, Viewer};
 use fotela_media::testkit::{JpegSpec, photo_jpeg, picture_png};
 use std::fs;
 use std::path::Path;
@@ -770,5 +770,174 @@ fn the_viewer_has_no_library_for_an_id_it_does_not_know() {
     let v = viewer(&sb);
     for id in ["01JNOTANASSET000000000000", "", "../meta"] {
         assert_eq!(v.library_of(id).unwrap(), None, "{id:?}");
+    }
+}
+
+fn record(sb: &Sandbox, name: &str, json: serde_json::Value) {
+    let op = fotela_protocol::Op::parse(name, &json).unwrap().unwrap();
+    sb.open().submit("family", op, None, "user:test").unwrap();
+}
+
+/// Ids of 3 dated and the 2 undated assets, undated last.
+fn some_ids(sb: &Sandbox) -> (Vec<String>, Vec<String>) {
+    let v = viewer(sb);
+    let dated = v.timeline("family", false, None, 100).unwrap().items;
+    let undated = v.timeline("family", true, None, 100).unwrap().items;
+    assert_eq!(undated.len(), 2);
+    (
+        dated.iter().take(3).map(|i| i.id.clone()).collect(),
+        undated.iter().map(|i| i.id.clone()).collect(),
+    )
+}
+
+fn all_pages(v: &Viewer, which: &Collection) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = v.collection("family", which, after.as_deref(), 2).unwrap().unwrap();
+        ids.extend(page.items.iter().map(|i| i.id.clone()));
+        match page.next {
+            Some(n) => after = Some(n),
+            None => return ids,
+        }
+    }
+}
+
+#[test]
+fn an_album_is_read_in_pages_with_its_undated_last_and_its_ids_agree() {
+    let sb = library();
+    let (dated, undated) = some_ids(&sb);
+    record(
+        &sb,
+        "album.create",
+        serde_json::json!({ "album_id": "trip", "title": "Trip" }),
+    );
+    let mut all = dated.clone();
+    all.extend(undated.clone());
+    record(&sb, "album.add", serde_json::json!({ "album_id": "trip", "assets": all }));
+
+    let v = viewer(&sb);
+    let which = Collection::Album("trip".into());
+    let ids = all_pages(&v, &which);
+    assert_eq!(ids.len(), 5);
+    let mut sorted = ids.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 5);
+    assert_eq!(
+        ids[3..].iter().collect::<std::collections::BTreeSet<_>>(),
+        undated.iter().collect()
+    );
+    assert_eq!(v.collection_ids("family", &which).unwrap().unwrap(), ids);
+}
+
+#[test]
+fn a_trashed_asset_leaves_its_album_and_comes_back_when_restored() {
+    let sb = library();
+    let (dated, _) = some_ids(&sb);
+    record(
+        &sb,
+        "album.create",
+        serde_json::json!({ "album_id": "trip", "title": "Trip" }),
+    );
+    record(&sb, "album.add", serde_json::json!({ "album_id": "trip", "assets": dated }));
+    let which = Collection::Album("trip".into());
+
+    record(&sb, "asset.trash", serde_json::json!({ "assets": [dated[0]] }));
+    let v = viewer(&sb);
+    let ids = v.collection_ids("family", &which).unwrap().unwrap();
+    assert_eq!(ids.len(), 2);
+    assert!(!ids.contains(&dated[0]));
+    drop(v);
+
+    record(&sb, "asset.restore", serde_json::json!({ "assets": [dated[0]] }));
+    let v = viewer(&sb);
+    let ids = v.collection_ids("family", &which).unwrap().unwrap();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&dated[0]));
+}
+
+#[test]
+fn an_album_the_library_does_not_have_is_none() {
+    let sb = library();
+    let v = viewer(&sb);
+    for id in ["nope", "../x"] {
+        let which = Collection::Album(id.into());
+        assert_eq!(v.collection("family", &which, None, 10).unwrap(), None);
+        assert_eq!(v.collection_ids("family", &which).unwrap(), None);
+    }
+}
+
+#[test]
+fn favourites_are_read_and_marked() {
+    let sb = library();
+    let (dated, _) = some_ids(&sb);
+    let favs = vec![dated[0].clone(), dated[1].clone()];
+    record(&sb, "favorite.set", serde_json::json!({ "assets": favs, "value": true }));
+
+    let v = viewer(&sb);
+    let page = v.collection("family", &Collection::Favorite, None, 100).unwrap().unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert!(page.items.iter().all(|i| i.favorite && favs.contains(&i.id)));
+    let timeline = v.timeline("family", false, None, 100).unwrap().items;
+    for i in &timeline {
+        assert_eq!(i.favorite, favs.contains(&i.id));
+        let json = serde_json::to_value(i).unwrap();
+        assert_eq!(json.get("favorite").is_some(), i.favorite);
+    }
+}
+
+#[test]
+fn albums_are_listed_with_count_and_cover_and_tags_with_counts() {
+    let sb = library();
+    let (dated, _) = some_ids(&sb);
+    record(
+        &sb,
+        "album.create",
+        serde_json::json!({ "album_id": "full", "title": "Full" }),
+    );
+    record(
+        &sb,
+        "album.create",
+        serde_json::json!({ "album_id": "empty", "title": "Empty" }),
+    );
+    record(
+        &sb,
+        "album.add",
+        serde_json::json!({ "album_id": "full", "assets": [dated[0]] }),
+    );
+    record(
+        &sb,
+        "tag.add",
+        serde_json::json!({ "assets": [dated[0], dated[1]], "tag": "Beach" }),
+    );
+
+    let v = viewer(&sb);
+    let albums = v.albums("family").unwrap();
+    assert_eq!(albums.len(), 2);
+    assert_eq!(albums[0].album_id, "empty");
+    assert_eq!(albums[0].count, 0);
+    assert!(albums[0].cover.is_none());
+    assert_eq!(albums[1].album_id, "full");
+    assert_eq!(albums[1].count, 1);
+    assert_eq!(albums[1].cover.as_ref().unwrap().id, dated[0]);
+
+    let tags = v.tags("family").unwrap();
+    assert_eq!(tags.len(), 1);
+    assert_eq!((tags[0].name.as_str(), tags[0].count), ("Beach", 2));
+    let page = v
+        .collection("family", &Collection::Tag("beach".into()), None, 10)
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.items.len(), 2);
+}
+
+#[test]
+fn a_bad_collection_cursor_is_rejected() {
+    let sb = library();
+    let v = viewer(&sb);
+    for bad in ["x", "d.2020.A", "u.notanumber.A"] {
+        let err = v.collection("family", &Collection::Favorite, Some(bad), 10).unwrap_err();
+        assert!(matches!(err, Error::Rejected(_)), "{bad}: {err:?}");
     }
 }

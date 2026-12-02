@@ -12,12 +12,12 @@ The other half of B1 is faces (plan P4, `face-clustering`), which needs the same
 
 ## What Changes
 
-- **Read albums at all.** Today the journal records `album.create|rename|delete|add|remove` and the index writes `album` and `album_asset` (`docs/architecture/index.md`, §7, `fotela-index/src/apply.rs:109`), but no viewer function and no route reads them back. Add: list albums with a cover and a count, one album's timeline (the same `(sort_ts, asset_id)` cursor as the library timeline), create, rename, delete, add and remove assets, set the cover.
+- **Read albums at all: done by `web-organise` (2026-12-02).** The reads exist: `GET /api/v1/libraries/{slug}/albums` (title, count, a cover that is the album's first photo), `GET …/assets?album=<id>` (one album in pages: the dated by wall-clock capture time, then the undated, not the `(sort_ts, asset_id)` cursor once planned here) and `…/assets/ids?album=<id>`; and the page lists albums, opens one, makes, renames and deletes them, and adds and removes photos (`docs/architecture/app-interface.md` §31.5, `web-page.md` §32.8). Left for this change: **setting the cover** (there is no operation for it yet: a format addition, the user's decision).
 - **Albums belong to the library, not to the account that made them** (D22). Any account that can write the library can change every album in it. There is no per-album owner and no private album; a private album would be a library.
 - **Deleting another person's asset goes to the shared trash**, and the journal records who did it. A person can always see what they uploaded (the existing `sources` line does that); they cannot always delete it without an admin.
 - **More than one writer per library.** Today a library has one owner (`accounts-and-auth`, design §27); the grant levels are owner, write, read. Add: any number of accounts may hold `write` and may hand it on to another account if the owner allows delegation. The owner stays one account and is the only one who may delete the library.
 
-- **The page**: an albums list (covers, counts), an album screen with its own timeline, "add to album" in a selection, and the album's own cover choice. Only what works appears; nothing is a disabled button (design §32).
+- **The page**: the albums list, the album screen and "add to album" in a selection exist (`web-organise`); left here: the album's own cover choice, and showing who changed an album. Only what works appears; nothing is a disabled button (design §32).
 
 Out of scope:
 

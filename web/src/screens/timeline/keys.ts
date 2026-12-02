@@ -67,3 +67,24 @@ export function page(rows: readonly (KeyRow & { height: number })[], from: strin
   }
   return last;
 }
+
+export type SelectionKey = "toggle" | "extend" | "all" | null;
+
+const EXTEND = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"];
+
+/**
+ * What a key does to the selection: x (any case) toggles; Space toggles only while `selecting` (else it opens, as before);
+ * Shift with an arrow, Home, End, PageUp or PageDown extends; Ctrl/Cmd+A is "all". Anything else, or Alt, is null.
+ */
+export function selectionKey(
+  event: { key: string; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean },
+  selecting: boolean,
+): SelectionKey {
+  if (event.altKey) return null;
+  const command = event.ctrlKey || event.metaKey;
+  if (command) return !event.shiftKey && event.key.toLowerCase() === "a" ? "all" : null;
+  if (event.key.toLowerCase() === "x") return "toggle";
+  if (event.key === " " && !event.shiftKey) return selecting ? "toggle" : null;
+  if (event.shiftKey && EXTEND.includes(event.key)) return "extend";
+  return null;
+}

@@ -1,14 +1,15 @@
 import { useQueries, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 import { Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { monthQuery, useMonths } from "../../api/queries";
 import type { Item, TimelinePage } from "../../api/shapes";
 import { t } from "../../i18n";
-import { ErrorText } from "../../shell/ErrorText";
-import { Button } from "../../ui";
+import { selection, useScope } from "../../organise/selection";
+import { ErrorText, errorMessage } from "../../shell/ErrorText";
+import { Button, CheckIcon } from "../../ui";
 import { groupByDay } from "./groups";
-import { move, page } from "./keys";
+import { move, page, selectionKey } from "./keys";
 import { estimateHeight, layoutDays, optionsFor, type Band, type Layout } from "./layout";
 import {
   addressWriter,
@@ -31,6 +32,7 @@ import {
   type Row,
   type Slot,
 } from "./place";
+import { idsAcross, monthsBetween } from "./monthRange";
 import { Scrubber } from "./Scrubber";
 import { Skeleton, Tile } from "./Tile";
 
@@ -39,6 +41,8 @@ const HEADING_TEXT = "text-sm font-semibold";
 const HEADING_SPARE = 12;
 /** The room a phone's tabs take at the bottom of the window. */
 const TABS = 80;
+/** The width of a day's check, in its heading. */
+const DAY_CHECK = 44;
 
 /**
  * The width of a text in the heading's own font. The font is read from the page's styles once, on the first
@@ -82,7 +86,16 @@ function useOpenAsset(): string | undefined {
 }
 
 /** A month laid out, kept for as long as its items, the width and its heading's year are the same. */
-type Laid = { items: Item[]; width: number; withYear: boolean; layout: Layout; byId: ReadonlyMap<string, Item> };
+type Laid = {
+  items: Item[];
+  width: number;
+  withYear: boolean;
+  writer: boolean;
+  layout: Layout;
+  byId: ReadonlyMap<string, Item>;
+  /** The ids of each day, by the key of its heading. */
+  days: ReadonlyMap<string, readonly string[]>;
+};
 
 const isPaged = (data: unknown): data is InfiniteData<TimelinePage> =>
   typeof data === "object" && data !== null && Array.isArray((data as { pages?: unknown }).pages);
@@ -111,20 +124,58 @@ function onlyAbove(before: readonly Slot[], after: readonly Slot[], scrollY: num
   });
 }
 
+/** The check of a day, in its heading: pressed when every photo of the day is selected; pressing selects them all, or clears them. */
+function DayCheck({ ids, items, label }: { ids: readonly string[]; items: ReadonlyMap<string, Item>; label: string }) {
+  const all = useSyncExternalStore(selection.subscribe, () => ids.length > 0 && ids.every((id) => selection.has(id)));
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-pressed={all}
+      aria-label={t(all ? "timeline.unselectDay" : "timeline.selectDay", { day: label })}
+      onClick={(event) => {
+        // The keys of the grid answer the tile focused, which a click here would otherwise leave: the day's first, in this band.
+        const band = event.currentTarget.parentElement?.parentElement;
+        const first = Array.from(band?.querySelectorAll<HTMLElement>("[data-asset]") ?? []).find((one) => one.dataset["asset"] === ids[0]);
+        first?.focus({ preventScroll: true });
+        if (all) selection.unselect(ids);
+        else selection.select(ids, ids.flatMap((id) => items.get(id) ?? []));
+      }}
+      // 44 px high inside a heading whose text sits 8 px above its bottom edge: the margin keeps the heading's height.
+      className="-mb-2 flex size-11 shrink-0 items-center justify-center"
+    >
+      <span
+        className={`flex size-6 items-center justify-center rounded-full border-2 ${all ? "border-accent bg-accent text-white" : "border-muted"}`}
+      >
+        {all ? <CheckIcon size={14} /> : null}
+      </span>
+    </button>
+  );
+}
+
 /** One band: its day headings and its tiles, placed from the layout. It changes only when its month is laid out again. */
 const BandView = memo(function BandView({
   band,
   items,
+  days,
   slug,
   headingHeight,
   tabStop,
+  selectable,
+  onPick,
 }: {
   band: Band;
   items: ReadonlyMap<string, Item>;
+  /** The ids of each day of the month, by the key of its heading. */
+  days: ReadonlyMap<string, readonly string[]>;
   slug: string;
   headingHeight: number;
   /** The tile of this band that Tab stops at, if it is in this band. */
   tabStop: string | undefined;
+  /** The scope is a writer's: each tile and each day has a check. */
+  selectable: boolean;
+  /** Stable across renders, so that the band stays memoised. */
+  onPick: (id: string, how: { shift: boolean }) => void;
 }) {
   return (
     <>
@@ -134,6 +185,7 @@ const BandView = memo(function BandView({
           className={`absolute top-0 flex items-end overflow-hidden px-1 pb-2 ${HEADING_TEXT} whitespace-nowrap`}
           style={{ left: heading.x, width: heading.width, height: headingHeight }}
         >
+          {selectable ? <DayCheck ids={days.get(heading.key) ?? []} items={items} label={heading.label} /> : null}
           <time dateTime={heading.key.slice(0, 10)}>
             {heading.label}
           </time>
@@ -142,7 +194,16 @@ const BandView = memo(function BandView({
       {band.cells.map((cell) => {
         const item = items.get(cell.id);
         return item === undefined ? null : (
-          <Tile key={cell.id} item={item} slug={slug} undated={false} box={cell} tabIndex={cell.id === tabStop ? 0 : -1} />
+          <Tile
+            key={cell.id}
+            item={item}
+            slug={slug}
+            undated={false}
+            box={cell}
+            tabIndex={cell.id === tabStop ? 0 : -1}
+            selectable={selectable}
+            onPick={onPick}
+          />
         );
       })}
     </>
@@ -162,6 +223,8 @@ export function Dated({ slug }: { slug: string }) {
   const router = useRouter();
   const navigate = useNavigate();
   const open = useOpenAsset();
+  // The screen declares the scope; only a writer's is ever set.
+  const writer = useScope()?.writer === true;
 
   // The list's width, and where it starts in the document.
   const [element, setElement] = useState<HTMLDivElement | null>(null);
@@ -194,13 +257,22 @@ export function Dated({ slug }: { slug: string }) {
         }
         const withYear = index === 0 || list[index - 1]!.month.slice(0, 4) !== month.slice(0, 4);
         let one = laid.current.get(month);
-        if (one === undefined || one.items !== items || one.width !== width || one.withYear !== withYear) {
+        if (one === undefined || one.items !== items || one.width !== width || one.withYear !== withYear || one.writer !== writer) {
+          // A writer's heading has its check before the text.
           const days = groupByDay(items, withYear).map((day) => ({
             ...day,
-            labelWidth: day.label === null ? 0 : measureLabel(day.label),
+            labelWidth: day.label === null ? 0 : measureLabel(day.label) + (writer ? DAY_CHECK : 0),
           }));
           const layout = layoutDays(days, options);
-          one = { items, width, withYear, layout, byId: new Map(items.map((item) => [item.id, item])) };
+          one = {
+            items,
+            width,
+            withYear,
+            writer,
+            layout,
+            byId: new Map(items.map((item) => [item.id, item])),
+            days: new Map(days.map((day) => [day.key, day.pieces.map((piece) => piece.id)])),
+          };
           laid.current.set(month, one);
         }
         entries.push({ month, height: one.layout.height, applied: true });
@@ -208,13 +280,13 @@ export function Dated({ slug }: { slug: string }) {
     }
     const slots = slotsOf(entries);
     return { slots, rows: rowsOf(slots, (month) => laid.current.get(month)?.layout.bands) };
-  }, [width, list, applied]);
+  }, [width, list, applied, writer]);
   const headingHeight = optionsFor(width).headingHeight;
 
   // What handlers outside React's renders read: the latest of these.
-  const now = useRef({ slots, rows, margin, list, applied, open, element });
+  const now = useRef({ slots, rows, margin, list, applied, open, element, writer });
   useLayoutEffect(() => {
-    now.current = { slots, rows, margin, list, applied, open, element };
+    now.current = { slots, rows, margin, list, applied, open, element, writer };
   });
 
   // Where a jump is going (goToMonth), until its month is laid out and in place.
@@ -225,7 +297,7 @@ export function Dated({ slug }: { slug: string }) {
   const focusing = useRef<string | null>(null);
   // A key that ran past the loaded bands, to be tried again when the rows change until `month`, the one it waits
   // for, is laid out; given up when that month cannot be read or the page is taken elsewhere.
-  const retry = useRef<{ from: string; key: string; month: string } | null>(null);
+  const retry = useRef<{ from: string; key: string; month: string; extend: boolean } | null>(null);
   // The tile last focused: the one Tab stops at.
   const [roving, setRoving] = useState<string | null>(null);
   // Where the page was at the last scroll event, for the direction of the next one. A position this page sets
@@ -501,6 +573,82 @@ export function Dated({ slug }: { slug: string }) {
     tile.focus({ preventScroll: true });
   });
 
+  // What a range across months is doing: reading the months it needs, or why it could not.
+  const [ranging, setRanging] = useState<{ error?: unknown } | null>(null);
+  // The latest range asked for: an earlier one that is still reading gives up.
+  const rangeAsked = useRef(0);
+  /** The loaded item of an asset, if its month is laid out. */
+  const itemOf = useCallback((id: string): Item | undefined => {
+    for (const one of laid.current.values()) {
+      const found = one.byId.get(id);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }, []);
+  /** Selects the photos from the anchor to `id`, reading the months between that are not read yet; the anchor stays. */
+  const selectTo = useCallback(
+    (id: string): void => {
+      const anchor = selection.anchor();
+      const { applied, list } = now.current;
+      const monthOf = (one: string) =>
+        (itemOf(one) ?? selection.item(one))?.captured?.slice(0, 7) ?? monthOfAsset(client, slug, one, applied);
+      const to = monthOf(id);
+      const from = anchor === null ? undefined : monthOf(anchor);
+      if (anchor === null || from === undefined || to === undefined || list === undefined) {
+        selection.select([id], itemOf(id) === undefined ? [] : [itemOf(id)!]);
+        return;
+      }
+      const between = monthsBetween(list.map((one) => one.month), from, to);
+      const cached = (month: string) => applied.get(month) ?? client.getQueryData<Item[]>(monthQuery(slug, month).queryKey);
+      const found = new Map<string, readonly Item[]>();
+      const finish = () => {
+        const range = idsAcross(found, between, anchor, id);
+        const wanted = new Set(range);
+        selection.select(range, between.flatMap((month) => (found.get(month) ?? []).filter((item) => wanted.has(item.id))));
+      };
+      for (const month of between) {
+        const items = cached(month);
+        if (items !== undefined) found.set(month, items);
+      }
+      if (found.size === between.length) {
+        rangeAsked.current++;
+        setRanging(null);
+        finish();
+        return;
+      }
+      const mine = ++rangeAsked.current;
+      const key = selection.scope()?.key;
+      setRanging({});
+      void (async () => {
+        try {
+          for (const month of between) {
+            if (!found.has(month)) found.set(month, await client.fetchQuery(monthQuery(slug, month)));
+            if (rangeAsked.current !== mine) return;
+          }
+        } catch (error) {
+          if (rangeAsked.current === mine) setRanging({ error });
+          return;
+        }
+        setRanging(null);
+        // Another view, or a selection cleared while the months were read (which drops the anchor): the range is stale.
+        if (selection.scope()?.key === key && selection.anchor() === anchor) finish();
+      })();
+    },
+    [client, slug, itemOf],
+  );
+  /** What a pick means here: with Shift and an anchor, the range to it; otherwise the one photo toggled. */
+  const onPick = useCallback(
+    (id: string, how: { shift: boolean }) => {
+      if (how.shift && selection.anchor() !== null) selectTo(id);
+      else {
+        rangeAsked.current++;
+        setRanging(null);
+        selection.toggle(id, itemOf(id));
+      }
+    },
+    [selectTo, itemOf],
+  );
+
   /** Brings the band of a tile into view between the top bar and the phone's tabs, and focuses the tile when it is there. */
   const goTo = useCallback(
     (id: string) => {
@@ -528,7 +676,7 @@ export function Dated({ slug }: { slug: string }) {
 
   /** What a key does from the tile `from`; false for a key that is not the grid's. */
   const keyMove = useCallback(
-    (from: string, key: string, again: boolean): boolean => {
+    (from: string, key: string, again: boolean, extend = false): boolean => {
       const { rows, margin } = now.current;
       const list = rows.map((row) => ({ cells: row.band?.cells ?? [], height: row.size }));
       const step = page(list, from, key, window.innerHeight) ?? move(list, from, key);
@@ -540,6 +688,9 @@ export function Dated({ slug }: { slug: string }) {
         retry.current = null;
       }
       if ("id" in step) {
+        // With Shift, the photos from the anchor to where the focus lands are selected (here, so that a key that waited
+        // for a month to be laid out selects when it is tried again).
+        if (extend) selectTo(step.id);
         goTo(step.id);
         return true;
       }
@@ -550,7 +701,7 @@ export function Dated({ slug }: { slug: string }) {
       if (next !== undefined && next.band === null) {
         // A month that cannot be read is not waited for: reading it later, by Try again, must not move the page.
         const state = client.getQueryState(monthQuery(slug, next.month).queryKey);
-        retry.current = state?.status === "error" && state.fetchStatus !== "fetching" ? null : { from, key, month: next.month };
+        retry.current = state?.status === "error" && state.fetchStatus !== "fetching" ? null : { from, key, month: next.month, extend };
         if (!again) {
           const to = step.edge === "up" ? next.start + next.size - window.innerHeight / 2 : next.start - BAR;
           window.scrollTo(0, Math.max(0, margin + to));
@@ -560,13 +711,13 @@ export function Dated({ slug }: { slug: string }) {
       }
       return true;
     },
-    [client, slug, goTo, want],
+    [client, slug, goTo, want, selectTo],
   );
   useEffect(() => {
     const again = retry.current;
     if (again === null) return;
     retry.current = null;
-    keyMove(again.from, again.key, true);
+    keyMove(again.from, again.key, true, again.extend);
   }, [rows, keyMove]);
 
   // The keys of the grid, and which tile Tab stops at.
@@ -576,11 +727,32 @@ export function Dated({ slug }: { slug: string }) {
     const onKey = (event: KeyboardEvent) => {
       const tile = idOf(event);
       const from = tile?.dataset["asset"];
-      if (tile === null || from === undefined || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (tile === null || from === undefined) return;
+      // A writer's keys of the selection come first: x and Space (while selecting) toggle, Shift with a moving key
+      // extends. Ctrl/Cmd+A is no key here: there is no select all on the dated timeline.
+      const chosen = now.current.writer ? selectionKey(event, selection.count() > 0) : null;
+      if (chosen === "toggle") {
+        event.preventDefault();
+        onPick(from, { shift: false });
+        return;
+      }
+      if (chosen === "extend") {
+        event.preventDefault();
+        if (selection.anchor() === null) selection.setAnchor(from);
+        keyMove(from, event.key, false, true);
+        return;
+      }
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
       // Enter as the link's own (which shift turns into a new window), Space as a button's: both open the viewer.
+      // `data-open` tells a selectable tile that this click opens it even while something is selected.
       if (event.key === " " || (event.key === "Enter" && !event.shiftKey)) {
         event.preventDefault();
-        tile.click();
+        tile.dataset["open"] = "";
+        try {
+          tile.click();
+        } finally {
+          delete tile.dataset["open"];
+        }
       } else if (keyMove(from, event.key, false)) event.preventDefault();
     };
     const onFocus = (event: FocusEvent) => {
@@ -593,7 +765,7 @@ export function Dated({ slug }: { slug: string }) {
       element.removeEventListener("keydown", onKey);
       element.removeEventListener("focusin", onFocus);
     };
-  }, [element, keyMove]);
+  }, [element, keyMove, onPick]);
 
   const getItemKey = useCallback((index: number) => rows[index]?.key ?? index, [rows]);
   const estimateSize = useCallback((index: number) => rows[index]?.size ?? 0, [rows]);
@@ -648,9 +820,12 @@ export function Dated({ slug }: { slug: string }) {
                       <BandView
                         band={row.band}
                         items={laid.current.get(row.month)?.byId ?? new Map()}
+                        days={laid.current.get(row.month)?.days ?? new Map()}
                         slug={slug}
                         headingHeight={headingHeight}
                         tabStop={row.band.cells.some((cell) => cell.id === tabStop) ? tabStop : undefined}
+                        selectable={writer}
+                        onPick={onPick}
                       />
                     </div>
                   );
@@ -683,8 +858,22 @@ export function Dated({ slug }: { slug: string }) {
             ) : null}
           </div>
         )}
-        <output className={list !== undefined && list.length === 0 ? "block px-4 py-16 text-center text-muted" : "block p-4 text-muted"}>
-          {list !== undefined && list.length === 0 ? t("timeline.empty") : ""}
+        <output
+          className={
+            list !== undefined && list.length === 0
+              ? "block px-4 py-16 text-center text-muted"
+              : ranging?.error !== undefined
+                ? "block p-4 text-danger"
+                : "block p-4 text-muted"
+          }
+        >
+          {ranging !== null
+            ? ranging.error === undefined
+              ? t("timeline.selectingRange")
+              : errorMessage(ranging.error)
+            : list !== undefined && list.length === 0
+              ? t("timeline.empty")
+              : ""}
         </output>
       </div>
       <Outlet />

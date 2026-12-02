@@ -310,3 +310,103 @@ impl Instance {
         self.appends.get()
     }
 }
+
+/// The most assets one batch may name (design: web-organise D1).
+pub const MAX_BATCH: usize = 1000;
+
+/// What became of a batch: see [`Instance::submit_batch`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Batched {
+    pub op_id: String,
+    /// The record's sequence number; absent when nothing was recorded
+    /// because every asset was gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// This `op_id` had been recorded before; nothing was appended.
+    pub duplicate: bool,
+    /// The assets named that the library does not have (now), in the order given.
+    pub left_out: Vec<String>,
+}
+
+/// The assets of an operation a batch may carry: the list operations.
+fn batch_assets(op: &mut Op) -> Option<&mut Vec<String>> {
+    match op {
+        Op::TagAdd { assets, .. }
+        | Op::TagRemove { assets, .. }
+        | Op::FavoriteSet { assets, .. }
+        | Op::AlbumAdd { assets, .. }
+        | Op::AlbumRemove { assets, .. }
+        | Op::AssetTrash { assets }
+        | Op::AssetRestore { assets } => Some(assets),
+        _ => None,
+    }
+}
+
+impl Instance {
+    /// Record one list operation on up to [`MAX_BATCH`] assets, leaving out
+    /// the assets the library does not have instead of refusing the whole
+    /// operation as [`Instance::submit`] does.
+    ///
+    /// Repeated assets count once. The `op_id` is the caller's (a ULID) and
+    /// makes the batch idempotent: sent again, nothing is recorded and the
+    /// answer is a duplicate, with what is missing worked out again. When no
+    /// asset is left, nothing is recorded and the answer has no `seq`.
+    /// Everything recorded goes through [`Instance::submit_group`]. A batch
+    /// that cannot be recorded as asked is [`Error::Rejected`].
+    pub fn submit_batch(&self, slug: &str, mut op: Op, op_id: &str, actor: &str) -> Result<Batched> {
+        let name = op.name();
+        let Some(assets) = batch_assets(&mut op) else {
+            return Err(Error::Rejected(format!("{name} is not an operation on a list of assets")));
+        };
+        if !is_ulid(op_id) {
+            return Err(Error::Rejected(format!("op_id {op_id:?} is not a ULID")));
+        }
+        let mut seen = std::collections::HashSet::new();
+        assets.retain(|a| seen.insert(a.clone()));
+        if assets.is_empty() {
+            return Err(Error::Rejected("no assets given".into()));
+        }
+        if assets.len() > MAX_BATCH {
+            return Err(Error::Rejected(format!(
+                "{} assets in one batch; at most {MAX_BATCH}",
+                assets.len()
+            )));
+        }
+        self.writable()?;
+        let lib = self.library(slug)?.library_id.clone();
+        let conn = self.index().conn();
+        let left_out = index::missing_assets(conn, &lib, assets)?;
+        if let Some(seq) = index::find_op(conn, &lib, op_id)? {
+            return Ok(Batched {
+                op_id: op_id.to_owned(),
+                seq: Some(seq),
+                duplicate: true,
+                left_out,
+            });
+        }
+        let gone: std::collections::HashSet<&String> = left_out.iter().collect();
+        assets.retain(|a| !gone.contains(a));
+        if assets.is_empty() {
+            return Ok(Batched {
+                op_id: op_id.to_owned(),
+                seq: None,
+                duplicate: false,
+                left_out,
+            });
+        }
+        let item = GroupItem {
+            op,
+            op_id: Some(op_id.to_owned()),
+            actor: actor.to_owned(),
+        };
+        match self.submit_group(slug, vec![item])?.pop().expect("one result per item") {
+            Ok(s) => Ok(Batched {
+                op_id: s.op_id,
+                seq: Some(s.seq),
+                duplicate: s.duplicate,
+                left_out,
+            }),
+            Err(why) => Err(Error::Rejected(why)),
+        }
+    }
+}

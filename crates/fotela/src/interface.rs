@@ -11,7 +11,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::Changes;
+use fotela_core::{Changes, Collection};
 use fotela_protocol::Level;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -147,6 +147,93 @@ pub(crate) async fn month(
         body["next"] = next.into();
     }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CollectionQuery {
+    album: Option<String>,
+    tag: Option<String>,
+    favorite: Option<String>,
+    undated: Option<String>,
+    after: Option<String>,
+    limit: Option<u32>,
+}
+
+impl CollectionQuery {
+    fn which(&self) -> Result<Collection, Failure> {
+        let bad = |m: &str| Failure(StatusCode::BAD_REQUEST, m.into());
+        let flag = |name: &str, v: &Option<String>| match v.as_deref() {
+            None => Ok(false),
+            Some("1") => Ok(true),
+            Some(_) => Err(bad(&format!("{name} is 1 or left out"))),
+        };
+        let favorite = flag("favorite", &self.favorite)?;
+        let undated = flag("undated", &self.undated)?;
+        let given = [self.album.is_some(), self.tag.is_some(), favorite, undated];
+        if given.iter().filter(|g| **g).count() != 1 {
+            return Err(bad("give exactly one of album, tag, favorite=1, undated=1"));
+        }
+        Ok(if let Some(album) = &self.album {
+            Collection::Album(album.clone())
+        } else if let Some(tag) = &self.tag {
+            Collection::Tag(tag.clone())
+        } else if favorite {
+            Collection::Favorite
+        } else {
+            Collection::Undated
+        })
+    }
+}
+
+/// `GET /api/v1/libraries/{slug}/assets?album=&tag=&favorite=&undated=&after=&limit=`: a page of one collection.
+pub(crate) async fn collection(
+    State(app): State<Arc<App>>,
+    Path(slug): Path<String>,
+    Query(q): Query<CollectionQuery>,
+) -> Result<Response, Failure> {
+    let which = q.which()?;
+    let page = blocking(&app, move |v| {
+        v.collection(&slug, &which, q.after.as_deref(), q.limit.unwrap_or(200))
+    })
+    .await?;
+    let page = page.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album".into()))?;
+    let mut body = serde_json::json!({ "items": page.items, "more": page.next.is_some() });
+    if let Some(next) = page.next {
+        body["next"] = next.into();
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
+}
+
+/// `GET /api/v1/libraries/{slug}/assets/ids?<the same filter>`: every id of one collection.
+pub(crate) async fn collection_ids(
+    State(app): State<Arc<App>>,
+    Path(slug): Path<String>,
+    Query(q): Query<CollectionQuery>,
+) -> Result<Response, Failure> {
+    let which = q.which()?;
+    let ids = blocking(&app, move |v| v.collection_ids(&slug, &which)).await?;
+    let ids = ids.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album".into()))?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({ "ids": ids }))).into_response())
+}
+
+/// `GET /api/v1/libraries/{slug}/albums`: the albums with their counts and a cover.
+pub(crate) async fn albums(State(app): State<Arc<App>>, Path(slug): Path<String>) -> Result<Response, Failure> {
+    let albums = blocking(&app, move |v| v.albums(&slug)).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "albums": albums })),
+    )
+        .into_response())
+}
+
+/// `GET /api/v1/libraries/{slug}/tags`: the tags with their counts.
+pub(crate) async fn tags(State(app): State<Arc<App>>, Path(slug): Path<String>) -> Result<Response, Failure> {
+    let tags = blocking(&app, move |v| v.tags(&slug)).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "tags": tags })),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]

@@ -7,7 +7,7 @@ Reading an album back, changing it, and who may do so when a library has several
 ## ADDED Requirements
 
 ### Requirement: An album can be read back
-The server SHALL return the albums of a library, each with its name, its cover asset and its asset count, and one album's assets as a timeline ordered like the library timeline and paged by the same cursor.
+The server SHALL return the albums of a library, each with its name, its cover asset and its asset count, and one album's assets in pages. (Built by `web-organise`, 2026-12-02: `GET /api/v1/libraries/{slug}/albums` and `GET …/assets?album=<id>`, ordered dated first by wall-clock capture time, then undated; this change keeps the requirement for the household cases below and checks the premise again at its phase 2.)
 
 #### Scenario: An album made through the journal
 - **WHEN** an album was created and assets were added to it through the existing operations

@@ -347,16 +347,22 @@ fn walk(cli: &Cli, server: &Server, people: &People) -> Vec<Seen> {
             .replace("{slug}", "family")
             .replace("{month}", "2020-01")
             .replace("{asset_id}", &asset)
+            .replace("{album_id}", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
             .replace("{edge}", "256")
             .replace("{account_id}", &people.ben.id)
             .replace("{device_id}", GHOST)
             .replace("{id}", NO_UPLOAD)
             .replace("{section}", "account")
             .replace("{file}", "no-such-file.js");
+        // The two collection reads need a filter; what the walk checks is who may call.
+        let path = match pattern {
+            "/api/v1/libraries/{slug}/assets" | "/api/v1/libraries/{slug}/assets/ids" => format!("{path}?favorite=1"),
+            _ => path,
+        };
         assert!(!path.contains('{'), "{method} {pattern}: a placeholder is left");
         for who in people.everyone() {
             let body = match (method, pattern) {
-                ("POST", "/api/v1/libraries/{slug}/ops") => favorite(&asset),
+                ("POST", "/api/v1/libraries/{slug}/ops" | "/api/v1/libraries/{slug}/batch") => favorite(&asset),
                 ("POST", "/api/libraries/{slug}/time-zone") => json!({ "zone": "Europe/Berlin" }).to_string(),
                 _ => "{}".to_owned(),
             };
@@ -1057,6 +1063,14 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /more nothing from page body empty",
         "GET /photos/{slug} nothing from page body empty",
         "GET /photos/{slug}/{asset_id} nothing from page body empty",
+        "GET /favorites/{slug} nothing from page body empty",
+        "GET /favorites/{slug}/{asset_id} nothing from page body empty",
+        "GET /tags/{slug} nothing from page body empty",
+        "GET /tag/{slug} nothing from page body empty",
+        "GET /tag/{slug}/{asset_id} nothing from page body empty",
+        "GET /albums/{slug} nothing from page body empty",
+        "GET /albums/{slug}/{album_id} nothing from page body empty",
+        "GET /albums/{slug}/{album_id}/{asset_id} nothing from page body empty",
         "GET /no-date/{slug} nothing from page body empty",
         "GET /no-date/{slug}/{asset_id} nothing from page body empty",
         "GET /trash/{slug} nothing from page body empty",
@@ -1076,6 +1090,7 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /api/libraries/{slug}/time-zone reader from page body empty",
         "POST /api/libraries/{slug}/time-zone writer from page body json",
         "POST /api/v1/libraries/{slug}/ops writer from page body json",
+        "POST /api/v1/libraries/{slug}/batch writer from page body json",
         "GET /api/watch administrator from page body empty",
         "GET /api/backup administrator from page body empty",
         "POST /api/backup/start administrator from page body json",
@@ -1097,6 +1112,10 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /api/v1/libraries/{slug}/months reader from page body empty",
         "GET /api/v1/libraries/{slug}/months/{month} reader from page body empty",
         "GET /api/v1/libraries/{slug}/trash reader from page body empty",
+        "GET /api/v1/libraries/{slug}/assets reader from page body empty",
+        "GET /api/v1/libraries/{slug}/assets/ids reader from page body empty",
+        "GET /api/v1/libraries/{slug}/albums reader from page body empty",
+        "GET /api/v1/libraries/{slug}/tags reader from page body empty",
         "GET /api/v1/assets/{asset_id} reader from page body empty",
         "GET /api/v1/libraries/{slug}/changes reader from page body empty",
     ];
@@ -1189,7 +1208,7 @@ fn by_token(server: &Server, method: &str, path: &str, body: &str, token: &str) 
 /// What a request body for `method pattern` is: the same as `walk` sends, with a fresh operation id each time.
 fn body_for(method: &str, pattern: &str, asset: &str) -> String {
     match (method, pattern) {
-        ("POST", "/api/v1/libraries/{slug}/ops") => favorite(asset),
+        ("POST", "/api/v1/libraries/{slug}/ops" | "/api/v1/libraries/{slug}/batch") => favorite(asset),
         ("POST", "/api/libraries/{slug}/time-zone") => json!({ "zone": "Europe/Berlin" }).to_string(),
         _ => "{}".to_owned(),
     }
@@ -1209,12 +1228,17 @@ fn route_paths(cli: &Cli, asset: &str, account_id: &str) -> Vec<(String, String,
                 .replace("{slug}", "family")
                 .replace("{month}", "2020-01")
                 .replace("{asset_id}", asset)
+                .replace("{album_id}", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
                 .replace("{edge}", "256")
                 .replace("{account_id}", account_id)
                 .replace("{device_id}", GHOST)
                 .replace("{id}", NO_UPLOAD)
                 .replace("{section}", "account")
                 .replace("{file}", "no-such-file.js");
+            let path = match pattern.as_str() {
+                "/api/v1/libraries/{slug}/assets" | "/api/v1/libraries/{slug}/assets/ids" => format!("{path}?favorite=1"),
+                _ => path,
+            };
             assert!(!path.contains('{'), "{method} {pattern}: a placeholder is left");
             (method, pattern, path)
         })

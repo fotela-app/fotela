@@ -102,13 +102,16 @@ function inspect(arg: { width: number }): Inspection {
   };
   // The previous and next buttons float over the stage in a box that lets pointers through: that is their place (listed in the brief).
   const floats = (element: Element) => element.parentElement !== null && getComputedStyle(element.parentElement).pointerEvents === "none";
+  // A writer's tile has its selection check drawn over its corner (web-organise): the link and the check are siblings in the tile's box.
+  const ownCheck = (one: Element, other: Element) =>
+    one.parentElement !== null && one.parentElement === other.parentElement && (one.hasAttribute("data-asset") || other.hasAttribute("data-asset"));
   const overlap: string[] = [];
   for (let a = 0; a < pressable.length; a++) {
     for (let b = a + 1; b < pressable.length; b++) {
       const one = pressable[a];
       const other = pressable[b];
       if (one === undefined || other === undefined || one.contains(other) || other.contains(one)) continue;
-      if (layerOf(one) !== layerOf(other) || floats(one) || floats(other)) continue;
+      if (layerOf(one) !== layerOf(other) || floats(one) || floats(other) || ownCheck(one, other)) continue;
       const x = one.getBoundingClientRect();
       const y = other.getBoundingClientRect();
       if (Math.min(x.right, y.right) - Math.max(x.left, y.left) > 1 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 1) {

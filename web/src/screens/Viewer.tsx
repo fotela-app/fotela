@@ -1,13 +1,15 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { monthQuery, useAsset, useLibraries, useMonth, useMonths, useMoveToTrash, useRestore, useTimeline } from "../api/queries";
+import { monthQuery, useAsset, useCollection, type CollectionFilter, useLibraries, useMonth, useMonths, useMoveToTrash, useOp, useRestore, useTimeline } from "../api/queries";
 import { ApiError } from "../api/client";
-import type { Item } from "../api/shapes";
+import type { Item, TimelinePage } from "../api/shapes";
 import { formatDay, formatDuration, formatTime, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
-import { Button, CloseIcon, DetailsIcon, DownloadIcon, IconButton, NextIcon, BackIcon, TrashIcon } from "../ui";
+import { AlbumDialog } from "../organise/AlbumDialog";
+import { AlbumIcon, Button, CloseIcon, DetailsIcon, DownloadIcon, HeartIcon, IconButton, NextIcon, BackIcon, TrashIcon } from "../ui";
 import { typeLabel } from "./timeline/groups";
+import type { Address } from "./timeline/Tile";
 import { Details } from "./viewer/Details";
 import { acrossMonths, neighbours } from "./viewer/neighbours";
 import { OriginalLink, Stage } from "./viewer/Stage";
@@ -62,40 +64,61 @@ function When({ captured }: { captured: string | undefined }) {
   );
 }
 
-export function Viewer({ slug, undated, assetId }: { slug: string; undated: boolean; assetId: string }) {
+/** What the viewer steps through: the dated months, the cursor list of the undated, or a collection's. */
+export type Source =
+  | { kind: "dated" }
+  | { kind: "undated" }
+  /** `back` is the grid's address; the viewer's is `back.to + "/$assetId"`, with `back`'s params and search. */
+  | { kind: "collection"; filter: CollectionFilter; back: Address };
+
+export function Viewer({ slug, source, assetId }: { slug: string; source: Source; assetId: string }) {
+  const undated = source.kind === "undated";
+  // Undated and a collection: pages of a cursor list. Dated: whole months.
+  const listed = source.kind !== "dated";
   const router = useRouter();
   const navigate = useNavigate();
   const fromTimeline = useRouterState({ select: (state) => state.location.state.fromTimeline === true });
   const client = useQueryClient();
-  // Undated: pages of the cursor timeline. Dated: whole months, which the timeline may or may not have loaded.
+  // Listed: pages of a cursor list. Dated: whole months, which the timeline may or may not have loaded.
   const timeline = useTimeline(slug, undated, { enabled: undated });
-  const { data, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = timeline;
+  const collection = useCollection(slug, source.kind === "collection" ? source.filter : { undated: true }, { enabled: source.kind === "collection" });
+  const { data, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = source.kind === "collection" ? collection : timeline;
   const items = useMemo(() => data?.pages.flatMap((page) => page.items) ?? [], [data]);
   // Looked for month by month, stopping at the first hit: a large library may have many months read.
   let cachedMonth: Item | undefined;
-  if (!undated) {
+  if (!listed) {
     for (const [, list] of client.getQueriesData<Item[]>({ queryKey: ["timeline", slug, "month"] })) {
       cachedMonth = list?.find((one) => one.id === assetId);
       if (cachedMonth !== undefined) break;
     }
   }
-  const found = undated ? items.find((one) => one.id === assetId) : cachedMonth;
+  const found = listed ? items.find((one) => one.id === assetId) : cachedMonth;
   const direct = useAsset(assetId, { enabled: found === undefined });
   const item: Item | undefined = found ?? direct.data;
-  const month = undated ? undefined : item?.captured?.slice(0, 7);
-  const monthsQuery = useMonths(slug, { enabled: !undated });
+  const month = listed ? undefined : item?.captured?.slice(0, 7);
+  const monthsQuery = useMonths(slug, { enabled: !listed });
   const months = monthsQuery.data ?? [];
   const at = month === undefined ? -1 : months.findIndex((one) => one.month === month);
   const newer = nearest(months, at, -1);
   const older = nearest(months, at, 1);
-  const own = useMonth(slug, month ?? "", { enabled: !undated && month !== undefined });
+  const own = useMonth(slug, month ?? "", { enabled: !listed && month !== undefined });
   const newerQuery = useMonth(slug, newer ?? "", { enabled: false });
   const olderQuery = useMonth(slug, older ?? "", { enabled: false });
   const monthItems = (name: string): Item[] | undefined =>
     name === month ? own.data : name === newer ? newerQuery.data : name === older ? olderQuery.data : undefined;
-  const { previous, next, index, needs } = undated
+  const near = listed
     ? { ...neighbours(items, assetId), needs: [] as string[] }
     : acrossMonths(months, monthItems, month ?? "", assetId);
+  // A photo that leaves its list while shown (unfavourited in Favourites, its tag removed in that tag) keeps the
+  // neighbours it had, so that Previous and Next still step on from where it was.
+  const [kept, setKept] = useState<{ id: string; previous: string | undefined; next: string | undefined } | null>(null);
+  if (listed && near.index >= 0 && (kept?.id !== assetId || kept.previous !== near.previous || kept.next !== near.next)) {
+    setKept({ id: assetId, previous: near.previous, next: near.next });
+  }
+  const left = listed && near.index < 0 && kept?.id === assetId ? kept : null;
+  const previous = left !== null ? left.previous : near.previous;
+  const next = left !== null ? left.next : near.next;
+  const { index, needs } = near;
 
   const [details, setDetails] = useState(detailsOpen);
   const toggleDetails = () => {
@@ -114,13 +137,17 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
 
   const close = () => {
     if (fromTimeline) router.history.back();
+    else if (source.kind === "collection") void navigate({ ...source.back, replace: true } as never);
     else if (undated) void navigate({ to: "/no-date/$slug", params: { slug }, replace: true });
     else void navigate({ to: "/photos/$slug", params: { slug }, replace: true });
   };
 
   const open = (id: string) => {
     const state = fromTimeline ? { fromTimeline: true } : {};
-    if (undated) {
+    if (source.kind === "collection") {
+      const { back } = source;
+      void navigate({ to: `${back.to}/$assetId`, params: { ...back.params, assetId: id }, ...(back.search ? { search: back.search } : {}), replace: true, resetScroll: false, state } as never);
+    } else if (undated) {
       void navigate({ to: "/no-date/$slug/$assetId", params: { slug, assetId: id }, replace: true, resetScroll: false, state });
     } else {
       void navigate({ to: "/photos/$slug/$assetId", params: { slug, assetId: id }, search: true, replace: true, resetScroll: false, state });
@@ -143,7 +170,7 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
   // Dated: the neighbour in a month that is not loaded yet, read first; undefined when there is none or the read fails.
   const fromMonth = async (by: -1 | 1): Promise<string | undefined> => {
     const wanted = by < 0 ? newer : older;
-    if (undated || index < 0 || wanted === undefined || !needs.includes(wanted)) return undefined;
+    if (listed || index < 0 || wanted === undefined || !needs.includes(wanted)) return undefined;
     try {
       const list = await client.fetchQuery(monthQuery(slug, wanted));
       return (by < 0 ? list.at(-1) : list[0])?.id;
@@ -154,7 +181,7 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
   };
 
   const stepTo = async (by: -1 | 1) => {
-    if (!undated) {
+    if (!listed) {
       const known = by < 0 ? previous : next;
       if (known !== undefined) return open(known);
       const from = assetId;
@@ -179,17 +206,17 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
   const inMonth = own.data?.length ?? 0;
   const position = own.data?.findIndex((one) => one.id === assetId) ?? -1;
   useEffect(() => {
-    if (undated || position < 0) return;
+    if (listed || position < 0) return;
     if (position <= AHEAD && newer !== undefined) void client.prefetchQuery(monthQuery(slug, newer));
     if (inMonth - 1 - position <= AHEAD && older !== undefined) void client.prefetchQuery(monthQuery(slug, older));
-  }, [undated, client, slug, position, inMonth, newer, older]);
+  }, [listed, client, slug, position, inMonth, newer, older]);
 
   // Keep a page ahead of where the viewer is.
   const loaded = items.length;
   useEffect(() => {
-    if (!undated || index < 0 || !hasNextPage || isFetching || isFetchNextPageError) return;
+    if (!listed || index < 0 || !hasNextPage || isFetching || isFetchNextPageError) return;
     if (loaded - index <= AHEAD) void fetchNextPage({ cancelRefetch: false });
-  }, [undated, index, loaded, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+  }, [listed, index, loaded, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
 
   // Whoever may write can move the picture to the trash, and undo it for the last one moved.
   const libraries = useLibraries();
@@ -200,6 +227,27 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
   const [moved, setMoved] = useState<string | null>(null);
   // The picture just moved, while the viewer may still go on from it; undo stops that.
   const leaving = useRef<string | null>(null);
+  // One photo: a favourite, or in an album.
+  const change = useOp(slug);
+  const asset = useAsset(assetId, { enabled: mayWrite });
+  const favourite = asset.data?.favorite ?? item?.favorite ?? false;
+  // The photo the album dialog was opened for.
+  const [choosing, setChoosing] = useState<string | null>(null);
+  const toggleFavourite = () => {
+    if (change.isPending) return;
+    change.mutate({ op: "favorite.set", args: { assets: [assetId], value: !favourite } });
+  };
+  // The trash keeps the timeline's pages, not a collection's: there the picture leaves at once, and comes back on undo.
+  const collectionChanged = (gone?: string) => {
+    if (source.kind !== "collection") return;
+    if (gone !== undefined) {
+      client.setQueriesData<InfiniteData<TimelinePage>>(
+        { queryKey: ["collection", slug] },
+        (data) => data && { ...data, pages: data.pages.map((page) => ({ ...page, items: page.items.filter((one) => one.id !== gone) })) },
+      );
+    }
+    void client.invalidateQueries({ queryKey: ["collection", slug], refetchType: gone === undefined ? "active" : "none" });
+  };
   const moveToTrash = () => {
     if (trash.isPending || restore.isPending) return;
     const id = assetId;
@@ -210,6 +258,7 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
     restore.reset();
     trash.mutate(id, {
       onSuccess: () => {
+        collectionChanged(id);
         if (!alive.current) return;
         setMoved(id);
         if (here.current !== id) return;
@@ -230,6 +279,7 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
     trash.reset();
     restore.mutate(id, {
       onSuccess: () => {
+        collectionChanged();
         if (!alive.current) return;
         setMoved(null);
         open(id);
@@ -237,8 +287,8 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
     });
   };
 
-  const canNext = undated ? index >= 0 && (next !== undefined || hasNextPage) : next !== undefined || (index >= 0 && older !== undefined);
-  const canPrevious = undated ? previous !== undefined : previous !== undefined || (index >= 0 && newer !== undefined);
+  const canNext = listed ? next !== undefined || (index >= 0 && hasNextPage) : next !== undefined || (index >= 0 && older !== undefined);
+  const canPrevious = listed ? previous !== undefined : previous !== undefined || (index >= 0 && newer !== undefined);
 
   const notFound = direct.error instanceof ApiError && direct.error.status === 404;
   const body =
@@ -265,6 +315,8 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
       ref={dialog}
       aria-label={t("viewer.photo")}
       onCancel={(event) => {
+        // Escape in the album dialog closes that dialog only.
+        if (event.target !== event.currentTarget) return;
         event.preventDefault();
         close();
       }}
@@ -272,6 +324,8 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         if (keepsArrows(event.target)) return;
+        // Nor are the arrows for the viewer while the album dialog is open over it.
+        if (event.target instanceof Element && event.target.closest("dialog") !== event.currentTarget) return;
         event.preventDefault();
         void stepTo(event.key === "ArrowLeft" ? -1 : 1);
       }}
@@ -289,6 +343,25 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
             <DetailsIcon size={26} />
             <span className="sr-only rail:not-sr-only">{t("viewer.details")}</span>
           </button>
+          {mayWrite && item !== undefined ? (
+            <>
+              <button
+                type="button"
+                aria-pressed={favourite}
+                title={favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}
+                aria-disabled={change.isPending}
+                onClick={toggleFavourite}
+                className={`${action} aria-pressed:bg-icon-hover aria-pressed:[&_path]:fill-current`}
+              >
+                <HeartIcon size={26} />
+                <span className="sr-only rail:not-sr-only">{favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}</span>
+              </button>
+              <button type="button" title={t("viewer.addToAlbum")} onClick={() => setChoosing(assetId)} className={action}>
+                <AlbumIcon size={26} />
+                <span className="sr-only rail:not-sr-only">{t("viewer.addToAlbum")}</span>
+              </button>
+            </>
+          ) : null}
           {mayWrite ? (
             <button type="button" title={t("viewer.moveToTrash")} aria-disabled={trash.isPending} onClick={moveToTrash} className={action}>
               <TrashIcon size={26} />
@@ -308,6 +381,11 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
             <Button onClick={undo}>
               {t("viewer.undo")}
             </Button>
+          </output>
+        ) : null}
+        {change.isError ? (
+          <output className="block px-4">
+            <ErrorText error={change.error} />
           </output>
         ) : null}
         {trash.isError || restore.isError ? (
@@ -334,8 +412,18 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
       </div>
       {details ? (
         <aside className="max-h-[60%] min-w-0 flex-none overflow-auto bg-surface p-4 text-ink wide:max-h-none wide:w-[340px] wide:flex-none">
-          <Details assetId={assetId} slug={slug} />
+          <Details assetId={assetId} slug={slug} writer={mayWrite} />
         </aside>
+      ) : null}
+      {choosing !== null ? (
+        <AlbumDialog
+          slug={slug}
+          onClose={() => setChoosing(null)}
+          onChosen={(album) => {
+            setChoosing(null);
+            change.mutate({ op: "album.add", args: { album_id: album.album_id, assets: [choosing] } });
+          }}
+        />
       ) : null}
     </dialog>
   );

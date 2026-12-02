@@ -30,6 +30,9 @@ CREATE INDEX asset_timeline ON asset (library_id, trashed_at, sort_ts DESC, asse
 CREATE INDEX asset_local ON asset (library_id, trashed_at, captured_local DESC, asset_id);
 CREATE INDEX asset_content_identifier ON asset (library_id, upper(content_identifier))
   WHERE content_identifier IS NOT NULL;
+-- the favourites in collection order
+CREATE INDEX asset_favorite ON asset (library_id, captured_local DESC, sort_ts DESC, asset_id)
+  WHERE favorite = 1 AND trashed_at IS NULL;
 
 CREATE TABLE blob (
   library_id   TEXT NOT NULL,
@@ -75,6 +78,8 @@ CREATE TABLE asset_tag (
   source   INTEGER NOT NULL,
   PRIMARY KEY (asset_id, tag_id)
 ) STRICT;
+-- the assets of one tag
+CREATE INDEX asset_tag_tag ON asset_tag (tag_id, asset_id);
 
 CREATE TABLE album (
   album_id   TEXT PRIMARY KEY,
