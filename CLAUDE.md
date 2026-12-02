@@ -102,4 +102,4 @@ Layers: `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `
 - **`crates/fotela/tests/fixtures/plain-v1/` is never regenerated or reformatted.** It is a data directory written once on macOS, checked in byte for byte (`.gitattributes` marks it `-text`), and read by every platform's tests; if a change cannot read it, the change is wrong. A new format feature gets a new folder beside it.
 - **SQLite gets its path through `for_sqlite`** (`fotela-index/src/lib.rs`): on Windows SQLite refuses an ordinary path over 260 characters, which the standard library does not. A new place that opens a database file must use it.
 - **Test style**: test names are sentences stating the property. A test for one platform is gated with `cfg`, never skipped at run time. Tests that depend on an external tool report what they actually exercised; a skip must not read as a pass.
-- Do not commit or push unless asked.
+- Commit when it makes sense, without asking: a coherent piece of work whose checks pass. On `main`, branch first. Do not push unless asked.
