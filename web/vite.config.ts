@@ -6,7 +6,7 @@ import { defineConfig } from "vitest/config";
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
 // The running `fotela serve` a development page talks to. It has to be told
-// about the page: `fotela serve --origin http://localhost:5173`.
+// about the page: `fotela serve --listen 127.0.0.1:8470 --origin http://localhost:5173`.
 const server = process.env["FOTELA_SERVER"] ?? "http://127.0.0.1:8470";
 // The host is passed on as the browser sent it, since that is what the server
 // compares with the origins it was given.

@@ -1,0 +1,92 @@
+---
+title: Dependencies
+status: current
+last_reviewed: 2026-12-01
+applies_to: [Cargo.toml, deny.toml]
+---
+
+# Dependencies
+
+## 9. Dependencies
+
+The licence allow-list is `deny.toml` at the root of the repository, and CI checks every
+dependency against it with `cargo deny check`. P0's dependencies were first checked with
+`cargo-deny` on 2026-11-25. The candidates of phases not built yet are in the second table.
+
+**In use** (the direct dependencies in the crates' `Cargo.toml`; versions are in the workspace
+`Cargo.toml`)
+
+| Purpose | crate | Used by | Licence |
+|---|---|---|---|
+| Hashing | `blake3` | store, core, `fotela` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
+| SQLite | `rusqlite` (`bundled`, which compiles SQLite in) | index, core | MIT |
+| Serialisation | `serde`, `serde_json` | protocol, index, core, `fotela`; `serde_json` also store | MIT OR Apache-2.0 |
+| IDs | `ulid` | core | MIT |
+| Command line | `clap` | `fotela` | MIT OR Apache-2.0 |
+| EXIF and video container metadata | `nom-exif` | media | MIT |
+| Type sniffing | `infer`, plus this project's own ISO BMFF brand check | media | MIT |
+| Time | `chrono` (only because `nom-exif`'s types use it) | media | MIT OR Apache-2.0 |
+| Time zones, with the tz database bundled (never the system's) | `jiff` | core | Unlicense OR MIT |
+| Directory walking | `walkdir` | store, core | Unlicense OR MIT |
+| Errors | `thiserror` | protocol, store, media, index, core | MIT OR Apache-2.0 |
+| Temporary folders for the decoder programs | `tempfile` | media | MIT OR Apache-2.0 |
+| Image decoding and scaling (`fast_image_resize` is not used), see §16 | `image` | media, `fotela-raw` | MIT OR Apache-2.0 |
+| HTTP, see §16 | `axum`, `tokio`, `futures-util` | `fotela` | MIT; MIT; MIT OR Apache-2.0 |
+| Password hashing (Argon2id), see §27 | `argon2` | core | MIT OR Apache-2.0 |
+| Random numbers for salts, tokens and upload ids | `getrandom` | core, `fotela` | MIT OR Apache-2.0 |
+| File-system notifications for watched folders, kept below 9, see §26 | `notify` | core | CC0-1.0 |
+| The kind of file system (`statfs`), lock errors, the host name; Unix only, see §29 | `rustix` | store | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| DNG development, see §18 | `rawler` | `fotela-raw` only | LGPL-2.1 |
+
+With the indirect dependencies, everything falls within the allow-list (MIT, Apache-2.0
+including the LLVM exception, CC0-1.0, Unlicense, Zlib, Unicode-3.0), except these, which
+`deny.toml` allows for the one crate each, with the reason:
+
+- `matchit` (axum's router): BSD-3-Clause.
+- `alloc-no-stdlib`, `alloc-stdlib` (reached only through `rawler`): BSD-3-Clause.
+- `inotify`, `inotify-sys` (reached only through `notify`, on Linux): ISC.
+- `rawler`: LGPL-2.1. A ban rule in `deny.toml` lets only `fotela-raw` depend on it, so no LGPL
+  code is linked into the `fotela` executable (plan D16).
+
+The programs that ship beside the executable are not Rust dependencies and are not checked by
+`cargo deny`: the HEIC decoder (libheif and libde265, LGPL-3.0, §17), the decode-only ffmpeg
+(LGPL-2.1 or later, §19) and restic (BSD-2-Clause, with one MPL-2.0 module inside, see
+[restic-licences.md](restic-licences.md)). Each is a separate program, never linked into fotela.
+
+Differences from the v0.1 candidates:
+
+- **EXIF and video use the same library, `nom-exif`**, not `kamadak-exif`. It reads EXIF directly
+  from the HEIC container; this was verified with a really encoded HEIC.
+- **It cannot read the `creationdate` with a time zone in a MOV** (verified on files written by
+  ffmpeg: it gets only the UTC container time). This field decides the path, so a parser of about
+  one hundred lines in `fotela-media` reads it itself, and it is cross-tested against the output
+  of `ffprobe`.
+- **RustSec marks `chrono` as unmaintained** (RUSTSEC-2026-0543, not a vulnerability). It comes
+  in through `nom-exif` and cannot be replaced; `deny.toml` records an exemption with the reason.
+  If `nom-exif` does not switch away from it for a long time, a replacement must be assessed.
+- `windows-sys` and `tracing` are not direct dependencies (both are in the tree through other
+  crates): the standard library is enough for a rename that does not overwrite, a directory flush
+  and a file lock, and fotela prints directly instead of logging through `tracing`.
+
+**Later phases**
+
+| Phase | Purpose | Candidate | Licence | State |
+|---|---|---|---|---|
+| P4 | Inference | Rust bindings of ONNX Runtime | MIT | To be checked again; its telemetry switch must also be confirmed (pain point #7) |
+| P5 | AEAD | `chacha20poly1305` | MIT OR Apache-2.0 | To be checked again |
+| P5 | Key derivation from a passphrase | `argon2` | MIT OR Apache-2.0 | Already in use for login passwords (above); its use for the encrypted mode is to be checked |
+| P5 | Zeroing memory | `zeroize` | MIT OR Apache-2.0 | To be checked again |
+| P5 | Database encryption | `rusqlite`'s `bundled-sqlcipher-vendored-openssl` | — | **Checked**: it needs OpenSSL [A4] |
+
+This document cites no function signature of any third-party library; when one is used, that
+library's documentation at the time is what counts.
+
+Toolchain: Rust stable (1.100 during development), the 2024 edition, at least 1.89 (it uses the
+standard library's file locks). The CI configuration is in `.github/workflows/ci.yml`: a matrix
+of three platforms (Linux x86_64, macOS, Windows) runs the format check, clippy and all tests, and
+another job runs `cargo deny check`. It runs on every pull request and on every push to `main`;
+`scripts/ci-changes.sh` decides from the files touched what runs, and a weekly run and runs by
+hand test everything (see [CI and releases](../guides/ci-and-releases.md)). The tests use
+`--no-fail-fast`, so when one test program fails the others still run to the end.
+
+---

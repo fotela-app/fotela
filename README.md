@@ -9,8 +9,8 @@ line, and a timeline in the browser (`fotela serve`) with accounts and
 per-library permissions, uploads from apps, watched folders, external
 libraries, a trash and backups. JPEG, PNG, GIF, WebP, HEIC, DNG and video have
 thumbnails, and videos play. There are no release downloads yet: build it from
-source as below. See `photo-library-plan.md` for the plan and `docs/design.md`
-for the design (both in Chinese).
+source as below. See `docs/plan.md` for the plan and `docs/README.md`
+for the index of how it works.
 
 ## Try it
 

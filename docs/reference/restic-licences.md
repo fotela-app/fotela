@@ -1,11 +1,18 @@
-# 随包的 restic 里有什么（许可）
+---
+title: What is inside the bundled restic (licences)
+status: current
+last_reviewed: 2026-12-01
+applies_to: [scripts/fetch-restic.sh, deny.toml]
+---
 
-fotela 随包带官方发布的 restic 0.20.0（`scripts/fetch-restic.sh`，按 SHA-256 钉住），当独立程序运行，不链接进 fotela，`deny.toml` 因此没动。restic 自己是 BSD-2-Clause。
+# What is inside the bundled restic (licences)
 
-- 清单怎么来的：每个可执行文件里带着 Go 的构建信息，`scripts/restic/collect-licences.py` 从五个目标的可执行文件里读出全部模块（共 90 个），到 `proxy.golang.org` 取模块的原档，逐个与可执行文件里记的校验和核对，再收集里面的许可和声明。全文在 `scripts/restic/LICENCES.txt`，随包放进 `fotela-backup/licenses/`。表里的许可是按文字认出来的、每个模块根目录的那一份；子目录里的也收进了全文。
-- **一个不是宽松许可的：`github.com/hashicorp/golang-lru/v2` 2.0.7，MPL-2.0**（restic 自己的代码要用，去不掉）。它没有改动，随包带许可全文，`MANIFEST.txt` 里写明源码在哪。**用户 2026-12-01 同意。** 其余都是 MIT、BSD、Apache-2.0。
-- 发布档的签名没有核对（2026-12-01，安全钩子不让取 `.asc`），核对的只有校验和。
-- 换 restic 的版本时重跑那个脚本、重看这张表；新的许可由用户决定。
+fotela ships with the official release of restic 0.20.0 (`scripts/fetch-restic.sh`, pinned by SHA-256). It runs as a separate program and is not linked into fotela, so `deny.toml` did not change. restic itself is BSD-2-Clause.
+
+- How the list was made: every executable carries Go's build information. `scripts/restic/collect-licences.py` reads all the modules (90 in all) from the executables of the five targets, fetches each module's archive from `proxy.golang.org`, checks each one against the checksum recorded in the executable, and then collects the licences and notices inside. The full text is in `scripts/restic/LICENCES.txt`, which ships in `fotela-backup/licenses/`. The licence in the table is the one at the root of each module, recognised by its text; the licences in subfolders are in the full text too.
+- **One is not a permissive licence: `github.com/hashicorp/golang-lru/v2` 2.0.7, MPL-2.0** (restic's own code uses it, so it cannot be removed). It is not modified, the full licence text ships with it, and `MANIFEST.txt` says where its source is. **The user agreed on 2026-12-01.** All the others are MIT, BSD or Apache-2.0.
+- The signatures of the release archives were not checked (2026-12-01; the safety hook does not allow fetching the `.asc`); only the checksums were checked.
+- When restic's version changes, run that script again and look at this table again; a new licence is decided by the user.
 
 | Module | Version | Licence | Only in |
 | --- | --- | --- | --- |

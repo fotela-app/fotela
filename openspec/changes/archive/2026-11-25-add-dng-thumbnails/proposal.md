@@ -49,4 +49,4 @@ None.
 - `deny.toml`: licence exceptions (pending the user's decision) and a ban that keeps `rawler` under `fotela-raw` only.
 - `.github/workflows/ci.yml`: the DNG tests state that the helper must work, so CI exercises it on macOS, Linux and Windows.
 - `derived/`: two more thumbnails per DNG on first view.
-- `docs/design.md` (sections 9, 15, 16, a new section for RAW), `HANDOFF.md` (next steps; the wrong "558 CR2 and 31 ARW are skipped"), `photo-library-plan.md` (D16 wording, if it differs from what is built), `CLAUDE.md` (architecture note on the helper).
+- `docs/design.md` (sections 9, 15, 16, a new section for RAW), `HANDOFF.md` (next steps; the wrong "558 CR2 and 31 ARW are skipped"), `docs/plan.md` (D16 wording, if it differs from what is built), `CLAUDE.md` (architecture note on the helper).
