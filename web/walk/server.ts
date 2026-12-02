@@ -61,12 +61,14 @@ function environment(extra: Record<string, string>): Record<string, string> {
   return { ...env, ...extra };
 }
 
-function run(command: string, args: string[], env: Record<string, string>, cwd?: string): void {
-  const done = spawnSync(command, args, { env, cwd, encoding: "utf8" });
+/** Runs a program to its end; throws when it fails, else gives what it printed. */
+function run(command: string, args: string[], env: Record<string, string>, cwd?: string): string {
+  const done = spawnSync(command, args, { env, cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (done.error) throw done.error;
   if (done.status !== 0) {
     throw new Error(`${command} ${args.join(" ")} exited ${done.status}\n${done.stdout}${done.stderr}`);
   }
+  return done.stdout;
 }
 
 /** Writes the made-up photos to `<dir>/samples`: from `FOTELA_SAMPLES` when that names a folder, else with the example program. */
@@ -96,6 +98,30 @@ export function makeData(dir: string, bin: string): string {
     ["takeout", join(samples, "takeout"), "--library", "family", "--apply"],
   ];
   for (const step of steps) run(bin, step, env);
+  return data;
+}
+
+/** A new data directory under `dir` with one library, `big`, of `count` made-up photos (the example program's, built in release); its path. */
+export function makeLarge(dir: string, bin: string, count: number): string {
+  const folder = join(dir, "large");
+  const said = run("cargo", ["run", "--release", "-q", "-p", "fotela", "--example", "large_library", "--", folder, String(count)], environment({}), repoRoot);
+  const wrote = JSON.parse(said.trim().split("\n").at(-1) ?? "") as { photos: number; clips: number };
+  if (wrote.photos !== count) throw new Error(`the example wrote ${wrote.photos} photos, not ${count}`);
+  const data = mkdtempSync(join(dir, "big-data-"));
+  const env = environment({ FOTELA_DATA: data, FOTELA_DEBUG_TUNING: TUNING });
+  for (const step of [["init", data], ["library", "create", "big"]]) run(bin, step, env);
+  // The import's own count: every file written is a new asset, none skipped, failed or the same as another.
+  const imported = JSON.parse(run(bin, ["import", folder, "--library", "big", "--json"], env)) as {
+    assets: number;
+    duplicates: number;
+    skipped: unknown[];
+    failed: unknown[];
+  };
+  const files = wrote.photos + wrote.clips;
+  if (imported.assets !== files || imported.duplicates !== 0 || imported.skipped.length > 0 || imported.failed.length > 0) {
+    throw new Error(`the import of ${files} files made ${imported.assets} assets (${imported.duplicates} duplicates, ${imported.skipped.length} skipped, ${imported.failed.length} failed)`);
+  }
+  rmSync(folder, { recursive: true, force: true });
   return data;
 }
 

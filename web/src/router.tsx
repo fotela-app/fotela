@@ -17,6 +17,7 @@ import { Devices } from "./screens/Devices";
 import { TimeZones } from "./screens/TimeZones";
 import { Trash } from "./screens/Trash";
 import { Timeline } from "./screens/Timeline";
+import { parsePlace, type Place } from "./screens/timeline/place";
 import { Viewer } from "./screens/Viewer";
 import { More } from "./shell/More";
 import { Root } from "./shell/Root";
@@ -55,6 +56,8 @@ const moreRoute = createRoute({ getParentRoute: () => rootRoute, path: "/more", 
 const photosRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/photos/$slug",
+  // The place in the timeline: the month and the first photo in view.
+  validateSearch: (search: Record<string, unknown>): Place => parsePlace(search),
   component: function PhotosPage() {
     const { slug } = photosRoute.useParams();
     return <LibraryGate slug={slug}>{() => <Timeline slug={slug} undated={false} />}</LibraryGate>;
@@ -158,7 +161,8 @@ export function createAppRouter(history?: RouterHistory) {
     ...(history ? { history } : {}),
     defaultErrorComponent: RouteError,
     defaultNotFoundComponent: NotFound,
-    scrollRestoration: true,
+    // The timeline keeps its own place (in the address); the router would put back an old position over it.
+    scrollRestoration: ({ location }) => !location.pathname.startsWith("/photos/"),
     defaultPreload: false,
   });
 }

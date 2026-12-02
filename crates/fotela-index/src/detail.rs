@@ -26,6 +26,8 @@ pub struct DetailRow {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub orientation: Option<u32>,
+    /// A video's quarter turn, degrees clockwise.
+    pub rotation: Option<u32>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
     pub camera_make: Option<String>,
@@ -49,7 +51,7 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
         .prepare_cached(
             "SELECT a.asset_id, a.captured_local, a.captured_offset, a.sort_ts, a.imported_at, a.duration_ms,
                     a.width, a.height, a.orientation, a.lat, a.lon, a.camera_make, a.camera_model,
-                    a.title, a.description, a.favorite, a.trashed_at
+                    a.title, a.description, a.favorite, a.trashed_at, a.rotation
              FROM asset a
              WHERE a.asset_id = ?1 AND a.library_id = ?2
                AND EXISTS (SELECT 1 FROM blob b WHERE b.asset_id = a.asset_id AND b.role = ?3)",
@@ -76,6 +78,7 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
                 description: r.get(14)?,
                 favorite: r.get(15)?,
                 trashed_at: r.get(16)?,
+                rotation: u32_of(17)?,
                 tags: Vec::new(),
                 albums: Vec::new(),
                 files: Vec::new(),

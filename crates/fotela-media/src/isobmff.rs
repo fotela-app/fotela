@@ -1,5 +1,6 @@
 //! Just enough ISO BMFF / QuickTime parsing to read one string value out of
-//! `moov/meta` (the `mdta` key/value store Apple devices write).
+//! `moov/meta` (the `mdta` key/value store Apple devices write), and the quarter
+//! turn of the video track's display matrix.
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -118,4 +119,93 @@ pub(crate) fn quicktime_key<R: Read + Seek>(reader: &mut R, key: &str) -> Option
             .and_then(|u| find(u, b"meta"))
             .and_then(|m| lookup(m, key))
     })
+}
+
+/// The handler type of a `trak` (`vide`, `soun`, …), from `mdia/hdlr`: a full
+/// box, then four bytes of pre-defined zero, then the type.
+fn handler(trak: &[u8]) -> Option<[u8; 4]> {
+    let hdlr = find(find(trak, b"mdia")?, b"hdlr")?;
+    hdlr.get(8..12)?.try_into().ok()
+}
+
+/// How far the frames of the first video track are turned clockwise when shown,
+/// from its `tkhd` matrix: 90, 180 or 270. `None` for no turn, for a matrix that
+/// is not a plain quarter turn (a mirror, a scale, a shear), or when there is no
+/// video track.
+///
+/// `tkhd` is a full box: version 0 has 4-byte times and duration (the matrix at
+/// byte 40), version 1 has 8-byte ones (at 52). The matrix is nine big-endian
+/// `i32`, `a b u c d v x y w`, with `a b c d` in 16.16 fixed point; a point
+/// `(x, y)` is shown at `(a x + c y, b x + d y)`, with y pointing down.
+fn turn_of(tkhd: &[u8]) -> Option<u16> {
+    let at = match *tkhd.first()? {
+        0 => 40,
+        1 => 52,
+        _ => return None,
+    };
+    let word = |n: usize| -> Option<i32> { Some(i32::from_be_bytes(tkhd.get(at + 4 * n..at + 4 * n + 4)?.try_into().ok()?)) };
+    const ONE: i32 = 1 << 16;
+    match (word(0)?, word(1)?, word(3)?, word(4)?) {
+        (0, ONE, n, 0) if n == -ONE => Some(90),
+        (a, 0, 0, d) if a == -ONE && d == -ONE => Some(180),
+        (0, n, ONE, 0) if n == -ONE => Some(270),
+        _ => None,
+    }
+}
+
+/// See [`turn_of`].
+pub(crate) fn video_rotation<R: Read + Seek>(reader: &mut R) -> Option<u16> {
+    let moov = read_moov(reader)?;
+    let trak = boxes(&moov).find(|b| &b.kind == b"trak" && handler(b.body) == Some(*b"vide"))?;
+    turn_of(find(trak.body, b"tkhd")?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::{CLIP_CODECS, CLIP_HLG, CLIP_ONE_SECOND, CLIP_QUARTERS_SIDEWAYS};
+    use std::io::Cursor;
+
+    fn tkhd(version: u8, matrix: [i32; 4]) -> Vec<u8> {
+        let mut body = vec![version, 0, 0, 0];
+        body.resize(if version == 0 { 40 } else { 52 }, 0);
+        let [a, b, c, d] = matrix;
+        for word in [a, b, 0, c, d, 0, 0, 0, 1 << 30] {
+            body.extend_from_slice(&word.to_be_bytes());
+        }
+        body.extend_from_slice(&[0; 8]);
+        body
+    }
+
+    #[test]
+    fn each_quarter_turn_of_the_display_matrix_is_read_in_either_version_of_the_track_header() {
+        const ONE: i32 = 1 << 16;
+        for version in [0, 1] {
+            assert_eq!(turn_of(&tkhd(version, [ONE, 0, 0, ONE])), None);
+            assert_eq!(turn_of(&tkhd(version, [0, ONE, -ONE, 0])), Some(90));
+            assert_eq!(turn_of(&tkhd(version, [-ONE, 0, 0, -ONE])), Some(180));
+            assert_eq!(turn_of(&tkhd(version, [0, -ONE, ONE, 0])), Some(270));
+        }
+    }
+
+    #[test]
+    fn a_mirror_or_a_scale_is_not_a_turn() {
+        const ONE: i32 = 1 << 16;
+        assert_eq!(turn_of(&tkhd(0, [-ONE, 0, 0, ONE])), None);
+        assert_eq!(turn_of(&tkhd(0, [0, ONE, ONE, 0])), None);
+        assert_eq!(turn_of(&tkhd(0, [2 * ONE, 0, 0, 2 * ONE])), None);
+        assert_eq!(turn_of(&[2, 0, 0, 0]), None);
+        assert_eq!(turn_of(&[0, 0, 0]), None);
+    }
+
+    #[test]
+    fn the_sideways_clip_is_turned_three_quarters_and_the_others_not_at_all() {
+        // Stored turned a quarter clockwise (ffmpeg's `transpose=1`), so shown turned
+        // back: a quarter anticlockwise, three quarters clockwise.
+        let rotation = |bytes: &[u8]| video_rotation(&mut Cursor::new(bytes));
+        assert_eq!(rotation(CLIP_QUARTERS_SIDEWAYS.bytes), Some(270));
+        for clip in [CLIP_ONE_SECOND, CLIP_HLG].iter().chain(CLIP_CODECS.iter()) {
+            assert_eq!(rotation(clip.bytes), None, "{}", clip.name);
+        }
+    }
 }

@@ -1,0 +1,550 @@
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createQueryClient, listenForFocus } from "../../api/queries";
+import { formatMoment } from "../../i18n";
+import { Undated } from "./Undated";
+
+type Entry = { id: string; aspect?: number; mime?: string; captured?: string; name?: string; thumb?: boolean; duration_ms?: number; live_video?: boolean };
+const entry = (e: Entry) => ({ mime: "image/jpeg", version: "v1", thumb: true, ...e });
+
+// ---- the window: happy-dom has no layout, so its width, height and scroll position are the test's ----
+const WIDTH = 1000;
+let y = 0;
+/** As in a browser, the position changes at once and the scroll event comes after, if it changed. */
+function moveTo(to: number) {
+  const next = Math.max(0, to);
+  if (next === y) return;
+  y = next;
+  queueMicrotask(() => window.dispatchEvent(new Event("scroll")));
+}
+
+// ---- the server -------------------------------------------------------------
+let pages: Record<string, { body?: unknown; status?: number }> = {};
+let calls: string[] = [];
+function serve() {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      calls.push(path);
+      const after = new URL(path, "http://x").searchParams.get("after") ?? "";
+      const page = pages[after] ?? { status: 404, body: { error: "none" } };
+      return new Response(JSON.stringify(page.body ?? {}), { status: page.status ?? 200 });
+    }),
+  );
+}
+const timelineCalls = () => calls.filter((call) => call.includes("/timeline"));
+
+let client: QueryClient;
+function start(at = "/no-date/family", scrollRestoration = false) {
+  const root = createRootRoute({ component: Outlet });
+  const noDate = createRoute({
+    getParentRoute: () => root,
+    path: "/no-date/$slug",
+    component: () => <Undated slug="family" />,
+  });
+  const asset = createRoute({ getParentRoute: () => noDate, path: "$assetId", component: () => <p>the viewer</p> });
+  const router = createRouter({
+    routeTree: root.addChildren([noDate.addChildren([asset])]),
+    history: createMemoryHistory({ initialEntries: [at] }),
+    defaultPreload: false,
+    scrollRestoration,
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+beforeEach(() => {
+  y = 0;
+  calls = [];
+  pages = {};
+  client = createQueryClient();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      private callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe(element: Element) {
+        this.callback([{ target: element, contentRect: { width: WIDTH } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(window, "scrollY", "get").mockImplementation(() => y);
+  Object.defineProperty(window, "innerHeight", { value: 800, configurable: true });
+  vi.spyOn(window, "scrollTo").mockImplementation(((x: number | ScrollToOptions, to?: number) => {
+    moveTo(typeof x === "number" ? (to ?? 0) : (x.top ?? y));
+  }) as typeof window.scrollTo);
+  vi.spyOn(window, "scrollBy").mockImplementation(((x: number | ScrollToOptions, by?: number) => {
+    moveTo(y + (typeof x === "number" ? (by ?? 0) : (x.top ?? 0)));
+  }) as typeof window.scrollBy);
+  serve();
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const px = (value: string) => Number.parseFloat(value);
+/** `count` square tiles: seven to a row of 143 px at this width. */
+const many = (prefix: string, count: number) => Array.from({ length: count }, (_, n) => entry({ id: `${prefix}${n}` }));
+const tiles = () => Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).map((el) => el.dataset["asset"]);
+
+describe("the undated timeline", () => {
+  it("asks for the second page once the end is within two windows, with the cursor the server gave, adds its tiles after the others without moving the page, and asks for nothing after the last", async () => {
+    pages = {
+      "": { body: { items: many("p", 300), more: true, next: "n 1" } },
+      "n 1": { body: { items: [entry({ id: "z" })], more: false } },
+    };
+    start();
+    await waitFor(() => expect(tiles()).toContain("p0"));
+    await new Promise((done) => setTimeout(done, 20));
+    // 43 rows of 143 px, 6149 px in all: the end is far from a window of 800.
+    expect(timelineCalls()).toEqual(["/api/v1/libraries/family/timeline?undated=1&limit=240"]);
+    expect(screen.getByRole("status").textContent).toBe("");
+    // At 3700 the window's bottom is 4500, more than two windows (1600) from the end; at 3800 it is less.
+    act(() => moveTo(3700));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(timelineCalls()).toHaveLength(1);
+    const scrollBy = vi.mocked(window.scrollBy);
+    act(() => moveTo(3800));
+    await waitFor(() => expect(timelineCalls()).toHaveLength(2));
+    expect(timelineCalls()[1]).toBe("/api/v1/libraries/family/timeline?undated=1&limit=240&after=n%201");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("301 shown: that is all of them."));
+    // The page appended adds rows after the others: nothing above moves, so nothing is corrected.
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(y).toBe(3800);
+    act(() => moveTo(5600));
+    await waitFor(() => expect(tiles().at(-1)).toBe("z"));
+    expect(tiles().at(-2)).toBe("p299");
+    await new Promise((done) => setTimeout(done, 20));
+    expect(timelineCalls()).toHaveLength(2);
+  });
+
+  it("keeps only the rows near the window in the document", async () => {
+    pages = { "": { body: { items: many("p", 300), more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toContain("p0"));
+    expect(tiles().length).toBeLessThan(60);
+    expect(tiles()).not.toContain("p299");
+  });
+
+  it("places the tiles in justified rows, a tile of aspect 2 twice as wide as high", async () => {
+    pages = { "": { body: { items: [entry({ id: "wide", aspect: 2 }), entry({ id: "plain" })], more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["wide", "plain"]));
+    const wide = document.querySelector<HTMLElement>("[data-asset=wide]")!;
+    expect(px(wide.style.width)).toBeGreaterThan(0);
+    expect(px(wide.style.width)).toBe(2 * px(wide.style.height));
+    const plain = document.querySelector<HTMLElement>("[data-asset=plain]")!;
+    expect(px(plain.style.height)).toBe(px(plain.style.width));
+    expect(wide.style.top).toBe(plain.style.top);
+  });
+
+  it("shows nothing that claims a date: no time element, no heading but the page's own", async () => {
+    pages = { "": { body: { items: [entry({ id: "a", captured: "2024-03-02T10:00:00" }), entry({ id: "b" })], more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
+    expect(document.querySelector("time")).toBeNull();
+    expect(screen.getAllByRole("heading").map((h) => h.tagName)).toEqual(["H1"]);
+  });
+
+  it("asks for the next page once however many scroll events come before the page has arrived", async () => {
+    let answer: (response: Response) => void = () => {};
+    pages = { "": { body: { items: many("p", 300), more: true, next: "n1" } } };
+    const fetchFirst = vi.mocked(fetch);
+    start();
+    await waitFor(() => expect(tiles()).toContain("p0"));
+    await new Promise((done) => setTimeout(done, 20));
+    fetchFirst.mockImplementation(async (path) => {
+      calls.push(String(path));
+      return new Promise<Response>((done) => {
+        answer = done;
+      });
+    });
+    act(() => {
+      y = 4000;
+      window.dispatchEvent(new Event("scroll"));
+      window.dispatchEvent(new Event("scroll"));
+      window.dispatchEvent(new Event("scroll"));
+    });
+    await new Promise((done) => setTimeout(done, 20));
+    expect(timelineCalls()).toHaveLength(2);
+    answer(new Response(JSON.stringify({ items: [entry({ id: "z" })], more: false })));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("301 shown: that is all of them."));
+    expect(timelineCalls()).toHaveLength(2);
+  });
+
+  it("loads again after a page arrives while the end is still in reach, until the last page", async () => {
+    pages = {
+      "": { body: { items: [entry({ id: "a" })], more: true, next: "n1" } },
+      n1: { body: { items: [entry({ id: "b" })], more: true, next: "n2" } },
+      n2: { body: { items: [entry({ id: "c" })], more: false } },
+    };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+    expect(timelineCalls()).toHaveLength(3);
+  });
+
+  it("does not loop after a failed page, and asks again only when Try again is pressed", async () => {
+    pages = {
+      "": { body: { items: [entry({ id: "a" })], more: true, next: "n1" } },
+      n1: { status: 500, body: { error: "x" } },
+    };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(tiles()).toEqual(["a"]);
+    const asked = timelineCalls().length;
+    act(() => moveTo(100));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(timelineCalls()).toHaveLength(asked);
+    pages["n1"] = { body: { items: [entry({ id: "b" })], more: false } };
+    fireEvent.click(retry);
+    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the error and Try again when the first read fails, and the tiles after it works", async () => {
+    pages = { "": { status: 500, body: { error: "x" } } };
+    start();
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    pages[""] = { body: { items: [entry({ id: "a" })], more: false } };
+    fireEvent.click(retry);
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+  });
+
+  it("shows the skeleton while the first read is on its way", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    start();
+    const busy = await waitFor(() => {
+      const found = document.querySelector("[aria-busy=true]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(within(busy).getByText("Loading")).toBeTruthy();
+  });
+
+  it("lets Tab reach one tile only, and ArrowRight moves the focus to the next one", async () => {
+    pages = { "": { body: { items: [entry({ id: "a" }), entry({ id: "b" }), entry({ id: "c" })], more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+    const stops = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).filter((el) => el.tabIndex === 0);
+    expect(stops.map((el) => el.dataset["asset"])).toEqual(["a"]);
+    stops[0]!.focus();
+    fireEvent.keyDown(stops[0]!, { key: "ArrowRight" });
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector("[data-asset=b]")));
+    fireEvent.keyDown(document.activeElement!, { key: "End" });
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector("[data-asset=c]")));
+    expect(Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).filter((el) => el.tabIndex === 0)).toHaveLength(1);
+  });
+
+  it("opens the viewer with Space on the focused tile", async () => {
+    pages = { "": { body: { items: [entry({ id: "a" })], more: false } } };
+    const router = start();
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    const link = document.querySelector<HTMLElement>("[data-asset=a]")!;
+    link.focus();
+    fireEvent.keyDown(link, { key: " " });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/a"));
+  });
+
+  it("opens the viewer with Enter on the focused tile", async () => {
+    pages = { "": { body: { items: [entry({ id: "a" })], more: false } } };
+    const router = start();
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    const link = document.querySelector<HTMLElement>("[data-asset=a]")!;
+    link.focus();
+    fireEvent.keyDown(link, { key: "Enter" });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/a"));
+  });
+
+  it("gives Tab's one stop to the first tile in view once the tile focused last has left the document", async () => {
+    pages = { "": { body: { items: many("p", 300), more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toContain("p0"));
+    document.querySelector<HTMLElement>("[data-asset=p0]")!.focus();
+    // Rows of seven, 143 px each: at 3000 the first band whose bottom is below the bar (3064) is the 22nd, from p147.
+    act(() => moveTo(3000));
+    await waitFor(() => expect(tiles()).not.toContain("p0"));
+    await waitFor(() => {
+      const stops = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).filter((el) => el.tabIndex === 0);
+      expect(stops.map((el) => el.dataset["asset"])).toEqual(["p147"]);
+    });
+  });
+
+  it("keeps Tab's stop where it is while the page scrolls, and gives it to the first tile in view when it stops", async () => {
+    pages = { "": { body: { items: many("p", 300), more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toContain("p0"));
+    const stops = () => Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).filter((el) => el.tabIndex === 0).map((el) => el.dataset["asset"]);
+    expect(stops()).toEqual(["p0"]);
+    // At 300 the first band below the bar (364) is the third, from p14; the first is still in the document.
+    act(() => moveTo(300));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(tiles()).toContain("p0");
+    expect(stops()).toEqual(["p0"]);
+    await waitFor(() => expect(stops()).toEqual(["p14"]));
+  });
+
+  it("moves the focus into the next page with ArrowDown on the last band while that page is still on its way", async () => {
+    pages = {
+      "": { body: { items: many("p", 14), more: true, next: "n1" } },
+      n1: { body: { items: many("q", 7), more: false } },
+    };
+    let release!: () => void;
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    const ok = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (path) => {
+      if (String(path).includes("after=n1")) await held;
+      return ok(path);
+    });
+    start();
+    await waitFor(() => expect(tiles()).toContain("p8"));
+    // The end is within two windows: the next page is asked for at once, before any key.
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes("after=n1"))).toBe(true));
+    const from = document.querySelector<HTMLElement>("[data-asset=p8]")!;
+    from.focus();
+    fireEvent.keyDown(from, { key: "ArrowDown" });
+    release();
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector("[data-asset=q1]")));
+  });
+
+  it("shows a tile whose picture fails to load as its type and 'no preview yet'", async () => {
+    pages = { "": { body: { items: [entry({ id: "a", mime: "image/heic" })], more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    const link = document.querySelector<HTMLElement>("[data-asset=a]")!;
+    const img = link.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe("/t/a/256?v=v1");
+    expect(img.getAttribute("loading")).toBe("lazy");
+    fireEvent.error(img);
+    await waitFor(() => expect(link.querySelector("img")).toBeNull());
+    expect(link.querySelector("b")?.textContent).toBe("HEIC");
+    expect(link.textContent).toContain("no preview yet");
+  });
+
+  it("shows a type without a thumbnail as its name, with a badge for a duration and for a live photo", async () => {
+    pages = {
+      "": {
+        body: {
+          items: [
+            entry({ id: "v", mime: "video/mp4", thumb: false, duration_ms: 65000 }),
+            entry({ id: "l", live_video: true }),
+          ],
+          more: false,
+        },
+      },
+    };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["v", "l"]));
+    const video = document.querySelector<HTMLElement>("[data-asset=v]")!;
+    expect(video.querySelector("img")).toBeNull();
+    expect(video.querySelector("b")?.textContent).toBe("Video");
+    expect(video.textContent).toContain("1:05");
+    expect(document.querySelector("[data-asset=l]")?.textContent).toContain("LIVE");
+  });
+
+  it("names each tile by type and moment, or by the file's name, and links it to its viewer", async () => {
+    pages = {
+      "": {
+        body: {
+          items: [entry({ id: "a", captured: "2024-03-02T10:30:00" }), entry({ id: "b", name: "IMG_0001.jpg" })],
+          more: false,
+        },
+      },
+    };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
+    const when = formatMoment("2024-03-02T10:30:00")!;
+    const a = screen.getByRole("link", { name: `JPEG, ${when}` });
+    expect(a.getAttribute("href")).toBe("/no-date/family/a");
+    const b = screen.getByRole("link", { name: "JPEG, IMG_0001.jpg" });
+    expect(b.getAttribute("href")).toBe("/no-date/family/b");
+  });
+
+  it("links the tiles of the undated timeline to the undated viewer, with no month headings", async () => {
+    pages = { "": { body: { items: [entry({ id: "a", name: "x.jpg" })], more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    expect(screen.getByRole("link", { name: "JPEG, x.jpg" }).getAttribute("href")).toBe("/no-date/family/a");
+    expect(screen.queryAllByRole("heading", { level: 2 })).toHaveLength(0);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("No date");
+  });
+
+  it("says that every photo has a date when there is nothing without one", async () => {
+    pages = { "": { body: { items: [], more: false } } };
+    start();
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Every photo in this library has a date."));
+  });
+
+  it("shows new items after a focus event and keeps the old ones in the document", async () => {
+    listenForFocus();
+    pages = { "": { body: { items: [entry({ id: "a" }), entry({ id: "b" })], more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
+    const old = document.querySelector("[data-asset=a]");
+    pages[""] = { body: { items: [entry({ id: "x" }), entry({ id: "a" }), entry({ id: "b" })], more: false } };
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(tiles()).toEqual(["x", "a", "b"]));
+    expect(document.querySelector("[data-asset=a]")).toBe(old);
+  });
+
+  it("keeps the tiles in the document when new items arrive above them", async () => {
+    listenForFocus();
+    const old = [entry({ id: "a", captured: "2024-02-01T10:00:00" })];
+    pages = { "": { body: { items: old, more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    const node = document.querySelector("[data-asset=a]");
+    pages[""] = { body: { items: [entry({ id: "x", captured: "2024-03-01T10:00:00" }), ...old], more: false } };
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(tiles()).toEqual(["x", "a"]));
+    expect(document.querySelector("[data-asset=a]")).toBe(node);
+  });
+
+  it("keeps the first tile in view where it was when something arrives above it", async () => {
+    listenForFocus();
+    const old = many("n", 30);
+    pages = { "": { body: { items: old, more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toContain("n14"));
+    // Rows of seven, 143 px each: at 300 the first row below the bar is the third, which starts with n14.
+    act(() => moveTo(300));
+    await waitFor(() => expect(tiles()).toContain("n14"));
+    const scrollBy = vi.mocked(window.scrollBy);
+    pages[""] = { body: { items: [...many("x", 7), ...old], more: false } };
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(tiles()).toContain("x0"));
+    expect(scrollBy).toHaveBeenCalledWith(0, 143);
+    expect(y).toBe(443);
+  });
+
+  it("does not scroll at the very top, so that new photos appear", async () => {
+    listenForFocus();
+    pages = { "": { body: { items: [entry({ id: "a" })], more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    const scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    pages[""] = { body: { items: [entry({ id: "x" }), entry({ id: "a" })], more: false } };
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(tiles()).toEqual(["x", "a"]));
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+
+  it("makes the timeline inert while the viewer is open, and focuses the tile when it closes", async () => {
+    pages = { "": { body: { items: [entry({ id: "a" }), entry({ id: "b" })], more: false } } };
+    const router = start();
+    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
+    await act(() => router.navigate({ to: "/no-date/$slug/$assetId", params: { slug: "family", assetId: "b" } }));
+    await screen.findByText("the viewer");
+    expect(document.querySelector("[data-asset=b]")?.closest("[inert]")).not.toBeNull();
+    expect(tiles()).toEqual(["a", "b"]);
+    await act(() => router.navigate({ to: "/no-date/$slug", params: { slug: "family" } }));
+    await waitFor(() => expect(screen.queryByText("the viewer")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector("[data-asset=b]")));
+    expect(document.querySelector("[inert]")).toBeNull();
+  });
+
+  it("coming back from a viewer that stepped far along, puts the photo last shown just below the bar and focuses it, over the router's own restore", async () => {
+    pages = { "": { body: { items: many("p", 300), more: false } } };
+    const router = start("/no-date/family", true);
+    await waitFor(() => expect(tiles()).toContain("p0"));
+    // The router keeps the place of the page from the scroll events it sees on the document.
+    act(() => {
+      moveTo(286);
+      document.dispatchEvent(new Event("scroll"));
+    });
+    await waitFor(() => expect(tiles()).toContain("p20"));
+    await act(() => router.navigate({ to: "/no-date/$slug/$assetId", params: { slug: "family", assetId: "p20" }, resetScroll: false }));
+    await screen.findByText("the viewer");
+    await act(() =>
+      router.navigate({ to: "/no-date/$slug/$assetId", params: { slug: "family", assetId: "p280" }, replace: true, resetScroll: false }),
+    );
+    expect(tiles()).not.toContain("p280");
+    const scrollTo = vi.mocked(window.scrollTo);
+    scrollTo.mockClear();
+    await act(async () => {
+      router.history.back();
+    });
+    await waitFor(() => expect(screen.queryByText("the viewer")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector("[data-asset=p280]")));
+    // p280 opens row 40 of rows of 143 px; it is put just below the bar of 64 px, and stays there.
+    expect(y).toBe(40 * 143 - 64);
+    expect(scrollTo).toHaveBeenCalledWith(0, 40 * 143 - 64);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(y).toBe(40 * 143 - 64);
+    expect(document.activeElement).toBe(document.querySelector("[data-asset=p280]"));
+  });
+
+  it("leaves the focus where the person put it after coming back from the viewer", async () => {
+    pages = { "": { body: { items: many("p", 30), more: false } } };
+    const router = start("/no-date/family", true);
+    await waitFor(() => expect(tiles()).toContain("p0"));
+    await act(() => router.navigate({ to: "/no-date/$slug/$assetId", params: { slug: "family", assetId: "p1" }, resetScroll: false }));
+    await screen.findByText("the viewer");
+    await act(async () => {
+      router.history.back();
+    });
+    await waitFor(() => expect(screen.queryByText("the viewer")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector("[data-asset=p1]")));
+    await new Promise((done) => setTimeout(done, 20));
+    document.querySelector<HTMLElement>("[data-asset=p2]")!.focus();
+    act(() => moveTo(10));
+    await new Promise((done) => setTimeout(done, 20));
+    act(() => moveTo(20));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(document.activeElement).toBe(document.querySelector("[data-asset=p2]"));
+  });
+
+  it("does not throw when its query is reset after a 401", async () => {
+    pages = { "": { body: { items: [entry({ id: "a" })], more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    await act(async () => {
+      for (const query of client.getQueryCache().getAll()) query.reset();
+    });
+    expect(document.querySelector("main")).not.toBeNull();
+  });
+
+  it("keeps what it shows when reading it again fails", async () => {
+    listenForFocus();
+    pages = { "": { body: { items: [entry({ id: "a" })], more: false } } };
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    pages[""] = { status: 500, body: { error: "x" } };
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(timelineCalls()).toHaveLength(2));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(tiles()).toEqual(["a"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});

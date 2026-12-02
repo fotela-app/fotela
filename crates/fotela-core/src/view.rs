@@ -87,7 +87,7 @@ pub struct LibrarySummary {
     pub trashed: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct TimelineItem {
     pub id: String,
     /// Wall-clock capture time as recorded, `YYYY-MM-DDTHH:MM:SS`.
@@ -103,6 +103,9 @@ pub struct TimelineItem {
     pub live_video: bool,
     /// Whether a thumbnail can be made of this type at all.
     pub thumb: bool,
+    /// Width over height as shown (turned upright), when the size is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect: Option<f64>,
     /// Names the thumbnail's content: it changes when the original, its
     /// recorded orientation or the way thumbnails are made does, and never
     /// otherwise, so an address carrying it can be cached forever.
@@ -136,7 +139,7 @@ impl std::fmt::Debug for Original {
 }
 
 /// An asset in the trash: what the timeline says of it, and when it goes.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct TrashItem {
     #[serde(flatten)]
     pub item: TimelineItem,
@@ -146,7 +149,7 @@ pub struct TrashItem {
     pub kept_until: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct TrashPage {
     pub items: Vec<TrashItem>,
     /// Pass back as `after` for the next page. Absent on the last one.
@@ -154,7 +157,7 @@ pub struct TrashPage {
     pub next: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct TimelinePage {
     pub items: Vec<TimelineItem>,
     /// Pass back as `after` for the next page. Absent on the last one.
@@ -174,6 +177,21 @@ pub(crate) fn version_of(content_hash: &str, orientation: Option<u32>) -> String
     )
 }
 
+/// What the timeline, a month and the trash say of one row.
+fn item_of(r: index::TimelineRow) -> TimelineItem {
+    TimelineItem {
+        thumb: fotela_media::can_thumbnail(&r.mime),
+        aspect: fotela_media::shown_aspect(&r.mime, r.width.zip(r.height), r.orientation, r.rotation),
+        version: version_of(&r.content_hash, r.orientation),
+        id: r.asset_id,
+        captured: r.captured_local,
+        mime: r.mime,
+        duration_ms: r.duration_ms,
+        name: r.original_name,
+        live_video: r.live_video,
+    }
+}
+
 fn parse_cursor(s: &str) -> Result<TimelineCursor> {
     let bad = || Error::Rejected(format!("{s:?} is not a timeline cursor"));
     let (ts, id) = s.split_once('.').ok_or_else(bad)?;
@@ -183,6 +201,36 @@ fn parse_cursor(s: &str) -> Result<TimelineCursor> {
     }
     Ok(TimelineCursor {
         sort_ts: ts.parse().map_err(|_| bad())?,
+        asset_id: id.to_owned(),
+    })
+}
+
+/// `YYYY-MM`, the month 01 to 12.
+fn is_month(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 7
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && matches!((b[5], b[6]), (b'0', b'1'..=b'9') | (b'1', b'0'..=b'2'))
+}
+
+fn parse_month_cursor(s: &str, month: &str) -> Result<index::MonthCursor> {
+    let bad = || Error::Rejected(format!("{s:?} is not a month cursor"));
+    let (at, id) = s.split_once('.').ok_or_else(bad)?;
+    let valid_id = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric());
+    let b = at.as_bytes();
+    let shaped = b.len() == 19
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            _ => c.is_ascii_digit(),
+        });
+    if !valid_id || !shaped || !at.starts_with(month) {
+        return Err(bad());
+    }
+    Ok(index::MonthCursor {
+        captured_local: at.to_owned(),
         asset_id: id.to_owned(),
     })
 }
@@ -285,19 +333,32 @@ impl Viewer {
             .last()
             .filter(|_| more)
             .map(|last| format!("{}.{}", last.sort_ts, last.asset_id));
-        let items = rows
-            .into_iter()
-            .map(|r| TimelineItem {
-                thumb: fotela_media::can_thumbnail(&r.mime),
-                version: version_of(&r.content_hash, r.orientation),
-                id: r.asset_id,
-                captured: r.captured_local,
-                mime: r.mime,
-                duration_ms: r.duration_ms,
-                name: r.original_name,
-                live_video: r.live_video,
-            })
-            .collect();
+        let items = rows.into_iter().map(item_of).collect();
+        Ok(TimelinePage { items, next })
+    }
+
+    /// The months of the dated timeline of `slug`, newest first, with their counts.
+    pub fn months(&self, slug: &str) -> Result<Vec<index::MonthCount>> {
+        let lib = self.library(slug)?;
+        Ok(index::months(self.index.lock().unwrap().conn(), lib)?)
+    }
+
+    /// One page of one month (`YYYY-MM`) of the dated timeline, newest first by the wall clock.
+    pub fn month(&self, slug: &str, month: &str, after: Option<&str>, limit: u32) -> Result<TimelinePage> {
+        let lib = self.library(slug)?;
+        if !is_month(month) {
+            return Err(Error::Rejected(format!("{month:?} is not a month (YYYY-MM)")));
+        }
+        let after = after.map(|s| parse_month_cursor(s, month)).transpose()?;
+        let limit = limit.clamp(1, MAX_PAGE);
+        let mut rows = index::month(self.index.lock().unwrap().conn(), lib, month, after.as_ref(), limit + 1)?;
+        let more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        let next = rows
+            .last()
+            .filter(|_| more)
+            .map(|last| format!("{}.{}", last.captured_local.as_deref().unwrap_or_default(), last.asset_id));
+        let items = rows.into_iter().map(item_of).collect();
         Ok(TimelinePage { items, next })
     }
 
@@ -315,22 +376,12 @@ impl Viewer {
             .map(|last| format!("{}.{}", last.trashed_at, last.row.asset_id));
         let mut items = Vec::new();
         for t in rows {
-            let r = t.row;
             let trashed_at = Timestamp::parse(&t.trashed_at)
                 .ok_or_else(|| Error::Damaged(format!("the index holds a time that does not parse: {:?}", t.trashed_at)))?;
             let kept_until =
                 Timestamp::from_unix_seconds(trashed_at.unix_seconds() + i64::from(crate::trash::RETENTION_DAYS) * 86_400);
             items.push(TrashItem {
-                item: TimelineItem {
-                    thumb: fotela_media::can_thumbnail(&r.mime),
-                    version: version_of(&r.content_hash, r.orientation),
-                    id: r.asset_id,
-                    captured: r.captured_local,
-                    mime: r.mime,
-                    duration_ms: r.duration_ms,
-                    name: r.original_name,
-                    live_video: r.live_video,
-                },
+                item: item_of(t.row),
                 trashed_at: t.trashed_at,
                 kept_until: kept_until.to_string(),
             });

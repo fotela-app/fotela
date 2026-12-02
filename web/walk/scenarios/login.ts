@@ -125,7 +125,7 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             page.expectClean([
               ...designed,
               { path: /^\/api\/v1\/libraries$/, status: 401 },
-              { path: /^\/api\/v1\/libraries\/[^/]+\/timeline$/, status: 401 },
+              { path: /^\/api\/v1\/libraries\/[^/]+\/(timeline|months(\/\d{4}-\d{2})?)$/, status: 401 },
               { path: /^\/api\/v1\/assets\/[^/]+$/, status: 401 },
               { path: /^\/t\/[^/]+\/(256|1440)$/, status: 401 },
               { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
@@ -217,7 +217,7 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             there.expectClean([
               ...designed,
               { path: /^\/api\/v1\/libraries$/, status: 401 },
-              { path: /^\/api\/v1\/libraries\/[^/]+\/timeline$/, status: 401 },
+              { path: /^\/api\/v1\/libraries\/[^/]+\/(timeline|months(\/\d{4}-\d{2})?)$/, status: 401 },
               { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
             ]);
           } finally {
@@ -260,7 +260,7 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
               { path: /^\/api\/accounts$/, status: 401 },
               { path: /^\/api\/accounts$/, status: 403 },
               { path: /^\/api\/v1\/libraries$/, status: 401 },
-              { path: /^\/api\/v1\/libraries\/[^/]+\/timeline$/, status: 401 },
+              { path: /^\/api\/v1\/libraries\/[^/]+\/(timeline|months(\/\d{4}-\d{2})?)$/, status: 401 },
               { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
             ]);
           } finally {

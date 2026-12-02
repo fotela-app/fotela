@@ -927,12 +927,13 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     report.sidecars, report.current, report.extractor, report.newer
                 );
                 println!(
-                    "{} {} ({} get a picture size, {} have their size corrected from the file header, {} get a content identifier)",
+                    "{} {} ({} get a picture size, {} have their size corrected from the file header, {} get a content identifier, {} videos get their rotation)",
                     report.rewritten,
                     if report.applied { "rewritten" } else { "to rewrite" },
                     report.size_filled,
                     report.size_corrected,
-                    report.identifier_filled
+                    report.identifier_filled,
+                    report.rotation_filled
                 );
                 for h in &report.held {
                     println!("held    {} ({}): {}", h.sidecar, h.asset_id, h.reason);

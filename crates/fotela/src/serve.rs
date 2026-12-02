@@ -173,7 +173,7 @@ async fn supported() -> Response {
         Json(serde_json::json!({
             "versions": [1],
             "limits": { "timeline": max, "changes": max },
-            "features": ["timeline", "ops", "uploads", "assets", "changes"],
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months"],
         })),
     )
         .into_response()
@@ -821,6 +821,13 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Reader(Slug),
             get(interface::timeline),
         ),
+        entry("GET", "/api/v1/libraries/{slug}/months", Reader(Slug), get(interface::months)),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/months/{month}",
+            Reader(Slug),
+            get(interface::month),
+        ),
         entry("GET", "/api/v1/libraries/{slug}/trash", Reader(Slug), get(interface::trash)),
         entry("POST", "/api/v1/libraries/{slug}/ops", Writer(Slug), post(submit_op)),
         entry("GET", "/api/v1/assets/{asset_id}", Reader(Asset), get(interface::asset)),
@@ -1388,6 +1395,7 @@ pub(crate) mod tests {
                 .replace("{device_id}", "x")
                 .replace("{id}", &"0".repeat(32))
                 .replace("{section}", "account")
+                .replace("{month}", "2024-03")
                 .replace("{file}", "no-such-file.js")
         }
 
@@ -1808,7 +1816,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 45 * 4 + 45 * 3);
+        assert_eq!(cases, 47 * 4 + 47 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2012,6 +2020,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 45);
+        assert_eq!(listed.len(), 47);
     }
 }

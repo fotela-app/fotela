@@ -1,4 +1,5 @@
 export const timeline = {
+  scrubber: "Date",
   unknownMonth: "Unknown",
   tile: "{type}, {when}",
   video: "Video",

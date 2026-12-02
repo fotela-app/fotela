@@ -25,6 +25,8 @@ const monthFormat = new Intl.DateTimeFormat(language, { month: "long", year: "nu
 const momentFormat = new Intl.DateTimeFormat(language, { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
 const dayFormat = new Intl.DateTimeFormat(language, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 const timeFormat = new Intl.DateTimeFormat(language, { timeStyle: "short", timeZone: "UTC" });
+const dayHeadingFormat = new Intl.DateTimeFormat(language, { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+const dayHeadingYearFormat = new Intl.DateTimeFormat(language, { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const instantFormat = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
 const coordinateFormat = new Intl.NumberFormat(language, { maximumFractionDigits: 5 });
 const digitsFormat = new Intl.NumberFormat(language, { useGrouping: false });
@@ -38,7 +40,7 @@ const byteFormats = [
 ];
 
 /** The objects the formatters use, so a test can see that they write in UTC. */
-export const formatObjects = { monthFormat, momentFormat, dayFormat, timeFormat, instantFormat } as const;
+export const formatObjects = { monthFormat, momentFormat, dayFormat, timeFormat, instantFormat, dayHeadingFormat, dayHeadingYearFormat } as const;
 
 export function t<K extends MessageKey>(key: K, ...args: ArgsOf<K>): string {
   const dot = key.indexOf(".");
@@ -78,6 +80,7 @@ export const formatMonth = (captured: string): string | null => wall(monthFormat
 export const formatMoment = (captured: string): string | null => wall(momentFormat, captured);
 export const formatDay = (captured: string): string | null => wall(dayFormat, captured);
 export const formatTime = (captured: string): string | null => wall(timeFormat, captured);
+export const formatDayHeading = (captured: string, withYear: boolean): string | null => wall(withYear ? dayHeadingYearFormat : dayHeadingFormat, captured);
 
 export function formatInstant(iso: string): string {
   const date = new Date(iso);

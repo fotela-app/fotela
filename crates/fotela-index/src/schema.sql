@@ -15,6 +15,7 @@ CREATE TABLE asset (
   captured_offset INTEGER,                     -- minutes from UTC, nullable
   sort_ts         INTEGER NOT NULL,            -- for ordering, UTC milliseconds
   width INTEGER, height INTEGER, orientation INTEGER,
+  rotation INTEGER,                            -- a video's quarter turn, degrees clockwise
   duration_ms INTEGER,
   lat REAL, lon REAL,
   camera_make TEXT, camera_model TEXT,
@@ -25,6 +26,8 @@ CREATE TABLE asset (
   UNIQUE (library_id, sidecar_key)
 ) STRICT;
 CREATE INDEX asset_timeline ON asset (library_id, trashed_at, sort_ts DESC, asset_id);
+-- months by the local wall clock, and one month in pages
+CREATE INDEX asset_local ON asset (library_id, trashed_at, captured_local DESC, asset_id);
 CREATE INDEX asset_content_identifier ON asset (library_id, upper(content_identifier))
   WHERE content_identifier IS NOT NULL;
 

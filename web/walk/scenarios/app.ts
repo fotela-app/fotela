@@ -248,20 +248,23 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
             const page = await pageOf(browser, server.url, "photos arrived");
             await page.goto(`${server.url}/photos/${SLUG}`);
             await page.locator(ON_THE_SCREEN).first().waitFor();
-            // Scroll to the middle of what is loaded.
-            await until("two pages of photos", async () => {
-              await scrollTo(page, "end");
-              return (await tileIds(page)).length >= 480 ? true : undefined;
-            });
-            await page.locator(ON_THE_SCREEN).nth(300).scrollIntoViewIfNeeded();
+            // Scroll to the middle of the list: the months there are read, the others are not in the document.
+            const months = async () => Number(await page.getByRole("slider").getAttribute("aria-valuemax"));
+            const slots = await months();
+            await page.evaluate(() => window.scrollTo(0, Math.floor((document.documentElement.scrollHeight - window.innerHeight) / 2)));
+            await quiet(page);
+            await page.waitForTimeout(400);
             await quiet(page);
             const before = await topTile(page);
             if (before === null) throw new Error("no tile is at the top of the view");
             const middle = await page.evaluate(() => window.scrollY);
             if (middle <= 0) throw new Error("the page is not scrolled");
-            const first = await arrive("arrived-1.jpg", "2026:06:01 12:00:00");
+            await arrive("arrived-1.jpg", "2026:06:01 12:00:00");
             await focusPage(page);
-            await until("the new photo to be the first tile", async () => ((await tileIds(page))[0] === first ? true : undefined));
+            // The photo is in a month of its own, far above: the page shows it in its list of months and holds the rest still.
+            await until("the new month in the scrubber", async () => ((await months()) > slots ? true : undefined));
+            await quiet(page);
+            await page.waitForTimeout(400);
             await quiet(page);
             const after = await page.evaluate(
               ([id]) => document.querySelector<HTMLElement>(`[data-asset="${id}"]`)?.getBoundingClientRect().top ?? null,
@@ -304,12 +307,44 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
               const page = await pageOf(browser, server.url, undated ? "the undated timeline" : "the dated timeline");
               await page.goto(`${server.url}/${undated ? "no-date" : "photos"}/${SLUG}`);
               await page.locator(ON_THE_SCREEN).first().waitFor();
+              // The photos are read as the page scrolls by: the dated timeline keeps only those near the window in the document.
+              const seen = new Set<string>();
+              let previous = new Set<string>();
+              const collect = async () => {
+                const here = await tileIds(page);
+                if (new Set(here).size !== here.length) throw new Error("a photo is in the document twice");
+                // Scrolling down, a photo that has left the document does not come back: one that does is shown twice, far apart.
+                const again = here.find((id) => seen.has(id) && !previous.has(id));
+                if (again !== undefined) throw new Error(`the photo ${again} is shown again further down`);
+                for (const id of here) seen.add(id);
+                previous = new Set(here);
+              };
               await until("the last line of the timeline", async () => {
-                await scrollTo(page, "end");
-                return (await page.getByText(say(timelineWords.shown, { count: expected.length })).count()) > 0 ? true : undefined;
-              }, 60000);
-              const ids = await tileIds(page);
-              if (new Set(ids).size !== ids.length) throw new Error(`${ids.length - new Set(ids).size} photo(s) are there twice`);
+                await collect();
+                if (undated) {
+                  await scrollTo(page, "end");
+                  return (await page.getByText(say(timelineWords.shown, { count: expected.length })).count()) > 0 ? true : undefined;
+                }
+                const atEnd = await page.evaluate(() => window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 4);
+                if (atEnd) return true;
+                await page.evaluate(() => window.scrollBy({ top: window.innerHeight * 0.7, behavior: "instant" }));
+                await quiet(page);
+                // Months that are still being read are placeholders; the window waits for them.
+                await until("the months in the window to be read", async () =>
+                  (await page.evaluate(() => {
+                    const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+                    return Array.from(document.querySelectorAll<HTMLElement>('main [aria-busy="true"]')).every((one) => {
+                      const rect = one.getBoundingClientRect();
+                      return rect.bottom < bar || rect.top > window.innerHeight;
+                    });
+                  }))
+                    ? true
+                    : undefined,
+                );
+                return undefined;
+              }, 120000);
+              await collect();
+              const ids = [...seen];
               if (ids.length !== expected.length) throw new Error(`${ids.length} tiles for ${expected.length} photos`);
               const wrong = ids.findIndex((id, index) => id !== expected[index]);
               if (wrong >= 0) throw new Error(`tile ${wrong} is not the photo the server lists at that place`);

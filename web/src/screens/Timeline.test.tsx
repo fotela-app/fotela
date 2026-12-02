@@ -9,57 +9,77 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createQueryClient, listenForFocus } from "../api/queries";
-import { formatMoment } from "../i18n";
+import { createQueryClient } from "../api/queries";
+import { formatDayHeading, formatMoment } from "../i18n";
+import { parsePlace } from "./timeline/place";
 import { Timeline } from "./Timeline";
 
-type Entry = { id: string; mime?: string; captured?: string; name?: string; thumb?: boolean; duration_ms?: number; live_video?: boolean };
+type Entry = { id: string; captured: string; aspect?: number; mime?: string; name?: string };
 const entry = (e: Entry) => ({ mime: "image/jpeg", version: "v1", thumb: true, ...e });
 
-// ---- the observer: a test says when the element is in reach ----------------
-type Watch = { callback: IntersectionObserverCallback; elements: Set<Element>; live: boolean };
-let watches: Watch[] = [];
-let tall = false; // a window so tall that the end stays in reach: a watched element is reported at once
-function inReach() {
-  for (const watch of watches.filter((w) => w.live && w.elements.size)) {
-    watch.callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
-  }
+// ---- the window: happy-dom has no layout, so its width, height and scroll position are the test's ----
+const WIDTH = 1000;
+let y = 0;
+/** As in a browser, the position changes at once and the scroll event comes after. */
+function moveTo(to: number) {
+  y = Math.max(0, to);
+  queueMicrotask(() => window.dispatchEvent(new Event("scroll")));
 }
 
-// ---- the server -------------------------------------------------------------
-let pages: Record<string, { body?: unknown; status?: number }> = {};
+// ---- the server: the months, and the items of each ------------------------------------------------
+let months: { month: string; count: number }[] = [];
+let items: Record<string, ReturnType<typeof entry>[]> = {};
+let monthsStatus = 200;
 let calls: string[] = [];
 function serve() {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (path: string) => {
       calls.push(path);
-      const after = new URL(path, "http://x").searchParams.get("after") ?? "";
-      const page = pages[after] ?? { status: 404, body: { error: "none" } };
-      return new Response(JSON.stringify(page.body ?? {}), { status: page.status ?? 200 });
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/v1/libraries/family/months") {
+        return new Response(JSON.stringify(monthsStatus === 200 ? { months } : { error: "x" }), { status: monthsStatus });
+      }
+      const month = /^\/api\/v1\/libraries\/family\/months\/(\d{4}-\d{2})$/.exec(url.pathname)?.[1];
+      if (month !== undefined) return new Response(JSON.stringify({ items: items[month] ?? [], more: false }), { status: 200 });
+      return new Response(JSON.stringify({ error: "none" }), { status: 404 });
     }),
   );
 }
-const timelineCalls = () => calls.filter((call) => call.includes("/timeline"));
+/** The months whose items were asked for, in the order they were. */
+const monthCalls = () =>
+  calls.map((call) => /\/months\/(\d{4}-\d{2})\?/.exec(call)?.[1]).filter((month): month is string => month !== undefined);
+
+/** `count` months back from December 2024, newest first, each of `per` photos taken on its first day. */
+function library(count: number, per: number) {
+  months = [];
+  items = {};
+  for (let index = 0; index < count; index++) {
+    const year = 2024 - Math.floor(index / 12);
+    const month = `${year}-${String(12 - (index % 12)).padStart(2, "0")}`;
+    months.push({ month, count: per });
+    items[month] = Array.from({ length: per }, (_, n) =>
+      entry({ id: `m${month.replace("-", "")}n${n}`, captured: `${month}-01T${String(23 - (n % 24)).padStart(2, "0")}:00:00` }),
+    );
+  }
+}
 
 let client: QueryClient;
-function start(undated = false, at = undated ? "/no-date/family" : "/photos/family") {
+function start(at = "/photos/family") {
   const root = createRootRoute({ component: Outlet });
   const photos = createRoute({
     getParentRoute: () => root,
     path: "/photos/$slug",
+    validateSearch: parsePlace,
     component: () => <Timeline slug="family" undated={false} />,
   });
   const photo = createRoute({ getParentRoute: () => photos, path: "$assetId", component: () => <p>the viewer</p> });
-  const noDate = createRoute({
-    getParentRoute: () => root,
-    path: "/no-date/$slug",
-    component: () => <Timeline slug="family" undated />,
-  });
   const router = createRouter({
-    routeTree: root.addChildren([photos.addChildren([photo]), noDate]),
+    routeTree: root.addChildren([photos.addChildren([photo])]),
     history: createMemoryHistory({ initialEntries: [at] }),
     defaultPreload: false,
+    // As the page's router: the timeline keeps its own place.
+    scrollRestoration: ({ location }) => !location.pathname.startsWith("/photos/"),
   });
   render(
     <QueryClientProvider client={client}>
@@ -70,105 +90,262 @@ function start(undated = false, at = undated ? "/no-date/family" : "/photos/fami
 }
 
 beforeEach(() => {
-  watches = [];
-  tall = false;
+  y = 0;
   calls = [];
-  pages = {};
+  monthsStatus = 200;
+  library(3, 4);
   client = createQueryClient();
   vi.stubGlobal(
-    "IntersectionObserver",
+    "ResizeObserver",
     class {
-      private watch: Watch;
-      constructor(callback: IntersectionObserverCallback) {
-        this.watch = { callback, elements: new Set(), live: true };
-        watches.push(this.watch);
+      private callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
       }
       observe(element: Element) {
-        this.watch.elements.add(element);
-        if (tall) {
-          const watch = this.watch;
-          queueMicrotask(() => {
-            if (watch.live) watch.callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
-          });
-        }
+        this.callback([{ target: element, contentRect: { width: WIDTH } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
       }
-      unobserve(element: Element) {
-        this.watch.elements.delete(element);
-      }
-      disconnect() {
-        this.watch.live = false;
-      }
+      unobserve() {}
+      disconnect() {}
     },
   );
-  Element.prototype.scrollIntoView = vi.fn();
+  vi.spyOn(window, "scrollY", "get").mockImplementation(() => y);
+  Object.defineProperty(window, "innerHeight", { value: 800, configurable: true });
+  vi.spyOn(window, "scrollTo").mockImplementation(((x: number | ScrollToOptions, to?: number) => {
+    moveTo(typeof x === "number" ? (to ?? 0) : (x.top ?? y));
+  }) as typeof window.scrollTo);
+  vi.spyOn(window, "scrollBy").mockImplementation(((x: number | ScrollToOptions, by?: number) => {
+    moveTo(y + (typeof x === "number" ? (by ?? 0) : (x.top ?? 0)));
+  }) as typeof window.scrollBy);
   serve();
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 const tiles = () => Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).map((el) => el.dataset["asset"]);
+const tile = (id: string) => document.querySelector<HTMLElement>(`[data-asset="${id}"]`);
+const px = (value: string) => Number.parseFloat(value);
 
-describe("the timeline", () => {
-  it("asks for the second page with the cursor the server gave and appends it, and asks for nothing after the last", async () => {
-    pages = {
-      "": { body: { items: [entry({ id: "a", captured: "2024-03-02T10:00:00" })], more: true, next: "n 1" } },
-      "n 1": { body: { items: [entry({ id: "b", captured: "2024-03-01T10:00:00" })], more: false } },
-    };
+describe("the dated timeline", () => {
+  it("reads the months first, and then only the months near the top", async () => {
+    // Estimated at 1273 px each in a window of 800: only the first few meet three screens below the top.
+    library(24, 30);
     start();
-    await waitFor(() => expect(tiles()).toEqual(["a"]));
-    expect(timelineCalls()).toEqual(["/api/v1/libraries/family/timeline?undated=0&limit=240"]);
-    expect(screen.getByRole("status").textContent).toBe("");
-    act(() => inReach());
-    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
-    expect(timelineCalls()[1]).toBe("/api/v1/libraries/family/timeline?undated=0&limit=240&after=n%201");
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("2 shown: that is all of them."));
-    act(() => inReach());
-    await new Promise((done) => setTimeout(done, 20));
-    expect(timelineCalls()).toHaveLength(2);
+    await waitFor(() => expect(tile("m202412n0")).not.toBeNull());
+    await new Promise((done) => setTimeout(done, 50));
+    expect(calls[0]).toBe("/api/v1/libraries/family/months");
+    const fetched = monthCalls();
+    expect(fetched[0]).toBe("2024-12");
+    expect(fetched.length).toBeLessThanOrEqual(5);
+    expect(fetched).toEqual(months.slice(0, fetched.length).map((one) => one.month));
+    expect(new Set(fetched).size).toBe(fetched.length);
   });
 
-  it("loads again after a page arrives while the end is still in reach, until the last page", async () => {
-    pages = {
-      "": { body: { items: [entry({ id: "a" })], more: true, next: "n1" } },
-      n1: { body: { items: [entry({ id: "b" })], more: true, next: "n2" } },
-      n2: { body: { items: [entry({ id: "c" })], more: false } },
+  it("gives each tile its asset and its name, links it to the viewer, and heads each day", async () => {
+    months = [{ month: "2024-03", count: 3 }];
+    items = {
+      "2024-03": [
+        entry({ id: "a", captured: "2024-03-02T10:30:00" }),
+        entry({ id: "b", captured: "2024-03-02T09:00:00", name: "IMG_0001.jpg" }),
+        entry({ id: "c", captured: "2024-03-01T09:00:00" }),
+      ],
     };
-    tall = true;
-    start(true);
+    start();
     await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
-    expect(timelineCalls()).toHaveLength(3);
+    const a = screen.getByRole("link", { name: `JPEG, ${formatMoment("2024-03-02T10:30:00")!}` });
+    expect(a.getAttribute("href")).toBe("/photos/family/a");
+    expect(a.dataset["asset"]).toBe("a");
+    expect(a.querySelector("img")?.getAttribute("src")).toBe("/t/a/256?v=v1");
+    const headings = screen.getAllByRole("heading", { level: 2 });
+    expect(headings.map((h) => h.textContent)).toEqual([
+      formatDayHeading("2024-03-02T10:30:00", true),
+      formatDayHeading("2024-03-01T09:00:00", false),
+    ]);
+    expect(headings.map((h) => h.querySelector("time")?.getAttribute("datetime"))).toEqual(["2024-03-02", "2024-03-01"]);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Photos");
   });
 
-  it("does not loop after a failed page, and asks again only when Try again is pressed", async () => {
-    pages = {
-      "": { body: { items: [entry({ id: "a" })], more: true, next: "n1" } },
-      n1: { status: 500, body: { error: "x" } },
+  it("makes the tile of a picture half as wide as high twice as tall as wide, and the tile of one of unknown size square", async () => {
+    months = [{ month: "2024-03", count: 2 }];
+    items = {
+      "2024-03": [entry({ id: "tall", captured: "2024-03-02T10:30:00", aspect: 0.5 }), entry({ id: "plain", captured: "2024-03-01T10:30:00" })],
     };
     start();
-    await waitFor(() => expect(tiles()).toEqual(["a"]));
-    act(() => inReach());
-    const retry = await screen.findByRole("button", { name: "Try again" });
-    expect(screen.getByRole("alert")).toBeTruthy();
-    expect(tiles()).toEqual(["a"]);
-    const asked = timelineCalls().length;
-    act(() => inReach());
-    await new Promise((done) => setTimeout(done, 20));
-    expect(timelineCalls()).toHaveLength(asked);
-    pages["n1"] = { body: { items: [entry({ id: "b" })], more: false } };
-    fireEvent.click(retry);
-    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
-    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(tiles()).toEqual(["tall", "plain"]));
+    const tall = tile("tall")!;
+    expect(px(tall.style.width)).toBeGreaterThan(0);
+    expect(px(tall.style.height)).toBe(2 * px(tall.style.width));
+    const plain = tile("plain")!;
+    expect(px(plain.style.height)).toBe(px(plain.style.width));
+    expect(plain.className).not.toContain("aspect-square");
   });
 
-  it("shows the error and Try again when the first read fails, and the tiles after it works", async () => {
-    pages = { "": { status: 500, body: { error: "x" } } };
-    start();
-    const retry = await screen.findByRole("button", { name: "Try again" });
-    pages[""] = { body: { items: [entry({ id: "a" })], more: false } };
-    fireEvent.click(retry);
-    await waitFor(() => expect(tiles()).toEqual(["a"]));
+  it("writes the month and the first photo in view in the address once scrolling stops, and nothing at the top", async () => {
+    library(3, 30);
+    const router = start();
+    await waitFor(() => expect(tile("m202412n7")).not.toBeNull());
+    // The first band is the heading (44) and a row of seven (140 + 3); the second row starts at 187 and ends at 330.
+    act(() => moveTo(200));
+    expect(router.state.location.search).toEqual({});
+    await waitFor(() => expect(router.state.location.search).toEqual({ month: "2024-12", asset: "m202412n7" }));
+    await new Promise((done) => setTimeout(done, 1100));
+    act(() => moveTo(0));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
   });
 
-  it("shows the skeleton while the first read is on its way", async () => {
+  it("opens a month far back from the address without reading the months between", async () => {
+    library(132, 30);
+    start("/photos/family?month=2019-06&asset=m201906n9");
+    await waitFor(() => expect(tile("m201906n9")).not.toBeNull());
+    await new Promise((done) => setTimeout(done, 50));
+    const fetched = monthCalls();
+    expect(fetched).toContain("2019-06");
+    // Only months next to it: two screens above and three below are a few months of estimated height.
+    for (const month of fetched) expect(month >= "2019-01" && month <= "2019-09").toBe(true);
+    expect(fetched).not.toContain("2024-12");
+    // The document holds the bands near the window only: a few screens of tiles, none of the newest months.
+    expect(tiles().length).toBeLessThan(120);
+    expect(tiles().some((id) => id?.startsWith("m202412"))).toBe(false);
+  });
+
+  it("keeps the photo at the top of the window where it is while the months above it arrive and are applied", async () => {
+    library(132, 30);
+    start("/photos/family?month=2019-06&asset=m201906n9");
+    await waitFor(() => expect(tile("m201906n9")).not.toBeNull());
+    // Where the tile is in the window: its band's offset in the list, its own in the band, less the position.
+    const onScreen = () => {
+      const link = tile("m201906n9")!;
+      const band = link.parentElement!;
+      const shift = /translateY\((-?[\d.]+)px\)/.exec(band.style.transform)?.[1];
+      return Number(shift) + px(link.style.top) - y;
+    };
+    const first = onScreen();
+    expect(first).toBeGreaterThanOrEqual(64);
+    // The months above, July and August, are read while it lands; they wait for scrolling to stop and are applied then.
+    await waitFor(() => expect(monthCalls()).toContain("2019-08"));
+    await new Promise((done) => setTimeout(done, 400));
+    expect(tiles()).toContain("m201907n29");
+    expect(onScreen()).toBe(first);
+  });
+
+  /** Lands on June 2019, lets the months around it settle, puts a finger down and moves up until a month above is read. */
+  async function holdAMonthAbove(): Promise<string> {
+    library(132, 30);
+    start("/photos/family?month=2019-06&asset=m201906n9");
+    await waitFor(() => expect(tile("m201906n9")).not.toBeNull());
+    await new Promise((done) => setTimeout(done, 400));
+    act(() => window.dispatchEvent(new Event("touchstart")));
+    const read = new Set(monthCalls());
+    for (let step = 0; step < 40; step++) {
+      act(() => moveTo(y - 100));
+      await new Promise((done) => setTimeout(done, 30));
+      const fresh = monthCalls().find((month) => !read.has(month));
+      if (fresh !== undefined) {
+        await new Promise((done) => setTimeout(done, 50));
+        return fresh;
+      }
+    }
+    throw new Error("no month above was read");
+  }
+  /** Where a tile is from the top of the window. */
+  const onScreen = (id: string) => {
+    const link = tile(id)!;
+    const shift = /translateY\((-?[\d.]+)px\)/.exec(link.parentElement!.style.transform)?.[1];
+    return Number(shift) + px(link.style.top) - y;
+  };
+  const scrolls = () => vi.mocked(window.scrollTo).mock.calls.length + vi.mocked(window.scrollBy).mock.calls.length;
+
+  it("holds a month read wholly above the window while a finger is down, and applies it when the finger lifts without moving the photos", async () => {
+    const month = await holdAMonthAbove();
+    const ids = month.replace("-", "");
+    // Its tiles are not laid out and nothing set the scroll position while the finger was down.
+    const shown = tiles().find((id) => id !== undefined && onScreen(id) >= 64 && onScreen(id) < 800)!;
+    const where = onScreen(shown);
+    const count = scrolls();
+    await new Promise((done) => setTimeout(done, 300));
+    expect(scrolls()).toBe(count);
+    expect(tiles().some((id) => id?.startsWith(`m${ids}`))).toBe(false);
+    // Lifted: it is applied once scrolling has stopped, and the photo in view has not moved.
+    act(() => window.dispatchEvent(new Event("touchend")));
+    await waitFor(() => expect(scrolls()).toBeGreaterThan(count));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(onScreen(shown)).toBe(where);
+  });
+
+  it("applies a held month as soon as the window reaches it, with the finger still down", async () => {
+    const month = await holdAMonthAbove();
+    const ids = month.replace("-", "");
+    expect(tiles().some((id) => id?.startsWith(`m${ids}`))).toBe(false);
+    // Up by more than the two screens it was read ahead: the top of the window is inside it.
+    act(() => moveTo(y - 1700));
+    await waitFor(() => expect(tiles().some((id) => id?.startsWith(`m${ids}`))).toBe(true));
+  });
+
+  it("leaves a jump to a month that cannot be read where it landed, and does not pull the page back to it", async () => {
+    library(132, 30);
+    const ok = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (path) =>
+      String(path).includes("/months/2019-06") ? new Response(JSON.stringify({ error: "x" }), { status: 500 }) : ok(path),
+    );
+    start("/photos/family?month=2019-06");
+    await screen.findByRole("button", { name: "Try again" });
+    // Moved by the scroll bar (no touch, wheel or key): the newest months are read and laid out where the person is.
+    act(() => moveTo(0));
+    await waitFor(() => expect(tile("m202412n0")).not.toBeNull());
+    await new Promise((done) => setTimeout(done, 50));
+    expect(y).toBe(0);
+  });
+
+  it("goes to the nearest older month when the address names one that is not in the list", async () => {
+    library(24, 4);
+    months = months.filter((one) => one.month !== "2024-06");
+    start("/photos/family?month=2024-06");
+    await waitFor(() => expect(tile("m202405n0")).not.toBeNull());
+    expect(monthCalls()).toContain("2024-05");
+    expect(monthCalls()).not.toContain("2024-06");
+  });
+
+  it("makes the timeline inert while the viewer is open, and focuses the tile of the photo last shown when it closes", async () => {
+    library(132, 30);
+    const router = start();
+    await waitFor(() => expect(tile("m202412n1")).not.toBeNull());
+    fireEvent.click(tile("m202412n1")!);
+    await screen.findByText("the viewer");
+    expect(tile("m202412n1")?.closest("[inert]")).not.toBeNull();
+    // The viewer stepped far away: the photo last shown is of June 2019, a month the timeline has not read.
+    client.setQueryData(["asset", "m201906n9"], entry({ id: "m201906n9", captured: "2019-06-01T14:00:00" }));
+    await act(() => router.navigate({ to: "/photos/$slug/$assetId", params: { slug: "family", assetId: "m201906n9" }, replace: true }));
+    await act(() => router.navigate({ to: "/photos/$slug", params: { slug: "family" } }));
+    await waitFor(() => expect(screen.queryByText("the viewer")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(tile("m201906n9")));
+    expect(document.querySelector("[inert]")).toBeNull();
+    expect(monthCalls()).toContain("2019-06");
+    expect(monthCalls()).not.toContain("2022-06");
+  });
+
+  it("focuses the tile again when the viewer closes on a photo in view, without scrolling", async () => {
+    library(3, 30);
+    const router = start();
+    // The second row, from 187 to 327: below the bar and inside the window.
+    await waitFor(() => expect(tile("m202412n8")).not.toBeNull());
+    await act(() => router.navigate({ to: "/photos/$slug/$assetId", params: { slug: "family", assetId: "m202412n8" } }));
+    await screen.findByText("the viewer");
+    const scrolls = vi.mocked(window.scrollTo).mock.calls.length;
+    await act(() => router.navigate({ to: "/photos/$slug", params: { slug: "family" } }));
+    await waitFor(() => expect(document.activeElement).toBe(tile("m202412n8")));
+    expect(vi.mocked(window.scrollTo).mock.calls.length).toBe(scrolls);
+  });
+
+  it("keeps a tile's link to the viewer with the place in the address", async () => {
+    library(3, 30);
+    start("/photos/family?month=2024-11&asset=m202411n3");
+    await waitFor(() => expect(tile("m202411n3")).not.toBeNull());
+    expect(tile("m202411n3")!.getAttribute("href")).toBe("/photos/family/m202411n3?month=2024-11&asset=m202411n3");
+  });
+
+  it("shows the skeleton while the months are on their way", async () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
     start();
     const busy = await waitFor(() => {
@@ -179,198 +356,170 @@ describe("the timeline", () => {
     expect(within(busy).getByText("Loading")).toBeTruthy();
   });
 
-  it("shows a tile whose picture fails to load as its type and 'no preview yet'", async () => {
-    pages = { "": { body: { items: [entry({ id: "a", mime: "image/heic" })], more: false } } };
+  it("shows the error and Try again when the months cannot be read, and the tiles after it works", async () => {
+    monthsStatus = 500;
     start();
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    monthsStatus = 200;
+    fireEvent.click(retry);
+    await waitFor(() => expect(tiles()).toContain("m202412n0"));
+  });
+
+  it("shows Try again inside a month that cannot be read, and its tiles after it works", async () => {
+    months = [{ month: "2024-03", count: 1 }];
+    items = {};
+    const ok = vi.mocked(fetch).getMockImplementation()!;
+    let broken = true;
+    vi.mocked(fetch).mockImplementation(async (path) =>
+      broken && String(path).includes("/months/2024-03") ? new Response(JSON.stringify({ error: "x" }), { status: 500 }) : ok(path),
+    );
+    start();
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByRole("alert")).toBeTruthy();
+    broken = false;
+    items = { "2024-03": [entry({ id: "a", captured: "2024-03-01T10:00:00" })] };
+    fireEvent.click(retry);
     await waitFor(() => expect(tiles()).toEqual(["a"]));
-    const link = document.querySelector<HTMLElement>("[data-asset=a]")!;
-    const img = link.querySelector("img")!;
-    expect(img.getAttribute("src")).toBe("/t/a/256?v=v1");
-    expect(img.getAttribute("loading")).toBe("lazy");
-    fireEvent.error(img);
-    await waitFor(() => expect(link.querySelector("img")).toBeNull());
-    expect(link.querySelector("b")?.textContent).toBe("HEIC");
-    expect(link.textContent).toContain("no preview yet");
   });
 
-  it("shows a type without a thumbnail as its name, with a badge for a duration and for a live photo", async () => {
-    pages = {
-      "": {
-        body: {
-          items: [
-            entry({ id: "v", mime: "video/mp4", thumb: false, duration_ms: 65000 }),
-            entry({ id: "l", live_video: true }),
-          ],
-          more: false,
-        },
-      },
-    };
-    start(true);
-    await waitFor(() => expect(tiles()).toEqual(["v", "l"]));
-    const video = document.querySelector<HTMLElement>("[data-asset=v]")!;
-    expect(video.querySelector("img")).toBeNull();
-    expect(video.querySelector("b")?.textContent).toBe("Video");
-    expect(video.textContent).toContain("1:05");
-    expect(document.querySelector("[data-asset=l]")?.textContent).toContain("LIVE");
-  });
-
-  it("names each tile by type and moment, or by the file's name, and links it to its viewer", async () => {
-    pages = {
-      "": {
-        body: {
-          items: [entry({ id: "a", captured: "2024-03-02T10:30:00" }), entry({ id: "b", name: "IMG_0001.jpg" })],
-          more: false,
-        },
-      },
-    };
+  it("draws the skeleton as several grey tiles while the months are on their way", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
     start();
-    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
-    const when = formatMoment("2024-03-02T10:30:00")!;
-    const a = screen.getByRole("link", { name: `JPEG, ${when}` });
-    expect(a.getAttribute("href")).toBe("/photos/family/a");
-    const b = screen.getByRole("link", { name: "JPEG, IMG_0001.jpg" });
-    expect(b.getAttribute("href")).toBe("/photos/family/b");
+    const busy = await waitFor(() => {
+      const found = document.querySelector("[aria-busy=true]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    await waitFor(() => expect(busy.querySelectorAll(".animate-pulse").length).toBeGreaterThan(3));
   });
 
-  it("links the tiles of the undated timeline to the undated viewer, with no month headings", async () => {
-    pages = { "": { body: { items: [entry({ id: "a", name: "x.jpg" })], more: false } } };
-    start(true);
-    await waitFor(() => expect(tiles()).toEqual(["a"]));
-    expect(screen.getByRole("link", { name: "JPEG, x.jpg" }).getAttribute("href")).toBe("/no-date/family/a");
-    expect(screen.queryAllByRole("heading", { level: 2 })).toHaveLength(0);
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("No date");
-  });
-
-  it("puts a month heading above its tiles, and Unknown above those without a time", async () => {
-    pages = {
-      "": {
-        body: {
-          items: [entry({ id: "a", captured: "2024-03-02T10:30:00" }), entry({ id: "b" })],
-          more: false,
-        },
-      },
-    };
+  it("lets Tab reach one tile only, and the arrow keys move the focus to the next tile", async () => {
     start();
-    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
-    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(headings).toEqual(["March 2024", "Unknown"]);
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Photos");
+    await waitFor(() => expect(tiles()).toContain("m202412n0"));
+    const stops = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).filter((el) => el.tabIndex === 0);
+    expect(stops).toHaveLength(1);
+    stops[0]!.focus();
+    const first = document.activeElement as HTMLElement;
+    const ids = tiles();
+    fireEvent.keyDown(first, { key: "ArrowRight" });
+    await waitFor(() => expect(document.activeElement).toBe(tile(ids[ids.indexOf(first.dataset["asset"]!) + 1]!)));
+    expect(Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).filter((el) => el.tabIndex === 0)).toHaveLength(1);
   });
 
-  it("says that there is nothing yet, and that every photo has a date", async () => {
-    pages = { "": { body: { items: [], more: false } } };
+  it("opens the viewer with Space on the focused tile", async () => {
+    const router = start();
+    await waitFor(() => expect(tiles()).toContain("m202412n0"));
+    const first = tile("m202412n0")!;
+    first.focus();
+    fireEvent.keyDown(first, { key: " " });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/photos/family/m202412n0"));
+  });
+
+  it("opens the viewer with Enter on the focused tile", async () => {
+    const router = start();
+    await waitFor(() => expect(tiles()).toContain("m202412n0"));
+    const first = tile("m202412n0")!;
+    first.focus();
+    fireEvent.keyDown(first, { key: "Enter" });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/photos/family/m202412n0"));
+  });
+
+  it("gives Tab's one stop to the first tile in view once the tile focused last has left the document", async () => {
+    library(24, 30);
+    start();
+    await waitFor(() => expect(tile("m202412n0")).not.toBeNull());
+    tile("m202412n0")!.focus();
+    act(() => moveTo(6000));
+    await waitFor(() => expect(tile("m202412n0")).toBeNull());
+    const shift = (band: HTMLElement) => Number(/translateY\((-?[\d.]+)px\)/.exec(band.style.transform)?.[1]);
+    await waitFor(() => {
+      const bands = [...new Set(Array.from(document.querySelectorAll<HTMLElement>("[data-asset]"), (el) => el.parentElement!))];
+      const inView = bands.filter((band) => shift(band) + px(band.style.height) > y + 64).sort((a, b) => shift(a) - shift(b))[0];
+      const stops = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).filter((el) => el.tabIndex === 0);
+      expect(stops).toEqual([inView!.querySelector("[data-asset]")]);
+    });
+  });
+
+  it("moves the focus into the next month with ArrowDown on a month's last band, once that month arrives after another", async () => {
+    library(24, 30);
+    let release!: () => void;
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    const ok = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (path) => {
+      if (String(path).includes("/months/2024-11")) await held;
+      return ok(path);
+    });
+    start();
+    // December is five rows of seven and two; November is wanted but held.
+    await waitFor(() => expect(tile("m202412n29")).not.toBeNull());
+    await waitFor(() => expect(monthCalls()).toContain("2024-10"));
+    await new Promise((done) => setTimeout(done, 50));
+    const from = tile("m202412n29")!;
+    from.focus();
+    fireEvent.keyDown(from, { key: "ArrowDown" });
+    // Another month changes first: the key waits on for November.
+    act(() => client.setQueryData(["timeline", "family", "month", "2024-10"], [...items["2024-10"]!]));
+    await new Promise((done) => setTimeout(done, 50));
+    release();
+    // From the second tile of the last band down to November's tile nearest it, the second.
+    await waitFor(() => expect(document.activeElement).toBe(tile("m202411n1")));
+  });
+
+  /** December laid out, November failing (`late`: only after the key), ArrowDown from December's last band. */
+  async function keyIntoAFailingMonth(late: boolean) {
+    library(24, 30);
+    let broken = true;
+    let release!: () => void;
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    const ok = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (path) => {
+      if (!broken || !String(path).includes("/months/2024-11")) return ok(path);
+      if (late) await held;
+      return new Response(JSON.stringify({ error: "x" }), { status: 500 });
+    });
+    start();
+    await waitFor(() => expect(tile("m202412n29")).not.toBeNull());
+    if (!late) await screen.findByRole("button", { name: "Try again" });
+    const from = tile("m202412n29")!;
+    from.focus();
+    fireEvent.keyDown(from, { key: "ArrowDown" });
+    release();
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    // Moved back by the scroll bar (no touch, wheel or key), and then November is read after all.
+    act(() => moveTo(0));
+    await new Promise((done) => setTimeout(done, 50));
+    broken = false;
+    fireEvent.click(retry);
+    await waitFor(() => expect(tile("m202411n1")).not.toBeNull());
+    await new Promise((done) => setTimeout(done, 50));
+    expect(y).toBe(0);
+    expect(document.activeElement).not.toBe(tile("m202411n1"));
+  }
+
+  it("does not wait with a key for a month that has failed, so that reading it later leaves the page where it is", async () => {
+    await keyIntoAFailingMonth(false);
+  });
+
+  it("gives up a key waiting for a month that then fails, so that reading it later leaves the page where it is", async () => {
+    await keyIntoAFailingMonth(true);
+  });
+
+  it("says that there is nothing yet", async () => {
+    months = [];
     start();
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Nothing here yet."));
-    document.body.replaceChildren();
-    start(true);
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Every photo in this library has a date."));
   });
 
-  it("shows new items after a focus event and keeps the old ones in the document", async () => {
-    listenForFocus();
-    pages = { "": { body: { items: [entry({ id: "a" }), entry({ id: "b" })], more: false } } };
+  it("does not throw when its queries are reset after a 401", async () => {
     start();
-    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
-    const old = document.querySelector("[data-asset=a]");
-    pages[""] = { body: { items: [entry({ id: "x" }), entry({ id: "a" }), entry({ id: "b" })], more: false } };
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-    });
-    await waitFor(() => expect(tiles()).toEqual(["x", "a", "b"]));
-    expect(document.querySelector("[data-asset=a]")).toBe(old);
-  });
-
-  it("keeps the tiles in the document when a new month arrives above them", async () => {
-    listenForFocus();
-    const old = [entry({ id: "a", captured: "2024-02-01T10:00:00" })];
-    pages = { "": { body: { items: old, more: false } } };
-    start();
-    await waitFor(() => expect(tiles()).toEqual(["a"]));
-    const node = document.querySelector("[data-asset=a]");
-    pages[""] = { body: { items: [entry({ id: "x", captured: "2024-03-01T10:00:00" }), ...old], more: false } };
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-    });
-    await waitFor(() => expect(tiles()).toEqual(["x", "a"]));
-    expect(document.querySelector("[data-asset=a]")).toBe(node);
-  });
-
-  it("keeps the photo at the top of the view where it was when something arrived above it", async () => {
-    listenForFocus();
-    pages = { "": { body: { items: [entry({ id: "a" }), entry({ id: "b" }), entry({ id: "c" })], more: false } } };
-    start();
-    await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
-    vi.spyOn(window, "scrollY", "get").mockReturnValue(150);
-    const scrollBy = vi.fn();
-    vi.spyOn(window, "scrollBy").mockImplementation(scrollBy);
-    // Every tile is 100 px high, the page is scrolled by 150 px.
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      const at = Array.from(document.querySelectorAll("[data-asset]")).indexOf(this);
-      const top = at < 0 ? 0 : at * 100 - 150;
-      return { top, bottom: top + 100, left: 0, right: 100, width: 100, height: 100, x: 0, y: top, toJSON() {} };
-    });
-    pages[""] = {
-      body: { items: [entry({ id: "x" }), entry({ id: "y" }), entry({ id: "a" }), entry({ id: "b" }), entry({ id: "c" })], more: false },
-    };
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-    });
-    await waitFor(() => expect(tiles()).toEqual(["x", "y", "a", "b", "c"]));
-    // b was at -50 and is now at 150.
-    expect(scrollBy).toHaveBeenCalledWith(0, 200);
-  });
-
-  it("does not scroll at the very top, so that new photos appear", async () => {
-    listenForFocus();
-    pages = { "": { body: { items: [entry({ id: "a" })], more: false } } };
-    start();
-    await waitFor(() => expect(tiles()).toEqual(["a"]));
-    const scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
-    pages[""] = { body: { items: [entry({ id: "x" }), entry({ id: "a" })], more: false } };
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-    });
-    await waitFor(() => expect(tiles()).toEqual(["x", "a"]));
-    expect(scrollBy).not.toHaveBeenCalled();
-  });
-
-  it("makes the timeline inert while the viewer is open, and focuses the tile when it closes", async () => {
-    pages = { "": { body: { items: [entry({ id: "a" }), entry({ id: "b" })], more: false } } };
-    const router = start();
-    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
-    await act(() => router.navigate({ to: "/photos/$slug/$assetId", params: { slug: "family", assetId: "b" } }));
-    await screen.findByText("the viewer");
-    expect(document.querySelector("[data-asset=b]")?.closest("[inert]")).not.toBeNull();
-    expect(tiles()).toEqual(["a", "b"]);
-    await act(() => router.navigate({ to: "/photos/$slug", params: { slug: "family" } }));
-    await waitFor(() => expect(screen.queryByText("the viewer")).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(document.querySelector("[data-asset=b]")));
-    expect(document.querySelector("[inert]")).toBeNull();
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
-  });
-
-  it("does not throw when its query is reset after a 401", async () => {
-    pages = { "": { body: { items: [entry({ id: "a" })], more: false } } };
-    start();
-    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    await waitFor(() => expect(tiles()).toContain("m202412n0"));
     await act(async () => {
       for (const query of client.getQueryCache().getAll()) query.reset();
     });
     expect(document.querySelector("main")).not.toBeNull();
-  });
-
-  it("keeps what it shows when reading it again fails", async () => {
-    listenForFocus();
-    pages = { "": { body: { items: [entry({ id: "a" })], more: false } } };
-    start();
-    await waitFor(() => expect(tiles()).toEqual(["a"]));
-    pages[""] = { status: 500, body: { error: "x" } };
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-    });
-    await waitFor(() => expect(timelineCalls()).toHaveLength(2));
-    await new Promise((done) => setTimeout(done, 20));
-    expect(tiles()).toEqual(["a"]);
-    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

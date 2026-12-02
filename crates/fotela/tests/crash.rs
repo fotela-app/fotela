@@ -281,7 +281,11 @@ fn an_interrupted_reextract_is_reported_and_heals_when_run_again() {
             .json();
         assert!(again["held"].as_array().unwrap().is_empty(), "{point}: {again:#}");
         assert_clean(&cli, point);
-        assert_eq!(extractors(&cli), vec![3], "{point}");
+        assert_eq!(
+            extractors(&cli),
+            vec![u64::from(fotela_protocol::EXTRACTOR_VERSION)],
+            "{point}"
+        );
     }
 }
 

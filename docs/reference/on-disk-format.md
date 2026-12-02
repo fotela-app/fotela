@@ -112,6 +112,12 @@ three times changes nothing" both depend on it):
   both the picture and the video of a Live Photo. It is recorded exactly as the file has it; when
   the file has none, the key is not written. It comes last in `exif`, so older sidecars keep their
   bytes (§23).
+- `exif.rotation` (from extractor 4) is how far a video's frames are turned clockwise to show them
+  upright: 90, 180 or 270, read from the display matrix of its first video track (`tkhd`). It is
+  left out for a picture, for a video whose matrix is the identity, and for one that mirrors,
+  scales or turns by anything other than a quarter. It comes after `content_identifier`, last in
+  `exif`, so every sidecar written before keeps its bytes. `width` / `height` of a video stay the
+  stored size; the size it is shown at is turned by this value.
 - `width` / `height` are the stored pixel size (not turned for orientation). From extractor 2,
   for JPEG, PNG, GIF and WebP they are read from the file header (without decoding pixels), and
   when they differ from EXIF the header wins. HEIC, AVIF, DNG (the whole sensor) and video still

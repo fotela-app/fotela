@@ -420,9 +420,9 @@ function readLanguage(): Found {
 }
 
 // German names that no English month or weekday shares, and English ones that no German one does.
-const GERMAN_ONLY = /\b(Januar|Februar|März|Mai|Juni|Juli|Oktober|Dezember)\b/;
-const GERMAN = /\b(Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\b/;
-const ENGLISH_ONLY = /\b(January|February|March|May|June|July|October|December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/;
+const GERMAN_ONLY = /\b(Januar|Februar|März|Mai|Juni|Juli|Oktober|Dezember|Okt|Dez)\b/;
+const GERMAN = /\b(Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember|Jan|Feb|Mär|Apr|Aug|Sep|Sept|Okt|Nov|Dez)\b/;
+const ENGLISH_ONLY = /\b(January|February|March|May|June|July|October|December|Mar|Jun|Jul|Oct|Dec|Mon|Tue|Wed|Thu|Fri|Sat|Sun|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/;
 
 export async function language(report: Report, ctx: Ctx): Promise<void> {
   const browser = await browse(ctx);

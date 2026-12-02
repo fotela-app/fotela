@@ -52,6 +52,10 @@ Tiles SHALL be laid out in justified rows under the day they were taken, each wi
 - **WHEN** a JPEG stored sideways with an orientation is in the timeline
 - **THEN** its tile is taller than wide
 
+#### Scenario: A video filmed upright
+- **WHEN** a phone video stored sideways with a display matrix is in the timeline
+- **THEN** its tile is taller than wide, as its thumbnail is
+
 #### Scenario: An asset of unknown size
 - **WHEN** an asset has no recorded size
 - **THEN** its tile is a square

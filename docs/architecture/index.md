@@ -20,7 +20,7 @@ So it is a single `db/index.db` (under the cache folder when `FOTELA_CACHE` is s
 
 ### 7.2 Schema
 
-Below is the text of `crates/fotela-index/src/schema.sql` as it is; `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 6, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
+Below is the text of `crates/fotela-index/src/schema.sql` as it is; `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 7, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
 
 ```sql
 CREATE TABLE library (
@@ -40,6 +40,7 @@ CREATE TABLE asset (
   captured_offset INTEGER,                     -- minutes from UTC, nullable
   sort_ts         INTEGER NOT NULL,            -- for ordering, UTC milliseconds
   width INTEGER, height INTEGER, orientation INTEGER,
+  rotation INTEGER,                            -- a video's quarter turn, degrees clockwise
   duration_ms INTEGER,
   lat REAL, lon REAL,
   camera_make TEXT, camera_model TEXT,
@@ -50,6 +51,8 @@ CREATE TABLE asset (
   UNIQUE (library_id, sidecar_key)
 ) STRICT;
 CREATE INDEX asset_timeline ON asset (library_id, trashed_at, sort_ts DESC, asset_id);
+-- months by the local wall clock, and one month in pages
+CREATE INDEX asset_local ON asset (library_id, trashed_at, captured_local DESC, asset_id);
 CREATE INDEX asset_content_identifier ON asset (library_id, upper(content_identifier))
   WHERE content_identifier IS NOT NULL;
 
@@ -184,6 +187,8 @@ For the fields a user can override (`title`, `description`, `captured`, `gps`), 
 **How `sort_ts` is computed**: with a time zone offset, the time is converted to UTC; without an offset, the local time is used as if it were UTC; when no capture time can be read, `imported_at` is used. It is only for ordering; the display always uses `captured_local`.
 
 **The tables after `applied_op` are caches outside the canonical dump** (`dump.rs`): `external_seen` (what `scan` last saw, §24), `watch_seen` and `watch_baseline` (watched folders, §26), and `feed_head`, `feed_change` and `feed_open` (the changes feed, `feed.rs`, §31). They are not a function of sidecars and journal, so the equivalence test, which compares dumps, does not compare them. After a rebuild the first three are empty, and every feed position given before is refused (§31). Only `put_sidecar` and `apply_record` stamp `feed_change`.
+
+**Months** (`query.rs`, version 7): a dated asset's month is that of its wall-clock capture time (`captured_local`), not of `sort_ts`, which is UTC: a photo taken at 23:30 on 31 October at −04:00 is in October and one at 00:10 on 1 November at +09:00 in November, though the second was taken earlier. `months` reads `asset_local` in order and counts the runs of `substr(captured_local, 1, 7)` in Rust (grouping in SQL would sort every row); its counts add up to the dated count of `timeline_counts`. `month` reads one month in pages ordered `(captured_local DESC, asset_id)`, the cursor being those two values. Both read `asset_local` without a sort (`EXPLAIN QUERY PLAN` tests). At 100,000 synthetic assets (release, 2026-12-01) the list of 264 months took 53–63 ms and a page of 500 about 1.5 ms. Rows carry `width`, `height`, `orientation` and `rotation` so that the shown proportions can be worked out above the index (`fotela_media::shown_aspect`). Going from 6 to 7 rebuilds an existing index the first time it is opened, so an external library's next `scan` hashes every file again and the changes feed's positions are answered 410 once (as for any schema change).
 
 There is no full-text search table yet. The plan is an FTS5 table filled from the tables above; it would not be a new truth.
 

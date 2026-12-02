@@ -1,7 +1,6 @@
 import type { Item } from "../../api/shapes";
-
-/** `key` stays the same when groups of other months come or go around it. */
-export type Group = { key: string; month: string | null; items: Item[] };
+import { formatDayHeading } from "../../i18n";
+import type { Day } from "./layout";
 
 // These are names of formats, the same in every language.
 const TYPE_LABELS: Record<string, string> = {
@@ -21,25 +20,35 @@ export function typeLabel(item: Item): string | null {
   return Object.hasOwn(TYPE_LABELS, item.mime) ? TYPE_LABELS[item.mime]! : item.mime;
 }
 
-const monthOf = (item: Item): string | null => {
-  const month = (item.captured ?? "").slice(0, 7);
-  return /^\d{4}-\d{2}$/.test(month) ? month : null;
-};
-
-/** A new group whenever the month differs from the one before; undated items are one group. */
-export function groupByMonth(items: Item[], undated: boolean): Group[] {
-  if (undated) return items.length ? [{ key: "undated", month: null, items }] : [];
-  const groups: Group[] = [];
-  const seen = new Map<string | null, number>();
+/**
+ * A new day whenever the local date differs from the one before (the server keeps each local day in one run,
+ * whatever its zones). With `withYear`, the first day of each month in the list names the year.
+ * A date that comes again is another day, with a key of its own.
+ */
+export function groupByDay(items: Item[], withYear: boolean): Day[] {
+  const days: Day[] = [];
+  const seen = new Map<string, number>();
+  let date: string | null = null;
+  let month: string | null = null;
   for (const item of items) {
-    const month = monthOf(item);
-    const last = groups.at(-1);
-    if (last && last.month === month) last.items.push(item);
-    else {
-      const times = seen.get(month) ?? 0;
-      seen.set(month, times + 1);
-      groups.push({ key: `${month ?? "unknown"}/${times}`, month, items: [item] });
+    const captured = item.captured ?? "";
+    const piece = item.aspect === undefined ? { id: item.id } : { id: item.id, aspect: item.aspect };
+    const today = captured.slice(0, 10);
+    const last = days.at(-1);
+    if (last !== undefined && today === date) {
+      last.pieces.push(piece);
+      continue;
     }
+    const first = captured.slice(0, 7) !== month;
+    date = today;
+    month = captured.slice(0, 7);
+    const times = seen.get(today) ?? 0;
+    seen.set(today, times + 1);
+    days.push({
+      key: times === 0 ? today : `${today}#${times}`,
+      label: formatDayHeading(captured, withYear && first),
+      pieces: [piece],
+    });
   }
-  return groups;
+  return days;
 }
