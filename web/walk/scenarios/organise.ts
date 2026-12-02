@@ -14,7 +14,12 @@ const MINIMUM = 5100;
 type Month = { month: string; count: number };
 
 /** The check button of the tile of this asset: a sibling of the tile's link, in the tile's wrapper. */
-const checkOf = (page: RecordingPage, id: string) => page.locator(`[data-asset="${id}"]`).locator("xpath=..").getByRole("button");
+const tileOf = (page: RecordingPage, id: string) => page.locator(`[data-asset="${id}"]`);
+/** Starts a selection with a tile: x on the focused tile (a one-photo day's tile has no check of its own, its day's heading has). */
+const startWith = async (page: RecordingPage, tile: ReturnType<RecordingPage["locator"]>) => {
+  await tile.focus();
+  await page.keyboard.press("x");
+};
 
 const selectedText = (page: RecordingPage, count: number) => page.getByText(say(organiseWords.selected, { count }), { exact: true });
 
@@ -86,7 +91,7 @@ async function large(report: Report, ctx: Ctx): Promise<void> {
           await page.goto(`${server.url}/photos/big`);
           await page.locator(TILES).first().waitFor();
           await quiet(page);
-          await page.locator(TILES).first().locator("xpath=..").getByRole("button").click();
+          await startWith(page, page.locator(TILES).first());
           await selectedText(page, 1).waitFor();
           // To the oldest month with the keyboard on the scrubber, and the last tile there.
           await page.getByRole("slider").focus();
@@ -105,7 +110,8 @@ async function large(report: Report, ctx: Ctx): Promise<void> {
             60000,
           );
           await quiet(page);
-          await page.locator(TILES).last().locator("xpath=..").getByRole("button").click({ modifiers: ["Shift"] });
+          // While anything is selected a click on a tile picks it; with Shift, the range from the anchor.
+          await page.locator(TILES).last().click({ modifiers: ["Shift"] });
           await selectedText(page, dated).waitFor({ timeout: 120000 });
           source = (await page.locator(`${TILES} img`).first().getAttribute("src")) ?? "";
           if (!source.startsWith("/t/")) throw new Error(`no tile has a thumbnail to ask for again (${source})`);
@@ -222,7 +228,7 @@ async function small(report: Report, ctx: Ctx): Promise<void> {
           await page.goto(`${server.url}/photos/family`);
           await page.locator(TILES).first().waitFor();
           await quiet(page);
-          await checkOf(page, twenty[0]!).click();
+          await startWith(page, tileOf(page, twenty[0]!));
           await selectedText(page, 1).waitFor();
           const last = page.locator(`[data-asset="${twenty[19]}"]`);
           // The 20th tile may be below the tiles drawn: scroll until it is there.
@@ -231,7 +237,7 @@ async function small(report: Report, ctx: Ctx): Promise<void> {
             await page.evaluate(() => window.scrollBy({ top: window.innerHeight, behavior: "instant" }));
             return undefined;
           });
-          await checkOf(page, twenty[19]!).click({ modifiers: ["Shift"] });
+          await tileOf(page, twenty[19]!).click({ modifiers: ["Shift"] });
           await selectedText(page, 20).waitFor();
           await page.getByRole("button", { name: organiseWords.addToAlbum, exact: true }).click();
           const dialog = page.getByRole("dialog", { name: organiseWords.addToAlbum });
@@ -259,8 +265,8 @@ async function small(report: Report, ctx: Ctx): Promise<void> {
       [
         "Two removed from the album leave 18, after the result line and after a reload",
         async () => {
-          await checkOf(page, twenty[0]!).click();
-          await checkOf(page, twenty[1]!).click();
+          await startWith(page, tileOf(page, twenty[0]!));
+          await tileOf(page, twenty[1]!).click();
           await selectedText(page, 2).waitFor();
           await page.getByRole("button", { name: organiseWords.removeFromAlbum, exact: true }).click();
           await done("removeFromAlbum", 2).waitFor();

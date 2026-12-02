@@ -304,25 +304,19 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           if (pair === null) throw new Error("the library has no pair at a month's end in neighbouring months");
           const page = await open("zones at a month's end");
           await openAt(page, server.url, pair.lateMonth, pair.late.id);
+          // A day's heading is drawn over the top of its first row: a tile's day is the last heading in the document that
+          // starts above the tile, or on the tile's own top at or left of it.
           const headingOf = (id: string) =>
             page.evaluate(
               ([, wanted]) => {
                 const tile = document.querySelector<HTMLElement>(`[data-asset="${wanted}"]`);
                 if (tile === null) return null;
-                const x = tile.getBoundingClientRect().left;
-                // A writer's tile is a link inside a box that also holds its check (web-organise): the band is above that box.
-                let band: Element | null = tile.parentElement;
-                if (band?.querySelector(":scope > button[aria-pressed]")) band = band.parentElement;
-                let own = true;
-                while (band !== null) {
-                  const heads = Array.from(band.querySelectorAll<HTMLElement>("h2"));
-                  // In the tile's own band, the last heading at or left of it; else its day began in an earlier band, whose last heading it is.
-                  const found = own ? heads.filter((one) => one.getBoundingClientRect().left <= x + 1) : heads;
-                  if (found.length > 0) return found.at(-1)!.querySelector("time")?.getAttribute("datetime") ?? null;
-                  own = false;
-                  band = band.previousElementSibling;
-                }
-                return null;
+                const at = tile.getBoundingClientRect();
+                const heads = Array.from(document.querySelectorAll<HTMLElement>("h2")).filter((one) => {
+                  const box = one.getBoundingClientRect();
+                  return box.top < at.top - 1 || (Math.abs(box.top - at.top) <= 1 && box.left <= at.left + 1);
+                });
+                return heads.at(-1)?.querySelector("time")?.getAttribute("datetime") ?? null;
               },
               [TILES, id] as const,
             );

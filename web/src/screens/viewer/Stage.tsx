@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Item } from "../../api/shapes";
 import { t } from "../../i18n";
+import { LivePhotoIcon } from "../../ui";
 import { typeLabel } from "../timeline/groups";
 import { listen, letGo } from "./video";
 
@@ -163,8 +164,9 @@ function PictureStage({ item }: { item: Item }) {
         <button
           type="button"
           onClick={() => setLive("playing")}
-          className="absolute bottom-2 left-1/2 inline-flex min-h-11 -translate-x-1/2 cursor-pointer items-center rounded-full border border-edge bg-badge px-4 text-base text-on-badge"
+          className="absolute bottom-2 left-1/2 inline-flex min-h-11 -translate-x-1/2 cursor-pointer items-center gap-2 rounded-full border border-edge bg-badge px-4 text-base text-on-badge"
         >
+          <LivePhotoIcon size={20} />
           {t("viewer.playLive")}
         </button>
       ) : null}

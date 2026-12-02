@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 import type { Item } from "../../api/shapes";
 import { formatDuration, formatMoment, t } from "../../i18n";
 import { selection, useIsSelected } from "../../organise/selection";
-import { CheckIcon } from "../../ui";
+import { CheckIcon, LivePhotoIcon } from "../../ui";
 import { typeLabel } from "./groups";
 import { layoutDays, optionsFor } from "./layout";
 
@@ -54,6 +54,8 @@ export function Tile({
   selectable = false,
   onPick,
   link,
+  check = "top",
+  day,
 }: {
   item: Item;
   slug: string;
@@ -66,6 +68,10 @@ export function Tile({
   onPick?: (id: string, how: { shift: boolean }) => void;
   /** Where the tile opens the viewer, instead of the timeline's or the no-date address (a collection's). */
   link?: Address;
+  /** Where its check goes: below the strip of a day heading drawn over its corner, or none when the day's check is the same. */
+  check?: "top" | "below" | "none";
+  /** The key of its day, whose heading is shown while the pointer is over the tile (`dayHover`). */
+  day?: string;
 }) {
   // The version of the picture that failed: another version is another try.
   const [failed, setFailed] = useState<string | null>(null);
@@ -113,7 +119,13 @@ export function Tile({
           <span data-format>{formatDuration(item.duration_ms)}</span>
         </span>
       ) : null}
-      {item.live_video ? <span className={`${badge} top-1 right-1`}>{t("timeline.live")}</span> : null}
+      {item.live_video ? (
+        <LivePhotoIcon
+          size={20}
+          label={t("timeline.live")}
+          className="pointer-events-none absolute top-1 right-1 text-white drop-shadow-[0_1px_1px_rgb(0_0_0/0.7)]"
+        />
+      ) : null}
       {item.favorite ? (
         <svg
           role="img"
@@ -179,6 +191,7 @@ export function Tile({
     resetScroll: false,
     state: { fromTimeline: true },
     "data-asset": item.id,
+    "data-day": selectable ? undefined : day,
     tabIndex,
     "aria-label": name,
     className,
@@ -206,9 +219,9 @@ export function Tile({
   if (!selectable) return linked;
   const wrapper = `group ${box === undefined ? "relative aspect-square" : "absolute"} overflow-hidden ${selected ? "bg-tint" : "bg-tile"}`;
   return (
-    <div className={wrapper} style={style}>
+    <div className={wrapper} style={style} data-day={day}>
       {linked}
-      <button
+      {check === "none" ? null : <button
         type="button"
         tabIndex={-1}
         aria-pressed={selected}
@@ -218,14 +231,14 @@ export function Tile({
           opener.current?.focus({ preventScroll: true });
           onPick?.(item.id, { shift: event.shiftKey });
         }}
-        className={`absolute top-0 left-0 flex size-11 items-center justify-center ${selecting ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
+        className={`absolute ${check === "below" ? "top-11" : "top-0"} left-0 flex size-11 items-center justify-center ${selecting ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
       >
         <span
           className={`flex size-6 items-center justify-center rounded-full border-2 border-white ${selected ? "bg-accent text-white" : "bg-black/30"}`}
         >
           {selected ? <CheckIcon size={14} /> : null}
         </span>
-      </button>
+      </button>}
     </div>
   );
 }

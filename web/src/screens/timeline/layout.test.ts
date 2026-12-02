@@ -94,14 +94,13 @@ describe("justified rows", () => {
     expect(layout.bands[0]!.cells[0]!.height).toBe(options.rowHeight);
   });
 
-  it("gives a day of one piece a heading band of headingHeight + rowHeight + gap", () => {
+  it("gives a day of one piece a band of daySpace + rowHeight + gap, its heading over the top of the piece", () => {
     const layout = layoutDays([day("d", 1)], wide);
     expect(layout.bands).toHaveLength(1);
-    expect(layout.bands[0]!.height).toBe(
-      wide.headingHeight + wide.rowHeight + wide.gap,
-    );
+    expect(layout.bands[0]!.height).toBe(wide.daySpace + wide.rowHeight + wide.gap);
     expect(layout.bands[0]!.headings).toHaveLength(1);
-    expect(layout.bands[0]!.cells[0]!.y).toBe(wide.headingHeight);
+    expect(layout.bands[0]!.cells[0]!.y).toBe(wide.daySpace);
+    expect(layout.bands[0]!.headings[0]!.y).toBe(wide.daySpace);
   });
 
   it("stacks bands so each top is the previous top plus height and the layout height is the end", () => {
@@ -132,28 +131,44 @@ describe("justified rows", () => {
     expect(layout.bands[0]!.cells).toHaveLength(4);
   });
 
-  it("gives the heading of a lone one-tile day the width of the band", () => {
-    const layout = layoutDays([day("a", 1)], wide);
-    expect(layout.bands[0]!.headings[0]!.width).toBe(wide.width);
+  it("gives the heading of a day the width of the day's first row", () => {
+    const lone = layoutDays([day("a", 1)], wide).bands[0]!;
+    expect(lone.headings[0]!.width).toBe(lone.cells[0]!.width);
+    const long = layoutDays([day("b", 20)], wide).bands[0]!;
+    expect(long.headings[0]!.width).toBe(wide.width);
   });
 
-  it("lets two short days share a band when both headings fit, neither reaching the other", () => {
+  it("widens a first row narrower than its heading to the heading, never past the width, and leaves a full row as it is", () => {
+    const narrow = layoutDays([{ ...day("a", 1, 0.5), labelWidth: 180 }], wide).bands[0]!;
+    expect(narrow.cells[0]!.width).toBe(180);
+    expect(narrow.cells[0]!.height).toBe(wide.rowHeight);
+    expect(narrow.headings[0]!.width).toBe(180);
+    const huge = layoutDays([{ ...day("b", 1, 0.5), labelWidth: 5000 }], wide).bands[0]!;
+    expect(huge.cells[0]!.width).toBe(wide.width);
+    const cellsOf = (days: Day[]) => layoutDays(days, wide).bands.map((band) => band.cells);
+    expect(cellsOf([{ ...day("c", 20), labelWidth: 300 }])).toEqual(cellsOf([day("c", 20)]));
+  });
+
+  it("lets two short days share a band, each heading over its own day only", () => {
     const labelled = (key: string): Day => ({ ...day(key, 2, 1), labelWidth: 100 });
     const layout = layoutDays([labelled("a"), labelled("b")], wide);
     expect(layout.bands).toHaveLength(1);
     const [h1, h2] = layout.bands[0]!.headings;
     expect(h1!.x + h1!.width + wide.dayGap).toBeLessThanOrEqual(h2!.x);
     expect(h1!.width).toBeGreaterThanOrEqual(100);
-    expect(h2!.x + h2!.width).toBe(wide.width);
+    const cells = layout.bands[0]!.cells;
+    expect(h2!.x + h2!.width).toBe(cells.at(-1)!.x + cells.at(-1)!.width);
   });
 
-  it("starts a band of its own for a day whose heading would not fit beside the one before", () => {
+  it("starts a band of its own for a day that, widened to its heading, would not fit beside the one before", () => {
     const layout = layoutDays([day("a", 2, 1), { ...day("b", 2, 1), labelWidth: 100 }, { ...day("c", 1, 1), labelWidth: wide.width }], {
       ...wide,
     });
     expect(layout.bands.map((b) => b.headings.map((h) => h.key))).toEqual([["a", "b"], ["c"]]);
+    // A square of 200 widened to 500 still leaves room for the next square beside it.
     const wideLabel = layoutDays([{ ...day("a", 1, 1), labelWidth: 500 }, day("b", 1, 1)], wide);
-    expect(wideLabel.bands).toHaveLength(2);
+    expect(wideLabel.bands).toHaveLength(1);
+    expect(wideLabel.bands[0]!.cells.map((c) => [c.x, c.width])).toEqual([[0, 500], [524, 200]]);
   });
 
   it("keeps the earlier results when no heading width is given", () => {

@@ -34,45 +34,11 @@ import {
 } from "./place";
 import { idsAcross, monthsBetween } from "./monthRange";
 import { Scrubber } from "./Scrubber";
+import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "./heading";
 import { Skeleton, Tile } from "./Tile";
 
-const HEADING_TEXT = "text-sm font-semibold";
-/** What a heading adds to its text: its padding and a few px to spare. */
-const HEADING_SPARE = 12;
 /** The room a phone's tabs take at the bottom of the window. */
 const TABS = 80;
-/** The width of a day's check, in its heading. */
-const DAY_CHECK = 44;
-
-/**
- * The width of a text in the heading's own font. The font is read from the page's styles once, on the first
- * measure: a month laid out during a fling must not make the browser compute styles again for each of its days.
- * The fonts are the system's (`theme.css`), so there is no font arriving later to measure again for.
- */
-function measurer(): (label: string) => number {
-  const context = document.createElement("canvas").getContext("2d");
-  if (context === null) return (label) => label.length * 9;
-  const probe = document.createElement("span");
-  probe.className = HEADING_TEXT;
-  probe.ariaHidden = "true";
-  document.body.append(probe);
-  const style = getComputedStyle(probe);
-  // From the longhands: not every browser gives the `font` shorthand of a computed style.
-  context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-  probe.remove();
-  return (label) => context.measureText(label).width;
-}
-let measure: ((label: string) => number) | undefined;
-const labelWidths = new Map<string, number>();
-/** The width a heading needs for `label`, measured once per label. */
-function measureLabel(label: string): number {
-  const known = labelWidths.get(label);
-  if (known !== undefined) return known;
-  measure ??= measurer();
-  const width = Math.ceil(measure(label)) + HEADING_SPARE;
-  labelWidths.set(label, width);
-  return width;
-}
 
 /** The id of the asset the viewer is open on, if it is open. */
 function useOpenAsset(): string | undefined {
@@ -141,11 +107,11 @@ function DayCheck({ ids, items, label }: { ids: readonly string[]; items: Readon
         if (all) selection.unselect(ids);
         else selection.select(ids, ids.flatMap((id) => items.get(id) ?? []));
       }}
-      // 44 px high inside a heading whose text sits 8 px above its bottom edge: the margin keeps the heading's height.
-      className="-mb-2 flex size-11 shrink-0 items-center justify-center"
+      // The heading lets pointers through to the photos; its check takes them.
+      className="pointer-events-auto flex size-11 shrink-0 items-center justify-center"
     >
       <span
-        className={`flex size-6 items-center justify-center rounded-full border-2 ${all ? "border-accent bg-accent text-white" : "border-muted"}`}
+        className={`flex size-6 items-center justify-center rounded-full border-2 border-white ${all ? "bg-accent text-white" : "bg-black/30"}`}
       >
         {all ? <CheckIcon size={14} /> : null}
       </span>
@@ -159,7 +125,6 @@ const BandView = memo(function BandView({
   items,
   days,
   slug,
-  headingHeight,
   tabStop,
   selectable,
   onPick,
@@ -169,7 +134,6 @@ const BandView = memo(function BandView({
   /** The ids of each day of the month, by the key of its heading. */
   days: ReadonlyMap<string, readonly string[]>;
   slug: string;
-  headingHeight: number;
   /** The tile of this band that Tab stops at, if it is in this band. */
   tabStop: string | undefined;
   /** The scope is a writer's: each tile and each day has a check. */
@@ -180,16 +144,13 @@ const BandView = memo(function BandView({
   return (
     <>
       {band.headings.map((heading) => (
-        <h2
+        <DayHeading
           key={heading.key}
-          className={`absolute top-0 flex items-end overflow-hidden px-1 pb-2 ${HEADING_TEXT} whitespace-nowrap`}
-          style={{ left: heading.x, width: heading.width, height: headingHeight }}
+          heading={heading}
+          check={selectable ? <DayCheck ids={days.get(heading.key) ?? []} items={items} label={heading.label} /> : undefined}
         >
-          {selectable ? <DayCheck ids={days.get(heading.key) ?? []} items={items} label={heading.label} /> : null}
-          <time dateTime={heading.key.slice(0, 10)}>
-            {heading.label}
-          </time>
-        </h2>
+          <time dateTime={heading.key.slice(0, 10)}>{heading.label}</time>
+        </DayHeading>
       ))}
       {band.cells.map((cell) => {
         const item = items.get(cell.id);
@@ -202,6 +163,8 @@ const BandView = memo(function BandView({
             box={cell}
             tabIndex={cell.id === tabStop ? 0 : -1}
             selectable={selectable}
+            check={selectable ? checkPlace(band, cell, days) : "top"}
+            day={dayKeyOf(band, cell)}
             onPick={onPick}
           />
         );
@@ -261,7 +224,7 @@ export function Dated({ slug }: { slug: string }) {
           // A writer's heading has its check before the text.
           const days = groupByDay(items, withYear).map((day) => ({
             ...day,
-            labelWidth: day.label === null ? 0 : measureLabel(day.label) + (writer ? DAY_CHECK : 0),
+            labelWidth: day.label === null ? 0 : measureLabel(day.label, writer),
           }));
           const layout = layoutDays(days, options);
           one = {
@@ -281,7 +244,6 @@ export function Dated({ slug }: { slug: string }) {
     const slots = slotsOf(entries);
     return { slots, rows: rowsOf(slots, (month) => laid.current.get(month)?.layout.bands) };
   }, [width, list, applied, writer]);
-  const headingHeight = optionsFor(width).headingHeight;
 
   // What handlers outside React's renders read: the latest of these.
   const now = useRef({ slots, rows, margin, list, applied, open, element, writer });
@@ -809,7 +771,7 @@ export function Dated({ slug }: { slug: string }) {
           )
         ) : list.length === 0 ? null : (
           <div className="px-1 rail:pr-14">
-            <div ref={setElement} className="relative" style={{ height: virtualizer.getTotalSize() }}>
+            <div ref={setElement} className="relative" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
               {virtuals.map((virtual) => {
                 const row = rows[virtual.index];
                 if (row === undefined) return null;
@@ -822,7 +784,6 @@ export function Dated({ slug }: { slug: string }) {
                         items={laid.current.get(row.month)?.byId ?? new Map()}
                         days={laid.current.get(row.month)?.days ?? new Map()}
                         slug={slug}
-                        headingHeight={headingHeight}
                         tabStop={row.band.cells.some((cell) => cell.id === tabStop) ? tabStop : undefined}
                         selectable={writer}
                         onPick={onPick}

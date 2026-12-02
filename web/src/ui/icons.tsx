@@ -134,6 +134,27 @@ export function HeartIcon({ size = 20 }: { size?: number }) {
   );
 }
 
+/** A Live Photo: a dot, a ring around it, and a dotted ring outside (drawn here, in the manner of the phone's mark). */
+/** With `label` it is a picture named for a screen reader (a tile's mark), else hidden like the other icons. */
+export function LivePhotoIcon({ size = 20, label, className }: { size?: number; label?: string; className?: string }) {
+  return (
+    <svg
+      {...(label === undefined ? { "aria-hidden": true } : { role: "img", "aria-label": label })}
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      className={className}
+    >
+      <circle cx="10" cy="10" r="1.75" fill="currentColor" stroke="none" />
+      <circle cx="10" cy="10" r="4.5" />
+      <circle cx="10" cy="10" r="8" strokeLinecap="round" strokeDasharray="0 2.513" strokeWidth={1.75} />
+    </svg>
+  );
+}
+
 export function TagIcon({ size = 20 }: { size?: number }) {
   return (
     <Icon size={size}>

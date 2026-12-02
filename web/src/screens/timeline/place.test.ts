@@ -28,7 +28,7 @@ const band = (key: string, top: number, ids: string[], heading = false): Band =>
   key,
   top,
   height: (heading ? 40 : 0) + 100,
-  headings: heading ? [{ key, label: key, x: 0, width: 300 }] : [],
+  headings: heading ? [{ key, label: key, x: 0, y: 40, width: 300, labelWidth: 0 }] : [],
   cells: ids.map((id, index) => ({ id, x: index * 100, y: heading ? 40 : 0, width: 100, height: 97 })),
 });
 

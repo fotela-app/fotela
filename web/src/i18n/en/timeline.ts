@@ -9,7 +9,7 @@ export const timeline = {
   favourite: "Favourite",
   favouriteSuffix: ", favourite",
   video: "Video",
-  live: "LIVE",
+  live: "Live photo",
   noPreview: "no preview yet",
   empty: "Nothing here yet.",
   emptyUndated: "Every photo in this library has a date.",

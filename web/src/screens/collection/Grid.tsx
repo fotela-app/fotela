@@ -12,6 +12,7 @@ import { move, page, selectionKey } from "../timeline/keys";
 import { layoutDays, optionsFor, type Band } from "../timeline/layout";
 import { anchorOf, BAR, tileBox, type Row } from "../timeline/place";
 import { rangeBetween } from "../timeline/range";
+import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "../timeline/heading";
 import { Skeleton, Tile, type Address } from "../timeline/Tile";
 
 /** The room a phone's tabs take at the bottom of the window. */
@@ -40,7 +41,6 @@ const BandView = memo(function BandView({
   items,
   slug,
   tabStop,
-  headingHeight,
   selectable,
   link,
   onPick,
@@ -50,7 +50,6 @@ const BandView = memo(function BandView({
   slug: string;
   /** The tile of this band that Tab stops at, if it is in this band. */
   tabStop: string | undefined;
-  headingHeight: number;
   /** The scope is a writer's: each tile has a check. */
   selectable: boolean;
   link: (id: string) => Address;
@@ -60,13 +59,9 @@ const BandView = memo(function BandView({
   return (
     <>
       {band.headings.map((heading) => (
-        <h2
-          key={heading.key}
-          className="absolute top-0 flex items-end overflow-hidden px-1 pb-2 text-base font-semibold whitespace-nowrap"
-          style={{ left: heading.x, width: heading.width, height: headingHeight }}
-        >
+        <DayHeading key={heading.key} heading={heading}>
           {heading.key === UNDATED ? heading.label : <time dateTime={heading.key.slice(0, 10)}>{heading.label}</time>}
-        </h2>
+        </DayHeading>
       ))}
       {band.cells.map((cell) => {
         const item = items.get(cell.id);
@@ -80,6 +75,8 @@ const BandView = memo(function BandView({
             box={cell}
             tabIndex={cell.id === tabStop ? 0 : -1}
             selectable={selectable}
+            check={checkPlace(band, cell)}
+            day={dayKeyOf(band, cell)}
             onPick={onPick}
           />
         );
@@ -138,18 +135,18 @@ export function Grid({
 
   // The dated days, then one group of the undated: the bands keep their keys when a page is appended.
   const { layout, rows, byId } = useMemo(() => {
-    // The headings' widths are not measured here, so days do not share a row.
+    // Days do not share a row here: a collection is read in pages, and a day joining the row of the one before would move it.
     const options = { ...optionsFor(width), shareRows: false };
-    const days = groupByDay(items.filter((item) => item.captured !== undefined), true);
+    const days = groupByDay(items.filter((item) => item.captured !== undefined), true).map((day) => ({ ...day, labelWidth: day.label === null ? 0 : measureLabel(day.label) }));
     const rest = items.filter((item) => item.captured === undefined);
     if (rest.length > 0) {
-      days.push({ key: UNDATED, label: t("collections.noDate"), pieces: rest.map((item) => (item.aspect === undefined ? { id: item.id } : { id: item.id, aspect: item.aspect })) });
+      const label = t("collections.noDate");
+      days.push({ key: UNDATED, label, labelWidth: measureLabel(label), pieces: rest.map((item) => (item.aspect === undefined ? { id: item.id } : { id: item.id, aspect: item.aspect })) });
     }
     const layout = width > 0 ? layoutDays(days, options) : { height: 0, bands: [] };
     const rows: Row[] = layout.bands.map((band) => ({ key: band.key, month: UNDATED, start: band.top, size: band.height, band }));
     return { layout, rows, byId: new Map(items.map((item) => [item.id, item])) as ReadonlyMap<string, Item> };
   }, [items, width]);
-  const headingHeight = optionsFor(width).headingHeight;
 
   const more = data !== undefined && hasNextPage && !isFetchNextPageError;
   // A key that ran past the last band, to be tried once more when the next page is in.
@@ -469,7 +466,7 @@ export function Grid({
           )
         ) : loaded === 0 ? null : (
           <div className="px-1">
-            <div ref={setElement} className="relative" style={{ height: virtualizer.getTotalSize() }}>
+            <div ref={setElement} className="relative" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
               {virtuals.map((virtual) => {
                 const row = rows[virtual.index];
                 if (row?.band == null) return null;
@@ -481,7 +478,6 @@ export function Grid({
                       items={byId}
                       slug={slug}
                       tabStop={row.band.cells.some((cell) => cell.id === tabStop) ? tabStop : undefined}
-                      headingHeight={headingHeight}
                       selectable={writer}
                       link={link}
                       onPick={onPick}

@@ -373,7 +373,9 @@ describe("the undated timeline", () => {
     expect(video.querySelector("img")).toBeNull();
     expect(video.querySelector("b")?.textContent).toBe("Video");
     expect(video.textContent).toContain("1:05");
-    expect(document.querySelector("[data-asset=l]")?.textContent).toContain("LIVE");
+    // A Live Photo is marked with its icon, named for a screen reader; a plain picture is not.
+    expect(document.querySelector("[data-asset=l] [role=img]")?.getAttribute("aria-label")).toBe("Live photo");
+    expect(video.querySelector("[role=img][aria-label='Live photo']")).toBeNull();
   });
 
   it("names each tile by type and moment, or by the file's name, and links it to its viewer", async () => {

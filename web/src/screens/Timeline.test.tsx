@@ -168,12 +168,17 @@ describe("the dated timeline", () => {
   });
 
   it("makes the tile of a picture half as wide as high twice as tall as wide, and the tile of one of unknown size square", async () => {
-    months = [{ month: "2024-03", count: 2 }];
+    months = [{ month: "2024-03", count: 3 }];
     items = {
-      "2024-03": [entry({ id: "tall", captured: "2024-03-02T10:30:00", aspect: 0.5 }), entry({ id: "plain", captured: "2024-03-01T10:30:00" })],
+      // A wide one beside the tall one on its day: a first row narrower than its heading is widened to it.
+      "2024-03": [
+        entry({ id: "tall", captured: "2024-03-02T10:30:00", aspect: 0.5 }),
+        entry({ id: "wide", captured: "2024-03-02T09:30:00", aspect: 2 }),
+        entry({ id: "plain", captured: "2024-03-01T10:30:00" }),
+      ],
     };
     start();
-    await waitFor(() => expect(tiles()).toEqual(["tall", "plain"]));
+    await waitFor(() => expect(tiles()).toEqual(["tall", "wide", "plain"]));
     const tall = tile("tall")!;
     expect(px(tall.style.width)).toBeGreaterThan(0);
     expect(px(tall.style.height)).toBe(2 * px(tall.style.width));

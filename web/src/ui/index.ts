@@ -11,6 +11,7 @@ export {
   DetailsIcon,
   DownloadIcon,
   HeartIcon,
+  LivePhotoIcon,
   MoreIcon,
   NextIcon,
   NoDateIcon,
