@@ -944,7 +944,9 @@ mod tests {
 
     // --- on real files, with a short lifetime
 
-    const SHORT: Duration = Duration::from_millis(600);
+    // Not shorter: at 600 ms a busy hosted macOS runner let half a lifetime pass
+    // without a heartbeat, and the lease was lost before the test looked.
+    const SHORT: Duration = Duration::from_millis(2000);
 
     fn real(dir: &Path) -> Arc<dyn LeaseIo> {
         Arc::new(RealIo {

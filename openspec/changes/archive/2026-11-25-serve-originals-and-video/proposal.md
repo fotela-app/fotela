@@ -2,7 +2,7 @@
 
 ## Why
 
-The timeline can show a picture at 1440 pixels and nothing more: there is no way to get at the file itself, a video is a grey tile that cannot be played, and "what is in my library" stops short of the thing the library exists to keep. HANDOFF.md ranks this fourth among the next steps (design.md section 16 lists both under "没做的"). The acceptance library has 13 videos and the user's Takeout about 300 of the kinds fotela imports.
+The timeline can show a picture at 1440 pixels and nothing more: there is no way to get at the file itself, a video is a grey tile that cannot be played, and "what is in my library" stops short of the thing the library exists to keep. HANDOFF.md ranks this fourth among the next steps (design.md section 16 lists both under "not done"). The acceptance library has 13 videos and the user's Takeout about 300 of the kinds fotela imports.
 
 ## What Changes
 
@@ -55,5 +55,5 @@ This change is written to be applied after `add-dng-thumbnails`. It does not nee
 - `scripts/build-video-bundle.sh`: new. Its output lands under the git-ignored `target/`.
 - `Cargo.toml`: possibly a direct dependency on a crate already in `Cargo.lock` for the streamed body; no crate new to the lock file.
 - `derived/`: two thumbnails per video on first view. Temporary disk use while a frame is taken: one copy of the video.
-- Docs: `docs/design.md` (section 16, a new section), `HANDOFF.md`, `photo-library-plan.md` (D9, 3.10, 3.16), `CLAUDE.md` (routes, the video folder, the test variable).
+- Docs: `docs/design.md` (section 16, a new section), `HANDOFF.md`, `docs/plan.md` (D9, 3.10, 3.16), `CLAUDE.md` (routes, the video folder, the test variable).
 - CI has no video decoder: the video thumbnail tests prove nothing there. The route, range and page tests need no external program and run on all three platforms.

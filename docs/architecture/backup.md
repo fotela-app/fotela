@@ -1,0 +1,57 @@
+---
+title: Backup
+status: current
+last_reviewed: 2026-12-01
+applies_to: [crates/fotela-core/src/backup/, crates/fotela-store/src/backup/, crates/fotela/src/backup.rs]
+---
+
+# Backup
+
+Design §34, OpenSpec `backup-local-directory`. A backup is made by restic, a separate program looked for only in `FOTELA_BACKUP_TOOL_DIR` or `fotela-backup/` beside the executable (never `PATH`), run with a cleared environment (`fotela-store/src/backup/restic.rs`). `set.rs` beside it says what a backup is, so no path leaves the store: two snapshots with one backup id in their tags (`fotela-protocol/src/backup.rs`, golden tests, frozen): *files* (sidecars, the originals they name, sealed journal segments, read in place) and *cut* (all that changes in place, copied under `<cache>/db/` by `Stores::take_cut` in one writer job). The cut is pushed last and is the commit point. Sidecars are listed after the cut. Nothing may be purged during a push: in `serve` the emptying of the trash and a backup take one lock (`BackupDesk::purging`, `crates/fotela/src/backup.rs`). `fotela-core/src/backup/`: `push.rs` (always names `--parent`; hashes every original restic read; compares the metadata with the last *complete* backup), `keep.rs` (`plan` is a pure function; when anything is unclear it keeps; while the newest backup is incomplete nothing from the last complete one onward may go), `restore.rs` (`instance.json` is put in place last, `watch.json` becomes `watch.json.restored`). `backup.json` at the data root (created 0600 by `put_doc`, may hold the password) is never backed up. Every backup failure inside `Writer::run` is `Rejected`, and no path a person typed is looked at there.
+
+## 34. Backup (2026-12-01)
+
+OpenSpec change `backup-local-directory` (plan D11, §3.14, P6). Before this, an original existed only once, and no restore drill had been done.
+
+Decided by the user (2026-12-01): use restic, shipped with fotela as a separate program (no copying of the directory tree by fotela itself, no `rustic_core`); a backup can also be made while `serve` runs, by an administrator pressing a button in the page; the folder is set in the page; the originals of an external library are not backed up by default and can be chosen; a password is optional; keep 30 days; what disappeared without a purge record is not dropped; on restore, watched folders are set aside; restic is the official release, and one MPL-2.0 module inside it is acceptable (`docs/reference/restic-licences.md`). The user knows the cost: the photos in a backup cannot be opened with a file manager.
+
+### 34.1 restic
+
+`scripts/fetch-restic.sh <directory>` fetches the official 0.20.0 (five targets, pinned by SHA-256; the signature was not checked) and puts it in place as `fotela-backup/`, with all its licence texts. It is looked for only in `FOTELA_BACKUP_TOOL_DIR` or in `fotela-backup/` beside the executable, never in `PATH`, and it is not used if the version it reports is wrong (`fotela-store/src/backup/restic.rs`). It is started with a cleared environment: the user's `RESTIC_*` and `HOME` do not reach it; the password is given through an environment variable, not on the command line; `--no-cache`, and only a folder on this machine is used. `FOTELA_TEST_BACKUP=works` makes the tests fail when restic is missing, and CI sets it on all three platforms.
+
+What was measured: when the list of files changes, restic no longer recognises the previous snapshot and reads everything again, so `--parent` is named every time; the errors of `check` are on standard error; a restore gives back the whole relative path; the half-written data left after a kill is collected only by `prune` (§34.5).
+
+### 34.2 One backup
+
+Two snapshots, with tags that carry the same backup id (`fotela-protocol/src/backup.rs`, golden tests, **the format from now on is only added to, never changed**): *files* is the sidecars, the originals the sidecars name, and the sealed journal segments, read in place; *cut* is what changes in place: the journal's current segment, `library.json`, the audit file of emptying, `accounts.json`, `instance.json`, `config.toml` and `watch.json`, first copied into a private folder in the cache. When external libraries are chosen, each library gets one more snapshot. **A backup exists only once it has a cut**, which is made last. Not backed up: `db/`, `derived/`, locks, staging, uploads that have not finished, the interruption markers, `backup.json`.
+
+The order (`set.rs`, `fotela-core/src/backup/push.rs`): copy the cut in the writer thread (fast) → list the sidecars without a lock (what is imported after that is included too, which does no harm) → list the originals from the sidecars → push files → push the cut. Nothing may be purged during a backup, so emptying the trash and a backup compete for the same lock, and whichever runs makes the other wait.
+
+`backup.json` (under the data root: repository id, folder, password, the choice for external libraries) can be read only by its owner and is never backed up: a restored copy must not write into the original's backup. If the repository id it remembers does not match, nothing is written, so a share that is not mounted does not turn into a new backup.
+
+### 34.3 Complete or incomplete, and what may be deleted
+
+Originals do not change, so every one that restic read (new or changed) is checked again against the sidecar's hash; those that are missing or have the wrong size are known before the push. So **the first backup reads every original twice**. A sidecar, a sealed journal segment, or a whole library that the last *complete* backup has and that is now absent, with no purge record to explain it, also counts as gone (without this check, a photo whose sidecar was lost would quietly disappear from the backups). If there is any of these, this backup is *incomplete*; it is still made, and the exit code is 1. The cure: put it back from the backup, or `fotela rebuild` and then `fotela repair --adopt-orphans` (importing again alone does not work, because the index still knows it); `backup push --accept-gone` accepts the loss of this time.
+
+`backup prune` without `--apply` only says what it would do, and `serve` never deletes. What may be deleted: backups at least 30 days older than the newest. The newest and the newest complete one are always kept; **when the newest is incomplete, the last complete one and everything after it are not deleted, and when there is no complete one, nothing is deleted** (otherwise photos imported after the last complete backup and lost after that would be deleted together with the incomplete backups). A snapshot dated earlier than its parent snapshot (the clock went backwards), a time that cannot be read, two instances' backups in one folder: nothing is deleted.
+
+### 34.4 Commands, routes, page
+
+`fotela backup set|unset|push|status` (they touch the data directory, so not while `serve` runs); `backup list|verify|prune|restore --from <folder>` (they look only at the backup folder, so they also work while `serve` runs, and do not need `FOTELA_DATA`). `verify` is `restic check`, and `--full` reads every byte.
+
+The order of `restore`: files into the target → the files of external libraries → the cut into `.restoring/` → inside it `watch.json` is renamed to `watch.json.restored` → rename each into place, `instance.json` last. So a target that stopped halfway is not a data directory, and what was restored never touches a watched folder. The copy has the same instance id as the original: if `FOTELA_CACHE` already has a directory of this id, it is refused (otherwise the index of the running one would be damaged); the copy must be given another `FOTELA_CACHE`. The files of an external library are restored only when `--external-to` is given, and `library.json` is not changed. Neither restic nor fotela flushes the restored files to disk, so run `verify --full` after a restore.
+
+Three routes, all for administrators only: `GET /api/backup`, `POST /api/backup/start`, `POST /api/backup/folder`. Setting the folder needs the account's own password (it shares the throttle with login), and only after the password is right is the folder looked at; with no account, or with `--no-login`, it cannot be set. The folder must already exist, and be empty or this instance's own backup, and must not overlap the data directory, the cache, an external library or a watched folder. Looking at the folder is not done on the writer thread: a hung share would make the server stop writing. The page has it in the settings under "Backup". After a restart it knows only whether the last backup was complete, not which problems there were.
+
+So `serve` writes two more things: the backup folder (outside the data directory, through restic) and `backup.json`.
+
+### 34.5 Verification and not done
+
+- Restore drill (2026-12-01, this machine, macOS arm64, a clone of the acceptance library, 918 assets, 7.5 GiB of originals): the first backup 23 seconds, the second 5 seconds, `backup verify --full` 7 seconds, `restore --full` 14 seconds (`verify --full` 0 errors, 0 warnings); the index is the same row by row, 1839 files have the same SHA-256 one by one, and the real acceptance library was not touched.
+- 100,000 synthetic assets (about 280 bytes each, release build, this machine's disk): the first backup 55 seconds, one with nothing new 38 seconds, one with 100 more 39 seconds, restore 48 seconds, the index the same. The 2431 writes in `serve` during a 40-second backup: median 4.2 milliseconds, slowest 10 milliseconds (without a backup, 4.0 and 31).
+- A first backup of 12 GB killed at 15 seconds (5.3 GB written): running it again starts everything over, the repository 17.0 GB; `backup prune --apply` collects the data nobody uses (whether or not a backup is to be deleted). A long backup does not behave this way: restic saves an index about every 10 minutes (measured with the rate limited to 8 MB/s: the first index file at 10.1 minutes); killed at 11.1 minutes with 5.3 GB written, running again added only 7.1 GB (12.0 GB in all), that is, at most about ten minutes are done again.
+- Not done: automatic backup and alerts (`export-restore-and-scrub`), S3 and ssh (`backup-remote-backends`), encrypted instances, changing the password afterwards, stopping or restoring from the page.
+- Linux (arm64 container, 2026-12-01, run as root): all the test programs of backup (protocol, store, core, and `fotela`'s) and clippy of the whole workspace pass; `fetch-restic.sh` was run there too. Run as root, the test for "an original that cannot be read" prints `NOT TESTED`.
+- CI (PR #38): on macOS, Linux x86_64 and Windows all the backup tests really ran restic, and all passed; the page walk-through ran on Linux.
+- Not verified: NFS (not even loopback), SMB, a backup folder on exFAT (restic itself advises against a repository on SMB); a real power loss; 1 TB; a real backup target (the user looked at the page only on a clone of the acceptance library). On Windows, after the server is killed restic may finish writing the part it had in hand, leaving a part with no cut (not a backup; `prune` collects it). Stopping restic first (waiting at most 3 seconds) when the lease is lost or a signal arrives has no test of its own.
+- Known: content that was purged, then imported again on purpose, and whose sidecar was lost after that, is treated as purged and not reported. A sealed journal segment that was damaged is not seen by the backup, but `verify` sees it.

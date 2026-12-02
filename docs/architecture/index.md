@@ -1,0 +1,195 @@
+---
+title: The index (SQLite)
+status: current
+last_reviewed: 2026-12-01
+applies_to: [crates/fotela-index/src/, crates/fotela-core/tests/equivalence.rs]
+---
+
+# The index (SQLite)
+
+## 7. The index (SQLite)
+
+### 7.1 One database file
+
+Plan v1.2 put each library's database in a file of its own, because of "locked libraries". v1.3 dropped that feature, so separate files had only costs left:
+
+- A timeline across libraries needs `ATTACH` plus `UNION`, which makes both queries and paging more complex.
+- By default SQLite attaches at most 10 databases. A family of several people, each with a private library, plus shared libraries, comes close to that limit (the limit was never checked, because the design no longer needs `ATTACH`).
+
+So it is a single `db/index.db` (under the cache folder when `FOTELA_CACHE` is set, §29.3), and the tables that belong to a library have a `library_id`. Deleting a library would delete rows (there is no command that deletes a library yet). The database is only a cache, so it does not need the property "deleting the file deletes the library". The encrypted mode is not built (this build refuses an encrypted data directory); in it, the whole database is to be encrypted with a key derived from the system key [A4].
+
+### 7.2 Schema
+
+Below is the text of `crates/fotela-index/src/schema.sql` as it is; `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 6, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
+
+```sql
+CREATE TABLE library (
+  library_id   TEXT PRIMARY KEY,
+  slug         TEXT NOT NULL UNIQUE,
+  name         TEXT NOT NULL,
+  applied_seq  INTEGER NOT NULL DEFAULT 0      -- journal applied up to here
+) STRICT;
+
+CREATE TABLE asset (
+  asset_id        TEXT PRIMARY KEY,
+  library_id      TEXT NOT NULL REFERENCES library,
+  sidecar_key     TEXT NOT NULL,               -- fixed at creation
+  imported_at     TEXT NOT NULL,
+  -- effective values, resolved by source priority (user > exif)
+  captured_local  TEXT,                        -- wall clock, for display
+  captured_offset INTEGER,                     -- minutes from UTC, nullable
+  sort_ts         INTEGER NOT NULL,            -- for ordering, UTC milliseconds
+  width INTEGER, height INTEGER, orientation INTEGER,
+  duration_ms INTEGER,
+  lat REAL, lon REAL,
+  camera_make TEXT, camera_model TEXT,
+  content_identifier TEXT,                     -- Apple's, shared by the halves of a Live Photo
+  title TEXT, description TEXT,
+  favorite    INTEGER NOT NULL DEFAULT 0,
+  trashed_at  TEXT,
+  UNIQUE (library_id, sidecar_key)
+) STRICT;
+CREATE INDEX asset_timeline ON asset (library_id, trashed_at, sort_ts DESC, asset_id);
+CREATE INDEX asset_content_identifier ON asset (library_id, upper(content_identifier))
+  WHERE content_identifier IS NOT NULL;
+
+CREATE TABLE blob (
+  library_id   TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  asset_id     TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
+  role         TEXT NOT NULL,
+  locator      TEXT NOT NULL,
+  size         INTEGER NOT NULL,
+  mime         TEXT NOT NULL,
+  original_name TEXT,
+  PRIMARY KEY (library_id, content_hash)       -- deduplication within a library
+) STRICT;
+CREATE INDEX blob_asset ON blob (asset_id);
+
+-- every layer of every overridable field
+CREATE TABLE asset_field (
+  asset_id TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
+  name     TEXT NOT NULL,
+  source   INTEGER NOT NULL,                   -- 0 ML, 1 EXIF, 2 user
+  value    TEXT NOT NULL,                      -- JSON
+  model    TEXT,                               -- ML only
+  PRIMARY KEY (asset_id, name, source)
+) STRICT;
+
+-- a merged asset's old id, kept so journal references still resolve
+CREATE TABLE asset_alias (
+  alias_id    TEXT PRIMARY KEY,
+  library_id  TEXT NOT NULL,
+  asset_id    TEXT NOT NULL,
+  sidecar_key TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE tag (
+  tag_id     INTEGER PRIMARY KEY,
+  library_id TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  fold       TEXT NOT NULL,                    -- case-folded comparison key
+  UNIQUE (library_id, fold)
+) STRICT;
+CREATE TABLE asset_tag (
+  asset_id TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
+  tag_id   INTEGER NOT NULL REFERENCES tag,
+  source   INTEGER NOT NULL,
+  PRIMARY KEY (asset_id, tag_id)
+) STRICT;
+
+CREATE TABLE album (
+  album_id   TEXT PRIMARY KEY,
+  library_id TEXT NOT NULL,
+  title      TEXT NOT NULL
+) STRICT;
+CREATE TABLE album_asset (
+  album_id TEXT NOT NULL REFERENCES album ON DELETE CASCADE,
+  asset_id TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
+  PRIMARY KEY (album_id, asset_id)
+) STRICT;
+
+CREATE TABLE purged (                          -- content hashes purged for good
+  library_id TEXT NOT NULL, content_hash TEXT NOT NULL,
+  PRIMARY KEY (library_id, content_hash)
+) STRICT;
+
+CREATE TABLE applied_op (                      -- idempotency keys, recent window
+  library_id TEXT NOT NULL, op_id TEXT NOT NULL, seq INTEGER NOT NULL,
+  PRIMARY KEY (library_id, op_id)
+) STRICT;
+CREATE INDEX applied_op_seq ON applied_op (library_id, seq);
+
+-- What `scan` last saw in an external library's folder. A cache of a cache:
+-- not derived from sidecars or journal, not in the canonical dump, empty
+-- after a rebuild (the next scan then hashes every file once).
+CREATE TABLE external_seen (
+  library_id   TEXT NOT NULL,
+  locator      TEXT NOT NULL,
+  size         INTEGER NOT NULL,
+  modified_ns  INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  PRIMARY KEY (library_id, locator)
+) STRICT;
+
+-- What the watcher has dealt with in a watched folder. A cache like
+-- external_seen: not derived from sidecars or journal, not in the canonical
+-- dump, empty after a rebuild (every file is then read once more and found
+-- to be in the library already).
+CREATE TABLE watch_seen (
+  dir          TEXT NOT NULL,   -- the watched folder, as written in watch.json
+  path         TEXT NOT NULL,   -- relative to dir, '/' separators
+  size         INTEGER NOT NULL,
+  modified_ns  INTEGER NOT NULL,
+  outcome      TEXT NOT NULL,   -- imported | duplicate | skipped | failed
+  reason       TEXT,
+  content_hash TEXT,
+  PRIMARY KEY (dir, path)
+) STRICT;
+
+-- Watched folders that were gone through completely once. A cache like
+-- watch_seen, and empty after a rebuild with it: until the row is there, a
+-- file of the folder may be an old one met again, and restores nothing from
+-- the trash.
+CREATE TABLE watch_baseline (
+  dir TEXT PRIMARY KEY
+) STRICT;
+
+-- What changed and since when (feed.rs). A cache like external_seen: not in
+-- the canonical dump, since a rebuild stamps in another order than live
+-- changes did; a rebuilt index refuses every position given before.
+CREATE TABLE feed_head (
+  library_id TEXT PRIMARY KEY,
+  rev        INTEGER NOT NULL                  -- the last stamp given
+) STRICT;
+CREATE TABLE feed_change (
+  library_id TEXT NOT NULL,
+  kind       INTEGER NOT NULL,                 -- 0 asset, 1 album
+  id         TEXT NOT NULL,                    -- kept when the thing is gone
+  rev        INTEGER NOT NULL,                 -- of its latest change
+  PRIMARY KEY (library_id, kind, id)
+) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX feed_change_rev ON feed_change (library_id, rev);
+CREATE TABLE feed_open (                       -- one per library per writable open
+  n          INTEGER PRIMARY KEY,
+  library_id TEXT NOT NULL,
+  open_id    TEXT NOT NULL,
+  first_rev  INTEGER NOT NULL,
+  UNIQUE (library_id, open_id)
+) STRICT;
+```
+
+For the fields a user can override (`title`, `description`, `captured`, `gps`), the value of every layer is in `asset_field`. The `asset` table holds the effective value, resolved as "user > EXIF". The other columns come straight from the sidecar.
+
+**How `sort_ts` is computed**: with a time zone offset, the time is converted to UTC; without an offset, the local time is used as if it were UTC; when no capture time can be read, `imported_at` is used. It is only for ordering; the display always uses `captured_local`.
+
+**The tables after `applied_op` are caches outside the canonical dump** (`dump.rs`): `external_seen` (what `scan` last saw, §24), `watch_seen` and `watch_baseline` (watched folders, §26), and `feed_head`, `feed_change` and `feed_open` (the changes feed, `feed.rs`, §31). They are not a function of sidecars and journal, so the equivalence test, which compares dumps, does not compare them. After a rebuild the first three are empty, and every feed position given before is refused (§31). Only `put_sidecar` and `apply_record` stamp `feed_change`.
+
+There is no full-text search table yet. The plan is an FTS5 table filled from the tables above; it would not be a new truth.
+
+### 7.3 Schema changes
+
+The database is a cache, so **there are no migration scripts**. When `user_version` differs from what the program expects, the index is simply rebuilt. This needs the rebuild to be fast enough; see the performance targets in §8.2.
+
+---
+

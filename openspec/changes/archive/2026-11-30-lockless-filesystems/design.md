@@ -1,6 +1,6 @@
 # Design
 
-The plan behind this design is `docs/plans/lockless-filesystems.md` (v3); its decisions L1–L10 are D1–D10 here. Where this design adds to the plan, it says so.
+The plan behind this design is `docs/plans/2026-11-29-lockless-filesystems.md` (v3); its decisions L1–L10 are D1–D10 here. Where this design adds to the plan, it says so.
 
 ## Context
 

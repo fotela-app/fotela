@@ -25,5 +25,5 @@ Brief numbers are in brackets; the briefs are in `briefs/`. Items marked [leader
 
 ## 4. Docs and checks
 
-- [x] 4.1 Chinese docs: `docs/design.md` (a new section; 5.3's "合并动作本身 P1 才实现", 13.1 and 19.4 made current), `HANDOFF.md`, the plan's phase line, `CLAUDE.md` (the commands, the sidecar rule, `.merging`) [leader]
+- [x] 4.1 Chinese docs: `docs/design.md` (a new section; 5.3's "the merge itself comes in P1", 13.1 and 19.4 made current), `HANDOFF.md`, the plan's phase line, `CLAUDE.md` (the commands, the sidecar rule, `.merging`) [leader]
 - [x] 4.2 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `openspec validate merge-assets --strict` [leader]

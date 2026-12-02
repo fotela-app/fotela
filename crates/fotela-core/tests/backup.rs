@@ -302,6 +302,18 @@ fn a_photo_imported_again_after_its_sidecar_was_lost_makes_the_push_complete() {
 }
 
 #[test]
+fn looking_for_the_newest_backup_writes_nothing_to_the_folder() {
+    let Some(w) = World::new(2, None) else { return };
+    let report = w.push();
+    assert!(report.complete);
+    // Folders and their modification times too: a lock taken and removed again moves `locks/`.
+    let before = folder_snapshot(&w.folder);
+    let newest = w.open().backup_target().unwrap().unwrap().newest().unwrap().unwrap();
+    assert!(newest.complete);
+    assert_eq!(folder_snapshot(&w.folder), before);
+}
+
+#[test]
 fn a_folder_that_was_a_repository_and_is_empty_now_is_not_written_to() {
     let Some(w) = World::new(2, None) else { return };
     assert!(w.push().complete);

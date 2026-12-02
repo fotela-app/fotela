@@ -103,6 +103,8 @@ pub struct Repo {
     tool: BackupTool,
     dir: PathBuf,
     password: Option<String>,
+    /// Read without taking restic's lock: nothing is written to the folder.
+    look_only: bool,
 }
 
 impl std::fmt::Debug for Repo {
@@ -233,13 +235,26 @@ impl Repo {
             // A push runs in a folder of its own.
             dir: std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()),
             password: password.map(str::to_owned),
+            look_only: false,
         }
+    }
+
+    /// The same repository, for reading only: restic is run with `--no-lock`,
+    /// so a look writes nothing to the folder (restic otherwise creates a lock
+    /// file, and its `locks/` folder when that is missing, even to list
+    /// snapshots). Every command that changes the repository refuses it.
+    pub fn look_only(mut self) -> Repo {
+        self.look_only = true;
+        self
     }
 
     fn base(&self) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec!["--no-cache".into(), "--json".into(), "-r".into(), self.dir.clone().into()];
         if self.password.is_none() {
             args.push("--insecure-no-password".into());
+        }
+        if self.look_only {
+            args.push("--no-lock".into());
         }
         args
     }

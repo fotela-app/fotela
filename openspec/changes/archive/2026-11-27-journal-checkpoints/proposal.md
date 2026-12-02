@@ -28,5 +28,5 @@ design.md section 11 (the frozen on-disk format): not touched.
 
 ## Impact
 
-- Docs only: `docs/design.md`, `HANDOFF.md`. `photo-library-plan.md` never named checkpoints and is unchanged.
+- Docs only: `docs/design.md`, `HANDOFF.md`. `docs/plan.md` never named checkpoints and is unchanged.
 - No code, no test and no `bench.rs` change: the existing bench already takes the two sizes as arguments.

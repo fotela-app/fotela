@@ -8,11 +8,11 @@ Plan 3.0, deal breaker B1: the first thing people give up on Immich for is that 
 
 Split out of `share-links` on 2026-11-30 (plan D21, survey D10): links for people **outside** the library keep their own listener and threat model and stay in `share-links`. This change is the **household half** — the people who already have accounts on the instance.
 
-The other half of B1 is faces (plan P4, `face-clustering`), which needs the same "belongs to the library" decision. Do not start this change without D22 written into `docs/design.md` and the main specs, or P4 will have to migrate.
+The other half of B1 is faces (plan P4, `face-clustering`), which needs the same "belongs to the library" decision. Do not start this change without D22 written into `docs/plan.md` and the docs (`docs/architecture/`) and the main specs, or P4 will have to migrate.
 
 ## What Changes
 
-- **Read albums at all.** Today the journal records `album.create|rename|delete|add|remove` and the index writes `album` and `album_asset` (`docs/design.md:627-632`, `fotela-index/src/apply.rs:109`), but no viewer function and no route reads them back. Add: list albums with a cover and a count, one album's timeline (the same `(sort_ts, asset_id)` cursor as the library timeline), create, rename, delete, add and remove assets, set the cover.
+- **Read albums at all.** Today the journal records `album.create|rename|delete|add|remove` and the index writes `album` and `album_asset` (`docs/architecture/index.md`, §7, `fotela-index/src/apply.rs:109`), but no viewer function and no route reads them back. Add: list albums with a cover and a count, one album's timeline (the same `(sort_ts, asset_id)` cursor as the library timeline), create, rename, delete, add and remove assets, set the cover.
 - **Albums belong to the library, not to the account that made them** (D22). Any account that can write the library can change every album in it. There is no per-album owner and no private album; a private album would be a library.
 - **Deleting another person's asset goes to the shared trash**, and the journal records who did it. A person can always see what they uploaded (the existing `sources` line does that); they cannot always delete it without an admin.
 - **More than one writer per library.** Today a library has one owner (`accounts-and-auth`, design §27); the grant levels are owner, write, read. Add: any number of accounts may hold `write` and may hand it on to another account if the owner allows delegation. The owner stays one account and is the only one who may delete the library.
@@ -26,7 +26,7 @@ Out of scope:
 - Nested albums, smart albums, collaborative editing of an album's order.
 - Any change to the on-disk format: albums are already journal operations, so nothing new is written to `meta/`.
 
-design.md section 11 (the frozen on-disk format): comes near it. "Album belongs to the library" is a rule about who may send which existing operation, not a new field, so it should be settleable without a format change. If a per-album owner turns out to be wanted after all, that **is** a format addition (a new field in the album operation) and the user decides.
+design §11 (`docs/reference/what-must-never-change.md`, the frozen on-disk format): comes near it. "Album belongs to the library" is a rule about who may send which existing operation, not a new field, so it should be settleable without a format change. If a per-album owner turns out to be wanted after all, that **is** a format addition (a new field in the album operation) and the user decides.
 
 Needs the user's decision before it is built:
 

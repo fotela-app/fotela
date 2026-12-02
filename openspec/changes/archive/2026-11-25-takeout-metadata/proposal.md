@@ -2,7 +2,7 @@
 
 ## Why
 
-About a quarter of the acceptance library has no capture date (227 of 918 assets), and a Google Takeout export knows things about each file that the file itself does not: the time Google recorded, a caption, a place, whether it was a favourite. design.md section 15 and HANDOFF.md ("无日期照片补时间") already name the way in: read the Takeout sidecars and record what they say as journal operations, so no path changes.
+About a quarter of the acceptance library has no capture date (227 of 918 assets), and a Google Takeout export knows things about each file that the file itself does not: the time Google recorded, a caption, a place, whether it was a favourite. design.md section 15 and HANDOFF.md ("give undated photos a time") already name the way in: read the Takeout sidecars and record what they say as journal operations, so no path changes.
 
 Measured on 2026-11-25:
 

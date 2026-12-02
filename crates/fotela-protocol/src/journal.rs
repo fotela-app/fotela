@@ -99,7 +99,9 @@ pub struct Record {
     /// Monotonic within a library, starting at 1, no gaps.
     pub seq: u64,
     pub ts: Timestamp,
-    /// `user:<id>`, `system:gc`, `migrate:immich`, ...
+    /// Who made it: `user:<account_id>` (a session or a device), `web` (the
+    /// page with no account), `user:local` and `cli` (commands), `scan`,
+    /// `takeout`, `time-zone`, `trash`, `recovery`. Free text; nothing parses it.
     pub actor: String,
     /// Client-chosen idempotency key (a ULID).
     pub op_id: String,

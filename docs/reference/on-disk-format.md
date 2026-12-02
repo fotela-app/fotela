@@ -1,0 +1,295 @@
+---
+title: The on-disk format (plaintext mode)
+status: current
+last_reviewed: 2026-12-01
+applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
+---
+
+# The on-disk format (plaintext mode)
+
+## 5. The on-disk format (plaintext mode) [A1]
+
+### 5.1 The data directory
+
+```
+<data>/
+  instance.json                 truth: instance_id, mode, format_version, creation time
+  config.toml                   settings the user may change (none yet; the file holds only a comment)
+  watch.json                    truth: the watched folders, their libraries and delete switches, see §26
+  backup.json                   truth: where backups go (if set), may hold the password; never backed up, see §34
+  watch.json.restored           only after `fotela backup restore`: the original's watched folders, set aside, see §34
+  LOCK                          state: process lock, exclusive for writing commands, shared for verify / status
+  .fotela-lock/                 state: the lock's own files, see §29
+    mode                        the lock mode, written once by the first exclusive open
+    index_epoch                 the session that last opened the directory for writing (§29.3)
+    lease.<epoch>               lease mode only: the record of one writer or reader (§29.9)
+  .fotela-probe-*               state: the file-system probe's files off a local disk (also in meta/, originals/, .staging/), removed before the open finishes
+  originals/<slug>/             truth: the originals; not created for an external library, whose files stay in its folder (§24)
+    2019/06/20190612-083100-ab12cd34.heic
+    2019/06/20190612-083100-ab12cd34.mov      the Live Photo's video, same name as the main picture
+    undated/7f3a9c0e11d2.png
+    .staging/                   state: staging area; also uploads in progress, u-<id>.upload and u-<id>.json (§30)
+  meta/<slug>/
+    library.json                truth: library_id, slug, display name, external library root folder
+    assets/2019/06/20190612-083100-ab12cd34.heic.json   truth: one sidecar per asset
+    assets/by-id/<asset_id>.json                        truth: a sidecar of an external library (§24)
+    journal/seg-000000000001.jsonl                      truth: the journal
+    trash/<ULID>.json           truth: one document per emptying of the trash, never read by the index, see §33
+    .importing                  state: marker, an import is in progress, see §6.4
+    .merging                    state: marker, a merge is in progress, names which pairs, see §23
+  meta/system/accounts.json     truth: accounts, per-library grants and devices, see §27 and §28
+  meta/audit/                   reserved for an audit log; nothing writes it yet
+  db/                           cache
+    index.db                    the index
+    index_epoch                 the session that last brought this index up to date (§29.3)
+    lease_epoch                 lease mode only (§29.9)
+    backup-cut-*/               a temporary copy while a backup is made (§34)
+  derived/<slug>/               cache: thumbnails (P4: vectors)
+```
+
+**Truth** cannot be derived from anything else (plan §3.2.1); a backup copies all of it except
+`backup.json`, and the files of an external library only when asked to (§34). **State** belongs to a running or an interrupted command and is not backed
+up. **Cache** can be deleted and comes back. When `FOTELA_CACHE` is set, `db/` and `derived/`
+are not in the data directory but in `<cache>/<instance_id>/` (§29). `system` and `audit` cannot
+be library slugs, because `meta/system/` and `meta/audit/` are taken.
+
+`format_version` in `instance.json` is the version of the whole on-disk format. A program that
+finds a version newer than its own refuses to start and does not try to read it.
+
+### 5.2 How originals are named
+
+`<year>/<month>/<YYYYMMDD>-<HHMMSS>-<hash8>.<ext>`
+
+**The same file must get the same path, whenever it is imported and wherever it comes from.** So
+the rule depends only on the file's content:
+
+1. **The time is the local wall-clock time recorded in the file**, with no time zone conversion:
+   - Photos: EXIF `DateTimeOriginal`; if it is absent, `DateTimeDigitized`.
+   - Videos: if Apple's `com.apple.quicktime.creationdate` (which carries a time zone) is
+     present, its local time; otherwise the creation time in the container, which is UTC, used as
+     it is, with the offset recorded as 0. A container time of zero (the year 1904) counts as
+     absent.
+2. **A file whose time cannot be read goes into `undated/`**, named `<hash12>.<ext>`. Neither the
+   import time nor the file system's modification time is used: both change when the file is
+   copied in another way, and that would break the property above.
+3. `hash8` is the first 8 hex digits of `content_hash`. When two files of the same second also
+   share the first 8 digits but differ in content, the hash part is lengthened in turn to 12, 16,
+   24, 32, 64 digits.
+4. `ext` is decided by type sniffing (the file's content), in its lowercase canonical form. The
+   source file's extension is neither looked at nor copied. The types imported: `jpg`, `png`,
+   `gif`, `webp`, `heic`, `heif`, `avif`, `dng`, `mov`, `mp4`, `m4v`, `3gp`, `mkv`, `webm`, `avi`.
+   **TIFF, and RAW formats other than DNG, are skipped**, and the import report lists each
+   one: most of them share TIFF's file header, so they cannot be told apart and would get a wrong
+   extension, and a path once fixed cannot change. A file that is not recognised is skipped and
+   listed in the same way.
+5. **Assets with more than one blob**: only a non-primary blob that is paired in the same import
+   borrows the primary's file name stem, with its own extension. This is the only exception to
+   the property above: its path depends on its partner. A file imported on its own is always
+   named by its own content. When a pair is found only later, the files do not move, and the
+   merge rule in §5.3 applies.
+6. **A path, once fixed, never changes**. When a user corrects the capture time later, only the
+   journal and the database change; the file does not move.
+
+The timestamp used for sorting has nothing to do with naming; see §7.2.
+
+### 5.3 The sidecar
+
+One JSON file per asset. To save space, the example below puts some keys on one line; a real
+file has one key per line.
+
+**Rules for stable bytes** (the same content must produce the same bytes; backups and "importing
+three times changes nothing" both depend on it):
+
+- UTF-8, an indent of two spaces, one newline at the end of the file.
+- Keys are written in the order of the example below. A top-level key this version does not know
+  is kept as it is, after the known keys.
+- A value that is absent is **left out**; `null` is not written. On reading, `null` and a key
+  that is left out mean the same.
+- Latitude and longitude are stored to 7 decimal places and altitude to 0.1 m, rounded by the
+  extractor before it writes; numbers are written in the shortest form that reads back to the
+  same value.
+- `exif.content_identifier` (from extractor 3) is the content identifier that Apple writes into
+  both the picture and the video of a Live Photo. It is recorded exactly as the file has it; when
+  the file has none, the key is not written. It comes last in `exif`, so older sidecars keep their
+  bytes (§23).
+- `width` / `height` are the stored pixel size (not turned for orientation). From extractor 2,
+  for JPEG, PNG, GIF and WebP they are read from the file header (without decoding pixels), and
+  when they differ from EXIF the header wins. HEIC, AVIF, DNG (the whole sensor) and video still
+  take what the metadata records, and the keys are left out when there is nothing (§21).
+
+```json
+{
+  "v": 1,
+  "asset_id": "01JDXK3M8Q4T7W2N5R9B6C0FHZ",
+  "imported_at": "2026-11-25T08:12:44Z",
+  "extractor": 1,
+  "blobs": [
+    { "role": "primary", "content_hash": "ab12cd34…", "size": 2481923,
+      "mime": "image/heic", "locator": "p:2019/06/20190612-083100-ab12cd34.heic",
+      "original_name": "IMG_1234.HEIC" },
+    { "role": "live_video", "content_hash": "55e0aa91…", "size": 3120044,
+      "mime": "video/quicktime", "locator": "p:2019/06/20190612-083100-ab12cd34.mov",
+      "original_name": "IMG_1234.MOV" }
+  ],
+  "exif": {
+    "captured_local": "2019-06-12T08:31:00",
+    "captured_offset_min": 480,
+    "width": 4032, "height": 3024, "orientation": 6,
+    "gps": { "lat": 22.2783, "lon": 114.1747, "alt": 12.0 },
+    "camera_make": "Apple", "camera_model": "iPhone 8"
+  },
+  "sources": [
+    { "kind": "dir", "at": "2026-11-25T08:12:44Z" }
+  ]
+}
+```
+
+**What the sidecar holds and what the journal holds** (each field belongs to exactly one of them)
+
+| The sidecar | The journal |
+|---|---|
+| Whether the asset exists, `asset_id` | Adding and removing tags |
+| The blob list, hashes, sizes, locators, original file names | Favourites, ratings |
+| Facts extracted from the file (the `exif` section) | Albums and their members |
+| Records of where the import came from | The user's changes to title, description, capture time, location |
+| | Trash, purge, hiding |
+| | Naming people, must/cannot-link (P4) |
+
+Rules:
+
+- **Only the importer writes sidecars**. A user operation never changes a sidecar. New sidecars
+  come from `import` (which watched folders, §26, and uploads, §30, also go through), `scan` (an
+  external library, §24) and `repair --adopt-orphans`; an import never replaces a sidecar that is already there. An existing
+  sidecar is rewritten in three cases only, each an action of the importer: `fotela reextract`
+  extracts again after the extractor version went up, and changes only the `exif` section and
+  sets `extractor` to the current version (§21); a merge adds a blob to an asset (a Live Photo's
+  video that was imported on its own), see below; and `scan` records that a file of an external
+  library moved, changing only that blob's `locator` and `original_name` (§24).
+- **Merging two assets afterwards** (a video was imported on its own first, and only later
+  recognised as the other half of a Live Photo): this is an action of the importer, not a user
+  operation. The importer adds the absorbed asset's blob to the kept asset's sidecar, and then
+  rewrites the absorbed asset's sidecar as a stub:
+
+  ```json
+  { "v": 1, "asset_id": "<absorbed>", "merged_into": "<kept>" }
+  ```
+
+  The stub stays at its old key, and the file does not move. On a rebuild the stub produces an
+  alias, and every journal reference to the absorbed asset resolves to the kept one. The
+  `merged_into` field was reserved in P0 and is handled in the rebuild. A merge (`fotela merge`,
+  `fotela repair --pair-live-photos`) joins only "one picture plus its one video", writes no
+  journal record and rebuilds the index; see §23.
+- **"Data a person gave", migrated from another system, goes into the journal, not into the
+  sidecar.** Immich's albums, favourites and people's names are written as journal operations
+  when they are migrated, with `actor` set to `migrate:immich` and the source level User
+  (plan §3.13).
+- **ML output goes into neither**. It lives in `derived/` and can be recomputed in bulk
+  (plan §3.9).
+- A field's effective value is taken by source: the user's change in the journal > the sidecar's
+  `exif` > the ML result in `derived/` (plan §3.4).
+
+### 5.4 The operation journal
+
+One per library, stored as JSON Lines in segments.
+
+```
+meta/<slug>/journal/
+  seg-000000000001.jsonl      sealed
+  seg-000000004097.jsonl      current segment
+```
+
+**Segments**
+
+- The number in the file name is the sequence number of the segment's first record.
+- The first line of each segment is the segment header, which records a digest of the previous
+  segment:
+
+  ```json
+  {"type":"segment","v":1,"first_seq":4097,
+   "prev":{"name":"seg-000000000001.jsonl","records":4096,"last_seq":4096,"blake3":"…"}}
+  ```
+
+- A segment is sealed at 4096 records or 8 MiB, and a new segment starts. A sealed segment never
+  changes again; `verify` checks it against the hash in the next segment's header.
+
+**Records**
+
+```json
+{"v":1,"seq":4098,"ts":"2026-11-25T08:20:01Z","actor":"user:01JD…",
+ "op_id":"01JDXM…","op":"tag.add","args":{"assets":["01JDXK3M…"],"tag":"beach"}}
+```
+
+| Field | Meaning |
+|---|---|
+| `seq` | Increases monotonically within the library, starts at 1, is assigned by the server, and has no gaps |
+| `actor` | Who made it: `user:<account_id>`, `web`, `user:local`, `cli`, `scan`, `takeout`, `time-zone`, `trash`, `recovery`; a migration will add its own (`migrate:immich`). Free text |
+| `op_id` | An idempotency id (a ULID) made by the client. An `op_id` is appended at most once |
+| `op` / `args` | See the table below |
+
+**Operations** (all from P0; no operation has been added since)
+
+| op | args | Meaning |
+|---|---|---|
+| `tag.add` / `tag.remove` | `assets[]`, `tag` | Add to and remove from a set. For one (asset, tag) pair, the higher sequence number wins |
+| `favorite.set` | `assets[]`, `value` | The later one wins |
+| `album.create` | `album_id`, `title` | |
+| `album.rename` / `album.delete` | `album_id`, … | |
+| `album.add` / `album.remove` | `album_id`, `assets[]` | Add to and remove from a set |
+| `field.set` / `field.clear` | `asset`, `name`, `value` | The user overrides a field; `clear` falls back to the EXIF value. The fields are in the table below |
+| `asset.trash` / `asset.restore` | `assets[]` | Into and out of the trash |
+| `asset.purge` | `asset`, `content_hashes[]` | Permanent deletion, see §6.5 |
+
+The fields `field.set` can change, and the shape of each value:
+
+| `name` | `value` |
+|---|---|
+| `title`, `description` | A string |
+| `captured` | `{"local": "YYYY-MM-DDTHH:MM:SS", "offset_min": integer}`; `offset_min` may be left out |
+| `gps` | `{"lat": number, "lon": number}` |
+
+Other details:
+
+- The comparison key of a tag is the tag with leading and trailing white space removed, in
+  lowercase. The display name is the spelling of its first appearance, and it does not change
+  after that.
+- `album.create` with an `album_id` that already exists has no effect (the album created first
+  wins). `album_id` is limited to `[A-Za-z0-9_-]{1,64}`.
+- The time an asset entered the trash, which `asset.trash` records, is the record's `ts`. A
+  `trash` of an asset that is already in the trash does not change that time.
+- A live submission is checked first: if it refers to an asset or album that does not exist, or a
+  value has the wrong shape, it is refused and nothing is written to the journal. Replay is
+  lenient: see below.
+
+Operations added later are only added; existing ones never change. On an `op` it does not know,
+`rebuild` skips it and counts it, and `verify` reports a warning, not an error. This way an older
+program can read a journal written by a newer one.
+
+**A torn tail in the current segment**: at start, if the last line of the current segment has no
+newline or cannot be parsed, the file is truncated to the last complete record. This is safe: a
+confirmation is sent only after fsync (§6.5), so the torn record was never confirmed. Only the
+last line of the current segment is treated this way. A bad line anywhere else is always damage,
+and `verify` reports it as an error.
+
+**How long an `op_id` is kept**: only the last 100,000 records are deduplicated (counted by
+`seq`, not by time). A rebuild refills this table from the end of the journal, so the table is
+also a deterministic function of the journal.
+
+**A reference to an asset that does not exist** (it was purged, or its sidecar is lost): replay
+skips that asset in that record, counts it and reports the count, and does not stop.
+
+**Checkpoints (not built; measured, and then decided against)**
+
+v0.1 planned to write the folded state as a checkpoint each time a segment is sealed, so that a
+rebuild could replay from the newest checkpoint onward. This was not done: a rebuild always
+replays from the first record. It was measured on 2026-11-27 (the numbers are in §8.2): a rebuild
+of 100,000 assets plus 100,000 records took 17.3 seconds, and with 1,000,000 records 28.1 seconds;
+replaying one record took about 12 microseconds. All of these are within the one minute of §8.2,
+and on that basis the user decided not to build checkpoints. A checkpoint needs a second code
+path, "load rows from a state", and that weakens the property "live and rebuild take the same
+path"; it is not worth it unless numbers force it. Consider it again when a rebuild takes more
+than a minute. Even then it can only be a cache (in `db/` or `derived/`, checked against the
+hashes of the segment chain, and deleting it only makes things slower), not truth, and every
+segment file is still kept.
+
+---
+
