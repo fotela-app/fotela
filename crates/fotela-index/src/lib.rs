@@ -20,9 +20,9 @@ pub use detail::{DetailFile, DetailRow, asset_detail};
 pub use dump::dump;
 pub use feed::{Change, ChangeKind, album, can_continue, changes_after, feed_head, newest_open, open_feed};
 pub use query::{
-    AssetValues, Expired, NamedBlob, PrimaryBlob, TaggedAsset, TimelineCursor, TimelineRow, TrashCursor, TrashRow, asset_has_tag,
-    asset_library, asset_values, assets_tagged, blob_at, expired, primary_blob, primary_blobs_named, purged_hashes, timeline,
-    timeline_counts, trash, trash_count, trashed_among, trashed_with,
+    AssetValues, Expired, MonthCount, MonthCursor, NamedBlob, PrimaryBlob, TaggedAsset, TimelineCursor, TimelineRow, TrashCursor,
+    TrashRow, asset_has_tag, asset_library, asset_values, assets_tagged, blob_at, expired, month, months, primary_blob,
+    primary_blobs_named, purged_hashes, timeline, timeline_counts, trash, trash_count, trashed_among, trashed_with,
 };
 
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
@@ -30,7 +30,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
 /// Bump on any schema change. A mismatch means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 6;
+pub const SCHEMA_VERSION: i32 = 7;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {
@@ -252,13 +252,13 @@ pub fn put_sidecar(conn: &Connection, lib: &LibraryId, key: &SidecarKey, file: &
     conn.prepare_cached(
         "INSERT INTO asset (asset_id, library_id, sidecar_key, imported_at, sort_ts,
                             width, height, orientation, duration_ms, camera_make, camera_model,
-                            content_identifier)
-         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                            content_identifier, rotation)
+         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (asset_id) DO UPDATE SET
            imported_at = excluded.imported_at, width = excluded.width, height = excluded.height,
            orientation = excluded.orientation, duration_ms = excluded.duration_ms,
            camera_make = excluded.camera_make, camera_model = excluded.camera_model,
-           content_identifier = excluded.content_identifier",
+           content_identifier = excluded.content_identifier, rotation = excluded.rotation",
     )?
     .execute(params![
         id,
@@ -272,6 +272,7 @@ pub fn put_sidecar(conn: &Connection, lib: &LibraryId, key: &SidecarKey, file: &
         e.camera_make,
         e.camera_model,
         e.content_identifier,
+        e.rotation,
     ])?;
 
     conn.prepare_cached("DELETE FROM blob WHERE asset_id = ?1")?.execute([id])?;

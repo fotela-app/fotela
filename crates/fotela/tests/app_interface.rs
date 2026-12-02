@@ -115,7 +115,7 @@ fn what_is_supported_is_said_without_logging_in() {
         json!({
             "versions": [1],
             "limits": { "timeline": 500, "changes": 500 },
-            "features": ["timeline", "ops", "uploads", "assets", "changes"],
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months"],
         })
     );
     assert_eq!(reply.header("cache-control"), Some("no-store"));
@@ -761,12 +761,24 @@ fn version_1_answers_have_exactly_these_fields() {
         reply.json()
     };
     let timeline = get("/api/v1/libraries/family/timeline");
+    let month_page = get("/api/v1/libraries/family/months/2022-05");
     let named = |name: &str| -> String {
         let items = timeline["items"].as_array().unwrap();
         let item = items.iter().find(|i| i["name"] == name).unwrap();
         item["id"].as_str().unwrap().to_owned()
     };
     let (full, live) = (named("full.jpg"), named("IMG_1.HEIC"));
+    let aspect = |name: &str| {
+        timeline["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == name)
+            .unwrap()["aspect"]
+            .clone()
+    };
+    // 400 x 200 stored, turned a quarter by orientation 6.
+    assert_eq!(aspect("full.jpg"), json!(0.5));
     let mut n = 900;
     let mut record = |name: &str, args: Value| -> Value {
         n += 1;
@@ -800,11 +812,11 @@ fn version_1_answers_have_exactly_these_fields() {
         &json!({ "hashes": ["0".repeat(64)] }).to_string(),
         &c,
     );
-    const ITEM: &str = "items: array; items[].captured: string; items[].id: string; items[].live_video: bool; \
+    const ITEM: &str = "items: array; items[].aspect: number; items[].captured: string; items[].id: string; items[].live_video: bool; \
          items[].mime: string; items[].name: string; items[].thumb: bool; items[].version: string";
     const UNDATED: &str = "items: array; items[].duration_ms: number; items[].id: string; items[].mime: string; \
          items[].name: string; items[].thumb: bool; items[].version: string";
-    const FULL: &str = "albums: array; albums[]: string; camera_make: string; camera_model: string; captured: string; \
+    const FULL: &str = "albums: array; albums[]: string; aspect: number; camera_make: string; camera_model: string; captured: string; \
          captured_offset_min: number; description: string; favorite: bool; files: array; files[].content_hash: string; \
          files[].mime: string; files[].name: string; files[].role: string; files[].size: number; gps.lat: number; \
          gps.lon: number; height: number; id: string; imported_at: string; mime: string; name: string; \
@@ -828,6 +840,7 @@ fn version_1_answers_have_exactly_these_fields() {
         .as_str()
         .unwrap()
         .to_owned();
+    let months = get("/api/v1/libraries/family/months");
     let answers = [
         (
             "what is supported",
@@ -855,9 +868,21 @@ fn version_1_answers_have_exactly_these_fields() {
         ),
         ("a timeline", timeline.clone(), format!("{ITEM}; more: bool")),
         (
+            "the months",
+            months,
+            "months: array; months[].count: number; months[].month: string".to_owned(),
+        ),
+        (
+            "a month",
+            month_page,
+            "items: array; items[].aspect: number; items[].captured: string; items[].id: string; items[].mime: string; \
+             items[].name: string; items[].thumb: bool; items[].version: string; more: bool"
+                .to_owned(),
+        ),
+        (
             "the trash",
             get("/api/v1/libraries/family/trash"),
-            "items: array; items[].captured: string; items[].id: string; items[].kept_until: string; items[].mime: string; \
+            "items: array; items[].aspect: number; items[].captured: string; items[].id: string; items[].kept_until: string; items[].mime: string; \
              items[].name: string; items[].thumb: bool; items[].trashed_at: string; items[].version: string; more: bool"
                 .to_owned(),
         ),
@@ -865,7 +890,7 @@ fn version_1_answers_have_exactly_these_fields() {
         (
             "a page of a timeline",
             get("/api/v1/libraries/family/timeline?limit=2"),
-            format!("{ITEM}; more: bool; next: string"),
+            format!("{}; more: bool; next: string", ITEM.replace("items[].aspect: number; ", "")),
         ),
         ("an operation", recorded, "duplicate: bool; op_id: string; seq: number".to_owned()),
         ("an asset", get(&format!("/api/v1/assets/{full}")), FULL.to_owned()),
@@ -924,6 +949,194 @@ fn version_1_answers_have_exactly_these_fields() {
     assert_eq!(entry(&start, &full)["kind"], "asset");
     assert_eq!(entry(&start, "A1")["kind"], "album");
     assert_eq!(entry(&next, "A2")["gone"], true);
+}
+
+/// A JPEG taken at `local` (`YYYY:MM:DD HH:MM:SS`), 40 x 30, named by `payload`.
+fn dated_photo(local: &str, offset: Option<&str>, payload: &str) -> Vec<u8> {
+    photo_jpeg(
+        &JpegSpec {
+            date_time_original: Some(local),
+            offset_time_original: offset,
+            payload: payload.as_bytes(),
+            ..Default::default()
+        },
+        40,
+        30,
+    )
+}
+
+/// `(month, count)` as listed.
+type Listed = Vec<(String, u64)>;
+/// `(month, ids)` as read, page by page.
+type Pages = Vec<(String, Vec<String>)>;
+
+/// Every item of every month, read `limit` at a time: `(month, ids)` in the order the months were listed.
+fn every_month(server: &Server, cookie: &str, limit: u32) -> (Listed, Pages) {
+    let c = with(cookie);
+    let listed = server.request("/api/v1/libraries/family/months", &c).json();
+    let months: Vec<(String, u64)> = listed["months"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["month"].as_str().unwrap().to_owned(), m["count"].as_u64().unwrap()))
+        .collect();
+    let mut read = Vec::new();
+    for (month, _) in &months {
+        let mut ids = Vec::new();
+        let mut after = String::new();
+        loop {
+            let path = format!("/api/v1/libraries/family/months/{month}?limit={limit}{after}");
+            let reply = server.request(&path, &c);
+            assert_eq!(reply.status, 200, "{path}: {}", text(&reply));
+            let page = reply.json();
+            ids.extend(
+                page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["id"].as_str().unwrap().to_owned()),
+            );
+            if page["more"] == false {
+                assert!(page.get("next").is_none(), "{page}");
+                break;
+            }
+            after = format!("&after={}", page["next"].as_str().unwrap());
+        }
+        read.push((month.clone(), ids));
+    }
+    (months, read)
+}
+
+#[test]
+fn the_months_count_what_their_pages_hold() {
+    let cli = Cli::new();
+    for (n, date) in [
+        "2020:02:29 12:00:00",
+        "2020:02:29 12:00:00",
+        "2020:02:03 09:00:00",
+        "2021:12:31 23:59:59",
+        "2018:07:07 07:07:07",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cli.write(&format!("more/m{n}.jpg"), &dated_photo(date, None, &format!("month {n}")));
+    }
+    cli.import().ok();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let c = with(&people.ben);
+    let timeline = server.request("/api/v1/libraries/family/timeline?limit=100", &c).json();
+    let victim = timeline["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"] == "m2.jpg")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body = json!({ "op_id": "01JDXN000000000000000000A1", "op": "asset.trash", "args": { "assets": [victim] } });
+    assert_eq!(server.post("/api/v1/libraries/family/ops", &body.to_string(), &c).status, 200);
+    let (months, read) = every_month(&server, &people.ben, 2);
+    assert!(months.len() > 3, "{months:?}");
+    let names: Vec<&str> = months.iter().map(|(m, _)| m.as_str()).collect();
+    let mut newest_first = names.clone();
+    newest_first.sort_by(|a, b| b.cmp(a));
+    assert_eq!(names, newest_first);
+    let mut all = Vec::new();
+    for ((month, count), (_, ids)) in months.iter().zip(&read) {
+        assert_eq!(ids.len() as u64, *count, "{month}");
+        all.extend(ids.iter().cloned());
+    }
+    let distinct: BTreeSet<&String> = all.iter().collect();
+    assert_eq!(distinct.len(), all.len(), "an asset came twice");
+    assert!(!all.contains(&victim), "the trashed asset is in a month");
+    let summary = server.request("/api/v1/libraries", &c).json();
+    let family = summary["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["slug"] == "family")
+        .unwrap();
+    assert_eq!(all.len() as u64, family["dated"].as_u64().unwrap());
+    assert!(family["undated"].as_u64().unwrap() > 0, "the library has undated assets");
+    let in_month: Vec<String> = timeline["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["captured"].as_str().is_some_and(|t| t.starts_with("2020-02")))
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(in_month.len(), 3, "two at noon of the 29th and the one trashed");
+}
+
+#[test]
+fn a_month_is_that_of_the_wall_clock_in_every_zone() {
+    let cli = Cli::new();
+    cli.write("zones/late.jpg", &dated_photo("2020:10:31 23:30:00", Some("-04:00"), "late"));
+    cli.write(
+        "zones/early.jpg",
+        &dated_photo("2020:11:01 00:10:00", Some("+09:00"), "early"),
+    );
+    cli.import().ok();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let c = with(&people.ben);
+    let names_in = |month: &str| -> Vec<String> {
+        let page = server.request(&format!("/api/v1/libraries/family/months/{month}"), &c).json();
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names_in("2020-10"), ["late.jpg"]);
+    assert_eq!(names_in("2020-11"), ["early.jpg"]);
+}
+
+#[test]
+fn something_that_is_not_a_month_is_400_and_an_empty_month_is_empty() {
+    let cli = family();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let c = with(&people.ben);
+    for bad in ["2024-13", "last", "2024-1", "2024-00", "20240-1"] {
+        let reply = server.request(&format!("/api/v1/libraries/family/months/{bad}"), &c);
+        assert_eq!(reply.status, 400, "{bad}: {}", text(&reply));
+    }
+    let wrong_cursor = server.request("/api/v1/libraries/family/months/2020-01?after=2019-06-01T08:00:00.abc", &c);
+    assert_eq!(wrong_cursor.status, 400, "{}", text(&wrong_cursor));
+    let junk_cursor = server.request("/api/v1/libraries/family/months/2020-01?after=junk", &c);
+    assert_eq!(junk_cursor.status, 400, "{}", text(&junk_cursor));
+    let empty = server.request("/api/v1/libraries/family/months/1999-01", &c);
+    assert_eq!(empty.status, 200, "{}", text(&empty));
+    assert_eq!(empty.json(), json!({ "items": [], "more": false }));
+    assert_eq!(empty.header("cache-control"), Some("no-store"));
+}
+
+#[test]
+fn a_sideways_video_has_a_tall_aspect() {
+    let cli = Cli::new();
+    cli.write("clips/sideways.mov", fotela_media::testkit::CLIP_QUARTERS_SIDEWAYS.bytes);
+    cli.import().ok();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let c = with(&people.ben);
+    let mut found = None;
+    for path in [
+        "/api/v1/libraries/family/timeline?limit=100",
+        "/api/v1/libraries/family/timeline?undated=1&limit=100",
+    ] {
+        let page = server.request(path, &c).json();
+        let items = page["items"].as_array().unwrap().clone();
+        found = found.or_else(|| items.into_iter().find(|i| i["name"] == "sideways.mov"));
+    }
+    let aspect = found.expect("the clip is on a timeline")["aspect"]
+        .as_f64()
+        .expect("the clip has an aspect");
+    assert!((aspect - 64.0 / 96.0).abs() < 1e-3, "{aspect}");
 }
 
 #[test]

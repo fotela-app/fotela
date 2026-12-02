@@ -105,6 +105,7 @@ const itemFields = {
   mime: str,
   version: str,
   thumb: bool,
+  "aspect?": num,
   "captured?": str,
   "duration_ms?": num,
   "name?": str,
@@ -116,6 +117,9 @@ export type Item = Infer<typeof item>;
 
 export const timelinePage = object({ items: list(item), more: bool, "next?": str });
 export type TimelinePage = Infer<typeof timelinePage>;
+
+export const months = object({ months: list(object({ month: str, count: num })) });
+export type Months = Infer<typeof months>;
 
 export const trashPage = object({
   items: list(object({ ...itemFields, trashed_at: str, kept_until: str })),

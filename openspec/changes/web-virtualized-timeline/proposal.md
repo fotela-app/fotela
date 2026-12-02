@@ -15,6 +15,7 @@ The page loads 240 items at a time and keeps every tile in the document; at 100,
 - Opening a photo and coming back returns to the same place. The viewer has no filmstrip.
 - `/api/v1` gains, by addition only: the months of a library with their counts, a month's items, and what the layout needs of each item. The unversioned routes are not touched.
 - English strings, through the catalogue of `web-app-foundation`.
+- The rotation of a video is read at import (extractor 4, a new sidecar field `exif.rotation`, added by `reextract`), so a phone video filmed upright has a tall tile (the user, 2026-12-01).
 
 Out of scope:
 
@@ -25,7 +26,7 @@ Out of scope:
 - Server-side rendering, TanStack Start, a Node server at run time (plan D20).
 - Deploying to Cloudflare: deferred (the user, 2026-11-30).
 
-design.md section 11 (the frozen on-disk format): not touched. The index may gain an index or column, which is a `SCHEMA_VERSION` bump and a rebuild.
+design.md section 11 (the frozen on-disk format): no existing field changes meaning; the sidecar gains the field `exif.rotation` the way extractor 3 added `content_identifier`, last in `exif`, so older sidecars keep their bytes. The index may gain an index or column, which is a `SCHEMA_VERSION` bump and a rebuild.
 
 Standing rules it comes near:
 
@@ -41,10 +42,11 @@ Standing rules it comes near:
 
 ### Modified Capabilities
 
-- `app-interface`: additions to what a client reads (months, a month's items, sizes). The delta is written with the briefs.
+- `app-interface`: additions to what a client reads (months, a month's items, the shown proportions of an item).
 
 ## Impact
 
 - The front-end source tree made by the change this depends on: the timeline, the scrubber, coming back from the viewer.
+- `fotela-protocol` (the new field and its golden test), `fotela-media` (reading the rotation; the shown proportions), `fotela-core/src/reextract.rs`.
 - `fotela-index/src/query.rs` (and perhaps `schema.sql`), `fotela-core/src/view.rs`, `crates/fotela/src/interface.rs`, `serve.rs` `table()`.
 - `crates/fotela/tests/app_interface.rs` (`version_1_answers_have_exactly_these_fields`), `accounts.rs` (routes), API tests; a headless-browser walk on a synthetic large library.

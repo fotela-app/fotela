@@ -34,7 +34,9 @@ pub const FORMAT_VERSION: u32 = 1;
 ///   header, read without decoding pixels, and win over an EXIF size.
 /// * 3: Apple's content identifier (`exif.content_identifier`) is read from
 ///   pictures (the Apple MakerNote) and QuickTime videos.
-pub const EXTRACTOR_VERSION: u32 = 3;
+/// * 4: a video's quarter turn (`exif.rotation`) is read from its track's
+///   display matrix.
+pub const EXTRACTOR_VERSION: u32 = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FormatError {

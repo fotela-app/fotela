@@ -27,7 +27,7 @@ pub mod video;
 pub use heif::{HeifDecoder, heif_decoder};
 pub use raw::{RawHelper, raw_helper};
 pub use sniff::{Class, Kind, Sniff, sniff};
-pub use thumb::{Stored, THUMB_VERSION, ThumbError, Thumbnail, can_thumbnail, thumbnail};
+pub use thumb::{Stored, THUMB_VERSION, ThumbError, Thumbnail, can_thumbnail, shown_aspect, thumbnail};
 pub use video::{VideoDecoder, video_decoder};
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDateTime, Timelike};
@@ -251,6 +251,7 @@ fn extract_video<R: Read + Seek>(reader: &mut R) -> Exif {
     }
     out.content_identifier =
         isobmff::quicktime_key(reader, "com.apple.quicktime.content.identifier").and_then(|v| identifier(&v));
+    out.rotation = isobmff::video_rotation(reader);
 
     let parsed = match tiny(reader) {
         Some(bytes) => MediaSource::from_memory(bytes).and_then(|s| MediaParser::new().parse_track(s)),

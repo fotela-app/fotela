@@ -143,6 +143,15 @@ async function timelineChecks(report: Report, api: Api): Promise<void> {
     undated = page.items;
     if (undated.length === 0) throw new Error("the undated timeline is empty");
   });
+  await report.check("the months and the first month's page fit their shapes", async () => {
+    const listed = (await ok(api.get("/api/v1/libraries/family/months"), "months")) as shapes.Months;
+    expectShape("months", shapes.months, listed);
+    const first = listed.months[0];
+    if (first === undefined) throw new Error("the months are empty");
+    const page = (await ok(api.get(`/api/v1/libraries/family/months/${first.month}`), "month")) as Page;
+    expectShape("month page", shapes.timelinePage, page);
+    if (page.items.length === 0) throw new Error(`the newest month ${first.month} has no items`);
+  });
   const all = [...dated, ...undated];
   const find = (what: string, test: (item: Item) => boolean): Item => {
     const found = all.find(test);

@@ -1,6 +1,7 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useAsset, useLibraries, useMoveToTrash, useRestore, useTimeline } from "../api/queries";
+import { monthQuery, useAsset, useLibraries, useMonth, useMonths, useMoveToTrash, useRestore, useTimeline } from "../api/queries";
 import { ApiError } from "../api/client";
 import type { Item } from "../api/shapes";
 import { formatDay, formatDuration, formatTime, t } from "../i18n";
@@ -8,13 +9,20 @@ import { ErrorText } from "../shell/ErrorText";
 import { Button, CloseIcon, DetailsIcon, DownloadIcon, IconButton, NextIcon, BackIcon, TrashIcon } from "../ui";
 import { typeLabel } from "./timeline/groups";
 import { Details } from "./viewer/Details";
-import { neighbours } from "./viewer/neighbours";
+import { acrossMonths, neighbours } from "./viewer/neighbours";
 import { OriginalLink, Stage } from "./viewer/Stage";
 
 // Whether the details are open is remembered for the session.
 let detailsOpen = false;
 
 const AHEAD = 12;
+
+/** The nearest month in the direction (-1 newer, 1 older) that has any photo; `months` is newest first. */
+function nearest(months: readonly { month: string; count: number }[], at: number, by: -1 | 1): string | undefined {
+  if (at < 0) return undefined;
+  const side = by < 0 ? months.slice(0, at).reverse() : months.slice(at + 1);
+  return side.find((one) => one.count > 0)?.month;
+}
 
 /** A field or a player takes the arrow keys for itself. */
 function keepsArrows(target: EventTarget | null): boolean {
@@ -58,13 +66,36 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
   const router = useRouter();
   const navigate = useNavigate();
   const fromTimeline = useRouterState({ select: (state) => state.location.state.fromTimeline === true });
-  const timeline = useTimeline(slug, undated);
+  const client = useQueryClient();
+  // Undated: pages of the cursor timeline. Dated: whole months, which the timeline may or may not have loaded.
+  const timeline = useTimeline(slug, undated, { enabled: undated });
   const { data, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = timeline;
   const items = useMemo(() => data?.pages.flatMap((page) => page.items) ?? [], [data]);
-  const found = items.find((one) => one.id === assetId);
+  // Looked for month by month, stopping at the first hit: a large library may have many months read.
+  let cachedMonth: Item | undefined;
+  if (!undated) {
+    for (const [, list] of client.getQueriesData<Item[]>({ queryKey: ["timeline", slug, "month"] })) {
+      cachedMonth = list?.find((one) => one.id === assetId);
+      if (cachedMonth !== undefined) break;
+    }
+  }
+  const found = undated ? items.find((one) => one.id === assetId) : cachedMonth;
   const direct = useAsset(assetId, { enabled: found === undefined });
   const item: Item | undefined = found ?? direct.data;
-  const { previous, next, index } = neighbours(items, assetId);
+  const month = undated ? undefined : item?.captured?.slice(0, 7);
+  const monthsQuery = useMonths(slug, { enabled: !undated });
+  const months = monthsQuery.data ?? [];
+  const at = month === undefined ? -1 : months.findIndex((one) => one.month === month);
+  const newer = nearest(months, at, -1);
+  const older = nearest(months, at, 1);
+  const own = useMonth(slug, month ?? "", { enabled: !undated && month !== undefined });
+  const newerQuery = useMonth(slug, newer ?? "", { enabled: false });
+  const olderQuery = useMonth(slug, older ?? "", { enabled: false });
+  const monthItems = (name: string): Item[] | undefined =>
+    name === month ? own.data : name === newer ? newerQuery.data : name === older ? olderQuery.data : undefined;
+  const { previous, next, index, needs } = undated
+    ? { ...neighbours(items, assetId), needs: [] as string[] }
+    : acrossMonths(months, monthItems, month ?? "", assetId);
 
   const [details, setDetails] = useState(detailsOpen);
   const toggleDetails = () => {
@@ -92,7 +123,7 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
     if (undated) {
       void navigate({ to: "/no-date/$slug/$assetId", params: { slug, assetId: id }, replace: true, resetScroll: false, state });
     } else {
-      void navigate({ to: "/photos/$slug/$assetId", params: { slug, assetId: id }, replace: true, resetScroll: false, state });
+      void navigate({ to: "/photos/$slug/$assetId", params: { slug, assetId: id }, search: true, replace: true, resetScroll: false, state });
     }
   };
 
@@ -109,7 +140,28 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
     };
   }, []);
 
+  // Dated: the neighbour in a month that is not loaded yet, read first; undefined when there is none or the read fails.
+  const fromMonth = async (by: -1 | 1): Promise<string | undefined> => {
+    const wanted = by < 0 ? newer : older;
+    if (undated || index < 0 || wanted === undefined || !needs.includes(wanted)) return undefined;
+    try {
+      const list = await client.fetchQuery(monthQuery(slug, wanted));
+      return (by < 0 ? list.at(-1) : list[0])?.id;
+    } catch {
+      // The month stays unread; the arrow can be pressed again.
+      return undefined;
+    }
+  };
+
   const stepTo = async (by: -1 | 1) => {
+    if (!undated) {
+      const known = by < 0 ? previous : next;
+      if (known !== undefined) return open(known);
+      const from = assetId;
+      const arrived = await fromMonth(by);
+      if (arrived !== undefined && alive.current && here.current === from) open(arrived);
+      return;
+    }
     if (by < 0) {
       if (previous !== undefined) open(previous);
       return;
@@ -123,12 +175,21 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
     if (after !== undefined) open(after);
   };
 
+  // Read the adjacent month ahead when the viewer is near the end of its own.
+  const inMonth = own.data?.length ?? 0;
+  const position = own.data?.findIndex((one) => one.id === assetId) ?? -1;
+  useEffect(() => {
+    if (undated || position < 0) return;
+    if (position <= AHEAD && newer !== undefined) void client.prefetchQuery(monthQuery(slug, newer));
+    if (inMonth - 1 - position <= AHEAD && older !== undefined) void client.prefetchQuery(monthQuery(slug, older));
+  }, [undated, client, slug, position, inMonth, newer, older]);
+
   // Keep a page ahead of where the viewer is.
   const loaded = items.length;
   useEffect(() => {
-    if (index < 0 || !hasNextPage || isFetching || isFetchNextPageError) return;
+    if (!undated || index < 0 || !hasNextPage || isFetching || isFetchNextPageError) return;
     if (loaded - index <= AHEAD) void fetchNextPage({ cancelRefetch: false });
-  }, [index, loaded, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+  }, [undated, index, loaded, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
 
   // Whoever may write can move the picture to the trash, and undo it for the last one moved.
   const libraries = useLibraries();
@@ -137,24 +198,35 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
   const trash = useMoveToTrash(slug);
   const restore = useRestore(slug);
   const [moved, setMoved] = useState<string | null>(null);
+  // The picture just moved, while the viewer may still go on from it; undo stops that.
+  const leaving = useRef<string | null>(null);
   const moveToTrash = () => {
     if (trash.isPending || restore.isPending) return;
     const id = assetId;
-    const onward = next ?? previous;
+    // The next one, else the previous one, across months: a month not loaded yet is read for it.
+    const known = { next, previous };
+    const onward = async () =>
+      known.next ?? (await fromMonth(1)) ?? known.previous ?? (await fromMonth(-1));
     restore.reset();
     trash.mutate(id, {
       onSuccess: () => {
         if (!alive.current) return;
         setMoved(id);
         if (here.current !== id) return;
-        if (onward !== undefined) open(onward);
-        else close();
+        leaving.current = id;
+        void onward().then((to) => {
+          if (!alive.current || here.current !== id || leaving.current !== id) return;
+          leaving.current = null;
+          if (to !== undefined) open(to);
+          else close();
+        });
       },
     });
   };
   const undo = () => {
     if (moved === null || trash.isPending || restore.isPending) return;
     const id = moved;
+    leaving.current = null;
     trash.reset();
     restore.mutate(id, {
       onSuccess: () => {
@@ -165,8 +237,8 @@ export function Viewer({ slug, undated, assetId }: { slug: string; undated: bool
     });
   };
 
-  const canNext = index >= 0 && (next !== undefined || hasNextPage);
-  const canPrevious = previous !== undefined;
+  const canNext = undated ? index >= 0 && (next !== undefined || hasNextPage) : next !== undefined || (index >= 0 && older !== undefined);
+  const canPrevious = undated ? previous !== undefined : previous !== undefined || (index >= 0 && newer !== undefined);
 
   const notFound = direct.error instanceof ApiError && direct.error.status === 404;
   const body =

@@ -19,6 +19,7 @@ import {
   flagged,
   libraries,
   managedAccounts,
+  months,
   oneAccount,
   session,
   submitted,
@@ -26,7 +27,7 @@ import {
   trashPage,
   zoneNames,
 } from "./shapes.ts";
-import type { Session, TimelinePage, TrashPage } from "./shapes.ts";
+import type { Item, Months, Session, TimelinePage, TrashPage } from "./shapes.ts";
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -135,6 +136,45 @@ export function useTimeline(slug: string, undated: boolean, { enabled = true }: 
     },
     getNextPageParam: (page) => (page.more ? page.next : undefined),
   });
+}
+
+/** The months of a library, newest first, with their counts. */
+export function useMonths(slug: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["timeline", slug, "months"],
+    enabled,
+    queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/months`, months),
+    select: (answer) => answer.months,
+  });
+}
+
+/** How long a month read stays fresh. The timeline mounts a month each time it scrolls back into the
+ *  window around the viewport; reading a large month again each time would parse it again mid-scroll.
+ *  A change made here invalidates the months at once, and a month on screen is read again on focus. */
+export const MONTH_FRESH_MS = 5 * 60_000;
+
+/** What reading one whole month is, for a hook or for client.prefetchQuery / ensureQueryData. */
+export function monthQuery(slug: string, month: string) {
+  return {
+    staleTime: MONTH_FRESH_MS,
+    refetchOnWindowFocus: "always" as const,
+    queryKey: ["timeline", slug, "month", month] as ["timeline", string, "month", string],
+    queryFn: async (): Promise<Item[]> => {
+      const items: Item[] = [];
+      let after = "";
+      for (;;) {
+        const page = await getJson(`/api/v1/libraries/${enc(slug)}/months/${enc(month)}?limit=500${after}`, timelinePage);
+        items.push(...page.items);
+        if (!page.more || page.next === undefined) return items;
+        after = `&after=${enc(page.next)}`;
+      }
+    },
+  };
+}
+
+/** Every item of one month, newest first: all its pages, read one after the other with limit=500. */
+export function useMonth(slug: string, month: string, { enabled = true }: Options = {}) {
+  return useQuery({ ...monthQuery(slug, month), enabled });
 }
 
 export function useTrash(slug: string, { enabled = true }: Options = {}) {
@@ -357,7 +397,34 @@ function useTrashOp(slug: string, op: "asset.trash" | "asset.restore") {
       // Out of the pages that are there, so that they need not all be read again before it shows.
       const without = <T extends { items: { id: string }[] }>(data: InfiniteData<T> | undefined) =>
         data && { ...data, pages: data.pages.map((page) => ({ ...page, items: page.items.filter((item) => item.id !== asset) })) };
-      if (trashed) client.setQueriesData<InfiniteData<TimelinePage>>({ queryKey: ["timeline", slug] }, without);
+      if (trashed) {
+        // Three shapes live under ["timeline", slug]: the infinite timeline, a month (Item[]) and the months list.
+        const isInfinite = (data: unknown): data is InfiniteData<TimelinePage> =>
+          typeof data === "object" && data !== null && Array.isArray((data as { pages?: unknown }).pages);
+        const isMonths = (data: unknown): data is Months =>
+          typeof data === "object" && data !== null && Array.isArray((data as { months?: unknown }).months);
+        let captured: string | undefined;
+        for (const [, data] of client.getQueriesData<unknown>({ queryKey: ["timeline", slug] })) {
+          const found = Array.isArray(data)
+            ? (data as Item[]).find((item) => item.id === asset)
+            : isInfinite(data)
+              ? data.pages.flatMap((page) => page.items).find((item) => item.id === asset)
+              : undefined;
+          if (found !== undefined) {
+            captured = found.captured;
+            break;
+          }
+        }
+        const month = captured?.slice(0, 7);
+        client.setQueriesData<unknown>({ queryKey: ["timeline", slug] }, (data: unknown) => {
+          if (Array.isArray(data)) return (data as Item[]).filter((item) => item.id !== asset);
+          if (isInfinite(data)) return without(data);
+          if (isMonths(data) && month !== undefined) {
+            return { ...data, months: data.months.map((m) => (m.month === month ? { ...m, count: Math.max(0, m.count - 1) } : m)) };
+          }
+          return data;
+        });
+      }
       else client.setQueryData<InfiniteData<TrashPage>>(["trash", slug], without);
       void client.invalidateQueries({ queryKey: ["timeline", slug], refetchType: trashed ? "none" : "active" });
       void client.invalidateQueries({ queryKey: ["libraries"] });

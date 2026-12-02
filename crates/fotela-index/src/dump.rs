@@ -20,7 +20,7 @@ const TABLES: &[(&str, &str)] = &[
         "asset",
         "SELECT asset_id, library_id, sidecar_key, imported_at, captured_local, captured_offset, sort_ts,
                 width, height, orientation, duration_ms, lat, lon, camera_make, camera_model,
-                title, description, favorite, trashed_at, content_identifier
+                title, description, favorite, trashed_at, content_identifier, rotation
          FROM asset ORDER BY asset_id",
     ),
     (

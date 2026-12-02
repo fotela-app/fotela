@@ -109,6 +109,8 @@ fn an_asset_answers_everything_the_index_holds() {
             "name": "beach.jpg",
         }],
         "thumb": item.thumb,
+        // 400 × 200 turned a quarter by orientation 6.
+        "aspect": 0.5,
         "version": item.version,
     });
     let actual = serde_json::to_value(&got).unwrap();

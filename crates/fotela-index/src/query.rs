@@ -20,6 +20,11 @@ pub struct TimelineRow {
     pub duration_ms: Option<u64>,
     /// EXIF orientation, 1 to 8.
     pub orientation: Option<u32>,
+    /// The stored size, not turned, when the file says it.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// A video's quarter turn, degrees clockwise.
+    pub rotation: Option<u32>,
     /// Of the primary blob.
     pub mime: String,
     pub content_hash: String,
@@ -27,6 +32,50 @@ pub struct TimelineRow {
     /// Whether the asset has a `live_video` blob.
     pub live_video: bool,
 }
+
+/// The columns every query returning [`TimelineRow`] selects first, in this
+/// order; `?PRIMARY` and `?LIVE` name the two roles' parameters.
+const ROW_COLUMNS: &str = "a.asset_id, a.sort_ts, a.captured_local, a.duration_ms, b.mime, b.content_hash, b.original_name,
+     a.orientation, EXISTS (SELECT 1 FROM blob v WHERE v.asset_id = a.asset_id AND v.role = ?LIVE),
+     a.width, a.height, a.rotation";
+/// How many columns [`ROW_COLUMNS`] is.
+const ROW_WIDTH: usize = 12;
+
+fn small(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<u32>> {
+    Ok(r.get::<_, Option<i64>>(i)?.and_then(|v| u32::try_from(v).ok()))
+}
+
+fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<TimelineRow> {
+    Ok(TimelineRow {
+        asset_id: r.get(0)?,
+        sort_ts: r.get(1)?,
+        captured_local: r.get(2)?,
+        duration_ms: r.get::<_, Option<i64>>(3)?.map(|d| d as u64),
+        mime: r.get(4)?,
+        content_hash: r.get(5)?,
+        original_name: r.get(6)?,
+        orientation: small(r, 7)?,
+        live_video: r.get(8)?,
+        width: small(r, 9)?,
+        height: small(r, 10)?,
+        rotation: small(r, 11)?,
+    })
+}
+
+/// `sql` with the row columns put in place of `{ROW}` and the roles' parameters numbered.
+fn with_row_columns(sql: &str, primary: usize, live: usize) -> String {
+    sql.replace("{ROW}", ROW_COLUMNS)
+        .replace("?PRIMARY", &format!("?{primary}"))
+        .replace("?LIVE", &format!("?{live}"))
+}
+
+const TIMELINE_SQL: &str = "SELECT {ROW}
+     FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
+     WHERE a.library_id = ?1 AND a.trashed_at IS NULL
+       AND (a.captured_local IS NULL) = ?2
+       AND a.sort_ts <= ?3 AND (a.sort_ts < ?3 OR a.asset_id > ?4)
+     ORDER BY a.sort_ts DESC, a.asset_id
+     LIMIT ?5";
 
 /// One page of a library's timeline, newest first, without trashed assets.
 ///
@@ -47,33 +96,11 @@ pub fn timeline(
         // Before every possible row.
         None => (i64::MAX, ""),
     };
-    let mut stmt = conn.prepare_cached(
-        "SELECT a.asset_id, a.sort_ts, a.captured_local, a.duration_ms, b.mime, b.content_hash, b.original_name,
-                a.orientation,
-                EXISTS (SELECT 1 FROM blob v WHERE v.asset_id = a.asset_id AND v.role = ?7)
-         FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?6
-         WHERE a.library_id = ?1 AND a.trashed_at IS NULL
-           AND (a.captured_local IS NULL) = ?2
-           AND a.sort_ts <= ?3 AND (a.sort_ts < ?3 OR a.asset_id > ?4)
-         ORDER BY a.sort_ts DESC, a.asset_id
-         LIMIT ?5",
-    )?;
+    let mut stmt = conn.prepare_cached(&with_row_columns(TIMELINE_SQL, 6, 7))?;
     let rows = stmt
         .query_map(
             params![lib.as_str(), undated, ts, id, limit, role::PRIMARY, role::LIVE_VIDEO],
-            |r| {
-                Ok(TimelineRow {
-                    asset_id: r.get(0)?,
-                    sort_ts: r.get(1)?,
-                    captured_local: r.get(2)?,
-                    duration_ms: r.get::<_, Option<i64>>(3)?.map(|d| d as u64),
-                    mime: r.get(4)?,
-                    content_hash: r.get(5)?,
-                    original_name: r.get(6)?,
-                    orientation: r.get::<_, Option<i64>>(7)?.and_then(|o| u32::try_from(o).ok()),
-                    live_video: r.get(8)?,
-                })
-            },
+            row_of,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
@@ -88,6 +115,96 @@ pub fn timeline_counts(conn: &Connection, lib: &LibraryId) -> Result<(u64, u64)>
         params![lib.as_str(), role::PRIMARY],
         |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
     )?)
+}
+
+/// How many dated assets a month holds, by the local wall clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonthCount {
+    /// `YYYY-MM`.
+    pub month: String,
+    pub count: u64,
+}
+
+const MONTHS_SQL: &str = "SELECT substr(a.captured_local, 1, 7)
+     FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
+     WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.captured_local IS NOT NULL
+     ORDER BY a.captured_local DESC";
+
+/// The months of a library's dated timeline, newest first, each with how many
+/// assets not in the trash it holds. A month is that of the wall-clock capture
+/// time, so a photo taken late on the 31st in one zone and one taken early on
+/// the 1st in another are in the months their own clocks said, whatever their
+/// order in UTC. The counts add up to the first of [`timeline_counts`].
+///
+/// The rows are read in the index's order and counted here, which costs no
+/// sort; grouping in SQL would sort every row by the month.
+pub fn months(conn: &Connection, lib: &LibraryId) -> Result<Vec<MonthCount>> {
+    let mut out: Vec<MonthCount> = Vec::new();
+    let mut stmt = conn.prepare_cached(MONTHS_SQL)?;
+    let mut rows = stmt.query(params![lib.as_str(), role::PRIMARY])?;
+    while let Some(r) = rows.next()? {
+        let month: String = r.get(0)?;
+        match out.last_mut() {
+            Some(last) if last.month == month => last.count += 1,
+            _ => out.push(MonthCount { month, count: 1 }),
+        }
+    }
+    Ok(out)
+}
+
+/// Position of one asset in a month; the next page starts after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonthCursor {
+    pub captured_local: String,
+    pub asset_id: String,
+}
+
+const MONTH_SQL: &str = "SELECT {ROW}
+     FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
+     WHERE a.library_id = ?1 AND a.trashed_at IS NULL
+       AND a.captured_local >= ?2
+       AND a.captured_local <= ?3 AND (a.captured_local < ?3 OR a.asset_id > ?4)
+     ORDER BY a.captured_local DESC, a.asset_id
+     LIMIT ?5";
+
+/// The month after `month`, both `YYYY-MM`.
+fn month_after(month: &str) -> String {
+    let year: u32 = month[..4].parse().unwrap_or(0);
+    let m: u32 = month[5..7].parse().unwrap_or(0);
+    if m >= 12 {
+        format!("{:04}-01", year + 1)
+    } else {
+        format!("{year:04}-{:02}", m + 1)
+    }
+}
+
+/// One page of one month of a library's dated timeline, without trashed assets.
+///
+/// `month` is `YYYY-MM`, already checked by the caller. The order is
+/// `(captured_local DESC, asset_id ASC)`, the wall clock and not UTC, so that
+/// a month's rows are those [`months`] counted for it.
+pub fn month(
+    conn: &Connection,
+    lib: &LibraryId,
+    month: &str,
+    after: Option<&MonthCursor>,
+    limit: u32,
+) -> Result<Vec<TimelineRow>> {
+    debug_assert!(month.len() == 7 && month.as_bytes()[4] == b'-', "{month}");
+    let end = month_after(month);
+    let (local, id) = match after {
+        Some(c) => (c.captured_local.as_str(), c.asset_id.as_str()),
+        // Before every row of the month: no wall clock equals `YYYY-MM` itself.
+        None => (end.as_str(), ""),
+    };
+    let mut stmt = conn.prepare_cached(&with_row_columns(MONTH_SQL, 6, 7))?;
+    let rows = stmt
+        .query_map(
+            params![lib.as_str(), month, local, id, limit, role::PRIMARY, role::LIVE_VIDEO],
+            row_of,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 /// Position of one asset in a library's trash; the next page starts after it.
@@ -113,32 +230,21 @@ pub fn trash(conn: &Connection, lib: &LibraryId, after: Option<&TrashCursor>, li
         // Before every possible row: '~' sorts after every digit.
         None => ("~", ""),
     };
-    let mut stmt = conn.prepare_cached(
-        "SELECT a.asset_id, a.sort_ts, a.captured_local, a.duration_ms, b.mime, b.content_hash, b.original_name,
-                a.orientation,
-                EXISTS (SELECT 1 FROM blob v WHERE v.asset_id = a.asset_id AND v.role = ?6),
-                a.trashed_at
-         FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?5
+    let mut stmt = conn.prepare_cached(&with_row_columns(
+        "SELECT {ROW}, a.trashed_at
+         FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
          WHERE a.library_id = ?1 AND a.trashed_at IS NOT NULL
            AND a.trashed_at <= ?2 AND (a.trashed_at < ?2 OR a.asset_id > ?3)
          ORDER BY a.trashed_at DESC, a.asset_id
          LIMIT ?4",
-    )?;
+        5,
+        6,
+    ))?;
     let rows = stmt
         .query_map(params![lib.as_str(), ts, id, limit, role::PRIMARY, role::LIVE_VIDEO], |r| {
             Ok(TrashRow {
-                row: TimelineRow {
-                    asset_id: r.get(0)?,
-                    sort_ts: r.get(1)?,
-                    captured_local: r.get(2)?,
-                    duration_ms: r.get::<_, Option<i64>>(3)?.map(|d| d as u64),
-                    mime: r.get(4)?,
-                    content_hash: r.get(5)?,
-                    original_name: r.get(6)?,
-                    orientation: r.get::<_, Option<i64>>(7)?.and_then(|o| u32::try_from(o).ok()),
-                    live_video: r.get(8)?,
-                },
-                trashed_at: r.get(9)?,
+                row: row_of(r)?,
+                trashed_at: r.get(ROW_WIDTH)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -713,6 +819,150 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         let plan = plan.join(" / ");
+        assert!(plan.contains("asset_timeline"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+    }
+
+    /// A dated asset with one primary blob, written as `put_sidecar` and `apply_record` would leave it.
+    fn put_dated(ix: &Index, id: &str, sort_ts: i64, captured: &str, trashed: bool) {
+        let c = ix.conn();
+        c.execute(
+            "INSERT INTO asset (asset_id, library_id, sidecar_key, imported_at, sort_ts, captured_local, trashed_at,
+                                width, height, rotation)
+             VALUES (?1, ?2, ?1 || '.json', '2026-01-01T00:00:00Z', ?3, ?4, ?5, 96, 64, 270)",
+            params![
+                id,
+                lib().as_str(),
+                sort_ts,
+                captured,
+                trashed.then_some("2026-02-01T00:00:00Z")
+            ],
+        )
+        .unwrap();
+        let hash = ContentHash::from_bytes(&fake_hash(id));
+        c.execute(
+            "INSERT INTO blob (library_id, content_hash, asset_id, role, locator, size, mime)
+             VALUES (?1, ?2, ?3, 'primary', 'p:' || ?3, 10, 'video/quicktime')",
+            params![lib().as_str(), hash.as_str(), id],
+        )
+        .unwrap();
+    }
+
+    /// The fixture's dated and undated assets, a month's end photographed in two zones, a run of
+    /// equal times, and one in the trash.
+    fn months_fixture() -> Index {
+        let ix = fixture();
+        // 23:30 on 31 October at -04:00 is 03:30 UTC on 1 November ...
+        put_dated(&ix, "LATE", 1_604_201_400_000, "2020-10-31T23:30:00", false);
+        // ... and 00:10 on 1 November at +09:00 is 15:10 UTC on 31 October, earlier.
+        put_dated(&ix, "EARLY", 1_604_157_000_000, "2020-11-01T00:10:00", false);
+        for id in ["N3", "N1", "N2"] {
+            put_dated(&ix, id, 1_605_000_000_000, "2020-11-10T12:00:00", false);
+        }
+        put_dated(&ix, "N0", 1_606_000_000_000, "2020-11-21T09:00:00", false);
+        put_dated(&ix, "DEC", 1_607_000_000_000, "2020-12-31T23:59:59", false);
+        put_dated(&ix, "BIN", 1_605_500_000_000, "2020-11-15T00:00:00", true);
+        ix
+    }
+
+    fn walk_month(ix: &Index, m: &str, page: u32) -> Vec<String> {
+        let mut seen = Vec::new();
+        let mut after: Option<MonthCursor> = None;
+        loop {
+            let rows = month(ix.conn(), &lib(), m, after.as_ref(), page).unwrap();
+            let Some(last) = rows.last() else { break };
+            after = Some(MonthCursor {
+                captured_local: last.captured_local.clone().unwrap(),
+                asset_id: last.asset_id.clone(),
+            });
+            seen.extend(rows.into_iter().map(|r| r.asset_id));
+        }
+        seen
+    }
+
+    #[test]
+    fn each_photo_is_in_the_month_of_its_own_wall_clock_and_the_counts_add_up() {
+        let ix = months_fixture();
+        let all = months(ix.conn(), &lib()).unwrap();
+        let pairs: Vec<(&str, u64)> = all.iter().map(|m| (m.month.as_str(), m.count)).collect();
+        assert_eq!(pairs, [("2020-12", 1), ("2020-11", 5), ("2020-10", 1), ("2020-01", 7)]);
+        let total: u64 = all.iter().map(|m| m.count).sum();
+        assert_eq!(total, timeline_counts(ix.conn(), &lib()).unwrap().0);
+        assert_eq!(walk_month(&ix, "2020-10", 10), ["LATE"]);
+        assert!(walk_month(&ix, "2020-11", 10).contains(&"EARLY".to_owned()));
+        assert_eq!(months(ix.conn(), &LibraryId::from_u128(8)).unwrap(), []);
+    }
+
+    #[test]
+    fn paging_a_month_gives_every_row_once_in_order_even_through_equal_times() {
+        let ix = months_fixture();
+        for page in 1..=7 {
+            assert_eq!(
+                walk_month(&ix, "2020-11", page),
+                ["N0", "N1", "N2", "N3", "EARLY"],
+                "page size {page}"
+            );
+            assert_eq!(walk_month(&ix, "2020-12", page), ["DEC"], "page size {page}");
+            assert_eq!(
+                walk_month(&ix, "2020-01", page),
+                ["D1", "T1", "T2", "T3", "T4", "T5", "D2"],
+                "page size {page}"
+            );
+        }
+        assert_eq!(walk_month(&ix, "2019-12", 3), Vec::<String>::new());
+        assert_eq!(month_after("2020-12"), "2021-01");
+        assert_eq!(month_after("2020-09"), "2020-10");
+    }
+
+    #[test]
+    fn a_row_carries_the_stored_size_and_the_quarter_turn() {
+        let ix = months_fixture();
+        let row = &month(ix.conn(), &lib(), "2020-12", None, 1).unwrap()[0];
+        assert_eq!((row.width, row.height, row.rotation), (Some(96), Some(64), Some(270)));
+        assert_eq!(row.captured_local.as_deref(), Some("2020-12-31T23:59:59"));
+        let row = &timeline(ix.conn(), &lib(), false, None, 1).unwrap()[0];
+        assert_eq!((row.width, row.height, row.rotation), (Some(96), Some(64), Some(270)));
+        let first_of_fixture = &walk(&ix, true, 1)[0];
+        let undated = &timeline(ix.conn(), &lib(), true, None, 1).unwrap()[0];
+        assert_eq!(&undated.asset_id, first_of_fixture);
+        assert_eq!((undated.width, undated.height, undated.rotation), (None, None, None));
+    }
+
+    fn plan_of(ix: &Index, sql: &str, params: impl rusqlite::Params) -> String {
+        let plan: Vec<String> = ix
+            .conn()
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(params, |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        plan.join(" / ")
+    }
+
+    #[test]
+    fn the_months_and_a_month_read_the_local_index_in_order_instead_of_sorting() {
+        let ix = months_fixture();
+        let plan = plan_of(&ix, MONTHS_SQL, params![lib().as_str(), role::PRIMARY]);
+        assert!(plan.contains("asset_local"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        let plan = plan_of(
+            &ix,
+            &with_row_columns(MONTH_SQL, 6, 7),
+            params![lib().as_str(), "2020-11", "2020-12", "", 10, role::PRIMARY, role::LIVE_VIDEO],
+        );
+        assert!(plan.contains("asset_local"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+    }
+
+    #[test]
+    fn the_timeline_still_reads_its_own_index_with_the_local_one_beside_it() {
+        let ix = months_fixture();
+        let plan = plan_of(
+            &ix,
+            &with_row_columns(TIMELINE_SQL, 6, 7),
+            params![lib().as_str(), false, i64::MAX, "", 10, role::PRIMARY, role::LIVE_VIDEO],
+        );
         assert!(plan.contains("asset_timeline"), "{plan}");
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
     }

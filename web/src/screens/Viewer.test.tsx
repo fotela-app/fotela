@@ -8,7 +8,12 @@ import { Viewer } from "./Viewer";
 import "./timeline/Tile";
 
 type Entry = { id: string; mime?: string; captured?: string; name?: string; thumb?: boolean; duration_ms?: number; live_video?: boolean };
-const entry = (e: Entry) => ({ mime: "image/jpeg", version: "v1", thumb: true, ...e });
+const entry = (e: Entry) => ({ mime: "image/jpeg", version: "v1", thumb: true, captured: "2024-03-02T10:30:00", ...e });
+// An asset the no-date list shows: nothing says when it was taken.
+const bare = (e: Entry) => {
+  const { captured: _taken, ...rest } = entry(e);
+  return rest;
+};
 const fullAsset = (e: Entry, more: Record<string, unknown> = {}) => ({
   ...entry(e),
   sort_ts: 1,
@@ -23,9 +28,14 @@ const fullAsset = (e: Entry, more: Record<string, unknown> = {}) => ({
 let pages: Record<string, { items: unknown[]; more: boolean; next?: string }> = {};
 let assets: Record<string, { status?: number; body: unknown }> = {};
 let calls: string[] = [];
+// The months of a dated timeline, when a test sets them; else they are made from `pages[""]`.
+let calendar: { months: { month: string; count: number }[]; items: Record<string, unknown[]> } | null = null;
 let level = "admin";
 let posts: { path: string; body: { op_id: string; op: string; args: { assets: string[] } } }[] = [];
 let opAnswer: { status: number; body: unknown } = { status: 200, body: { seq: 1, op_id: "x", duplicate: false } };
+const listed = (): { id: string; captured?: string }[] =>
+  (calendar ? Object.values(calendar.items).flat() : (pages[""]?.items ?? [])) as { id: string; captured?: string }[];
+const monthOf = (one: { captured?: string }) => (one.captured ?? "").slice(0, 7);
 function serve() {
   vi.stubGlobal(
     "fetch",
@@ -43,8 +53,23 @@ function serve() {
       if (url.pathname.endsWith("/libraries")) {
         return new Response(JSON.stringify({ libraries: [{ library_id: "l", slug: "family", name: "Family", level, uploads: false, dated: 1, undated: 0, trashed: 0 }] }));
       }
+      if (url.pathname.endsWith("/months")) {
+        const made: { month: string; count: number }[] = [];
+        for (const one of listed()) {
+          const last = made.at(-1);
+          if (last?.month === monthOf(one)) last.count += 1;
+          else made.push({ month: monthOf(one), count: 1 });
+        }
+        return new Response(JSON.stringify({ months: calendar?.months ?? made }));
+      }
+      const inMonth = /\/months\/([^/]+)$/.exec(url.pathname);
+      if (inMonth) {
+        const list = calendar ? (calendar.items[inMonth[1]!] ?? []) : listed().filter((one) => monthOf(one) === inMonth[1]);
+        return new Response(JSON.stringify({ items: list, more: false }));
+      }
       const id = url.pathname.split("/").at(-1) ?? "";
-      const found = assets[id];
+      const known = listed().find((one) => one.id === id);
+      const found = assets[id] ?? (known ? { body: fullAsset(known as Entry) } : undefined);
       if (!found) return new Response(JSON.stringify({ error: "no such asset" }), { status: 404 });
       return new Response(JSON.stringify(found.body), { status: found.status ?? 200 });
     }),
@@ -52,9 +77,9 @@ function serve() {
 }
 
 let client: QueryClient;
-function start(at: string, state?: { fromTimeline: true }, strict = false) {
+function start(at: string, state?: { fromTimeline: true }, strict = false, undated = false) {
   const root = createRootRoute({ component: Outlet });
-  const photos = createRoute({ getParentRoute: () => root, path: "/photos/$slug", component: () => (
+  const photos = createRoute({ getParentRoute: () => root, path: undated ? "/no-date/$slug" : "/photos/$slug", component: () => (
       <>
         <p>the timeline</p>
         <Outlet />
@@ -66,12 +91,12 @@ function start(at: string, state?: { fromTimeline: true }, strict = false) {
     path: "$assetId",
     component: function Page() {
       const { assetId } = photo.useParams();
-      return <Viewer slug="family" undated={false} assetId={assetId} />;
+      return <Viewer slug="family" undated={undated} assetId={assetId} />;
     },
   });
   const router = createRouter({
     routeTree: root.addChildren([photos.addChildren([photo])]),
-    history: createMemoryHistory({ initialEntries: state ? ["/photos/family", at] : [at], ...(state ? { initialIndex: 1 } : {}) }),
+    history: createMemoryHistory({ initialEntries: state ? [undated ? "/no-date/family" : "/photos/family", at] : [at], ...(state ? { initialIndex: 1 } : {}) }),
     defaultPreload: false,
   });
   if (state) void router.navigate({ to: at, state, replace: true });
@@ -86,6 +111,9 @@ function start(at: string, state?: { fromTimeline: true }, strict = false) {
 const path = (router: ReturnType<typeof start>) => router.state.location.pathname;
 const dialog = () => screen.getByRole("dialog", { name: "Photo" });
 const gone = () => waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
+// The arrows wait for the month the photo is in.
+const ready = (name: "Next" | "Previous") =>
+  waitFor(() => expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(false));
 const videoOf = () => dialog().querySelector("video");
 
 beforeEach(() => {
@@ -94,6 +122,7 @@ beforeEach(() => {
   level = "admin";
   opAnswer = { status: 200, body: { seq: 1, op_id: "x", duplicate: false } };
   pages = {};
+  calendar = null;
   assets = {};
   client = createQueryClient();
   serve();
@@ -107,7 +136,7 @@ const one = (e: Entry) => {
   pages = { "": { items: [entry(e)], more: false } };
 };
 // What the timeline had read before the viewer was opened from it.
-const loaded = () => client.setQueryData(["timeline", "family", false], { pages: [pages[""]], pageParams: [undefined] });
+const loaded = () => client.setQueryData(["timeline", "family", "month", "2024-03"], pages[""]!.items);
 
 describe("the viewer shows each kind of asset", () => {
   it("shows a picture as its 1440 thumbnail named by its file, never the original, with its original to download", async () => {
@@ -126,8 +155,8 @@ describe("the viewer shows each kind of asset", () => {
   });
 
   it("says there is no date for an asset without one", async () => {
-    one({ id: "a" });
-    start("/photos/family/a");
+    pages = { "": { items: [bare({ id: "a" })], more: false } };
+    start("/no-date/family/a", undefined, false, true);
     expect(await screen.findByText("No date")).toBeTruthy();
   });
 
@@ -271,6 +300,7 @@ describe("leaving a video", () => {
     vi.spyOn(video, "load").mockImplementation(() => {
       order.push("load");
     });
+    await ready("Next");
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByRole("img", { name: "b.jpg" });
     expect(path(router)).toBe("/photos/family/b");
@@ -303,6 +333,7 @@ describe("next and previous", () => {
     const router = start("/photos/family/b");
     await screen.findByRole("img", { name: "b.jpg" });
     const length = router.history.length;
+    await ready("Next");
     fireEvent.keyDown(dialog(), { key: "ArrowRight" });
     await screen.findByRole("img", { name: "c.jpg" });
     expect(path(router)).toBe("/photos/family/c");
@@ -335,8 +366,8 @@ describe("next and previous", () => {
     await screen.findByRole("img", { name: "a.jpg" });
     const previous = screen.getByRole("button", { name: "Previous" }) as HTMLButtonElement;
     const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+    await ready("Next");
     expect(previous.disabled).toBe(true);
-    expect(next.disabled).toBe(false);
     fireEvent.click(next);
     fireEvent.click(await screen.findByRole("button", { name: "Next" }));
     await screen.findByRole("img", { name: "c.jpg" });
@@ -357,26 +388,39 @@ describe("next and previous", () => {
       if (path.includes("after=")) await gate;
       return first(path, init);
     });
-    const router = start("/photos/family/a");
+    const router = start("/no-date/family/a", undefined, false, true);
     await screen.findByRole("img", { name: "a.jpg" });
     const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
     await waitFor(() => expect(next.disabled).toBe(false));
     fireEvent.click(next);
-    expect(path(router)).toBe("/photos/family/a");
+    expect(path(router)).toBe("/no-date/family/a");
     release();
     await screen.findByRole("img", { name: "b.jpg" });
-    expect(path(router)).toBe("/photos/family/b");
+    expect(path(router)).toBe("/no-date/family/b");
     expect(calls.filter((call) => call.includes("after=n1"))).toHaveLength(1);
+  });
+
+  it("steps the undated viewer through the pages as before, reading no month", async () => {
+    pages = { "": { items: [bare({ id: "a", name: "a.jpg" }), bare({ id: "b", name: "b.jpg" })], more: false } };
+    const router = start("/no-date/family/a", undefined, false, true);
+    await screen.findByRole("img", { name: "a.jpg" });
+    await ready("Next");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("img", { name: "b.jpg" });
+    expect(path(router)).toBe("/no-date/family/b");
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    await screen.findByRole("img", { name: "a.jpg" });
+    expect(calls.some((call) => call.includes("/months"))).toBe(false);
   });
 
   it("asks for the next page when within twelve items of the end", async () => {
     const many = Array.from({ length: 14 }, (_, i) => entry({ id: `i${i}` }));
     pages = { "": { items: many, more: true, next: "n1" }, n1: { items: [entry({ id: "z" })], more: false } };
-    start("/photos/family/i0");
+    start("/no-date/family/i0", undefined, false, true);
     await waitFor(() => expect(dialog().querySelector("img")).not.toBeNull());
     await act(async () => {});
     expect(calls.some((call) => call.includes("after=n1"))).toBe(false);
-    start("/photos/family/i2");
+    start("/no-date/family/i2", undefined, false, true);
     await waitFor(() => expect(calls.some((call) => call.includes("after=n1"))).toBe(true));
   });
 
@@ -396,6 +440,201 @@ describe("next and previous", () => {
     start("/photos/family/a");
     await screen.findByRole("img", { name: "a.jpg" });
     expect(calls.some((call) => call.includes("/assets/"))).toBe(false);
+  });
+});
+
+describe("next and previous across months", () => {
+  // March has two photos, February none, January two; newest first within each month.
+  const year = () => {
+    calendar = {
+      months: [
+        { month: "2024-03", count: 2 },
+        { month: "2024-02", count: 0 },
+        { month: "2024-01", count: 2 },
+      ],
+      items: {
+        "2024-03": [entry({ id: "m1", name: "m1.jpg", captured: "2024-03-10T10:00:00" }), entry({ id: "m2", name: "m2.jpg", captured: "2024-03-01T10:00:00" })],
+        "2024-02": [],
+        "2024-01": [entry({ id: "j1", name: "j1.jpg", captured: "2024-01-20T10:00:00" }), entry({ id: "j2", name: "j2.jpg", captured: "2024-01-05T10:00:00" })],
+      },
+    };
+  };
+  const monthCalls = (month: string) => calls.filter((call) => call.includes(`/months/${month}`));
+  // Holds every read of one month until released, counting the reads asked for.
+  const hold = (month: string) => {
+    let release = () => {};
+    const gate = new Promise<void>((done) => (release = done));
+    const first = globalThis.fetch;
+    let asked = 0;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path.includes(`/months/${month}`)) {
+        asked += 1;
+        await gate;
+      }
+      return first(path, init);
+    });
+    return { release, asked: () => asked };
+  };
+
+  it("shows the newest photo of the next older month that has any from the oldest of a month, reading that month first when it was not loaded", async () => {
+    year();
+    let release = () => {};
+    const gate = new Promise<void>((done) => (release = done));
+    const first = globalThis.fetch;
+    client.setQueryData(["timeline", "family", "month", "2024-03"], calendar!.items["2024-03"]);
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path.includes("/months/2024-01")) await gate;
+      return first(path, init);
+    });
+    const router = start("/photos/family/m2");
+    await screen.findByRole("img", { name: "m2.jpg" });
+    const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+    await waitFor(() => expect(next.disabled).toBe(false));
+    fireEvent.click(next);
+    await act(async () => {});
+    expect(path(router)).toBe("/photos/family/m2");
+    release();
+    await screen.findByRole("img", { name: "j1.jpg" });
+    expect(path(router)).toBe("/photos/family/j1");
+    expect(monthCalls("2024-02")).toHaveLength(0);
+  });
+
+  it("shows the last photo of the newer month from the newest photo of a month", async () => {
+    year();
+    const router = start("/photos/family/j1");
+    await screen.findByRole("img", { name: "j1.jpg" });
+    await ready("Previous");
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    await screen.findByRole("img", { name: "m2.jpg" });
+    expect(path(router)).toBe("/photos/family/m2");
+  });
+
+  it("reads the adjacent month ahead when the photo is near the end of its own", async () => {
+    year();
+    start("/photos/family/m2");
+    await screen.findByRole("img", { name: "m2.jpg" });
+    await waitFor(() => expect(monthCalls("2024-01").length).toBeGreaterThan(0));
+    expect(monthCalls("2024-02")).toHaveLength(0);
+  });
+
+  it("opens a link to a photo whose month is not loaded and steps from it in both directions", async () => {
+    year();
+    const router = start("/photos/family/j1");
+    expect((await screen.findByRole("img", { name: "j1.jpg" })).getAttribute("src")).toBe("/t/j1/1440?v=v1");
+    await ready("Next");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("img", { name: "j2.jpg" });
+    expect(path(router)).toBe("/photos/family/j2");
+    await ready("Previous");
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    await screen.findByRole("img", { name: "j1.jpg" });
+    await ready("Previous");
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    await screen.findByRole("img", { name: "m2.jpg" });
+    expect(path(router)).toBe("/photos/family/m2");
+  });
+
+  it("steps inside a month whose name the list of months does not have", async () => {
+    year();
+    calendar!.months = calendar!.months.filter((one) => one.month !== "2024-01");
+    const router = start("/photos/family/j1");
+    await screen.findByRole("img", { name: "j1.jpg" });
+    await ready("Next");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("img", { name: "j2.jpg" });
+    expect(path(router)).toBe("/photos/family/j2");
+  });
+
+  it("reads the month ahead only near the end it is near, not from the middle of a long month", async () => {
+    year();
+    const long = Array.from({ length: 30 }, (_, i) =>
+      entry({ id: `f${i}`, name: `f${i}.jpg`, captured: `2024-02-${String(29 - (i % 28)).padStart(2, "0")}T10:00:00` }),
+    );
+    calendar!.months[1]!.count = long.length;
+    calendar!.items["2024-02"] = long;
+    start("/photos/family/f15");
+    await screen.findByRole("img", { name: "f15.jpg" });
+    await ready("Next");
+    await act(async () => {});
+    expect(monthCalls("2024-03")).toHaveLength(0);
+    expect(monthCalls("2024-01")).toHaveLength(0);
+    start("/photos/family/f25");
+    await screen.findByRole("img", { name: "f25.jpg" });
+    await waitFor(() => expect(monthCalls("2024-01").length).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(monthCalls("2024-03")).toHaveLength(0);
+  });
+
+  it("reads a month that is not loaded once, however often next is pressed while it comes", async () => {
+    year();
+    const held = hold("2024-01");
+    const router = start("/photos/family/m2");
+    await screen.findByRole("img", { name: "m2.jpg" });
+    await ready("Next");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await act(async () => {});
+    expect(path(router)).toBe("/photos/family/m2");
+    held.release();
+    await screen.findByRole("img", { name: "j1.jpg" });
+    expect(path(router)).toBe("/photos/family/j1");
+    expect(held.asked()).toBe(1);
+  });
+
+  it("stays where the person went when the month next was waiting for arrives later", async () => {
+    year();
+    const held = hold("2024-01");
+    const router = start("/photos/family/m2");
+    await screen.findByRole("img", { name: "m2.jpg" });
+    await ready("Next");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    await screen.findByRole("img", { name: "m1.jpg" });
+    held.release();
+    await waitFor(() => expect(held.asked()).toBeGreaterThan(0));
+    await act(async () => {});
+    await act(async () => {});
+    expect(path(router)).toBe("/photos/family/m1");
+  });
+
+  it("does not open anything when the month next was waiting for arrives after the viewer closed", async () => {
+    year();
+    const held = hold("2024-01");
+    const router = start("/photos/family/m2");
+    await screen.findByRole("img", { name: "m2.jpg" });
+    await ready("Next");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await gone();
+    held.release();
+    await act(async () => {});
+    await act(async () => {});
+    expect(path(router)).toBe("/photos/family");
+  });
+
+  it("reads the older month to move on to after trashing the last of a month when that month was not loaded", async () => {
+    year();
+    const held = hold("2024-01");
+    const router = start("/photos/family/m2");
+    await screen.findByRole("button", { name: "Move to trash" });
+    await ready("Next");
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    await act(async () => {});
+    expect(path(router)).toBe("/photos/family/m2");
+    held.release();
+    await waitFor(() => expect(path(router)).toBe("/photos/family/j1"));
+  });
+
+  it("moves on to the next photo in the older month after trashing the last of a month", async () => {
+    year();
+    const router = start("/photos/family/m2");
+    await screen.findByRole("button", { name: "Move to trash" });
+    await ready("Next");
+    await waitFor(() => expect(monthCalls("2024-01").length).toBeGreaterThan(0));
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(path(router)).toBe("/photos/family/j1"));
   });
 });
 
@@ -459,6 +698,7 @@ describe("closing", () => {
     pages = { "": { items: [entry({ id: "a", name: "a.jpg" }), entry({ id: "b", name: "b.jpg" })], more: false } };
     const router = start("/photos/family/a", { fromTimeline: true });
     await screen.findByRole("img", { name: "a.jpg" });
+    await ready("Next");
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByRole("img", { name: "b.jpg" });
     expect(router.state.location.state.fromTimeline).toBe(true);
@@ -509,9 +749,9 @@ describe("the details", () => {
   });
 
   it("leave out a line for what is absent", async () => {
-    one({ id: "a", name: "a.jpg" });
-    assets = { a: { body: fullAsset({ id: "a", name: "a.jpg" }) } };
-    start("/photos/family/a");
+    pages = { "": { items: [bare({ id: "a", name: "a.jpg" })], more: false } };
+    assets = { a: { body: { ...fullAsset({ id: "a", name: "a.jpg" }), captured: undefined } } };
+    start("/no-date/family/a", undefined, false, true);
     await screen.findByRole("img", { name: "a.jpg" });
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     await waitFor(() => expect(dialog().querySelector("dl")).not.toBeNull());
@@ -543,6 +783,7 @@ describe("the viewer moves a picture to the trash", () => {
     three();
     const router = start("/photos/family/b");
     await screen.findByRole("button", { name: "Move to trash" });
+    await ready("Next");
     press();
     await waitFor(() => expect(path(router)).toBe("/photos/family/c"));
     expect(posts).toHaveLength(1);
@@ -557,6 +798,7 @@ describe("the viewer moves a picture to the trash", () => {
     three();
     const router = start("/photos/family/c");
     await screen.findByRole("button", { name: "Move to trash" });
+    await ready("Previous");
     press();
     await waitFor(() => expect(path(router)).toBe("/photos/family/b"));
   });
@@ -573,6 +815,7 @@ describe("the viewer moves a picture to the trash", () => {
     three();
     const router = start("/photos/family/b");
     await screen.findByRole("button", { name: "Move to trash" });
+    await ready("Next");
     press();
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
     await waitFor(() => expect(posts).toHaveLength(2));

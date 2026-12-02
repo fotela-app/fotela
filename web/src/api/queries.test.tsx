@@ -7,9 +7,14 @@ import { asset, devices } from "./shapes.ts";
 import {
   createQueryClient,
   listenForFocus,
+  useApplyZone,
   useLibraries,
   useLogIn,
   useLoggedOut,
+  useMonth,
+  useMonths,
+  useMoveToTrash,
+  useRestore,
   useSession,
   useSetUp,
   useTimeline,
@@ -246,5 +251,117 @@ describe("the session", () => {
     expect(client.getQueryData(["libraries"])).toBeUndefined();
     expect(calls.filter((c) => c === "GET /api/v1/session").length).toBe(2);
     expect(JSON.stringify(client.getQueryCache().getAll().map((q) => q.queryKey))).not.toContain("secret");
+  });
+});
+
+const dated = (id: string, captured: string) => ({ id, mime: "image/jpeg", version: "1", thumb: true, captured });
+const monthList = { months: [{ month: "2024-10", count: 3 }, { month: "2024-09", count: 7 }] };
+
+describe("the months", () => {
+  it("are read from the months address and given newest first as the server sent them", async () => {
+    const calls = serve(() => json(monthList));
+    const { wrapper } = setup();
+    const hook = renderHook(() => useMonths("family"), { wrapper });
+    await waitFor(() => expect(hook.result.current.data).toEqual(monthList.months));
+    expect(calls).toEqual(["GET /api/v1/libraries/family/months"]);
+  });
+
+  it("a month of 1,200 items is read in three requests of 500 and given as one list, in order", async () => {
+    const all = Array.from({ length: 1200 }, (_, i) => dated(`a${i}`, "2024-10-01T00:00:00"));
+    const calls = serve((path) => {
+      const after = new URL(path, "http://x").searchParams.get("after");
+      const from = after === null ? 0 : Number(after);
+      const to = Math.min(from + 500, 1200);
+      return json(to < 1200 ? { items: all.slice(from, to), more: true, next: String(to) } : { items: all.slice(from, to), more: false });
+    });
+    const { wrapper } = setup();
+    const hook = renderHook(() => useMonth("family", "2024-10"), { wrapper });
+    await waitFor(() => expect(hook.result.current.data?.length).toBe(1200));
+    expect(hook.result.current.data?.map((i) => i.id)).toEqual(all.map((i) => i.id));
+    expect(calls).toEqual([
+      "GET /api/v1/libraries/family/months/2024-10?limit=500",
+      "GET /api/v1/libraries/family/months/2024-10?limit=500&after=500",
+      "GET /api/v1/libraries/family/months/2024-10?limit=500&after=1000",
+    ]);
+  });
+
+  it("a month is cached under its own key: reading it twice asks the server once while it is fresh", async () => {
+    const calls = serve(() => json({ items: [dated("a", "2024-10-01T00:00:00")], more: false }));
+    const { client, wrapper } = setup();
+    client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, staleTime: 60_000 } });
+    const first = renderHook(() => useMonth("family", "2024-10"), { wrapper });
+    await waitFor(() => expect(first.result.current.data).toHaveLength(1));
+    const second = renderHook(() => useMonth("family", "2024-10"), { wrapper });
+    await waitFor(() => expect(second.result.current.data).toHaveLength(1));
+    expect(calls.length).toBe(1);
+    expect(client.getQueryData(["timeline", "family", "month", "2024-10"])).toHaveLength(1);
+  });
+
+  it("a month that scrolls out of the window and back within five minutes is not read again", async () => {
+    const calls = serve(() => json({ items: [dated("a", "2024-10-01T00:00:00")], more: false }));
+    const { wrapper } = setup();
+    const first = renderHook(() => useMonth("family", "2024-10"), { wrapper });
+    await waitFor(() => expect(first.result.current.data).toHaveLength(1));
+    first.unmount();
+    const again = renderHook(() => useMonth("family", "2024-10"), { wrapper });
+    await waitFor(() => expect(again.result.current.data).toHaveLength(1));
+    expect(calls.length).toBe(1);
+  });
+
+  it("moving an asset to the trash removes it from a cached month and lowers that month's count by one, without asking the server again at once", async () => {
+    const calls = serve((path, init) => {
+      if (init.method === "POST") return json({ submitted: 1 });
+      throw new Error(path);
+    });
+    const { client, wrapper } = setup();
+    client.setQueryData(["timeline", "family", "months"], monthList);
+    client.setQueryData(["timeline", "family", "month", "2024-10"], [dated("a", "2024-10-03T10:00:00"), dated("b", "2024-10-02T10:00:00")]);
+    const hook = renderHook(() => useMoveToTrash("family"), { wrapper });
+    await act(async () => {
+      await hook.result.current.mutateAsync("a");
+    });
+    expect(client.getQueryData<{ id: string }[]>(["timeline", "family", "month", "2024-10"])?.map((i) => i.id)).toEqual(["b"]);
+    expect(client.getQueryData<typeof monthList>(["timeline", "family", "months"])?.months).toEqual([
+      { month: "2024-10", count: 2 },
+      { month: "2024-09", count: 7 },
+    ]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("restoring an asset re-reads the months and the month on screen", async () => {
+    let restored = false;
+    const calls = serve((path, init) => {
+      if (init.method === "POST") {
+        restored = true;
+        return json({ submitted: 1 });
+      }
+      if (path.includes("/months/")) return json({ items: restored ? [dated("a", "2024-10-03T10:00:00")] : [], more: false });
+      return json(restored ? monthList : { months: [] });
+    });
+    const { wrapper } = setup();
+    const hook = renderHook(() => ({ months: useMonths("family"), month: useMonth("family", "2024-10"), restore: useRestore("family") }), { wrapper });
+    await waitFor(() => expect(hook.result.current.month.data).toEqual([]));
+    await waitFor(() => expect(hook.result.current.months.data).toEqual([]));
+    await act(async () => {
+      await hook.result.current.restore.mutateAsync("a");
+    });
+    await waitFor(() => expect(hook.result.current.month.data).toHaveLength(1));
+    await waitFor(() => expect(hook.result.current.months.data).toEqual(monthList.months));
+    expect(calls.filter((c) => c.startsWith("GET") && c.includes("/months")).length).toBe(4);
+  });
+
+  it("applying a time zone invalidates the months and every month", async () => {
+    serve(() => json({ ok: true }));
+    const { client, wrapper } = setup();
+    client.setQueryData(["timeline", "family", "months"], monthList);
+    client.setQueryData(["timeline", "family", "month", "2024-10"], []);
+    client.setQueryData(["timeline", "family", "month", "2024-09"], []);
+    const hook = renderHook(() => useApplyZone("family"), { wrapper });
+    await act(async () => {
+      await hook.result.current.mutateAsync({ zone: "Europe/Paris", from: null, to: null }).catch(() => undefined);
+    });
+    for (const key of [["months"], ["month", "2024-10"], ["month", "2024-09"]]) {
+      expect(client.getQueryState(["timeline", "family", ...key])?.isInvalidated).toBe(true);
+    }
   });
 });

@@ -112,6 +112,43 @@ pub(crate) async fn timeline(
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }
 
+/// `GET /api/v1/libraries/{slug}/months`: the months of the dated timeline with their counts, newest first.
+pub(crate) async fn months(State(app): State<Arc<App>>, Path(slug): Path<String>) -> Result<Response, Failure> {
+    let months = blocking(&app, move |v| v.months(&slug)).await?;
+    let months: Vec<_> = months
+        .into_iter()
+        .map(|m| serde_json::json!({ "month": m.month, "count": m.count }))
+        .collect();
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "months": months })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MonthQuery {
+    after: Option<String>,
+    limit: Option<u32>,
+}
+
+/// `GET /api/v1/libraries/{slug}/months/{month}?after=&limit=`: a page of one month, newest first.
+pub(crate) async fn month(
+    State(app): State<Arc<App>>,
+    Path((slug, month)): Path<(String, String)>,
+    Query(q): Query<MonthQuery>,
+) -> Result<Response, Failure> {
+    let page = blocking(&app, move |v| {
+        v.month(&slug, &month, q.after.as_deref(), q.limit.unwrap_or(200))
+    })
+    .await?;
+    let mut body = serde_json::json!({ "items": page.items, "more": page.next.is_some() });
+    if let Some(next) = page.next {
+        body["next"] = next.into();
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
+}
+
 #[derive(Deserialize)]
 pub(crate) struct TrashQuery {
     after: Option<String>,

@@ -78,6 +78,11 @@ pub struct Exif {
     /// Apple's content identifier: the same on a Live Photo's picture and its video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_identifier: Option<String>,
+    /// Of a video (from extractor 4): how far to turn the stored frames clockwise to show them
+    /// upright, 90, 180 or 270 degrees, from the video track's display matrix. Absent when no turn
+    /// is needed, or the matrix is not a plain quarter turn. A picture's turn is `orientation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -331,6 +336,35 @@ mod tests {
         sidecar.exif.content_identifier = None;
         let text = String::from_utf8(sidecar.to_bytes()).unwrap();
         assert!(!text.contains("content_identifier"), "{text}");
+    }
+
+    #[test]
+    fn a_rotation_is_written_last_in_exif_and_only_when_present() {
+        // Added to sidecar v1 with extractor 4: a new optional key, after every key
+        // written before it. If this test fails, the on-disk format changed.
+        let mut sidecar = sample();
+        sidecar.blobs[0].mime = "video/quicktime".into();
+        sidecar.exif.duration_ms = Some(2800);
+        sidecar.exif.content_identifier = Some("5A1B2C3D-0000-4000-8000-123456789ABC".into());
+        sidecar.exif.rotation = Some(90);
+        let text = String::from_utf8(sidecar.to_bytes()).unwrap();
+        assert!(
+            text.contains("    \"content_identifier\": \"5A1B2C3D-0000-4000-8000-123456789ABC\",\n    \"rotation\": 90\n  },"),
+            "{text}"
+        );
+        let SidecarFile::Asset(parsed) = SidecarFile::parse(text.as_bytes()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(parsed.exif.rotation, Some(90));
+        assert_eq!(parsed.to_bytes(), text.as_bytes());
+
+        sidecar.exif.rotation = None;
+        let without = String::from_utf8(sidecar.to_bytes()).unwrap();
+        assert!(!without.contains("rotation"), "{without}");
+        assert!(
+            without.contains("\"content_identifier\": \"5A1B2C3D-0000-4000-8000-123456789ABC\"\n  },"),
+            "{without}"
+        );
     }
 
     #[test]

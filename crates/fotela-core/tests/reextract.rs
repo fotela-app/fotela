@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 use fotela_core::VerifyOptions;
-use fotela_media::testkit::{JpegSpec, MovSpec, mov, photo_jpeg, picture_png};
+use fotela_media::testkit::{CLIP_ONE_SECOND, CLIP_QUARTERS_SIDEWAYS, JpegSpec, MovSpec, mov, photo_jpeg, picture_png};
 use fotela_protocol::{EXTRACTOR_VERSION, LocalDateTime, Op, SidecarFile};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -74,10 +74,10 @@ fn sizes(sb: &Sandbox) -> Vec<(Option<u32>, Option<u32>, u32)> {
 fn a_new_import_records_the_header_size_and_the_current_extractor() {
     let sb = Sandbox::new();
     small_library(&sb);
-    assert_eq!(EXTRACTOR_VERSION, 3);
+    assert_eq!(EXTRACTOR_VERSION, 4);
     assert_eq!(
         sizes(&sb),
-        vec![(Some(20), Some(10), 3), (Some(40), Some(30), 3), (Some(64), Some(48), 3)]
+        vec![(Some(20), Some(10), 4), (Some(40), Some(30), 4), (Some(64), Some(48), 4)]
     );
 }
 
@@ -113,7 +113,7 @@ fn reextract_fills_in_sizes_and_changes_nothing_else_about_a_sidecar() {
     assert_eq!((report.rewritten, report.size_filled, report.size_corrected), (3, 3, 0));
     assert_eq!(
         sizes(&sb),
-        vec![(Some(20), Some(10), 3), (Some(40), Some(30), 3), (Some(64), Some(48), 3)]
+        vec![(Some(20), Some(10), 4), (Some(40), Some(30), 4), (Some(64), Some(48), 4)]
     );
 
     // Taking width, height and extractor out again gives the old bytes back.
@@ -276,7 +276,7 @@ fn a_new_import_records_the_content_identifier_of_a_picture_and_of_a_video() {
     let sb = Sandbox::new();
     library_with_identifiers(&sb);
     let id = Some(IDENTIFIER.to_owned());
-    assert_eq!(identifiers(&sb), vec![(None, 3), (id.clone(), 3), (id, 3)]);
+    assert_eq!(identifiers(&sb), vec![(None, 4), (id.clone(), 4), (id, 4)]);
     // Different names, so the import did not pair them: two assets carry it.
     assert_eq!(sb.asset_ids().len(), 3);
     assert_eq!(sb.open().dump().unwrap().matches(IDENTIFIER).count(), 2);
@@ -309,7 +309,7 @@ fn reextract_from_version_2_adds_the_identifier_and_changes_nothing_else() {
     );
     assert!(report.held.is_empty() && report.unreadable.is_empty(), "{report:?}");
     let id = Some(IDENTIFIER.to_owned());
-    assert_eq!(identifiers(&sb), vec![(None, 3), (id.clone(), 3), (id, 3)]);
+    assert_eq!(identifiers(&sb), vec![(None, 4), (id.clone(), 4), (id, 4)]);
 
     // Taking the identifier and the version out again gives the old bytes back.
     for (rel, bytes) in read_all(&sb) {
@@ -348,7 +348,7 @@ fn a_version_1_sidecar_gets_its_size_and_its_identifier_in_one_run() {
     );
     assert!(report.held.is_empty(), "{report:?}");
     let id = Some(IDENTIFIER.to_owned());
-    assert_eq!(identifiers(&sb), vec![(None, 3), (id.clone(), 3), (id, 3)]);
+    assert_eq!(identifiers(&sb), vec![(None, 4), (id.clone(), 4), (id, 4)]);
     let sized = sizes(&sb).into_iter().filter(|(w, _, _)| w.is_some()).count();
     assert_eq!(sized, 2, "the two pictures have their size again");
 }
@@ -380,5 +380,104 @@ fn an_identifier_that_would_change_is_held_and_so_is_a_size_at_version_2() {
     assert_eq!(reasons, ["would change content_identifier", "would change width/height"]);
     for held in &report.held {
         assert_eq!(read_all(&sb)[&held.sidecar], before[&held.sidecar], "left byte for byte");
+    }
+}
+
+/// The rotation of each asset that has one, by original name, and every extractor version.
+fn rotations(sb: &Sandbox) -> (BTreeMap<String, u16>, Vec<u32>) {
+    let mut turned = BTreeMap::new();
+    let mut versions = Vec::new();
+    for (_, bytes) in read_all(sb) {
+        let SidecarFile::Asset(s) = SidecarFile::parse(&bytes).unwrap() else {
+            continue;
+        };
+        versions.push(s.extractor);
+        if let Some(r) = s.exif.rotation {
+            turned.insert(s.blobs[0].original_name.clone().unwrap_or_default(), r);
+        }
+    }
+    (turned, versions)
+}
+
+#[test]
+fn a_new_import_records_the_rotation_of_a_video_filmed_upright_and_of_no_other() {
+    let sb = Sandbox::new();
+    sb.write("sideways.mov", CLIP_QUARTERS_SIDEWAYS.bytes);
+    sb.write("flat.mp4", CLIP_ONE_SECOND.bytes);
+    sb.write(
+        "a.jpg",
+        &photo_jpeg(
+            &JpegSpec {
+                orientation: Some(6),
+                ..Default::default()
+            },
+            64,
+            48,
+        ),
+    );
+    sb.open().import("family", &sb.src()).unwrap();
+    let (turned, versions) = rotations(&sb);
+    assert_eq!(turned, BTreeMap::from([("sideways.mov".to_owned(), 270)]));
+    assert_eq!(versions, vec![4, 4, 4]);
+}
+
+#[test]
+fn reextract_from_version_3_adds_a_videos_rotation_and_changes_nothing_else() {
+    let sb = Sandbox::new();
+    sb.write("sideways.mov", CLIP_QUARTERS_SIDEWAYS.bytes);
+    sb.write("flat.mp4", CLIP_ONE_SECOND.bytes);
+    sb.write(
+        "a.jpg",
+        &photo_jpeg(
+            &JpegSpec {
+                orientation: Some(6),
+                ..Default::default()
+            },
+            64,
+            48,
+        ),
+    );
+    sb.open().import("family", &sb.src()).unwrap();
+    for rel in sb.sidecars() {
+        let path = assets_dir(&sb).join(&rel);
+        let SidecarFile::Asset(mut s) = SidecarFile::parse(&fs::read(&path).unwrap()).unwrap() else {
+            continue;
+        };
+        s.extractor = 3;
+        s.exif.rotation = None;
+        fs::write(&path, s.to_bytes()).unwrap();
+    }
+    sb.open().rebuild_index().unwrap();
+    let before = read_all(&sb);
+
+    let dry = sb.open().reextract("family", false).unwrap();
+    assert_eq!((dry.rewritten, dry.rotation_filled), (3, 1), "{dry:?}");
+    assert_eq!(read_all(&sb), before);
+
+    let report = sb.open().reextract("family", true).unwrap();
+    assert_eq!(
+        (
+            report.rewritten,
+            report.rotation_filled,
+            report.size_filled,
+            report.size_corrected,
+            report.identifier_filled
+        ),
+        (3, 1, 0, 0, 0),
+        "{report:?}"
+    );
+    assert!(report.held.is_empty() && report.unreadable.is_empty(), "{report:?}");
+    let (turned, versions) = rotations(&sb);
+    assert_eq!(turned, BTreeMap::from([("sideways.mov".to_owned(), 270)]));
+    assert_eq!(versions, vec![4, 4, 4]);
+
+    // Taking the rotation and the version out again gives the old bytes back.
+    for (rel, bytes) in read_all(&sb) {
+        let SidecarFile::Asset(mut s) = SidecarFile::parse(&bytes).unwrap() else {
+            unreachable!()
+        };
+        s.extractor = 3;
+        s.exif.rotation = None;
+        assert_eq!(s.to_bytes(), before[&rel], "{rel}");
     }
 }

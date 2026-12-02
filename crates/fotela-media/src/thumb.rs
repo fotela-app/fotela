@@ -93,6 +93,31 @@ pub fn thumbnail<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_e
     })
 }
 
+/// Width ÷ height of the picture once shown upright, rounded to 4 decimal
+/// places, or `None` when the stored size is not known (either side missing
+/// or 0).
+///
+/// `size` is the stored size, not turned. It follows the dispatch of
+/// [`thumbnail`]: a video is turned by its `rotation` (90 or 270 swap the
+/// sides) and never by `orientation`; every other type is turned by
+/// `orientation` (5 to 8 swap the sides) and never by `rotation`. HEIC is
+/// turned by its decoder from the file's own structure, which on every file
+/// checked agreed with the EXIF orientation.
+pub fn shown_aspect(mime: &str, size: Option<(u32, u32)>, orientation: Option<u32>, rotation: Option<u32>) -> Option<f64> {
+    let (width, height) = size?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let swapped = if mime.starts_with("video/") {
+        matches!(rotation, Some(90 | 270))
+    } else {
+        matches!(orientation, Some(5..=8))
+    };
+    let (width, height) = if swapped { (height, width) } else { (width, height) };
+    let aspect = f64::from(width) / f64::from(height);
+    Some((aspect * 10000.0).round() / 10000.0)
+}
+
 /// What [`thumbnail`] makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thumbnail {
@@ -250,6 +275,126 @@ mod tests {
                 .jpeg,
         );
         assert_eq!((thumb.width(), thumb.height()), (400, 200));
+    }
+
+    fn thumb_aspect(jpeg: &[u8]) -> f64 {
+        let t = decode(jpeg);
+        f64::from(t.width()) / f64::from(t.height())
+    }
+
+    fn assert_agrees(shown: Option<f64>, jpeg: &[u8], tolerance: f64, what: &str) {
+        let shown = shown.unwrap();
+        let made = thumb_aspect(jpeg);
+        assert!(
+            (made - shown).abs() / shown <= tolerance,
+            "{what}: thumbnail {made}, shown_aspect {shown}"
+        );
+    }
+
+    #[test]
+    fn shown_aspect_turns_a_picture_by_orientation_and_a_video_by_rotation() {
+        let jpeg = |o| shown_aspect("image/jpeg", Some((400, 200)), o, None);
+        assert_eq!(jpeg(Some(6)), Some(0.5));
+        assert_eq!(jpeg(Some(1)), Some(2.0));
+        assert_eq!(jpeg(None), Some(2.0));
+        let video = |o, r| shown_aspect("video/quicktime", Some((96, 64)), o, r);
+        assert_eq!(video(None, Some(90)), Some(0.6667));
+        assert_eq!(video(None, Some(180)), Some(1.5));
+        assert_eq!(video(Some(6), None), Some(1.5));
+        assert_eq!(shown_aspect("image/jpeg", None, Some(1), None), None);
+        assert_eq!(shown_aspect("image/jpeg", Some((0, 200)), None, None), None);
+        assert_eq!(shown_aspect("image/jpeg", Some((400, 0)), None, None), None);
+    }
+
+    #[test]
+    fn shown_aspect_agrees_with_a_jpeg_thumbnail_for_every_orientation() {
+        for orientation in 1..=8u32 {
+            let bytes = crate::testkit::photo_jpeg(
+                &crate::testkit::JpegSpec {
+                    orientation: Some(orientation as u16),
+                    ..Default::default()
+                },
+                400,
+                200,
+            );
+            let made = thumbnail(Cursor::new(bytes), "image/jpeg", turned(orientation), 100).unwrap();
+            let shown = shown_aspect("image/jpeg", Some((400, 200)), Some(orientation), None);
+            assert_agrees(shown, &made.jpeg, 0.01, &format!("orientation {orientation}"));
+        }
+    }
+
+    #[test]
+    fn shown_aspect_agrees_with_a_png_thumbnail() {
+        let bytes = crate::testkit::picture_png(b"", 300, 120);
+        let made = thumbnail(Cursor::new(bytes), "image/png", Stored::default(), 100).unwrap();
+        let shown = shown_aspect("image/png", Some((300, 120)), None, None);
+        assert_agrees(shown, &made.jpeg, 0.01, "png");
+    }
+
+    #[test]
+    fn shown_aspect_agrees_with_a_sideways_video_thumbnail_for_each_decoder() {
+        let decoders: Vec<_> = crate::video::video_decoder().into_iter().collect();
+        if decoders.is_empty() {
+            println!("no working video decoder: NOT TESTED");
+            assert!(
+                !std::env::var("FOTELA_TEST_VIDEO").unwrap_or_default().contains("=works"),
+                "FOTELA_TEST_VIDEO says a decoder works, but none was found"
+            );
+        }
+        for decoder in decoders {
+            println!("tested with {}", decoder.describe());
+            let clip = crate::testkit::CLIP_QUARTERS_SIDEWAYS;
+            let stored = Stored {
+                size: Some((96, 64)),
+                duration_ms: clip.duration_ms,
+                ..Default::default()
+            };
+            let made = thumbnail(Cursor::new(clip.bytes), clip.mime, stored, 256).unwrap();
+            let shown = shown_aspect(clip.mime, stored.size, None, Some(270));
+            assert_agrees(shown, &made.jpeg, 0.01, &decoder.describe());
+        }
+    }
+
+    #[test]
+    fn shown_aspect_agrees_with_a_heic_thumbnail_when_a_decoder_works() {
+        let Some(decoder) = crate::heif::heif_decoder() else {
+            println!("no working HEIC decoder installed: NOT TESTED");
+            return;
+        };
+        println!("tested with {}", decoder.describe());
+        let known = include_bytes!("../assets/tiled-rotated.heic");
+        let stored = Stored {
+            orientation: Some(6),
+            size: Some((1100, 700)),
+            ..Default::default()
+        };
+        let made = thumbnail(Cursor::new(&known[..]), "image/heic", stored, 256).unwrap();
+        let shown = shown_aspect("image/heic", stored.size, stored.orientation, None);
+        assert_agrees(shown, &made.jpeg, 0.01, "heic");
+    }
+
+    #[test]
+    fn shown_aspect_agrees_with_a_dng_thumbnail_when_the_raw_helper_works() {
+        let Some(helper) = crate::raw::raw_helper() else {
+            println!("no RAW helper found: NOT TESTED");
+            return;
+        };
+        println!("exercised with {}", helper.describe());
+        for orientation in [1u32, 3, 6, 8] {
+            let bytes = crate::testkit::raw_dng(&crate::testkit::JpegSpec {
+                orientation: Some(orientation as u16),
+                ..Default::default()
+            });
+            let stored = Stored {
+                orientation: Some(orientation),
+                size: Some(crate::testkit::RAW_DNG_FULL),
+                ..Default::default()
+            };
+            let made = thumbnail(Cursor::new(bytes), "image/x-adobe-dng", stored, 256).unwrap();
+            let shown = shown_aspect("image/x-adobe-dng", stored.size, stored.orientation, None);
+            // The developed picture is the default crop, smaller than the stored sensor size.
+            assert_agrees(shown, &made.jpeg, 0.07, &format!("orientation {orientation}"));
+        }
     }
 
     #[test]

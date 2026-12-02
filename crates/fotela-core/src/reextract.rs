@@ -56,6 +56,8 @@ pub struct ReextractReport {
     pub size_corrected: u64,
     /// Of those: gained Apple's content identifier.
     pub identifier_filled: u64,
+    /// Of those: a video that gained its rotation.
+    pub rotation_filled: u64,
     /// Would have changed in a way this version is not meant to change.
     pub held: Vec<Held>,
     /// The original or the sidecar could not be read, or the original no
@@ -69,6 +71,8 @@ pub struct ReextractReport {
 /// * from 1 (what version 2 brought): width and height, and only to a value
 ///   (never from one to none);
 /// * from 1 or 2 (what version 3 brought): the content identifier, and only
+///   from none to a value;
+/// * from 1, 2 or 3 (what version 4 brought): a video's rotation, and only
 ///   from none to a value.
 fn may_change(from: u32, old: &Exif, new: &Exif) -> std::result::Result<(), Vec<&'static str>> {
     let mut a = old.clone();
@@ -87,6 +91,10 @@ fn may_change(from: u32, old: &Exif, new: &Exif) -> std::result::Result<(), Vec<
         changed.push("content_identifier");
     }
     (a.content_identifier, b.content_identifier) = (None, None);
+    if old.rotation.is_some() && old.rotation != new.rotation {
+        changed.push("rotation");
+    }
+    (a.rotation, b.rotation) = (None, None);
     if a.captured_local != b.captured_local {
         changed.push("captured_local");
     }
@@ -257,6 +265,9 @@ impl Instance {
             if sidecar.exif.content_identifier.is_none() && exif.content_identifier.is_some() {
                 report.identifier_filled += 1;
             }
+            if sidecar.exif.rotation.is_none() && exif.rotation.is_some() {
+                report.rotation_filled += 1;
+            }
             if !apply {
                 continue;
             }
@@ -365,5 +376,35 @@ mod tests {
             ..a.clone()
         };
         assert_eq!(may_change(2, &old, &turned), Err(vec!["orientation"]));
+    }
+
+    #[test]
+    fn from_version_3_only_a_rotation_may_appear() {
+        let clip = Exif {
+            width: Some(1920),
+            height: Some(1080),
+            duration_ms: Some(2500),
+            ..Default::default()
+        };
+        let turned = |degrees: u16| Exif {
+            rotation: Some(degrees),
+            ..clip.clone()
+        };
+        for from in [1, 2, 3] {
+            assert_eq!(may_change(from, &clip, &clip), Ok(()), "from {from}");
+            assert_eq!(may_change(from, &clip, &turned(90)), Ok(()), "from {from}");
+            assert_eq!(may_change(from, &turned(90), &turned(90)), Ok(()), "from {from}");
+            assert_eq!(may_change(from, &turned(90), &clip), Err(vec!["rotation"]), "from {from}");
+            assert_eq!(
+                may_change(from, &turned(90), &turned(270)),
+                Err(vec!["rotation"]),
+                "from {from}"
+            );
+        }
+        let longer = Exif {
+            duration_ms: Some(2600),
+            ..turned(90)
+        };
+        assert_eq!(may_change(3, &clip, &longer), Err(vec!["duration_ms"]));
     }
 }

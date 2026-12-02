@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Item } from "../../api/shapes";
-import { groupByMonth, typeLabel } from "./groups";
+import { formatDayHeading } from "../../i18n";
+import { groupByDay, typeLabel } from "./groups";
 
 const item = (id: string, captured?: string, mime = "image/jpeg"): Item => ({
   id,
@@ -10,51 +11,61 @@ const item = (id: string, captured?: string, mime = "image/jpeg"): Item => ({
   ...(captured === undefined ? {} : { captured }),
 });
 
-describe("grouping by month", () => {
-  it("starts a new group whenever the month differs from the one before, so a month can come twice", () => {
-    const groups = groupByMonth(
+describe("grouping by day", () => {
+  const shaped = (id: string, captured: string, aspect?: number): Item => ({ ...item(id, captured), ...(aspect === undefined ? {} : { aspect }) });
+
+  it("splits the items by local date, in the order given, with the proportions of each", () => {
+    const days = groupByDay(
       [
-        item("a", "2024-03-02T10:00:00"),
-        item("b", "2024-03-01T10:00:00"),
-        item("c", "2024-02-28T10:00:00"),
-        item("d", "2024-03-05T10:00:00"),
+        shaped("a", "2024-03-02T22:00:00", 1.5),
+        shaped("b", "2024-03-02T08:00:00"),
+        shaped("c", "2024-03-01T23:59:59", 0.75),
       ],
       false,
     );
-    expect(groups.map((g) => [g.month, g.items.map((i) => i.id)])).toEqual([
-      ["2024-03", ["a", "b"]],
-      ["2024-02", ["c"]],
-      ["2024-03", ["d"]],
+    expect(days.map((day) => [day.key, day.pieces])).toEqual([
+      ["2024-03-02", [{ id: "a", aspect: 1.5 }, { id: "b" }]],
+      ["2024-03-01", [{ id: "c", aspect: 0.75 }]],
+    ]);
+    expect(days.map((day) => day.label)).toEqual([
+      formatDayHeading("2024-03-02T22:00:00", false),
+      formatDayHeading("2024-03-01T23:59:59", false),
     ]);
   });
 
-  it("makes one group without a month of undated items", () => {
-    const groups = groupByMonth([item("a"), item("b", "2024-03-02T10:00:00")], true);
-    expect(groups).toHaveLength(1);
-    expect(groups[0]?.month).toBeNull();
-    expect(groups[0]?.items.map((i) => i.id)).toEqual(["a", "b"]);
-  });
-
-  it("keeps the key of a month when another month arrives above it, and gives a month that comes twice two keys", () => {
-    const march = [item("a", "2024-03-02T10:00:00"), item("b", "2024-02-28T10:00:00"), item("c", "2024-03-05T10:00:00")];
-    const before = groupByMonth(march, false).map((g) => g.key);
-    expect(new Set(before).size).toBe(3);
-    const after = groupByMonth([item("x", "2024-04-01T10:00:00"), ...march], false).map((g) => g.key);
-    expect(after.slice(1)).toEqual(before);
-  });
-
-  it("makes no group of no items", () => {
-    expect(groupByMonth([], false)).toEqual([]);
-    expect(groupByMonth([], true)).toEqual([]);
-  });
-
-  it("puts an item without a usable time in a group without a month", () => {
-    const groups = groupByMonth([item("a", "2024-03-02T10:00:00"), item("b"), item("c", "garbage"), item("d", "2024-03-02T10:00:00")], false);
-    expect(groups.map((g) => [g.month, g.items.map((i) => i.id)])).toEqual([
-      ["2024-03", ["a"]],
-      [null, ["b", "c"]],
-      ["2024-03", ["d"]],
+  it("names the year on the first day of each month only when asked", () => {
+    const items = [shaped("a", "2024-03-02T10:00:00"), shaped("b", "2024-03-01T10:00:00"), shaped("c", "2024-02-28T10:00:00")];
+    const withYear = groupByDay(items, true).map((day) => day.label);
+    expect(withYear).toEqual([
+      formatDayHeading("2024-03-02T10:00:00", true),
+      formatDayHeading("2024-03-01T10:00:00", false),
+      formatDayHeading("2024-02-28T10:00:00", true),
     ]);
+    expect(withYear[0]).toContain("2024");
+    expect(withYear[1]).not.toContain("2024");
+    expect(groupByDay(items, false).map((day) => day.label)).toEqual([
+      formatDayHeading("2024-03-02T10:00:00", false),
+      formatDayHeading("2024-03-01T10:00:00", false),
+      formatDayHeading("2024-02-28T10:00:00", false),
+    ]);
+  });
+
+  it("makes one day of a local date whose photos were taken in different zones", () => {
+    // Taken in Tokyo and in New York: the server keeps the local date together, whatever the instants were.
+    const days = groupByDay([shaped("tokyo", "2024-11-01T00:10:00"), shaped("york", "2024-11-01T00:05:00"), shaped("old", "2024-10-31T23:30:00")], false);
+    expect(days.map((day) => [day.key, day.pieces.map((piece) => piece.id)])).toEqual([
+      ["2024-11-01", ["tokyo", "york"]],
+      ["2024-10-31", ["old"]],
+    ]);
+  });
+
+  it("gives a date that comes again a key of its own", () => {
+    const days = groupByDay([shaped("a", "2024-03-02T10:00:00"), shaped("b", "2024-03-01T10:00:00"), shaped("c", "2024-03-02T09:00:00")], false);
+    expect(days.map((day) => day.key)).toEqual(["2024-03-02", "2024-03-01", "2024-03-02#1"]);
+  });
+
+  it("makes no day of no items", () => {
+    expect(groupByDay([], true)).toEqual([]);
   });
 });
 
