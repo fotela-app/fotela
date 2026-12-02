@@ -18,8 +18,8 @@ The server SHALL return the albums of a library, each with its name, its cover a
 - **THEN** it is listed with a count of zero and no cover, and asking for its timeline answers an empty page, not 404
 
 #### Scenario: A cover that is no longer in the album
-- **WHEN** the cover asset is removed from the album
-- **THEN** the list shows the album with no cover until a new one is set, and the request succeeds
+- **WHEN** the album's first asset, its cover, is removed from the album
+- **THEN** the list shows the next first asset as the cover, and no cover once the album is empty
 
 ### Requirement: An album belongs to its library, not to the account that made it
 Every account that may write a library SHALL be able to read and change every album in that library, whichever account created it, and the journal SHALL record which account sent each change.
@@ -79,7 +79,7 @@ An album SHALL carry a switch, shared or not, and a list of accounts it is shown
 
 #### Scenario: A change through an album grant
 - **WHEN** that account sends an album change or trashes one of the album's assets
-- **THEN** the answer is 403 and nothing is written
+- **THEN** the answer is 404, as for a library that does not exist, and nothing is written
 
 #### Scenario: An asset taken out of the album
 - **WHEN** a member removes an asset from the shared album
@@ -106,7 +106,11 @@ An account that may read an asset, through the library or through an album shown
 
 #### Scenario: A HEIC original
 - **WHEN** a HEIC asset is saved with the default action, and then with the copy
-- **THEN** the first file is the HEIC original unchanged, and the second is a JPEG that the page named as a copy before it was saved
+- **THEN** the first file is the HEIC original unchanged, and the second is a full-size, upright JPEG that the page named as a copy before it was saved
+
+#### Scenario: No copy where none is needed
+- **WHEN** the asset is a JPEG or a video, or a HEIC with no decoder present
+- **THEN** the asset's detail says no copy can be made, the page offers none, and asking for one answers 404
 
 ### Requirement: An album can be taken whole by an account that may read it
 An account that may read an album, as a member of the library or because the album is shown to it, SHALL be able to take the whole album in one action, and what it gets SHALL be the originals of every asset in the album, whichever account added them (D23 S3).
@@ -125,3 +129,40 @@ The list of albums, an album's timeline, the counts and the covers SHALL be the 
 #### Scenario: Comparing two accounts
 - **WHEN** two accounts that may read one library ask for its albums and for one album
 - **THEN** the answers name the same albums, the same counts and the same covers in the same order
+
+### Requirement: Sharing an album is recorded in the journal
+Switching an album's sharing on or off, naming an account on it and removing one SHALL each be a journal operation (`album.share`, `album.grant`, `album.revoke`) sent by an account that may write the library, naming that account as the actor; a grant SHALL name an existing, enabled account and the level `reader`; and deleting the album SHALL remove every grant on it.
+
+#### Scenario: A grant to an unknown account
+- **WHEN** a writer names on an album an account id that no enabled account has
+- **THEN** the answer is 400 and nothing is written
+
+#### Scenario: Another level
+- **WHEN** a writer sends `album.grant` with a level other than `reader`
+- **THEN** the answer is 400 and nothing is written
+
+#### Scenario: An album id used again
+- **WHEN** a shared album is deleted and an album with the same id is created later
+- **THEN** the new album is shown to no account until a writer shares it again
+
+#### Scenario: The index rebuilt
+- **WHEN** the index is deleted and rebuilt
+- **THEN** every album's switch, named accounts and last change are as they were
+
+### Requirement: An account sees what is shared with it
+An account SHALL be able to list the albums shown to it, across libraries, without learning anything else of the libraries that hold them; and an account that may write a library SHALL be able to choose, by name, the accounts to show an album to.
+
+#### Scenario: Shared with me
+- **WHEN** two albums of two libraries are shown to an account, and a third has sharing switched off
+- **THEN** its list of albums shared with it holds the first two, each with its title, count and cover, and nothing about the libraries
+
+#### Scenario: Choosing people
+- **WHEN** a writer opens an album's sharing
+- **THEN** it can choose among the names of the other enabled accounts, and no login, role or grant of theirs is sent to it
+
+### Requirement: Members see who changed an album
+The albums a member lists SHALL say whether each is shared, with whom by name, and who changed it last and when.
+
+#### Scenario: A rename by another writer
+- **WHEN** one writer renames an album another writer made
+- **THEN** both see the album as last changed by the first writer, at the time of the rename
