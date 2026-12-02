@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const TTL_MS: u64 = 600;
+// Short, but not so short that a busy CI machine misses a heartbeat: at 600 ms a
+// hosted macOS runner took 305 ms where a third of the lifetime was allowed.
+const TTL_MS: u64 = 2000;
 const TTL: Duration = Duration::from_millis(TTL_MS);
 
 struct Nfs {

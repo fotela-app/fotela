@@ -175,17 +175,20 @@ enum Command {
     Repair(RepairArgs),
     /// Show what is in the data directory.
     Status,
-    /// Browse the libraries in a web browser on this computer.
+    /// Browse the libraries in a web browser, and take uploads from devices.
     ///
-    /// Listens on 127.0.0.1 only: it is not reachable from other machines.
-    /// Once an account exists (created on the page, or with `fotela account
-    /// create`), everyone logs in and sees the libraries granted to them. It
-    /// is the one process using the data directory while it runs: it repairs
-    /// at start what any writing command would, and every other command,
-    /// verify and status included, refuses to start; stop it with Ctrl-C
-    /// first. It writes the journal (what a person decides in the page),
-    /// thumbnails under derived/, what it imports from watched folders, and
-    /// the accounts.
+    /// Listens on 127.0.0.1 unless --listen names another address; reachable
+    /// from other devices, it needs an account and every name it is reached
+    /// by (--origin). Once an account exists (created on the page, or with
+    /// `fotela account create`), everyone logs in and sees the libraries
+    /// granted to them. It is the one process using the data directory while
+    /// it runs: it repairs at start what any writing command would, and every
+    /// other command, verify and status included, refuses to start; stop it
+    /// with Ctrl-C first. It writes the journal (what a person decides in the
+    /// page), thumbnails under derived/, what it imports from watched folders
+    /// and from uploads, the accounts and devices, and lock state; with
+    /// --empty-trash, what emptying the trash removes; and, where a backup is
+    /// set up, the backup folder (through restic) and backup.json.
     Serve {
         /// Port to listen on, on this computer only; 0 picks a free one. Default 8470.
         #[arg(long, conflicts_with = "listen")]

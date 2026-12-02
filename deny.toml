@@ -21,7 +21,7 @@ confidence-threshold = 0.9
 
 # axum's router. "MIT AND BSD-3-Clause": permissive, attribution only. Allowed
 # for this one crate rather than for everything, so that the next BSD-licensed
-# dependency is still looked at.
+# dependency is still looked at. Accepted by the user on 2026-12-01.
 [[licenses.exceptions]]
 crate = "matchit"
 allow = ["BSD-3-Clause"]

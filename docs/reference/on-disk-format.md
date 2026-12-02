@@ -222,7 +222,7 @@ meta/<slug>/journal/
 | Field | Meaning |
 |---|---|
 | `seq` | Increases monotonically within the library, starts at 1, is assigned by the server, and has no gaps |
-| `actor` | `user:<id>`, `system:gc`, `migrate:immich` and so on |
+| `actor` | Who made it: `user:<account_id>`, `web`, `user:local`, `cli`, `scan`, `takeout`, `time-zone`, `trash`, `recovery`; a migration will add its own (`migrate:immich`). Free text |
 | `op_id` | An idempotency id (a ULID) made by the client. An `op_id` is appended at most once |
 | `op` / `args` | See the table below |
 

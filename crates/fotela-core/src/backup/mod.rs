@@ -312,7 +312,9 @@ impl Target {
 
 fn newest(tool_dir: Option<&Path>, instance: &InstanceId, doc: &BackupDoc) -> Result<Option<Newest>> {
     let tool = BackupTool::find(tool_dir).ok_or_else(no_restic)?;
-    let repo = Repo::new(tool, Path::new(&doc.dir), doc.password.as_deref());
+    // A look writes nothing: `serve` looks when it starts, and the folder may
+    // be read-only or about to be used by a backup.
+    let repo = Repo::new(tool, Path::new(&doc.dir), doc.password.as_deref()).look_only();
     let id = repo.id().map_err(|e| tool_error(&doc.dir, e))?;
     if id != doc.repo_id {
         return Err(Error::Environment(format!(
