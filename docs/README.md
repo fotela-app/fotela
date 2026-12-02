@@ -74,3 +74,4 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [2026-11-29-lockless-filesystems-review-v2.md](plans/2026-11-29-lockless-filesystems-review-v2.md): the review of its second draft.
 - [2026-11-30-immich-feature-and-release-survey.md](plans/2026-11-30-immich-feature-and-release-survey.md): what Immich users ask for, what fotela must have, and a release plan.
 - [2026-11-30-release-workflow-plan.md](plans/2026-11-30-release-workflow-plan.md): how releases are built and checked on GitHub's runners.
+- [2026-12-02-sharing-must-haves.md](plans/2026-12-02-sharing-must-haves.md): what iCloud Shared Albums, Google Photos and Immich each get wrong about sharing, and the six must-haves that follow (plan §3.6, D23).

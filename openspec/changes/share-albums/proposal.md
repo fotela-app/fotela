@@ -17,6 +17,8 @@ The other half of B1 is faces (plan P4, `face-clustering`), which needs the same
 - **Deleting another person's asset goes to the shared trash**, and the journal records who did it. A person can always see what they uploaded (the existing `sources` line does that); they cannot always delete it without an admin.
 - **More than one writer per library.** Today a library has one owner (`accounts-and-auth`, design §27); the grant levels are owner, write, read. Add: any number of accounts may hold `write` and may hand it on to another account if the owner allows delegation. The owner stays one account and is the only one who may delete the library.
 
+D23 (2026-12-02, `docs/plans/2026-12-02-sharing-must-haves.md`) makes this change the home of two must-haves: **S1**, the album owns the photo (an album belongs to the library, every writer may change it, deleting another person's upload goes to the shared trash and the journal names who), and **S4**, access is a level per person rather than a switch per album (each account holds its own grant, adding is always explicit, removal takes effect at once, and a level is not handed on unless the owner allows). Both must hold before daily use by the family (plan D21 tier two), not only before public promotion. The requirements are in `specs/albums/spec.md`.
+
 - **The page**: the albums list, the album screen and "add to album" in a selection exist (`web-organise`); left here: the album's own cover choice, and showing who changed an album. Only what works appears; nothing is a disabled button (design §32).
 
 Out of scope:

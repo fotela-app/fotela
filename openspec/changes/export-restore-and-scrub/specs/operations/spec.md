@@ -34,6 +34,17 @@ A binary older than the data directory's newest writer SHALL either work without
 - **WHEN** an older binary opens a library whose sidecars a newer extractor wrote
 - **THEN** it leaves them unchanged
 
+### Requirement: An album leaves whole
+An export SHALL be able to take one album, and what it takes SHALL include the assets of every account that added to it, not only one account's, and SHALL be arranged in the folder by album (D23 S3).
+
+#### Scenario: An album with two contributors
+- **WHEN** an album holding assets from two accounts is exported
+- **THEN** every asset of the album is in the export, and the album is one readable grouping, not a flat pile
+
+#### Scenario: A shared album read from the album
+- **WHEN** a person who is not the account that made the album opens the export
+- **THEN** the album and its assets are complete, with no reference to an account that would refuse them
+
 ### Requirement: fotela contacts nobody on its own
 No command SHALL open a network connection the user did not ask for.
 

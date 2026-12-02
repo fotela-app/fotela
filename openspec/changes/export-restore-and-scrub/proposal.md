@@ -10,7 +10,7 @@ Plan P6 (ongoing): `verify`, `export`, `restore`, a scheduled scrub, upgrade and
 
 ## What Changes
 
-- `fotela export <dir> --library <slug>`: a plain folder tree anyone can use without fotela (originals by date, plus what a person decided as readable files); from an encrypted instance too.
+- `fotela export <dir> --library <slug>`: a plain folder tree anyone can use without fotela (originals by date, plus what a person decided as readable files); from an encrypted instance too. An export can also take one album whole, with what every account contributed to it (plan D23 S3, 2026-12-02): "Save all" and Takeout both drop other people's photos, and saving an album one photo at a time is the second most repeated complaint about iCloud Shared Albums.
 - Scheduled scrub: `verify --full` in slices on a timer inside `serve`, with findings kept and shown; missing or changed originals raise an alert (plan risk 17).
 - Scheduled backup push and backup verify.
 - Upgrade and rollback: what a newer binary may do to a data directory, and that an older binary refuses or still works (sidecars keep unknown keys; the index is rebuilt on `SCHEMA_VERSION` change).

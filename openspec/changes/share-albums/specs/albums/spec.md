@@ -51,6 +51,17 @@ A library SHALL accept any number of accounts holding the write level, and an ac
 - **WHEN** the owner removes the write grant from an account
 - **THEN** that account can no longer change the library or its albums, and its next read of them answers 404 for the library
 
+### Requirement: Access is a level per person, not a switch per album
+Every account SHALL hold its own level on the library, `read` or `write`; a level SHALL be granted explicitly and SHALL never follow from another grant; removal SHALL take effect on the next request, including through a link already held; and holding `write` SHALL NOT let an account grant it to anybody else unless the owner allows delegation.
+
+#### Scenario: A reader, a writer and a removee
+- **WHEN** three accounts hold `read`, `write` and `read` on one library, and the writer's grant is then removed
+- **THEN** the reader lists and opens albums but cannot change them, the writer could change them before removal and cannot after, and each refused request answers 403
+
+#### Scenario: Handing a level on
+- **WHEN** an account holding `write` tries to grant `write` to another account while the owner allows no delegation
+- **THEN** the answer is 403, and the owner sees no new grant
+
 ### Requirement: Two accounts see the same shared library
 The list of albums, an album's timeline, the counts and the covers SHALL be the same for every account that may read the library, apart from what the account is not granted.
 

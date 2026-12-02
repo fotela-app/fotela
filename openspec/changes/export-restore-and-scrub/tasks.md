@@ -4,7 +4,7 @@ Coarse on purpose: the groups are the shape of the work, and are split into brie
 
 ## 1. Export
 
-- [ ] 1.1 `export` for both modes; the no-fotela check
+- [ ] 1.1 `export` for both modes; the no-fotela check; one album taken whole with every contributor's assets in it (plan D23 S3)
 
 ## 2. Scrub and schedule
 
