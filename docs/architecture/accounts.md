@@ -73,7 +73,7 @@ Every route, together with what it needs, is written in one table in `serve.rs` 
 
 - No session: 401. A member who asks for a library that has no grant for him, or for an asset in such a library: **404, the same answer as "does not exist at all"** (the same status, body and response headers), and it is given before a decoder permit is taken and before any file is opened. Not enough access: 403. A member who touches an administrator's route: 403. `asset.purge` is still refused for everyone.
 - The addresses of `/t/`, `/o/` and `/api/v1/assets/` do not hold the library: the guard first asks `Viewer::library_of` (it reads only the index, follows the alias of a merge, and is the same resolution that the handler uses). For a `{slug}` route the guard decodes the path parameter as the handler's own `Path` does, so the guard and the handler see the same library.
-- A method that is not in the table falls to axum's 405, and a path that matches nothing falls to 404.
+- A method that is not in the table is 405 and a path that matches nothing is 404, answered by `no_method` and `no_route` in `serve.rs` (`method_not_allowed_fallback` and `fallback`, both inside the guard) with `{"error", "code"}` like every other error. They are not routes and are not in the table.
 
 ### 27.4 Sessions, login and guessing passwords
 

@@ -25,7 +25,7 @@ use crate::origin::Origin;
 use crate::range::{self, Range};
 use crate::upload;
 use axum::body::{Body, Bytes};
-use axum::extract::{MatchedPath, Path, Query, Request, State};
+use axum::extract::{MatchedPath, Request, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -180,6 +180,7 @@ pub(crate) mod code {
             404 => "not_found",
             409 => "conflict",
             410 => "start_over",
+            405 => "method_not_allowed",
             411 => "length_required",
             413 => "too_large",
             415 => "not_json",
@@ -189,6 +190,48 @@ pub(crate) mod code {
             _ => "server_error",
         }
     }
+}
+
+/// `axum::extract::Query`, refusing as every other error does (`{"error", "code"}`) rather than
+/// with axum's plain text.
+pub(crate) struct Query<T>(pub(crate) T);
+
+impl<T: serde::de::DeserializeOwned, S: Send + Sync> axum::extract::FromRequestParts<S> for Query<T> {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, state: &S) -> Result<Self, Failure> {
+        match axum::extract::Query::<T>::from_request_parts(parts, state).await {
+            Ok(axum::extract::Query(value)) => Ok(Query(value)),
+            Err(rejection) => Err(Failure(StatusCode::BAD_REQUEST, rejection.body_text().into())),
+        }
+    }
+}
+
+/// `axum::extract::Path`, refusing as every other error does.
+pub(crate) struct Path<T>(pub(crate) T);
+
+impl<T: serde::de::DeserializeOwned + Send, S: Send + Sync> axum::extract::FromRequestParts<S> for Path<T> {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, state: &S) -> Result<Self, Failure> {
+        match axum::extract::Path::<T>::from_request_parts(parts, state).await {
+            Ok(axum::extract::Path(value)) => Ok(Path(value)),
+            Err(rejection) => Err(Failure(rejection.status(), rejection.body_text().into())),
+        }
+    }
+}
+
+/// A path no route has: the same 404 as anything else not found.
+async fn no_route() -> Failure {
+    Failure(StatusCode::NOT_FOUND, "not found".into())
+}
+
+/// A route asked with a method it does not take.
+async fn no_method() -> Failure {
+    Failure(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "this address does not take that method".into(),
+    )
 }
 
 impl IntoResponse for Failure {
@@ -272,7 +315,10 @@ async fn supported() -> Response {
         Json(serde_json::json!({
             "versions": [1],
             "limits": { "timeline": max, "changes": max },
-            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections"],
+            // A word per set of routes a client may look for; only ever added. `sharing`: the albums
+            // shown outside their library (`/api/v1/shared`, `/api/v1/people`, `/api/v1/albums/…`,
+            // `album.share|grant|revoke`); `archive`: an album as a ZIP; `jpeg`: the JPEG copy.
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg"],
         })),
     )
         .into_response()
@@ -1113,6 +1159,9 @@ fn router(app: Arc<App>) -> Router {
         .into_iter()
         // Two entries for one path with different methods become one route.
         .fold(Router::new(), |router, (route, handler)| router.route(route.path, handler))
+        // Before the guard, so that it sees these too; they answer as every other error does.
+        .fallback(no_route)
+        .method_not_allowed_fallback(no_method)
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -1348,10 +1397,56 @@ pub(crate) mod tests {
     use fotela_core::Env;
     use fotela_media::testkit::{JpegSpec, photo_jpeg};
     use fotela_protocol::{Account, AccountId, Device, DeviceId, Grant, Level, Role, Timestamp};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::io::Write as _;
     use std::net::{Ipv4Addr, TcpStream};
     use std::path::{Path as FsPath, PathBuf};
+
+    /// The routes the app contract promises: `/api/v1`, and the pictures and originals.
+    fn promised(path: &str) -> bool {
+        path.starts_with("/api/v1") || path.starts_with("/t/") || path.starts_with("/o/")
+    }
+
+    /// Every `METHOD /path` written in backticks in the app contract, the path cut at `?` or `[`.
+    /// `HEAD` is answered by a `GET` route, so it is read as `GET`.
+    fn routes_in_the_contract() -> BTreeSet<(String, String)> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/reference/app-contract.md");
+        let text = std::fs::read_to_string(path).unwrap();
+        let methods = ["GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS", "PUT"];
+        let mut found = BTreeSet::new();
+        for (n, piece) in text.split('`').enumerate() {
+            if n % 2 == 0 {
+                continue;
+            }
+            let Some((method, rest)) = piece.split_once(' ') else {
+                continue;
+            };
+            if !methods.contains(&method) || !rest.starts_with('/') {
+                continue;
+            }
+            let path = rest.split(['?', '[']).next().unwrap();
+            let method = if method == "HEAD" { "GET" } else { method };
+            found.insert((method.to_owned(), path.to_owned()));
+        }
+        found
+    }
+
+    #[test]
+    fn the_app_contract_names_every_promised_route_and_no_other() {
+        let table: BTreeSet<(String, String)> = routes()
+            .into_iter()
+            .filter(|r| promised(r.path))
+            .map(|r| (r.method.to_owned(), r.path.to_owned()))
+            .collect();
+        let written: BTreeSet<_> = routes_in_the_contract().into_iter().filter(|(_, p)| promised(p)).collect();
+        let missing: Vec<_> = table.difference(&written).collect();
+        assert!(missing.is_empty(), "routes the contract does not name: {missing:?}");
+        let unknown: Vec<_> = written.difference(&table).collect();
+        assert!(
+            unknown.is_empty(),
+            "routes the contract names that the server does not have: {unknown:?}"
+        );
+    }
 
     #[test]
     fn every_error_code_is_one_lower_case_word_and_names_one_case() {
@@ -1369,7 +1464,7 @@ pub(crate) mod tests {
             code::SKIPPED,
             code::NO_BACKUP_TOOL,
         ];
-        let statuses = [400, 401, 403, 404, 409, 410, 411, 413, 415, 429, 500, 503, 507];
+        let statuses = [400, 401, 403, 404, 405, 409, 410, 411, 413, 415, 429, 500, 503, 507];
         let of_status = statuses.map(|s| code::of_status(StatusCode::from_u16(s).unwrap()));
         let all: Vec<&str> = named.iter().chain(of_status.iter()).copied().collect();
         for code in &all {

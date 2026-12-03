@@ -6,9 +6,9 @@
 //! written on disk, and an album of any size takes a few chunks of memory. Who may ask is the
 //! route's `Shown(Album)` need, decided in `auth::decide` like every other.
 
-use crate::serve::{App, Failure, attachment, blocking};
+use crate::serve::{App, Failure, Path, attachment, blocking};
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fotela_core::{AlbumFile, Viewer};
