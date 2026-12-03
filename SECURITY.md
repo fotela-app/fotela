@@ -9,7 +9,7 @@ accordingly when you decide what to put in it.
 Do **not** open a public issue. Report privately, through one channel, not both:
 
 1. **GitHub private vulnerability reporting** — the [Security
-   tab](https://github.com/yangqi/fotela/security/advisories/new) of this repository. This is the
+   tab](https://github.com/fotela-app/fotela/security/advisories/new) of this repository. This is the
    preferred way: the report, the fix and the advisory stay in one place, and it is private until
    the fix ships.
 2. **Email** — TODO: the maintainer's private address goes here. Until it does, use the Security

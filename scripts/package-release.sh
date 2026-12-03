@@ -103,7 +103,7 @@ Copyright (C) 2026 The fotela authors. fotela is free software under the GNU
 Affero General Public License, version 3 (licenses/LICENSE); it comes with no
 warranty. The source this build was made from:
 
-  https://github.com/yangqi/fotela/tree/$COMMIT
+  https://github.com/fotela-app/fotela/tree/$COMMIT
 README
 
 # A downloaded executable must be signed to run on Apple silicon; strip and

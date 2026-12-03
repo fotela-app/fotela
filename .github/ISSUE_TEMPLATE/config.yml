@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Question or idea
-    url: https://github.com/yangqi/fotela/discussions
+    url: https://github.com/fotela-app/fotela/discussions
     about: Ask how something works, or talk through an idea before opening an issue.
   - name: Security problem
-    url: https://github.com/yangqi/fotela/security/advisories/new
+    url: https://github.com/fotela-app/fotela/security/advisories/new
     about: Report a vulnerability privately. Do not open a public issue.

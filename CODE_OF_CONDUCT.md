@@ -12,7 +12,7 @@ in its Scope section: a reporting channel, because there is no team to report to
 Report it privately to the maintainer at **TODO: the maintainer's private address goes here**.
 
 Until that address is filled in, use the [private security advisory
-form](https://github.com/yangqi/fotela/security/advisories/new) and open with "not a
+form](https://github.com/fotela-app/fotela/security/advisories/new) and open with "not a
 vulnerability". It is private, it reaches the maintainer, and no one else sees it.
 
 The maintainer reads every report alone. What you say stays between the two of you; the outcome may
