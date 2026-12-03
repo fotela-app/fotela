@@ -109,13 +109,24 @@ CREATE INDEX asset_tag_tag ON asset_tag (tag_id, asset_id);
 CREATE TABLE album (
   album_id   TEXT PRIMARY KEY,
   library_id TEXT NOT NULL,
-  title      TEXT NOT NULL
+  title      TEXT NOT NULL,
+  shared     INTEGER NOT NULL DEFAULT 0,        -- album.share: shown to the accounts in album_grant
+  changed_at TEXT,                              -- ts of the last record that changed the album
+  changed_by TEXT                               -- its actor
 ) STRICT;
 CREATE TABLE album_asset (
   album_id TEXT NOT NULL REFERENCES album ON DELETE CASCADE,
   asset_id TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
   PRIMARY KEY (album_id, asset_id)
 ) STRICT;
+-- the accounts an album is shown to while album.shared is on (album.grant, album.revoke)
+CREATE TABLE album_grant (
+  album_id   TEXT NOT NULL REFERENCES album ON DELETE CASCADE,
+  account_id TEXT NOT NULL,
+  level      TEXT NOT NULL,
+  PRIMARY KEY (album_id, account_id)
+) STRICT;
+CREATE INDEX album_grant_account ON album_grant (account_id, album_id);
 
 CREATE TABLE purged (                          -- content hashes purged for good
   library_id TEXT NOT NULL, content_hash TEXT NOT NULL,
@@ -196,6 +207,8 @@ For the fields a user can override (`title`, `description`, `captured`, `gps`), 
 **Months** (`query.rs`, version 7): a dated asset's month is that of its wall-clock capture time (`captured_local`), not of `sort_ts`, which is UTC: a photo taken at 23:30 on 31 October at −04:00 is in October and one at 00:10 on 1 November at +09:00 in November, though the second was taken earlier. `months` reads `asset_local` in order and counts the runs of `substr(captured_local, 1, 7)` in Rust (grouping in SQL would sort every row); its counts add up to the dated count of `timeline_counts`. `month` reads one month in pages ordered `(captured_local DESC, asset_id)`, the cursor being those two values. Both read `asset_local` without a sort (`EXPLAIN QUERY PLAN` tests). At 100,000 synthetic assets (release, 2026-12-01) the list of 264 months took 53–63 ms and a page of 500 about 1.5 ms. Rows carry `width`, `height`, `orientation` and `rotation` so that the shown proportions can be worked out above the index (`fotela_media::shown_aspect`). Going from 6 to 7 rebuilds an existing index the first time it is opened, so an external library's next `scan` hashes every file again and the changes feed's positions are answered 410 once (as for any schema change).
 
 **Collections** (`query.rs`, version 8, OpenSpec `web-organise`): `collection` reads a page of one album, tag, the favourites or the undated, all not in the trash: first the dated, by `(captured_local DESC, asset_id)`, then the undated, by `(sort_ts DESC, asset_id)`; the cursor names which half it is in (`Dated` or `Undated` in `CollectionCursor`, `d.…`/`u.…` at the interface, §31), so a page may end among the dated and the next start among the undated. The filter is one `EXISTS` on `album_asset` or `asset_tag` (the tag as the journal folds it), or `favorite = 1`. Version 8 added two indexes for it: `asset_favorite`, partial on `favorite = 1 AND trashed_at IS NULL` in the timeline's order, which the favourites read names with `INDEXED BY` (without it SQLite chose `asset_local` and walked the whole library), and `asset_tag_tag (tag_id, asset_id)`, so that the tag list and a tag's members are not a scan of `asset_tag`. `collection_ids` gives every id in the same order (the page's select-all); `albums` lists a library's albums by folded title with the count not in the trash and the first item as cover, `tags` the tags some asset not in the trash carries, with counts. None of these were timed at 100,000 assets. Going from 7 to 8 rebuilds an existing index the first time it is opened, with the costs named above for 6 to 7.
+
+**Album sharing** (`apply.rs`, `query.rs`, version 9, OpenSpec `share-albums`; rules in [accounts](accounts.md)). `SCHEMA_VERSION` is 9. The `album` table gained `shared` (`album.share`; 0 or 1), `changed_at` and `changed_by`; `album_grant` holds the accounts an album is shown to (`album.grant` inserts or replaces the level, `album.revoke` deletes the row). The grants are in the index and not in the account document, and `ON DELETE CASCADE` removes them with the album, so an album id used again starts with none. Switching sharing off keeps the rows. `changed_at` and `changed_by` are the `ts` and `actor` of the last record that created, renamed, added to, removed from, shared, granted on or revoked on the album, and only of a record that took effect (a missing album changes nothing). `album.grant` and `album.revoke` are `invalid` on replay when the account id is not an account id, and `album.grant` when the level is not `reader`; they do not check that the account exists, because replay keeps any grant. Each of the three stamps the album in the changes feed. The queries are `album_by_id`, `album_library`, `album_shown`, `shown_albums` (the albums shown to an account, across libraries), `asset_shown` (the asset is not in the trash and is in a shown album; the id of a merged asset counts as the asset it was merged into) and `albums_shown_holding`. Going from 8 to 9 rebuilds an existing index the first time it is opened.
 
 There is no full-text search table yet. The plan is an FTS5 table filled from the tables above; it would not be a new truth.
 

@@ -177,6 +177,34 @@ pub struct AlbumSummary {
     pub count: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover: Option<TimelineItem>,
+    #[serde(skip)]
+    pub shared: bool,
+    #[serde(skip)]
+    pub people: Vec<String>,
+    #[serde(skip)]
+    pub changed_at: Option<String>,
+    #[serde(skip)]
+    pub changed_by: Option<String>,
+}
+
+/// What `Viewer::is_shown` asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown<'a> {
+    Album(&'a str),
+    Asset(&'a str),
+}
+
+fn summary_of(a: index::AlbumRow) -> AlbumSummary {
+    AlbumSummary {
+        album_id: a.album_id,
+        title: a.title,
+        count: a.count,
+        cover: a.cover.map(item_of),
+        shared: a.shared,
+        people: a.people,
+        changed_at: a.changed_at,
+        changed_by: a.changed_by,
+    }
 }
 
 /// A tag with how many assets not in the trash carry it.
@@ -435,6 +463,16 @@ impl Viewer {
     /// `None` for an album the library does not have; a tag nobody carries is an empty page.
     pub fn collection(&self, slug: &str, which: &Collection, after: Option<&str>, limit: u32) -> Result<Option<TimelinePage>> {
         let lib = self.library(slug)?;
+        self.collection_in(lib, which, after, limit)
+    }
+
+    fn collection_in(
+        &self,
+        lib: &LibraryId,
+        which: &Collection,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Option<TimelinePage>> {
         let after = after.map(parse_collection_cursor).transpose()?;
         let limit = limit.clamp(1, MAX_PAGE);
         if !self.has_collection(lib, which)? {
@@ -451,6 +489,41 @@ impl Viewer {
         Ok(Some(TimelinePage { items, next }))
     }
 
+    /// One album by id, from any library. `None` when there is none.
+    pub fn album_by_id(&self, album_id: &str) -> Result<Option<AlbumSummary>> {
+        let found = index::album_by_id(self.index.lock().unwrap().conn(), album_id)?;
+        Ok(found.map(|(_, a)| summary_of(a)))
+    }
+
+    /// The library of an album. `None` when there is no such album.
+    pub fn album_library(&self, album_id: &str) -> Result<Option<LibraryId>> {
+        Ok(index::album_library(self.index.lock().unwrap().conn(), album_id)?)
+    }
+
+    /// A page of one album, in the order and with the cursors of [`Viewer::collection`].
+    /// `None` when there is no such album.
+    pub fn album_page(&self, album_id: &str, after: Option<&str>, limit: u32) -> Result<Option<TimelinePage>> {
+        let Some(lib) = self.album_library(album_id)? else {
+            return Ok(None);
+        };
+        self.collection_in(&lib, &Collection::Album(album_id.to_string()), after, limit)
+    }
+
+    /// The albums shown to an account, across libraries, by title (as the index orders them).
+    pub fn shown_albums(&self, account_id: &str) -> Result<Vec<AlbumSummary>> {
+        let rows = index::shown_albums(self.index.lock().unwrap().conn(), account_id)?;
+        Ok(rows.into_iter().map(|(_, a)| summary_of(a)).collect())
+    }
+
+    /// Whether the album, or the asset, is shown to the account.
+    pub fn is_shown(&self, account_id: &str, what: Shown<'_>) -> Result<bool> {
+        let index = self.index.lock().unwrap();
+        Ok(match what {
+            Shown::Album(id) => index::album_shown(index.conn(), id, account_id)?,
+            Shown::Asset(id) => index::asset_shown(index.conn(), id, account_id)?,
+        })
+    }
+
     /// Every id of the collection, in the order of [`Viewer::collection`]. `None` as there.
     pub fn collection_ids(&self, slug: &str, which: &Collection) -> Result<Option<Vec<String>>> {
         let lib = self.library(slug)?;
@@ -464,15 +537,7 @@ impl Viewer {
     pub fn albums(&self, slug: &str) -> Result<Vec<AlbumSummary>> {
         let lib = self.library(slug)?;
         let rows = index::albums(self.index.lock().unwrap().conn(), lib)?;
-        Ok(rows
-            .into_iter()
-            .map(|a| AlbumSummary {
-                album_id: a.album_id,
-                title: a.title,
-                count: a.count,
-                cover: a.cover.map(item_of),
-            })
-            .collect())
+        Ok(rows.into_iter().map(summary_of).collect())
     }
 
     /// The tags of `slug` that some asset not in the trash carries.

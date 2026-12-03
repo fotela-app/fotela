@@ -941,3 +941,131 @@ fn a_bad_collection_cursor_is_rejected() {
         assert!(matches!(err, Error::Rejected(_)), "{bad}: {err:?}");
     }
 }
+
+const ANNA: &str = "01J00000000000000000000001";
+const BEN: &str = "01J00000000000000000000002";
+
+/// An album "trip" of the three dated assets and the two undated, shown to `ANNA` (switch on).
+fn shown_trip(sb: &Sandbox, on: bool) -> Vec<String> {
+    let (dated, undated) = some_ids(sb);
+    let mut all = dated;
+    all.extend(undated);
+    record(sb, "album.create", serde_json::json!({ "album_id": "trip", "title": "Trip" }));
+    record(sb, "album.add", serde_json::json!({ "album_id": "trip", "assets": all }));
+    record(
+        sb,
+        "album.grant",
+        serde_json::json!({ "album_id": "trip", "account_id": ANNA, "level": "reader" }),
+    );
+    if on {
+        record(sb, "album.share", serde_json::json!({ "album_id": "trip", "shared": true }));
+    }
+    all
+}
+
+#[test]
+fn an_album_is_shown_only_while_its_switch_is_on() {
+    let sb = library();
+    shown_trip(&sb, false);
+    {
+        let v = viewer(&sb);
+        assert!(!v.is_shown(ANNA, fotela_core::Shown::Album("trip")).unwrap());
+        assert!(v.shown_albums(ANNA).unwrap().is_empty());
+    }
+    record(&sb, "album.share", serde_json::json!({ "album_id": "trip", "shared": true }));
+    let v = viewer(&sb);
+    assert!(v.is_shown(ANNA, fotela_core::Shown::Album("trip")).unwrap());
+    let shown = v.shown_albums(ANNA).unwrap();
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].shared);
+    assert_eq!(shown[0].people, vec![ANNA.to_string()]);
+}
+
+#[test]
+fn an_album_is_not_shown_to_an_account_that_is_not_named() {
+    let sb = library();
+    shown_trip(&sb, true);
+    let v = viewer(&sb);
+    assert!(!v.is_shown(BEN, fotela_core::Shown::Album("trip")).unwrap());
+    assert!(v.shown_albums(BEN).unwrap().is_empty());
+    assert!(!v.is_shown(BEN, fotela_core::Shown::Asset("nothing")).unwrap());
+}
+
+#[test]
+fn an_asset_in_the_trash_is_not_shown_to_the_account() {
+    let sb = library();
+    let all = shown_trip(&sb, true);
+    {
+        let v = viewer(&sb);
+        assert!(v.is_shown(ANNA, fotela_core::Shown::Asset(&all[0])).unwrap());
+        assert!(!v.is_shown(BEN, fotela_core::Shown::Asset(&all[0])).unwrap());
+    }
+    record(&sb, "asset.trash", serde_json::json!({ "assets": [all[0]] }));
+    let v = viewer(&sb);
+    assert!(!v.is_shown(ANNA, fotela_core::Shown::Asset(&all[0])).unwrap());
+    assert!(v.asset_as_shown(&all[0], ANNA).unwrap().is_none());
+}
+
+#[test]
+fn an_asset_as_shown_lists_only_shown_albums_and_no_tags() {
+    let sb = library();
+    let all = shown_trip(&sb, true);
+    record(
+        &sb,
+        "album.create",
+        serde_json::json!({ "album_id": "private", "title": "Private" }),
+    );
+    record(
+        &sb,
+        "album.add",
+        serde_json::json!({ "album_id": "private", "assets": [all[0]] }),
+    );
+    record(&sb, "favorite.set", serde_json::json!({ "assets": [all[0]], "value": true }));
+    record(&sb, "tag.add", serde_json::json!({ "assets": [all[0]], "tag": "secret" }));
+    let v = viewer(&sb);
+    let full = v.asset(&all[0]).unwrap().unwrap();
+    assert_eq!(full.albums.len(), 2);
+    let seen = v.asset_as_shown(&all[0], ANNA).unwrap().unwrap();
+    assert_eq!(seen.albums, vec!["trip".to_string()]);
+    assert!(seen.tags.is_empty());
+    assert!(!seen.favorite);
+    assert!(v.asset_as_shown(&all[0], BEN).unwrap().is_none());
+}
+
+#[test]
+fn an_album_page_equals_the_collection_page_over_two_pages() {
+    let sb = library();
+    shown_trip(&sb, true);
+    let v = viewer(&sb);
+    let which = Collection::Album("trip".into());
+    let mut after: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let a = v.album_page("trip", after.as_deref(), 2).unwrap().unwrap();
+        let c = v.collection("family", &which, after.as_deref(), 2).unwrap().unwrap();
+        assert_eq!(a, c);
+        pages += 1;
+        match a.next {
+            Some(n) => after = Some(n),
+            None => break,
+        }
+    }
+    assert!(pages >= 2);
+    assert_eq!(
+        v.album_library("trip").unwrap().unwrap().to_string(),
+        v.library_of(&v.album_page("trip", None, 1).unwrap().unwrap().items[0].id)
+            .unwrap()
+            .unwrap()
+            .to_string()
+    );
+}
+
+#[test]
+fn an_unknown_album_is_none_everywhere() {
+    let sb = library();
+    let v = viewer(&sb);
+    assert!(v.album_by_id("nope").unwrap().is_none());
+    assert!(v.album_library("nope").unwrap().is_none());
+    assert!(v.album_page("nope", None, 5).unwrap().is_none());
+    assert!(v.shown_albums(ANNA).unwrap().is_empty());
+}

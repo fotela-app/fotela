@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { useLibraries, useSession } from "../api/queries";
+import { useLibraries, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
 import { AlbumIcon, HeartIcon, MoreIcon, NoDateIcon, TagIcon, PhotosIcon, TrashIcon } from "../ui";
 import { LibraryList, LibraryPicker } from "./LibraryPicker";
@@ -14,6 +14,7 @@ export function SideNav() {
   const libraries = useLibraries().data ?? [];
   const session = useSession().data;
   const current = useCurrentLibrary();
+  const shared = (useShared().data?.length ?? 0) > 0;
   // The address of one tag is not under the tags' own, which the link's own match does not cover.
   const onTag = useRouterState({ select: (state) => state.location.pathname.startsWith("/tag/") });
   return (
@@ -103,6 +104,19 @@ export function SideNav() {
             </span>
           </Link>
         </>
+      ) : null}
+      {shared ? (
+        <Link
+          to="/shared"
+          aria-label={t("shell.shared")}
+          title={t("shell.shared")}
+          className={navLink}
+          activeProps={navActive}
+          inactiveProps={navInactive}
+        >
+          <AlbumIcon />
+          <span className="hidden min-w-0 flex-1 break-words wide:block">{t("shell.shared")}</span>
+        </Link>
       ) : null}
       {libraries.length >= 2 ? (
         <>

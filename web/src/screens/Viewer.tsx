@@ -73,6 +73,9 @@ export type Source =
 
 export function Viewer({ slug, source, assetId }: { slug: string; source: Source; assetId: string }) {
   const undated = source.kind === "undated";
+  // An album shown to an account that may have no grant on its library: no request to a library route is made, and
+  // nothing that changes or details a photo is offered (the details read the library's albums and tags).
+  const shared = source.kind === "collection" && "shared" in source.filter;
   // Undated and a collection: pages of a cursor list. Dated: whole months.
   const listed = source.kind !== "dated";
   const router = useRouter();
@@ -96,7 +99,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
   const direct = useAsset(assetId, { enabled: found === undefined });
   const item: Item | undefined = found ?? direct.data;
   const month = listed ? undefined : item?.captured?.slice(0, 7);
-  const monthsQuery = useMonths(slug, { enabled: !listed });
+  const monthsQuery = useMonths(slug, { enabled: !listed && !shared });
   const months = monthsQuery.data ?? [];
   const at = month === undefined ? -1 : months.findIndex((one) => one.month === month);
   const newer = nearest(months, at, -1);
@@ -219,7 +222,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
   }, [listed, index, loaded, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
 
   // Whoever may write can move the picture to the trash, and undo it for the last one moved.
-  const libraries = useLibraries();
+  const libraries = useLibraries({ enabled: !shared });
   const level = libraries.data?.find((one) => one.slug === slug)?.level;
   const mayWrite = level !== undefined && level !== "reader";
   const trash = useMoveToTrash(slug);
@@ -339,10 +342,10 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
           <h1 className="m-0 flex min-w-0 flex-1 flex-col text-base font-normal rail:flex-row rail:flex-wrap rail:items-baseline rail:gap-x-3">
             <When captured={item?.captured} />
           </h1>
-          <button type="button" aria-pressed={details} title={t("viewer.details")} onClick={toggleDetails} className={`${action} aria-pressed:bg-icon-hover`}>
+          {shared ? null : <button type="button" aria-pressed={details} title={t("viewer.details")} onClick={toggleDetails} className={`${action} aria-pressed:bg-icon-hover`}>
             <DetailsIcon size={26} />
             <span className="sr-only rail:not-sr-only">{t("viewer.details")}</span>
-          </button>
+          </button>}
           {mayWrite && item !== undefined ? (
             <>
               <button
@@ -410,7 +413,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
           </button>
         </div>
       </div>
-      {details ? (
+      {details && !shared ? (
         <aside className="max-h-[60%] min-w-0 flex-none overflow-auto bg-surface p-4 text-ink wide:max-h-none wide:w-[340px] wide:flex-none">
           <Details assetId={assetId} slug={slug} writer={mayWrite} />
         </aside>

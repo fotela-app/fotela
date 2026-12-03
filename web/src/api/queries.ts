@@ -13,6 +13,7 @@ import { opId } from "./opId.ts";
 import { ApiError, getJson, onLoggedOut, sendJson } from "./client.ts";
 import {
   albums,
+  people,
   asset,
   backup,
   ids,
@@ -24,6 +25,7 @@ import {
   months,
   oneAccount,
   session,
+  sharedAlbum,
   submitted,
   tags,
   timelinePage,
@@ -193,10 +195,16 @@ export function useTrash(slug: string, { enabled = true }: Options = {}) {
   });
 }
 
-export type CollectionFilter = { album: string } | { tag: string } | { favorite: true } | { undated: true };
+/**
+ * `shared` is an album shown to an account that may hold no grant on its library: it is read by album id alone
+ * (`/api/v1/albums/{id}/assets`), never through a library route, and its query key starts `shared-collection`.
+ * The slug given with it is ignored.
+ */
+export type CollectionFilter = { album: string } | { tag: string } | { favorite: true } | { undated: true } | { shared: string };
 
 /** The query string of a filter: "album=…", "tag=…" (encodeURIComponent), "favorite=1", "undated=1". */
 export function filterQuery(filter: CollectionFilter): string {
+  if ("shared" in filter) return "";
   if ("album" in filter) return `album=${enc(filter.album)}`;
   if ("tag" in filter) return `tag=${enc(filter.tag)}`;
   if ("favorite" in filter) return "favorite=1";
@@ -205,6 +213,7 @@ export function filterQuery(filter: CollectionFilter): string {
 
 /** A stable part of a query key for a filter: ["album", id] | ["tag", name] | ["favorite"] | ["undated"]. */
 export function filterKey(filter: CollectionFilter): string[] {
+  if ("shared" in filter) return ["shared", filter.shared];
   if ("album" in filter) return ["album", filter.album];
   if ("tag" in filter) return ["tag", filter.tag];
   if ("favorite" in filter) return ["favorite"];
@@ -220,6 +229,35 @@ export function useAlbums(slug: string, { enabled = true }: Options = {}) {
   });
 }
 
+/** The other enabled accounts, by name: whom an album can be shown to. */
+export function usePeople({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["people"],
+    enabled,
+    queryFn: () => getJson("/api/v1/people", people),
+    select: (answer) => answer.people,
+  });
+}
+
+/** The albums shown to this account across libraries, by title. */
+export function useShared({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["shared"],
+    enabled,
+    queryFn: () => getJson("/api/v1/shared", albums),
+    select: (answer) => answer.albums,
+  });
+}
+
+/** One album shown to this account, by id alone. */
+export function useSharedAlbum(albumId: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["shared", albumId],
+    enabled,
+    queryFn: () => getJson(`/api/v1/albums/${enc(albumId)}`, sharedAlbum),
+  });
+}
+
 export function useTags(slug: string, { enabled = true }: Options = {}) {
   return useQuery({
     queryKey: ["tags", slug],
@@ -232,11 +270,12 @@ export function useTags(slug: string, { enabled = true }: Options = {}) {
 /** The assets of an album, a tag, the favourites or the undated, dated newest first and then undated. */
 export function useCollection(slug: string, filter: CollectionFilter, { enabled = true }: Options = {}) {
   return useInfiniteQuery({
-    queryKey: ["collection", slug, ...filterKey(filter)],
+    queryKey: "shared" in filter ? ["shared-collection", filter.shared] : ["collection", slug, ...filterKey(filter)],
     enabled,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => {
       const after = pageParam === undefined ? "" : `&after=${enc(pageParam)}`;
+      if ("shared" in filter) return getJson(`/api/v1/albums/${enc(filter.shared)}/assets?limit=240${after}`, timelinePage);
       return getJson(`/api/v1/libraries/${enc(slug)}/assets?${filterQuery(filter)}&limit=240${after}`, timelinePage);
     },
     getNextPageParam: (page) => (page.more ? page.next : undefined),
@@ -245,6 +284,7 @@ export function useCollection(slug: string, filter: CollectionFilter, { enabled 
 
 /** Every id of a collection, in the order of its pages. */
 export async function collectionIds(slug: string, filter: CollectionFilter): Promise<string[]> {
+  if ("shared" in filter) return []; // a shared album has no selection
   const answer = await getJson(`/api/v1/libraries/${enc(slug)}/assets/ids?${filterQuery(filter)}`, ids);
   return answer.ids;
 }

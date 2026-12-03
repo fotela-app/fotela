@@ -32,6 +32,8 @@ pub enum Where {
     Asset,
     /// The library of the upload in the `id` path parameter.
     Upload,
+    /// The library of the album in the `album_id` path parameter.
+    Album,
 }
 
 /// What a route takes as its request body, when the request changes something.
@@ -66,6 +68,10 @@ pub enum Needs {
     Nothing,
     Session,
     Reader(Where),
+    /// What `Reader` admits, and also a member with no grant on the library when the album or
+    /// asset the request names is shown to it: in an album whose sharing is on and that names
+    /// it (`album.share`, `album.grant`), the asset not in the trash.
+    Shown(Where),
     Writer(Where),
     Administrator,
 }
@@ -76,6 +82,7 @@ impl Needs {
             Needs::Nothing => "nothing",
             Needs::Session => "session",
             Needs::Reader(_) => "reader",
+            Needs::Shown(_) => "reader or shown",
             Needs::Writer(_) => "writer",
             Needs::Administrator => "administrator",
         }
@@ -166,9 +173,23 @@ impl Identity {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
     Allow,
+    /// Go on, admitted only because what the request names is shown to the account (a `Shown`
+    /// route, no grant on the library).
+    AllowShown,
     Unauthorized,
     NotFound,
     Forbidden,
+}
+
+/// How a request that names a library was let in, put in its extensions beside the identity. A
+/// handler may shape its answer by it (an asset's detail through an album shows that album only);
+/// it never decides by it who may ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// A grant on the library, an administrator, or no accounts at all.
+    Library,
+    /// Only an album of the library shown to the account.
+    Shown,
 }
 
 /// May `identity` (`None`: no one is logged in) do what a route that `needs`
@@ -179,7 +200,17 @@ pub enum Decision {
 /// `upload`: who created the upload a `Upload` route names, when it exists.
 /// Only its creator may touch it; everyone else, administrators too, is told
 /// "not found".
-pub fn decide(needs: Needs, identity: Option<&Identity>, library: Option<&LibraryId>, upload: Option<&UploadOwner>) -> Decision {
+///
+/// `shown`: whether the album or asset a `Shown` route names is shown to the
+/// account (the guard asks only for a member without a level on the library).
+/// It admits nothing on any other route.
+pub fn decide(
+    needs: Needs,
+    identity: Option<&Identity>,
+    library: Option<&LibraryId>,
+    upload: Option<&UploadOwner>,
+    shown: bool,
+) -> Decision {
     if needs == Needs::Nothing {
         return Decision::Allow;
     }
@@ -200,7 +231,7 @@ pub fn decide(needs: Needs, identity: Option<&Identity>, library: Option<&Librar
         Needs::Nothing | Needs::Session => return Decision::Allow,
         Needs::Administrator if identity.is_administrator() => return Decision::Allow,
         Needs::Administrator => return Decision::Forbidden,
-        Needs::Reader(_) => Level::Reader,
+        Needs::Reader(_) | Needs::Shown(_) => Level::Reader,
         Needs::Writer(_) => Level::Writer,
     };
     // The handler answers for a library or asset that does not exist as it always has.
@@ -208,6 +239,9 @@ pub fn decide(needs: Needs, identity: Option<&Identity>, library: Option<&Librar
         return Decision::Allow;
     }
     match library.and_then(|l| identity.level(l)) {
+        None if matches!(needs, Needs::Shown(_)) && shown && library.is_some() && matches!(identity, Identity::Account(_)) => {
+            Decision::AllowShown
+        }
         None => Decision::NotFound,
         Some(level) if level < wanted => Decision::Forbidden,
         Some(_) => Decision::Allow,
@@ -468,7 +502,7 @@ mod tests {
     }
 
     /// What `decide` must answer, written out case by case.
-    fn expected(needs: Needs, who: &str, library_named: bool) -> Decision {
+    fn expected(needs: Needs, who: &str, library_named: bool, shown: bool) -> Decision {
         use Decision::*;
         let level = match who {
             "reader" => Some(Level::Reader),
@@ -483,8 +517,13 @@ mod tests {
             (Needs::Administrator, "open" | "administrator") => Allow,
             (Needs::Administrator, _) => Forbidden,
             (_, "open" | "administrator") => Allow,
-            (Needs::Reader(_) | Needs::Writer(_), _) if !library_named => NotFound,
+            (Needs::Reader(_) | Needs::Shown(_) | Needs::Writer(_), _) if !library_named => NotFound,
             (Needs::Reader(_), _) => level.map_or(NotFound, |_| Allow),
+            (Needs::Shown(_), _) => match level {
+                Some(_) => Allow,
+                None if shown => AllowShown,
+                None => NotFound,
+            },
             (Needs::Writer(_), _) => match level {
                 None => NotFound,
                 Some(Level::Reader) => Forbidden,
@@ -501,6 +540,8 @@ mod tests {
             Needs::Administrator,
             Needs::Reader(Where::Slug),
             Needs::Reader(Where::Asset),
+            Needs::Shown(Where::Asset),
+            Needs::Shown(Where::Album),
             Needs::Writer(Where::Slug),
             Needs::Writer(Where::Asset),
         ];
@@ -509,16 +550,18 @@ mod tests {
         for needs in all_needs {
             for (who, identity) in identities() {
                 for library in [Some(&family), None] {
-                    assert_eq!(
-                        decide(needs, identity.as_ref(), library, None),
-                        expected(needs, who, library.is_some()),
-                        "{needs:?} for {who} with library {library:?}"
-                    );
-                    cases += 1;
+                    for shown in [false, true] {
+                        assert_eq!(
+                            decide(needs, identity.as_ref(), library, None, shown),
+                            expected(needs, who, library.is_some(), shown),
+                            "{needs:?} for {who} with library {library:?}, shown {shown}"
+                        );
+                        cases += 1;
+                    }
                 }
             }
         }
-        assert_eq!(cases, 7 * 7 * 2);
+        assert_eq!(cases, 9 * 7 * 2 * 2);
     }
 
     #[test]
@@ -527,10 +570,42 @@ mod tests {
         let family = library_id(1);
         let trips = library_id(2);
         let needs = Needs::Writer(Where::Slug);
-        assert_eq!(decide(needs, Some(&reader), Some(&trips), None), Decision::NotFound);
-        assert_eq!(decide(needs, Some(&reader), Some(&family), None), Decision::Forbidden);
+        assert_eq!(decide(needs, Some(&reader), Some(&trips), None, false), Decision::NotFound);
+        assert_eq!(decide(needs, Some(&reader), Some(&family), None, false), Decision::Forbidden);
         assert_eq!(
-            decide(Needs::Reader(Where::Slug), Some(&reader), Some(&family), None),
+            decide(Needs::Reader(Where::Slug), Some(&reader), Some(&family), None, false),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn being_shown_an_album_lets_a_member_read_what_it_names_and_nothing_else_of_the_library() {
+        let outsider = Identity::Account(Arc::new(account(2, Role::Member, &[(2, Level::Reader)])));
+        let family = library_id(1);
+        for needs in [Needs::Shown(Where::Asset), Needs::Shown(Where::Album)] {
+            assert_eq!(
+                decide(needs, Some(&outsider), Some(&family), None, true),
+                Decision::AllowShown
+            );
+            assert_eq!(decide(needs, Some(&outsider), Some(&family), None, false), Decision::NotFound);
+            assert_eq!(decide(needs, None, Some(&family), None, true), Decision::Unauthorized);
+        }
+        for needs in [
+            Needs::Reader(Where::Slug),
+            Needs::Reader(Where::Asset),
+            Needs::Writer(Where::Slug),
+            Needs::Writer(Where::Asset),
+        ] {
+            assert_eq!(
+                decide(needs, Some(&outsider), Some(&family), None, true),
+                Decision::NotFound,
+                "{needs:?}: an album grant is never a library grant"
+            );
+        }
+        // A reader of the library is let in by its grant, not by the album.
+        let reader = Identity::Account(Arc::new(account(3, Role::Member, &[(1, Level::Reader)])));
+        assert_eq!(
+            decide(Needs::Shown(Where::Asset), Some(&reader), Some(&family), None, true),
             Decision::Allow
         );
     }
@@ -568,17 +643,32 @@ mod tests {
         let other = Identity::Account(Arc::new(account(3, Role::Member, &[(1, Level::Owner)])));
         for needs in [Needs::Writer(Where::Upload), Needs::Reader(Where::Upload)] {
             let owner = owned_by(2);
-            assert_eq!(decide(needs, Some(&creator), Some(&family), Some(&owner)), Decision::Allow);
+            assert_eq!(
+                decide(needs, Some(&creator), Some(&family), Some(&owner), false),
+                Decision::Allow
+            );
             for who in [&admin, &other, &Identity::Open] {
-                assert_eq!(decide(needs, Some(who), Some(&family), Some(&owner)), Decision::NotFound);
+                assert_eq!(
+                    decide(needs, Some(who), Some(&family), Some(&owner), false),
+                    Decision::NotFound
+                );
             }
-            assert_eq!(decide(needs, Some(&creator), None, None), Decision::NotFound);
-            assert_eq!(decide(needs, Some(&admin), None, None), Decision::NotFound);
-            assert_eq!(decide(needs, None, Some(&family), Some(&owner)), Decision::Unauthorized);
+            assert_eq!(decide(needs, Some(&creator), None, None, false), Decision::NotFound);
+            assert_eq!(decide(needs, Some(&admin), None, None, false), Decision::NotFound);
+            assert_eq!(
+                decide(needs, None, Some(&family), Some(&owner), false),
+                Decision::Unauthorized
+            );
         }
         let own_admin = owned_by(1);
         assert_eq!(
-            decide(Needs::Writer(Where::Upload), Some(&admin), Some(&family), Some(&own_admin)),
+            decide(
+                Needs::Writer(Where::Upload),
+                Some(&admin),
+                Some(&family),
+                Some(&own_admin),
+                false
+            ),
             Decision::Allow
         );
     }
@@ -589,17 +679,17 @@ mod tests {
         let anonymous = UploadOwner(None);
         let needs = Needs::Writer(Where::Upload);
         assert_eq!(
-            decide(needs, Some(&Identity::Open), Some(&family), Some(&anonymous)),
+            decide(needs, Some(&Identity::Open), Some(&family), Some(&anonymous), false),
             Decision::Allow
         );
         let admin = Identity::Account(Arc::new(account(1, Role::Administrator, &[])));
         assert_eq!(
-            decide(needs, Some(&admin), Some(&family), Some(&anonymous)),
+            decide(needs, Some(&admin), Some(&family), Some(&anonymous), false),
             Decision::NotFound
         );
         // And an account's upload is not for a request without one.
         assert_eq!(
-            decide(needs, Some(&Identity::Open), Some(&family), Some(&owned_by(1))),
+            decide(needs, Some(&Identity::Open), Some(&family), Some(&owned_by(1)), false),
             Decision::NotFound
         );
     }
@@ -610,11 +700,23 @@ mod tests {
         let owner = owned_by(2);
         let needs = Needs::Writer(Where::Upload);
         let reader = Identity::Account(Arc::new(account(2, Role::Member, &[(1, Level::Reader)])));
-        assert_eq!(decide(needs, Some(&reader), Some(&family), Some(&owner)), Decision::Forbidden);
-        let none = Identity::Account(Arc::new(account(2, Role::Member, &[])));
-        assert_eq!(decide(needs, Some(&none), Some(&family), Some(&owner)), Decision::NotFound);
         assert_eq!(
-            decide(Needs::Reader(Where::Upload), Some(&reader), Some(&family), Some(&owner)),
+            decide(needs, Some(&reader), Some(&family), Some(&owner), false),
+            Decision::Forbidden
+        );
+        let none = Identity::Account(Arc::new(account(2, Role::Member, &[])));
+        assert_eq!(
+            decide(needs, Some(&none), Some(&family), Some(&owner), false),
+            Decision::NotFound
+        );
+        assert_eq!(
+            decide(
+                Needs::Reader(Where::Upload),
+                Some(&reader),
+                Some(&family),
+                Some(&owner),
+                false
+            ),
             Decision::Allow
         );
     }

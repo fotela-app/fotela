@@ -4,14 +4,15 @@
 //! and `next`. All of these only read, through the viewer. Who may ask is decided before they run, and an asset or
 //! library that is not granted is a 404 by then.
 
-use crate::auth::Identity;
+use crate::auth::{Access, Identity};
 use crate::login::shown;
 use crate::serve::{App, Failure, blocking};
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::{Changes, Collection};
+use fotela_core::{AlbumSummary, Changes, Collection};
+use fotela_protocol::AccountsDoc;
 use fotela_protocol::Level;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -216,14 +217,154 @@ pub(crate) async fn collection_ids(
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({ "ids": ids }))).into_response())
 }
 
-/// `GET /api/v1/libraries/{slug}/albums`: the albums with their counts and a cover.
+/// The name an account id is shown by: the account's name, or the id when no account has it.
+fn name_of(doc: &AccountsDoc, account_id: &str) -> String {
+    doc.accounts
+        .iter()
+        .find(|a| a.account_id.as_str() == account_id)
+        .map_or_else(|| account_id.to_owned(), |a| a.name.clone())
+}
+
+/// A favourite belongs to the library's members: to an account an album is shown to, the cover and
+/// the items of the album are never favourites (`false`, as in the asset's detail; the field stays,
+/// so that the answer has the shape it always has).
+fn without_favourite(value: &mut serde_json::Value) {
+    if let Some(object) = value.as_object_mut()
+        && object.contains_key("favorite")
+    {
+        object.insert("favorite".into(), false.into());
+    }
+}
+
+/// An album as a member sees it: with whether it is shared, with whom, and who changed it last.
+fn with_sharing(doc: &AccountsDoc, album: &AlbumSummary) -> serde_json::Value {
+    let mut body = serde_json::to_value(album).expect("an album serialises");
+    body["shared"] = album.shared.into();
+    body["people"] = album
+        .people
+        .iter()
+        .map(|id| serde_json::json!({ "account_id": id, "name": name_of(doc, id) }))
+        .collect::<Vec<_>>()
+        .into();
+    if let (Some(at), Some(by)) = (&album.changed_at, &album.changed_by) {
+        let by = match by.strip_prefix("user:") {
+            Some(id) => name_of(doc, id),
+            None => by.clone(),
+        };
+        body["changed"] = serde_json::json!({ "by": by, "at": at });
+    }
+    body
+}
+
+/// `GET /api/v1/libraries/{slug}/albums`: the albums with their counts, a cover and their sharing.
 pub(crate) async fn albums(State(app): State<Arc<App>>, Path(slug): Path<String>) -> Result<Response, Failure> {
     let albums = blocking(&app, move |v| v.albums(&slug)).await?;
+    let doc = app.auth.accounts();
+    let albums: Vec<_> = albums.iter().map(|a| with_sharing(&doc, a)).collect();
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({ "albums": albums })),
     )
         .into_response())
+}
+
+/// `GET /api/v1/shared`: the albums of any library shown to the one who asks. Their sharing is the
+/// members' business and is left out.
+pub(crate) async fn shared(State(app): State<Arc<App>>, Extension(identity): Extension<Identity>) -> Result<Response, Failure> {
+    let albums = match &identity {
+        // An administrator reads every library already: nothing is shown to it from outside.
+        Identity::Account(account) if !identity.is_administrator() => {
+            let id = account.account_id.to_string();
+            blocking(&app, move |v| v.shown_albums(&id)).await?
+        }
+        _ => Vec::new(),
+    }
+    .iter()
+    .map(|a| {
+        let mut body = serde_json::to_value(a).expect("an album serialises");
+        if let Some(cover) = body.get_mut("cover") {
+            without_favourite(cover);
+        }
+        body
+    })
+    .collect::<Vec<_>>();
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "albums": albums })),
+    )
+        .into_response())
+}
+
+/// `GET /api/v1/albums/{album_id}`: one album; to a member with its sharing.
+pub(crate) async fn album(
+    State(app): State<Arc<App>>,
+    Path(album_id): Path<String>,
+    access: Option<Extension<Access>>,
+) -> Result<Response, Failure> {
+    let album = blocking(&app, move |v| v.album_by_id(&album_id)).await?;
+    let album = album.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album".into()))?;
+    let body = match access {
+        Some(Extension(Access::Shown)) => {
+            let mut body = serde_json::to_value(&album).expect("an album serialises");
+            if let Some(cover) = body.get_mut("cover") {
+                without_favourite(cover);
+            }
+            body
+        }
+        _ => with_sharing(&app.auth.accounts(), &album),
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
+}
+
+/// `GET /api/v1/albums/{album_id}/assets?after=&limit=`: a page of one album, as `…/assets?album=` gives it.
+pub(crate) async fn album_assets(
+    State(app): State<Arc<App>>,
+    Path(album_id): Path<String>,
+    Query(q): Query<MonthQuery>,
+    access: Option<Extension<Access>>,
+) -> Result<Response, Failure> {
+    let page = blocking(&app, move |v| {
+        v.album_page(&album_id, q.after.as_deref(), q.limit.unwrap_or(200))
+    })
+    .await?;
+    let page = page.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album".into()))?;
+    let mut items = serde_json::to_value(&page.items).expect("items serialise");
+    if matches!(access, Some(Extension(Access::Shown))) {
+        for item in items.as_array_mut().into_iter().flatten() {
+            without_favourite(item);
+        }
+    }
+    let mut body = serde_json::json!({ "items": items, "more": page.next.is_some() });
+    if let Some(next) = page.next {
+        body["next"] = next.into();
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
+}
+
+/// `GET /api/v1/people`: who an album can be shown to: every enabled account but the one who asks,
+/// by name. Names only: no login, role or grant.
+pub(crate) async fn people(State(app): State<Arc<App>>, Extension(identity): Extension<Identity>) -> Response {
+    let me = match &identity {
+        Identity::Account(account) => Some(account.account_id.clone()),
+        Identity::Open => None,
+    };
+    let doc = app.auth.accounts();
+    let mut people: Vec<_> = doc
+        .accounts
+        .iter()
+        .filter(|a| !a.disabled && Some(&a.account_id) != me.as_ref())
+        .map(|a| (a.name.clone(), a.account_id.to_string()))
+        .collect();
+    people.sort();
+    let people: Vec<_> = people
+        .into_iter()
+        .map(|(name, account_id)| serde_json::json!({ "account_id": account_id, "name": name }))
+        .collect();
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "people": people })),
+    )
+        .into_response()
 }
 
 /// `GET /api/v1/libraries/{slug}/tags`: the tags with their counts.
@@ -256,9 +397,21 @@ pub(crate) async fn trash(
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }
 
-/// `GET /api/v1/assets/{asset_id}`: everything known about one asset.
-pub(crate) async fn asset(State(app): State<Arc<App>>, Path(asset_id): Path<String>) -> Result<Response, Failure> {
-    let detail = blocking(&app, move |v| v.asset(&asset_id)).await?;
+/// `GET /api/v1/assets/{asset_id}`: everything known about one asset; through an album shown to
+/// the one who asks, only that album and none of the library's tags and favourites.
+pub(crate) async fn asset(
+    State(app): State<Arc<App>>,
+    Path(asset_id): Path<String>,
+    access: Option<Extension<Access>>,
+    identity: Option<Extension<Identity>>,
+) -> Result<Response, Failure> {
+    let detail = match (access, identity) {
+        (Some(Extension(Access::Shown)), Some(Extension(Identity::Account(account)))) => {
+            let account_id = account.account_id.to_string();
+            blocking(&app, move |v| v.asset_as_shown(&asset_id, &account_id)).await?
+        }
+        _ => blocking(&app, move |v| v.asset(&asset_id)).await?,
+    };
     let detail = detail.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such asset".into()))?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(detail)).into_response())
 }

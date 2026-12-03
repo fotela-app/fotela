@@ -1,5 +1,5 @@
 export const shell = {
-  photos: "Photos", favourites: "Favourites", albums: "Albums", tags: "Tags", noDate: "No date", trash: "Trash", more: "More", libraries: "Libraries", showing: "Showing",
+  photos: "Photos", favourites: "Favourites", albums: "Albums", tags: "Tags", noDate: "No date", trash: "Trash", more: "More", shared: "Shared with me", libraries: "Libraries", showing: "Showing",
   changeLibrary: "Library: {name}. Change library",
   settings: "Settings", yourAccount: "Your account", devices: "Devices", timeZones: "Time zones",
   administratorsOnly: "Administrators only", accounts: "Accounts", backup: "Backup", logOut: "Log out",

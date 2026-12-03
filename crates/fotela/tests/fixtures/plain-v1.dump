@@ -48,9 +48,10 @@
 # asset_tag (1)
 ["01M8GGZ49XFHD6ANRABGW1P7RP","海边","海边",2]
 # album (1)
-["A1","01M8GGZ49FJEEGWP4W55Y2XD2D","Holiday"]
+["A1","01M8GGZ49FJEEGWP4W55Y2XD2D","Holiday",0,"2026-11-28T07:29:58Z","user:local"]
 # album_asset (1)
 ["A1","01M8GGZ49XFHD6ANRABGW1P7RP"]
+# album_grant (0)
 # purged (0)
 # applied_op (6)
 ["01M8GGZ49FJEEGWP4W55Y2XD2D","01M8GGZ4AGWKMZATEB455WCTVZ",1]

@@ -70,7 +70,8 @@ fn operations_survive_losing_the_index() {
     );
     assert!(dump.contains(&format!("[\"{}\",\"beach\",\"Beach\",2]", ids[3])));
     assert!(!dump.contains(&format!("[\"{}\",\"beach\"", ids[1])));
-    assert!(dump.contains("[\"A1\",") && dump.contains("\"Summer 2019\"]") && !dump.contains("\"A2\""));
+    // The album row: id, library, title, then whether it is shared, and when and by whom it last changed.
+    assert!(dump.contains("[\"A1\",") && dump.contains("\"Summer 2019\",0,") && !dump.contains("\"A2\""));
     assert!(dump.contains("\"First light\""));
     assert!(
         dump.contains("\"2001-01-01T00:00:00\",-300,978325200000"),

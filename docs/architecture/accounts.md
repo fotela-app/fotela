@@ -1,8 +1,8 @@
 ---
 title: Accounts, login and library grants
 status: current
-last_reviewed: 2026-12-01
-applies_to: [crates/fotela-protocol/src/accounts.rs, crates/fotela-core/src/accounts.rs, crates/fotela/src/auth.rs, crates/fotela/tests/accounts.rs]
+last_reviewed: 2026-12-02
+applies_to: [crates/fotela-protocol/src/accounts.rs, crates/fotela-core/src/accounts.rs, crates/fotela/src/auth.rs, crates/fotela/src/interface.rs, crates/fotela/tests/accounts.rs]
 ---
 
 # Accounts, login and library grants
@@ -63,8 +63,9 @@ Every route, together with what it needs, is written in one table in `serve.rs` 
 | Needs | Routes |
 |---|---|
 | Nothing | The page's addresses and `/assets/{file}` (§32), `/favicon.ico`, `GET /api/v1`, `GET /api/v1/session`, `POST /api/v1/session`, `POST /api/setup`, `POST /api/v1/devices` (§28), `OPTIONS /api/v1/libraries/{slug}/uploads` (the upload preflight, §30) |
-| A session | `DELETE /api/v1/session`, `POST /api/account/password`, `GET /api/v1/libraries` (gives only the libraries with a grant), `GET /api/time-zones`, `GET /api/v1/devices`, `DELETE /api/v1/devices/{device_id}` |
-| Read access to that library | `GET /api/v1/libraries/{slug}/timeline`, `GET /api/v1/libraries/{slug}/trash`, `GET /api/v1/libraries/{slug}/changes`, `GET /api/v1/assets/{asset_id}`, `GET /api/libraries/{slug}/time-zone`, `/t/{asset_id}/{edge}`, `/o/{asset_id}` |
+| A session | `GET /api/v1/shared`, `GET /api/v1/people`, `DELETE /api/v1/session`, `POST /api/account/password`, `GET /api/v1/libraries` (gives only the libraries with a grant), `GET /api/time-zones`, `GET /api/v1/devices`, `DELETE /api/v1/devices/{device_id}` |
+| Read access to that library, or an album of it shown to the account ("reader or shown") | `GET /api/v1/albums/{album_id}`, `GET /api/v1/albums/{album_id}/assets`, `GET /api/v1/assets/{asset_id}`, `/t/{asset_id}/{edge}`, `/o/{asset_id}` |
+| Read access to that library | `GET /api/v1/libraries/{slug}/timeline`, `GET /api/v1/libraries/{slug}/trash`, `GET /api/v1/libraries/{slug}/changes`, `GET /api/libraries/{slug}/time-zone` |
 | Write access to that library | `POST /api/v1/libraries/{slug}/ops`, `POST /api/libraries/{slug}/time-zone`, `POST /api/v1/libraries/{slug}/uploads`, `POST /api/v1/libraries/{slug}/has`, `GET` / `PATCH` / `DELETE /api/v1/uploads/{id}` (only the upload's creator; anyone else gets 404, §30) |
 | Administrator | `GET /api/watch` (it gives paths on the host), `GET /api/backup`, `POST /api/backup/start`, `POST /api/backup/folder`, `GET /api/accounts`, `POST /api/accounts`, `POST /api/accounts/{account_id}` |
 
@@ -76,7 +77,7 @@ Every route, together with what it needs, is written in one table in `serve.rs` 
 
 ### 27.4 Sessions, login and guessing passwords
 
-- A session is only in memory: 32 random bytes (`getrandom`), written as 64 hexadecimal characters into the cookie `fotela_session_<port>` (`HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`; `Secure` is added when the request that sets or clears it comes from an https `Origin`, §28.1). The port is in the name because browsers separate cookies by host and not by port. The server keeps only the BLAKE3 hash of the token. A session ends after 30 days of not being used, on logout, on restart, when the account is disabled, and when an administrator resets the password; when a person changes his own password, the other sessions end and the current one stays. Each account has at most 10 and the total is at most 1000, and the one that has not been used for the longest time is pushed out.
+- A session is only in memory: 32 random bytes (`getrandom`), written as 64 hexadecimal characters into the cookie `fotela_session_<port>` (`HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`; `Secure` is added when the request that sets or clears it comes from an https `Origin`, §28.1). The port is in the name because browsers separate cookies by host and not by port. The server keeps only the BLAKE3 hash of the token. A session ends after 30 days of not being used, on logout, on restart, when the account is disabled, and when an administrator resets the password; when a person changes their own password, the other sessions end and the current one stays. Each account has at most 10 and the total is at most 1000, and the one that has not been used for the longest time is pushed out.
 - Routes: `GET /api/v1/session` (who is there, whether the first administrator can be made, whether `--no-login`), `POST /api/v1/session` (login), `DELETE /api/v1/session` (logout), `POST /api/setup` (when there is no account, makes the first administrator and logs in; 409 once there are accounts), `POST /api/account/password` (needs the current password), `GET|POST /api/accounts`, `POST /api/accounts/<id>` (rename, role, disable, reset the password, replace the grants as a whole). A wrong password, a login that does not exist and a disabled account are the same 401; for a login that does not exist, a fixed fake hash is computed all the same. No answer and no log holds a password, a hash or a token.
 - **Hashing and checking are done only on blocking threads, at most two at a time**, and not on the writer thread. The "read, change, write" of the account document is all inside one `Writer::run` closure; a refusal by the rules is a value inside `Ok`, not an `Err` (an `Err` would stop the writer thread for good), and only a real failure to write is an `Err`. **The replacement of the copy in memory and the ending of sessions are also done inside the same closure**: if they were done in the handler after the write, two changes could land in memory in the opposite order (an account that the administrator had just disabled would "live" again), and when the client disconnects midway they would not be done at all. After the login has made the session, it compares once more with the current document, and if the password or the disabled state changed in the meantime, it withdraws this session.
 - Guessing passwords: failures are counted per (peer address, login), for at most ten thousand pairs. From the 5th failure on, the next attempt has to wait `2^(n-5)` seconds, capped at 30 seconds; after 20 failures the pair is refused for 15 minutes; one success resets to zero; a refused attempt does no hashing. When the table is full, the one with the fewest failures is pushed out first, so that nobody can push an already locked name out and make it count again by using a great many other names. The address is the peer of the connection, or, when the peer is a `--trust-proxy` address, the last `X-Forwarded-For` entry (§28.5). **When `serve` listens only on this computer, every address is 127.0.0.1, so in effect it locks per login**: anyone on this machine can keep a name locked, and the way out is `--no-login`. The same holds behind a reverse proxy that is not named by `--trust-proxy`. At most 32 logins wait for a hashing permit; any more get 503 at once (§28.5).
@@ -95,10 +96,34 @@ Every route, together with what it needs, is written in one table in `serve.rs` 
 - The page of that time was walked three times in headless Chrome on 2026-11-28 (a synthetic data directory, two libraries; the third time with `--no-login`): making the first administrator, logging in, typing a wrong password, changing the password, clicking once after the session had been cleared behind the page's back, logging out; the administrator adding a member, granting read-only access to one library on the page, and logging in as that member, who sees only that library and cannot write to it. There was no page error. The page now is §32; its checks are in §32.5.
 - A first version got these wrong, and each is now fixed: trusting the parameters in the PHC string without any limit when checking a password; the debug output of `AccountChange` could bring out the hash; the "last used time" of a session could be turned back by a late request; the replacement of the account document in memory could be out of order or left undone; when login and a password change ran at the same time a session could be opened with the old password; when the rate-limit table was full it pushed out by time, so a locked name could be pushed out. A security review that read the code only (2026-11-28) found nothing "high" or "medium". It mentioned one below the threshold: when `album.create` checks whether an album id exists already, it does not separate the libraries (`validate_op` in `fotela-index/src/apply.rs`), so a person with write access to one library can find out that some album id exists in another library; only the fact of "exists" leaks, and an album id is an opaque string that the client decides itself, so it was not changed.
 
+### Albums belong to the library (D22)
+
+An album belongs to its library, not to the account that made it (plan D22). Every account that may write a library (level `writer` or `owner`) changes every album in it: rename, add, remove, delete, share. Nobody has an album of their own. For the same reason, an account that deletes a photo another person uploaded moves it to the library's shared trash, and the journal record names who did it: `actor` is `user:<account_id>`, as for every write of a session. Only an administrator gives or removes library grants (`POST /api/accounts/{account_id}`); a writer cannot pass their access on. `owner` grants nothing more than `writer` today; the level is kept for later.
+
+### An album shown outside its library
+
+An album can be shown to an account that has no grant on its library. Three journal operations do it, and any writer of the library may send them through `POST /api/v1/libraries/{slug}/ops`:
+
+- `album.share` with `shared: true` or `false`: the switch.
+- `album.grant` with `account_id` and `level`: names an account. `reader` is the only level.
+- `album.revoke` with `account_id`: takes the name off.
+
+An album is **shown to A** when its sharing is on and a grant names A. With sharing off, the names stay and nothing is shown; on again, they work again.
+
+What an account that is shown an album may reach is exactly the routes that need "reader or shown" (`Needs::Shown`, [the server](serve.md)): `GET /api/v1/albums/{album_id}`, `GET /api/v1/albums/{album_id}/assets`, `GET /api/v1/assets/{asset_id}` (for an asset in a shown album that is not in the trash), `/t/{asset_id}/{edge}` and `/o/{asset_id}` for the same assets, and `GET /api/v1/shared` and `GET /api/v1/people`, which need only a session. Everything else of the library answers 404, the same answer as "does not exist": the timeline, months, trash, tags, the other albums, the write routes, and the changes feed too. An album grant is never a library grant. A member who has a level on the library is let in by that level, not by the album.
+
+**Why the grant is in the journal and not in `accounts.json`**:
+
+- It dies with the album. `album.delete` removes its grants, and an album id used again starts with none. A grant in the account document would outlive the album and attach to the next one with that id.
+- An older build ignores operations it does not know, so it shows nothing of the album to anyone outside; the format of the account document does not change.
+- The account document stays what an administrator writes, and the journal stays everything a person decides about the library's content.
+
+`album.grant` sent through the route is refused with 400 `no such account` unless it names an enabled account (`refuse_unknown_account` in `serve.rs`). Replay keeps any grant that is well formed, because the account may be disabled or back later; an id that is not an account id, or a level other than `reader`, is skipped on replay. The check is of the argument, not of who may send it: that is still `auth::decide`.
+
 ### 27.7 Not done, not verified
 
 - TLS in `serve` itself: it is left to a reverse proxy (§28.6).
-- External authentication such as OIDC; share tokens; permissions per album; groups of accounts; an audit log (`meta/audit/`); making a library on the web page; deleting an account; self-registration.
+- External authentication such as OIDC; share tokens; album grants of a level other than reader; groups of accounts; an audit log (`meta/audit/`); making a library on the web page; deleting an account; self-registration.
 - Logging out with a cookie that is already invalid gets 401, and the cookie is not cleared (the page goes back to the login form anyway, and the next login overwrites it). For thumbnails that the browser caches as `immutable`, after logout the same browser can still show those that it has already seen.
 - The expiry after 30 days of not being used has only a unit test, and nobody waited for it against a real server. Firefox was not tried; Safari only on a phone (§32.5). How it looks with thirty accounts shown at once has not been looked at. On Windows and Linux this code has run only in CI.
 - The id check of `album.create` does not separate libraries (see the end of §27.6); when albums get a screen, it will be decided whether to check per library, and that would touch the semantics of an existing operation.

@@ -4,6 +4,7 @@
 //! environment error.
 
 mod admin;
+mod archive;
 mod auth;
 mod backup;
 mod backup_cli;

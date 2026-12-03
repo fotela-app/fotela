@@ -40,6 +40,8 @@ thiserror = "2"
 tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "net", "sync", "signal"] }
 ulid = "3"
 walkdir = "2"
+# Taking an album whole (`fotela/src/archive.rs`): stored entries only, so no compression codec.
+zip = { version = "9", default-features = false }
 
 [profile.release]
 debug = "line-tables-only"

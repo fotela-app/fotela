@@ -767,37 +767,167 @@ pub struct AlbumRow {
     pub count: u64,
     /// The album's first asset in collection order, if it has one.
     pub cover: Option<TimelineRow>,
+    /// Whether the album is shown to the accounts in `people` (`album.share`).
+    pub shared: bool,
+    /// The account ids named on the album (`album.grant`), sorted; kept while `shared` is off.
+    pub people: Vec<String>,
+    /// The `ts` of the last record that changed the album.
+    pub changed_at: Option<String>,
+    /// That record's actor.
+    pub changed_by: Option<String>,
+}
+
+/// One album as `albums` lists it, once its `album` row is known.
+fn album_row(
+    conn: &Connection,
+    lib: &LibraryId,
+    (album_id, title, shared, changed_at, changed_by): (String, String, bool, Option<String>, Option<String>),
+) -> Result<AlbumRow> {
+    let count: i64 = conn
+        .prepare_cached(
+            "SELECT count(*) FROM album_asset x
+             JOIN asset a ON a.asset_id = x.asset_id
+             JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?3
+             WHERE x.album_id = ?1 AND a.library_id = ?2 AND a.trashed_at IS NULL",
+        )?
+        .query_row(params![album_id, lib.as_str(), role::PRIMARY], |r| r.get(0))?;
+    let cover = collection(conn, lib, &Collection::Album(album_id.clone()), None, 1)?
+        .into_iter()
+        .next();
+    let people = conn
+        .prepare_cached("SELECT account_id FROM album_grant WHERE album_id = ?1 ORDER BY account_id")?
+        .query_map([&album_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(AlbumRow {
+        album_id,
+        title,
+        count: count as u64,
+        cover,
+        shared,
+        people,
+        changed_at,
+        changed_by,
+    })
+}
+
+type AlbumColumns = (String, String, bool, Option<String>, Option<String>);
+
+const ALBUM_COLUMNS: &str = "album_id, title, shared, changed_at, changed_by";
+
+fn album_columns(r: &rusqlite::Row<'_>) -> rusqlite::Result<AlbumColumns> {
+    Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?, r.get(4)?))
+}
+
+/// By title case-folded (Rust `to_lowercase`), then album_id.
+fn by_title(a: &AlbumColumns, b: &AlbumColumns) -> std::cmp::Ordering {
+    a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.0.cmp(&b.0))
+}
+
+fn library_id(text: String) -> Result<LibraryId> {
+    LibraryId::parse(&text).map_err(|e| IndexError::Other(e.to_string()))
 }
 
 /// The library's albums, ordered by title case-folded (Rust `to_lowercase`),
 /// then album_id.
 pub fn albums(conn: &Connection, lib: &LibraryId) -> Result<Vec<AlbumRow>> {
-    let mut found: Vec<(String, String)> = conn
-        .prepare_cached("SELECT album_id, title FROM album WHERE library_id = ?1")?
-        .query_map(params![lib.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?
+    let mut found: Vec<AlbumColumns> = conn
+        .prepare_cached(&format!("SELECT {ALBUM_COLUMNS} FROM album WHERE library_id = ?1"))?
+        .query_map(params![lib.as_str()], album_columns)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    found.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
-    let mut out = Vec::with_capacity(found.len());
-    for (album_id, title) in found {
-        let count: i64 = conn
-            .prepare_cached(
-                "SELECT count(*) FROM album_asset x
-                 JOIN asset a ON a.asset_id = x.asset_id
-                 JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?3
-                 WHERE x.album_id = ?1 AND a.library_id = ?2 AND a.trashed_at IS NULL",
-            )?
-            .query_row(params![album_id, lib.as_str(), role::PRIMARY], |r| r.get(0))?;
-        let cover = collection(conn, lib, &Collection::Album(album_id.clone()), None, 1)?
-            .into_iter()
-            .next();
-        out.push(AlbumRow {
-            album_id,
-            title,
-            count: count as u64,
-            cover,
-        });
-    }
-    Ok(out)
+    found.sort_by(by_title);
+    found.into_iter().map(|columns| album_row(conn, lib, columns)).collect()
+}
+
+/// One album by id, whichever library holds it.
+pub fn album_by_id(conn: &Connection, album_id: &str) -> Result<Option<(LibraryId, AlbumRow)>> {
+    let found = conn
+        .prepare_cached(&format!("SELECT library_id, {ALBUM_COLUMNS} FROM album WHERE album_id = ?1"))?
+        .query_row([album_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?, r.get(5)?),
+            ))
+        })
+        .optional()?;
+    let Some((lib, columns)) = found else {
+        return Ok(None);
+    };
+    let lib = library_id(lib)?;
+    let row = album_row(conn, &lib, columns)?;
+    Ok(Some((lib, row)))
+}
+
+/// The library of an album, if there is such an album.
+pub fn album_library(conn: &Connection, album_id: &str) -> Result<Option<LibraryId>> {
+    conn.prepare_cached("SELECT library_id FROM album WHERE album_id = ?1")?
+        .query_row([album_id], |r| r.get::<_, String>(0))
+        .optional()?
+        .map(library_id)
+        .transpose()
+}
+
+/// The albums shown to an account: sharing on and the account named. Every
+/// library's, by title case-folded, then album_id.
+pub fn shown_albums(conn: &Connection, account_id: &str) -> Result<Vec<(LibraryId, AlbumRow)>> {
+    let mut found: Vec<(String, AlbumColumns)> = conn
+        .prepare_cached(
+            "SELECT a.library_id, a.album_id, a.title, a.shared, a.changed_at, a.changed_by
+             FROM album_grant g JOIN album a USING (album_id)
+             WHERE g.account_id = ?1 AND a.shared = 1",
+        )?
+        .query_map([account_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?, r.get(5)?),
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    found.sort_by(|a, b| by_title(&a.1, &b.1));
+    found
+        .into_iter()
+        .map(|(lib, columns)| {
+            let lib = library_id(lib)?;
+            let row = album_row(conn, &lib, columns)?;
+            Ok((lib, row))
+        })
+        .collect()
+}
+
+/// Whether the album is shown to the account: sharing on and the account named.
+pub fn album_shown(conn: &Connection, album_id: &str, account_id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM album_grant g JOIN album a USING (album_id)
+             WHERE g.album_id = ?1 AND g.account_id = ?2 AND a.shared = 1",
+        )?
+        .exists([album_id, account_id])?)
+}
+
+/// The albums shown to the account that hold the asset, sorted; empty when the
+/// asset is in the trash. A merged asset's old id answers for the asset it was
+/// merged into.
+pub fn albums_shown_holding(conn: &Connection, asset_id: &str, account_id: &str) -> Result<Vec<String>> {
+    let Some(lib) = asset_library(conn, asset_id)? else {
+        return Ok(Vec::new());
+    };
+    let asset_id = crate::resolve_alias(conn, &lib, asset_id)?;
+    Ok(conn
+        .prepare_cached(
+            "SELECT m.album_id FROM album_asset m
+             JOIN album a ON a.album_id = m.album_id
+             JOIN album_grant g ON g.album_id = m.album_id
+             JOIN asset s ON s.asset_id = m.asset_id
+             WHERE m.asset_id = ?1 AND g.account_id = ?2 AND a.shared = 1 AND s.trashed_at IS NULL
+             ORDER BY m.album_id",
+        )?
+        .query_map([asset_id.as_str(), account_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?)
+}
+
+/// Whether the asset is shown to the account: not in the trash, and in an
+/// album shown to it.
+pub fn asset_shown(conn: &Connection, asset_id: &str, account_id: &str) -> Result<bool> {
+    Ok(!albums_shown_holding(conn, asset_id, account_id)?.is_empty())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

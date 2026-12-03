@@ -2,12 +2,15 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useState } from "react";
 import { ApiError } from "../api/client";
 import { useAlbums, useCollection, useOp } from "../api/queries";
-import { t } from "../i18n";
+import { formatInstant, language, t } from "../i18n";
+import { ShareDialog } from "../organise/ShareDialog";
 import { ErrorText } from "../shell/ErrorText";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
 import { BackIcon, Button, Dialog } from "../ui";
 import { TitleDialog } from "./Albums";
 import { Grid } from "./collection/Grid";
+
+type AlbumInfo = NonNullable<ReturnType<typeof useAlbums>["data"]>[number];
 
 function RenameAlbum({ slug, albumId, title, onClose }: { slug: string; albumId: string; title: string; onClose(): void }) {
   const op = useOp(slug);
@@ -74,10 +77,10 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
   const albums = useAlbums(slug);
   // The album as it was when its deletion was asked for: the list read again after it no longer has it, and its
   // photos are not read again (the library would answer 404), until the list of albums is shown.
-  const [leaving, setLeaving] = useState<{ title: string; count: number } | null>(null);
+  const [leaving, setLeaving] = useState<AlbumInfo | null>(null);
   // The grid reads the same collection: the library answers 404 for an album it does not have.
   const photos = useCollection(slug, { album: albumId }, { enabled: leaving === null });
-  const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
+  const [dialog, setDialog] = useState<"rename" | "delete" | "share" | null>(null);
   const link = useCallback((id: string) => ({ to: "/albums/$slug/$albumId/$assetId", params: { slug, albumId, assetId: id } }), [slug, albumId]);
   if (albums.data === undefined) {
     return albums.isError ? <ErrorPage error={albums.error} onRetry={() => void albums.refetch()} /> : <LoadingPage />;
@@ -103,8 +106,21 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
       <p data-format className="m-0 text-muted">
         {t("collections.items", { count: album.count })}
       </p>
+      {album.shared === true && (album.people ?? []).length > 0 ? (
+        <p className="m-0 text-muted">
+          {t("collections.sharedWith", { names: new Intl.ListFormat(language, { type: "conjunction" }).format((album.people ?? []).map((one) => one.name)) })}
+        </p>
+      ) : (album.people ?? []).length > 0 ? (
+        <p className="m-0 text-muted">{t("collections.sharingOff")}</p>
+      ) : null}
+      {album.changed ? (
+        <p data-format className="m-0 text-muted">
+          {t("collections.changedBy", { by: album.changed.by, when: formatInstant(album.changed.at) })}
+        </p>
+      ) : null}
       {writer ? (
         <div className="flex flex-wrap gap-2 pt-1">
+          <Button onClick={() => setDialog("share")}>{t("collections.share")}</Button>
           <Button onClick={() => setDialog("rename")}>{t("collections.rename")}</Button>
           <Button onClick={() => setDialog("delete")}>{t("collections.delete")}</Button>
         </div>
@@ -126,12 +142,13 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
         <main>{heading}</main>
       )}
       {dialog === "rename" ? <RenameAlbum slug={slug} albumId={albumId} title={album.title} onClose={() => setDialog(null)} /> : null}
+      {dialog === "share" ? <ShareDialog slug={slug} albumId={albumId} onClose={() => setDialog(null)} /> : null}
       {dialog === "delete" ? (
         <DeleteAlbum
           slug={slug}
           albumId={albumId}
           title={album.title}
-          onLeaving={(on) => setLeaving(on ? { title: album.title, count: album.count } : null)}
+          onLeaving={(on) => setLeaving(on ? album : null)}
           onClose={() => setDialog(null)}
         />
       ) : null}

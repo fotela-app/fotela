@@ -41,10 +41,17 @@ const TABLES: &[(&str, &str)] = &[
         "SELECT at.asset_id, t.fold, t.name, at.source FROM asset_tag at JOIN tag t USING (tag_id)
          ORDER BY at.asset_id, t.fold",
     ),
-    ("album", "SELECT album_id, library_id, title FROM album ORDER BY album_id"),
+    (
+        "album",
+        "SELECT album_id, library_id, title, shared, changed_at, changed_by FROM album ORDER BY album_id",
+    ),
     (
         "album_asset",
         "SELECT album_id, asset_id FROM album_asset ORDER BY album_id, asset_id",
+    ),
+    (
+        "album_grant",
+        "SELECT album_id, account_id, level FROM album_grant ORDER BY album_id, account_id",
     ),
     (
         "purged",

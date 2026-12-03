@@ -84,13 +84,24 @@ CREATE INDEX asset_tag_tag ON asset_tag (tag_id, asset_id);
 CREATE TABLE album (
   album_id   TEXT PRIMARY KEY,
   library_id TEXT NOT NULL,
-  title      TEXT NOT NULL
+  title      TEXT NOT NULL,
+  shared     INTEGER NOT NULL DEFAULT 0,        -- album.share: shown to the accounts in album_grant
+  changed_at TEXT,                              -- ts of the last record that changed the album
+  changed_by TEXT                               -- its actor
 ) STRICT;
 CREATE TABLE album_asset (
   album_id TEXT NOT NULL REFERENCES album ON DELETE CASCADE,
   asset_id TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
   PRIMARY KEY (album_id, asset_id)
 ) STRICT;
+-- the accounts an album is shown to while album.shared is on (album.grant, album.revoke)
+CREATE TABLE album_grant (
+  album_id   TEXT NOT NULL REFERENCES album ON DELETE CASCADE,
+  account_id TEXT NOT NULL,
+  level      TEXT NOT NULL,
+  PRIMARY KEY (album_id, account_id)
+) STRICT;
+CREATE INDEX album_grant_account ON album_grant (account_id, album_id);
 
 CREATE TABLE purged (                          -- content hashes purged for good
   library_id TEXT NOT NULL, content_hash TEXT NOT NULL,

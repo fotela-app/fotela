@@ -138,6 +138,7 @@ export function Albums({ slug, writer }: { slug: string; writer: boolean }) {
                 <span data-format className="text-sm text-muted">
                   {t("collections.items", { count: album.count })}
                 </span>
+                {album.shared ? <span className="text-sm text-muted">{t("collections.sharedMark")}</span> : null}
               </Link>
             </li>
           ))}
