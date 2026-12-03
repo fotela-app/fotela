@@ -67,7 +67,7 @@ OpenSpec change `listen-and-device-tokens` (2026-11-28), plan §3.17. `serve` ca
 
 | Route | Needs | from | |
 |---|---|---|---|
-| `POST /api/v1/devices` | nothing | page or device | `{"login","password","name"}` → 201 `{"token","device_id","account"}`, no cookie is set. The throttle, the hashing permits and the single 401 are shared with `POST /api/v1/session` (the same count). 409 when there is no account; 409 when there are 50; 400 for a wrong name, answered before the password is looked at and not counted as a password guess |
+| `POST /api/v1/devices` | nothing | page or device | `{"login","password","name"}` → 201 `{"token","device_id","account"}`, no cookie is set. The throttle, the hashing permits and the single 401 are shared with `POST /api/v1/session` (the same count). 409 when there is no account (code `no_account`); 409 when there are 50 (`too_many_devices`); a refused login is 401 `wrong_login`; 400 for a wrong name, answered before the password is looked at and not counted as a password guess |
 | `GET /api/v1/devices` | session | page | Its own devices: id, name, creation time, and the last-used time when there is one (left out otherwise). No hash |
 | `DELETE /api/v1/devices/{device_id}` | session | page | 204. Someone else's device, one that does not exist, and something that is not an id all give the same 404. An app deleting itself with its own token is a logout |
 

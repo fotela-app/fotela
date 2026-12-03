@@ -22,9 +22,9 @@ All are under `/api/v1/`: these are the first routes that apps installed on phon
 | Method and path | What it needs | Request body | Answer |
 |---|---|---|---|
 | `OPTIONS /api/v1/libraries/{slug}/uploads` | Nothing | Empty | `200`, `Upload-Limit: 107374182400` (as written in Apple's article, one number) |
-| `POST /api/v1/libraries/{slug}/uploads` | Write access to this library | The file | A client that speaks the resumption protocol first gets a `104`; then `201` (imported, already there, waiting for the other half), `200` (the declared hash is already in the library; answered only after the request body has been read and thrown away), `422` (not a picture or video, purged content), `400`, `411`, `413`, `507`, `503` |
+| `POST /api/v1/libraries/{slug}/uploads` | Write access to this library | The file | A client that speaks the resumption protocol first gets a `104`; then `201` (imported, already there, waiting for the other half), `200` (the declared hash is already in the library; answered only after the request body has been read and thrown away), `422` (not a picture or video, purged content; code `skipped`), `400` (`hash_mismatch` for a hash that does not match, `bad_request` otherwise), `411`, `413`, `507`, `503`; the code of each is in [the app contract](../reference/app-contract.md) |
 | `HEAD`/`GET /api/v1/uploads/{id}` | The account that created it, still with write access | Empty | `204`, `Upload-Offset`, `Upload-Complete`, and `Upload-Length` when it is known |
-| `PATCH /api/v1/uploads/{id}` | Same | The file | Receives on from `Upload-Offset`; a wrong position gives `409` with the right position; going past the length the upload declared gives `400`; not enough free space gives `507` |
+| `PATCH /api/v1/uploads/{id}` | Same | The file | Receives on from `Upload-Offset`; a wrong position gives `409` (`upload_offset`) with the right position, an upload that is complete `409` (`upload_complete`), another request receiving it `409` (`upload_in_use`); going past the length the upload declared gives `400`; not enough free space gives `507` |
 | `DELETE /api/v1/uploads/{id}` | Same | Empty | `204` |
 | `POST /api/v1/libraries/{slug}/has` | Write access to this library | JSON | `{"hashes": [...]}` (at most 1000) in, `{"missing": [...], "purged": [...], "trashed": [...]}` out |
 
