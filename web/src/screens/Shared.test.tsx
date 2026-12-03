@@ -109,7 +109,7 @@ describe("the shared screens", () => {
     fireEvent.click(tile);
     await waitFor(() => expect(router.state.location.pathname).toBe("/shared/A/p1"));
     const viewer = await screen.findByRole("dialog", { hidden: true });
-    expect(within(viewer).getByRole("link", { name: /original/i, hidden: true }).getAttribute("href")).toBe("/o/p1");
+    expect(within(viewer).getByRole("link", { name: "Download", hidden: true }).getAttribute("href")).toBe("/o/p1");
     expect(within(viewer).queryByRole("button", { name: /trash|favourite|album/i, hidden: true })).toBeNull();
     fireEvent.click(within(viewer).getByRole("button", { name: "Next", hidden: true }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/shared/A/p2"));

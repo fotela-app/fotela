@@ -239,13 +239,30 @@ export async function viewer(report: Report, ctx: Ctx): Promise<void> {
             await dialog(page).getByText(words.cannotShow).waitFor();
             if ((await dialog(page).locator("img").count()) !== 0) throw new Error("a picture is shown where none can be made");
           }
-          const link = dialog(page).getByRole("link", { name: words.original });
+          // With a decoder the one download is a menu, the original first; without, it is the original itself.
+          const menu = dialog(page).getByRole("button", { name: words.download, exact: true });
+          const copies = (await menu.count()) > 0;
+          if (copies !== found.item.thumb) throw new Error(copies ? "a JPEG copy is offered with no decoder" : "no JPEG copy is offered for a HEIC that decodes");
+          if (copies) await menu.click();
+          const link = copies
+            ? dialog(page).getByRole("menuitem", { name: words.originalOf.replace("{type}", "HEIC"), exact: true })
+            : dialog(page).getByRole("link", { name: words.download, exact: true });
           if ((await link.getAttribute("href")) !== `/o/${found.item.id}`) throw new Error("the link does not lead to the stored file");
           const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
           if (download.suggestedFilename() !== HEIC) throw new Error(`the download is named ${download.suggestedFilename()}`);
           const path = await download.path();
           const sample = readFileSync(join(repoRoot, "crates", "fotela-media", "assets", HEIC));
           if (!readFileSync(path).equals(sample)) throw new Error("the downloaded bytes differ from the sample");
+          if (copies) {
+            await menu.click();
+            const copy = dialog(page).getByRole("menuitem", { name: words.jpegCopy, exact: true });
+            const [saved] = await Promise.all([page.waitForEvent("download"), copy.click()]);
+            const named = saved.suggestedFilename();
+            if (named !== HEIC.replace(/\.[^.]+$/, ".jpg")) throw new Error(`the copy is named ${named}`);
+            const bytes = readFileSync(await saved.path());
+            if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Error("the copy is not a JPEG");
+            report.note(`JPEG copy of ${HEIC}: ${bytes.length} bytes, named ${named}`);
+          }
           page.expectClean(byDesign);
         },
       ],
@@ -256,7 +273,7 @@ export async function viewer(report: Report, ctx: Ctx): Promise<void> {
           const page = await pageOf(browser, server.url, "an asset with no thumbnail");
           await openViewer(page, server.url, slug, found);
           await dialog(page).getByText(words.cannotShow).waitFor();
-          const link = dialog(page).getByRole("link", { name: words.original });
+          const link = dialog(page).getByRole("link", { name: words.download, exact: true });
           if ((await link.getAttribute("href")) !== `/o/${found.item.id}`) throw new Error("the link to the original is not there");
           if ((await dialog(page).locator("img").count()) !== 0) throw new Error("a picture is shown for an asset with none");
           page.expectClean(byDesign);

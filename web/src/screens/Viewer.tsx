@@ -7,12 +7,13 @@ import type { Item, TimelinePage } from "../api/shapes";
 import { formatDay, formatDuration, formatTime, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { AlbumDialog } from "../organise/AlbumDialog";
-import { AlbumIcon, Button, CloseIcon, DetailsIcon, DownloadIcon, HeartIcon, IconButton, NextIcon, BackIcon, TrashIcon } from "../ui";
+import { AlbumIcon, Button, CloseIcon, DetailsIcon, HeartIcon, IconButton, NextIcon, BackIcon, TrashIcon } from "../ui";
 import { typeLabel } from "./timeline/groups";
 import type { Address } from "./timeline/Tile";
 import { Details } from "./viewer/Details";
 import { acrossMonths, neighbours } from "./viewer/neighbours";
-import { CopyLink, hasCopy, OriginalLink, Stage } from "./viewer/Stage";
+import { Download } from "./viewer/Download";
+import { Stage } from "./viewer/Stage";
 
 // Whether the details are open is remembered for the session.
 let detailsOpen = false;
@@ -310,8 +311,10 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
 
   const nav = "inline-flex size-12 cursor-pointer items-center justify-center rounded-full border-0 bg-badge text-on-badge disabled:cursor-default disabled:opacity-25 rail:pointer-events-auto";
 
-  // On a phone the date needs the width: the two actions are icons there, their names kept for a screen reader.
-  const action = "inline-flex size-12 flex-none cursor-pointer items-center justify-center gap-2 rounded border-0 bg-transparent text-inherit hover:bg-icon-hover rail:w-auto rail:px-3";
+  // The date needs the width: the actions are icons, named beside them only where the bar is wide enough for both
+  // (the bar's own width, which the details panel takes from), their names always kept for a screen reader.
+  const action = "inline-flex size-12 flex-none cursor-pointer items-center justify-center gap-2 rounded border-0 bg-transparent text-inherit hover:bg-icon-hover @min-[72rem]:w-auto @min-[72rem]:px-3";
+  const label = "sr-only @min-[72rem]:not-sr-only";
 
   return (
     <dialog
@@ -335,7 +338,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
       className="m-0 h-dvh max-h-none w-screen max-w-none flex-col bg-viewer p-0 text-viewer-ink open:flex wide:flex-row"
     >
       <div className="viewer-dark relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex min-w-0 items-center gap-2 pt-[calc(0.25rem+env(safe-area-inset-top))] pr-[calc(0.5rem+env(safe-area-inset-right))] pb-1 pl-[calc(0.5rem+env(safe-area-inset-left))]">
+        <header className="@container flex min-w-0 items-center gap-2 pt-[calc(0.25rem+env(safe-area-inset-top))] pr-[calc(0.5rem+env(safe-area-inset-right))] pb-1 pl-[calc(0.5rem+env(safe-area-inset-left))]">
           <IconButton label={t("common.close")} onClick={close} className="size-12">
             <CloseIcon size={26} />
           </IconButton>
@@ -344,7 +347,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
           </h1>
           {shared ? null : <button type="button" aria-pressed={details} title={t("viewer.details")} onClick={toggleDetails} className={`${action} aria-pressed:bg-icon-hover`}>
             <DetailsIcon size={26} />
-            <span className="sr-only rail:not-sr-only">{t("viewer.details")}</span>
+            <span className={label}>{t("viewer.details")}</span>
           </button>}
           {mayWrite && item !== undefined ? (
             <>
@@ -357,32 +360,21 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
                 className={`${action} aria-pressed:bg-icon-hover aria-pressed:[&_path]:fill-current`}
               >
                 <HeartIcon size={26} />
-                <span className="sr-only rail:not-sr-only">{favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}</span>
+                <span className={label}>{favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}</span>
               </button>
               <button type="button" title={t("viewer.addToAlbum")} onClick={() => setChoosing(assetId)} className={action}>
                 <AlbumIcon size={26} />
-                <span className="sr-only rail:not-sr-only">{t("viewer.addToAlbum")}</span>
+                <span className={label}>{t("viewer.addToAlbum")}</span>
               </button>
             </>
           ) : null}
           {mayWrite ? (
             <button type="button" title={t("viewer.moveToTrash")} aria-disabled={trash.isPending} onClick={moveToTrash} className={action}>
               <TrashIcon size={26} />
-              <span className="sr-only rail:not-sr-only">{t("viewer.moveToTrash")}</span>
+              <span className={label}>{t("viewer.moveToTrash")}</span>
             </button>
           ) : null}
-          {item !== undefined ? (
-            <OriginalLink item={item} title={t("viewer.original")} className={action}>
-              <DownloadIcon size={26} />
-              <span className="sr-only rail:not-sr-only">{t("viewer.original")}</span>
-            </OriginalLink>
-          ) : null}
-          {item !== undefined && hasCopy(item) ? (
-            <CopyLink item={item} title={t("viewer.jpegCopyTitle")} className={action}>
-              <DownloadIcon size={26} />
-              <span className="sr-only rail:not-sr-only">{t("viewer.jpegCopy")}</span>
-            </CopyLink>
-          ) : null}
+          {item !== undefined ? <Download item={item} className={action} labelClass={label} /> : null}
         </header>
         {moved !== null ? (
           <output className="flex flex-wrap items-center justify-center gap-3 px-4 py-1 text-sm">

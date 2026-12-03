@@ -9,23 +9,23 @@ export const isVideo = (item: Item): boolean => item.mime.startsWith("video/");
 const still = (item: Item) => `/t/${item.id}/1440?v=${item.version}`;
 
 /** The original's bytes, as stored, as a download. */
-export function OriginalLink({ item, title, className, children }: { item: Item; title?: string; className?: string; children: ReactNode }) {
+export function OriginalLink({
+  item,
+  title,
+  className,
+  role,
+  onClick,
+  children,
+}: {
+  item: Item;
+  title?: string;
+  className?: string;
+  role?: string;
+  onClick?: () => void;
+  children: ReactNode;
+}) {
   return (
-    <a href={`/o/${item.id}`} download={item.name ?? ""} title={title} className={className}>
-      {children}
-    </a>
-  );
-}
-
-/** Whether the server can make a JPEG copy: it decodes what its thumbnail needs, so `thumb` says a decoder is present. */
-export function hasCopy(item: Item): boolean {
-  return item.thumb && (item.mime === "image/heic" || item.mime === "image/x-adobe-dng");
-}
-
-/** A JPEG copy of the picture, made by the server, as a download. The original is not changed. */
-export function CopyLink({ item, title, className, children }: { item: Item; title?: string; className?: string; children: ReactNode }) {
-  return (
-    <a href={`/api/v1/assets/${encodeURIComponent(item.id)}/jpeg`} download="" title={title} className={className}>
+    <a href={`/o/${item.id}`} download={item.name ?? ""} title={title} className={className} role={role} onClick={onClick}>
       {children}
     </a>
   );

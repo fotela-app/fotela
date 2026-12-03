@@ -157,7 +157,8 @@ describe("the viewer shows each kind of asset", () => {
     const img = await screen.findByRole("img", { name: "beach.jpg" });
     expect(img.getAttribute("src")).toBe("/t/a/1440?v=v1");
     expect(dialog().querySelector('[src^="/o/"]')).toBeNull();
-    const link = screen.getByRole("link", { name: "Original" });
+    // One download, straight to the original: a JPEG has no copy to choose.
+    const link = screen.getByRole("link", { name: "Download" });
     expect(link.getAttribute("href")).toBe("/o/a");
     expect(link.getAttribute("download")).toBe("beach.jpg");
     expect(screen.queryByRole("button", { name: "Play live photo" })).toBeNull();
@@ -203,29 +204,51 @@ describe("the viewer shows each kind of asset", () => {
     expect(await screen.findByText("This build cannot show this type yet. The original is safe on disk.")).toBeTruthy();
     expect(screen.getAllByText("HEIC").map((el) => el.tagName)).toContain("B");
     expect(dialog().querySelector("img")).toBeNull();
-    expect(screen.getByRole("link", { name: "Original" }).getAttribute("href")).toBe("/o/a");
+    expect(screen.getByRole("link", { name: "Download" }).getAttribute("href")).toBe("/o/a");
   });
 
-  it("offers a JPEG copy after the original for a HEIC with a thumbnail, the original staying first", async () => {
+  it("has one download for a HEIC with a thumbnail, a menu of the original first and then a JPEG copy", async () => {
     one({ id: "h", mime: "image/heic", name: "h.heic" });
     start("/photos/family/h");
     await screen.findByRole("img", { name: "h.heic" });
-    const original = screen.getByRole("link", { name: "Original" });
-    const copy = screen.getByRole("link", { name: "JPEG copy" });
-    expect(copy.getAttribute("href")).toBe("/api/v1/assets/h/jpeg");
-    expect(copy.getAttribute("download")).toBe("");
-    expect(original.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(original.getAttribute("href")).toBe("/o/h");
+    expect(screen.queryAllByRole("link").filter((l) => l.getAttribute("href")?.startsWith("/o/") || l.getAttribute("href")?.endsWith("/jpeg"))).toEqual([]);
+    const button = screen.getByRole("button", { name: "Download" });
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    const entries = within(screen.getByRole("menu", { name: "Download" })).getAllByRole("menuitem");
+    expect(entries.map((e) => [e.textContent, e.getAttribute("href"), e.getAttribute("download")])).toEqual([
+      ["Original (HEIC)", "/o/h", "h.heic"],
+      ["JPEG copy", "/api/v1/assets/h/jpeg", ""],
+    ]);
+    expect(document.activeElement).toBe(entries[0]);
+    fireEvent.keyDown(entries[0]!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(entries[1]);
+    fireEvent.keyDown(entries[1]!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(button);
+    expect((dialog() as HTMLDialogElement).open).toBe(true);
+  });
+
+  it("closes the download menu on a press outside it", async () => {
+    one({ id: "h", mime: "image/heic", name: "h.heic" });
+    start("/photos/family/h");
+    await screen.findByRole("img", { name: "h.heic" });
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    expect(screen.getByRole("menu")).toBeTruthy();
+    fireEvent.pointerDown(screen.getByRole("img", { name: "h.heic" }));
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it.each([
     ["a JPEG", { id: "j", name: "j.jpg" }],
     ["a video", { id: "v", mime: "video/mp4", name: "v.mp4" }],
     ["a HEIC without a thumbnail", { id: "h", mime: "image/heic", thumb: false, name: "h.heic" }],
-  ])("offers no JPEG copy for %s", async (_kind, asset) => {
+  ])("offers no JPEG copy for %s, only the original", async (_kind, asset) => {
     one(asset);
     start(`/photos/family/${asset.id}`);
-    await screen.findByRole("link", { name: "Original" });
+    expect((await screen.findByRole("link", { name: "Download" })).getAttribute("href")).toBe(`/o/${asset.id}`);
+    expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
     expect(screen.queryByRole("link", { name: "JPEG copy" })).toBeNull();
   });
 
