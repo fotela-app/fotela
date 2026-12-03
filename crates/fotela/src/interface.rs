@@ -436,14 +436,10 @@ pub(crate) async fn changes(
     let no_store = [(header::CACHE_CONTROL, "no-store")];
     Ok(match found {
         Changes::Page(page) => (no_store, Json(page)).into_response(),
-        Changes::StartOver => (
+        Changes::StartOver => Failure(
             StatusCode::GONE,
-            no_store,
-            Json(serde_json::json!({
-                "error": "this position cannot be continued; read the library from the start",
-                "start_over": true,
-            })),
+            "this position cannot be continued; read the library from the start".into(),
         )
-            .into_response(),
+        .into_response(),
     })
 }

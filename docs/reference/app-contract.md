@@ -21,8 +21,9 @@ A client follows four rules:
    cookie as well.
 3. Ignore fields and kinds of change it does not know. Send only the fields named here, because
    a request body with an unknown key is refused.
-4. Decide by the status code and the named fields (`start_over`, `outcome`, `Retry-After`).
-   Never decide by the text of `error`, because that text is for people and may change.
+4. Decide by the status code and the error's `code`, and by the named fields (`outcome`,
+   `Retry-After`). Never decide by the text of `error`, because that text is for people and
+   may change. A code the client does not know means what its status means.
 
 ## The promise
 
@@ -59,8 +60,7 @@ Any other `Host` gets 403.
 **Answer conventions.**
 
 - Every JSON answer is an object.
-- A field that is not known is **absent**, never `null`. The upload answers are the one
-  exception today (see "Uploading" and "Not settled").
+- A field that is not known is **absent**, never `null`.
 - A boolean that is false is often absent too (`live_video`, `favorite` on a timeline item).
   Read an absent boolean as `false`.
 - Times are text. `captured` is the wall-clock capture time, `YYYY-MM-DDTHH:MM:SS`, with no
@@ -72,24 +72,45 @@ Any other `Host` gets 403.
 `next` back as `after`. `limit` defaults to 200. A value outside 1 to 500 is clamped, not
 refused.
 
-**Errors.** Most errors are `{"error": "<one sentence>"}` with `no-store`. Some carry one more
-field (`start_over` on 410). An error that axum produces before a handler runs is not JSON:
-an unknown path is an empty 404, a wrong method an empty 405, and a query or path parameter of
-the wrong type (`?limit=abc`, `/t/<id>/abc`) a plain-text 400. So a client must not assume an
-error body parses.
+**Errors.** An error answer is `{"error": "<one sentence>", "code": "<word>"}` with
+`no-store`. The sentence is for people. The code is for programs: one lower-case word, with
+words joined by `_`. Each status has a code of its own, and a status that covers cases a client
+must tell apart has more specific codes as well. A code, once given, keeps its meaning; new codes
+may be added within version 1, so a client treats a code it does not know as its status's own.
+The 410 also says `start_over: true`. Answers the server makes identical on purpose stay
+identical, code included: every 404, and every refused login.
 
-| Status | When |
-|---|---|
-| 400 | A malformed body, an unknown key in a body, a wrong value; a Bearer token **and** the session cookie; two `Authorization: Bearer` headers |
-| 401 | A read with no token where one is needed; a bad, revoked or unknown token, on **every** route, `GET /api/v1` included |
-| 403 | The account's level is too low; a `Host` that is not one of the server's names; a change (`POST`, `PATCH`, `DELETE`, `OPTIONS`) with no token, except the device login and the upload preflight. So an app whose token was dropped gets 403 on a change, not 401 |
-| 404 | Not found, **or** found but the account has no grant on its library. The two answers are the same, so that an account cannot learn what exists |
-| 409 | A conflict: the 51st device; an upload at another offset |
-| 410 | A changes position that cannot be continued |
-| 415 | A route that takes JSON got another `Content-Type`. With a token this is checked before the account's level |
-| 429 | Too many login attempts; `Retry-After` says how many seconds to wait |
-| 503 | The server is busy (`Retry-After`): a full login queue (1 second) or 8 uploads already being received (30 seconds) |
-| 507 | Not enough disk space for an upload |
+An error that axum produces before a handler runs is not JSON: an unknown path is an empty 404,
+a wrong method an empty 405, and a query or path parameter of the wrong type (`?limit=abc`,
+`/t/<id>/abc`) a plain-text 400. So a client must not assume an error body parses; it decides
+by the status then.
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `bad_request` | A malformed body, an unknown key in a body, a wrong value; a Bearer token **and** the session cookie; two `Authorization: Bearer` headers |
+| | `hash_mismatch` | An upload's bytes do not match its `Fotela-Content-Hash` |
+| 401 | `log_in` | A read with no token where one is needed; a bad, revoked or unknown token, on **every** route, `GET /api/v1` included. Log in again |
+| | `wrong_login` | The device login refused the login name and password: wrong, unknown or disabled alike |
+| 403 | `not_allowed` | The account's level is too low |
+| | `not_from_page` | A change (`POST`, `PATCH`, `DELETE`, `OPTIONS`) with no token, except the device login and the upload preflight. To an app this means its token was not sent |
+| | `wrong_host` | A `Host` that is not one of the server's names |
+| 404 | `not_found` | Not found, **or** found but the account has no grant on its library. The two answers are the same, so that an account cannot learn what exists |
+| 409 | `conflict` | A conflict on a route outside the promise |
+| | `no_account` | The device login, when the server has no account yet |
+| | `too_many_devices` | The device login, when the account already has 50 devices |
+| | `upload_in_use` | Another request is receiving this upload right now; retry |
+| | `upload_offset` | A `PATCH` at another offset than the upload's; `Upload-Offset` says the right one |
+| | `upload_complete` | A `PATCH` to an upload that is complete |
+| | `taken_over` | A newer request on the same upload took it over |
+| 410 | `start_over` | A changes position that cannot be continued |
+| 411 | `length_required` | An upload without `Content-Length` |
+| 413 | `too_large` | An upload over 100 GiB |
+| 415 | `not_json` | A route that takes JSON got another `Content-Type`. With a token this is checked before the account's level |
+| 422 | `skipped` | An upload that is not a photo or video, or whose content was purged |
+| 429 | `too_many_attempts` | Too many login attempts; `Retry-After` says how many seconds to wait |
+| 500 | `server_error` | The server failed; the details are only in its log |
+| 503 | `busy` | The server is busy (`Retry-After`): a full login queue (1 second) or 8 uploads already being received (30 seconds) |
+| 507 | `no_space` | Not enough disk space for an upload |
 
 ## Logging in as a device
 
@@ -161,15 +182,16 @@ upload what is `purged`: a person deleted it for good, and the server refuses it
 
 **The final answer.** Response headers: `Location` (the upload's absolute address),
 `Upload-Offset`, `Fotela-Outcome` and, when there is an asset, `Fotela-Asset`. The JSON body is
-`{"outcome", "asset_id", "location", "offset", "reason"}`, and today the absent ones are
-`null` (see "Not settled").
+`{"outcome", "asset_id"?, "location"?, "offset"?}`; an answer of 400 or more also has `error` and
+`code`, like every error. An early `duplicate` has only `outcome` and `asset_id`, because no
+upload was made.
 
 | `outcome` | Status | `Fotela-Outcome` | Meaning |
 |---|---|---|---|
 | `imported` | 201 (`POST`), 200 (`PATCH`) | yes | A new asset; `Fotela-Asset` names it |
 | `duplicate` | 201, 200, or 200 early with a declared hash | yes | Already there; `Fotela-Asset` names it |
 | `held` | 201, 200 | yes | Half of a Live Photo, waiting for the other half |
-| `skipped` | 422 | yes | Not a picture or video, or purged content; `reason` says which |
+| `skipped` | 422 | yes | Not a picture or video, or purged content; `error` says which |
 | `hash-mismatch` | 400 | no | The bytes did not match `Fotela-Content-Hash` |
 | `taken-over` | 409 | no | A newer request on the same upload took it over |
 | `failed` | 500 | no | The import failed; the details are only in the server's log |
@@ -280,14 +302,13 @@ How: [the version 1 interface](../architecture/app-interface.md) §31.1 to §31.
 
 These are open, and each is cheaper to settle before an app depends on it:
 
-- **Upload answers write `null`.** `Answer::into_response` in `upload.rs` puts every field in
-  the body, so `asset_id`, `location`, `offset` and `reason` are `null` when absent. Every other
-  answer leaves them out. Fixing this later would change an answer that apps already read.
-- **Errors have no machine-readable code.** A client can tell 404 from 409, but not, for
-  example, "no account on the server" from "50 devices already" (both 409). A `code` field
-  could be added within version 1, but only clients written after it could use it.
-- **Some answers are not pinned by the shape test**: the upload answers, `GET /api/v1/shared`,
-  `GET /api/v1/people`, `GET /api/v1/albums/{album_id}` and its `assets`, and the batch answer.
+- **axum's own errors are not JSON** (an unknown path, a wrong method, a query or path parameter
+  of the wrong type), so they have no code. A fallback and wrappers for the extractors would
+  give them the shape of every other error.
+- **Some answers are not pinned by the shape test**: `GET /api/v1/shared`, `GET /api/v1/people`,
+  `GET /api/v1/albums/{album_id}` and its `assets`, and the batch answer. The upload answers are
+  pinned by `every_upload_answer_leaves_out_what_is_not_known_and_an_error_names_its_code`
+  (`crates/fotela/tests/upload.rs`).
 - **No feature word for shared albums.** The four routes of albums shown outside their library,
   the album ZIP and the JPEG copy are in version 1 with no word in `features`. A client cannot
   tell whether a server has them, except by trying.

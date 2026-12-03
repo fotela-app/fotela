@@ -106,19 +106,107 @@ pub(crate) struct App {
     pub(crate) feed_view: String,
 }
 
-pub(crate) struct Failure(pub(crate) StatusCode, pub(crate) String);
+/// A refused or failed request: `{"error": <sentence>, "code": <word>}`. Every error body the
+/// server writes is made here, so that every one has both.
+pub(crate) struct Failure(pub(crate) StatusCode, pub(crate) Message);
+
+/// What a failure says: a sentence for people, and a code for programs. The code is the
+/// status's own ([`code::of_status`]) unless the status alone covers cases a client must tell
+/// apart; then the place that refuses names one ([`Message::coded`]).
+pub(crate) struct Message {
+    pub(crate) text: String,
+    code: Option<&'static str>,
+}
+
+impl Message {
+    pub(crate) fn coded(code: &'static str, text: impl Into<String>) -> Self {
+        Message {
+            text: text.into(),
+            code: Some(code),
+        }
+    }
+}
+
+impl From<String> for Message {
+    fn from(text: String) -> Self {
+        Message { text, code: None }
+    }
+}
+
+impl From<&str> for Message {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+/// The codes of error answers. Part of the app contract (`docs/reference/app-contract.md`):
+/// a code, once given, keeps its meaning; new ones may be added, and a client that does not
+/// know one acts on the status.
+pub(crate) mod code {
+    use axum::http::StatusCode;
+
+    /// 401 on a login: a wrong password, an unknown login and a disabled account alike.
+    pub(crate) const WRONG_LOGIN: &str = "wrong_login";
+    /// 403 for a change that carries neither a device token nor the page's own origin: to an
+    /// app, the token was not sent.
+    pub(crate) const NOT_FROM_PAGE: &str = "not_from_page";
+    /// 403 for a request addressed to a name the server was not given.
+    pub(crate) const WRONG_HOST: &str = "wrong_host";
+    /// 409 on the device login when the server has no account.
+    pub(crate) const NO_ACCOUNT: &str = "no_account";
+    /// 409 on the device login when the account has 50 devices already.
+    pub(crate) const TOO_MANY_DEVICES: &str = "too_many_devices";
+    /// 409 when another request is receiving this upload right now.
+    pub(crate) const UPLOAD_IN_USE: &str = "upload_in_use";
+    /// 409 on a `PATCH` to an upload that is complete.
+    pub(crate) const UPLOAD_COMPLETE: &str = "upload_complete";
+    /// 409 on a `PATCH` at another offset than the upload's; `Upload-Offset` says the right one.
+    pub(crate) const UPLOAD_OFFSET: &str = "upload_offset";
+    /// 409 when a newer request on the same upload took it over.
+    pub(crate) const TAKEN_OVER: &str = "taken_over";
+    /// 400 when an upload's bytes do not match its `Fotela-Content-Hash`.
+    pub(crate) const HASH_MISMATCH: &str = "hash_mismatch";
+    /// 422 for an upload that is not a photo or video, or whose content was purged.
+    pub(crate) const SKIPPED: &str = "skipped";
+    /// 503 when this build has no backup program; waiting does not help.
+    pub(crate) const NO_BACKUP_TOOL: &str = "no_backup_tool";
+
+    /// The code a status gives when the place that refuses names none.
+    pub(crate) fn of_status(status: StatusCode) -> &'static str {
+        match status.as_u16() {
+            400 => "bad_request",
+            401 => "log_in",
+            403 => "not_allowed",
+            404 => "not_found",
+            409 => "conflict",
+            410 => "start_over",
+            411 => "length_required",
+            413 => "too_large",
+            415 => "not_json",
+            429 => "too_many_attempts",
+            503 => "busy",
+            507 => "no_space",
+            _ => "server_error",
+        }
+    }
+}
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
-        let body = Json(serde_json::json!({ "error": self.1 }));
-        (self.0, [(header::CACHE_CONTROL, "no-store")], body).into_response()
+        let code = self.1.code.unwrap_or_else(|| code::of_status(self.0));
+        let mut body = serde_json::json!({ "error": self.1.text, "code": code });
+        if self.0 == StatusCode::GONE {
+            // Said before codes were: a client that reads it keeps working.
+            body["start_over"] = true.into();
+        }
+        (self.0, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
     }
 }
 
 impl From<Error> for Failure {
     fn from(e: Error) -> Self {
         match e {
-            Error::Rejected(message) => Failure(StatusCode::BAD_REQUEST, message),
+            Error::Rejected(message) => Failure(StatusCode::BAD_REQUEST, message.into()),
             other => {
                 eprintln!("error: {other}");
                 Failure(
@@ -485,14 +573,14 @@ async fn submit_op(
     Path(slug): Path<String>,
     body: Bytes,
 ) -> Result<Response, Failure> {
-    let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m))?;
+    let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m.into()))?;
     refuse_unknown_account(&app, &op)?;
     let writer = app.writer.clone();
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.submit(&slug, op, Some(&op_id), &actor)).await;
     match result {
         Ok(Ok(submitted)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(submitted)).into_response()),
-        Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message)),
+        Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message.into())),
         Ok(Err(e)) => Err(fail_stop(&app, &e)),
         Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
     }
@@ -504,14 +592,14 @@ async fn submit_batch(
     Path(slug): Path<String>,
     body: Bytes,
 ) -> Result<Response, Failure> {
-    let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m))?;
+    let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m.into()))?;
     refuse_unknown_account(&app, &op)?;
     let writer = app.writer.clone();
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.run(move |inst| inst.submit_batch(&slug, op, &op_id, &actor))).await;
     match result {
         Ok(Ok(batched)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(batched)).into_response()),
-        Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message)),
+        Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message.into())),
         Ok(Err(e)) => Err(fail_stop(&app, &e)),
         Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
     }
@@ -555,7 +643,7 @@ fn parse_conversion(body: &[u8]) -> Result<(String, Option<String>, Option<Strin
 }
 
 async fn convert_time_zone(State(app): State<Arc<App>>, Path(slug): Path<String>, body: Bytes) -> Result<Response, Failure> {
-    let (zone, from, to, apply) = parse_conversion(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m))?;
+    let (zone, from, to, apply) = parse_conversion(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m.into()))?;
     let writer = app.writer.clone();
     let result = tokio::task::spawn_blocking(move || {
         writer.run(move |inst| time_zone::run(inst, &slug, &zone, from.as_deref(), to.as_deref(), apply))
@@ -563,7 +651,7 @@ async fn convert_time_zone(State(app): State<Arc<App>>, Path(slug): Path<String>
     .await;
     match result {
         Ok(Ok(report)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(report)).into_response()),
-        Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message)),
+        Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message.into())),
         Ok(Err(e)) => Err(fail_stop(&app, &e)),
         Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
     }
@@ -638,7 +726,7 @@ fn refuse_foreign_page(app: &App, headers: &HeaderMap) -> Option<Failure> {
     if !own_page {
         return Some(Failure(
             StatusCode::FORBIDDEN,
-            "this server only takes changes from its own page".into(),
+            Message::coded(code::NOT_FROM_PAGE, "this server only takes changes from its own page"),
         ));
     }
     None
@@ -807,7 +895,13 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
     // for devices, so Apple's, which has no `Origin`, gets through.
     let changes = request.method() != Method::GET && request.method() != Method::HEAD;
     let (refusal, device) = if !host.is_some_and(|h| app.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(h))) {
-        (Some(Failure(StatusCode::FORBIDDEN, app.host_refusal.into())), None)
+        (
+            Some(Failure(
+                StatusCode::FORBIDDEN,
+                Message::coded(code::WRONG_HOST, app.host_refusal),
+            )),
+            None,
+        )
     } else {
         match app.auth.carried(headers) {
             auth::Carried::Several => (
@@ -1260,6 +1354,57 @@ pub(crate) mod tests {
     use std::path::{Path as FsPath, PathBuf};
 
     #[test]
+    fn every_error_code_is_one_lower_case_word_and_names_one_case() {
+        let named = [
+            code::WRONG_LOGIN,
+            code::NOT_FROM_PAGE,
+            code::WRONG_HOST,
+            code::NO_ACCOUNT,
+            code::TOO_MANY_DEVICES,
+            code::UPLOAD_IN_USE,
+            code::UPLOAD_COMPLETE,
+            code::UPLOAD_OFFSET,
+            code::TAKEN_OVER,
+            code::HASH_MISMATCH,
+            code::SKIPPED,
+            code::NO_BACKUP_TOOL,
+        ];
+        let statuses = [400, 401, 403, 404, 409, 410, 411, 413, 415, 429, 500, 503, 507];
+        let of_status = statuses.map(|s| code::of_status(StatusCode::from_u16(s).unwrap()));
+        let all: Vec<&str> = named.iter().chain(of_status.iter()).copied().collect();
+        for code in &all {
+            let words = code
+                .split('_')
+                .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()));
+            assert!(words, "{code}");
+        }
+        let distinct: std::collections::BTreeSet<_> = all.iter().collect();
+        assert_eq!(distinct.len(), all.len(), "a code names one case: {all:?}");
+    }
+
+    #[test]
+    fn an_error_answer_is_its_sentence_and_its_code_and_a_named_code_wins() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let body = |failure: Failure| {
+            let response = failure.into_response();
+            let bytes = runtime.block_on(axum::body::to_bytes(response.into_body(), 4096)).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        assert_eq!(
+            body(Failure(StatusCode::CONFLICT, "taken".into())),
+            serde_json::json!({ "error": "taken", "code": "conflict" })
+        );
+        assert_eq!(
+            body(Failure(StatusCode::CONFLICT, Message::coded(code::TOO_MANY_DEVICES, "50"))),
+            serde_json::json!({ "error": "50", "code": "too_many_devices" })
+        );
+        assert_eq!(
+            body(Failure(StatusCode::GONE, "again".into())),
+            serde_json::json!({ "error": "again", "code": "start_over", "start_over": true })
+        );
+    }
+
+    #[test]
     fn a_library_named_in_the_query_never_changes_the_one_the_guard_checked() {
         let lib = Library::new(vec![member(2, &[("family", Level::Reader)])]);
         let token = lib.session(2);
@@ -1577,7 +1722,7 @@ pub(crate) mod tests {
     const UNKNOWN: &str = "01JDXK3M8Q4T7W2N5R9B6C0FHZ";
 
     fn not_found() -> serde_json::Value {
-        serde_json::json!({ "error": "not found" })
+        serde_json::json!({ "error": "not found", "code": "not_found" })
     }
 
     #[test]
@@ -1596,7 +1741,7 @@ pub(crate) mod tests {
         assert_eq!(lib.get("/api/time-zones", &token).0, 200);
         assert_eq!(
             lib.get("/api/watch", &token),
-            (403, serde_json::json!({ "error": "not allowed" }))
+            (403, serde_json::json!({ "error": "not allowed", "code": "not_allowed" }))
         );
 
         assert_eq!(lib.get("/api/v1/libraries/family/timeline", &token).0, 200);
@@ -1628,7 +1773,7 @@ pub(crate) mod tests {
 
         // A reader may not change, and a library it has no grant on does not exist.
         let op = "01JDXM00000000000000000001";
-        let refused = (403, serde_json::json!({ "error": "not allowed" }));
+        let refused = (403, serde_json::json!({ "error": "not allowed", "code": "not_allowed" }));
         assert_eq!(lib.favorite("family", &lib.family, &token, op), refused);
         assert_eq!(lib.favorite("trips", &lib.trips, &token, op), (404, not_found()));
         assert_eq!(lib.favorite("nowhere", &lib.trips, &token, op), (404, not_found()));
@@ -1678,7 +1823,7 @@ pub(crate) mod tests {
         let mut doc = (*lib.app.auth.accounts()).clone();
         doc.accounts[1].disabled = true;
         lib.app.auth.replace(doc.clone());
-        let refused = (401, serde_json::json!({ "error": "log in first" }));
+        let refused = (401, serde_json::json!({ "error": "log in first", "code": "log_in" }));
         assert_eq!(lib.get("/api/v1/libraries/family/timeline", &token), refused);
         doc.accounts.truncate(1);
         lib.app.auth.replace(doc);
@@ -1694,7 +1839,7 @@ pub(crate) mod tests {
     const JSON: &str = "Content-Type: application/json";
 
     fn log_in_first() -> (u16, serde_json::Value) {
-        (401, serde_json::json!({ "error": "log in first" }))
+        (401, serde_json::json!({ "error": "log in first", "code": "log_in" }))
     }
 
     #[test]
@@ -1772,7 +1917,7 @@ pub(crate) mod tests {
         );
         assert_eq!(status, 200, "{reply}");
         // What the account may not do, it may not do with a token either.
-        let refused = (403, serde_json::json!({ "error": "not allowed" }));
+        let refused = (403, serde_json::json!({ "error": "not allowed", "code": "not_allowed" }));
         assert_eq!(favorite("trips", &lib.trips, "01JDXM00000000000000000003", &[]), refused);
         assert_eq!(
             favorite("nowhere", &lib.trips, "01JDXM00000000000000000004", &[]),
@@ -1787,7 +1932,7 @@ pub(crate) mod tests {
         let before = lib.journal();
         let both = (
             400,
-            serde_json::json!({ "error": "send a session cookie or a device token, not both" }),
+            serde_json::json!({ "error": "send a session cookie or a device token, not both", "code": "bad_request" }),
         );
         let name = lib.app.auth.cookie_name().to_owned();
         let body = format!(
@@ -1822,7 +1967,10 @@ pub(crate) mod tests {
         }
         assert_eq!(cases, 4 * 2 * 3);
         // Two tokens are refused as well, with a cookie or without, the same token twice too.
-        let several = (400, serde_json::json!({ "error": "one Authorization header, not several" }));
+        let several = (
+            400,
+            serde_json::json!({ "error": "one Authorization header, not several", "code": "bad_request" }),
+        );
         let (first, second) = (bearer(&token), format!("authorization: bearer fd1_{}", "1".repeat(64)));
         let cookie = lib.cookie(1);
         for pair in [[first.as_str(), second.as_str()], [first.as_str(), first.as_str()]] {
@@ -1858,7 +2006,7 @@ pub(crate) mod tests {
         );
         let foreign = (
             403,
-            serde_json::json!({ "error": "this server only takes changes from its own page" }),
+            serde_json::json!({ "error": "this server only takes changes from its own page", "code": "not_from_page" }),
         );
         let path = "/api/v1/libraries/family/ops";
         for lines in [
@@ -1968,7 +2116,10 @@ pub(crate) mod tests {
             r#"{{"op_id":"01JDXM00000000000000000001","op":"favorite.set","args":{{"assets":["{}"],"value":true}}}}"#,
             lib.family
         );
-        let not_json = (415, serde_json::json!({ "error": "send application/json" }));
+        let not_json = (
+            415,
+            serde_json::json!({ "error": "send application/json", "code": "not_json" }),
+        );
         let path = "/api/v1/libraries/family/ops";
         for lines in [
             vec![token.as_str()],
@@ -1993,11 +2144,14 @@ pub(crate) mod tests {
         let before = lib.journal();
         let foreign = (
             403,
-            serde_json::json!({ "error": "this server only takes changes from its own page" }),
+            serde_json::json!({ "error": "this server only takes changes from its own page", "code": "not_from_page" }),
         );
         // The routes for devices have no need of an Origin: the empty body reaches the handler,
         // and the upload preflight answers 200 with nothing in its body.
-        let reached = (400, serde_json::json!({ "error": "\"login\" is missing" }));
+        let reached = (
+            400,
+            serde_json::json!({ "error": "\"login\" is missing", "code": "bad_request" }),
+        );
         let preflight = (200, serde_json::Value::Null);
         let mut changes = 0;
         let mut for_devices = 0;
@@ -2088,7 +2242,10 @@ pub(crate) mod tests {
         assert_eq!(lib.send_lines("GET", "/api/watch", &[], None).0, 200);
 
         let by_token = |path: &str| lib.json_lines("GET", path, &[&token], None);
-        assert_eq!(by_token("/api/watch"), (403, serde_json::json!({ "error": "not allowed" })));
+        assert_eq!(
+            by_token("/api/watch"),
+            (403, serde_json::json!({ "error": "not allowed", "code": "not_allowed" }))
+        );
         assert_eq!(by_token("/api/v1/libraries/trips/timeline"), (404, not_found()));
         assert_eq!(by_token("/api/v1/libraries/family/timeline").0, 200);
         let body = format!(
@@ -2129,7 +2286,7 @@ pub(crate) mod tests {
         let made_up = format!("Cookie: {}=", lib.app.auth.cookie_name());
         let both = (
             400,
-            serde_json::json!({ "error": "send a session cookie or a device token, not both" }),
+            serde_json::json!({ "error": "send a session cookie or a device token, not both", "code": "bad_request" }),
         );
         let mut cases = 0;
         // The HTTP parser drops the trailing blanks: each arrives as the scheme alone.

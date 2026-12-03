@@ -98,7 +98,7 @@ fn ids_of(reply: &Reply) -> Vec<String> {
 #[track_caller]
 fn is_wrong_login(reply: &Reply, what: &str) {
     assert_eq!(reply.status, 401, "{what}: {}", text(reply));
-    assert_eq!(reply.json(), json!({ "error": ERROR_TEXT }), "{what}");
+    assert_eq!(reply.json(), json!({ "error": ERROR_TEXT, "code": "wrong_login" }), "{what}");
     assert!(reply.header("set-cookie").is_none(), "{what}");
 }
 
@@ -255,7 +255,10 @@ fn without_any_account_there_is_nothing_to_log_in_to() {
     let server = Server::start(&cli);
     let reply = log_in_device(&server, "anna", ANNA, "phone");
     assert_eq!(reply.status, 409, "{}", text(&reply));
-    assert_eq!(reply.json(), json!({ "error": "there is no account to log in to" }));
+    assert_eq!(
+        reply.json(),
+        json!({ "error": "there is no account to log in to", "code": "no_account" })
+    );
 }
 
 #[test]
@@ -267,6 +270,8 @@ fn the_51st_device_is_refused_and_the_50_keep_working() {
         .collect();
     let reply = log_in_device(&server, "anna", ANNA, "one too many");
     assert_eq!(reply.status, 409, "{}", text(&reply));
+    // Told apart from "no account on the server", the other 409 of this route.
+    assert_eq!(reply.json()["code"], "too_many_devices");
     assert!(!contains(&reply.body, b"fd1_"));
     for token in &tokens {
         assert_eq!(by_token(&server, "GET", "/api/v1/libraries", token).status, 200);
