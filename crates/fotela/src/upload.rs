@@ -507,6 +507,9 @@ impl Answer {
         if let Some(word) = self.header {
             put("fotela-outcome", word);
         }
+        if let Some((code, _)) = &self.refused {
+            put("fotela-code", code);
+        }
         if let Some(asset) = &self.asset {
             put("fotela-asset", asset);
         }

@@ -125,6 +125,38 @@ fn what_is_supported_is_said_without_logging_in() {
     }
 }
 
+#[test]
+fn every_error_answer_carries_its_code_in_a_fotela_code_header() {
+    let cli = family();
+    let server = Server::start(&cli);
+    let p = people(&server);
+    let bad = [("Authorization", "Bearer not-a-token")];
+    let anna = with(&p.anna);
+    let cases = [
+        (server.request("/api/v1/libraries", &bad), 401, "log_in"),
+        (server.request("/api/v1", &bad), 401, "log_in"),
+        (server.get("/api/v1/no-such-route"), 404, "not_found"),
+        (
+            server.request("/api/v1/libraries/family/timeline?limit=abc", &anna),
+            400,
+            "bad_request",
+        ),
+        (server.change("DELETE", "/api/v1", "", &[]), 405, "method_not_allowed"),
+    ];
+    for (reply, status, code) in cases {
+        assert_eq!(reply.status, status, "{}", text(&reply));
+        assert_eq!(reply.json()["code"], code, "{}", text(&reply));
+        assert_eq!(reply.header("fotela-code"), Some(code), "{}", text(&reply));
+    }
+    // An answer to HEAD has no body, but keeps the header.
+    let head = server.head("/api/v1/libraries", &bad);
+    assert_eq!(head.status, 401);
+    assert_eq!(head.header("fotela-code"), Some("log_in"));
+    let fine = server.get("/api/v1");
+    assert_eq!(fine.status, 200, "{}", text(&fine));
+    assert_eq!(fine.header("fotela-code"), None);
+}
+
 /// The addresses the page used before it had `/api/v1`, removed on 2026-11-30: not even a session is asked for.
 #[test]
 fn the_unversioned_addresses_that_have_a_version_1_address_are_gone() {

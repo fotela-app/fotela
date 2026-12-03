@@ -537,6 +537,7 @@ fn every_upload_answer_leaves_out_what_is_not_known_and_an_error_names_its_code(
     let bytes = photo("answers");
     let imported = upload(&server, "family", &Who::Page, "a.jpg", &bytes, &[]);
     expect(&imported, 201, &found);
+    assert_eq!(imported.header("fotela-code"), None);
     let again = upload(&server, "family", &Who::Page, "a.jpg", &bytes, &[]);
     expect(&again, 201, &found);
     // A declared hash already there: answered at once, with no upload to name.
@@ -568,6 +569,7 @@ fn every_upload_answer_leaves_out_what_is_not_known_and_an_error_names_its_code(
     let text = upload(&server, "family", &Who::Page, "notes.txt", b"not a picture", &[]);
     expect(&text, 422, &refused);
     assert_eq!(code_of(&text), "skipped");
+    assert_eq!(text.header("fotela-code"), Some("skipped"));
 
     let other = hash_of(b"other bytes");
     let mismatch = upload(
@@ -580,6 +582,7 @@ fn every_upload_answer_leaves_out_what_is_not_known_and_an_error_names_its_code(
     );
     expect(&mismatch, 400, &refused);
     assert_eq!(code_of(&mismatch), "hash_mismatch");
+    assert_eq!(mismatch.header("fotela-code"), Some("hash_mismatch"));
 
     // A part that is not the last one has no body at all.
     let part = upload(&server, "family", &Who::Page, "c.jpg", b"hello", &[("Upload-Complete", "?0")]);
@@ -588,6 +591,7 @@ fn every_upload_answer_leaves_out_what_is_not_known_and_an_error_names_its_code(
     let wrong = patch(&server, &part.upload_path(), &Who::Page, 3, b"xy", &[]);
     expect(&wrong, 409, &[("code", "string"), ("error", "string")]);
     assert_eq!(code_of(&wrong), "upload_offset");
+    assert_eq!(wrong.header("fotela-code"), Some("upload_offset"));
 }
 
 #[test]

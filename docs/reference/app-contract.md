@@ -1,7 +1,7 @@
 ---
 title: The app contract
 status: current
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-03
 applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 
@@ -78,7 +78,9 @@ Any other `Host` gets 403.
 refused.
 
 **Errors.** An error answer is `{"error": "<one sentence>", "code": "<word>"}` with
-`no-store`. The sentence is for people. The code is for programs: one lower-case word, with
+`no-store`. The code is also in the `Fotela-Code` response header, for a client that can read
+only the headers (Apple's background upload shows an app the headers of a finished upload, not
+its status). The sentence is for people. The code is for programs: one lower-case word, with
 words joined by `_`. Each status has a code of its own, and a status that covers cases a client
 must tell apart has more specific codes as well. A code, once given, keeps its meaning; new codes
 may be added within version 1, so a client treats a code it does not know as its status's own.
@@ -88,7 +90,8 @@ identical, code included: every 404, and every refused login.
 This holds for errors axum would otherwise answer itself, too: a path no route has (404
 `not_found`), a method the address does not take (405 `method_not_allowed`), and a query or path
 parameter of the wrong type, such as `?limit=abc` (400 `bad_request`). Only answers with no body
-have no code: `304`, the `416` of a byte range, and every answer to `HEAD`.
+have no code: `304`, the `416` of a byte range, and every answer to `HEAD`. Of these, an error
+answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have none.
 
 | Status | Code | When |
 |---|---|---|
@@ -188,7 +191,8 @@ upload what is `purged`: a person deleted it for good, and the server refuses it
   whose partner does not arrive within 24 hours is imported alone.
 
 **The final answer.** Response headers: `Location` (the upload's absolute address),
-`Upload-Offset`, `Fotela-Outcome` and, when there is an asset, `Fotela-Asset`. The JSON body is
+`Upload-Offset`, `Fotela-Outcome` and, when there is an asset, `Fotela-Asset` and, on an answer
+of 400 or more, `Fotela-Code`. The JSON body is
 `{"outcome", "asset_id"?, "location"?, "offset"?}`; an answer of 400 or more also has `error` and
 `code`, like every error. An early `duplicate` has only `outcome` and `asset_id`, because no
 upload was made.
