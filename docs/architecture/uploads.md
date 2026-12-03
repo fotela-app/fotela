@@ -1,7 +1,7 @@
 ---
 title: Uploads
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-02
 applies_to: [crates/fotela/src/upload.rs, crates/fotela/src/interim.rs, crates/fotela-core/src/upload/]
 ---
 
@@ -26,7 +26,7 @@ All are under `/api/v1/`: these are the first routes that apps installed on phon
 | `HEAD`/`GET /api/v1/uploads/{id}` | The account that created it, still with write access | Empty | `204`, `Upload-Offset`, `Upload-Complete`, and `Upload-Length` when it is known |
 | `PATCH /api/v1/uploads/{id}` | Same | The file | Receives on from `Upload-Offset`; a wrong position gives `409` with the right position; going past the length the upload declared gives `400`; not enough free space gives `507` |
 | `DELETE /api/v1/uploads/{id}` | Same | Empty | `204` |
-| `POST /api/v1/libraries/{slug}/has` | Write access to this library | JSON | `{"hashes": [...]}` (at most 1000) in, `{"missing": [...], "purged": [...]}` out |
+| `POST /api/v1/libraries/{slug}/has` | Write access to this library | JSON | `{"hashes": [...]}` (at most 1000) in, `{"missing": [...], "purged": [...], "trashed": [...]}` out |
 
 Request headers: `Fotela-Name` (required; percent-encoded UTF-8, 1 to 255 bytes after decoding, with no `/`, `\` or control character; it is used only as the original file name and never goes into a path), `Fotela-Content-Hash` (optional; BLAKE3, checked when the body is complete; if it does not match, `400` and the upload is thrown away), `Fotela-Group` and `Fotela-Parts: 2` (Live Photo), `Content-Length` (required; chunked transfer gets `411`), `Upload-Complete: ?1|?0` or the old name from Apple's example, `Upload-Incomplete: ?0|?1` (a request with neither counts as complete), and `Upload-Offset` for `PATCH`. The final answer carries these response headers: `Location` (an absolute address, taken from the `--origin` that matches the request's `Host`), `Upload-Offset`, `Fotela-Outcome` (`imported`, `duplicate`, `held`, `skipped`) and, when there is an asset, `Fotela-Asset`; the JSON body says it all again. The details of a failed import (which may contain a path inside the data directory) go only to the server's log; the answer holds one general sentence.
 

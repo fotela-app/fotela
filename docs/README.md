@@ -50,6 +50,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [encrypted-format.md](reference/encrypted-format.md): the encrypted mode's format, not built yet (Appendix A).
 - [commands.md](reference/commands.md): the P0 commands and what each does (§8).
 - [dependencies.md](reference/dependencies.md): the crates and programs fotela depends on, and why (§9).
+- [app-contract.md](reference/app-contract.md): what a phone app or other outside client may rely on: discovery, device login, uploads, reading, the changes feed, operations, errors, and what is not settled before the first app release.
 - [restic-licences.md](reference/restic-licences.md): what is inside the bundled restic, licence by licence.
 
 ## Guides: how to do a task
@@ -74,4 +75,5 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [2026-11-29-lockless-filesystems-review-v2.md](plans/2026-11-29-lockless-filesystems-review-v2.md): the review of its second draft.
 - [2026-11-30-immich-feature-and-release-survey.md](plans/2026-11-30-immich-feature-and-release-survey.md): what Immich users ask for, what fotela must have, and a release plan.
 - [2026-11-30-release-workflow-plan.md](plans/2026-11-30-release-workflow-plan.md): how releases are built and checked on GitHub's runners.
+- [2026-12-02-android-app-stack-survey.md](plans/2026-12-02-android-app-stack-survey.md): the Android stack to build the app on, what the platform forbids (local network permission, six-hour background cap, 16 KB pages, original-byte access), how the two apps stay alike without sharing UI code, and why both apps live in one repository of their own, `fotela-apps`.
 - [2026-12-02-sharing-must-haves.md](plans/2026-12-02-sharing-must-haves.md): what iCloud Shared Albums, Google Photos and Immich each get wrong about sharing, and the six must-haves that follow (plan §3.6, D23).

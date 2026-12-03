@@ -1,0 +1,305 @@
+---
+title: The app contract
+status: current
+last_reviewed: 2026-12-02
+applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
+---
+
+# The app contract
+
+This is what a client that does not ship with the server may rely on: the phone apps, `fotela
+push`, a page served from elsewhere. It is written for someone who works in another repository
+and cannot read this one's code. The routes, fields and status codes here were read from the
+handlers and the tests on 2026-12-02, and the error formats and the upload answer were checked
+against a running server. How each part works inside the server is in the architecture docs
+linked at the end of each section.
+
+A client follows four rules:
+
+1. Ask `GET /api/v1` first, and use only the versions and features it lists.
+2. Log in as a device and send `Authorization: Bearer <token>` on every request. Never send a
+   cookie as well.
+3. Ignore fields and kinds of change it does not know. Send only the fields named here, because
+   a request body with an unknown key is refused.
+4. Decide by the status code and the named fields (`start_over`, `outcome`, `Retry-After`).
+   Never decide by the text of `error`, because that text is for people and may change.
+
+## The promise
+
+- The promise covers the `/api/v1` routes below, the upload routes, `/t/` and `/o/`.
+  It starts with the first phone app release, or with the first page deployed outside the
+  server, whichever comes first. Before that, shapes may still change.
+- Within one version, only routes, fields, query parameters and kinds of change are **added**.
+  The meaning of what exists does not change.
+- The server answers the current version and the one before it.
+- Not in the promise: the unversioned `/api/…` routes (setup, managing accounts, the password,
+  time zones, watched folders, backup). They serve the page that ships with the server.
+- `version_1_answers_have_exactly_these_fields` in `crates/fotela/tests/app_interface.rs` pins
+  most answers field by field. "Not settled" below lists the ones it does not pin yet.
+
+## Talking to the server
+
+**Discovery.** `GET /api/v1` needs nothing and answers:
+
+```json
+{ "versions": [1], "limits": { "timeline": 500, "changes": 500 },
+  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections"] }
+```
+
+It does not give the software version, the libraries or the accounts. A feature word appears
+when its routes exist; `months` and `collections` were added this way.
+
+**TLS.** `serve` does no TLS. A reverse proxy in front of it does. Use Caddy for phones:
+nginx turns the upload `104` into a final answer, so Apple's background upload never gets its
+real answer behind nginx ([uploads](../architecture/uploads.md) §30.8).
+
+**Host.** The server answers only names it was started with (`--origin`) and loopback names.
+Any other `Host` gets 403.
+
+**Answer conventions.**
+
+- Every JSON answer is an object.
+- A field that is not known is **absent**, never `null`. The upload answers are the one
+  exception today (see "Uploading" and "Not settled").
+- A boolean that is false is often absent too (`live_video`, `favorite` on a timeline item).
+  Read an absent boolean as `false`.
+- Times are text. `captured` is the wall-clock capture time, `YYYY-MM-DDTHH:MM:SS`, with no
+  zone. Times that mark an event (`imported_at`, `trashed_at`, `created`) are UTC.
+- Ids are text. Treat every id, cursor and position as opaque.
+- Answers that can change carry `Cache-Control: no-store`.
+
+**Paging.** A page has `items` (or `changes`), `more` and, when there is more, `next`. Pass
+`next` back as `after`. `limit` defaults to 200. A value outside 1 to 500 is clamped, not
+refused.
+
+**Errors.** Most errors are `{"error": "<one sentence>"}` with `no-store`. Some carry one more
+field (`start_over` on 410). An error that axum produces before a handler runs is not JSON:
+an unknown path is an empty 404, a wrong method an empty 405, and a query or path parameter of
+the wrong type (`?limit=abc`, `/t/<id>/abc`) a plain-text 400. So a client must not assume an
+error body parses.
+
+| Status | When |
+|---|---|
+| 400 | A malformed body, an unknown key in a body, a wrong value; a Bearer token **and** the session cookie; two `Authorization: Bearer` headers |
+| 401 | A read with no token where one is needed; a bad, revoked or unknown token, on **every** route, `GET /api/v1` included |
+| 403 | The account's level is too low; a `Host` that is not one of the server's names; a change (`POST`, `PATCH`, `DELETE`, `OPTIONS`) with no token, except the device login and the upload preflight. So an app whose token was dropped gets 403 on a change, not 401 |
+| 404 | Not found, **or** found but the account has no grant on its library. The two answers are the same, so that an account cannot learn what exists |
+| 409 | A conflict: the 51st device; an upload at another offset |
+| 410 | A changes position that cannot be continued |
+| 415 | A route that takes JSON got another `Content-Type`. With a token this is checked before the account's level |
+| 429 | Too many login attempts; `Retry-After` says how many seconds to wait |
+| 503 | The server is busy (`Retry-After`): a full login queue (1 second) or 8 uploads already being received (30 seconds) |
+| 507 | Not enough disk space for an upload |
+
+## Logging in as a device
+
+A device trades a password for a token once, then sends the token on every request.
+
+| Route | Needs | Body | Answer |
+|---|---|---|---|
+| `POST /api/v1/devices` | nothing | `{"login", "password", "name"}` | 201 `{"token", "device_id", "account": {"account_id", "login", "name", "role"}}` |
+| `GET /api/v1/session` | nothing | | `{"account"?, "no_login", "setup"}`: who the token belongs to; no `account` when nobody is logged in |
+| `GET /api/v1/devices` | session | | `{"devices": [{"device_id", "name", "created", "last_used"?}]}`, the account's own devices |
+| `DELETE /api/v1/devices/{device_id}` | session | empty, **with** `Content-Type: application/json` | 204. A device deleting itself with its own token is how an app logs out |
+
+- `name` is 1 to 64 characters after trimming. A wrong name is 400 and does not count as a
+  password guess.
+- One answer covers a wrong password, an unknown login and a disabled account: 401. Logins are
+  throttled per address and login (429), and at most 32 wait for a hashing permit (503).
+- 409 when the server has no account, and 409 when the account already has 50 devices. The
+  oldest device is never pushed out.
+- The token is `fd1_` and 64 lowercase hex characters. It appears only in this one answer. The
+  server stores only its hash.
+- A token does not expire. It stops working when it is revoked, when its account is disabled,
+  or when the account's password is changed or reset. Then every request answers 401, and the
+  app must log in again.
+- A token has the permissions of its account. "Session" in the tables below means a cookie or
+  a token.
+- The JSON body of the device login is part of its defence against other websites. A browser
+  cannot send it cross-site without a preflight, and the server never agrees to one. Do not ask
+  for it to accept a form body.
+- `POST /api/v1/session` (the cookie login) is for the page only. It takes changes only from
+  the page's own origin, so an app cannot use it.
+
+How: [listening and devices](../architecture/listening-and-devices.md) §28.2 to §28.4,
+[accounts](../architecture/accounts.md).
+
+## Uploading
+
+Uploading is for backup. Each file is one request, and its body is the file's bytes. The
+outcome is in the response headers as well as the body, because Apple's background upload lets
+the app read only the headers. An upload can be resumed with the IETF resumable upload draft.
+
+| Route | Needs | Answer |
+|---|---|---|
+| `POST /api/v1/libraries/{slug}/has` | writer | `{"hashes": [...]}` (1 to 1000 content hashes) in; `{"missing": [...], "purged": [...], "trashed": [...]}` out |
+| `OPTIONS /api/v1/libraries/{slug}/uploads` | nothing | 200 with `Upload-Limit: 107374182400` (a bare number, as Apple's article writes it) |
+| `POST /api/v1/libraries/{slug}/uploads` | writer | See below |
+| `HEAD` or `GET /api/v1/uploads/{id}` | the account that created it | 204 with `Upload-Offset`, `Upload-Complete`, and `Upload-Length` when known |
+| `PATCH /api/v1/uploads/{id}` | the same | Continues from `Upload-Offset` |
+| `DELETE /api/v1/uploads/{id}` | the same | 204 |
+
+**Ask first.** Send the content hashes to `has` and upload only what is `missing`. Never
+upload what is `purged`: a person deleted it for good, and the server refuses it (422). What is
+`trashed` comes back out of the trash when it is uploaded again.
+
+**Request headers.**
+
+- `Fotela-Name` (required): the original file name, percent-encoded UTF-8. It is 1 to 255
+  bytes after decoding, with no `/`, `\` or control character. It never becomes a path.
+- `Content-Length` (required). Chunked transfer gets 411.
+- `Fotela-Content-Hash` (optional): the file's BLAKE3 hash. If it is already in the library,
+  the server reads the body to the end, throws it away, and answers 200 `duplicate`. If the
+  bytes do not match it, the answer is 400 `hash-mismatch` and the upload is thrown away.
+- `Upload-Complete: ?1` or `?0` (or Apple's older `Upload-Incomplete`). A request with neither
+  counts as complete. Only a request that carries one of these, or
+  `Upload-Draft-Interop-Version`, gets a `104 (Upload Resumption Supported)` with `Location`
+  before the final answer.
+- A Live Photo: give both halves the same `Fotela-Group` and `Fotela-Parts: 2`. The first half
+  to finish answers `held`. The two are imported as one asset when the second arrives. A half
+  whose partner does not arrive within 24 hours is imported alone.
+
+**The final answer.** Response headers: `Location` (the upload's absolute address),
+`Upload-Offset`, `Fotela-Outcome` and, when there is an asset, `Fotela-Asset`. The JSON body is
+`{"outcome", "asset_id", "location", "offset", "reason"}`, and today the absent ones are
+`null` (see "Not settled").
+
+| `outcome` | Status | `Fotela-Outcome` | Meaning |
+|---|---|---|---|
+| `imported` | 201 (`POST`), 200 (`PATCH`) | yes | A new asset; `Fotela-Asset` names it |
+| `duplicate` | 201, 200, or 200 early with a declared hash | yes | Already there; `Fotela-Asset` names it |
+| `held` | 201, 200 | yes | Half of a Live Photo, waiting for the other half |
+| `skipped` | 422 | yes | Not a picture or video, or purged content; `reason` says which |
+| `hash-mismatch` | 400 | no | The bytes did not match `Fotela-Content-Hash` |
+| `taken-over` | 409 | no | A newer request on the same upload took it over |
+| `failed` | 500 | no | The import failed; the details are only in the server's log |
+
+A part that is not the last one (`Upload-Complete: ?0`) answers 201 (`POST`) or 204
+(`PATCH`) with `Location` and `Upload-Offset` and no body.
+
+**Resuming.** After a cut, `HEAD` the upload's `Location` to learn the offset, then `PATCH`
+from it. The server reports only an offset it has written to disk. A `PATCH` at the wrong
+offset is 409 with the right one in `Upload-Offset`. Going past the declared length is 400.
+An upload that has not moved for 7 days is deleted, and `HEAD` then answers 404: start again.
+
+**Limits.** A file is at most 100 GiB. At most 8 bodies are received at once (`PATCH`
+included); one more gets 503 with `Retry-After: 30`. Not enough free disk space is 507.
+
+An upload that another account created is always 404, an administrator's included.
+
+How: [uploads](../architecture/uploads.md).
+
+## Reading the library
+
+| Route | Needs | Answer |
+|---|---|---|
+| `GET /api/v1/libraries` | session | `{"libraries": [{"library_id", "slug", "name", "level", "uploads", "dated", "undated", "trashed"}]}`. `level` is `reader`, `writer` or `owner`. `uploads` says whether the library takes uploads (an external library never does) |
+| `GET /api/v1/libraries/{slug}/timeline?undated=1&after=&limit=` | reader | A page of items, newest first. Dated and undated assets are two separate timelines |
+| `GET /api/v1/libraries/{slug}/months` | reader | `{"months": [{"month": "YYYY-MM", "count"}]}`, newest first; the counts add up to `dated` |
+| `GET /api/v1/libraries/{slug}/months/{YYYY-MM}?after=&limit=` | reader | A page of one month. A bad month is 400; an empty month is an empty page |
+| `GET /api/v1/libraries/{slug}/assets?<filter>&after=&limit=` | reader | A page of one collection. The filter is exactly one of `album=<id>`, `tag=<name>`, `favorite=1`, `undated=1`. Order: dated by capture time, newest first, then undated |
+| `GET /api/v1/libraries/{slug}/assets/ids?<filter>` | reader | `{"ids": [...]}`, every id of the collection, for "select all" |
+| `GET /api/v1/libraries/{slug}/albums` | reader | `{"albums": [{"album_id", "title", "count", "cover"?, "shared", "people", "changed"?}]}` |
+| `GET /api/v1/libraries/{slug}/tags` | reader | `{"tags": [{"name", "count"}]}` |
+| `GET /api/v1/libraries/{slug}/trash?after=&limit=` | reader | A page of items, each with `trashed_at` and `kept_until` |
+| `GET /api/v1/assets/{asset_id}` | reader or shown | One asset in full (below) |
+| `GET /api/v1/shared` | session | `{"albums": [{"album_id", "title", "count", "cover"?}]}`: the albums of any library that are shown to this account. Empty for an administrator, and when the server has no accounts |
+| `GET /api/v1/people` | session | `{"people": [{"account_id", "name"}]}`: every other enabled account, for choosing whom to show an album to |
+| `GET /api/v1/albums/{album_id}` | reader or shown | One album, as in the library's album list. An account it is only shown to gets no `shared`, `people` or `changed` |
+| `GET /api/v1/albums/{album_id}/assets?after=&limit=` | reader or shown | A page of one album |
+| `GET /api/v1/albums/{album_id}/archive` | reader or shown | The whole album as a streamed ZIP, with no length |
+
+"Shown" means an account with no grant on the library, but with an album of it shown to them.
+That account sees only the shown albums and their assets, with `favorite` always false and
+`tags` empty.
+
+**A timeline item** has `id`, `mime`, `thumb`, `version`, and when known `captured`, `name`,
+`duration_ms` (video), `aspect` (width ÷ height as shown upright, 4 decimals), `live_video`
+and `favorite`. `thumb: false` means no thumbnail can be made of this type: do not ask `/t/`.
+
+**An asset in full** has every field of a timeline item and also `sort_ts`, `imported_at`,
+`albums` (album ids), `tags`, `favorite` (always present here), `files` (`role`, `mime`, `size`,
+`content_hash`, `name`), and when known `captured_offset_min`, `width`, `height`,
+`orientation`, `gps` (`lat`, `lon`), `camera_make`, `camera_model`, `title`, `description`,
+`trashed_at` and `copy` (a full-size JPEG copy can be made, see below). An asset that was merged
+into another answers as the one it was merged into.
+
+**Pictures and bytes.**
+
+| Route | Needs | Answer |
+|---|---|---|
+| `GET /t/{asset_id}/{256 or 1440}?v=<version>` | reader or shown | A JPEG thumbnail, the long edge in pixels. With `v` equal to the item's `version` it is cached as immutable; without it, `no-cache` with an `ETag`. `?trash=1` asks for an asset in the trash, and only such an asset |
+| `GET /o/{asset_id}[?role=live_video]` | reader or shown | The original bytes, as stored. One byte range (`bytes=a-b`, `a-`, `-n`); `ETag` is the content hash; `private, no-cache` |
+| `GET /api/v1/assets/{asset_id}/jpeg` | reader or shown | A full-size upright JPEG copy of a HEIC or DNG, made on request and never stored. 404 when `copy` is absent |
+
+`version` changes when the original, its orientation or the way thumbnails are made changes,
+and never otherwise. An address with the current `version` can be kept forever.
+
+How: [the server](../architecture/serve.md), [the version 1 interface](../architecture/app-interface.md) §31.4 and §31.5.
+
+## Following changes
+
+`GET /api/v1/libraries/{slug}/changes?after=&limit=` (reader) is how a client keeps a local
+copy current. It gives **states**, not journal records: "this asset now looks like this", or
+"this is gone". Imports write no journal record, so the journal alone would miss every upload.
+
+- A page is `{"changes": [...], "more", "next"}`. Each item is
+  `{"kind": "asset", "id", "asset": <an asset in full>}`,
+  `{"kind": "album", "id", "album": {"id", "title"}}`, or `{"kind", "id", "gone": true}`.
+- Without `after`, the feed lists everything from the start and skips what is gone. Keep the
+  last `next`. Asking with it later gives every change after it, with no gap.
+- A position is opaque. It survives a server restart.
+- **410 with `start_over: true`**: the position cannot be continued. This happens after an
+  index rebuild, a merge, an index restored from an older copy, or a change in how thumbnails
+  are made or which decoders work. Drop the position and read from the start. Nothing is lost.
+- One answer is read in one transaction, so a page is consistent even while the server writes.
+- An unknown kind of change may appear in a later version. Skip it.
+
+How: [the version 1 interface](../architecture/app-interface.md) §31.1 to §31.4.
+
+## Changing things
+
+| Route | Needs | Body | Answer |
+|---|---|---|---|
+| `POST /api/v1/libraries/{slug}/ops` | writer | `{"op_id", "op", "args"}` | `{"op_id", "seq", "duplicate"}` |
+| `POST /api/v1/libraries/{slug}/batch` | writer | the same | `{"op_id", "seq"?, "duplicate", "left_out": [ids]}` |
+
+- `op_id` is a ULID that the client makes. Sending the same `op_id` again records nothing and
+  answers `duplicate: true`, so a client may retry freely. The server remembers the last
+  100,000 records; an `op_id` older than that would be recorded again.
+- The operations and their `args` are in the journal table of
+  [the on-disk format](on-disk-format.md). `/ops` takes every one of them except `asset.purge`,
+  which is refused (400): purging is done only on the server.
+- `/ops` refuses an operation that names an asset the library does not have. `/batch` takes one
+  list operation (`tag.add`, `tag.remove`, `favorite.set`, `album.add`, `album.remove`,
+  `asset.trash`, `asset.restore`) on up to 1,000 assets, leaves out the missing ones, and names
+  them in `left_out`. It has no `seq` when nothing was left to record.
+- `album.grant` must name an enabled account (400 `no such account`).
+
+## Not settled before the first app release
+
+These are open, and each is cheaper to settle before an app depends on it:
+
+- **Upload answers write `null`.** `Answer::into_response` in `upload.rs` puts every field in
+  the body, so `asset_id`, `location`, `offset` and `reason` are `null` when absent. Every other
+  answer leaves them out. Fixing this later would change an answer that apps already read.
+- **Errors have no machine-readable code.** A client can tell 404 from 409, but not, for
+  example, "no account on the server" from "50 devices already" (both 409). A `code` field
+  could be added within version 1, but only clients written after it could use it.
+- **Some answers are not pinned by the shape test**: the upload answers, `GET /api/v1/shared`,
+  `GET /api/v1/people`, `GET /api/v1/albums/{album_id}` and its `assets`, and the batch answer.
+- **No feature word for shared albums.** The four routes of albums shown outside their library,
+  the album ZIP and the JPEG copy are in version 1 with no word in `features`. A client cannot
+  tell whether a server has them, except by trying.
+- **Nothing checks that this doc matches the route table.** `applies_to` above is the only guard
+  today.
+
+## Not verified
+
+- No phone app has used these routes. The first real client is the page that ships with the
+  server, and it does not read `changes`.
+- Apple's background upload has not been tried against the server. Whether it accepts a bare
+  number in `Upload-Limit`, and which draft version it sends, is to be measured in the iOS trial.
+- Android has not reached the server at all.
+- A real phone has reached it once, through Tailscale serve on 2026-11-30
+  ([listening and devices](../architecture/listening-and-devices.md) §28.8).
