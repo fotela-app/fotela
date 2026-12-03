@@ -25,12 +25,12 @@ in the file below and keeps its number in its headings, so §29.9 is the heading
 | 7 | The index (SQLite) | [architecture/index.md](architecture/index.md) |
 | 8 | Commands (P0) | [reference/commands.md](reference/commands.md) |
 | 9 | Dependencies | [reference/dependencies.md](reference/dependencies.md) |
-| 10 | Outline of the later phases | [plans/2026-11-25-later-phases.md](plans/2026-11-25-later-phases.md) |
+| 10 | Outline of the later phases | [plan.md](plan.md) §4 (the survey it came from is not published) |
 | 11 | What must never change after P0 | [reference/what-must-never-change.md](reference/what-must-never-change.md) |
 | 12 | Testing | [guides/testing.md](guides/testing.md) |
 | 13 | Three walkthroughs | [architecture/walkthroughs.md](architecture/walkthroughs.md) |
 | 14 | Questions settled before P0 | [decisions/2026-11-25-before-p0.md](decisions/2026-11-25-before-p0.md) |
-| 15 | P0: state and open items | [plans/2026-11-25-p0.md](plans/2026-11-25-p0.md) |
+| 15 | P0: state and open items | [plan.md](plan.md) §6 (the notes it came from are not published) |
 | 16 | The first P1 slice: the server and the read-only timeline | [architecture/serve.md](architecture/serve.md) |
 | 17 | HEIC decoding | [architecture/heic.md](architecture/heic.md) |
 | 18 | DNG thumbnails | [architecture/dng.md](architecture/dng.md) |

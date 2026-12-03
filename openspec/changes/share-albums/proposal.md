@@ -1,6 +1,6 @@
 # Proposal
 
-> Written 2026-11-30 as part of acting on the Immich survey (`docs/plans/2026-11-30-immich-feature-and-release-survey.md`) and plan D21/D22. Nothing here is approved for implementation: `/team-build share-albums` starts at its phase 2 (check the premise against the code, settle the open questions with the user), and briefs are written only after that.
+> Written 2026-11-30 as part of acting on the Immich survey (`docs/plans/2026-11-30-immich-feature-and-release-survey.md`, not published) and plan D21/D22. Nothing here is approved for implementation: `/team-build share-albums` starts at its phase 2 (check the premise against the code, settle the open questions with the user), and briefs are written only after that.
 
 ## Why
 
@@ -20,7 +20,7 @@ The other half of B1 is faces (plan P4, `face-clustering`), which needs the same
 - **Taking an album whole** (plan D23 S3, decided 2026-12-02): any account that may read an album saves all of it in one action from the page, with every contributor's originals. The answer is streamed; nothing is written under the data directory for it (`serve` writes eight things only).
 - **Saving** (plan D23 S2): what an account saves is the original byte for byte; a JPEG copy may be offered beside it, labelled as a copy and never the default.
 
-D23 (2026-12-02, `docs/plans/2026-12-02-sharing-must-haves.md`) makes this change the home of two must-haves: **S1**, the album owns the photo (an album belongs to the library, every writer may change it, deleting another person's upload goes to the shared trash and the journal names who), and **S4**, access is a level per person, on the library or on one album (each account holds its own grant, adding is always explicit, removal takes effect on the next request, a level is not handed on unless the owner allows, and one album can be shown to an account outside the library). Both must hold before daily use by the family (plan D21 tier two), not only before public promotion. The requirements are in `specs/albums/spec.md`.
+D23 (2026-12-02, `docs/plans/2026-12-02-sharing-must-haves.md`, not published) makes this change the home of two must-haves: **S1**, the album owns the photo (an album belongs to the library, every writer may change it, deleting another person's upload goes to the shared trash and the journal names who), and **S4**, access is a level per person, on the library or on one album (each account holds its own grant, adding is always explicit, removal takes effect on the next request, a level is not handed on unless the owner allows, and one album can be shown to an account outside the library). Both must hold before daily use by the family (plan D21 tier two), not only before public promotion. The requirements are in `specs/albums/spec.md`.
 
 - **The page**: the albums list, the album screen and "add to album" in a selection exist (`web-organise`); left here: the album's own cover choice, and showing who changed an album. Only what works appears; nothing is a disabled button (design §32).
 

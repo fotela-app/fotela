@@ -1,0 +1,91 @@
+name: Bug report
+description: Something behaves differently from what the docs say.
+title: ""
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please read CONTRIBUTING.md first: it says what a bug report needs.
+
+        Do not attach private photos or a copy of your data directory. A synthetic file that
+        reproduces the problem is better.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The behaviour you saw, including the error text and the exit code (0 fine, 1 a problem in the data, 2 usage or environment).
+      placeholder: |
+        The command, the output, and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The exact commands. Say where the data directory comes from if it matters.
+      placeholder: |
+        1. fotela init ...
+        2. fotela import ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: What the docs, or the help text, led you to expect.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: fotela version
+      description: The output of `fotela --version`.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS
+        - Linux
+        - Windows
+        - Other or unknown
+    validations:
+      required: true
+
+  - type: input
+    id: rust
+    attributes:
+      label: Rust version
+      description: The output of `rustc --version`, if you built from source.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: storage
+    attributes:
+      label: Where the data directory is
+      options:
+        - A local disk
+        - NFS or another network file system
+        - A case-insensitive file system (default on macOS and Windows)
+        - Not sure
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before sending
+      options:
+        - label: I removed private photos, file paths and account details from everything above.
+          required: true
+        - label: I read CONTRIBUTING.md.
+          required: true

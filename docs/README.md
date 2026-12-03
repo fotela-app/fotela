@@ -65,15 +65,6 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 
 ## Plans, surveys and reviews
 
-- [2026-11-25-p0.md](plans/2026-11-25-p0.md): P0's state and open items (§15).
-- [2026-11-25-later-phases.md](plans/2026-11-25-later-phases.md): an outline of the phases after P0 (§10).
-- [2026-11-28-mobile-apps-plan-revision.md](plans/2026-11-28-mobile-apps-plan-revision.md): the reasoning and sources behind adding iOS and Android apps to the plan.
-- [2026-11-28-web-app-on-cloudflare-plan.md](plans/2026-11-28-web-app-on-cloudflare-plan.md): a proposed stack and phases for the web app, with a Cloudflare front.
-- [2026-11-29-web-app-feature-survey.md](plans/2026-11-29-web-app-feature-survey.md): web features compared with Google Photos, Apple Photos and Immich.
-- [2026-11-29-lockless-filesystems.md](plans/2026-11-29-lockless-filesystems.md): the plan for data directories on file systems without reliable locks.
-- [2026-11-29-lockless-filesystems-review.md](plans/2026-11-29-lockless-filesystems-review.md): the review of that plan's first draft.
-- [2026-11-29-lockless-filesystems-review-v2.md](plans/2026-11-29-lockless-filesystems-review-v2.md): the review of its second draft.
-- [2026-11-30-immich-feature-and-release-survey.md](plans/2026-11-30-immich-feature-and-release-survey.md): what Immich users ask for, what fotela must have, and a release plan.
-- [2026-11-30-release-workflow-plan.md](plans/2026-11-30-release-workflow-plan.md): how releases are built and checked on GitHub's runners.
-- [2026-12-02-android-app-stack-survey.md](plans/2026-12-02-android-app-stack-survey.md): the Android stack to build the app on, what the platform forbids (local network permission, six-hour background cap, 16 KB pages, original-byte access), how the two apps stay alike without sharing UI code, and why both apps live in one repository of their own, `fotela-apps`.
-- [2026-12-02-sharing-must-haves.md](plans/2026-12-02-sharing-must-haves.md): what iCloud Shared Albums, Google Photos and Immich each get wrong about sharing, and the six must-haves that follow (plan §3.6, D23).
+Not in this repository. They are working notes kept on the maintainer's machine, and `.gitignore`
+leaves `docs/plans/` out. The reasoning behind a decision that shipped is in `plan.md`, the specs
+and the code.

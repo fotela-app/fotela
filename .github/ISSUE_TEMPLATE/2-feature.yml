@@ -1,0 +1,64 @@
+name: Feature request
+description: A problem the program should solve, or behaviour that should change.
+title: ""
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read CONTRIBUTING.md first: a feature is agreed in an issue before anyone writes code.
+
+        Some things are the maintainer's decisions, not a feature request: the on-disk format
+        (docs/reference/what-must-never-change.md), the licence list (deny.toml), and anything in
+        docs/plan.md marked as decided. Say why the current behaviour is wrong, and the plan can
+        change.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and where the program gets in the way. Describe the problem before the solution.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: The behaviour you want. A rough shape is enough; the design is settled in the issue.
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do instead today
+      description: Another program, a command-line workaround, or nothing. This says how much the problem costs.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Import and the on-disk format
+        - The page (timeline, viewer, albums)
+        - Accounts, sessions and devices
+        - Backups and trash
+        - HEIC, RAW, video and thumbnails
+        - Command line and the API
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before sending
+      options:
+        - label: I searched the open issues and docs/plan.md for this.
+          required: true
+        - label: I read CONTRIBUTING.md.
+          required: true

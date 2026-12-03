@@ -134,6 +134,10 @@ cargo run --release -p fotela-core --example bench -- rebuild 100000 100000
 cargo deny check
 ```
 
+Building from source, the checks to pass before a pull request, and the rules on AI use and on
+the on-disk format are in [CONTRIBUTING.md](CONTRIBUTING.md). There is one maintainer: bug reports
+and small fixes are welcome, and a larger change is agreed in an issue first.
+
 ## Licence
 
 fotela is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. `fotela-raw` links LGPL-2.1 code and carries its own licence (`crates/fotela-raw/LICENSE-LGPL-2.1`, `NOTICE`); the decoders that ship next to fotela bring their own licence files.

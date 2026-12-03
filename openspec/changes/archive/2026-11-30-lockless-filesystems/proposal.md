@@ -1,6 +1,6 @@
 # Proposal
 
-> Written 2026-11-29 from `docs/plans/2026-11-29-lockless-filesystems.md` (v3), which answers the two reviews beside it. Where this change and the plan differ, the plan's decision is taken unless `design.md` says why not. Approved by the user on 2026-11-29 with four changes to the plan, recorded in `design.md` D11: the default is `auto`, the probe runs only off a local disk, signals use tokio's `signal` feature, and `rustix` is a new direct dependency. The first run builds phase 0's script, phase A and phase C; the lease (phase B) waits for phase 0's measurements.
+> Written 2026-11-29 from `docs/plans/2026-11-29-lockless-filesystems.md` (v3, not published), which answers the two reviews beside it. Where this change and the plan differ, the plan's decision is taken unless `design.md` says why not. Approved by the user on 2026-11-29 with four changes to the plan, recorded in `design.md` D11: the default is `auto`, the probe runs only off a local disk, signals use tokio's `signal` feature, and `rustix` is a new direct dependency. The first run builds phase 0's script, phase A and phase C; the lease (phase B) waits for phase 0's measurements.
 
 ## Why
 

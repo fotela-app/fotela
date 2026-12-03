@@ -14,7 +14,7 @@ Plan P3 and 3.6: share an album with someone who has no account, by a capability
 - An audit record per view: which link, when, from where, what.
 - Rate limits separate from the management side.
 
-D23 (2026-12-02, `docs/plans/2026-12-02-sharing-must-haves.md`) makes this change the home of three must-haves: **S5**, a link shows and does not accept (reading only, never adding, never a place in a stranger's account, revocation 403 at once); **S2**, what a link serves for download is the original byte for byte, and any limit is stated and not silent, with a labelled JPEG copy offered beside it; and the link half of **S3**, a link's album can be taken whole, with what every contributor added. All three must hold before public promotion (plan D21 tier three). The requirements are in `specs/sharing/spec.md`.
+D23 (2026-12-02, `docs/plans/2026-12-02-sharing-must-haves.md`, not published) makes this change the home of three must-haves: **S5**, a link shows and does not accept (reading only, never adding, never a place in a stranger's account, revocation 403 at once); **S2**, what a link serves for download is the original byte for byte, and any limit is stated and not silent, with a labelled JPEG copy offered beside it; and the link half of **S3**, a link's album can be taken whole, with what every contributor added. All three must hold before public promotion (plan D21 tier three). The requirements are in `specs/sharing/spec.md`.
 
 Out of scope:
 

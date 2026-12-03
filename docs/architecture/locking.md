@@ -15,7 +15,7 @@ Before the lock, `place()` (`instance.rs`) classifies the data root through `fot
 
 ## 29. File systems where file locks cannot be trusted
 
-OpenSpec change `lockless-filesystems` (archived: `openspec/changes/archive/2026-11-30-lockless-filesystems/`), plan `docs/plans/2026-11-29-lockless-filesystems.md` (v3). The goal is that one data directory can live on more than one kind of file system: a local disk, a network share, and later others. NFS comes first (v3/v4, Linux clients), SMB/CIFS second. FUSE and object storage are out of scope (they need a new `BlobStore`, not a kind of lock).
+OpenSpec change `lockless-filesystems` (archived: `openspec/changes/archive/2026-11-30-lockless-filesystems/`), plan `docs/plans/2026-11-29-lockless-filesystems.md` (v3, not published). The goal is that one data directory can live on more than one kind of file system: a local disk, a network share, and later others. NFS comes first (v3/v4, Linux clients), SMB/CIFS second. FUSE and object storage are out of scope (they need a new `BlobStore`, not a kind of lock).
 
 On a local disk the `flock` on `LOCK` keeps a second writer out. On a network file system it cannot be trusted: when NFS has no `lockd`, when v3 is mounted with `nolock`, or when a reconnect loses the lock, a second process does not get a clean error. It becomes a second writer: two processes append to the same journal segment (on NFS `O_APPEND` is not atomic across clients), import into the same staging folder, and change the same sidecar. The index cannot live there either: SQLite in WAL mode cannot be on a network file system.
 

@@ -21,7 +21,7 @@ Put each doc in the folder for its purpose.
 | "What is the exact format, value or shape?" | `reference/` | The on-disk format, identifiers, what must never change |
 | "How do I do this task?" | `guides/` | Testing |
 | "Why did we choose this?" | `decisions/` | Questions settled before P0 |
-| "What will we build, and in which steps?" | `plans/` | A feature's plan, a survey, a review of a plan |
+| "What will we build, and in which steps?" | `plans/` (on the maintainer's machine, not published) | A feature's plan, a survey, a review of a plan |
 | Images and diagrams | `assets/` | |
 
 Four files sit at the top of `docs/`: `README.md` (the index), this file, `plan.md` (why fotela
@@ -43,6 +43,10 @@ or file without changing this file in the same change.
   except counts and measurements. Write the name of a secret and where it is kept, not its value.
 - **Working notes.** `HANDOFF.md` is the maintainer's local notes and is not in the repository.
   No doc may depend on it.
+- **Plans, surveys and reviews.** `docs/plans/` is in `.gitignore` and never published: the
+  repository is public, and these are notes on the way to a decision, not the decision. What ships
+  is the outcome, in `plan.md`, the specs and the code. Cite a plan by path only where the reader
+  needs the paper trail, and say it is not published.
 - **Generated output.** Link to the generator instead.
 
 ## 2. File names
@@ -108,7 +112,7 @@ A new topic gets a file of its own and no section number; cite it by path.
 
 - The code and its tests are the truth about behaviour. A doc that disagrees with them is wrong
   and is fixed in the same change that finds it.
-- On formats and interfaces, `reference/` and `architecture/` win over `plan.md` and `plans/`.
+- On formats and interfaces, `reference/` and `architecture/` win over `plan.md`.
 - `reference/what-must-never-change.md` lists what no change may alter. A change that needs to
   alter it is the user's decision.
 
@@ -119,8 +123,8 @@ A new topic gets a file of its own and no section number; cite it by path.
   human or agent, check this.
 - **Decisions do not change once accepted.** To change one, write a new decision and set the
   old one to `superseded` with `superseded_by`.
-- **Plans become `archived` when the work ships.** Do not delete them, and do not update them to
-  match the code: after the work ships, the code and the durable docs are the truth.
+- **A plan is not updated to match the code.** After the work ships, the code and the durable
+  docs are the truth; the plan stays as the record of what was decided at the time.
 - **Delete a doc only when it was never true or was a mistake.** Otherwise archive it.
 
 ## 8. The index
@@ -156,7 +160,7 @@ Each option, and why we did not choose it.
 What becomes easier, what becomes harder, and what we must now do.
 ```
 
-### Plan (`plans/YYYY-MM-DD-<slug>.md`)
+### Plan (`plans/YYYY-MM-DD-<slug>.md`, not published)
 
 ```markdown
 ---
