@@ -118,11 +118,25 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
           {t("collections.changedBy", { by: album.changed.by, when: formatInstant(album.changed.at) })}
         </p>
       ) : null}
-      {writer ? (
+      {album.count > 0 || writer ? (
         <div className="flex flex-wrap gap-2 pt-1">
-          <Button onClick={() => setDialog("share")}>{t("collections.share")}</Button>
-          <Button onClick={() => setDialog("rename")}>{t("collections.rename")}</Button>
-          <Button onClick={() => setDialog("delete")}>{t("collections.delete")}</Button>
+          {album.count > 0 ? (
+            // The same look as a Button, which is a button and so cannot be a link.
+            <a
+              href={`/api/v1/albums/${encodeURIComponent(albumId)}/archive`}
+              download
+              className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded border border-edge bg-surface px-4 text-base text-ink hover:bg-hover"
+            >
+              {t("collections.downloadAlbum")}
+            </a>
+          ) : null}
+          {writer ? (
+            <>
+              <Button onClick={() => setDialog("share")}>{t("collections.share")}</Button>
+              <Button onClick={() => setDialog("rename")}>{t("collections.rename")}</Button>
+              <Button onClick={() => setDialog("delete")}>{t("collections.delete")}</Button>
+            </>
+          ) : null}
         </div>
       ) : null}
     </div>

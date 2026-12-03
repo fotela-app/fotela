@@ -137,18 +137,22 @@ const { "favorite?": _optionalFavorite, ...assetItemFields } = itemFields;
 export const person = object({ account_id: str, name: str });
 export type Person = Infer<typeof person>;
 export const people = object({ people: list(person) });
-/** The sharing fields are the library's own list only: the shared list (`/api/v1/shared`) carries none of them. */
+/** An album in its library's list: with its sharing, and who changed it last (absent only for an album no record changed). */
 export const album = object({
   album_id: str,
   title: str,
   count: num,
   "cover?": item,
-  "shared?": bool,
-  "people?": list(person),
+  shared: bool,
+  people: list(person),
   "changed?": object({ by: str, at: str }),
 });
 export type Album = Infer<typeof album>;
 export const albums = object({ albums: list(album) });
+/** An album shown to this account (`/api/v1/shared`): nothing of its sharing or of its library. */
+export const shownAlbum = object({ album_id: str, title: str, count: num, "cover?": item });
+export type ShownAlbum = Infer<typeof shownAlbum>;
+export const shownAlbums = object({ albums: list(shownAlbum) });
 /** One album by id (`/api/v1/albums/{id}`): a member also gets the sharing fields, which the page does not use here. */
 export const sharedAlbum = object({
   album_id: str,

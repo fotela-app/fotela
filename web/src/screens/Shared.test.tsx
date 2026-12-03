@@ -117,6 +117,19 @@ describe("the shared screens", () => {
     expect(reads.filter((url) => url === "/api/v1/libraries")).toEqual(["/api/v1/libraries"].slice(0, reads.filter((url) => url === "/api/v1/libraries").length));
   });
 
+  it("offers a download of a shared album that has photos, and none of an empty one", async () => {
+    start("/shared/A");
+    await waitFor(() => expect(tiles()).toEqual(["p1", "p2"]));
+    const link = screen.getByRole("link", { name: "Download album" });
+    expect(link.getAttribute("href")).toBe("/api/v1/albums/A/archive");
+    expect(link.hasAttribute("download")).toBe(true);
+    cleanup();
+    client = createQueryClient();
+    start("/shared/B");
+    await screen.findByRole("heading", { name: "Empty one" });
+    expect(screen.queryByRole("link", { name: "Download album" })).toBeNull();
+  });
+
   it("shows not found for an album the account may not see", async () => {
     start("/shared/Z");
     expect(await screen.findByText("There is nothing at this address.")).toBeTruthy();

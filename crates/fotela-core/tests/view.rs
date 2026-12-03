@@ -1069,3 +1069,52 @@ fn an_unknown_album_is_none_everywhere() {
     assert!(v.album_page("nope", None, 5).unwrap().is_none());
     assert!(v.shown_albums(ANNA).unwrap().is_empty());
 }
+
+#[test]
+fn a_dng_copy_is_a_full_size_upright_jpeg_and_nothing_is_stored() {
+    let sb = Sandbox::new();
+    sb.write(
+        "raw/turned.dng",
+        &fotela_media::testkit::raw_dng(&JpegSpec {
+            date_time_original: Some("2022:05:01 10:00:00"),
+            orientation: Some(6),
+            payload: b"turned dng",
+            ..Default::default()
+        }),
+    );
+    sb.write("real.jpg", &real_photo(0, None));
+    sb.open().import("family", &sb.src()).unwrap();
+    let v = viewer(&sb);
+    let derived = sb.data().join("derived");
+    let items = v.timeline("family", false, None, 100).unwrap().items;
+    let dng = items.iter().find(|i| i.mime == "image/x-adobe-dng").unwrap();
+    assert_eq!(v.asset(&dng.id).unwrap().unwrap().copy, fotela_media::raw_helper().is_some());
+
+    if !raw_helper_or_not_tested() {
+        assert_eq!(v.jpeg_copy(&dng.id).unwrap(), None);
+        assert!(list(&derived).is_empty());
+        return;
+    }
+    let (bytes, name) = v.jpeg_copy(&dng.id).unwrap().unwrap();
+    assert_eq!(name, "turned.jpg");
+    // The developed picture is 120 by 80 as stored; orientation 6 turns it.
+    assert_eq!(dimensions(&bytes), (80, 120));
+    assert!(list(&derived).is_empty(), "{:?}", list(&derived));
+}
+
+#[test]
+fn a_jpeg_or_a_video_has_no_copy() {
+    let sb = library();
+    sb.open().import("family", &sb.src()).unwrap();
+    let v = viewer(&sb);
+    let items = v.timeline("family", false, None, 100).unwrap().items;
+    for item in items
+        .iter()
+        .filter(|i| i.mime == "image/jpeg" || i.mime.starts_with("video/"))
+    {
+        assert!(!v.asset(&item.id).unwrap().unwrap().copy, "{}", item.mime);
+        assert_eq!(v.jpeg_copy(&item.id).unwrap(), None, "{}", item.mime);
+    }
+    assert_eq!(v.jpeg_copy("no-such-asset").unwrap(), None);
+    assert!(sb.data().join("derived").read_dir().map_or(true, |mut d| d.next().is_none()));
+}

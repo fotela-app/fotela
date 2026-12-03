@@ -253,6 +253,24 @@ async fn thumbnail(
     Ok((common, [(header::CONTENT_TYPE, "image/jpeg")], thumb.bytes).into_response())
 }
 
+async fn jpeg_copy(State(app): State<Arc<App>>, Path(asset_id): Path<String>) -> Result<Response, Failure> {
+    let missing = || Failure(StatusCode::NOT_FOUND, "no copy".into());
+    let made = {
+        let _permit = app.decoders.acquire().await.map_err(|_| missing())?;
+        blocking(&app, move |v| v.jpeg_copy(&asset_id)).await?
+    };
+    let (bytes, name) = made.ok_or_else(missing)?;
+    Ok((
+        [
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
+            (header::CONTENT_DISPOSITION, attachment(&name)),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 /// How much of an original is read, and held in memory, at a time.
 const CHUNK: usize = 256 * 1024;
 
@@ -880,6 +898,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("GET", "/api/watch", Administrator, get(watch)),
         entry("GET", "/t/{asset_id}/{edge}", Shown(Asset), get(thumbnail)),
         entry("GET", "/o/{asset_id}", Shown(Asset), get(original)),
+        entry("GET", "/api/v1/assets/{asset_id}/jpeg", Shown(Asset), get(jpeg_copy)),
         entry("GET", "/api/libraries/{slug}/time-zone", Reader(Slug), get(flagged_months)),
         entry(
             "POST",
@@ -1934,7 +1953,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 68 * 4 + 68 * 3);
+        assert_eq!(cases, 69 * 4 + 69 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2138,6 +2157,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 68);
+        assert_eq!(listed.len(), 69);
     }
 }

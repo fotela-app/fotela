@@ -12,7 +12,7 @@ import { typeLabel } from "./timeline/groups";
 import type { Address } from "./timeline/Tile";
 import { Details } from "./viewer/Details";
 import { acrossMonths, neighbours } from "./viewer/neighbours";
-import { OriginalLink, Stage } from "./viewer/Stage";
+import { CopyLink, hasCopy, OriginalLink, Stage } from "./viewer/Stage";
 
 // Whether the details are open is remembered for the session.
 let detailsOpen = false;
@@ -376,6 +376,12 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
               <DownloadIcon size={26} />
               <span className="sr-only rail:not-sr-only">{t("viewer.original")}</span>
             </OriginalLink>
+          ) : null}
+          {item !== undefined && hasCopy(item) ? (
+            <CopyLink item={item} title={t("viewer.jpegCopyTitle")} className={action}>
+              <DownloadIcon size={26} />
+              <span className="sr-only rail:not-sr-only">{t("viewer.jpegCopy")}</span>
+            </CopyLink>
           ) : null}
         </header>
         {moved !== null ? (

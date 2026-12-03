@@ -733,3 +733,49 @@ fn people_lists_names_of_enabled_accounts_without_logins() {
     }
     let _ = people.anna.name;
 }
+
+#[test]
+fn albums_of_two_libraries_are_shared_with_me_and_one_switched_off_is_not() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    shown_to(&server, &people, &[&people.eve]);
+    // An album of `trips`, shown to eve by its administrator.
+    let trip = named(&server, &people.anna, "trips", "trip.jpg");
+    for (name, args) in [
+        ("album.create", json!({ "album_id": "road", "title": "Road trip" })),
+        ("album.add", json!({ "album_id": "road", "assets": [trip] })),
+        ("album.share", json!({ "album_id": "road", "shared": true })),
+        (
+            "album.grant",
+            json!({ "album_id": "road", "account_id": people.eve.id, "level": "reader" }),
+        ),
+    ] {
+        let reply = send(&server, &people.anna, "trips", &op(name, args));
+        assert_eq!(reply.status, 200, "{name}: {}", text(&reply));
+    }
+    // A third, naming eve, with its sharing never switched on.
+    done(
+        &server,
+        &people.cleo,
+        "album.create",
+        json!({ "album_id": "quiet", "title": "Quiet" }),
+    );
+    grant(&server, &people.cleo, "quiet", &people.eve);
+
+    let listed = shared(&server, &people.eve);
+    let titles: Vec<&str> = listed.iter().map(|a| a["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Holiday", "Road trip"]);
+    assert_eq!(listed[0]["count"], 3);
+    assert_eq!(listed[1]["count"], 1);
+    assert_eq!(listed[1]["cover"]["id"], trip.as_str());
+    // Nothing about the libraries that hold them.
+    for album in &listed {
+        let mut keys: Vec<&str> = album.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["album_id", "count", "cover", "title"], "{album}");
+    }
+    let body = get(&server, &people.eve, "/api/v1/shared").body;
+    let body = String::from_utf8(body).unwrap();
+    assert!(!body.contains("family") && !body.contains("trips"), "{body}");
+}

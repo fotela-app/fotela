@@ -206,6 +206,29 @@ describe("the viewer shows each kind of asset", () => {
     expect(screen.getByRole("link", { name: "Original" }).getAttribute("href")).toBe("/o/a");
   });
 
+  it("offers a JPEG copy after the original for a HEIC with a thumbnail, the original staying first", async () => {
+    one({ id: "h", mime: "image/heic", name: "h.heic" });
+    start("/photos/family/h");
+    await screen.findByRole("img", { name: "h.heic" });
+    const original = screen.getByRole("link", { name: "Original" });
+    const copy = screen.getByRole("link", { name: "JPEG copy" });
+    expect(copy.getAttribute("href")).toBe("/api/v1/assets/h/jpeg");
+    expect(copy.getAttribute("download")).toBe("");
+    expect(original.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(original.getAttribute("href")).toBe("/o/h");
+  });
+
+  it.each([
+    ["a JPEG", { id: "j", name: "j.jpg" }],
+    ["a video", { id: "v", mime: "video/mp4", name: "v.mp4" }],
+    ["a HEIC without a thumbnail", { id: "h", mime: "image/heic", thumb: false, name: "h.heic" }],
+  ])("offers no JPEG copy for %s", async (_kind, asset) => {
+    one(asset);
+    start(`/photos/family/${asset.id}`);
+    await screen.findByRole("link", { name: "Original" });
+    expect(screen.queryByRole("link", { name: "JPEG copy" })).toBeNull();
+  });
+
   it("shows a GIF as its original, which moves, and its still thumbnail when that fails", async () => {
     one({ id: "g", mime: "image/gif", name: "party.gif" });
     start("/photos/family/g");

@@ -406,7 +406,12 @@ fn follows_the_table(seen: &[Seen], no_login: bool) {
     for s in seen {
         let who = if no_login && s.who == "nobody" { "anna" } else { s.who };
         let status = s.status;
-        let open = !matches!(status, 401 | 403 | 404);
+        let mut open = !matches!(status, 401 | 403 | 404);
+        // The walk's picture is a JPEG, which has no copy: "no copy" is the route's own answer,
+        // given only to someone who got past the guard.
+        if s.route.ends_with("/api/v1/assets/{asset_id}/jpeg") && status == 404 && text(&s.reply).contains("no copy") {
+            open = true;
+        }
         let fine = match (s.needs.as_str(), who) {
             ("nothing", _) => !matches!(status, 401 | 403),
             (_, "nobody") => status == 401,
@@ -1106,6 +1111,7 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /api/time-zones session from page body empty",
         "GET /t/{asset_id}/{edge} reader or shown from page body empty",
         "GET /o/{asset_id} reader or shown from page body empty",
+        "GET /api/v1/assets/{asset_id}/jpeg reader or shown from page body empty",
         "GET /api/libraries/{slug}/time-zone reader from page body empty",
         "POST /api/libraries/{slug}/time-zone writer from page body json",
         "POST /api/v1/libraries/{slug}/ops writer from page body json",

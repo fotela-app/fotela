@@ -26,6 +26,7 @@ import {
   oneAccount,
   session,
   sharedAlbum,
+  shownAlbums,
   submitted,
   tags,
   timelinePage,
@@ -244,7 +245,7 @@ export function useShared({ enabled = true }: Options = {}) {
   return useQuery({
     queryKey: ["shared"],
     enabled,
-    queryFn: () => getJson("/api/v1/shared", albums),
+    queryFn: () => getJson("/api/v1/shared", shownAlbums),
     select: (answer) => answer.albums,
   });
 }

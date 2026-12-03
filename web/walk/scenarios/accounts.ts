@@ -106,6 +106,7 @@ export async function accounts(report: Report, ctx: Ctx): Promise<void> {
             member.expectClean([
               ...designed,
               { path: /^\/api\/v1\/libraries$/, status: 401 },
+              { path: /^\/api\/v1\/shared$/, status: 401 },
               { path: /^\/api\/v1\/libraries\/[^/]+\/timeline$/, status: 401 },
               { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
             ]);

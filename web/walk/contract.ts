@@ -24,6 +24,7 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "backup.last.problems.library": "no backup was made in the samples",
   "backup.last.problems.asset_id": "no backup was made in the samples",
   "backup.failed": "no backup was tried in the samples",
+  "albums.albums.changed": "every album in the samples is changed by a signed-in account; only a server without accounts leaves it out",
   "albums.albums.cover.name": "every sample is imported from a file, which gives it a name",
   "timelinePage.items.name": "every sample is imported from a file, which gives it a name",
 };

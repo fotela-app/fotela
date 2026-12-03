@@ -17,6 +17,20 @@ export function OriginalLink({ item, title, className, children }: { item: Item;
   );
 }
 
+/** Whether the server can make a JPEG copy: it decodes what its thumbnail needs, so `thumb` says a decoder is present. */
+export function hasCopy(item: Item): boolean {
+  return item.thumb && (item.mime === "image/heic" || item.mime === "image/x-adobe-dng");
+}
+
+/** A JPEG copy of the picture, made by the server, as a download. The original is not changed. */
+export function CopyLink({ item, title, className, children }: { item: Item; title?: string; className?: string; children: ReactNode }) {
+  return (
+    <a href={`/api/v1/assets/${encodeURIComponent(item.id)}/jpeg`} download="" title={title} className={className}>
+      {children}
+    </a>
+  );
+}
+
 /** What stands where a picture cannot be shown. */
 function Blank({ item }: { item: Item }) {
   const label = typeLabel(item);

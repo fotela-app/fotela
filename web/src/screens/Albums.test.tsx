@@ -221,6 +221,21 @@ describe("the albums screens", () => {
     expect(await screen.findByRole("button", { name: "Remove from album" })).toBeTruthy();
   });
 
+  it("offers a download of the whole album, to a reader too, when the album has photos", async () => {
+    level = "reader";
+    start("/albums/family/A1");
+    await waitFor(() => expect(tiles()).toEqual(["p1", "p2"]));
+    const link = screen.getByRole("link", { name: "Download album" });
+    expect(link.getAttribute("href")).toBe("/api/v1/albums/A1/archive");
+    expect(link.hasAttribute("download")).toBe(true);
+  });
+
+  it("offers no download of an album that has no photos", async () => {
+    start("/albums/family/A2");
+    await screen.findByRole("heading", { name: "Empty one" });
+    expect(screen.queryByRole("link", { name: "Download album" })).toBeNull();
+  });
+
   it("links the tiles of an album to its own addresses", async () => {
     start("/albums/family/A1");
     await waitFor(() => expect(tiles()).toEqual(["p1", "p2"]));

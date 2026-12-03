@@ -64,6 +64,9 @@ pub struct AssetDetail {
     pub live_video: bool,
     /// Whether a thumbnail can be made of this type at all.
     pub thumb: bool,
+    /// Whether a full-size JPEG copy can be made of the primary file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub copy: bool,
     /// As in `TimelineItem`: width over height as shown, when the size is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aspect: Option<f64>,
@@ -90,6 +93,7 @@ pub(crate) fn detail_of(row: index::DetailRow) -> AssetDetail {
     let version = version_of(&primary.content_hash, row.orientation);
     AssetDetail {
         thumb: fotela_media::can_thumbnail(&mime),
+        copy: fotela_media::can_copy(&mime),
         aspect: fotela_media::shown_aspect(&mime, row.width.zip(row.height), row.orientation, row.rotation),
         live_video: files.iter().any(|f| f.role == role::LIVE_VIDEO),
         version,

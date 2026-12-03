@@ -38,13 +38,13 @@ Brief numbers in brackets; briefs are in `briefs/`.
 ## 8. Taking an album whole (wave 2)
 
 - [x] 8.1 The `zip` dependency (`cargo deny check`), `GET /api/v1/albums/{album_id}/archive`, its test and docs [09, leader]
-- [ ] 8.2 "Download album" in the album and shared-album screens [10]
+- [x] 8.2 "Download album" in the album and shared-album screens [10]
 
 ## 9. The JPEG copy (wave 3)
 
-- [ ] 9.1 `GET /api/v1/assets/{asset_id}/jpeg`, `copy` in the asset detail, its tests and docs [11]
-- [ ] 9.2 "Save a JPEG copy" beside "Download original" in the viewer [12]
+- [x] 9.1 `GET /api/v1/assets/{asset_id}/jpeg`, `copy` in the asset detail, its tests and docs [11]
+- [x] 9.2 "Save a JPEG copy" beside "Download original" in the viewer [12]
 
 ## 10. Checks
 
-- [ ] 10.1 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`, the equivalence run, HEIC tests with the decoder, `cargo deny check`, `npm run check` and `npm test`, the walk, `openspec validate share-albums --strict` [leader]
+- [x] 10.1 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`, the equivalence run, HEIC tests with the decoder, `cargo deny check`, `npm run check` and `npm test`, the walk, `openspec validate share-albums --strict` [leader]

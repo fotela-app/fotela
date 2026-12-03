@@ -28,6 +28,18 @@ export function SharedAlbum({ albumId }: { albumId: string }) {
       <p data-format className="m-0 text-muted">
         {t("collections.items", { count: album.count })}
       </p>
+      {album.count > 0 ? (
+        <div className="flex flex-wrap gap-2 pt-1">
+          {/* The same look as a Button, which is a button and so cannot be a link. */}
+          <a
+            href={`/api/v1/albums/${encodeURIComponent(albumId)}/archive`}
+            download
+            className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded border border-edge bg-surface px-4 text-base text-ink hover:bg-hover"
+          >
+            {t("collections.downloadAlbum")}
+          </a>
+        </div>
+      ) : null}
     </div>
   );
   return (

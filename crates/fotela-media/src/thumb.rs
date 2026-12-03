@@ -51,6 +51,12 @@ pub fn can_thumbnail(mime: &str) -> bool {
         || (mime.starts_with("video/") && crate::video::video_decoder().is_some())
 }
 
+/// Whether a full-size JPEG copy can be made of this type: only HEIC and DNG, and only
+/// with the decoder or helper that reads them.
+pub fn can_copy(mime: &str) -> bool {
+    (mime == HEIC && crate::heif::heif_decoder().is_some()) || (mime == DNG && crate::raw::raw_helper().is_some())
+}
+
 /// What the index knows about a picture, as read from the file at import.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stored {

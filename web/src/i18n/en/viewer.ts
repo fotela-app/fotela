@@ -8,6 +8,8 @@ export const viewer = {
   movedToTrash: "Moved to the trash.",
   undo: "Undo",
   original: "Original",
+  jpegCopy: "JPEG copy",
+  jpegCopyTitle: "Save a JPEG copy of this photo. The original is not changed.",
   downloadOriginal: "Download the original",
   cannotPlay: "This browser cannot play this video.",
   cannotShow: "This build cannot show this type yet. The original is safe on disk.",

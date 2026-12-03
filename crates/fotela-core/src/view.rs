@@ -765,6 +765,50 @@ impl Viewer {
             Err(ThumbError::Unsupported(_) | ThumbError::Decode(_)) => Ok(None),
         }
     }
+
+    /// A full-size upright JPEG copy of a HEIC or DNG photo, made now and never stored, and
+    /// the file name to save it as. `None` when there is no such asset, it is in the trash,
+    /// no copy can be made of its type, the original is lost, or it does not decode.
+    pub fn jpeg_copy(&self, asset_id: &str) -> Result<Option<(Vec<u8>, String)>> {
+        let (blob, lost) = {
+            let index = self.index.lock().unwrap();
+            let Some(blob) = index::primary_blob(index.conn(), asset_id)? else {
+                return Ok(None);
+            };
+            let lost = index::asset_has_tag(index.conn(), &blob.asset_id, ORIGINAL_MISSING)?;
+            (blob, lost)
+        };
+        if !fotela_media::can_copy(&blob.mime) || lost || self.no_longer_that_file(&blob)? {
+            return Ok(None);
+        }
+        let original = match self.store.open(&blob.library_id, &blob.locator) {
+            Ok(file) => BufReader::new(file),
+            Err(e) if self.folder_is_gone(&blob.library_id, &e) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let stored = fotela_media::Stored {
+            orientation: blob.orientation,
+            size: blob.dimensions,
+            duration_ms: blob.duration_ms,
+        };
+        match fotela_media::thumbnail(original, &blob.mime, stored, u32::MAX) {
+            Ok(made) => Ok(Some((made.jpeg, copy_name(blob.original_name.as_deref(), &blob.asset_id)))),
+            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_)) => Ok(None),
+        }
+    }
+}
+
+/// The name a JPEG copy is saved as: the original's name with its extension replaced by
+/// `.jpg`, or `<asset_id>.jpg` when there is no name.
+fn copy_name(name: Option<&str>, asset_id: &str) -> String {
+    let stem = name
+        .map(|n| match n.rfind('.') {
+            Some(i) if i > 0 => &n[..i],
+            _ => n,
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or(asset_id);
+    format!("{stem}.jpg")
 }
 
 /// The program HEIC photos are decoded by, described for people, if a
@@ -786,4 +830,19 @@ pub fn raw_helper() -> Option<String> {
 /// candidate once.
 pub fn video_decoder() -> Option<String> {
     fotela_media::video_decoder().map(|d| d.describe())
+}
+
+#[cfg(test)]
+mod copy_name_tests {
+    use super::copy_name;
+
+    #[test]
+    fn a_copy_is_named_after_the_original_with_a_jpg_extension() {
+        assert_eq!(copy_name(Some("IMG_1.HEIC"), "a1"), "IMG_1.jpg");
+        assert_eq!(copy_name(Some("a.b.dng"), "a1"), "a.b.jpg");
+        assert_eq!(copy_name(Some("noext"), "a1"), "noext.jpg");
+        assert_eq!(copy_name(Some(".hidden"), "a1"), ".hidden.jpg");
+        assert_eq!(copy_name(None, "a1"), "a1.jpg");
+        assert_eq!(copy_name(Some(""), "a1"), "a1.jpg");
+    }
 }
