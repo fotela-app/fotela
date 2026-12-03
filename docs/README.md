@@ -50,6 +50,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [encrypted-format.md](reference/encrypted-format.md): the encrypted mode's format, not built yet (Appendix A).
 - [commands.md](reference/commands.md): the P0 commands and what each does (§8).
 - [dependencies.md](reference/dependencies.md): the crates and programs fotela depends on, and why (§9).
+- [app-contract.md](reference/app-contract.md): what a phone app or other outside client may rely on: discovery, device login, uploads, reading, the changes feed, operations, errors, and what is not settled before the first app release.
 - [restic-licences.md](reference/restic-licences.md): what is inside the bundled restic, licence by licence.
 
 ## Guides: how to do a task

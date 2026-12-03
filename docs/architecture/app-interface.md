@@ -7,6 +7,8 @@ applies_to: [crates/fotela/src/interface.rs, crates/fotela-core/src/changes.rs, 
 
 # The version 1 interface
 
+What a client may rely on, written for someone outside this repository, is [the app contract](../reference/app-contract.md); this doc is how it works inside.
+
 Design §31, OpenSpec `app-interface`. Routes under `/api/v1` for clients that do not ship with the server (phone apps, a page served from elsewhere): what has an address here has no other; what is read has shapes of its own (`crates/fotela/src/interface.rs`: always an object, nothing is ever `null`, pages say `more` and `next`; each library says `level` and `uploads`); `GET /api/v1` (what is supported, no session), `GET /api/v1/assets/{asset_id}` (`Viewer::asset`, `fotela-core/src/detail.rs`) and `GET /api/v1/libraries/{slug}/changes` (`Viewer::changes`, `changes.rs`). Within a version things are only added; the promise starts with the first app release or the first page deployed outside the server. The feed carries states ("this asset now looks like this", "gone"), not journal records, because an import writes none. A position is `<open_id>.<stamp>.<view>`: it survives a restart, and is answered 410 (`start_over`) after a rebuild, a merge, an index put back from an older copy, or a change of `THUMB_VERSION` or of which decoders work (`feed_view`, computed once when `serve` starts). Everything in one answer comes from one read transaction. `version_1_answers_have_exactly_these_fields` (`crates/fotela/tests/app_interface.rs`) pins every answer; `fotela-core/tests/follow.rs` is the property test (following the feed equals reading everything). The page uses these routes where they exist; setup, accounts, time zones, the password, the watched-folder listing and backup have only unversioned ones (`/api/…`), which are not part of the promise.
 
 ## 31. The interface for clients that do not ship with the server
@@ -89,7 +91,7 @@ The only routes that can change something without a token and without `Origin` a
 ### 31.6 Not done, not verified
 
 - **No phone app has used it.** The first real client is the page of §32: session, devices, libraries, timeline, asset and trash use the routes here; nobody uses `changes` yet.
-- Routes that read albums, tags, favourites and search are not built (`web-organise`). Lens and exposure are not recorded; the extractor and the sidecar would have to change first.
+- Search is not built. Lens and exposure are not recorded; the extractor and the sidecar would have to change first.
 - Measured 2026-11-30 on 20,000 synthetic photos: a page of 500 items takes 16 milliseconds, and reading it all from the start 0.7 seconds (release, this machine). 100,000 photos were not measured (`p1-scale-acceptance`).
 - On Linux and Windows it runs only in CI (all jobs passed when it was added).
 
