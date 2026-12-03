@@ -1,6 +1,6 @@
 import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { monthQuery, useAsset, useCollection, type CollectionFilter, useLibraries, useMonth, useMonths, useMoveToTrash, useOp, useRestore, useTimeline } from "../api/queries";
 import { ApiError } from "../api/client";
 import type { Item, TimelinePage } from "../api/shapes";
@@ -14,6 +14,20 @@ import { Details } from "./viewer/Details";
 import { acrossMonths, neighbours } from "./viewer/neighbours";
 import { Download } from "./viewer/Download";
 import { Stage } from "./viewer/Stage";
+
+/** The icon rail's width: below it the actions leave the top bar for the row of the arrows. */
+const RAIL = "(min-width: 600px)";
+
+function subscribeRail(listener: () => void) {
+  if (typeof window.matchMedia !== "function") return () => {};
+  const query = window.matchMedia(RAIL);
+  query.addEventListener("change", listener);
+  return () => query.removeEventListener("change", listener);
+}
+
+function useRail(): boolean {
+  return useSyncExternalStore(subscribeRail, () => typeof window.matchMedia !== "function" || window.matchMedia(RAIL).matches);
+}
 
 // Whether the details are open is remembered for the session.
 let detailsOpen = false;
@@ -316,6 +330,39 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
   const action = "inline-flex size-12 flex-none cursor-pointer items-center justify-center gap-2 rounded border-0 bg-transparent text-inherit hover:bg-icon-hover @min-[72rem]:w-auto @min-[72rem]:px-3";
   const label = "sr-only @min-[72rem]:not-sr-only";
 
+  // On a phone the date needs the top bar's width: the actions go to the row of the arrows at the bottom.
+  const rail = useRail();
+  const actions = (
+    <>
+    {mayWrite && item !== undefined ? (
+      <>
+        <button
+          type="button"
+          aria-pressed={favourite}
+          title={favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}
+          aria-disabled={change.isPending}
+          onClick={toggleFavourite}
+          className={`${action} aria-pressed:bg-icon-hover aria-pressed:[&_path]:fill-current`}
+        >
+          <HeartIcon size={26} />
+          <span className={label}>{favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}</span>
+        </button>
+        <button type="button" title={t("viewer.addToAlbum")} onClick={() => setChoosing(assetId)} className={action}>
+          <AlbumIcon size={26} />
+          <span className={label}>{t("viewer.addToAlbum")}</span>
+        </button>
+      </>
+    ) : null}
+    {mayWrite ? (
+      <button type="button" title={t("viewer.moveToTrash")} aria-disabled={trash.isPending} onClick={moveToTrash} className={action}>
+        <TrashIcon size={26} />
+        <span className={label}>{t("viewer.moveToTrash")}</span>
+      </button>
+    ) : null}
+    {item !== undefined ? <Download item={item} className={action} labelClass={label} up={!rail} /> : null}
+    </>
+  );
+
   return (
     <dialog
       ref={dialog}
@@ -349,32 +396,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
             <DetailsIcon size={26} />
             <span className={label}>{t("viewer.details")}</span>
           </button>}
-          {mayWrite && item !== undefined ? (
-            <>
-              <button
-                type="button"
-                aria-pressed={favourite}
-                title={favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}
-                aria-disabled={change.isPending}
-                onClick={toggleFavourite}
-                className={`${action} aria-pressed:bg-icon-hover aria-pressed:[&_path]:fill-current`}
-              >
-                <HeartIcon size={26} />
-                <span className={label}>{favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}</span>
-              </button>
-              <button type="button" title={t("viewer.addToAlbum")} onClick={() => setChoosing(assetId)} className={action}>
-                <AlbumIcon size={26} />
-                <span className={label}>{t("viewer.addToAlbum")}</span>
-              </button>
-            </>
-          ) : null}
-          {mayWrite ? (
-            <button type="button" title={t("viewer.moveToTrash")} aria-disabled={trash.isPending} onClick={moveToTrash} className={action}>
-              <TrashIcon size={26} />
-              <span className={label}>{t("viewer.moveToTrash")}</span>
-            </button>
-          ) : null}
-          {item !== undefined ? <Download item={item} className={action} labelClass={label} /> : null}
+          {rail ? actions : null}
         </header>
         {moved !== null ? (
           <output className="flex flex-wrap items-center justify-center gap-3 px-4 py-1 text-sm">
@@ -402,10 +424,11 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
             <Caption item={item} />
           </>
         )}
-        <div className="flex justify-between px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] rail:pointer-events-none rail:absolute rail:inset-x-2 rail:top-1/2 rail:-translate-y-1/2 rail:pt-0 rail:pr-[env(safe-area-inset-right)] rail:pb-0 rail:pl-[env(safe-area-inset-left)]">
+        <div className="flex items-center justify-between px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] rail:pointer-events-none rail:absolute rail:inset-x-2 rail:top-1/2 rail:-translate-y-1/2 rail:pt-0 rail:pr-[env(safe-area-inset-right)] rail:pb-0 rail:pl-[env(safe-area-inset-left)]">
           <button type="button" aria-label={t("viewer.previous")} title={t("viewer.previous")} disabled={!canPrevious} onClick={() => void stepTo(-1)} className={nav}>
             <BackIcon size={24} />
           </button>
+          {rail ? null : <div className="flex min-w-0 items-center gap-1">{actions}</div>}
           <button type="button" aria-label={t("viewer.next")} title={t("viewer.next")} disabled={!canNext} onClick={() => void stepTo(1)} className={nav}>
             <NextIcon size={24} />
           </button>

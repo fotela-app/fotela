@@ -12,9 +12,9 @@ export function hasCopy(item: Item): boolean {
 
 /**
  * The one download action of the viewer. It saves the original; for a photo the server can also give as a JPEG
- * copy, it opens a menu whose first item is still the original.
+ * copy, it opens a menu whose first item is still the original. `up` opens it above the button, at the bottom of a phone.
  */
-export function Download({ item, className, labelClass }: { item: Item; className: string; labelClass: string }) {
+export function Download({ item, className, labelClass, up = false }: { item: Item; className: string; labelClass: string; up?: boolean }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -87,7 +87,7 @@ export function Download({ item, className, labelClass }: { item: Item; classNam
           tabIndex={-1}
           aria-label={t("viewer.download")}
           onKeyDown={keys}
-          className="absolute top-full right-0 z-10 mt-1 flex min-w-52 flex-col overflow-hidden rounded-lg border border-edge bg-surface py-1 shadow-panel"
+          className={`absolute right-0 z-10 ${up ? "bottom-full mb-1" : "top-full mt-1"} flex min-w-52 flex-col overflow-hidden rounded-lg border border-edge bg-surface py-1 shadow-panel`}
         >
           <OriginalLink item={item} className={entry} role="menuitem" onClick={() => setOpen(false)}>
             {t("viewer.originalOf", { type: typeLabel(item) ?? "" })}

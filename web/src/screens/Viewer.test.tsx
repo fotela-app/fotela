@@ -230,6 +230,19 @@ describe("the viewer shows each kind of asset", () => {
     expect((dialog() as HTMLDialogElement).open).toBe(true);
   });
 
+  it("leaves the top bar of a phone to the date: its actions are in the row of the arrows, the menu opening upwards", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+    one({ id: "h", mime: "image/heic", name: "h.heic" });
+    start("/photos/family/h");
+    await screen.findByRole("img", { name: "h.heic" });
+    const header = dialog().querySelector("header")!;
+    expect([...header.querySelectorAll("button, a")].map((el) => el.getAttribute("title") ?? el.getAttribute("aria-label"))).toEqual(["Close", "Details"]);
+    const arrows = screen.getByRole("button", { name: "Previous" }).parentElement!;
+    for (const name of ["Favourite", "Add to album", "Move to trash", "Download"]) expect(within(arrows).getByRole("button", { name })).toBeTruthy();
+    fireEvent.click(within(arrows).getByRole("button", { name: "Download" }));
+    expect(screen.getByRole("menu").className).toContain("bottom-full");
+  });
+
   it("closes the download menu on a press outside it", async () => {
     one({ id: "h", mime: "image/heic", name: "h.heic" });
     start("/photos/family/h");
@@ -262,7 +275,7 @@ describe("the viewer shows each kind of asset", () => {
   });
 
   it("shows a GIF as its still thumbnail to a person who wants less motion", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduced-motion") }));
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} }));
     one({ id: "g", mime: "image/gif", name: "party.gif" });
     start("/photos/family/g");
     expect((await screen.findByRole("img", { name: "party.gif" })).getAttribute("src")).toBe("/t/g/1440?v=v1");
