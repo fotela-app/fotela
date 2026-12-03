@@ -9,8 +9,7 @@ line, and a timeline in the browser (`fotela serve`) with accounts and
 per-library permissions, uploads from apps, watched folders, external
 libraries, a trash and backups. JPEG, PNG, GIF, WebP, HEIC, DNG and video have
 thumbnails, and videos play. There are no release downloads yet: build it from
-source as below. See `docs/plan.md` for the plan and `docs/README.md`
-for the index of how it works.
+source as below. See `docs/README.md` for the index of how it works.
 
 ## Try it
 
@@ -140,4 +139,8 @@ and small fixes are welcome, and a larger change is agreed in an issue first.
 
 ## Licence
 
-fotela is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. `fotela-raw` links LGPL-2.1 code and carries its own licence (`crates/fotela-raw/LICENSE-LGPL-2.1`, `NOTICE`); the decoders that ship next to fotela bring their own licence files.
+Copyright (C) 2026 The fotela authors.
+
+fotela is licensed under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`), covering the server, the web page, the phone apps and the `fotela-protocol` library. If you run a modified fotela as a service, section 13 asks you to offer the source of your version to the people using it.
+
+`fotela-raw` links LGPL-2.1 code and carries its own licence (`crates/fotela-raw/LICENSE-LGPL-2.1`, `NOTICE`); the decoders that ship next to fotela bring their own licence files.

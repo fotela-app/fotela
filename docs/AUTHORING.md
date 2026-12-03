@@ -1,7 +1,7 @@
 ---
 title: How to write and file docs
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-03
 applies_to: [docs/, CLAUDE.md]
 ---
 
@@ -24,9 +24,10 @@ Put each doc in the folder for its purpose.
 | "What will we build, and in which steps?" | `plans/` (on the maintainer's machine, not published) | A feature's plan, a survey, a review of a plan |
 | Images and diagrams | `assets/` | |
 
-Four files sit at the top of `docs/`: `README.md` (the index), this file, `plan.md` (why fotela
-exists, the decision table D1–D…, the phases and risks) and `design.md` (the map from the old
-"design §N" numbers to the files that now hold them).
+Three files sit at the top of `docs/`: `README.md` (the index), this file and `design.md` (the map
+from the old "design §N" numbers to the files that now hold them). A fourth, `plan.md` (why fotela
+exists, the decision table D1–D…, the phases and risks), is on the maintainer's machine only and
+in `.gitignore`, like `plans/`; the decision and phase numbers the docs cite refer to it.
 
 If two folders fit, pick the one for the reader's first question. Do not add a top-level folder
 or file without changing this file in the same change.
@@ -45,7 +46,7 @@ or file without changing this file in the same change.
   No doc may depend on it.
 - **Plans, surveys and reviews.** `docs/plans/` is in `.gitignore` and never published: the
   repository is public, and these are notes on the way to a decision, not the decision. What ships
-  is the outcome, in `plan.md`, the specs and the code. Cite a plan by path only where the reader
+  is the outcome, in the docs, the specs and the code. Cite a plan by path only where the reader
   needs the paper trail, and say it is not published.
 - **Generated output.** Link to the generator instead.
 
@@ -112,7 +113,7 @@ A new topic gets a file of its own and no section number; cite it by path.
 
 - The code and its tests are the truth about behaviour. A doc that disagrees with them is wrong
   and is fixed in the same change that finds it.
-- On formats and interfaces, `reference/` and `architecture/` win over `plan.md`.
+- On formats and interfaces, `reference/` and `architecture/` win over the plan.
 - `reference/what-must-never-change.md` lists what no change may alter. A change that needs to
   alter it is the user's decision.
 

@@ -19,6 +19,13 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# The list above is about dependencies, so fotela's own crates are not checked
+# against it: the workspace is licensed AGPL-3.0-only (plan D24), and every crate
+# has `publish = false`. Keeping AGPL off the allow list means an AGPL
+# dependency is still refused, as D16 asks.
+[licenses.private]
+ignore = true
+
 # axum's router. "MIT AND BSD-3-Clause": permissive, attribution only. Allowed
 # for this one crate rather than for everything, so that the next BSD-licensed
 # dependency is still looked at. Accepted by the user on 2026-12-01.

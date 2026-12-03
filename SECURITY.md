@@ -58,8 +58,7 @@ way to reach another person's photos on a correctly deployed instance.
   the reverse proxy is allowed on purpose.
 - **An attacker who is already an administrator.** The administrator owns the machine and the
   files. A missing restriction on an administrator is not a vulnerability here.
-- **Data at rest without encryption.** Plaintext is the default and is documented (`docs/plan.md`
-  D1). Encryption at rest is an optional mode for an untrusted host, not a promise this policy
+- **Data at rest without encryption.** Plaintext is the default and is documented. Encryption at rest is an optional mode for an untrusted host, not a promise this policy
   makes. Whole-machine security is left to FileVault, BitLocker or LUKS.
 - **A vulnerability in a dependency**, unless fotela uses it in a way that makes it exploitable
   here. Report those upstream.

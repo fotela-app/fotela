@@ -76,8 +76,8 @@ def main():
         folder = tops[0]
         if folder.name != archive.name.removesuffix(".tar.gz"):
             fail(f"the folder is {folder.name}, the archive {archive.name}")
-        for need in ["fotela", "fotela-raw", "README.txt", "licenses/LICENSE-MIT",
-                     "licenses/LICENSE-APACHE", "licenses/fotela-raw-LICENSE-LGPL-2.1",
+        for need in ["fotela", "fotela-raw", "README.txt", "licenses/LICENSE",
+                     "licenses/fotela-raw-LICENSE-LGPL-2.1",
                      "licenses/fotela-raw-NOTICE", "fotela-heif/MANIFEST.txt",
                      "fotela-video/MANIFEST.txt", "fotela-backup/MANIFEST.txt"]:
             if not (folder / need).is_file():

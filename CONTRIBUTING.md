@@ -15,8 +15,9 @@ touches code or docs; this page is the short version.
 - **Say what you want to change before you change it** when the change touches
   `docs/reference/what-must-never-change.md`. Those are the maintainer's decisions, not a
   reviewer's.
-- Look at `docs/plan.md`, `docs/README.md` and the open issues. Large parts of the project are
-  planned already, and a patch that goes another way is work thrown away.
+- Look at `docs/README.md` and the open issues. Large parts of the project are planned already
+  (the plan is the maintainer's and is not published), so ask in an issue first: a patch that goes
+  another way is work thrown away.
 
 ## Set up and check
 
@@ -123,5 +124,6 @@ Do not open a public issue for a vulnerability. See [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-The project is MIT OR Apache-2.0. By sending a pull request you agree it may be distributed under
-those terms. There is no CLA and no DCO sign-off today.
+The project is AGPL-3.0-only ([LICENSE](LICENSE)). By sending a pull request you agree it may be
+distributed under those terms. There is no CLA and no DCO sign-off today, so the project cannot be
+relicensed later without asking every contributor.

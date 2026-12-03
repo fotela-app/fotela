@@ -9,8 +9,8 @@ body:
         Read CONTRIBUTING.md first: a feature is agreed in an issue before anyone writes code.
 
         Some things are the maintainer's decisions, not a feature request: the on-disk format
-        (docs/reference/what-must-never-change.md), the licence list (deny.toml), and anything in
-        docs/plan.md marked as decided. Say why the current behaviour is wrong, and the plan can
+        (docs/reference/what-must-never-change.md), the licence list (deny.toml), and anything the
+        docs record as decided. Say why the current behaviour is wrong, and the decision can
         change.
 
   - type: textarea
@@ -58,7 +58,7 @@ body:
     attributes:
       label: Before sending
       options:
-        - label: I searched the open issues and docs/plan.md for this.
+        - label: I searched the open issues and docs/README.md for this.
           required: true
         - label: I read CONTRIBUTING.md.
           required: true

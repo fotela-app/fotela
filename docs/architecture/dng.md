@@ -68,7 +68,7 @@ preview; 22 have orientation 1, 105 have 3, and 79 have 6.
   `jxl-oxide`), and a ban rule under which only `fotela-raw` may depend on `rawler`. This was
   checked: when `rawler` is added to `fotela-media`, `cargo deny check` fails. `ureq`, which
   `rawler`'s optional network feature brings, is not in `Cargo.lock`. `fotela-raw`'s own source
-  is still "MIT OR Apache-2.0"; the built executable ships together with
+  is AGPL-3.0-only, like the rest of fotela (D24); the built executable ships together with
   `crates/fotela-raw/LICENSE-LGPL-2.1` and `crates/fotela-raw/NOTICE`.
 - **`serve` prints at start** `DNG photos are developed by fotela-raw (included)`, or one line
   saying it was not found and placeholders are shown.

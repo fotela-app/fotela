@@ -6,7 +6,7 @@ fotela is a file-first personal photo library: a Rust workspace (edition 2024, M
 
 - `HANDOFF.md` — current state, next steps, what is unverified, what is on this machine. Read it first when it exists. It is the maintainer's working notes and is not in the repository (git-ignored, like `AGENTS.md`, `.claude/`, `.agents/` and the OpenSpec `briefs/` folders).
 - `docs/README.md` — the index of every doc, one line each: read it, then open only the docs the task needs (the table under "Where to look" below is the short version). Docs are in English and follow `docs/AUTHORING.md`; a doc changes in the same change as the code its `applies_to` names.
-- `docs/plan.md` — why, the decision table D1–D22, phases, risks. On formats and interfaces `docs/reference/` and `docs/architecture/` win over it.
+- `docs/plan.md` — why, the decision table D1–D24, phases, risks. Local only, git-ignored like `docs/plans/`: public docs and code may cite its D and P numbers but never link to it. On formats and interfaces `docs/reference/` and `docs/architecture/` win over it.
 - Code comments cite "design §N": `docs/design.md` maps each number to the file that holds it now.
 
 ## Commands

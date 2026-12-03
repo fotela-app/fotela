@@ -1,4 +1,5 @@
-1. The source code of fotela-raw is licensed "MIT OR Apache-2.0", like the rest of fotela.
+1. The source code of fotela-raw is licensed under the GNU Affero General Public
+   License, version 3 (AGPL-3.0-only), like the rest of fotela.
 
 2. The compiled fotela-raw executable statically links rawler 0.8.0, which is
    licensed under the GNU Lesser General Public License version 2.1 (text in

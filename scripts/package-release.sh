@@ -67,7 +67,10 @@ fi
 FOTELA_RESTIC_WORK=${FOTELA_RESTIC_WORK:-$OUTDIR/.restic-work} \
   sh "$ROOT/scripts/fetch-restic.sh" "$STAGE" --target "$restic"
 
-cp "$ROOT/LICENSE-MIT" "$ROOT/LICENSE-APACHE" "$STAGE/licenses/"
+# AGPL-3.0 section 6: whoever gets the binaries can get the source they were
+# built from. README.txt names that commit.
+COMMIT=$(git -C "$ROOT" rev-parse HEAD)
+cp "$ROOT/LICENSE" "$STAGE/licenses/"
 cp "$ROOT/crates/fotela-raw/LICENSE-LGPL-2.1" "$STAGE/licenses/fotela-raw-LICENSE-LGPL-2.1"
 cp "$ROOT/crates/fotela-raw/NOTICE" "$STAGE/licenses/fotela-raw-NOTICE"
 
@@ -83,7 +86,7 @@ together: fotela looks for its helpers next to itself.
   fotela-heif/    decodes HEIC photos (see its MANIFEST.txt)
   fotela-video/   takes a frame of a video for its thumbnail (see its MANIFEST.txt)
   fotela-backup/  restic, which makes backups (see its MANIFEST.txt)
-  licenses/       fotela's licence (MIT or Apache-2.0, at your option) and notices
+  licenses/       fotela's licence (AGPL-3.0-only) and notices
 
 First use:
 
@@ -96,7 +99,11 @@ First use:
 To upgrade: stop fotela serve, replace this folder with the new one, start it
 again.
 
-Source: https://github.com/yangqi/fotela
+Copyright (C) 2026 The fotela authors. fotela is free software under the GNU
+Affero General Public License, version 3 (licenses/LICENSE); it comes with no
+warranty. The source this build was made from:
+
+  https://github.com/yangqi/fotela/tree/$COMMIT
 README
 
 # A downloaded executable must be signed to run on Apple silicon; strip and

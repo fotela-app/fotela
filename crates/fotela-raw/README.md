@@ -36,5 +36,5 @@ target/release/fotela-raw develop < crates/fotela-media/assets/quarters.dng > /t
 
 ## Licence
 
-The source is MIT OR Apache-2.0; the built executable contains `rawler` under
-the LGPL-2.1. See `NOTICE` and `LICENSE-LGPL-2.1`.
+The source is AGPL-3.0-only, like the rest of fotela; the built executable
+contains `rawler` under the LGPL-2.1. See `NOTICE` and `LICENSE-LGPL-2.1`.

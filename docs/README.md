@@ -1,7 +1,7 @@
 ---
 title: The docs index
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-03
 applies_to: [docs/]
 ---
 
@@ -13,7 +13,6 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 
 ## Start here
 
-- [plan.md](plan.md): why fotela exists, the decision table D1–D22, the phases P0–P9 and the risks.
 - [architecture/overview.md](architecture/overview.md): the truth and the caches, the layers, the assumptions and goals (§0–§2).
 
 ## Architecture: how a part works
@@ -66,5 +65,6 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 ## Plans, surveys and reviews
 
 Not in this repository. They are working notes kept on the maintainer's machine, and `.gitignore`
-leaves `docs/plans/` out. The reasoning behind a decision that shipped is in `plan.md`, the specs
-and the code.
+leaves `docs/plans/` out. So is the plan itself (`plan.md`: why fotela exists, the decision table
+D1–D24, the phases P0–P9 and the risks): decision and phase numbers cited in these docs refer to
+it. The reasoning behind a decision that shipped is in `decisions/`, the specs and the code.

@@ -1,7 +1,7 @@
 ---
 title: Where the design sections went
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-03
 applies_to: []
 ---
 
@@ -25,12 +25,12 @@ in the file below and keeps its number in its headings, so §29.9 is the heading
 | 7 | The index (SQLite) | [architecture/index.md](architecture/index.md) |
 | 8 | Commands (P0) | [reference/commands.md](reference/commands.md) |
 | 9 | Dependencies | [reference/dependencies.md](reference/dependencies.md) |
-| 10 | Outline of the later phases | [plan.md](plan.md) §4 (the survey it came from is not published) |
+| 10 | Outline of the later phases | The plan, §4 (not published, nor the survey it came from) |
 | 11 | What must never change after P0 | [reference/what-must-never-change.md](reference/what-must-never-change.md) |
 | 12 | Testing | [guides/testing.md](guides/testing.md) |
 | 13 | Three walkthroughs | [architecture/walkthroughs.md](architecture/walkthroughs.md) |
 | 14 | Questions settled before P0 | [decisions/2026-11-25-before-p0.md](decisions/2026-11-25-before-p0.md) |
-| 15 | P0: state and open items | [plan.md](plan.md) §6 (the notes it came from are not published) |
+| 15 | P0: state and open items | The plan, §6 (not published, nor the notes it came from) |
 | 16 | The first P1 slice: the server and the read-only timeline | [architecture/serve.md](architecture/serve.md) |
 | 17 | HEIC decoding | [architecture/heic.md](architecture/heic.md) |
 | 18 | DNG thumbnails | [architecture/dng.md](architecture/dng.md) |

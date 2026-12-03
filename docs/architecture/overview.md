@@ -1,7 +1,7 @@
 ---
 title: Overview
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-03
 applies_to: [crates/, web/]
 ---
 
@@ -21,14 +21,14 @@ Two things are the truth: the originals (`originals/<slug>/YYYY/MM/<time>-<hash8
 
 This is the design: P0 is built, and the sections after §15 describe what was built on top of it.
 
-- Matching plan: `../plan.md`. "Why it is done this way" is in the plan; this document only
-  cites decision numbers (D1–D22) and does not repeat the arguments.
+- Matching plan: the maintainer's `plan.md`, which is not published. "Why it is done this way" is
+  in the plan; this document only cites its decision numbers (D1–D24) and does not repeat the
+  arguments.
 - This document answers "how exactly it is done": the architecture of the whole system in
   outline, and the interfaces and formats that cannot change (§11). Where a feature has its own
   file in this folder (serving, accounts, uploads, backup, …), the section number there is the
   one cited in code.
-- State: what has been built and what has not is in `../plan.md` (phases) and in each feature's
-  own file, under "not done, not verified". The changes to v0.1 made while building P0 are
+- State: what has been built and what has not is in each feature's own file, under "not done, not verified". The changes to v0.1 made while building P0 are
   listed in §0.1.
 
 ---
@@ -95,7 +95,7 @@ per-library grants, ML and the encryption implementation have not. But the **int
 on-disk formats these features need were fixed for good in P0**; see §11.
 
 **Not done in the project as a whole**: E2EE, two-way sync, object storage as the main storage.
-Native phone apps are not built yet, but they are planned (`../plan.md` D4 and D19): device
+Native phone apps are not built yet, but they are planned (plan D4 and D19): device
 tokens, the upload routes and the version 1 interface (§28, §30, §31) exist for them.
 
 ---
