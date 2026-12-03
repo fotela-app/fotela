@@ -1,0 +1,31 @@
+          Additional permission under GNU AGPL version 3, section 7
+
+Copyright (C) 2026 The fotela authors.
+
+fotela is licensed under the GNU Affero General Public License, version 3
+only (LICENSE). As an additional permission under section 7 of that licence,
+the copyright holders of this work grant you the following.
+
+If you convey a work based on fotela in object code form through an
+application distribution service, such as Apple's App Store or Google Play,
+you may do so even though the service's terms of service or usage rules
+place on the people who receive it limits or conditions that the licence
+would not otherwise allow (for example a limit on the number of devices,
+technical measures that restrict its use, or terms of use set by the
+service), provided that:
+
+  1. you make the Corresponding Source of the work you convey available
+     under the GNU Affero General Public License, version 3, free of those
+     limits and conditions and at no charge, in one of the ways section 6
+     of the licence allows; and
+
+  2. the work, or its page in the service, says where that source is.
+
+This permission takes nothing away from what the licence otherwise allows.
+As section 7 allows, anyone who conveys fotela or a work based on it may
+remove this permission from their copy; the licence alone then applies to
+that copy. Whoever contributes to fotela grants this permission for their
+contribution.
+
+This permission applies to this repository and to the fotela apps
+(github.com/yangqi/fotela-apps), which carry the same text.

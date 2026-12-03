@@ -124,6 +124,7 @@ Do not open a public issue for a vulnerability. See [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-The project is AGPL-3.0-only ([LICENSE](LICENSE)). By sending a pull request you agree it may be
-distributed under those terms. There is no CLA and no DCO sign-off today, so the project cannot be
+The project is AGPL-3.0-only ([LICENSE](LICENSE)), with one additional permission for app stores
+([APP-STORE-PERMISSION](APP-STORE-PERMISSION)). By sending a pull request you agree it may be
+distributed under those terms, the additional permission included. There is no CLA and no DCO sign-off today, so the project cannot be
 relicensed later without asking every contributor.

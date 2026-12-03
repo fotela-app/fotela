@@ -141,6 +141,6 @@ and small fixes are welcome, and a larger change is agreed in an issue first.
 
 Copyright (C) 2026 The fotela authors.
 
-fotela is licensed under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`), covering the server, the web page, the phone apps and the `fotela-protocol` library. If you run a modified fotela as a service, section 13 asks you to offer the source of your version to the people using it.
+fotela is licensed under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`), covering the server, the web page, the phone apps and the `fotela-protocol` library. If you run a modified fotela as a service, section 13 asks you to offer the source of your version to the people using it. One additional permission under section 7 ([APP-STORE-PERMISSION](APP-STORE-PERMISSION)) lets a work based on fotela be distributed through app stores, as long as its source is offered without the store's restrictions.
 
 `fotela-raw` links LGPL-2.1 code and carries its own licence (`crates/fotela-raw/LICENSE-LGPL-2.1`, `NOTICE`); the decoders that ship next to fotela bring their own licence files.
