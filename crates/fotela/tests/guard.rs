@@ -80,7 +80,11 @@ fn last_journal_line(cli: &Cli) -> String {
 #[track_caller]
 fn is_refused_for_no_session(reply: &Reply, what: &str) {
     assert_eq!(reply.status, 401, "{what}: {}", String::from_utf8_lossy(&reply.body));
-    assert_eq!(reply.json(), serde_json::json!({ "error": "log in first" }), "{what}");
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({ "error": "log in first", "code": "log_in" }),
+        "{what}"
+    );
 }
 
 #[test]

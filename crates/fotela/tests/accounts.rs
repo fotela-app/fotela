@@ -251,7 +251,7 @@ fn attempt(server: &Server, login: &str, password: &str) -> Reply {
 #[track_caller]
 fn is_wrong_login(reply: &Reply, what: &str) {
     assert_eq!(reply.status, 401, "{what}: {}", text(reply));
-    assert_eq!(reply.json(), json!({ "error": ERROR_TEXT }), "{what}");
+    assert_eq!(reply.json(), json!({ "error": ERROR_TEXT, "code": "wrong_login" }), "{what}");
     assert!(reply.header("set-cookie").is_none(), "{what}");
 }
 

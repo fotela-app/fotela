@@ -99,7 +99,10 @@ fn slugs(server: &Server, cookie: &str) -> Vec<String> {
 #[track_caller]
 fn is_wrong_login(reply: &Reply) {
     assert_eq!(reply.status, 401, "{}", String::from_utf8_lossy(&reply.body));
-    assert_eq!(reply.json(), serde_json::json!({ "error": "wrong login name or password" }));
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({ "error": "wrong login name or password", "code": "wrong_login" })
+    );
 }
 
 #[test]
@@ -176,7 +179,10 @@ fn a_login_name_already_taken_is_409() {
         let body = serde_json::json!({ "login": login, "name": "Again", "role": "member", "password": MEMBER_PASSWORD });
         let reply = as_admin(&server, &cookie, "/api/accounts", &body);
         assert_eq!(reply.status, 409, "{login}: {}", String::from_utf8_lossy(&reply.body));
-        assert_eq!(reply.json(), serde_json::json!({ "error": "that login name is taken" }));
+        assert_eq!(
+            reply.json(),
+            serde_json::json!({ "error": "that login name is taken", "code": "conflict" })
+        );
     }
     assert_eq!(accounts_file(&cli), before);
 }
@@ -247,7 +253,10 @@ fn a_grant_on_a_library_that_does_not_exist_is_400_and_changes_nothing() {
     let body = serde_json::json!({ "name": "Renamed", "grants": [{ "library": "nowhere", "level": "reader" }] });
     let reply = change(&server, &cookie, &id, body);
     assert_eq!(reply.status, 400, "{}", String::from_utf8_lossy(&reply.body));
-    assert_eq!(reply.json(), serde_json::json!({ "error": "no library \"nowhere\"" }));
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({ "error": "no library \"nowhere\"", "code": "bad_request" })
+    );
     assert_eq!(accounts_file(&cli), before);
     let listed = server.request("/api/accounts", &with(&cookie)).json();
     assert_eq!(listed["accounts"][1]["name"], "Ben");
@@ -342,7 +351,10 @@ fn an_account_id_that_is_not_one_is_404() {
     }
     let reply = change(&server, &cookie, "nonsense", serde_json::json!({}));
     assert_eq!(reply.status, 404);
-    assert_eq!(reply.json(), serde_json::json!({ "error": "no such account" }));
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({ "error": "no such account", "code": "not_found" })
+    );
     assert_eq!(accounts_file(&cli), before);
 }
 

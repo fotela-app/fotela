@@ -12,7 +12,7 @@
 
 use crate::auth::Identity;
 use crate::interim::Peer;
-use crate::serve::{App, Failure, fail_stop};
+use crate::serve::{App, Failure, Message, code, fail_stop};
 use axum::Extension;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, State};
@@ -120,7 +120,10 @@ async fn claim(app: &Arc<App>, id: &UploadId) -> Result<Claim, Failure> {
             _permit: permit,
         });
     }
-    Err(Failure(StatusCode::CONFLICT, "another request is using this upload".into()))
+    Err(Failure(
+        StatusCode::CONFLICT,
+        Message::coded(code::UPLOAD_IN_USE, "another request is using this upload"),
+    ))
 }
 
 /// How a receiving task ended.
@@ -318,7 +321,8 @@ fn abandoned() -> Failure {
 }
 
 fn bad(message: impl Into<String>) -> Failure {
-    Failure(StatusCode::BAD_REQUEST, message.into())
+    let text: String = message.into();
+    Failure(StatusCode::BAD_REQUEST, text.into())
 }
 
 /// A failure as an answer; a busy server says when to come back.
@@ -474,18 +478,27 @@ struct Answer {
     asset: Option<String>,
     location: Option<String>,
     offset: Option<u64>,
-    reason: Option<String>,
+    /// For an answer of 400 or more: its code and its sentence, as every error answer has.
+    refused: Option<(&'static str, String)>,
 }
 
 impl Answer {
     fn into_response(self) -> Response {
-        let body = serde_json::json!({
-            "outcome": self.outcome,
-            "asset_id": self.asset,
-            "location": self.location,
-            "offset": self.offset,
-            "reason": self.reason,
-        });
+        // What is not known is left out, never written as `null` (the app contract).
+        let mut body = serde_json::json!({ "outcome": self.outcome });
+        if let Some(asset) = &self.asset {
+            body["asset_id"] = asset.as_str().into();
+        }
+        if let Some(location) = &self.location {
+            body["location"] = location.as_str().into();
+        }
+        if let Some(offset) = self.offset {
+            body["offset"] = offset.into();
+        }
+        if let Some((code, sentence)) = &self.refused {
+            body["error"] = sentence.as_str().into();
+            body["code"] = (*code).into();
+        }
         let mut response = (self.status, [(header::CACHE_CONTROL, "no-store")], axum::Json(body)).into_response();
         let headers = response.headers_mut();
         let mut put = |name: &'static str, v: &str| {
@@ -568,7 +581,7 @@ async fn finish(app: &Arc<App>, lib: &LibraryId, id: &UploadId, sent: Sent, rece
                 asset: None,
                 location: Some(location),
                 offset: Some(offset),
-                reason: Some("another request took this upload over".into()),
+                refused: Some((code::TAKEN_OVER, "another request took this upload over".into())),
             }
             .into_response()
         }
@@ -598,17 +611,26 @@ async fn finish(app: &Arc<App>, lib: &LibraryId, id: &UploadId, sent: Sent, rece
                 Err(failure) => return respond(failure),
             };
             let ok = if post { StatusCode::CREATED } else { StatusCode::OK };
-            let (status, header, name, asset, reason) = match outcome {
+            let (status, header, name, asset, refused) = match outcome {
                 UploadOutcome::Imported { asset_id } => (ok, Some("imported"), "imported", Some(asset_id), None),
                 UploadOutcome::Duplicate { asset_id } => (ok, Some("duplicate"), "duplicate", Some(asset_id), None),
                 UploadOutcome::Held => (ok, Some("held"), "held", None, None),
-                UploadOutcome::Skipped(why) => (StatusCode::UNPROCESSABLE_ENTITY, Some("skipped"), "skipped", None, Some(why)),
+                UploadOutcome::Skipped(why) => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Some("skipped"),
+                    "skipped",
+                    None,
+                    Some((code::SKIPPED, why)),
+                ),
                 UploadOutcome::HashMismatch => (
                     StatusCode::BAD_REQUEST,
                     None,
                     "hash-mismatch",
                     None,
-                    Some("the bytes do not match the stated content hash".to_owned()),
+                    Some((
+                        code::HASH_MISMATCH,
+                        "the bytes do not match the stated content hash".to_owned(),
+                    )),
                 ),
                 // The detail may name a path inside the data directory: it
                 // goes to the server's log, not to the client.
@@ -619,7 +641,10 @@ async fn finish(app: &Arc<App>, lib: &LibraryId, id: &UploadId, sent: Sent, rece
                         None,
                         "failed",
                         None,
-                        Some("the server could not import the upload".to_owned()),
+                        Some((
+                            code::of_status(StatusCode::INTERNAL_SERVER_ERROR),
+                            "the server could not import the upload".to_owned(),
+                        )),
                     )
                 }
             };
@@ -631,7 +656,7 @@ async fn finish(app: &Arc<App>, lib: &LibraryId, id: &UploadId, sent: Sent, rece
                 asset,
                 location: Some(location),
                 offset: Some(offset),
-                reason,
+                refused,
             }
             .into_response()
         }
@@ -728,7 +753,7 @@ async fn create_inner(
     if length > UPLOAD_LIMIT || whole.is_some_and(|w| w > UPLOAD_LIMIT) {
         return Err(Failure(
             StatusCode::PAYLOAD_TOO_LARGE,
-            format!("an upload can be at most {UPLOAD_LIMIT} bytes"),
+            format!("an upload can be at most {UPLOAD_LIMIT} bytes").into(),
         ));
     }
     if let Some(free) = app.uploads.free_space(&doc.library_id)?
@@ -763,7 +788,7 @@ async fn create_inner(
                 asset: Some(asset_id),
                 location: None,
                 offset: None,
-                reason: None,
+                refused: None,
             }
             .into_response());
         }
@@ -925,10 +950,17 @@ async fn append_inner(
     let claim = claim(app, &id).await?;
     let (lib, state) = find(app, &id).await?;
     if state.complete {
-        return Err(Failure(StatusCode::CONFLICT, "the upload is complete".into()));
+        return Err(Failure(
+            StatusCode::CONFLICT,
+            Message::coded(code::UPLOAD_COMPLETE, "the upload is complete"),
+        ));
     }
     if at != state.offset {
-        let mut response = Failure(StatusCode::CONFLICT, "the upload is at another offset".into()).into_response();
+        let mut response = Failure(
+            StatusCode::CONFLICT,
+            Message::coded(code::UPLOAD_OFFSET, "the upload is at another offset"),
+        )
+        .into_response();
         response
             .headers_mut()
             .insert(HeaderName::from_static("upload-offset"), value(&state.offset.to_string()));
@@ -937,7 +969,7 @@ async fn append_inner(
     if state.offset.saturating_add(length) > UPLOAD_LIMIT {
         return Err(Failure(
             StatusCode::PAYLOAD_TOO_LARGE,
-            format!("an upload can be at most {UPLOAD_LIMIT} bytes"),
+            format!("an upload can be at most {UPLOAD_LIMIT} bytes").into(),
         ));
     }
     // Past the length it was given, it could never be complete.

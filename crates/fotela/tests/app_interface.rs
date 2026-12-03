@@ -646,6 +646,7 @@ fn a_position_from_before_a_rebuild_is_410() {
         stale.json(),
         json!({
             "error": "this position cannot be continued; read the library from the start",
+            "code": "start_over",
             "start_over": true,
         })
     );
@@ -962,14 +963,14 @@ fn version_1_answers_have_exactly_these_fields() {
         (
             "something that is not there",
             server.request("/api/v1/assets/none", &c).json(),
-            "error: string".to_owned(),
+            "code: string; error: string".to_owned(),
         ),
         (
             "a position that cannot be continued",
             server
                 .request("/api/v1/libraries/family/changes?after=other.1.view", &c)
                 .json(),
-            "error: string; start_over: bool".to_owned(),
+            "code: string; error: string; start_over: bool".to_owned(),
         ),
     ];
     for (what, answer, expected) in answers {

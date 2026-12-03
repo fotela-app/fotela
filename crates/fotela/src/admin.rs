@@ -21,7 +21,7 @@ fn abandoned() -> Failure {
 }
 
 fn bad_request(message: String) -> Response {
-    Failure(StatusCode::BAD_REQUEST, message).into_response()
+    Failure(StatusCode::BAD_REQUEST, message.into()).into_response()
 }
 
 fn answer(status: StatusCode, body: serde_json::Value) -> Response {

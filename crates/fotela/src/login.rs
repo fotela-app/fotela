@@ -8,7 +8,7 @@
 
 use crate::auth::Identity;
 use crate::interim::Peer;
-use crate::serve::{App, Failure, fail_stop, only_keys};
+use crate::serve::{App, Failure, Message, code, fail_stop, only_keys};
 use crate::throttle::{Limits, Throttle, Verdict};
 use axum::Extension;
 use axum::Json;
@@ -152,7 +152,17 @@ pub(crate) fn refusal(r: &Refusal) -> Failure {
         | Refusal::TooManyDevices => StatusCode::CONFLICT,
         Refusal::NotVerified => StatusCode::UNAUTHORIZED,
     };
-    Failure(status, r.to_string())
+    // Only where one status covers cases an app must tell apart; the rest take the status's own.
+    let code = match r {
+        Refusal::TooManyDevices => Some(code::TOO_MANY_DEVICES),
+        // The same answer as a wrong password (`wrong_login`), on purpose.
+        Refusal::NotVerified => Some(code::WRONG_LOGIN),
+        _ => None,
+    };
+    match code {
+        Some(code) => Failure(status, Message::coded(code, r.to_string())),
+        None => Failure(status, r.to_string().into()),
+    }
 }
 
 /// An account as the page sees it: never its hash.
@@ -187,7 +197,7 @@ pub(crate) fn parse_strings<const N: usize>(body: &[u8], keys: [&str; N]) -> Res
 }
 
 pub(crate) fn bad_request(message: String) -> Response {
-    Failure(StatusCode::BAD_REQUEST, message).into_response()
+    Failure(StatusCode::BAD_REQUEST, message.into()).into_response()
 }
 
 /// 429, with how many seconds to wait, rounded up.
@@ -304,7 +314,11 @@ fn session_opened(app: &App, account: &Account, token: &str, secure: bool) -> Re
 
 /// One answer for a wrong password, an unknown login and a disabled account.
 pub(crate) fn wrong_login() -> Response {
-    Failure(StatusCode::UNAUTHORIZED, "wrong login name or password".into()).into_response()
+    Failure(
+        StatusCode::UNAUTHORIZED,
+        Message::coded(code::WRONG_LOGIN, "wrong login name or password"),
+    )
+    .into_response()
 }
 
 pub(crate) fn no_content(extra: Option<HeaderValue>) -> Response {

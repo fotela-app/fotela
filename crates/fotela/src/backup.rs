@@ -11,7 +11,7 @@
 use crate::auth::Identity;
 use crate::interim::Peer;
 use crate::login::{Attempt, attempt, bad_request, busy, client_addr, too_many};
-use crate::serve::{App, Failure, fail_stop, only_keys};
+use crate::serve::{App, Failure, Message, code, fail_stop, only_keys};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -362,7 +362,11 @@ pub(crate) async fn start_route(State(app): State<Arc<App>>) -> Response {
         Err(Refused::Running) => Failure(StatusCode::CONFLICT, "a backup is running".into()).into_response(),
         Err(Refused::Setting) => Failure(StatusCode::CONFLICT, "the backup folder is being set".into()).into_response(),
         Err(Refused::NotSet) => Failure(StatusCode::CONFLICT, "no backup folder is set".into()).into_response(),
-        Err(Refused::NoTool) => Failure(StatusCode::SERVICE_UNAVAILABLE, "this build came without restic".into()).into_response(),
+        Err(Refused::NoTool) => Failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Message::coded(code::NO_BACKUP_TOOL, "this build came without restic"),
+        )
+        .into_response(),
     }
 }
 
@@ -458,7 +462,11 @@ pub(crate) async fn folder_route(
         Err(failure) => return failure.into_response(),
     }
     if app.backup.tool.is_none() {
-        return Failure(StatusCode::SERVICE_UNAVAILABLE, "this build came without restic".into()).into_response();
+        return Failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Message::coded(code::NO_BACKUP_TOOL, "this build came without restic"),
+        )
+        .into_response();
     }
     let setting = {
         let mut now = app.backup.now();

@@ -106,7 +106,7 @@ fn logins_over_the_bound_are_told_to_come_back_and_are_not_counted() {
         assert_eq!(reply.header("retry-after"), Some("1"));
         assert_eq!(
             reply.json(),
-            serde_json::json!({ "error": "too many logins are waiting; try again in a moment" })
+            serde_json::json!({ "error": "too many logins are waiting; try again in a moment", "code": "busy" })
         );
     }
     // Nothing was locked: the refused ones were not counted.

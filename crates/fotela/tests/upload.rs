@@ -485,6 +485,111 @@ fn a_patch_at_the_wrong_offset_is_refused_with_the_right_one() {
     );
 }
 
+/// The fields of an answer's JSON body and their kinds, after checking that none is `null`.
+fn body_fields(answer: &Answer) -> Vec<(String, &'static str)> {
+    let body: Value = serde_json::from_slice(&answer.body).expect("a JSON body");
+    let object = body.as_object().expect("an object");
+    let mut fields: Vec<_> = object
+        .iter()
+        .map(|(key, value)| {
+            let kind = match value {
+                Value::Null => panic!("{key} is null in {body}"),
+                Value::String(_) => "string",
+                Value::Number(_) => "number",
+                Value::Bool(_) => "bool",
+                _ => "other",
+            };
+            (key.clone(), kind)
+        })
+        .collect();
+    fields.sort();
+    fields
+}
+
+fn code_of(answer: &Answer) -> String {
+    let body: Value = serde_json::from_slice(&answer.body).expect("a JSON body");
+    body["code"].as_str().expect("a code").to_owned()
+}
+
+#[test]
+fn every_upload_answer_leaves_out_what_is_not_known_and_an_error_names_its_code() {
+    let cli = Cli::new();
+    let server = Server::start(&cli);
+    let expect = |answer: &Answer, status: u16, fields: &[(&str, &'static str)]| {
+        assert_eq!(answer.status(), status, "{}", String::from_utf8_lossy(&answer.body));
+        let want: Vec<(String, &str)> = fields.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
+        assert_eq!(body_fields(answer), want);
+    };
+    let found = [
+        ("asset_id", "string"),
+        ("location", "string"),
+        ("offset", "number"),
+        ("outcome", "string"),
+    ];
+    let refused = [
+        ("code", "string"),
+        ("error", "string"),
+        ("location", "string"),
+        ("offset", "number"),
+        ("outcome", "string"),
+    ];
+
+    let bytes = photo("answers");
+    let imported = upload(&server, "family", &Who::Page, "a.jpg", &bytes, &[]);
+    expect(&imported, 201, &found);
+    let again = upload(&server, "family", &Who::Page, "a.jpg", &bytes, &[]);
+    expect(&again, 201, &found);
+    // A declared hash already there: answered at once, with no upload to name.
+    let hash = hash_of(&bytes);
+    let early = upload(
+        &server,
+        "family",
+        &Who::Page,
+        "a.jpg",
+        &bytes,
+        &[("Fotela-Content-Hash", &hash)],
+    );
+    expect(&early, 200, &[("asset_id", "string"), ("outcome", "string")]);
+
+    let half = upload(
+        &server,
+        "family",
+        &Who::Page,
+        "IMG_9.HEIC",
+        &photo("half"),
+        &[("Fotela-Group", "answers"), ("Fotela-Parts", "2")],
+    );
+    expect(
+        &half,
+        201,
+        &[("location", "string"), ("offset", "number"), ("outcome", "string")],
+    );
+
+    let text = upload(&server, "family", &Who::Page, "notes.txt", b"not a picture", &[]);
+    expect(&text, 422, &refused);
+    assert_eq!(code_of(&text), "skipped");
+
+    let other = hash_of(b"other bytes");
+    let mismatch = upload(
+        &server,
+        "family",
+        &Who::Page,
+        "b.jpg",
+        &photo("mismatch"),
+        &[("Fotela-Content-Hash", &other)],
+    );
+    expect(&mismatch, 400, &refused);
+    assert_eq!(code_of(&mismatch), "hash_mismatch");
+
+    // A part that is not the last one has no body at all.
+    let part = upload(&server, "family", &Who::Page, "c.jpg", b"hello", &[("Upload-Complete", "?0")]);
+    assert_eq!(part.status(), 201);
+    assert!(part.body.is_empty(), "{}", String::from_utf8_lossy(&part.body));
+    let wrong = patch(&server, &part.upload_path(), &Who::Page, 3, b"xy", &[]);
+    expect(&wrong, 409, &[("code", "string"), ("error", "string")]);
+    assert_eq!(code_of(&wrong), "upload_offset");
+}
+
 #[test]
 fn a_reader_nobody_and_an_external_library_are_refused_and_nothing_is_kept() {
     let cli = Cli::new();

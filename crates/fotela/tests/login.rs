@@ -64,7 +64,7 @@ fn is_wrong_login(reply: &Reply, what: &str) {
     assert_eq!(reply.status, 401, "{what}: {}", String::from_utf8_lossy(&reply.body));
     assert_eq!(
         reply.json(),
-        serde_json::json!({ "error": "wrong login name or password" }),
+        serde_json::json!({ "error": "wrong login name or password", "code": "wrong_login" }),
         "{what}"
     );
 }
@@ -74,7 +74,7 @@ fn is_told_to_wait(reply: &Reply, what: &str) {
     assert_eq!(reply.status, 429, "{what}: {}", String::from_utf8_lossy(&reply.body));
     assert_eq!(
         reply.json(),
-        serde_json::json!({ "error": "too many attempts; try again later" }),
+        serde_json::json!({ "error": "too many attempts; try again later", "code": "too_many_attempts" }),
         "{what}"
     );
     let seconds: u64 = reply
@@ -124,7 +124,10 @@ fn the_first_administrator_can_be_created_once_and_is_logged_in() {
         for cookie in ["", cookie.as_str()] {
             let again = server.post("/api/setup", &body, &[("Cookie", cookie)]);
             assert_eq!(again.status, 409, "{}", String::from_utf8_lossy(&again.body));
-            assert_eq!(again.json(), serde_json::json!({ "error": "an account already exists" }));
+            assert_eq!(
+                again.json(),
+                serde_json::json!({ "error": "an account already exists", "code": "conflict" })
+            );
             assert!(again.header("set-cookie").is_none());
         }
     }
@@ -350,7 +353,10 @@ fn changing_a_password_needs_the_current_one() {
     let cookie = server.login("anna", PASSWORD);
     let reply = change_password(&server, &cookie, "not the password", NEW_PASSWORD);
     assert_eq!(reply.status, 403, "{}", String::from_utf8_lossy(&reply.body));
-    assert_eq!(reply.json(), serde_json::json!({ "error": "the current password is wrong" }));
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({ "error": "the current password is wrong", "code": "not_allowed" })
+    );
     assert_eq!(server.request("/api/v1/libraries", &[("Cookie", &cookie)]).status, 200);
     server.login("anna", PASSWORD);
     is_wrong_login(&attempt(&server, "anna", NEW_PASSWORD), "the password that was refused");
@@ -384,7 +390,10 @@ fn a_new_password_that_is_too_short_is_refused() {
     let cookie = server.login("anna", PASSWORD);
     let reply = change_password(&server, &cookie, PASSWORD, "short");
     assert_eq!(reply.status, 400, "{}", String::from_utf8_lossy(&reply.body));
-    assert_eq!(reply.json(), serde_json::json!({ "error": "a password is 8 to 256 bytes" }));
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({ "error": "a password is 8 to 256 bytes", "code": "bad_request" })
+    );
     server.login("anna", PASSWORD);
 }
 

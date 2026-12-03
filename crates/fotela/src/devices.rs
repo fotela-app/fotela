@@ -11,7 +11,7 @@ use crate::interim::Peer;
 use crate::login::{
     Attempt, attempt, bad_request, busy, client_addr, no_content, parse_strings, refusal, shown, too_many, wrong_login,
 };
-use crate::serve::{App, Failure, fail_stop};
+use crate::serve::{App, Failure, Message, code, fail_stop};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -46,7 +46,11 @@ pub(crate) async fn issue(
         Err(message) => return bad_request(message),
     };
     if app.auth.accounts().accounts.is_empty() {
-        return Failure(StatusCode::CONFLICT, "there is no account to log in to".into()).into_response();
+        return Failure(
+            StatusCode::CONFLICT,
+            Message::coded(code::NO_ACCOUNT, "there is no account to log in to"),
+        )
+        .into_response();
     }
     // Before the password is looked at: a bad name is not a wrong password.
     let name = match check_device_name(&name) {
