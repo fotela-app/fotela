@@ -242,7 +242,11 @@ impl IntoResponse for Failure {
             // Said before codes were: a client that reads it keeps working.
             body["start_over"] = true.into();
         }
-        (self.0, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+        let named = [
+            (header::CACHE_CONTROL, "no-store"),
+            (HeaderName::from_static("fotela-code"), code),
+        ];
+        (self.0, named, Json(body)).into_response()
     }
 }
 
