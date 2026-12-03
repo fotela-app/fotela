@@ -115,7 +115,7 @@ fn what_is_supported_is_said_without_logging_in() {
         json!({
             "versions": [1],
             "limits": { "timeline": 500, "changes": 500 },
-            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections"],
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg"],
         })
     );
     assert_eq!(reply.header("cache-control"), Some("no-store"));
@@ -984,6 +984,76 @@ fn version_1_answers_have_exactly_these_fields() {
     assert_eq!(entry(&start, &full)["kind"], "asset");
     assert_eq!(entry(&start, "A1")["kind"], "album");
     assert_eq!(entry(&next, "A2")["gone"], true);
+
+    // Album A3 (the clip) shown to cleo, an account with no grant on the library. After the
+    // answers above, so that their `people` stays empty.
+    let cleo_password = "cleo's own password";
+    let body = json!({ "login": "cleo", "name": "cleo", "role": "member", "password": cleo_password });
+    let created = server.post("/api/accounts", &body.to_string(), &with(&people.anna));
+    assert_eq!(created.status, 201, "{}", text(&created));
+    let cleo_id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
+    record("album.share", json!({ "album_id": "A3", "shared": true }));
+    record(
+        "album.grant",
+        json!({ "album_id": "A3", "account_id": cleo_id, "level": "reader" }),
+    );
+    let cleo = server.login("cleo", cleo_password);
+    let as_cleo = |path: &str| -> Value {
+        let reply = server.request(path, &with(&cleo));
+        assert_eq!(reply.status, 200, "{path}: {}", text(&reply));
+        reply.json()
+    };
+    let batch = json!({ "op_id": "01JDXN00000000000000000990", "op": "tag.add", "args": { "assets": [video], "tag": "Batch" } });
+    let batched = server.post("/api/v1/libraries/family/batch", &batch.to_string(), &c);
+    assert_eq!(batched.status, 200, "{}", text(&batched));
+    const COVER: &str = "cover.duration_ms: number; cover.id: string; cover.mime: string; cover.name: string; \
+         cover.thumb: bool; cover.version: string";
+    let member_album = format!(
+        "album_id: string; changed.at: string; changed.by: string; count: number; {COVER}; cover.favorite: bool; \
+         people: array; people[].account_id: string; people[].name: string; shared: bool; title: string"
+    );
+    // Its cover's `favorite` is written, and false: the members' favourites are theirs.
+    let shown_album = format!("album_id: string; count: number; {COVER}; cover.favorite: bool; title: string");
+    let in_a_list = |fields: &str| -> String {
+        let each: Vec<String> = fields.split("; ").map(|f| format!("albums[].{f}")).collect();
+        format!("albums: array; {}", each.join("; "))
+    };
+    let shown = [
+        ("an album as a member sees it", get("/api/v1/albums/A3"), member_album),
+        (
+            "an album as an account it is shown to sees it",
+            as_cleo("/api/v1/albums/A3"),
+            shown_album.clone(),
+        ),
+        (
+            "the albums shown to an account",
+            as_cleo("/api/v1/shared"),
+            in_a_list(&shown_album),
+        ),
+        (
+            "a page of an album as an account it is shown to sees it",
+            as_cleo("/api/v1/albums/A3/assets"),
+            // Every item says `favorite: false` to an account the album is only shown to.
+            format!(
+                "{}; more: bool",
+                UNDATED.replace("items[].id: string;", "items[].favorite: bool; items[].id: string;")
+            ),
+        ),
+        (
+            "the people",
+            get("/api/v1/people"),
+            "people: array; people[].account_id: string; people[].name: string".to_owned(),
+        ),
+        (
+            "a batch",
+            batched.json(),
+            "duplicate: bool; left_out: array; op_id: string; seq: number".to_owned(),
+        ),
+    ];
+    for (what, answer, expected) in shown {
+        let expected: BTreeSet<String> = expected.split("; ").map(str::to_owned).collect();
+        assert_eq!(fields(&answer), expected, "{what}");
+    }
 }
 
 /// A JPEG taken at `local` (`YYYY:MM:DD HH:MM:SS`), 40 x 30, named by `payload`.
@@ -1299,5 +1369,30 @@ fn a_collection_needs_exactly_one_filter() {
         let answer = reply.json();
         let empty = answer.get("items").or(answer.get("ids")).unwrap();
         assert_eq!(empty, &json!([]), "{path}");
+    }
+}
+
+#[test]
+fn an_unknown_path_a_wrong_method_and_a_malformed_query_are_errors_with_a_code() {
+    let cli = Cli::new();
+    let server = Server::start(&cli);
+    let origin = format!("http://{}", server.addr);
+    let page = [
+        ("Origin", origin.as_str()),
+        ("X-Fotela-Request", "1"),
+        ("Content-Type", "application/json"),
+    ];
+    let cases = [
+        (server.get("/api/v1/nowhere"), 404, "not_found"),
+        (server.get("/api/v1/libraries/family/timeline?limit=abc"), 400, "bad_request"),
+        (server.get("/t/some-asset/abc"), 400, "bad_request"),
+        (server.bare("PUT", "/api/v1", &page, Some("{}")), 405, "method_not_allowed"),
+    ];
+    for (reply, status, code) in cases {
+        assert_eq!(reply.status, status, "{}", text(&reply));
+        assert_eq!(reply.header("content-type"), Some("application/json"), "{code}");
+        let body = reply.json();
+        assert_eq!(body["code"], code, "{body}");
+        assert!(body["error"].is_string(), "{body}");
     }
 }

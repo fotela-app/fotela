@@ -12,10 +12,10 @@
 
 use crate::auth::Identity;
 use crate::interim::Peer;
-use crate::serve::{App, Failure, Message, code, fail_stop};
+use crate::serve::{App, Failure, Message, Path, code, fail_stop};
 use axum::Extension;
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fotela_core::Error;

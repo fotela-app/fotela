@@ -36,7 +36,7 @@ A client follows four rules:
 - Not in the promise: the unversioned `/api/…` routes (setup, managing accounts, the password,
   time zones, watched folders, backup). They serve the page that ships with the server.
 - `version_1_answers_have_exactly_these_fields` in `crates/fotela/tests/app_interface.rs` pins
-  most answers field by field. "Not settled" below lists the ones it does not pin yet.
+  every answer field by field.
 
 ## Talking to the server
 
@@ -44,11 +44,15 @@ A client follows four rules:
 
 ```json
 { "versions": [1], "limits": { "timeline": 500, "changes": 500 },
-  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections"] }
+  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg"] }
 ```
 
 It does not give the software version, the libraries or the accounts. A feature word appears
-when its routes exist; `months` and `collections` were added this way.
+when its routes exist, and words are only added. `months` is the month routes; `collections`
+the albums, tags, favourites, collections and `/batch`; `sharing` the albums shown outside their
+library (`/api/v1/shared`, `/api/v1/people`, `/api/v1/albums/…`, and the operations
+`album.share`, `album.grant`, `album.revoke`); `archive` an album as a ZIP; `jpeg` the JPEG
+copy.
 
 **TLS.** `serve` does no TLS. A reverse proxy in front of it does. Use Caddy for phones:
 nginx turns the upload `104` into a final answer, so Apple's background upload never gets its
@@ -80,10 +84,10 @@ may be added within version 1, so a client treats a code it does not know as its
 The 410 also says `start_over: true`. Answers the server makes identical on purpose stay
 identical, code included: every 404, and every refused login.
 
-An error that axum produces before a handler runs is not JSON: an unknown path is an empty 404,
-a wrong method an empty 405, and a query or path parameter of the wrong type (`?limit=abc`,
-`/t/<id>/abc`) a plain-text 400. So a client must not assume an error body parses; it decides
-by the status then.
+This holds for errors axum would otherwise answer itself, too: a path no route has (404
+`not_found`), a method the address does not take (405 `method_not_allowed`), and a query or path
+parameter of the wrong type, such as `?limit=abc` (400 `bad_request`). Only answers with no body
+have no code: `304`, the `416` of a byte range, and every answer to `HEAD`.
 
 | Status | Code | When |
 |---|---|---|
@@ -95,6 +99,7 @@ by the status then.
 | | `not_from_page` | A change (`POST`, `PATCH`, `DELETE`, `OPTIONS`) with no token, except the device login and the upload preflight. To an app this means its token was not sent |
 | | `wrong_host` | A `Host` that is not one of the server's names |
 | 404 | `not_found` | Not found, **or** found but the account has no grant on its library. The two answers are the same, so that an account cannot learn what exists |
+| 405 | `method_not_allowed` | A method the address does not take |
 | 409 | `conflict` | A conflict on a route outside the promise |
 | | `no_account` | The device login, when the server has no account yet |
 | | `too_many_devices` | The device login, when the account already has 50 devices |
@@ -139,8 +144,8 @@ A device trades a password for a token once, then sends the token on every reque
 - The JSON body of the device login is part of its defence against other websites. A browser
   cannot send it cross-site without a preflight, and the server never agrees to one. Do not ask
   for it to accept a form body.
-- `POST /api/v1/session` (the cookie login) is for the page only. It takes changes only from
-  the page's own origin, so an app cannot use it.
+- `POST /api/v1/session` (the cookie login) and `DELETE /api/v1/session` (its logout) are for
+  the page only. They take changes only from the page's own origin, so an app cannot use them.
 
 How: [listening and devices](../architecture/listening-and-devices.md) §28.2 to §28.4,
 [accounts](../architecture/accounts.md).
@@ -218,7 +223,7 @@ How: [uploads](../architecture/uploads.md).
 | `GET /api/v1/libraries` | session | `{"libraries": [{"library_id", "slug", "name", "level", "uploads", "dated", "undated", "trashed"}]}`. `level` is `reader`, `writer` or `owner`. `uploads` says whether the library takes uploads (an external library never does) |
 | `GET /api/v1/libraries/{slug}/timeline?undated=1&after=&limit=` | reader | A page of items, newest first. Dated and undated assets are two separate timelines |
 | `GET /api/v1/libraries/{slug}/months` | reader | `{"months": [{"month": "YYYY-MM", "count"}]}`, newest first; the counts add up to `dated` |
-| `GET /api/v1/libraries/{slug}/months/{YYYY-MM}?after=&limit=` | reader | A page of one month. A bad month is 400; an empty month is an empty page |
+| `GET /api/v1/libraries/{slug}/months/{month}?after=&limit=` | reader | A page of one month, `{month}` written `YYYY-MM`. A bad month is 400; an empty month is an empty page |
 | `GET /api/v1/libraries/{slug}/assets?<filter>&after=&limit=` | reader | A page of one collection. The filter is exactly one of `album=<id>`, `tag=<name>`, `favorite=1`, `undated=1`. Order: dated by capture time, newest first, then undated |
 | `GET /api/v1/libraries/{slug}/assets/ids?<filter>` | reader | `{"ids": [...]}`, every id of the collection, for "select all" |
 | `GET /api/v1/libraries/{slug}/albums` | reader | `{"albums": [{"album_id", "title", "count", "cover"?, "shared", "people", "changed"?}]}` |
@@ -250,7 +255,7 @@ into another answers as the one it was merged into.
 
 | Route | Needs | Answer |
 |---|---|---|
-| `GET /t/{asset_id}/{256 or 1440}?v=<version>` | reader or shown | A JPEG thumbnail, the long edge in pixels. With `v` equal to the item's `version` it is cached as immutable; without it, `no-cache` with an `ETag`. `?trash=1` asks for an asset in the trash, and only such an asset |
+| `GET /t/{asset_id}/{edge}?v=<version>` | reader or shown | A JPEG thumbnail; `{edge}` is the long edge in pixels, 256 or 1440 (any other number is 404). With `v` equal to the item's `version` it is cached as immutable; without it, `no-cache` with an `ETag`. `?trash=1` asks for an asset in the trash, and only such an asset |
 | `GET /o/{asset_id}[?role=live_video]` | reader or shown | The original bytes, as stored. One byte range (`bytes=a-b`, `a-`, `-n`); `ETag` is the content hash; `private, no-cache` |
 | `GET /api/v1/assets/{asset_id}/jpeg` | reader or shown | A full-size upright JPEG copy of a HEIC or DNG, made on request and never stored. 404 when `copy` is absent |
 
@@ -300,20 +305,14 @@ How: [the version 1 interface](../architecture/app-interface.md) §31.1 to §31.
 
 ## Not settled before the first app release
 
-These are open, and each is cheaper to settle before an app depends on it:
-
-- **axum's own errors are not JSON** (an unknown path, a wrong method, a query or path parameter
-  of the wrong type), so they have no code. A fallback and wrappers for the extractors would
-  give them the shape of every other error.
-- **Some answers are not pinned by the shape test**: `GET /api/v1/shared`, `GET /api/v1/people`,
-  `GET /api/v1/albums/{album_id}` and its `assets`, and the batch answer. The upload answers are
-  pinned by `every_upload_answer_leaves_out_what_is_not_known_and_an_error_names_its_code`
-  (`crates/fotela/tests/upload.rs`).
-- **No feature word for shared albums.** The four routes of albums shown outside their library,
-  the album ZIP and the JPEG copy are in version 1 with no word in `features`. A client cannot
-  tell whether a server has them, except by trying.
-- **Nothing checks that this doc matches the route table.** `applies_to` above is the only guard
-  today.
+Nothing is open. Two tests hold this doc to the server:
+`the_app_contract_names_every_promised_route_and_no_other` (`crates/fotela/src/serve.rs`) fails
+when a route under `/api/v1`, `/t/` or `/o/` is missing here or named here but not served, and
+`version_1_answers_have_exactly_these_fields` (`crates/fotela/tests/app_interface.rs`) pins every
+answer field by field, with the upload answers pinned by
+`every_upload_answer_leaves_out_what_is_not_known_and_an_error_names_its_code`
+(`crates/fotela/tests/upload.rs`). Neither checks the prose: a changed meaning still needs this
+doc changed by hand.
 
 ## Not verified
 

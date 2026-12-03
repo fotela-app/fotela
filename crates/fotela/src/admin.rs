@@ -5,10 +5,10 @@
 //! writer thread, and the copy the guard reads is replaced in the same closure.
 
 use crate::login::{hash, refusal};
-use crate::serve::{App, Failure, fail_stop, only_keys};
+use crate::serve::{App, Failure, Path, fail_stop, only_keys};
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fotela_core::Error;
