@@ -1,7 +1,7 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-02
 applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -232,7 +232,7 @@ meta/<slug>/journal/
 | `op_id` | An idempotency id (a ULID) made by the client. An `op_id` is appended at most once |
 | `op` / `args` | See the table below |
 
-**Operations** (all from P0; no operation has been added since)
+**Operations** (from P0, apart from the three album-sharing operations added in `share-albums`, 2026-12)
 
 | op | args | Meaning |
 |---|---|---|
@@ -241,6 +241,9 @@ meta/<slug>/journal/
 | `album.create` | `album_id`, `title` | |
 | `album.rename` / `album.delete` | `album_id`, … | |
 | `album.add` / `album.remove` | `album_id`, `assets[]` | Add to and remove from a set |
+| `album.share` | `album_id`, `shared` | Switch showing the album to the accounts named on it on or off. The list is kept either way (added in `share-albums`) |
+| `album.grant` | `album_id`, `account_id`, `level` | Name an account the album is shown to while sharing is on. `level` is `reader`, the only level so far; a record with another level is skipped on replay (added in `share-albums`) |
+| `album.revoke` | `album_id`, `account_id` | Take an account off the album (added in `share-albums`) |
 | `field.set` / `field.clear` | `asset`, `name`, `value` | The user overrides a field; `clear` falls back to the EXIF value. The fields are in the table below |
 | `asset.trash` / `asset.restore` | `assets[]` | Into and out of the trash |
 | `asset.purge` | `asset`, `content_hashes[]` | Permanent deletion, see §6.5 |
@@ -260,6 +263,13 @@ Other details:
   after that.
 - `album.create` with an `album_id` that already exists has no effect (the album created first
   wins). `album_id` is limited to `[A-Za-z0-9_-]{1,64}`.
+- `album.delete` also removes the album's sharing: an album created later with the same id is
+  shown to no one until it is shared again. A build older than `share-albums` skips the three
+  sharing operations, so it shows no album to an account outside the library.
+- `album.grant` of an account already named, and `album.revoke` of one that is not, change
+  nothing. A grant names an account by its id; a live submission is refused unless an enabled
+  account has that id, while replay keeps a grant whatever became of the account (a disabled
+  account cannot log in, so it sees nothing).
 - The time an asset entered the trash, which `asset.trash` records, is the record's `ts`. A
   `trash` of an asset that is already in the trash does not change that time.
 - A live submission is checked first: if it refers to an asset or album that does not exist, or a

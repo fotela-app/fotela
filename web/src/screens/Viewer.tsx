@@ -1,18 +1,33 @@
 import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { monthQuery, useAsset, useCollection, type CollectionFilter, useLibraries, useMonth, useMonths, useMoveToTrash, useOp, useRestore, useTimeline } from "../api/queries";
 import { ApiError } from "../api/client";
 import type { Item, TimelinePage } from "../api/shapes";
 import { formatDay, formatDuration, formatTime, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { AlbumDialog } from "../organise/AlbumDialog";
-import { AlbumIcon, Button, CloseIcon, DetailsIcon, DownloadIcon, HeartIcon, IconButton, NextIcon, BackIcon, TrashIcon } from "../ui";
+import { AlbumIcon, Button, CloseIcon, DetailsIcon, HeartIcon, IconButton, NextIcon, BackIcon, TrashIcon } from "../ui";
 import { typeLabel } from "./timeline/groups";
 import type { Address } from "./timeline/Tile";
 import { Details } from "./viewer/Details";
 import { acrossMonths, neighbours } from "./viewer/neighbours";
-import { OriginalLink, Stage } from "./viewer/Stage";
+import { Download } from "./viewer/Download";
+import { Stage } from "./viewer/Stage";
+
+/** The icon rail's width: below it the actions leave the top bar for the row of the arrows. */
+const RAIL = "(min-width: 600px)";
+
+function subscribeRail(listener: () => void) {
+  if (typeof window.matchMedia !== "function") return () => {};
+  const query = window.matchMedia(RAIL);
+  query.addEventListener("change", listener);
+  return () => query.removeEventListener("change", listener);
+}
+
+function useRail(): boolean {
+  return useSyncExternalStore(subscribeRail, () => typeof window.matchMedia !== "function" || window.matchMedia(RAIL).matches);
+}
 
 // Whether the details are open is remembered for the session.
 let detailsOpen = false;
@@ -73,6 +88,9 @@ export type Source =
 
 export function Viewer({ slug, source, assetId }: { slug: string; source: Source; assetId: string }) {
   const undated = source.kind === "undated";
+  // An album shown to an account that may have no grant on its library: no request to a library route is made, and
+  // nothing that changes or details a photo is offered (the details read the library's albums and tags).
+  const shared = source.kind === "collection" && "shared" in source.filter;
   // Undated and a collection: pages of a cursor list. Dated: whole months.
   const listed = source.kind !== "dated";
   const router = useRouter();
@@ -96,7 +114,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
   const direct = useAsset(assetId, { enabled: found === undefined });
   const item: Item | undefined = found ?? direct.data;
   const month = listed ? undefined : item?.captured?.slice(0, 7);
-  const monthsQuery = useMonths(slug, { enabled: !listed });
+  const monthsQuery = useMonths(slug, { enabled: !listed && !shared });
   const months = monthsQuery.data ?? [];
   const at = month === undefined ? -1 : months.findIndex((one) => one.month === month);
   const newer = nearest(months, at, -1);
@@ -219,7 +237,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
   }, [listed, index, loaded, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
 
   // Whoever may write can move the picture to the trash, and undo it for the last one moved.
-  const libraries = useLibraries();
+  const libraries = useLibraries({ enabled: !shared });
   const level = libraries.data?.find((one) => one.slug === slug)?.level;
   const mayWrite = level !== undefined && level !== "reader";
   const trash = useMoveToTrash(slug);
@@ -307,8 +325,43 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
 
   const nav = "inline-flex size-12 cursor-pointer items-center justify-center rounded-full border-0 bg-badge text-on-badge disabled:cursor-default disabled:opacity-25 rail:pointer-events-auto";
 
-  // On a phone the date needs the width: the two actions are icons there, their names kept for a screen reader.
-  const action = "inline-flex size-12 flex-none cursor-pointer items-center justify-center gap-2 rounded border-0 bg-transparent text-inherit hover:bg-icon-hover rail:w-auto rail:px-3";
+  // The date needs the width: the actions are icons, named beside them only where the bar is wide enough for both
+  // (the bar's own width, which the details panel takes from), their names always kept for a screen reader.
+  const action = "inline-flex size-12 flex-none cursor-pointer items-center justify-center gap-2 rounded border-0 bg-transparent text-inherit hover:bg-icon-hover @min-[72rem]:w-auto @min-[72rem]:px-3";
+  const label = "sr-only @min-[72rem]:not-sr-only";
+
+  // On a phone the date needs the top bar's width: the actions go to the row of the arrows at the bottom.
+  const rail = useRail();
+  const actions = (
+    <>
+    {mayWrite && item !== undefined ? (
+      <>
+        <button
+          type="button"
+          aria-pressed={favourite}
+          title={favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}
+          aria-disabled={change.isPending}
+          onClick={toggleFavourite}
+          className={`${action} aria-pressed:bg-icon-hover aria-pressed:[&_path]:fill-current`}
+        >
+          <HeartIcon size={26} />
+          <span className={label}>{favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}</span>
+        </button>
+        <button type="button" title={t("viewer.addToAlbum")} onClick={() => setChoosing(assetId)} className={action}>
+          <AlbumIcon size={26} />
+          <span className={label}>{t("viewer.addToAlbum")}</span>
+        </button>
+      </>
+    ) : null}
+    {mayWrite ? (
+      <button type="button" title={t("viewer.moveToTrash")} aria-disabled={trash.isPending} onClick={moveToTrash} className={action}>
+        <TrashIcon size={26} />
+        <span className={label}>{t("viewer.moveToTrash")}</span>
+      </button>
+    ) : null}
+    {item !== undefined ? <Download item={item} className={action} labelClass={label} up={!rail} /> : null}
+    </>
+  );
 
   return (
     <dialog
@@ -332,48 +385,18 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
       className="m-0 h-dvh max-h-none w-screen max-w-none flex-col bg-viewer p-0 text-viewer-ink open:flex wide:flex-row"
     >
       <div className="viewer-dark relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex min-w-0 items-center gap-2 pt-[calc(0.25rem+env(safe-area-inset-top))] pr-[calc(0.5rem+env(safe-area-inset-right))] pb-1 pl-[calc(0.5rem+env(safe-area-inset-left))]">
+        <header className="@container flex min-w-0 items-center gap-2 pt-[calc(0.25rem+env(safe-area-inset-top))] pr-[calc(0.5rem+env(safe-area-inset-right))] pb-1 pl-[calc(0.5rem+env(safe-area-inset-left))]">
           <IconButton label={t("common.close")} onClick={close} className="size-12">
             <CloseIcon size={26} />
           </IconButton>
           <h1 className="m-0 flex min-w-0 flex-1 flex-col text-base font-normal rail:flex-row rail:flex-wrap rail:items-baseline rail:gap-x-3">
             <When captured={item?.captured} />
           </h1>
-          <button type="button" aria-pressed={details} title={t("viewer.details")} onClick={toggleDetails} className={`${action} aria-pressed:bg-icon-hover`}>
+          {shared ? null : <button type="button" aria-pressed={details} title={t("viewer.details")} onClick={toggleDetails} className={`${action} aria-pressed:bg-icon-hover`}>
             <DetailsIcon size={26} />
-            <span className="sr-only rail:not-sr-only">{t("viewer.details")}</span>
-          </button>
-          {mayWrite && item !== undefined ? (
-            <>
-              <button
-                type="button"
-                aria-pressed={favourite}
-                title={favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}
-                aria-disabled={change.isPending}
-                onClick={toggleFavourite}
-                className={`${action} aria-pressed:bg-icon-hover aria-pressed:[&_path]:fill-current`}
-              >
-                <HeartIcon size={26} />
-                <span className="sr-only rail:not-sr-only">{favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}</span>
-              </button>
-              <button type="button" title={t("viewer.addToAlbum")} onClick={() => setChoosing(assetId)} className={action}>
-                <AlbumIcon size={26} />
-                <span className="sr-only rail:not-sr-only">{t("viewer.addToAlbum")}</span>
-              </button>
-            </>
-          ) : null}
-          {mayWrite ? (
-            <button type="button" title={t("viewer.moveToTrash")} aria-disabled={trash.isPending} onClick={moveToTrash} className={action}>
-              <TrashIcon size={26} />
-              <span className="sr-only rail:not-sr-only">{t("viewer.moveToTrash")}</span>
-            </button>
-          ) : null}
-          {item !== undefined ? (
-            <OriginalLink item={item} title={t("viewer.original")} className={action}>
-              <DownloadIcon size={26} />
-              <span className="sr-only rail:not-sr-only">{t("viewer.original")}</span>
-            </OriginalLink>
-          ) : null}
+            <span className={label}>{t("viewer.details")}</span>
+          </button>}
+          {rail ? actions : null}
         </header>
         {moved !== null ? (
           <output className="flex flex-wrap items-center justify-center gap-3 px-4 py-1 text-sm">
@@ -401,16 +424,17 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
             <Caption item={item} />
           </>
         )}
-        <div className="flex justify-between px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] rail:pointer-events-none rail:absolute rail:inset-x-2 rail:top-1/2 rail:-translate-y-1/2 rail:pt-0 rail:pr-[env(safe-area-inset-right)] rail:pb-0 rail:pl-[env(safe-area-inset-left)]">
+        <div className="flex items-center justify-between px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] rail:pointer-events-none rail:absolute rail:inset-x-2 rail:top-1/2 rail:-translate-y-1/2 rail:pt-0 rail:pr-[env(safe-area-inset-right)] rail:pb-0 rail:pl-[env(safe-area-inset-left)]">
           <button type="button" aria-label={t("viewer.previous")} title={t("viewer.previous")} disabled={!canPrevious} onClick={() => void stepTo(-1)} className={nav}>
             <BackIcon size={24} />
           </button>
+          {rail ? null : <div className="flex min-w-0 items-center gap-1">{actions}</div>}
           <button type="button" aria-label={t("viewer.next")} title={t("viewer.next")} disabled={!canNext} onClick={() => void stepTo(1)} className={nav}>
             <NextIcon size={24} />
           </button>
         </div>
       </div>
-      {details ? (
+      {details && !shared ? (
         <aside className="max-h-[60%] min-w-0 flex-none overflow-auto bg-surface p-4 text-ink wide:max-h-none wide:w-[340px] wide:flex-none">
           <Details assetId={assetId} slug={slug} writer={mayWrite} />
         </aside>

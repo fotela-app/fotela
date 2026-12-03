@@ -899,10 +899,11 @@ fn version_1_answers_have_exactly_these_fields() {
         (
             "the albums",
             get("/api/v1/libraries/family/albums"),
-            "albums: array; albums[].album_id: string; albums[].count: number; albums[].cover.duration_ms: number; \
+            "albums: array; albums[].album_id: string; albums[].changed.at: string; albums[].changed.by: string; \
+             albums[].count: number; albums[].cover.duration_ms: number; \
              albums[].cover.favorite: bool; albums[].cover.id: string; albums[].cover.mime: string; \
              albums[].cover.name: string; albums[].cover.thumb: bool; albums[].cover.version: string; \
-             albums[].title: string"
+             albums[].people: array; albums[].shared: bool; albums[].title: string"
                 .to_owned(),
         ),
         (

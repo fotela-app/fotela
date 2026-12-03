@@ -177,6 +177,34 @@ pub struct AlbumSummary {
     pub count: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover: Option<TimelineItem>,
+    #[serde(skip)]
+    pub shared: bool,
+    #[serde(skip)]
+    pub people: Vec<String>,
+    #[serde(skip)]
+    pub changed_at: Option<String>,
+    #[serde(skip)]
+    pub changed_by: Option<String>,
+}
+
+/// What `Viewer::is_shown` asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown<'a> {
+    Album(&'a str),
+    Asset(&'a str),
+}
+
+fn summary_of(a: index::AlbumRow) -> AlbumSummary {
+    AlbumSummary {
+        album_id: a.album_id,
+        title: a.title,
+        count: a.count,
+        cover: a.cover.map(item_of),
+        shared: a.shared,
+        people: a.people,
+        changed_at: a.changed_at,
+        changed_by: a.changed_by,
+    }
 }
 
 /// A tag with how many assets not in the trash carry it.
@@ -435,6 +463,16 @@ impl Viewer {
     /// `None` for an album the library does not have; a tag nobody carries is an empty page.
     pub fn collection(&self, slug: &str, which: &Collection, after: Option<&str>, limit: u32) -> Result<Option<TimelinePage>> {
         let lib = self.library(slug)?;
+        self.collection_in(lib, which, after, limit)
+    }
+
+    fn collection_in(
+        &self,
+        lib: &LibraryId,
+        which: &Collection,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Option<TimelinePage>> {
         let after = after.map(parse_collection_cursor).transpose()?;
         let limit = limit.clamp(1, MAX_PAGE);
         if !self.has_collection(lib, which)? {
@@ -451,6 +489,41 @@ impl Viewer {
         Ok(Some(TimelinePage { items, next }))
     }
 
+    /// One album by id, from any library. `None` when there is none.
+    pub fn album_by_id(&self, album_id: &str) -> Result<Option<AlbumSummary>> {
+        let found = index::album_by_id(self.index.lock().unwrap().conn(), album_id)?;
+        Ok(found.map(|(_, a)| summary_of(a)))
+    }
+
+    /// The library of an album. `None` when there is no such album.
+    pub fn album_library(&self, album_id: &str) -> Result<Option<LibraryId>> {
+        Ok(index::album_library(self.index.lock().unwrap().conn(), album_id)?)
+    }
+
+    /// A page of one album, in the order and with the cursors of [`Viewer::collection`].
+    /// `None` when there is no such album.
+    pub fn album_page(&self, album_id: &str, after: Option<&str>, limit: u32) -> Result<Option<TimelinePage>> {
+        let Some(lib) = self.album_library(album_id)? else {
+            return Ok(None);
+        };
+        self.collection_in(&lib, &Collection::Album(album_id.to_string()), after, limit)
+    }
+
+    /// The albums shown to an account, across libraries, by title (as the index orders them).
+    pub fn shown_albums(&self, account_id: &str) -> Result<Vec<AlbumSummary>> {
+        let rows = index::shown_albums(self.index.lock().unwrap().conn(), account_id)?;
+        Ok(rows.into_iter().map(|(_, a)| summary_of(a)).collect())
+    }
+
+    /// Whether the album, or the asset, is shown to the account.
+    pub fn is_shown(&self, account_id: &str, what: Shown<'_>) -> Result<bool> {
+        let index = self.index.lock().unwrap();
+        Ok(match what {
+            Shown::Album(id) => index::album_shown(index.conn(), id, account_id)?,
+            Shown::Asset(id) => index::asset_shown(index.conn(), id, account_id)?,
+        })
+    }
+
     /// Every id of the collection, in the order of [`Viewer::collection`]. `None` as there.
     pub fn collection_ids(&self, slug: &str, which: &Collection) -> Result<Option<Vec<String>>> {
         let lib = self.library(slug)?;
@@ -464,15 +537,7 @@ impl Viewer {
     pub fn albums(&self, slug: &str) -> Result<Vec<AlbumSummary>> {
         let lib = self.library(slug)?;
         let rows = index::albums(self.index.lock().unwrap().conn(), lib)?;
-        Ok(rows
-            .into_iter()
-            .map(|a| AlbumSummary {
-                album_id: a.album_id,
-                title: a.title,
-                count: a.count,
-                cover: a.cover.map(item_of),
-            })
-            .collect())
+        Ok(rows.into_iter().map(summary_of).collect())
     }
 
     /// The tags of `slug` that some asset not in the trash carries.
@@ -700,6 +765,50 @@ impl Viewer {
             Err(ThumbError::Unsupported(_) | ThumbError::Decode(_)) => Ok(None),
         }
     }
+
+    /// A full-size upright JPEG copy of a HEIC or DNG photo, made now and never stored, and
+    /// the file name to save it as. `None` when there is no such asset, it is in the trash,
+    /// no copy can be made of its type, the original is lost, or it does not decode.
+    pub fn jpeg_copy(&self, asset_id: &str) -> Result<Option<(Vec<u8>, String)>> {
+        let (blob, lost) = {
+            let index = self.index.lock().unwrap();
+            let Some(blob) = index::primary_blob(index.conn(), asset_id)? else {
+                return Ok(None);
+            };
+            let lost = index::asset_has_tag(index.conn(), &blob.asset_id, ORIGINAL_MISSING)?;
+            (blob, lost)
+        };
+        if !fotela_media::can_copy(&blob.mime) || lost || self.no_longer_that_file(&blob)? {
+            return Ok(None);
+        }
+        let original = match self.store.open(&blob.library_id, &blob.locator) {
+            Ok(file) => BufReader::new(file),
+            Err(e) if self.folder_is_gone(&blob.library_id, &e) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let stored = fotela_media::Stored {
+            orientation: blob.orientation,
+            size: blob.dimensions,
+            duration_ms: blob.duration_ms,
+        };
+        match fotela_media::thumbnail(original, &blob.mime, stored, u32::MAX) {
+            Ok(made) => Ok(Some((made.jpeg, copy_name(blob.original_name.as_deref(), &blob.asset_id)))),
+            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_)) => Ok(None),
+        }
+    }
+}
+
+/// The name a JPEG copy is saved as: the original's name with its extension replaced by
+/// `.jpg`, or `<asset_id>.jpg` when there is no name.
+fn copy_name(name: Option<&str>, asset_id: &str) -> String {
+    let stem = name
+        .map(|n| match n.rfind('.') {
+            Some(i) if i > 0 => &n[..i],
+            _ => n,
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or(asset_id);
+    format!("{stem}.jpg")
 }
 
 /// The program HEIC photos are decoded by, described for people, if a
@@ -721,4 +830,19 @@ pub fn raw_helper() -> Option<String> {
 /// candidate once.
 pub fn video_decoder() -> Option<String> {
     fotela_media::video_decoder().map(|d| d.describe())
+}
+
+#[cfg(test)]
+mod copy_name_tests {
+    use super::copy_name;
+
+    #[test]
+    fn a_copy_is_named_after_the_original_with_a_jpg_extension() {
+        assert_eq!(copy_name(Some("IMG_1.HEIC"), "a1"), "IMG_1.jpg");
+        assert_eq!(copy_name(Some("a.b.dng"), "a1"), "a.b.jpg");
+        assert_eq!(copy_name(Some("noext"), "a1"), "noext.jpg");
+        assert_eq!(copy_name(Some(".hidden"), "a1"), ".hidden.jpg");
+        assert_eq!(copy_name(None, "a1"), "a1.jpg");
+        assert_eq!(copy_name(Some(""), "a1"), "a1.jpg");
+    }
 }

@@ -37,7 +37,7 @@ pub mod watch;
 pub mod writer;
 
 pub use changes::{AlbumEntry, ChangeEntry, Changes, ChangesPage, feed_view};
-pub use detail::AssetDetail;
+pub use detail::{AlbumFile, AssetDetail};
 pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};
 pub use fotela_store::BlobRead;
 pub use fotela_store::{FsChecks, FsFamily, FsKind};
@@ -53,7 +53,7 @@ pub use repair::AdoptReport;
 pub use scan::{ORIGINAL_MISSING, ScanOptions, ScanReport};
 pub use verify::{Issue, VerifyOptions, VerifyReport};
 pub use view::{
-    AlbumSummary, Collection, HashReport, LibrarySummary, MAX_PAGE, Original, TagSummary, Thumb, ThumbSize, TimelineItem,
+    AlbumSummary, Collection, HashReport, LibrarySummary, MAX_PAGE, Original, Shown, TagSummary, Thumb, ThumbSize, TimelineItem,
     TimelinePage, Viewer, heif_decoder, raw_helper, video_decoder,
 };
 pub use writer::Writer;

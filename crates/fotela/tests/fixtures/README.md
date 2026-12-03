@@ -19,7 +19,7 @@ are those of that run.
 this system and this version wrote. If a later change cannot read it, the change is wrong, not the
 fixture. A new format feature gets a new folder beside this one.
 
-`plain-v1.dump` is the canonical dump (`fotela debug dump`) of the index that run had. The index is a cache whose schema may change, so this file follows it: a schema change adds its columns here and changes nothing else (schema 7 added the asset's `rotation`, null for every asset, since no video here has one). The folder itself is never touched.
+`plain-v1.dump` is the canonical dump (`fotela debug dump`) of the index that run had. The index is a cache whose schema may change, so this file follows it: a schema change adds its columns here and changes nothing else (schema 7 added the asset's `rotation`, null for every asset, since no video here has one; schema 9 added the album's `shared`, `changed_at` and `changed_by`, which the journal's album records give, and the empty `album_grant` table). The folder itself is never touched.
 
 `.gitattributes` at the repository root marks everything here `-text`, so no checkout converts line
 endings. The pictures are synthetic; nothing here comes from a real photo.

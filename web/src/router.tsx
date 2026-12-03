@@ -8,13 +8,15 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { useLibraries } from "./api/queries";
+import { useLibraries, useShared } from "./api/queries";
 import type { Library } from "./api/shapes";
 import { Account } from "./screens/Account";
 import { Accounts } from "./screens/Accounts";
 import { Backup } from "./screens/Backup";
 import { Album } from "./screens/Album";
 import { Albums } from "./screens/Albums";
+import { Shared } from "./screens/Shared";
+import { SharedAlbum } from "./screens/SharedAlbum";
 import { Favourites } from "./screens/Favourites";
 import { Tag, tagSearch } from "./screens/Tag";
 import { Tags } from "./screens/Tags";
@@ -45,12 +47,21 @@ function LibraryGate({ slug, children }: { slug?: string; children: (library: Li
 
 const rootRoute = createRootRoute({ component: Root });
 
+/** A library to start in; with none, the albums shown to the account if there are any, else the way to make a library. */
+function IndexPage() {
+  const libraries = useLibraries();
+  const shared = useShared({ enabled: libraries.data?.length === 0 });
+  if (libraries.data?.length === 0) {
+    if (shared.data === undefined && !shared.isError) return <LoadingPage />;
+    if (shared.data !== undefined && shared.data.length > 0) return <Navigate to="/shared" replace />;
+  }
+  return <LibraryGate>{(library) => <Navigate to="/photos/$slug" params={{ slug: library.slug }} replace />}</LibraryGate>;
+}
+
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: () => (
-    <LibraryGate>{(library) => <Navigate to="/photos/$slug" params={{ slug: library.slug }} replace />}</LibraryGate>
-  ),
+  component: IndexPage,
 });
 
 // Root shows the form and sends the person on; the route has nothing of its own.
@@ -138,6 +149,26 @@ const albumAssetRoute = createRoute({
   },
 });
 
+// Addressed by album id alone: an account shown an album may hold no grant on its library.
+const sharedRoute = createRoute({ getParentRoute: () => rootRoute, path: "/shared", component: Shared });
+const sharedAlbumRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/shared/$albumId",
+  component: function SharedAlbumPage() {
+    const { albumId } = sharedAlbumRoute.useParams();
+    return <SharedAlbum albumId={albumId} />;
+  },
+});
+const sharedAssetRoute = createRoute({
+  getParentRoute: () => sharedAlbumRoute,
+  path: "$assetId",
+  component: function SharedAssetPage() {
+    const { albumId, assetId } = sharedAssetRoute.useParams();
+    const back = { to: "/shared/$albumId", params: { albumId } };
+    return <Viewer slug="" source={{ kind: "collection", filter: { shared: albumId }, back }} assetId={assetId} />;
+  },
+});
+
 const tagsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/tags/$slug",
@@ -221,6 +252,8 @@ const routeTree = rootRoute.addChildren([
   favouritesRoute.addChildren([favouriteRoute]),
   albumsRoute,
   albumRoute.addChildren([albumAssetRoute]),
+  sharedRoute,
+  sharedAlbumRoute.addChildren([sharedAssetRoute]),
   tagsRoute,
   tagRoute.addChildren([tagAssetRoute]),
   noDateRoute.addChildren([noDateAssetRoute]),

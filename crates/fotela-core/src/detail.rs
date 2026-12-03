@@ -64,6 +64,9 @@ pub struct AssetDetail {
     pub live_video: bool,
     /// Whether a thumbnail can be made of this type at all.
     pub thumb: bool,
+    /// Whether a full-size JPEG copy can be made of the primary file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub copy: bool,
     /// As in `TimelineItem`: width over height as shown, when the size is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aspect: Option<f64>,
@@ -90,6 +93,7 @@ pub(crate) fn detail_of(row: index::DetailRow) -> AssetDetail {
     let version = version_of(&primary.content_hash, row.orientation);
     AssetDetail {
         thumb: fotela_media::can_thumbnail(&mime),
+        copy: fotela_media::can_copy(&mime),
         aspect: fotela_media::shown_aspect(&mime, row.width.zip(row.height), row.orientation, row.rotation),
         live_video: files.iter().any(|f| f.role == role::LIVE_VIDEO),
         version,
@@ -129,5 +133,83 @@ impl Viewer {
         };
         let id = index::resolve_alias(conn, &lib, asset_id)?;
         Ok(index::asset_detail(conn, &lib, &id)?.map(detail_of))
+    }
+
+    /// The asset's detail as an account it is shown to sees it: `None` unless it is shown;
+    /// `albums` only those shown to the account; `tags` empty; `favorite` false.
+    pub fn asset_as_shown(&self, asset_id: &str, account_id: &str) -> Result<Option<AssetDetail>> {
+        let ix = self.index.lock().unwrap();
+        let conn = ix.conn();
+        let Some(lib) = index::asset_library(conn, asset_id)? else {
+            return Ok(None);
+        };
+        let id = index::resolve_alias(conn, &lib, asset_id)?;
+        let albums = index::albums_shown_holding(conn, &id, account_id)?;
+        if albums.is_empty() {
+            return Ok(None);
+        }
+        Ok(index::asset_detail(conn, &lib, &id)?.map(|row| {
+            let mut d = detail_of(row);
+            d.albums = albums;
+            d.tags = Vec::new();
+            d.favorite = false;
+            d
+        }))
+    }
+}
+
+/// One file of an album taken whole (`Viewer::album_files`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumFile {
+    pub asset_id: String,
+    /// Which file of the asset: the primary first, then a Live Photo's video, the RAW, the edit.
+    pub role: String,
+    /// The name it was imported under, if recorded.
+    pub name: Option<String>,
+    pub mime: String,
+    pub size: u64,
+    /// The local wall clock of the capture (`YYYY-MM-DDTHH:MM:SS`), or the import time when the
+    /// asset has no date.
+    pub when: String,
+}
+
+impl Viewer {
+    /// The title of an album and every file of its assets not in the trash, in the album's order
+    /// (that of [`Viewer::album_page`]). `None` when there is no such album.
+    pub fn album_files(&self, album_id: &str) -> Result<Option<(String, Vec<AlbumFile>)>> {
+        let ix = self.index.lock().unwrap();
+        let conn = ix.conn();
+        let Some((lib, album)) = index::album_by_id(conn, album_id)? else {
+            return Ok(None);
+        };
+        let ids = index::collection_ids(conn, &lib, &index::Collection::Album(album_id.to_owned()))?;
+        let rank = |role: &str| {
+            [role::PRIMARY, role::LIVE_VIDEO, role::RAW, role::EDITED]
+                .iter()
+                .position(|r| *r == role)
+                .unwrap_or(4)
+        };
+        let mut files = Vec::new();
+        for id in ids {
+            let Some(row) = index::asset_detail(conn, &lib, &id)? else {
+                continue;
+            };
+            let when = row.captured_local.clone().unwrap_or_else(|| row.imported_at.clone());
+            let mut own: Vec<AlbumFile> = row
+                .files
+                .into_iter()
+                .map(|f| AlbumFile {
+                    asset_id: row.asset_id.clone(),
+                    role: f.role,
+                    name: f.original_name,
+                    mime: f.mime,
+                    size: f.size,
+                    when: when.clone(),
+                })
+                .collect();
+            own.sort_by_key(|f| rank(&f.role));
+            files.extend(own);
+        }
+        Ok(Some((album.title, files)))
     }
 }

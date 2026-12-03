@@ -43,6 +43,8 @@ impl Rng {
 
 const TAGS: [&str; 6] = ["Beach", "beach", "BEACH", "家", "trip ", "Zürich"];
 const ALBUMS: [&str; 3] = ["A1", "A2", "A3"];
+/// Account ids albums are shown to.
+const PEOPLE: [&str; 2] = ["01JDXP00000000000000000005", "01JDXP00000000000000000007"];
 
 fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
     // Mostly live assets, sometimes one that was purged: the live path must
@@ -56,7 +58,7 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
     let one = rng.pick(&pool).cloned()?;
     let album = ALBUMS[rng.below(3)];
     let tag = TAGS[rng.below(TAGS.len())];
-    let (name, args) = match rng.below(15) {
+    let (name, args) = match rng.below(18) {
         0 | 1 => ("tag.add", json!({"assets": some, "tag": tag})),
         2 => ("tag.remove", json!({"assets": some, "tag": tag})),
         3 => ("favorite.set", json!({"assets": some, "value": rng.below(2) == 0})),
@@ -92,6 +94,15 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
         }
         12 => ("asset.trash", json!({"assets": some})),
         13 => ("asset.restore", json!({"assets": some})),
+        14 => ("album.share", json!({"album_id": album, "shared": rng.below(2) == 0})),
+        15 => (
+            "album.grant",
+            json!({"album_id": album, "account_id": PEOPLE[rng.below(PEOPLE.len())], "level": "reader"}),
+        ),
+        16 => (
+            "album.revoke",
+            json!({"album_id": album, "account_id": PEOPLE[rng.below(PEOPLE.len())]}),
+        ),
         _ => ("asset.purge", json!({"asset": one})),
     };
     Some(Op::parse(name, &args).unwrap().unwrap())

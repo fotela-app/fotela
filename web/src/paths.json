@@ -16,5 +16,8 @@
   "/no-date/{slug}/{asset_id}",
   "/trash/{slug}",
   "/trash/{slug}/{asset_id}",
-  "/settings/{section}"
+  "/settings/{section}",
+  "/shared",
+  "/shared/{album_id}",
+  "/shared/{album_id}/{asset_id}"
 ]

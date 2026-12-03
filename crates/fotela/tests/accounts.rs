@@ -16,6 +16,8 @@ const EVE: &str = "eve's long password";
 
 /// An id no asset has.
 const GHOST: &str = "01JDXK3M8Q4T7W2N5R9B6C0FHZ";
+/// The album of `family` the walk's `{album_id}` names (`walk` makes it).
+const WALK_ALBUM: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 /// A well-formed upload id that no upload has.
 const NO_UPLOAD: &str = "0123456789abcdef0123456789abcdef";
 const ERROR_TEXT: &str = "wrong login name or password";
@@ -334,20 +336,33 @@ fn walk(cli: &Cli, server: &Server, people: &People) -> Vec<Seen> {
     let routes = routes.as_array().unwrap();
     assert!(routes.len() >= 20, "{routes:?}");
     let asset = a_picture(server, &people.anna.cookie, "family");
+    // An album of `family` that is shown to no one, so that the album routes have one to read.
+    let made = ask(
+        server,
+        "POST",
+        "/api/v1/libraries/family/ops",
+        &op("album.create", json!({ "album_id": WALK_ALBUM, "title": "Walk" })),
+        &people.anna.cookie,
+    );
+    assert!(
+        made.status == 200 || text(&made).contains("already exists"),
+        "{}",
+        text(&made)
+    );
     let mut seen = Vec::new();
     for route in routes {
         let method = route["method"].as_str().unwrap();
         let pattern = route["path"].as_str().unwrap();
         let needs = route["needs"].as_str().unwrap();
         assert!(
-            ["nothing", "session", "reader", "writer", "administrator"].contains(&needs),
+            ["nothing", "session", "reader", "reader or shown", "writer", "administrator"].contains(&needs),
             "{method} {pattern} needs {needs:?}: a new kind of route must be added to this test on purpose"
         );
         let path = pattern
             .replace("{slug}", "family")
             .replace("{month}", "2020-01")
             .replace("{asset_id}", &asset)
-            .replace("{album_id}", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+            .replace("{album_id}", WALK_ALBUM)
             .replace("{edge}", "256")
             .replace("{account_id}", &people.ben.id)
             .replace("{device_id}", GHOST)
@@ -391,7 +406,12 @@ fn follows_the_table(seen: &[Seen], no_login: bool) {
     for s in seen {
         let who = if no_login && s.who == "nobody" { "anna" } else { s.who };
         let status = s.status;
-        let open = !matches!(status, 401 | 403 | 404);
+        let mut open = !matches!(status, 401 | 403 | 404);
+        // The walk's picture is a JPEG, which has no copy: "no copy" is the route's own answer,
+        // given only to someone who got past the guard.
+        if s.route.ends_with("/api/v1/assets/{asset_id}/jpeg") && status == 404 && text(&s.reply).contains("no copy") {
+            open = true;
+        }
         let fine = match (s.needs.as_str(), who) {
             ("nothing", _) => !matches!(status, 401 | 403),
             (_, "nobody") => status == 401,
@@ -400,8 +420,9 @@ fn follows_the_table(seen: &[Seen], no_login: bool) {
             // No one has an upload here: an upload is found only for the account that made it.
             (_, _) if s.route.ends_with("/api/v1/uploads/{id}") => status == 404,
             ("session", _) => open,
-            ("reader", "eve" | "dan") => status == 404,
-            ("reader", _) => open,
+            // No album is shown to anyone in the walk: an album grant admits no one here.
+            ("reader" | "reader or shown", "eve" | "dan") => status == 404,
+            ("reader" | "reader or shown", _) => open,
             ("writer", "eve" | "dan") => status == 404,
             ("writer", "ben") => status == 403,
             ("writer", _) => open,
@@ -1076,6 +1097,9 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /trash/{slug} nothing from page body empty",
         "GET /trash/{slug}/{asset_id} nothing from page body empty",
         "GET /settings/{section} nothing from page body empty",
+        "GET /shared nothing from page body empty",
+        "GET /shared/{album_id} nothing from page body empty",
+        "GET /shared/{album_id}/{asset_id} nothing from page body empty",
         "GET /assets/{file} nothing from page body empty",
         "GET /favicon.ico nothing from page body empty",
         "GET /api/v1/session nothing from page body empty",
@@ -1085,8 +1109,9 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/account/password session from page body json",
         "GET /api/v1/libraries session from page body empty",
         "GET /api/time-zones session from page body empty",
-        "GET /t/{asset_id}/{edge} reader from page body empty",
-        "GET /o/{asset_id} reader from page body empty",
+        "GET /t/{asset_id}/{edge} reader or shown from page body empty",
+        "GET /o/{asset_id} reader or shown from page body empty",
+        "GET /api/v1/assets/{asset_id}/jpeg reader or shown from page body empty",
         "GET /api/libraries/{slug}/time-zone reader from page body empty",
         "POST /api/libraries/{slug}/time-zone writer from page body json",
         "POST /api/v1/libraries/{slug}/ops writer from page body json",
@@ -1116,7 +1141,12 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /api/v1/libraries/{slug}/assets/ids reader from page body empty",
         "GET /api/v1/libraries/{slug}/albums reader from page body empty",
         "GET /api/v1/libraries/{slug}/tags reader from page body empty",
-        "GET /api/v1/assets/{asset_id} reader from page body empty",
+        "GET /api/v1/assets/{asset_id} reader or shown from page body empty",
+        "GET /api/v1/shared session from page body empty",
+        "GET /api/v1/people session from page body empty",
+        "GET /api/v1/albums/{album_id} reader or shown from page body empty",
+        "GET /api/v1/albums/{album_id}/assets reader or shown from page body empty",
+        "GET /api/v1/albums/{album_id}/archive reader or shown from page body empty",
         "GET /api/v1/libraries/{slug}/changes reader from page body empty",
     ];
     expected.sort();
@@ -1228,7 +1258,7 @@ fn route_paths(cli: &Cli, asset: &str, account_id: &str) -> Vec<(String, String,
                 .replace("{slug}", "family")
                 .replace("{month}", "2020-01")
                 .replace("{asset_id}", asset)
-                .replace("{album_id}", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+                .replace("{album_id}", WALK_ALBUM)
                 .replace("{edge}", "256")
                 .replace("{account_id}", account_id)
                 .replace("{device_id}", GHOST)

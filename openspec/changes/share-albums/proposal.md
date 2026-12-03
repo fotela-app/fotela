@@ -29,17 +29,22 @@ Out of scope:
 - Links for people without an account (`share-links`).
 - Faces and people (`face-clustering`, plan P4).
 - Nested albums, smart albums, collaborative editing of an album's order.
-- Any change to the journal or the sidecar: albums are already journal operations. The album grant is the one format addition here (see below).
+- Any change to the sidecar or to an existing journal operation. The three sharing operations are the one format addition here (see below).
 
-design §11 (`docs/reference/what-must-never-change.md`, the frozen on-disk format): comes near it. "Album belongs to the library" is a rule about who may send which existing operation, not a new field, so it should be settleable without a format change. If a per-album owner turns out to be wanted after all, that **is** a format addition (a new field in the album operation) and the user decides. **The album grant is a format addition**: grants in `meta/system/accounts.json` name a library today, and a grant that names an album, and the album's shared switch, are new fields. The user decided on 2026-12-02 that the feature exists; the fields' names, where the switch lives (the account document or a new album operation) and the golden test are approved at phase 2, before any brief.
+design §11 (`docs/reference/what-must-never-change.md`, the frozen on-disk format): comes near it. "Album belongs to the library" is a rule about who may send which existing operation, not a new field, so it should be settleable without a format change. If a per-album owner turns out to be wanted after all, that **is** a format addition (a new field in the album operation) and the user decides. **The album grant is a format addition**: approved at phase 2 (2026-12-02) as three new journal operations with golden tests in `fotela-protocol/src/journal.rs`; `meta/system/accounts.json` does not change.
 
-Needs the user's decision before it is built:
+Decided with the user on 2026-12-02 (phase 2; reasons in `design.md`):
 
-- Whether a `write` grant may be delegated by that account, or only by the owner.
-- Whether a person may delete anything they can see, or only their own uploads (recommended: anything they can see, because the alternative is that a shared library cannot be cleaned up, which is exactly the complaint in the Synology comparison threads).
-- Whether "hide an album from some accounts" is in scope (recommended: no; inside a library every member sees every album, as §27 says). Showing an album to an account outside the library is decided (2026-12-02) and is not this question.
-- The shape of the album grant on disk (above), and who may switch an album's sharing on: any writer of the library, or only its owner (recommended: any writer, with the journal or the document naming who).
-- Whether an account shown an album may ever add to it (recommended: not in this change; `read` only).
+- Album sharing is three new journal operations (`album.share`, `album.grant` with a level, only `reader` for now, `album.revoke`), not fields in the account document. A format addition; `SCHEMA_VERSION` 9.
+- Library grants stay with administrators; no delegation.
+- A writer may delete anything it can see (already true).
+- No album is hidden from a member.
+- Any writer of the library may share an album; an account it is shown to only reads.
+- The cover stays the album's first asset; no cover operation.
+- Writers choose people from a list of names (`GET /api/v1/people`).
+- Taking an album whole is a streamed ZIP of stored entries, made with the `zip` crate.
+- The JPEG copy is full size, made when asked, for HEIC and DNG only.
+- One change in three waves: S1 and S4 first, then S3, then S2's copy.
 
 ## Capabilities
 
@@ -49,8 +54,7 @@ Needs the user's decision before it is built:
 
 ### Modified Capabilities
 
-- `accounts`: a grant level may be held by several accounts; `write` may be delegated (if the user approves it); a grant may name one album instead of a library.
-- `write-api`: the album operations gain their read side and their routes.
+None: what was planned here as changes to `accounts` and `write-api` (an album grant, the album operations' read side) is specified under `albums`, which names the routes and operations it needs.
 
 ## Impact
 
@@ -58,7 +62,7 @@ Needs the user's decision before it is built:
 - `fotela-core/src/view.rs`: list, one album, cover.
 - `crates/fotela/src/serve.rs`: the routes, each an entry in `table()` and in `what_each_route_needs_is_exactly_this`.
 - `crates/fotela/src/auth.rs`: `decide` learns one new thing, an account that may read one album of a library it has no grant on; every route such an account may reach is marked so in `table()` and in `what_each_route_needs_is_exactly_this`, and the rest answer 404. No handler decides this for itself.
-- `fotela-protocol/src/accounts.rs`: the album grant (a format addition, golden test).
+- `fotela-protocol/src/journal.rs`: `album.share`, `album.grant`, `album.revoke` (a format addition, golden tests).
 - `web/src/`: the albums screens.
 - Tests: two accounts on one library, each deleting the other's uploads; the real-binary harness in `crates/fotela/tests/common/mod.rs`; a headless walk.
-- `SCHEMA_VERSION` unchanged; no sidecar or journal field changes.
+- `SCHEMA_VERSION` 8 → 9; three new journal operations; no sidecar field and no existing operation changes.

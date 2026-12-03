@@ -168,6 +168,25 @@ pub enum Op {
         album_id: String,
         assets: Vec<String>,
     },
+    /// Switches showing the album to the accounts named on it on or off; the
+    /// list is kept either way. Added in share-albums (2026-12).
+    AlbumShare {
+        album_id: String,
+        shared: bool,
+    },
+    /// Names an account the album is shown to while sharing is on. `level`
+    /// is `reader`, the only level there is so far; ids and the level are
+    /// kept as written, and checked where they are applied.
+    AlbumGrant {
+        album_id: String,
+        account_id: String,
+        level: String,
+    },
+    /// Takes an account off the album.
+    AlbumRevoke {
+        album_id: String,
+        account_id: String,
+    },
     FieldSet {
         asset: String,
         name: String,
@@ -212,6 +231,22 @@ struct AlbumOnly {
 struct AlbumAssets {
     album_id: String,
     assets: Vec<String>,
+}
+#[derive(Deserialize)]
+struct AlbumShared {
+    album_id: String,
+    shared: bool,
+}
+#[derive(Deserialize)]
+struct AlbumAccountLevel {
+    album_id: String,
+    account_id: String,
+    level: String,
+}
+#[derive(Deserialize)]
+struct AlbumAccount {
+    album_id: String,
+    account_id: String,
 }
 #[derive(Deserialize)]
 struct FieldValue {
@@ -294,6 +329,28 @@ impl Op {
                     assets: a.assets,
                 }
             }
+            "album.share" => {
+                let a: AlbumShared = de(args)?;
+                Op::AlbumShare {
+                    album_id: a.album_id,
+                    shared: a.shared,
+                }
+            }
+            "album.grant" => {
+                let a: AlbumAccountLevel = de(args)?;
+                Op::AlbumGrant {
+                    album_id: a.album_id,
+                    account_id: a.account_id,
+                    level: a.level,
+                }
+            }
+            "album.revoke" => {
+                let a: AlbumAccount = de(args)?;
+                Op::AlbumRevoke {
+                    album_id: a.album_id,
+                    account_id: a.account_id,
+                }
+            }
             "field.set" => {
                 let a: FieldValue = de(args)?;
                 Op::FieldSet {
@@ -336,6 +393,9 @@ impl Op {
             Op::AlbumDelete { .. } => "album.delete",
             Op::AlbumAdd { .. } => "album.add",
             Op::AlbumRemove { .. } => "album.remove",
+            Op::AlbumShare { .. } => "album.share",
+            Op::AlbumGrant { .. } => "album.grant",
+            Op::AlbumRevoke { .. } => "album.revoke",
             Op::FieldSet { .. } => "field.set",
             Op::FieldClear { .. } => "field.clear",
             Op::AssetTrash { .. } => "asset.trash",
@@ -355,6 +415,13 @@ impl Op {
             Op::AlbumAdd { album_id, assets } | Op::AlbumRemove { album_id, assets } => {
                 json!({"album_id": album_id, "assets": assets})
             }
+            Op::AlbumShare { album_id, shared } => json!({"album_id": album_id, "shared": shared}),
+            Op::AlbumGrant {
+                album_id,
+                account_id,
+                level,
+            } => json!({"album_id": album_id, "account_id": account_id, "level": level}),
+            Op::AlbumRevoke { album_id, account_id } => json!({"album_id": album_id, "account_id": account_id}),
             Op::FieldSet { asset, name, value } => json!({"asset": asset, "name": name, "value": value}),
             Op::FieldClear { asset, name } => json!({"asset": asset, "name": name}),
             Op::AssetTrash { assets } | Op::AssetRestore { assets } => json!({"assets": assets}),
@@ -375,7 +442,12 @@ impl Op {
             Op::FieldSet { asset, .. } | Op::FieldClear { asset, .. } | Op::AssetPurge { asset, .. } => {
                 vec![asset.as_str()]
             }
-            Op::AlbumCreate { .. } | Op::AlbumRename { .. } | Op::AlbumDelete { .. } => Vec::new(),
+            Op::AlbumCreate { .. }
+            | Op::AlbumRename { .. }
+            | Op::AlbumDelete { .. }
+            | Op::AlbumShare { .. }
+            | Op::AlbumGrant { .. }
+            | Op::AlbumRevoke { .. } => Vec::new(),
         }
     }
 }
@@ -466,6 +538,19 @@ mod tests {
                 album_id: "A".into(),
                 assets: a(),
             },
+            Op::AlbumShare {
+                album_id: "A".into(),
+                shared: true,
+            },
+            Op::AlbumGrant {
+                album_id: "A".into(),
+                account_id: "01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+                level: "reader".into(),
+            },
+            Op::AlbumRevoke {
+                album_id: "A".into(),
+                account_id: "01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+            },
             Op::FieldSet {
                 asset: a().remove(0),
                 name: "title".into(),
@@ -485,6 +570,57 @@ mod tests {
         for op in ops {
             assert_eq!(Op::parse(op.name(), &op.args()).unwrap(), Some(op));
         }
+    }
+
+    /// The three operations as they are on disk. Changing a byte of these means
+    /// journals written since share-albums no longer read back the same.
+    #[test]
+    fn the_album_sharing_operations_are_written_byte_for_byte_as_pinned() {
+        let record = |seq: u64, op: &Op| Record {
+            v: 1,
+            seq,
+            ts: Timestamp::parse("2026-12-02T10:00:00Z").unwrap(),
+            actor: "user:01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+            op_id: "01JDXM00000000000000000000".into(),
+            op: op.name().into(),
+            args: op.args(),
+        };
+        let pinned = [
+            (
+                Op::AlbumShare {
+                    album_id: "trip-2026".into(),
+                    shared: true,
+                },
+                r#"{"v":1,"seq":1,"ts":"2026-12-02T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"album.share","args":{"album_id":"trip-2026","shared":true}}"#,
+            ),
+            (
+                Op::AlbumGrant {
+                    album_id: "trip-2026".into(),
+                    account_id: "01JDXP00000000000000000002".into(),
+                    level: "reader".into(),
+                },
+                r#"{"v":1,"seq":2,"ts":"2026-12-02T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"album.grant","args":{"account_id":"01JDXP00000000000000000002","album_id":"trip-2026","level":"reader"}}"#,
+            ),
+            (
+                Op::AlbumRevoke {
+                    album_id: "trip-2026".into(),
+                    account_id: "01JDXP00000000000000000002".into(),
+                },
+                r#"{"v":1,"seq":3,"ts":"2026-12-02T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"album.revoke","args":{"account_id":"01JDXP00000000000000000002","album_id":"trip-2026"}}"#,
+            ),
+        ];
+        for (n, (op, line)) in pinned.into_iter().enumerate() {
+            let r = record(n as u64 + 1, &op);
+            assert_eq!(String::from_utf8(r.to_line()).unwrap(), line);
+            assert_eq!(Record::parse(line.as_bytes()).unwrap().parsed_op().unwrap(), Some(op));
+        }
+    }
+
+    #[test]
+    fn an_album_sharing_operation_without_one_of_its_arguments_is_an_error() {
+        assert!(Op::parse("album.share", &json!({"album_id": "A"})).is_err());
+        assert!(Op::parse("album.grant", &json!({"album_id": "A", "account_id": "B"})).is_err());
+        assert!(Op::parse("album.revoke", &json!({"album_id": "A"})).is_err());
     }
 
     #[test]

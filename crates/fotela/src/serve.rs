@@ -15,7 +15,7 @@
 //! says what it needs; the guard decides who may use it (`auth.rs`).
 
 use crate::admin;
-use crate::auth::{self, Auth, Body as BodyKind, Decision, Identity, Needs, Route, UploadOwner, Where};
+use crate::auth::{self, Access, Auth, Body as BodyKind, Decision, Identity, Needs, Route, UploadOwner, Where};
 use crate::devices;
 use crate::embedded;
 use crate::interface;
@@ -33,7 +33,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, options, patch, post};
 use axum::{Extension, Json, RequestExt, Router};
 use fotela_core::upload::UploadId;
-use fotela_core::{Error, Instance, ThumbSize, Viewer, Writer, time_zone};
+use fotela_core::{Error, Instance, Shown, ThumbSize, Viewer, Writer, time_zone};
 use fotela_protocol::{AccountsDoc, LibraryId, Op};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -45,7 +45,7 @@ use tokio::sync::Semaphore;
 
 /// The page's own addresses: its router decides in the browser what each of
 /// them shows, so all are answered with the one document.
-const PAGE_PATHS: [&str; 18] = [
+const PAGE_PATHS: [&str; 21] = [
     "/",
     "/login",
     "/more",
@@ -64,6 +64,9 @@ const PAGE_PATHS: [&str; 18] = [
     "/trash/{slug}",
     "/trash/{slug}/{asset_id}",
     "/settings/{section}",
+    "/shared",
+    "/shared/{album_id}",
+    "/shared/{album_id}/{asset_id}",
 ];
 
 /// The address of a thumbnail or of one of the page's assets names its content,
@@ -250,15 +253,43 @@ async fn thumbnail(
     Ok((common, [(header::CONTENT_TYPE, "image/jpeg")], thumb.bytes).into_response())
 }
 
+async fn jpeg_copy(State(app): State<Arc<App>>, Path(asset_id): Path<String>) -> Result<Response, Failure> {
+    let missing = || Failure(StatusCode::NOT_FOUND, "no copy".into());
+    let made = {
+        let _permit = app.decoders.acquire().await.map_err(|_| missing())?;
+        blocking(&app, move |v| v.jpeg_copy(&asset_id)).await?
+    };
+    let (bytes, name) = made.ok_or_else(missing)?;
+    Ok((
+        [
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
+            (header::CONTENT_DISPOSITION, attachment(&name)),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 /// How much of an original is read, and held in memory, at a time.
 const CHUNK: usize = 256 * 1024;
 
 /// `Content-Disposition` for saving: the imported name, as plain ASCII for old
 /// clients and percent-encoded UTF-8 (RFC 6266, RFC 5987) for the rest.
 fn disposition(name: Option<&str>) -> HeaderValue {
-    let Some(name) = name else {
-        return HeaderValue::from_static("inline");
-    };
+    match name {
+        Some(name) => named("inline", name),
+        None => HeaderValue::from_static("inline"),
+    }
+}
+
+/// `Content-Disposition` that saves the answer as a file called `name`.
+pub(crate) fn attachment(name: &str) -> HeaderValue {
+    named("attachment", name)
+}
+
+/// `<kind>; filename="…"; filename*=UTF-8''…`: an ASCII stand-in, and the name itself encoded.
+fn named(kind: &str, name: &str) -> HeaderValue {
     let ascii: String = name
         .chars()
         .map(|c| {
@@ -277,7 +308,7 @@ fn disposition(name: Option<&str>) -> HeaderValue {
             encoded.push_str(&format!("%{b:02X}"));
         }
     }
-    HeaderValue::from_str(&format!("inline; filename=\"{ascii}\"; filename*=UTF-8''{encoded}"))
+    HeaderValue::from_str(&format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}"))
         .expect("the value is printable ASCII")
 }
 
@@ -431,6 +462,23 @@ fn parse_op(body: &[u8]) -> Result<(String, Op), String> {
     }
 }
 
+/// An album can be shown only to an account that exists and is not disabled. Replay keeps any
+/// grant; this is the live path's check of its argument, not of who may send it.
+fn refuse_unknown_account(app: &App, op: &Op) -> Result<(), Failure> {
+    if let Op::AlbumGrant { account_id, .. } = op {
+        let known = app
+            .auth
+            .accounts()
+            .accounts
+            .iter()
+            .any(|a| a.account_id.as_str() == account_id && !a.disabled);
+        if !known {
+            return Err(Failure(StatusCode::BAD_REQUEST, "no such account".into()));
+        }
+    }
+    Ok(())
+}
+
 async fn submit_op(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
@@ -438,6 +486,7 @@ async fn submit_op(
     body: Bytes,
 ) -> Result<Response, Failure> {
     let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m))?;
+    refuse_unknown_account(&app, &op)?;
     let writer = app.writer.clone();
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.submit(&slug, op, Some(&op_id), &actor)).await;
@@ -456,6 +505,7 @@ async fn submit_batch(
     body: Bytes,
 ) -> Result<Response, Failure> {
     let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m))?;
+    refuse_unknown_account(&app, &op)?;
     let writer = app.writer.clone();
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.run(move |inst| inst.submit_batch(&slug, op, &op_id, &actor))).await;
@@ -658,6 +708,7 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>) -
     // refused anyway, and Open and administrators have every library.
     let mut library: Option<LibraryId> = None;
     let mut upload: Option<UploadOwner> = None;
+    let mut shown = false;
     if let (Needs::Reader(Where::Upload) | Needs::Writer(Where::Upload), Some(_)) = (needs, &identity) {
         // Only its creator may touch an upload, so whoever asks is checked.
         let id = path_param(&mut request, "id").await.and_then(|id| UploadId::parse(&id));
@@ -674,7 +725,7 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>) -
                 upload = Some(UploadOwner(state.owner));
             }
         }
-    } else if let (Needs::Reader(at) | Needs::Writer(at), Some(who)) = (needs, &identity)
+    } else if let (Needs::Reader(at) | Needs::Shown(at) | Needs::Writer(at), Some(who)) = (needs, &identity)
         && !who.is_administrator()
     {
         library = match at {
@@ -685,13 +736,42 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>) -
                 Some(asset_id) => blocking(app, move |v| v.library_of(&asset_id)).await?,
                 None => None,
             },
+            Where::Album => match path_param(&mut request, "album_id").await {
+                Some(album_id) => blocking(app, move |v| v.album_library(&album_id)).await?,
+                None => None,
+            },
             // Handled above.
             Where::Upload => None,
         };
+        // Whether an album shows it to the account matters only on a `Shown` route, for a member
+        // with no level on the library: no query for anyone else.
+        if let (Needs::Shown(at), Identity::Account(account), Some(lib)) = (needs, who, &library)
+            && who.level(lib).is_none()
+        {
+            let account_id = account.account_id.to_string();
+            let what = match at {
+                Where::Album => path_param(&mut request, "album_id").await.map(|id| (true, id)),
+                Where::Asset => path_param(&mut request, "asset_id").await.map(|id| (false, id)),
+                Where::Slug | Where::Upload => None,
+            };
+            if let Some((album, id)) = what {
+                shown = blocking(app, move |v| {
+                    let what = if album { Shown::Album(&id) } else { Shown::Asset(&id) };
+                    v.is_shown(&account_id, what)
+                })
+                .await?;
+            }
+        }
     }
 
-    match auth::decide(needs, identity.as_ref(), library.as_ref(), upload.as_ref()) {
-        Decision::Allow => {
+    match auth::decide(needs, identity.as_ref(), library.as_ref(), upload.as_ref(), shown) {
+        decision @ (Decision::Allow | Decision::AllowShown) => {
+            let access = if decision == Decision::AllowShown {
+                Access::Shown
+            } else {
+                Access::Library
+            };
+            request.extensions_mut().insert(access);
             if let Some(identity) = identity {
                 request.extensions_mut().insert(identity);
             }
@@ -786,8 +866,8 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
 /// Every route, what it needs, and what answers it. The router is built from
 /// this list and nothing else, so no route can be served without an entry.
 fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
-    use Needs::{Administrator, Nothing, Reader, Session, Writer};
-    use Where::{Asset, Slug, Upload};
+    use Needs::{Administrator, Nothing, Reader, Session, Shown, Writer};
+    use Where::{Album, Asset, Slug, Upload};
     let entry = |method, path, needs, handler| {
         (
             Route {
@@ -816,8 +896,9 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("GET", "/favicon.ico", Nothing, get(|| async { StatusCode::NO_CONTENT })),
         entry("GET", "/api/time-zones", Session, get(time_zones)),
         entry("GET", "/api/watch", Administrator, get(watch)),
-        entry("GET", "/t/{asset_id}/{edge}", Reader(Asset), get(thumbnail)),
-        entry("GET", "/o/{asset_id}", Reader(Asset), get(original)),
+        entry("GET", "/t/{asset_id}/{edge}", Shown(Asset), get(thumbnail)),
+        entry("GET", "/o/{asset_id}", Shown(Asset), get(original)),
+        entry("GET", "/api/v1/assets/{asset_id}/jpeg", Shown(Asset), get(jpeg_copy)),
         entry("GET", "/api/libraries/{slug}/time-zone", Reader(Slug), get(flagged_months)),
         entry(
             "POST",
@@ -871,7 +952,22 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         ),
         entry("GET", "/api/v1/libraries/{slug}/albums", Reader(Slug), get(interface::albums)),
         entry("GET", "/api/v1/libraries/{slug}/tags", Reader(Slug), get(interface::tags)),
-        entry("GET", "/api/v1/assets/{asset_id}", Reader(Asset), get(interface::asset)),
+        entry("GET", "/api/v1/assets/{asset_id}", Shown(Asset), get(interface::asset)),
+        entry("GET", "/api/v1/shared", Session, get(interface::shared)),
+        entry("GET", "/api/v1/people", Session, get(interface::people)),
+        entry("GET", "/api/v1/albums/{album_id}", Shown(Album), get(interface::album)),
+        entry(
+            "GET",
+            "/api/v1/albums/{album_id}/assets",
+            Shown(Album),
+            get(interface::album_assets),
+        ),
+        entry(
+            "GET",
+            "/api/v1/albums/{album_id}/archive",
+            Shown(Album),
+            get(crate::archive::album),
+        ),
         entry(
             "GET",
             "/api/v1/libraries/{slug}/changes",
@@ -1857,7 +1953,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 60 * 4 + 60 * 3);
+        assert_eq!(cases, 69 * 4 + 69 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2061,6 +2157,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 60);
+        assert_eq!(listed.len(), 69);
     }
 }

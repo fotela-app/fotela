@@ -110,7 +110,7 @@ fn the_table_names_every_route_once() {
     assert!(!routes.is_empty());
     for (i, (method, path, needs)) in routes.iter().enumerate() {
         assert!(
-            ["nothing", "session", "reader", "writer", "administrator"].contains(&needs.as_str()),
+            ["nothing", "session", "reader", "reader or shown", "writer", "administrator"].contains(&needs.as_str()),
             "{method} {path}: {needs}"
         );
         assert!(

@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
-import { useLibraries, useLogOut, useSession } from "../api/queries";
+import { useLibraries, useLogOut, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
-import { Button, HeartIcon, NoDateIcon, TagIcon, TrashIcon } from "../ui";
+import { AlbumIcon, Button, HeartIcon, NoDateIcon, TagIcon, TrashIcon } from "../ui";
 import { LibraryList } from "./LibraryPicker";
 import { navActive, navInactive } from "./SideNav";
 import { NoticesLink, SettingsLinks } from "./SettingsFrame";
@@ -13,6 +13,7 @@ export function More() {
   const libraries = useLibraries().data ?? [];
   const current = useCurrentLibrary();
   const logOut = useLogOut();
+  const shared = (useShared().data?.length ?? 0) > 0;
   return (
     <main className="mx-auto flex max-w-xl flex-col gap-4 p-4">
       <h1>{t("shell.more")}</h1>
@@ -71,6 +72,17 @@ export function More() {
           <span data-format className="text-muted">
             {formatNumber(current.trashed)}
           </span>
+        </Link>
+      ) : null}
+      {shared ? (
+        <Link
+          to="/shared"
+          className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
+          activeProps={navActive}
+          inactiveProps={navInactive}
+        >
+          <AlbumIcon />
+          <span className="min-w-0 flex-1 break-words">{t("shell.shared")}</span>
         </Link>
       ) : null}
       {libraries.length >= 2 ? (

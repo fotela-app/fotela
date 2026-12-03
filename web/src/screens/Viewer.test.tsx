@@ -157,7 +157,8 @@ describe("the viewer shows each kind of asset", () => {
     const img = await screen.findByRole("img", { name: "beach.jpg" });
     expect(img.getAttribute("src")).toBe("/t/a/1440?v=v1");
     expect(dialog().querySelector('[src^="/o/"]')).toBeNull();
-    const link = screen.getByRole("link", { name: "Original" });
+    // One download, straight to the original: a JPEG has no copy to choose.
+    const link = screen.getByRole("link", { name: "Download" });
     expect(link.getAttribute("href")).toBe("/o/a");
     expect(link.getAttribute("download")).toBe("beach.jpg");
     expect(screen.queryByRole("button", { name: "Play live photo" })).toBeNull();
@@ -203,7 +204,65 @@ describe("the viewer shows each kind of asset", () => {
     expect(await screen.findByText("This build cannot show this type yet. The original is safe on disk.")).toBeTruthy();
     expect(screen.getAllByText("HEIC").map((el) => el.tagName)).toContain("B");
     expect(dialog().querySelector("img")).toBeNull();
-    expect(screen.getByRole("link", { name: "Original" }).getAttribute("href")).toBe("/o/a");
+    expect(screen.getByRole("link", { name: "Download" }).getAttribute("href")).toBe("/o/a");
+  });
+
+  it("has one download for a HEIC with a thumbnail, a menu of the original first and then a JPEG copy", async () => {
+    one({ id: "h", mime: "image/heic", name: "h.heic" });
+    start("/photos/family/h");
+    await screen.findByRole("img", { name: "h.heic" });
+    expect(screen.queryAllByRole("link").filter((l) => l.getAttribute("href")?.startsWith("/o/") || l.getAttribute("href")?.endsWith("/jpeg"))).toEqual([]);
+    const button = screen.getByRole("button", { name: "Download" });
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    const entries = within(screen.getByRole("menu", { name: "Download" })).getAllByRole("menuitem");
+    expect(entries.map((e) => [e.textContent, e.getAttribute("href"), e.getAttribute("download")])).toEqual([
+      ["Original (HEIC)", "/o/h", "h.heic"],
+      ["JPEG copy", "/api/v1/assets/h/jpeg", ""],
+    ]);
+    expect(document.activeElement).toBe(entries[0]);
+    fireEvent.keyDown(entries[0]!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(entries[1]);
+    fireEvent.keyDown(entries[1]!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(button);
+    expect((dialog() as HTMLDialogElement).open).toBe(true);
+  });
+
+  it("leaves the top bar of a phone to the date: its actions are in the row of the arrows, the menu opening upwards", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+    one({ id: "h", mime: "image/heic", name: "h.heic" });
+    start("/photos/family/h");
+    await screen.findByRole("img", { name: "h.heic" });
+    const header = dialog().querySelector("header")!;
+    expect([...header.querySelectorAll("button, a")].map((el) => el.getAttribute("title") ?? el.getAttribute("aria-label"))).toEqual(["Close", "Details"]);
+    const arrows = screen.getByRole("button", { name: "Previous" }).parentElement!;
+    for (const name of ["Favourite", "Add to album", "Move to trash", "Download"]) expect(within(arrows).getByRole("button", { name })).toBeTruthy();
+    fireEvent.click(within(arrows).getByRole("button", { name: "Download" }));
+    expect(screen.getByRole("menu").className).toContain("bottom-full");
+  });
+
+  it("closes the download menu on a press outside it", async () => {
+    one({ id: "h", mime: "image/heic", name: "h.heic" });
+    start("/photos/family/h");
+    await screen.findByRole("img", { name: "h.heic" });
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    expect(screen.getByRole("menu")).toBeTruthy();
+    fireEvent.pointerDown(screen.getByRole("img", { name: "h.heic" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it.each([
+    ["a JPEG", { id: "j", name: "j.jpg" }],
+    ["a video", { id: "v", mime: "video/mp4", name: "v.mp4" }],
+    ["a HEIC without a thumbnail", { id: "h", mime: "image/heic", thumb: false, name: "h.heic" }],
+  ])("offers no JPEG copy for %s, only the original", async (_kind, asset) => {
+    one(asset);
+    start(`/photos/family/${asset.id}`);
+    expect((await screen.findByRole("link", { name: "Download" })).getAttribute("href")).toBe(`/o/${asset.id}`);
+    expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "JPEG copy" })).toBeNull();
   });
 
   it("shows a GIF as its original, which moves, and its still thumbnail when that fails", async () => {
@@ -216,7 +275,7 @@ describe("the viewer shows each kind of asset", () => {
   });
 
   it("shows a GIF as its still thumbnail to a person who wants less motion", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduced-motion") }));
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} }));
     one({ id: "g", mime: "image/gif", name: "party.gif" });
     start("/photos/family/g");
     expect((await screen.findByRole("img", { name: "party.gif" })).getAttribute("src")).toBe("/t/g/1440?v=v1");

@@ -12,7 +12,7 @@ const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 let client: QueryClient;
 let router: ReturnType<typeof createAppRouter>;
 let level = "owner";
-let albumList: { album_id: string; title: string; count: number; cover?: ReturnType<typeof entry> }[] = [];
+let albumList: { album_id: string; title: string; count: number; cover?: ReturnType<typeof entry>; shared?: boolean; people?: { account_id: string; name: string }[]; changed?: { by: string; at: string } }[] = [];
 let ops: { op: string; args: Record<string, string> }[] = [];
 let reads: string[] = [];
 let refuse = false;
@@ -221,6 +221,21 @@ describe("the albums screens", () => {
     expect(await screen.findByRole("button", { name: "Remove from album" })).toBeTruthy();
   });
 
+  it("offers a download of the whole album, to a reader too, when the album has photos", async () => {
+    level = "reader";
+    start("/albums/family/A1");
+    await waitFor(() => expect(tiles()).toEqual(["p1", "p2"]));
+    const link = screen.getByRole("link", { name: "Download album" });
+    expect(link.getAttribute("href")).toBe("/api/v1/albums/A1/archive");
+    expect(link.hasAttribute("download")).toBe(true);
+  });
+
+  it("offers no download of an album that has no photos", async () => {
+    start("/albums/family/A2");
+    await screen.findByRole("heading", { name: "Empty one" });
+    expect(screen.queryByRole("link", { name: "Download album" })).toBeNull();
+  });
+
   it("links the tiles of an album to its own addresses", async () => {
     start("/albums/family/A1");
     await waitFor(() => expect(tiles()).toEqual(["p1", "p2"]));
@@ -245,5 +260,37 @@ describe("the albums screens", () => {
     expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     expect(screen.queryAllByRole("button", { name: /^Select / })).toEqual([]);
+  });
+
+  it("shows a writer Share, and a reader neither Share nor a way to change sharing", async () => {
+    start("/albums/family/A1");
+    expect(await screen.findByRole("button", { name: "Share" })).toBeTruthy();
+    cleanup();
+    level = "reader";
+    client = createQueryClient();
+    start("/albums/family/A1");
+    await screen.findByRole("heading", { name: "Holiday" });
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+  });
+
+  it("says in the header whom an album is shared with, that sharing is off, and who changed it", async () => {
+    albumList[0] = { ...albumList[0]!, shared: true, people: [{ account_id: "B", name: "Ben" }, { account_id: "C", name: "Cleo" }], changed: { by: "Anna", at: "2024-05-02T10:00:00Z" } };
+    albumList[1] = { ...albumList[1]!, shared: false, people: [{ account_id: "B", name: "Ben" }] };
+    start("/albums/family/A1");
+    expect(await screen.findByText("Shared with Ben and Cleo")).toBeTruthy();
+    expect(screen.getByText(/^Changed by Anna, /)).toBeTruthy();
+    cleanup();
+    client = createQueryClient();
+    start("/albums/family/A2");
+    expect(await screen.findByText("Sharing is off")).toBeTruthy();
+    expect(screen.queryByText(/^Changed by/)).toBeNull();
+  });
+
+  it("marks a shared album on its card in the list", async () => {
+    albumList[0] = { ...albumList[0]!, shared: true, people: [] };
+    start("/albums/family");
+    const link = await screen.findByRole("link", { name: /Holiday/ });
+    expect(link.textContent).toContain("Shared");
+    expect((await screen.findByRole("link", { name: /Empty one/ })).textContent).not.toContain("Shared");
   });
 });
