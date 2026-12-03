@@ -54,9 +54,10 @@ library (`/api/v1/shared`, `/api/v1/people`, `/api/v1/albums/…`, and the opera
 `album.share`, `album.grant`, `album.revoke`); `archive` an album as a ZIP; `jpeg` the JPEG
 copy.
 
-**TLS.** `serve` does no TLS. A reverse proxy in front of it does. Use Caddy for phones:
-nginx turns the upload `104` into a final answer, so Apple's background upload never gets its
-real answer behind nginx ([uploads](../architecture/uploads.md) §30.8).
+**TLS.** `serve` does no TLS. A reverse proxy in front of it does. Use Caddy or Tailscale serve
+for phones; both forward the upload `104`. nginx turns the `104` into a final answer, so Apple's
+background upload never gets its real answer behind nginx
+([uploads](../architecture/uploads.md) §30.8).
 
 **Host.** The server answers only names it was started with (`--origin`) and loopback names.
 Any other `Host` gets 403.
@@ -154,7 +155,8 @@ How: [listening and devices](../architecture/listening-and-devices.md) §28.2 to
 
 Uploading is for backup. Each file is one request, and its body is the file's bytes. The
 outcome is in the response headers as well as the body, because Apple's background upload lets
-the app read only the headers. An upload can be resumed with the IETF resumable upload draft.
+the app read only the headers, and only from iOS 26.4. An upload can be resumed with the IETF
+resumable upload draft.
 
 | Route | Needs | Answer |
 |---|---|---|
@@ -316,10 +318,13 @@ doc changed by hand.
 
 ## Not verified
 
-- No phone app has used these routes. The first real client is the page that ships with the
-  server, and it does not read `changes`.
-- Apple's background upload has not been tried against the server. Whether it accepts a bare
-  number in `Upload-Limit`, and which draft version it sends, is to be measured in the iOS trial.
+- Only the iOS backup prototype has used these routes from a phone (2026-12-02, iOS 27.2.1):
+  discovery, the device login, `libraries` and uploads. No app has read `changes`, the timeline
+  or the pictures, and the page that ships with the server does not read `changes`.
+- Apple's background upload was tried (2026-12-02): it sends `Upload-Draft-Interop-Version: 6`
+  and `Upload-Complete: ?1`, so it gets the `104`; it keeps every header the app sets; and the
+  `BackgroundUploadURLBase` the app is built with need not be the server's address. Not seen: a
+  preflight (so whether a bare `Upload-Limit` is accepted is still open), a resumed upload, and
+  what Apple does when the preflight answers `501`. Details in
+  [uploads](../architecture/uploads.md) §30.10.
 - Android has not reached the server at all.
-- A real phone has reached it once, through Tailscale serve on 2026-11-30
-  ([listening and devices](../architecture/listening-and-devices.md) §28.8).
