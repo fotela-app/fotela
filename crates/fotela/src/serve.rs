@@ -302,6 +302,18 @@ async fn page_asset(Path(file): Path<String>) -> Result<Response, Failure> {
         .into_response())
 }
 
+/// The page's icon at the address everything looks for it, or nothing without a built page.
+async fn favicon() -> Response {
+    match embedded::favicon() {
+        Some(bytes) => (
+            [(header::CONTENT_TYPE, "image/x-icon"), (header::CACHE_CONTROL, "no-cache")],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
 async fn watch(State(app): State<Arc<App>>) -> Response {
     let folders = app.watch.as_ref().map(|w| w.status()).unwrap_or_default();
     (
@@ -1036,8 +1048,8 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         .collect();
     table.extend([
         entry("GET", "/assets/{file}", Nothing, get(page_asset)),
-        // Browsers ask for one unprompted; there is none.
-        entry("GET", "/favicon.ico", Nothing, get(|| async { StatusCode::NO_CONTENT })),
+        // Browsers and other programs ask for one unprompted.
+        entry("GET", "/favicon.ico", Nothing, get(favicon)),
         entry("GET", "/api/time-zones", Session, get(time_zones)),
         entry("GET", "/api/watch", Administrator, get(watch)),
         entry("GET", "/t/{asset_id}/{edge}", Shown(Asset), get(thumbnail)),
