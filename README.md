@@ -102,7 +102,8 @@ command takes `--json`; exit codes 0 fine, 1 a problem found in the data, 2 usag
 | `verify`, `rebuild`, `repair` | check the files against each other, and recover |
 | `takeout`, `time-zone`, `merge`, `trash` | fill in metadata, fix capture times, join a Live Photo, delete for thirty days |
 
-`serve` listens on loopback only; `--listen` and `--origin` open it to other devices
+`serve` listens on loopback only until it is told otherwise: `--listen` and `--origin`, `fotela listen set`,
+or an administrator in Settings → Server open it to other devices
 ([listening and devices](docs/architecture/listening-and-devices.md)). While a server runs it alone
 may write: the writing commands refuse to start, and the page does that work.
 
