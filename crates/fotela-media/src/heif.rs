@@ -73,10 +73,7 @@ impl HeifDecoder {
         if let Some(dir) = std::env::var_os(BUNDLE_DIR_ENV).filter(|d| !d.is_empty()) {
             folders.push(PathBuf::from(dir));
         }
-        if let Some(beside) = std::env::current_exe()
-            .ok()
-            .and_then(|exe| Some(exe.parent()?.join(BUNDLE_DIR)))
-        {
+        if let Some(beside) = crate::running_exe().and_then(|exe| Some(exe.parent()?.join(BUNDLE_DIR))) {
             folders.push(beside);
         }
         let mut out: Vec<HeifDecoder> = folders

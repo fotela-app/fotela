@@ -57,7 +57,14 @@ impl BackupTool {
     pub fn find(dir: Option<&Path>) -> Option<BackupTool> {
         let folder = match dir {
             Some(dir) => dir.to_path_buf(),
-            None => std::env::current_exe().ok()?.parent()?.join(BUNDLE_DIR),
+            None => {
+                // After symbolic links: on macOS a `fotela` linked onto PATH
+                // reports the link, and restic is beside the real file.
+                let exe = std::env::current_exe().ok()?;
+                #[cfg(unix)]
+                let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+                exe.parent()?.join(BUNDLE_DIR)
+            }
         };
         let program = folder.join(format!("restic{}", std::env::consts::EXE_SUFFIX));
         if !program.is_file() {

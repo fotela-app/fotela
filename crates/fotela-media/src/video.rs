@@ -317,7 +317,7 @@ pub fn video_decoder() -> Option<&'static VideoDecoder> {
     static CHOSEN: OnceLock<Option<VideoDecoder>> = OnceLock::new();
     CHOSEN
         .get_or_init(|| {
-            candidates(std::env::var_os(DIR_ENV).as_deref(), std::env::current_exe().ok().as_deref())
+            candidates(std::env::var_os(DIR_ENV).as_deref(), crate::running_exe().as_deref())
                 .into_iter()
                 .find(|c| c.works().is_ok())
         })
@@ -359,7 +359,7 @@ mod tests {
     }
 
     fn all_candidates() -> Vec<VideoDecoder> {
-        candidates(std::env::var_os(DIR_ENV).as_deref(), std::env::current_exe().ok().as_deref())
+        candidates(std::env::var_os(DIR_ENV).as_deref(), crate::running_exe().as_deref())
     }
 
     /// Every candidate that gets the known clip right. Panics when the
