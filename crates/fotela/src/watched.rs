@@ -98,7 +98,8 @@ impl Asked {
 /// Make one change to `watch.json` on the writer thread while holding the
 /// job desk, then have the watcher read it again. Both happen on a blocking
 /// thread of their own, so a client that goes away leaves no change without
-/// its reload. The answer is the folder as recorded, or why not: 409 while a
+/// its reload; the reload is sent after anything but a refusal, which alone
+/// is known to have written nothing. The answer is the folder as recorded, or why not: 409 while a
 /// job runs, 400 for what is wrong with the request, 500 for what went wrong
 /// on the disk.
 async fn commit(
@@ -116,8 +117,10 @@ async fn commit(
                 .unwrap_or_else(|_| Err(Error::Environment("the change could not be made".into())));
             Ok(made.map(|folder| Folder::of(inst, folder)))
         });
-        if matches!(made, Ok(Ok(_))) {
-            // `false` once the watcher has stopped; `GET /api/watch` says so.
+        // Also after a failure past the write (`watch_remove` forgets the
+        // rows after it): only a refusal has changed nothing. `false` once
+        // the watcher has stopped; `GET /api/watch` says so.
+        if !matches!(made, Ok(Err(Error::Rejected(_)))) {
             shared.watch.reload();
         }
         made

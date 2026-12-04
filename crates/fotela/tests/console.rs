@@ -1,7 +1,7 @@
 //! The administrator's console routes of `fotela serve` (OpenSpec
-//! `admin-console`), asked of the real binary. The test that makes a backup
-//! needs restic; without it it says `NOT TESTED` (and fails when
-//! `FOTELA_TEST_BACKUP=works`).
+//! `admin-console`), asked of the real binary. The two tests that make a
+//! backup (one to hold a job while a change is asked) need restic; without it
+//! they say `NOT TESTED` (and fail when `FOTELA_TEST_BACKUP=works`).
 
 mod common;
 
