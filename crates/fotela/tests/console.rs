@@ -826,6 +826,10 @@ fn a_folder_is_compared_with_the_folders_it_overlaps_where_they_lead_now_not_as_
     assert_eq!(made.status, 201, "{}", text(&made));
     let added = add(&server, &admin, &mnt.join("drop"), true, PASSWORD);
     assert_eq!(added.status, 201, "{}", text(&added));
+    // The watcher reads watch.json after the answer: what follows must not change what it shows.
+    until("the folder to be watched", || {
+        watched(&server, &admin) == [text_of(&mnt.join("drop"))]
+    });
     std::fs::rename(&mnt, base.join("old")).unwrap();
     std::os::unix::fs::symlink(&disk, &mnt).unwrap();
 
