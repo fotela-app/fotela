@@ -15,6 +15,7 @@ const here = { includeSearch: false };
 const ADMINISTRATORS = [
   ["server", "shell.server"],
   ["libraries", "shell.libraries"],
+  ["watched-folders", "shell.watchedFolders"],
   ["accounts", "shell.accounts"],
   ["backup", "shell.backup"],
 ] as const;

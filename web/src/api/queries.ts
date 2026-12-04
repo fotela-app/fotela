@@ -41,7 +41,7 @@ import {
   trashPage,
   zoneNames,
 } from "./shapes.ts";
-import type { Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage } from "./shapes.ts";
+import type { Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -379,12 +379,12 @@ export function useJobs({ enabled = true }: Options = {}) {
   });
 }
 
-/** The watched folders and how each is doing. */
-export function useWatch({ enabled = true, refetchInterval = false }: Options & { refetchInterval?: number | false } = {}) {
+/** The watched folders and how each is doing; `again` says, from the last answer, how soon to read them again. */
+export function useWatch({ enabled = true, again }: Options & { again?: (state: WatchState | undefined) => number | false } = {}) {
   return useQuery({
     queryKey: ["watch"],
     enabled,
-    refetchInterval,
+    refetchInterval: (query) => (again === undefined ? false : again(query.state.data)),
     queryFn: () => getJson("/api/watch", watchState),
   });
 }
