@@ -6,8 +6,9 @@
 //! and the emptying of the trash take the same lock ([`BackupDesk::purging`]).
 //! Whatever goes wrong with a backup is kept here for the administrator to
 //! see; it never stops the writer. A backup is a job of the server's one desk
-//! ([`Jobs`]): it does not start while another job runs. Restic is this process's child: it is
-//! killed when the writer stops, and does not outlive the process.
+//! ([`Jobs`]): it does not start while another job runs. Restic is this
+//! process's child: it is killed when the writer stops, and does not outlive
+//! the process.
 
 use crate::auth::Identity;
 use crate::console::{Jobs, Kind, time_now};
