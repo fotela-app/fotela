@@ -52,6 +52,9 @@ pub struct Instance {
     pub(crate) journal: RefCell<HashMap<LibraryId, JournalPos>>,
     /// Appends to a journal made through this instance.
     pub(crate) appends: std::cell::Cell<u64>,
+    /// Writes of `watch.json` made through this instance: the watcher
+    /// imports nothing it planned before the last one.
+    pub(crate) watch_writes: std::cell::Cell<u64>,
     /// Files of purged assets that could not be removed, not yet on record.
     pub(crate) leftovers: RefCell<Vec<(LibraryId, fotela_protocol::Leftover)>>,
     pub(crate) read_only: bool,
@@ -267,6 +270,7 @@ impl Instance {
             libraries,
             journal: RefCell::new(HashMap::new()),
             appends: std::cell::Cell::new(0),
+            watch_writes: std::cell::Cell::new(0),
             leftovers: RefCell::new(Vec::new()),
             read_only: false,
             notes: Vec::new(),
@@ -339,6 +343,7 @@ impl Instance {
             libraries,
             journal: RefCell::new(HashMap::new()),
             appends: std::cell::Cell::new(0),
+            watch_writes: std::cell::Cell::new(0),
             leftovers: RefCell::new(Vec::new()),
             read_only: true,
             notes: Vec::new(),

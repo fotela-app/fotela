@@ -166,6 +166,11 @@ fn a_reload_that_cannot_read_watch_json_says_why_and_the_folders_and_the_writer_
         || said(&handle),
         || format!("{:?}", handle.status()),
     );
+    assert_eq!(
+        handle.problem(),
+        handle.status()[0].problem,
+        "said once for all folders as well"
+    );
     assert!(!writer.stopped(), "a damaged watch.json does not stop the writer");
     put(&phone, "a.jpg", &photo(1));
     wait_for_assets(&sb, &handle, 1);
@@ -178,6 +183,129 @@ fn a_reload_that_cannot_read_watch_json_says_why_and_the_folders_and_the_writer_
         || format!("{:?}", handle.status()),
     );
     assert_eq!(handle.folders(), 1);
+    assert_eq!(handle.problem(), None);
+}
+
+#[test]
+fn with_no_folder_a_reload_that_cannot_read_watch_json_is_said_on_the_handle() {
+    let sb = Sandbox::new();
+    let (inst, _) = open(&sb, 52, false);
+    let writer = Writer::start(inst);
+    let handle = WatchHandle::start(writer.clone()).unwrap();
+    assert_eq!(handle.problem(), None);
+    let doc = sb.data().join("watch.json");
+    fs::write(&doc, b"{ not json").unwrap();
+    assert!(handle.reload());
+    wait_until(
+        "the reason on the handle",
+        || {
+            handle
+                .problem()
+                .is_some_and(|p| p.starts_with("the watched folders could not be read again: watch.json cannot be read"))
+        },
+        || format!("{:?}", handle.problem()),
+    );
+    assert!(handle.status().is_empty());
+    assert!(!writer.stopped());
+    fs::remove_file(&doc).unwrap();
+    assert!(handle.reload());
+    wait_until(
+        "the reason to go",
+        || handle.problem().is_none(),
+        || format!("{:?}", handle.problem()),
+    );
+}
+
+/// `count` photos in `dir`, all there before the watcher starts, so that one
+/// pass finds them ready together and hands them over in many batches.
+fn drop_many(dir: &Path, count: u32) {
+    for n in 0..count {
+        put(dir, &format!("{n:03}.jpg"), &photo(n));
+    }
+}
+
+/// Wait, looking often, until the first batch is in the library: the pass
+/// that imports them all is under way.
+fn first_batch_in(sb: &Sandbox) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while sb.sidecars().is_empty() {
+        assert!(Instant::now() < deadline, "nothing was imported");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_batch_planned_before_the_switch_was_turned_off_removes_nothing() {
+    const COUNT: u32 = 200;
+    let sb = Sandbox::new();
+    let (inst, phone) = open(&sb, 53, false);
+    inst.watch_add(&phone, "family", true).unwrap();
+    drop_many(&phone, COUNT);
+    let writer = Writer::start(inst);
+    let handle = WatchHandle::start(writer.clone()).unwrap();
+    first_batch_in(&sb);
+    // On the writer thread, between two batches: what is left in the folder
+    // now stays there, whatever the pass under way had planned.
+    let (dir, folder) = (phone.clone(), phone.clone());
+    let left = writer
+        .run(move |inst| {
+            let left = list(&folder).len();
+            inst.watch_change(&dir, false)?;
+            Ok(left)
+        })
+        .unwrap();
+    assert!(
+        left > 0,
+        "the pass had ended before the switch was turned off: nothing was shown"
+    );
+    assert!(handle.reload());
+    wait_for_assets(&sb, &handle, COUNT as usize);
+    assert_eq!(list(&phone).len(), left, "a file was removed after the switch was turned off");
+    wait_until(
+        "the status to show the switch off",
+        || status_of(&handle, &phone).is_some_and(|s| !s.delete_after_import),
+        || format!("{:?}", handle.status()),
+    );
+}
+
+#[test]
+fn a_folder_removed_while_its_files_are_imported_gets_nothing_more_and_the_watcher_lets_it_go_unasked() {
+    const COUNT: u32 = 200;
+    let sb = Sandbox::new();
+    let (inst, phone) = open(&sb, 54, true);
+    drop_many(&phone, COUNT);
+    let writer = Writer::start(inst);
+    let handle = WatchHandle::start(writer.clone()).unwrap();
+    first_batch_in(&sb);
+    let (dir, assets) = (phone.clone(), sb.data().join("meta/family/assets"));
+    let imported = writer
+        .run(move |inst| {
+            let imported = list(&assets).len();
+            inst.watch_remove(&dir)?;
+            Ok(imported)
+        })
+        .unwrap();
+    assert!(imported < COUNT as usize, "the pass had ended before the folder was removed");
+    // No reload is asked for: the next batch finds watch.json written and the
+    // watcher reads it again by itself.
+    wait_until(
+        "the folder to leave",
+        || handle.folders() == 0,
+        || format!("{:?}", handle.status()),
+    );
+    assert_eq!(
+        sb.sidecars().len(),
+        imported,
+        "imported from a folder that was no longer watched"
+    );
+    let dir = phone.to_str().unwrap().to_owned();
+    let rows = writer.run(move |inst| inst.watch_seen(&dir)).unwrap();
+    assert!(
+        rows.is_empty(),
+        "rows written again for a folder that was forgotten: {}",
+        rows.len()
+    );
+    assert!(!writer.stopped());
 }
 
 #[test]

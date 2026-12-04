@@ -58,6 +58,11 @@ struct State {
     /// Why `watch.json` could not be read again at the last reload; the
     /// folders watched before are watched still.
     reload_problem: Option<String>,
+    /// [`Instance::watch_writes`] when `watch.json` was last read: a writer
+    /// job of a pass runs only while it is the same.
+    read: u64,
+    /// A pass found `watch.json` written since it was read: read it again.
+    stale: bool,
 }
 
 impl State {
@@ -67,14 +72,24 @@ impl State {
             .map(|f| {
                 let mut status = f.status.clone();
                 status.failed.extend(f.unlisted.iter().cloned());
-                if let Some(why) = &self.reload_problem {
-                    status
-                        .problem
-                        .get_or_insert_with(|| format!("the watched folders could not be read again: {why}"));
+                if let Some(why) = self.problem() {
+                    status.problem.get_or_insert(why);
                 }
                 status
             })
             .collect()
+    }
+
+    fn problem(&self) -> Option<String> {
+        (self.reload_problem.as_ref()).map(|why| format!("the watched folders could not be read again: {why}"))
+    }
+
+    /// What the handle shows now.
+    fn shown(&self) -> Shown {
+        Shown {
+            folders: self.statuses(),
+            problem: self.problem(),
+        }
     }
 }
 
@@ -84,6 +99,8 @@ struct Remembered {
     statuses: Vec<FolderStatus>,
     rows: Vec<Vec<(String, WatchSeen)>>,
     baselines: Vec<bool>,
+    /// [`Instance::watch_writes`] as they were read.
+    writes: u64,
 }
 
 /// Read on the writer thread, by the watcher only between two passes, so
@@ -101,6 +118,7 @@ fn remembered(inst: &Instance) -> Result<Remembered> {
         cfgs,
         rows,
         baselines,
+        writes: inst.watch_writes(),
     })
 }
 
@@ -108,9 +126,10 @@ fn remembered(inst: &Instance) -> Result<Remembered> {
 /// was watched `before` keeps what only a running watcher knows: the files
 /// settling, whether notifications work, and that a file that failed since
 /// the start is not tried again until the next start.
-fn folders(now: Remembered, before: &mut Vec<Folder>) -> Vec<Folder> {
+fn folders(now: Remembered, before: &mut Vec<Folder>) -> (Vec<Folder>, u64) {
     let mut statuses = now.statuses.into_iter();
-    now.cfgs
+    let folders = now
+        .cfgs
         .into_iter()
         .zip(now.rows)
         .zip(now.baselines)
@@ -144,20 +163,40 @@ fn folders(now: Remembered, before: &mut Vec<Folder>) -> Vec<Folder> {
                 unlisted,
             }
         })
-        .collect()
+        .collect();
+    (folders, now.writes)
 }
 
 /// Read the folders and what is remembered of them, on the writer thread.
 fn setup(writer: &Writer) -> Result<State> {
     let start = Instant::now();
     let ((settle_ms, scan_every_ms, batch_files), now) = writer.run(|inst| Ok((inst.watch_tuning(), remembered(inst)?)))?;
+    let (folders, read) = folders(now, &mut Vec::new());
     Ok(State {
-        folders: folders(now, &mut Vec::new()),
+        folders,
         settle_ms,
         scan_every_ms,
         batch_files,
         start,
         reload_problem: None,
+        read,
+        stale: false,
+    })
+}
+
+/// Run `f` on the writer thread unless `watch.json` was written since the
+/// watcher read it (`read`): what a pass planned may be for a folder that
+/// left, or under a delete switch since turned off. `None` then, and nothing
+/// was done. The writer thread does both the writing and this check, so no
+/// change can come between them.
+fn unchanged<T: Send + 'static>(
+    writer: &Writer,
+    read: u64,
+    f: impl FnOnce(&Instance) -> Result<T> + Send + 'static,
+) -> Result<Option<T>> {
+    writer.run(move |inst| match inst.watch_writes() == read {
+        true => f(inst).map(Some),
+        false => Ok(None),
     })
 }
 
@@ -185,7 +224,7 @@ fn reload(writer: &Writer, state: &mut State, watcher: &mut Option<notify::Recom
     };
     state.reload_problem = None;
     let mut left = std::mem::take(&mut state.folders);
-    state.folders = folders(now, &mut left);
+    (state.folders, state.read) = folders(now, &mut left);
     for folder in left {
         if folder.status.notifications == Some(true)
             && let Some(w) = watcher.as_mut()
@@ -205,11 +244,13 @@ fn now_timestamp() -> Timestamp {
 }
 
 /// One look at every folder. Returns whether any folder has files waiting.
-/// `progress` is given the statuses after every batch, so that a long import
-/// can be watched while it runs.
-fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn(Vec<FolderStatus>)) -> Result<bool> {
+/// `progress` is given what the handle shows after every batch, so that a
+/// long import can be watched while it runs. It ends early, with
+/// [`State::stale`] set, at the first writer job that finds `watch.json`
+/// written since it was read.
+fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn(Shown)) -> Result<bool> {
     let now_ms = u64::try_from(state.start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let (settle_ms, batch_files) = (state.settle_ms, state.batch_files);
+    let (settle_ms, batch_files, read) = (state.settle_ms, state.batch_files, state.read);
     let mut any_waiting = false;
     for at in 0..state.folders.len() {
         let folder = &mut state.folders[at];
@@ -243,7 +284,10 @@ fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn
 
         if !seen_now.gone.is_empty() {
             let (dir, gone) = (folder.cfg.dir.clone(), seen_now.gone.clone());
-            writer.run(move |inst| inst.watch_forget(&dir, &gone))?;
+            if unchanged(writer, read, move |inst| inst.watch_forget(&dir, &gone))?.is_none() {
+                state.stale = true;
+                return Ok(any_waiting);
+            }
             for path in &seen_now.gone {
                 folder.seen.remove(path);
             }
@@ -282,8 +326,8 @@ fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn
             }
             let folder = &mut state.folders[at];
             let cfg = folder.cfg.clone();
-            match writer.run(move |inst| inst.watch_import_as(&cfg, &chunk, restore)) {
-                Ok(report) => {
+            match unchanged(writer, read, move |inst| inst.watch_import_as(&cfg, &chunk, restore)) {
+                Ok(Some(report)) => {
                     changed |= !report.recorded.is_empty() || !report.removed.is_empty();
                     deferred += report.deferred.len() as u64;
                     for (path, row) in report.recorded {
@@ -294,7 +338,11 @@ fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn
                         }
                         folder.seen.insert(path, (row.size, row.modified_ns));
                     }
-                    progress(state.statuses());
+                    progress(state.shown());
+                }
+                Ok(None) => {
+                    state.stale = true;
+                    return Ok(any_waiting);
                 }
                 Err(Error::Rejected(message)) => {
                     problem = Some(message);
@@ -324,7 +372,10 @@ fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn
         let complete = folder.unlisted.is_empty() && folder.status.waiting == 0 && folder.status.problem.is_none();
         if !folder.baseline && complete && !stop.load(Ordering::Relaxed) {
             let dir = folder.cfg.dir.clone();
-            writer.run(move |inst| inst.watch_set_baseline(&dir))?;
+            if unchanged(writer, read, move |inst| inst.watch_set_baseline(&dir))?.is_none() {
+                state.stale = true;
+                return Ok(any_waiting);
+            }
             folder.baseline = true;
         }
         any_waiting |= folder.status.waiting > 0;
@@ -351,11 +402,19 @@ fn watch_folders(watcher: &mut Option<notify::RecommendedWatcher>, state: &mut S
     }
 }
 
+/// What a [`WatchHandle`] shows: every folder, and what keeps the watcher
+/// from following `watch.json`, said once for all folders, none included.
+#[derive(Default)]
+struct Shown {
+    folders: Vec<FolderStatus>,
+    problem: Option<String>,
+}
+
 /// The running watcher. Dropping it stops the thread and waits for it.
 pub struct WatchHandle {
     tx: Sender<Msg>,
     stop: Arc<AtomicBool>,
-    statuses: Arc<Mutex<Vec<FolderStatus>>>,
+    shown: Arc<Mutex<Shown>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -377,50 +436,71 @@ impl WatchHandle {
         .ok();
         watch_folders(&mut watcher, &mut state);
 
-        let statuses = Arc::new(Mutex::new(state.statuses()));
+        let shown = Arc::new(Mutex::new(state.shown()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (thread_statuses, thread_stop) = (statuses.clone(), stop.clone());
+        let (thread_shown, thread_stop) = (shown.clone(), stop.clone());
         let thread = std::thread::Builder::new()
             .name("fotela-watch".into())
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    watch_loop(&writer, &mut state, &mut watcher, &rx, &thread_statuses, &thread_stop)
+                    watch_loop(&writer, &mut state, &mut watcher, &rx, &thread_shown, &thread_stop)
                 }));
                 let why = match outcome {
                     Ok(Ok(())) => return,
                     Ok(Err(e)) => e.to_string(),
                     Err(_) => "the watcher thread panicked".to_owned(),
                 };
+                let problem = format!("the watcher has stopped: {why}");
                 let mut last = state.statuses();
                 for status in &mut last {
-                    status.problem = Some(format!("the watcher has stopped: {why}"));
+                    status.problem = Some(problem.clone());
                 }
-                publish(&thread_statuses, last);
+                publish(
+                    &thread_shown,
+                    Shown {
+                        folders: last,
+                        problem: Some(problem),
+                    },
+                );
             })
             .map_err(|e| Error::Environment(format!("cannot start the watcher thread: {e}")))?;
         Ok(WatchHandle {
             tx,
             stop,
-            statuses,
+            shown,
             thread: Some(thread),
         })
     }
 
+    fn shown(&self) -> std::sync::MutexGuard<'_, Shown> {
+        self.shown.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The latest status of every folder.
     pub fn status(&self) -> Vec<FolderStatus> {
-        self.statuses.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.shown().folders.clone()
     }
 
     /// How many folders are watched.
     pub fn folders(&self) -> usize {
-        self.statuses.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.shown().folders.len()
+    }
+
+    /// What keeps the watcher from following `watch.json`, when anything
+    /// does: the last reload could not read it, or the thread has stopped.
+    /// Said here with no folder watched as well; each folder's `problem`
+    /// says it too.
+    pub fn problem(&self) -> Option<String> {
+        self.shown().problem.clone()
     }
 
     /// Read `watch.json` again, once the pass under way has ended: the
     /// folders that left it are no longer watched, those that came are, and
     /// those that stay keep what was known of them. The status shows the new
-    /// set once it is read, or, when it cannot be read, says why on every
-    /// folder of the old set, which is watched still. `false` when the
+    /// set once it is read, or, when it cannot be read, says why
+    /// ([`WatchHandle::problem`]) while the old set is watched still. Until
+    /// it is read, nothing the pass under way planned is imported once
+    /// `watch.json` has been written through the instance. `false` when the
     /// watcher thread has stopped.
     pub fn reload(&self) -> bool {
         self.tx.send(Msg::Reload).is_ok()
@@ -437,8 +517,8 @@ impl Drop for WatchHandle {
     }
 }
 
-fn publish(slot: &Mutex<Vec<FolderStatus>>, statuses: Vec<FolderStatus>) {
-    *slot.lock().unwrap_or_else(|e| e.into_inner()) = statuses;
+fn publish(slot: &Mutex<Shown>, shown: Shown) {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = shown;
 }
 
 fn watch_loop(
@@ -446,19 +526,20 @@ fn watch_loop(
     state: &mut State,
     watcher: &mut Option<notify::RecommendedWatcher>,
     rx: &Receiver<Msg>,
-    statuses: &Mutex<Vec<FolderStatus>>,
+    shown: &Mutex<Shown>,
     stop: &AtomicBool,
 ) -> Result<()> {
     let mut again = false;
     while !stop.load(Ordering::Relaxed) {
-        if std::mem::take(&mut again) {
+        // Asked for, or found needed by the last pass.
+        if std::mem::take(&mut again) | std::mem::take(&mut state.stale) {
             reload(writer, state, watcher);
-            publish(statuses, state.statuses());
+            publish(shown, state.shown());
         }
         let started = Instant::now();
-        let waiting = pass(writer, state, stop, &|now| publish(statuses, now))?;
+        let waiting = pass(writer, state, stop, &|now| publish(shown, now))?;
         watch_folders(watcher, state);
-        publish(statuses, state.statuses());
+        publish(shown, state.shown());
 
         let timeout = Duration::from_millis(if waiting { state.settle_ms } else { state.scan_every_ms });
         match rx.recv_timeout(timeout) {

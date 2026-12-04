@@ -139,6 +139,12 @@ impl Instance {
         let mut bytes = serde_json::to_vec_pretty(&doc).map_err(|e| Error::Damaged(format!("{WATCH} cannot be written: {e}")))?;
         bytes.push(b'\n');
         self.meta().put_doc(&DocScope::Instance, WATCH, &bytes)?;
+        self.watch_writes.set(self.watch_writes.get() + 1);
         Ok(())
+    }
+
+    /// How many times `watch.json` was written through this instance.
+    pub(crate) fn watch_writes(&self) -> u64 {
+        self.watch_writes.get()
     }
 }
