@@ -17,8 +17,8 @@ Run the program:
 export FOTELA_DATA=~/some-data-dir
 target/release/fotela init "$FOTELA_DATA" && target/release/fotela library create family
 target/release/fotela import <path> --library family
-target/release/fotela library create trips --external ~/Pictures/Trips   # an external library: the folder is indexed in place, never written to
-target/release/fotela scan --library trips [--full] [--accept-empty]     # index it; again after the folder changed
+target/release/fotela library create trips --external ~/Pictures/Trips   # an external library: the folder is indexed in place, never written to (while `serve` runs, an administrator's POST /api/admin/libraries does it)
+target/release/fotela scan --library trips [--full] [--accept-empty]     # index it; again after the folder changed (while `serve` runs, POST /api/admin/libraries/trips/scan, without --accept-empty)
 target/release/fotela watch add ~/PhoneSync --library family [--delete-after-import]   # a watched folder; also `watch list`, `watch remove <dir>`; only while no server runs (while `serve` runs, an administrator's POST /api/admin/watch does it)
 target/release/fotela watch run [--once]   # import what appears there, without the web server (`serve` does the same while it runs)
 target/release/fotela verify --full   # also `rebuild`, `repair [--adopt-orphans]`, `status`; `debug routes` prints every route and what it needs

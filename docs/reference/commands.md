@@ -16,9 +16,9 @@ in use.
 | Command | What it does |
 |---|---|
 | `fotela init <data-dir>` | Creates the data directory and writes `instance.json`. An `--encrypted` option is planned for P5 and not built |
-| `fotela library create <slug> [--name …] [--external <dir>]`, `fotela library list` | Creates a library; with `--external`, one whose originals stay in `<dir>` and are never written to (§24). Lists the libraries |
+| `fotela library create <slug> [--name …] [--external <dir>]`, `fotela library list` | Creates a library; with `--external`, one whose originals stay in `<dir>` and are never written to (§24). Lists the libraries. While `serve` runs, an administrator creates one from the page (§24.6) |
 | `fotela import <path> --library <slug>` | Imports a folder recursively, or a single file. It only copies and never changes the source folder; it does not follow symbolic links; it skips hidden files. Refuses an external library |
-| `fotela scan --library <slug> [--full] [--accept-empty]` | Indexes the folder of an external library (§24) |
+| `fotela scan --library <slug> [--full] [--accept-empty]` | Indexes the folder of an external library (§24). While `serve` runs, an administrator scans from the page, as a job (§24.6) |
 | `fotela watch add <dir> --library <slug> [--delete-after-import]`, `watch list`, `watch remove <dir>`, `watch run [--once]` | Watched folders (§26) |
 | `fotela account create <login> [--name …] [--admin]`, `account list` | Accounts (§27); the password is read from the first line of standard input |
 | `fotela device list [--login …]`, `device revoke <device_id>` | The devices logged in to accounts (§28) |
