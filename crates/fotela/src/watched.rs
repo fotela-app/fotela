@@ -166,6 +166,16 @@ pub(crate) async fn around(app: &Arc<App>) -> Result<impl FnOnce() -> Resolved +
     Ok(move || Resolved::around(&libraries, &watched))
 }
 
+/// `dir` as [`Named::among`] has it, looked at off the writer when it is not
+/// a recorded name: the writer never looks at a watched folder for a change,
+/// and a folder on a share that hangs is found by its recorded name.
+async fn among(app: &Arc<App>, dir: PathBuf) -> Result<Named, Failure> {
+    let watched = recorded(app).await?;
+    tokio::task::spawn_blocking(move || Named::among(&dir, &watched))
+        .await
+        .map_err(|_| abandoned())
+}
+
 fn answer(status: StatusCode, folder: &Folder) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(folder)).into_response()
 }
@@ -239,7 +249,11 @@ pub(crate) async fn change(
             return refusal;
         }
     }
-    match commit(app, move |inst| inst.watch_change(&dir, delete_after_import)).await {
+    let named = match among(&app, dir).await {
+        Ok(named) => named,
+        Err(failure) => return failure.into_response(),
+    };
+    match commit(app, move |inst| inst.watch_change(&named, delete_after_import)).await {
         Ok(folder) => answer(StatusCode::OK, &folder),
         Err(refusal) => refusal.into_response(),
     }
@@ -252,7 +266,11 @@ pub(crate) async fn remove(State(app): State<Arc<App>>, body: Bytes) -> Response
         Ok((_, dir)) => dir,
         Err(message) => return bad_request(message),
     };
-    match commit(app, move |inst| inst.watch_remove(&dir)).await {
+    let named = match among(&app, dir).await {
+        Ok(named) => named,
+        Err(failure) => return failure.into_response(),
+    };
+    match commit(app, move |inst| inst.watch_remove(&named)).await {
         Ok(_) => (StatusCode::NO_CONTENT, [(header::CACHE_CONTROL, "no-store")]).into_response(),
         Err(refusal) => refusal.into_response(),
     }

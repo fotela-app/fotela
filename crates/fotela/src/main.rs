@@ -783,7 +783,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             WatchCommand::Remove { dir } => {
                 let inst = Instance::open(&data()?, env()?)?;
                 note_recovery(&inst);
-                let folder = inst.watch_remove(&dir)?;
+                let folder = inst.watch_remove(&Named::among(&dir, &inst.watch_folders()?))?;
                 print(json, &folder, || {
                     println!("no longer watching {}; what was imported from it stays", folder.dir)
                 });

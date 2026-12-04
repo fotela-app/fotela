@@ -20,6 +20,11 @@ fn roots(inst: &Instance) -> Resolved {
     Resolved::around(inst.libraries(), &inst.watch_folders().unwrap())
 }
 
+/// `dir` as a caller hands it to `watch_change` and `watch_remove`.
+fn named(inst: &Instance, dir: &std::path::Path) -> Named {
+    Named::among(dir, &inst.watch_folders().unwrap())
+}
+
 fn rejected(result: fotela_core::Result<impl std::fmt::Debug>) -> String {
     match result {
         Err(Error::Rejected(why)) => why,
@@ -207,7 +212,7 @@ fn a_folder_watched_already_or_overlapping_one_is_refused() {
     assert_eq!(why, format!("{} is already watched", dir.display()));
     let why = rejected(inst.watch_add(&Named::look(&child), "family", false, &roots(&inst)));
     assert_eq!(why, format!("{} overlaps the watched folder {}", child.display(), added.dir));
-    inst.watch_remove(&dir).unwrap();
+    inst.watch_remove(&named(&inst, &dir)).unwrap();
     inst.watch_add(&Named::look(&child), "family", false, &roots(&inst)).unwrap();
     let before_parent = inst.watch_folders().unwrap();
     let why = rejected(inst.watch_add(&Named::look(&dir), "family", false, &roots(&inst)));
@@ -255,7 +260,7 @@ fn removing_a_watch_keeps_the_assets_and_forgets_what_was_seen() {
     )
     .unwrap();
     assert_eq!(inst.watch_seen(&folder.dir).unwrap().len(), 1);
-    let removed = inst.watch_remove(&sb.dir.path().join("phone")).unwrap();
+    let removed = inst.watch_remove(&named(&inst, &sb.dir.path().join("phone"))).unwrap();
     assert_eq!(removed, folder);
     assert!(inst.watch_seen(&folder.dir).unwrap().is_empty());
     assert!(inst.watch_folders().unwrap().is_empty());
@@ -273,8 +278,29 @@ fn removing_a_folder_that_is_gone_from_disk_works_by_its_recorded_name() {
     let dir = phone(&sb, "phone");
     let folder = inst.watch_add(&Named::look(&dir), "family", false, &roots(&inst)).unwrap();
     fs::remove_dir(&dir).unwrap();
-    let removed = inst.watch_remove(&PathBuf::from(&folder.dir)).unwrap();
+    let removed = inst.watch_remove(&named(&inst, &PathBuf::from(&folder.dir))).unwrap();
     assert_eq!(removed, folder);
+    assert!(inst.watch_folders().unwrap().is_empty());
+}
+
+/// The server looks at a folder off its writer thread; the writer job finds
+/// it by what was found then and looks at nothing, so a share that hangs
+/// holds up the request, not the writer.
+#[cfg(unix)]
+#[test]
+fn a_folder_named_by_a_link_is_found_by_where_the_link_led_when_it_was_looked_at_without_looking_again() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let dir = phone(&sb, "phone");
+    let folder = inst.watch_add(&Named::look(&dir), "family", false, &roots(&inst)).unwrap();
+    let link = sb.dir.path().join("link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let (change, remove) = (named(&inst, &link), named(&inst, &link));
+    // Looked at now, the link would lead nowhere.
+    fs::remove_file(&link).unwrap();
+    let on = inst.watch_change(&change, true).unwrap();
+    assert_eq!((on.dir.as_str(), on.delete_after_import), (folder.dir.as_str(), true));
+    assert_eq!(inst.watch_remove(&remove).unwrap().dir, folder.dir);
     assert!(inst.watch_folders().unwrap().is_empty());
 }
 
@@ -286,7 +312,7 @@ fn removing_a_folder_that_is_not_watched_is_refused() {
         .watch_add(&Named::look(&phone(&sb, "phone")), "family", false, &roots(&inst))
         .unwrap();
     let other = phone(&sb, "other");
-    let why = rejected(inst.watch_remove(&other));
+    let why = rejected(inst.watch_remove(&named(&inst, &other)));
     assert_eq!(why, format!("{} is not a watched folder", other.display()));
     assert_eq!(inst.watch_folders().unwrap(), vec![watched]);
 }
@@ -309,7 +335,7 @@ fn turning_the_switch_changes_only_the_switch_and_keeps_what_was_seen() {
     };
     inst.watch_remember(&folder.dir, &[("a.jpg".into(), seen)]).unwrap();
 
-    let on = inst.watch_change(&dir, true).unwrap();
+    let on = inst.watch_change(&named(&inst, &dir), true).unwrap();
     assert_eq!(
         on,
         fotela_core::watch::WatchFolder {
@@ -320,7 +346,7 @@ fn turning_the_switch_changes_only_the_switch_and_keeps_what_was_seen() {
     assert_eq!(inst.watch_folders().unwrap(), vec![other.clone(), on]);
     assert_eq!(inst.watch_seen(&folder.dir).unwrap().len(), 1, "what was seen stays");
     // By the name recorded, as the page sends it.
-    let off = inst.watch_change(&PathBuf::from(&folder.dir), false).unwrap();
+    let off = inst.watch_change(&named(&inst, &PathBuf::from(&folder.dir)), false).unwrap();
     assert_eq!(off, folder);
     assert_eq!(inst.watch_folders().unwrap(), vec![other, folder]);
 }
@@ -334,7 +360,7 @@ fn changing_a_folder_that_is_not_watched_is_refused_and_writes_nothing() {
         .unwrap();
     let before = fs::read(sb.data().join("watch.json")).unwrap();
     let other = phone(&sb, "other");
-    let why = rejected(inst.watch_change(&other, true));
+    let why = rejected(inst.watch_change(&named(&inst, &other), true));
     assert_eq!(why, format!("{} is not a watched folder", other.display()));
     assert_eq!(inst.watch_folders().unwrap(), vec![watched]);
     assert_eq!(fs::read(sb.data().join("watch.json")).unwrap(), before);
@@ -353,8 +379,8 @@ fn a_read_only_instance_can_list_but_not_change() {
         ro.watch_add(&Named::look(&phone(&sb, "phone2")), "family", false, &roots(&ro))
             .is_err()
     );
-    assert!(ro.watch_remove(&dir).is_err());
-    assert!(ro.watch_change(&dir, true).is_err());
+    assert!(ro.watch_remove(&named(&ro, &dir)).is_err());
+    assert!(ro.watch_change(&named(&ro, &dir), true).is_err());
     assert_eq!(ro.watch_folders().unwrap(), vec![added]);
 }
 

@@ -33,6 +33,17 @@ impl Named {
             found: Located::find(dir),
         }
     }
+
+    /// `dir`, looked at only when it is not the name of one of `watched`:
+    /// a watched folder on a share that hangs is still found by the name
+    /// recorded.
+    pub fn among(dir: &Path, watched: &[WatchFolder]) -> Named {
+        let recorded = dir.to_str().is_some_and(|d| watched.iter().any(|f| f.dir == d));
+        Named {
+            asked: dir.to_owned(),
+            found: if recorded { None } else { Located::find(dir) },
+        }
+    }
 }
 
 impl Resolved {
@@ -45,18 +56,14 @@ impl Resolved {
     }
 }
 
-/// Where `dir` is among `folders`: by the name recorded, which touches no
-/// disk (a folder on a share that hangs is removed all the same), or else by
-/// where it leads.
-fn position(folders: &[WatchFolder], dir: &Path) -> Result<usize> {
+/// Where `dir` is among `folders`: by the name recorded, or else by where it
+/// led when the caller looked. Nothing is looked at here.
+fn position(folders: &[WatchFolder], dir: &Named) -> Result<usize> {
     let recorded = |d: &str| folders.iter().position(|f| f.dir == d);
-    dir.to_str()
+    (dir.asked.to_str())
         .and_then(recorded)
-        .or_else(|| {
-            let canonical = std::fs::canonicalize(dir).ok()?;
-            recorded(canonical.to_str()?)
-        })
-        .ok_or_else(|| Error::Rejected(format!("{} is not a watched folder", dir.display())))
+        .or_else(|| recorded(dir.found.as_ref()?.path().to_str()?))
+        .ok_or_else(|| Error::Rejected(format!("{} is not a watched folder", dir.asked.display())))
 }
 
 impl Instance {
@@ -129,8 +136,9 @@ impl Instance {
         Ok(folder)
     }
 
-    /// Stop watching `dir`. Returns what was removed. Assets imported from it stay.
-    pub fn watch_remove(&self, dir: &Path) -> Result<WatchFolder> {
+    /// Stop watching `dir` ([`Named::among`]). Returns what was removed.
+    /// Assets imported from it stay.
+    pub fn watch_remove(&self, dir: &Named) -> Result<WatchFolder> {
         self.writable()?;
         let mut folders = self.watch_folders()?;
         let folder = folders.remove(position(&folders, dir)?);
@@ -146,7 +154,7 @@ impl Instance {
     /// the folder as recorded now. What the index remembers of it stays: a
     /// file already dealt with is not read again, so turning the switch on
     /// removes only files dealt with from then on.
-    pub fn watch_change(&self, dir: &Path, delete_after_import: bool) -> Result<WatchFolder> {
+    pub fn watch_change(&self, dir: &Named, delete_after_import: bool) -> Result<WatchFolder> {
         self.writable()?;
         let mut folders = self.watch_folders()?;
         let at = position(&folders, dir)?;

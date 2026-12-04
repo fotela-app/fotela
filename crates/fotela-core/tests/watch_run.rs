@@ -147,7 +147,9 @@ fn a_folder_removed_and_reloaded_is_no_longer_imported_from_and_the_one_that_sta
     let before = status_of(&handle, &phone).unwrap();
 
     let dir = camera.clone();
-    writer.run(move |inst| inst.watch_remove(&dir).map(drop)).unwrap();
+    writer
+        .run(move |inst| inst.watch_remove(&Named::look(&dir)).map(drop))
+        .unwrap();
     assert!(handle.reload());
     wait_until(
         "the camera to leave",
@@ -277,7 +279,7 @@ fn a_batch_planned_before_the_switch_was_turned_off_removes_nothing() {
     let left = writer
         .run(move |inst| {
             let left = list(&folder).len();
-            inst.watch_change(&dir, false)?;
+            inst.watch_change(&Named::look(&dir), false)?;
             Ok(left)
         })
         .unwrap();
@@ -308,7 +310,7 @@ fn a_folder_removed_while_its_files_are_imported_gets_nothing_more_and_the_watch
     let imported = writer
         .run(move |inst| {
             let imported = list(&assets).len();
-            inst.watch_remove(&dir)?;
+            inst.watch_remove(&Named::look(&dir))?;
             Ok(imported)
         })
         .unwrap();
@@ -624,7 +626,7 @@ fn a_file_only_touched_is_not_new() {
 fn a_folder_added_again_is_gone_through_before_anything_in_it_is_new() {
     let (sb, phone) = watched_and_trashed();
     let (inst, _) = open(&sb, 43, false);
-    inst.watch_remove(&phone).unwrap();
+    inst.watch_remove(&Named::look(&phone)).unwrap();
     inst.watch_add(
         &Named::look(&phone),
         "family",
