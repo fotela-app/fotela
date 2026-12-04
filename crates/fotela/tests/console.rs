@@ -313,11 +313,16 @@ fn a_folder_added_from_the_page_is_imported_from_without_a_restart_one_removed_i
 
     // The session that made both changes is the one that reads now.
     assert_eq!(server.request("/api/admin/server", &[("Cookie", &admin)]).status, 200);
+    // Parsed: on Windows the file's JSON doubles each backslash.
     let recorded = std::fs::read_to_string(cli.data().join("watch.json")).unwrap();
-    assert!(
-        recorded.contains(&text_of(&phone)) && !recorded.contains(&text_of(&camera)),
-        "{recorded}"
-    );
+    let recorded: serde_json::Value = serde_json::from_str(&recorded).unwrap();
+    let dirs: Vec<&str> = recorded["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["dir"].as_str().unwrap())
+        .collect();
+    assert_eq!(dirs, [text_of(&phone)], "{recorded}");
 }
 
 #[test]

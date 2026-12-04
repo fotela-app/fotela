@@ -355,6 +355,8 @@ fn a_scan_in_steps_reads_without_writing_records_a_part_at_a_time_and_ends_when_
     assert_eq!(sidecars(&sb).len(), 4, "one part, and one part only, is recorded");
     assert_eq!(run.progress(), (4, FILES));
 
+    // As recorded: on Windows the temporary folder's short name is expanded.
+    let named = sb.external().canonicalize().unwrap();
     let away = sb.dir.path().join("unmounted");
     fs::rename(sb.external(), &away).unwrap();
     let why = match run.read() {
@@ -362,7 +364,7 @@ fn a_scan_in_steps_reads_without_writing_records_a_part_at_a_time_and_ends_when_
         other => panic!("{other:?}"),
     };
     assert!(why.contains("went offline"), "{why}");
-    assert!(why.contains(sb.external().to_str().unwrap()), "the folder is named: {why}");
+    assert!(why.contains(named.to_str().unwrap()), "the folder is named: {why}");
     let report = run.finish(&inst).unwrap();
     assert_eq!(report.assets, 4, "{report:?}");
     assert!(
