@@ -270,6 +270,36 @@ fn a_port_changed_from_the_page_moves_the_server_asks_for_a_login_there_and_is_k
 }
 
 #[test]
+fn two_changes_at_once_leave_the_server_listening_where_it_saved_and_answering_to_it() {
+    let cli = Cli::new();
+    let first = free_port();
+    let (mut server, cookie) = saved_on(&cli, first);
+    let ports = [free_port(), free_port()];
+    // Each is answered, unless the other moved the server first: then its
+    // connection is closed, or its name or cookie no longer the server's.
+    let answers: Vec<Option<u16>> = std::thread::scope(|s| {
+        let asked = ports.map(|port| {
+            let (server, cookie) = (&server, &cookie);
+            s.spawn(move || listen_at(server, cookie, &format!("127.0.0.1:{port}"), &[], &[]).status)
+        });
+        asked.into_iter().map(|a| a.join().ok()).collect()
+    });
+    assert!(answers.contains(&Some(200)), "{answers:?}");
+    assert!(answers.iter().flatten().all(|s| [200, 401, 403].contains(s)), "{answers:?}");
+    let saved = config(&cli);
+    let last = *ports
+        .iter()
+        .find(|p| saved.contains(&format!("listen = \"127.0.0.1:{p}\"")))
+        .unwrap();
+    for port in [first, ports[0], ports[1]].into_iter().filter(|p| *p != last) {
+        until_refused(port);
+    }
+    server.addr = format!("127.0.0.1:{last}");
+    let cookie = server.login("anna", PASSWORD);
+    assert_eq!(served(&server, &cookie)["listen"]["value"], server.addr.as_str());
+}
+
+#[test]
 fn names_and_proxies_changed_from_the_page_keep_the_address_and_the_session() {
     let cli = Cli::new();
     let port = free_port();

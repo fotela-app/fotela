@@ -325,6 +325,10 @@ pub(crate) async fn change(
     // that the server does not answer to.
     let moved = tokio::spawn(async move {
         let _hold = hold;
+        // Changes do not keep one another out at the desk; two moves would
+        // leave the setting saved, the names answered and the listener of
+        // different ones.
+        let _moving = MOVING.lock().await;
         move_to(&app, setting, asked.as_deref()).await
     });
     match moved.await {
@@ -333,6 +337,9 @@ pub(crate) async fn change(
         Err(_) => Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response(),
     }
 }
+
+/// One listening change at a time.
+static MOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn parse_change(body: &[u8]) -> Result<(SocketAddr, Vec<String>, Vec<IpAddr>, String), String> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
