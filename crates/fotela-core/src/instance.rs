@@ -1,5 +1,6 @@
 //! Opening a data directory, and the recovery that happens on the way.
 
+use crate::config::{CONFIG, DEFAULT_CONFIG};
 use crate::dirlock::{DirLock, LockMode};
 use crate::lease::PreviousIndex;
 use crate::rebuild::{self, PurgeFiles};
@@ -18,14 +19,6 @@ pub(crate) const IMPORTING: &str = ".importing";
 /// Present while a merge is being written: names the pairs, so that the
 /// next writer can finish them (see `merge.rs`).
 pub(crate) const MERGING: &str = ".merging";
-const CONFIG: &str = "config.toml";
-
-const DEFAULT_CONFIG: &str = "\
-# fotela configuration.
-#
-# Nothing is configurable yet. The mode of this data directory (plain or
-# encrypted) is recorded in instance.json and cannot be changed in place.
-";
 
 /// Where the journal of one library currently ends.
 #[derive(Debug, Clone, Copy, Default)]

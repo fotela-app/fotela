@@ -37,6 +37,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
+# config.toml (`fotela-core/src/config.rs`); already in the tree through rawler (decided 2026-12-04).
+toml = "0.8"
 tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "net", "sync", "signal"] }
 ulid = "3"
 walkdir = "2"

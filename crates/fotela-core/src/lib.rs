@@ -13,6 +13,7 @@
 pub mod accounts;
 pub mod backup;
 mod changes;
+mod config;
 mod detail;
 mod dirlock;
 mod env;
@@ -37,6 +38,7 @@ pub mod watch;
 pub mod writer;
 
 pub use changes::{AlbumEntry, ChangeEntry, Changes, ChangesPage, feed_view};
+pub use config::{ServeSettings, set_serve_aside};
 pub use detail::{AlbumFile, AssetDetail};
 pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};
 pub use fotela_store::BlobRead;
