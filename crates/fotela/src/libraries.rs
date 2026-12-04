@@ -1,5 +1,5 @@
-//! The libraries as an administrator creates them from the page (OpenSpec
-//! `admin-console`, D2; design §24).
+//! The libraries as an administrator creates and scans them from the page
+//! (OpenSpec `admin-console`, D2, D5 and D6; design §24).
 //!
 //! A library is created on the writer thread (`Writer::run_mut`) while the
 //! job desk is held ([`Jobs::hold`](crate::console::Jobs::hold)), and made
@@ -9,18 +9,31 @@
 //! folder of an external library is looked at off the writer first
 //! ([`ExternalFolder::check`]): a share that hangs holds up the request,
 //! not every write, and the desk is not held meanwhile.
+//!
+//! A scan of an external library is a job of the desk
+//! ([`ScanRun`](fotela_core::ScanRun)): the folder is listed and read off
+//! the writer, and each part of what was found is recorded by a writer job
+//! of its own, so writes are answered between two parts. Nothing the folder
+//! does reaches the writer: a folder that goes away ends the job with a
+//! message. A failure to write fotela's own sidecars, index or journal stops
+//! the writer, as it does for every other write, and the next start's
+//! recovery reads what was written.
 
 use crate::auth::Identity;
+use crate::console::{Kind, Ticket};
 use crate::interim::Peer;
 use crate::login::{bad_request, password_again};
 use crate::serve::{App, Failure, fail_stop, only_keys};
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::{Error, ExternalFolder};
+use fotela_core::{Error, ExternalFolder, ScanOptions, ScanReport, Writer};
 use std::sync::Arc;
+
+/// At most this many files that could not be read are answered; the summary counts all.
+const MAX_FINDINGS: usize = 100;
 
 fn abandoned() -> Response {
     Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response()
@@ -132,4 +145,143 @@ pub(crate) async fn create(
         Ok(Err(e)) => fail_stop(&app, &e).into_response(),
         Err(_) => abandoned(),
     }
+}
+
+/// `POST /api/admin/libraries/{slug}/scan` `{"full"}`: scan an external
+/// library, as `fotela scan` does; `full` reads every file again. 202: the
+/// job has begun, and `GET /api/admin/jobs` follows it.
+pub(crate) async fn scan(State(app): State<Arc<App>>, Path(slug): Path<String>, body: Bytes) -> Response {
+    let full = match parse_scan(&body) {
+        Ok(full) => full,
+        Err(message) => return bad_request(message),
+    };
+    let Some(library) = app.libraries.find(&slug) else {
+        return bad_request(format!("no library {slug:?}"));
+    };
+    if library.external_root.is_none() {
+        return bad_request(format!(
+            "library {slug} is not an external library: its photos are imported, not scanned"
+        ));
+    }
+    if app.writer.stopped() {
+        return fail_stop(&app, &Error::Environment("the writer has stopped".into())).into_response();
+    }
+    let ticket = match app.jobs.begin(Kind::Scan, Some(slug.clone())) {
+        Ok(ticket) => ticket,
+        Err(running) => return Failure(StatusCode::CONFLICT, running.into()).into_response(),
+    };
+    // From here on, whatever the folder does is the job's, not the answer's.
+    let options = ScanOptions {
+        full,
+        accept_empty: false,
+    };
+    tokio::spawn(run(app.writer.clone(), ticket, slug, options));
+    (
+        StatusCode::ACCEPTED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({})),
+    )
+        .into_response()
+}
+
+fn parse_scan(body: &[u8]) -> Result<bool, String> {
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
+    let object = value.as_object().ok_or("the body is not a JSON object")?;
+    only_keys(object, &["full"])?;
+    match object.get("full") {
+        Some(serde_json::Value::Bool(full)) => Ok(*full),
+        Some(_) => Err("\"full\" is not true or false".into()),
+        None => Err("\"full\" is missing".into()),
+    }
+}
+
+/// The scan job: holds the desk until it ends, and says how.
+async fn run(writer: Writer, ticket: Ticket, slug: String, options: ScanOptions) {
+    match steps(&writer, &ticket, slug, options).await {
+        Ok(report) => {
+            let findings = (!report.failed.is_empty()).then(|| {
+                let shown = &report.failed[..report.failed.len().min(MAX_FINDINGS)];
+                serde_json::to_value(shown).expect("findings serialise")
+            });
+            ticket.end_with(report.failed.is_empty(), summary(&report), findings);
+        }
+        Err(message) => {
+            eprintln!("error: scan: {message}");
+            ticket.end(false, message);
+        }
+    }
+}
+
+/// Off the async threads; `Err` only when the thread was lost.
+async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| "the scan was abandoned".to_owned())
+}
+
+/// Every step of the scan: reading off the writer, each part recorded by a
+/// writer job of its own. `Err`: what ended the scan, for a person.
+async fn steps(writer: &Writer, ticket: &Ticket, slug: String, options: ScanOptions) -> Result<ScanReport, String> {
+    let said = |e: Error| e.to_string();
+    let w = writer.clone();
+    // Reads, and writes nothing: whatever goes wrong is the job's, never the writer's.
+    let mut run = off(move || w.run(move |inst| Ok(inst.scan_begin(&slug, options))))
+        .await?
+        .map_err(said)?
+        .map_err(said)?;
+    loop {
+        let (back, read) = off(move || {
+            let read = run.read();
+            (run, read)
+        })
+        .await?;
+        run = back;
+        if let Err(offline) = read {
+            // What was written is in the index: the marker goes.
+            let w = writer.clone();
+            off(move || w.run(move |inst| run.finish(inst))).await?.map_err(said)?;
+            return Err(offline.to_string());
+        }
+        let w = writer.clone();
+        let (back, more) = off(move || {
+            w.run(move |inst| {
+                let more = run.step(inst)?;
+                Ok((run, more))
+            })
+        })
+        .await?
+        .map_err(said)?;
+        run = back;
+        let (done, total) = run.progress();
+        ticket.progress(done, total);
+        if !more {
+            break;
+        }
+    }
+    let w = writer.clone();
+    off(move || w.run(move |inst| run.finish(inst))).await?.map_err(said)
+}
+
+/// How a scan ended, in the words `fotela scan` prints.
+fn summary(r: &ScanReport) -> String {
+    let mut said = vec![format!(
+        "{} files scanned ({} read): {} new assets, {} already in the library",
+        r.scanned, r.hashed, r.assets, r.duplicates
+    )];
+    if r.moved > 0 {
+        said.push(format!("{} moved or renamed", r.moved));
+    }
+    if r.missing > 0 {
+        said.push(format!(
+            "{} assets lost their file and are now tagged \"original missing\"",
+            r.missing
+        ));
+    }
+    if r.found > 0 {
+        said.push(format!("{} assets have their file back", r.found));
+    }
+    if !r.failed.is_empty() {
+        said.push(format!("{} could not be read", r.failed.len()));
+    }
+    said.join("; ")
 }

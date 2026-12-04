@@ -2,7 +2,7 @@
 //! (OpenSpec `admin-console`): the desk of long jobs, and the routes under
 //! `/api/admin/`. Every one is an `Administrator` entry of the route table.
 //!
-//! A long job (a backup today) runs one at a time, server-wide: a second
+//! A long job (a backup, a scan) runs one at a time, server-wide: a second
 //! start while one runs is refused with a sentence naming the one that runs.
 //! The desk keeps what runs, how far it has come, and how the last job of
 //! each kind ended. What a job does is its own module's; the desk only
@@ -23,12 +23,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Kind {
     Backup,
+    /// Of an external library.
+    Scan,
 }
 
 impl Kind {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Kind::Backup => "backup",
+            Kind::Scan => "scan",
         }
     }
 }
@@ -42,10 +45,11 @@ struct Running {
 }
 
 impl Running {
-    /// What a refused start is told: "a backup is running".
+    /// What a refused start is told: "a backup is running", "a scan of trips is running".
     fn sentence(&self) -> String {
         let what = match self.kind {
-            Kind::Backup => "a backup".to_owned(),
+            Kind::Backup => "a backup",
+            Kind::Scan => "a scan",
         };
         match &self.library {
             Some(slug) => format!("{what} of {slug} is running"),
@@ -60,6 +64,8 @@ struct Last {
     finished: Timestamp,
     ok: bool,
     summary: String,
+    /// What the job found that a person should look at, when it found any.
+    findings: Option<serde_json::Value>,
 }
 
 #[derive(Default)]
@@ -154,12 +160,15 @@ impl Jobs {
             if let Some(slug) = &l.library {
                 last["library"] = slug.as_str().into();
             }
+            if let Some(findings) = &l.findings {
+                last["findings"] = findings.clone();
+            }
             out["last"][kind.name()] = last;
         }
         out
     }
 
-    fn end(&self, ok: bool, summary: String) {
+    fn end(&self, ok: bool, summary: String, findings: Option<serde_json::Value>) {
         let mut now = self.now();
         if let Some(r) = now.running.take() {
             let last = Last {
@@ -168,6 +177,7 @@ impl Jobs {
                 finished: time_now(),
                 ok,
                 summary,
+                findings,
             };
             now.last.insert(r.kind, last);
         }
@@ -191,16 +201,21 @@ impl Ticket {
     }
 
     /// The job ended: whether it did what it was for, and what to tell a person.
-    pub(crate) fn end(mut self, ok: bool, summary: String) {
+    pub(crate) fn end(self, ok: bool, summary: String) {
+        self.end_with(ok, summary, None);
+    }
+
+    /// As [`Ticket::end`], with what the job found for a person to look at.
+    pub(crate) fn end_with(mut self, ok: bool, summary: String, findings: Option<serde_json::Value>) {
         self.ended = true;
-        self.jobs.end(ok, summary);
+        self.jobs.end(ok, summary, findings);
     }
 }
 
 impl Drop for Ticket {
     fn drop(&mut self) {
         if !self.ended {
-            self.jobs.end(false, "the job was abandoned".into());
+            self.jobs.end(false, "the job was abandoned".into(), None);
         }
     }
 }
@@ -355,6 +370,24 @@ mod tests {
         jobs.begin(Kind::Backup, None)
             .expect("the desk is free again")
             .end(true, "".into());
+    }
+
+    #[test]
+    fn a_scan_is_named_by_its_library_and_what_it_found_is_kept_with_how_it_ended() {
+        let jobs = Arc::new(Jobs::default());
+        let ticket = jobs.begin(Kind::Scan, Some("trips".into())).unwrap();
+        assert_eq!(jobs.begin(Kind::Backup, None).err().unwrap(), "a scan of trips is running");
+        assert_eq!(jobs.hold().err().unwrap(), "a scan of trips is running");
+        assert_eq!(jobs.answer()["running"]["library"], "trips");
+        let found = serde_json::json!([{ "path": "x:1:a.jpg", "reason": "cannot be read" }]);
+        ticket.end_with(false, "1 could not be read".into(), Some(found.clone()));
+        let last = &jobs.answer()["last"]["scan"];
+        assert_eq!(
+            (&last["ok"], &last["library"], &last["findings"]),
+            (&false.into(), &"trips".into(), &found)
+        );
+        jobs.begin(Kind::Backup, None).unwrap().end(true, "".into());
+        assert!(jobs.answer()["last"]["backup"].get("findings").is_none());
     }
 
     #[test]

@@ -499,6 +499,9 @@ fn a_change_while_a_job_runs_is_409_naming_the_job_and_writes_nothing() {
     let phone = folder_of(&cli, "phone");
     cli.run(&["watch", "add", phone.to_str().unwrap(), "--library", "family"])
         .ok();
+    let shoebox = folder_of(&cli, "shoebox");
+    cli.run(&["library", "create", "shoebox", "--external", shoebox.to_str().unwrap()])
+        .ok();
     let doc = cli.data().join("watch.json");
     let before = std::fs::read(&doc).unwrap();
     // The backup waits on the writer thread once its cut is taken: it runs for that long at least.
@@ -515,9 +518,12 @@ fn a_change_while_a_job_runs_is_409_naming_the_job_and_writes_nothing() {
         add(&server, &admin, &camera, false, PASSWORD),
         turn(&server, &admin, &phone, true, Some(PASSWORD)),
         remove(&server, &admin, &phone),
+        create(&server, &admin, json!({ "slug": "pets" })),
+        scan(&server, &admin, "shoebox", false),
     ] {
         assert_eq!((reply.status, error_of(&reply).as_str()), (409, "a backup is running"));
     }
+    assert!(!cli.data().join("meta/pets").exists());
     assert!(
         get(&server, "/api/admin/jobs", &admin).get("running").is_some(),
         "the backup ended before the changes were asked: nothing was shown"
@@ -783,4 +789,282 @@ fn without_an_account_or_under_no_login_an_external_library_cannot_be_created_bu
         assert!(!cli.data().join("meta/shoebox").exists(), "{args:?}");
         assert_eq!(create(&server, "", json!({ "slug": "trips" })).status, 201, "{args:?}");
     }
+}
+
+// ---- Scanning an external library from the page ---------------------------------------------
+
+/// Every file and folder below `root`, dot-files included: its name, size,
+/// modification time and bytes (none for a folder).
+fn snapshot(root: &std::path::Path) -> Vec<(String, u64, std::time::SystemTime, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let rel = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let bytes = if meta.is_file() {
+                std::fs::read(&path).unwrap()
+            } else {
+                Vec::new()
+            };
+            out.push((rel, meta.len(), meta.modified().unwrap(), bytes));
+            if meta.is_dir() {
+                dirs.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// An external library `trips` on `dir`, created from the page.
+fn external_trips(server: &Server, admin: &str, dir: &std::path::Path) {
+    let body = json!({ "slug": "trips", "external_root": dir, "password": PASSWORD });
+    let made = create(server, admin, body);
+    assert_eq!(made.status, 201, "{}", text(&made));
+}
+
+fn scan(server: &Server, cookie: &str, slug: &str, full: bool) -> Reply {
+    let body = json!({ "full": full }).to_string();
+    server.post(&format!("/api/admin/libraries/{slug}/scan"), &body, &[("Cookie", cookie)])
+}
+
+fn running(server: &Server, cookie: &str) -> Option<Value> {
+    get(server, "/api/admin/jobs", cookie).get("running").cloned()
+}
+
+/// How the last scan ended, once nothing runs.
+fn scanned(server: &Server, cookie: &str) -> Value {
+    until("the scan to end", || running(server, cookie).is_none());
+    get(server, "/api/admin/jobs", cookie)["last"]["scan"].clone()
+}
+
+fn favourite(server: &Server, cookie: &str, asset: &str, n: u32) -> Reply {
+    let body = op("favorite.set", json!({ "assets": [asset], "value": n.is_multiple_of(2) }), n);
+    server.post("/api/v1/libraries/family/ops", &body, &[("Cookie", cookie)])
+}
+
+#[test]
+fn a_scan_from_the_page_makes_what_fotela_scan_makes_and_leaves_the_folder_as_it_was() {
+    let cli = Cli::new();
+    let before = snapshot(&cli.src());
+    let server = start(&cli, &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    external_trips(&server, &admin, &cli.src());
+
+    let begun = scan(&server, &admin, "trips", false);
+    assert_eq!(begun.status, 202, "{}", text(&begun));
+    assert_eq!(begun.json(), json!({}));
+    let last = scanned(&server, &admin);
+    assert_eq!(
+        (&last["ok"], &last["library"], &last["summary"]),
+        (
+            &json!(true),
+            &json!("trips"),
+            &json!("13 files scanned (13 read): 13 new assets, 0 already in the library")
+        ),
+        "{last}"
+    );
+    assert!(last.get("findings").is_none(), "{last}");
+    let server_said = get(&server, "/api/admin/server", &admin);
+    let trips = (server_said["libraries"].as_array().unwrap().iter())
+        .find(|l| l["slug"] == "trips")
+        .unwrap()
+        .clone();
+    assert_eq!(trips["assets"], 13, "{trips}");
+
+    assert_eq!(scan(&server, &admin, "trips", false).status, 202);
+    assert_eq!(
+        scanned(&server, &admin)["summary"],
+        "13 files scanned (0 read): 0 new assets, 13 already in the library"
+    );
+    assert_eq!(scan(&server, &admin, "trips", true).status, 202);
+    assert_eq!(
+        scanned(&server, &admin)["summary"],
+        "13 files scanned (13 read): 0 new assets, 13 already in the library"
+    );
+    assert!(!cli.data().join("meta/trips/.importing").exists());
+    drop(server);
+
+    // The page's scan is the command line's: there is nothing left for it to do.
+    let report = cli.run(&["scan", "--library", "trips", "--json"]).ok().json();
+    assert_eq!(
+        (report["hashed"].as_u64(), report["assets"].as_u64()),
+        (Some(0), Some(0)),
+        "{report}"
+    );
+    assert_eq!(snapshot(&cli.src()), before, "the folder is as it was");
+}
+
+#[test]
+fn a_scan_is_refused_for_a_library_that_is_not_external_and_with_a_body_it_does_not_understand() {
+    let cli = Cli::new();
+    let server = start(&cli, &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    external_trips(&server, &admin, &cli.src());
+    let path = "/api/admin/libraries/trips/scan";
+    for (reply, expected) in [
+        (
+            scan(&server, &admin, "family", false),
+            "library family is not an external library: its photos are imported, not scanned",
+        ),
+        (scan(&server, &admin, "nowhere", false), "no library \"nowhere\""),
+        (server.post(path, "{}", &[("Cookie", &admin)]), "\"full\" is missing"),
+        (
+            server.post(path, r#"{"full": true, "accept_empty": true}"#, &[("Cookie", &admin)]),
+            "unknown key \"accept_empty\"",
+        ),
+    ] {
+        assert_eq!((reply.status, error_of(&reply).as_str()), (400, expected));
+    }
+    assert_eq!(get(&server, "/api/admin/jobs", &admin), json!({ "last": {} }), "nothing ran");
+}
+
+/// The first sidecar of a scan waits on the writer thread: the scan runs for that long at least.
+fn serve_pausing(cli: &Cli) -> Server {
+    Server::start_plain_args(
+        cli,
+        &[],
+        &[
+            (
+                "FOTELA_DEBUG_TUNING",
+                OsStr::new("batch_files=4,durable=0,password_memory_kib=64,password_passes=1"),
+            ),
+            ("FOTELA_FAILPOINT", OsStr::new("scan.sidecar_one@1:pause=3000")),
+        ],
+    )
+    .0
+}
+
+#[test]
+fn while_a_scan_runs_another_job_and_every_change_are_409_naming_it_and_nothing_is_written() {
+    let cli = Cli::new();
+    let server = serve_pausing(&cli);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    external_trips(&server, &admin, &cli.src());
+    let phone = folder_of(&cli, "phone");
+    // With restic, a backup is a job that the scan keeps out as well.
+    let backup = restic().map(|_| {
+        let repo = folder_of(&cli, "repo");
+        let body = json!({ "dir": repo, "external": false, "password": PASSWORD });
+        let set = server.post("/api/backup/folder", &body.to_string(), &[("Cookie", &admin)]);
+        assert_eq!(set.status, 200, "{}", text(&set));
+    });
+    assert_eq!(scan(&server, &admin, "trips", false).status, 202);
+    until("the scan to reach its first sidecar", || {
+        cli.data().join("meta/trips/.importing").exists()
+    });
+
+    for reply in [
+        scan(&server, &admin, "trips", true),
+        add(&server, &admin, &phone, false, PASSWORD),
+        create(&server, &admin, json!({ "slug": "pets" })),
+    ] {
+        assert_eq!((reply.status, error_of(&reply).as_str()), (409, "a scan of trips is running"));
+    }
+    if backup.is_some() {
+        let refused = server.post("/api/backup/start", "{}", &[("Cookie", &admin)]);
+        assert_eq!(
+            (refused.status, error_of(&refused).as_str()),
+            (409, "a scan of trips is running")
+        );
+        assert!(get(&server, "/api/backup", &admin).get("running").is_none());
+    }
+    let now = running(&server, &admin).expect("the scan ended before the others were asked");
+    assert_eq!((&now["kind"], &now["library"]), (&json!("scan"), &json!("trips")));
+    assert_eq!(now["progress"]["total"], 13, "{now}");
+    assert!(!cli.data().join("watch.json").exists());
+    assert!(!cli.data().join("meta/pets").exists());
+
+    assert_eq!(scanned(&server, &admin)["ok"], true);
+    assert_eq!(create(&server, &admin, json!({ "slug": "pets" })).status, 201);
+}
+
+#[test]
+fn a_folder_removed_during_a_scan_ends_it_with_a_message_naming_the_folder_and_the_next_write_is_recorded() {
+    let cli = Cli::new();
+    cli.import().ok();
+    let server = serve_pausing(&cli);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    external_trips(&server, &admin, &cli.src());
+    let root = cli.src().canonicalize().unwrap();
+    let before = snapshot(&root);
+    assert_eq!(scan(&server, &admin, "trips", false).status, 202);
+    until("the scan to reach its first sidecar", || {
+        cli.data().join("meta/trips/.importing").exists()
+    });
+    // Unmounted, as far as the scan can tell.
+    let away = cli.dir.path().join("away");
+    std::fs::rename(&root, &away).unwrap();
+
+    let last = scanned(&server, &admin);
+    assert_eq!(last["ok"], false, "{last}");
+    let said = last["summary"].as_str().unwrap();
+    assert!(said.contains("went offline"), "{said}");
+    assert!(said.contains(root.to_str().unwrap()), "the folder is named: {said}");
+    assert!(
+        !cli.data().join("meta/trips/.importing").exists(),
+        "what was written is in the index"
+    );
+    let asset = cli.assets()[0].0.clone();
+    let written = favourite(&server, &admin, &asset, 1);
+    assert_eq!(written.status, 200, "{}", text(&written));
+
+    std::fs::rename(&away, &root).unwrap();
+    assert_eq!(snapshot(&root), before, "the folder is as it was");
+    // Back: the next scan does the rest.
+    assert_eq!(scan(&server, &admin, "trips", false).status, 202);
+    assert_eq!(scanned(&server, &admin)["ok"], true);
+}
+
+#[test]
+fn while_a_scan_of_many_files_runs_page_writes_are_answered_within_a_second() {
+    // Enough that recording them all in one writer job takes longer than a second.
+    const FILES: u32 = 5000;
+    let cli = Cli::new();
+    cli.import().ok();
+    let many = folder_of(&cli, "many");
+    for n in 0..FILES {
+        let bytes = fotela_media::testkit::jpeg(&fotela_media::testkit::JpegSpec {
+            date_time_original: Some("2020:01:02 03:04:05"),
+            payload: format!("one of many {n}").as_bytes(),
+            ..Default::default()
+        });
+        std::fs::write(many.join(format!("{n:04}.jpg")), bytes).unwrap();
+    }
+    let before = snapshot(&many);
+    let server = start(&cli, &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    external_trips(&server, &admin, &many);
+    let asset = cli.assets()[0].0.clone();
+
+    assert_eq!(scan(&server, &admin, "trips", false).status, 202);
+    let (mut during, mut slowest) = (0, std::time::Duration::ZERO);
+    for n in 0.. {
+        let asked = Instant::now();
+        let written = favourite(&server, &admin, &asset, n);
+        slowest = slowest.max(asked.elapsed());
+        assert_eq!(written.status, 200, "{}", text(&written));
+        match running(&server, &admin) {
+            Some(now) => {
+                assert!(now["progress"]["done"].as_u64() <= now["progress"]["total"].as_u64());
+                during += 1;
+            }
+            None => break,
+        }
+    }
+    eprintln!("{during} writes answered during the scan; the slowest took {slowest:?}");
+    assert!(
+        during >= 3,
+        "the scan was over before writes could be asked during it: {during}"
+    );
+    assert!(slowest < std::time::Duration::from_secs(1), "{slowest:?}");
+    let last = scanned(&server, &admin);
+    assert_eq!(
+        last["summary"],
+        format!("{FILES} files scanned ({FILES} read): {FILES} new assets, 0 already in the library"),
+        "{last}"
+    );
+    assert_eq!(snapshot(&many), before, "the folder is as it was");
 }
