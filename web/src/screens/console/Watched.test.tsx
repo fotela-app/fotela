@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fill, member, openAt, refusal } from "./world.test-helper";
 
@@ -7,6 +7,7 @@ vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -158,6 +159,33 @@ describe("the watched folders section", () => {
     expect(screen.queryByRole("button", { name: "Watch a folder" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete files after import" })).toBeNull();
     expect(screen.getByRole("button", { name: "Stop watching" })).toBeTruthy();
+  });
+
+  it("stops reading the list for a change it never shows, and drops the line, after 30 seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const { reads } = openAt(PATH, { "GET /api/watch": { body: { folders: [folder("/mnt/phone")] } }, "POST /api/admin/watch/remove": { status: 204 } });
+    await screen.findByText("/mnt/phone");
+    fireEvent.click(card("/mnt/phone").getByRole("button", { name: "Stop watching" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop watching" }));
+    expect(await screen.findByText("Saved. The list shows the change once the watcher has read it.")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    expect(screen.queryByText("Saved. The list shows the change once the watcher has read it.")).toBeNull();
+    const after = reads["/api/watch"]!;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(reads["/api/watch"]).toBe(after);
+  });
+
+  it("says it is loading until the folders have been read", async () => {
+    let answer: (value: { body: unknown }) => void = () => {};
+    const { reads } = openAt(PATH, { "GET /api/watch": () => new Promise((resolve) => (answer = resolve)) });
+    await waitFor(() => expect(reads["/api/watch"]).toBe(1));
+    expect(screen.getByText("Loading")).toBeTruthy();
+    await act(async () => answer({ body: { folders: [] } }));
+    expect(await screen.findByText("No folder is watched.")).toBeTruthy();
   });
 
   it("gives a member the not-found page and asks the server for nothing", async () => {

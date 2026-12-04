@@ -12,7 +12,7 @@ import { ConsolePage, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useL
  * A change the server has made and the list does not show yet: the watcher reads watch.json again after
  * the answer, once the pass under way has ended. The list is read again until it shows it, for a while.
  */
-type Pending = { dir: string; present: boolean; deletes?: boolean; since: number };
+type Pending = { dir: string; present: boolean; deletes?: boolean };
 
 const PENDING_READ_MS = 500;
 const PENDING_FOR_MS = 30_000;
@@ -41,7 +41,7 @@ function AddDialog({ libraries, onClose, onSaved }: { libraries: Library[]; onCl
       {
         onSuccess: (answer) => {
           setOwn("");
-          onSaved({ dir: answer?.dir ?? dir.trim(), present: true, since: Date.now() });
+          onSaved({ dir: answer?.dir ?? dir.trim(), present: true });
           onClose();
         },
         onError: (error) => {
@@ -115,7 +115,7 @@ function DeleteDialog({ folder, onClose, onSaved }: { folder: WatchedFolder; onC
       {
         onSuccess: () => {
           setOwn("");
-          onSaved({ dir: folder.dir, present: true, deletes: true, since: Date.now() });
+          onSaved({ dir: folder.dir, present: true, deletes: true });
           onClose();
         },
         onError: (error) => {
@@ -153,7 +153,7 @@ function RemoveDialog({ folder, onClose, onSaved }: { folder: WatchedFolder; onC
       { action: "remove", dir: folder.dir },
       {
         onSuccess: () => {
-          onSaved({ dir: folder.dir, present: false, since: Date.now() });
+          onSaved({ dir: folder.dir, present: false });
           onClose();
         },
       },
@@ -245,7 +245,7 @@ function Folder({
             onClick={() =>
               keep.mutate(
                 { action: "change", dir: folder.dir, delete_after_import: false },
-                { onSuccess: () => onSaved({ dir: folder.dir, present: true, deletes: false, since: Date.now() }) },
+                { onSuccess: () => onSaved({ dir: folder.dir, present: true, deletes: false }) },
               )
             }
           >
@@ -268,27 +268,31 @@ export function Watched() {
   const administrator = useAdministrator();
   const loginOff = useLoginOff();
   const [pending, setPending] = useState<Pending | null>(null);
+  const wait = (one: Pending) => {
+    setPending(one);
+    // For so long at most: a list that never shows the change is no longer read for it, and the line goes.
+    setTimeout(() => setPending((current) => (current === one ? null : current)), PENDING_FOR_MS);
+  };
   const awaited = (state: WatchState | undefined): state is WatchState => pending !== null && state !== undefined && !shows(state, pending);
-  const watch = useWatch({
-    enabled: administrator,
-    again: (state) => (awaited(state) && pending !== null && Date.now() - pending.since < PENDING_FOR_MS ? PENDING_READ_MS : false),
-  });
+  const watch = useWatch({ enabled: administrator, again: (state) => (awaited(state) ? PENDING_READ_MS : false) });
   const libraries = useLibraries({ enabled: administrator }).data ?? [];
   const [open, setOpen] = useState<Open>(null);
   return (
     <ConsolePage title={t("watched.title")} lead={t("watched.lead")} query={watch}>
       {(state) => (
         <>
-          {loginOff ? (
-            <NeedsLogin />
-          ) : (
-            <div>
-              <Button variant="go" onClick={() => setOpen({ kind: "add" })}>
-                {t("watched.add")}
-              </Button>
-            </div>
-          )}
-          <output className="text-muted">{awaited(state) ? t("watched.pending") : ""}</output>
+          <div className="flex flex-col gap-2">
+            {loginOff ? (
+              <NeedsLogin />
+            ) : (
+              <div>
+                <Button variant="go" onClick={() => setOpen({ kind: "add" })}>
+                  {t("watched.add")}
+                </Button>
+              </div>
+            )}
+            <output className="text-muted">{awaited(state) ? t("watched.pending") : ""}</output>
+          </div>
           {state.problem !== undefined ? (
             <p className="break-words text-danger">
               <Said>{state.problem}</Said>
@@ -306,14 +310,14 @@ export function Watched() {
                   loginOff={loginOff}
                   onDelete={() => setOpen({ kind: "delete", folder })}
                   onRemove={() => setOpen({ kind: "remove", folder })}
-                  onSaved={setPending}
+                  onSaved={wait}
                 />
               ))}
             </ul>
           )}
-          {open?.kind === "add" ? <AddDialog libraries={libraries} onClose={() => setOpen(null)} onSaved={setPending} /> : null}
-          {open?.kind === "delete" ? <DeleteDialog folder={open.folder} onClose={() => setOpen(null)} onSaved={setPending} /> : null}
-          {open?.kind === "remove" ? <RemoveDialog folder={open.folder} onClose={() => setOpen(null)} onSaved={setPending} /> : null}
+          {open?.kind === "add" ? <AddDialog libraries={libraries} onClose={() => setOpen(null)} onSaved={wait} /> : null}
+          {open?.kind === "delete" ? <DeleteDialog folder={open.folder} onClose={() => setOpen(null)} onSaved={wait} /> : null}
+          {open?.kind === "remove" ? <RemoveDialog folder={open.folder} onClose={() => setOpen(null)} onSaved={wait} /> : null}
         </>
       )}
     </ConsolePage>

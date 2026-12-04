@@ -102,6 +102,16 @@ describe("the libraries section", () => {
     expect(await screen.findByText("A backup is running. Another job can start once it ends.")).toBeTruthy();
   });
 
+  it("says it is loading until the server has answered", async () => {
+    let answer: (value: { body: unknown }) => void = () => {};
+    const { reads } = openAt(PATH, { "GET /api/admin/server": () => new Promise((resolve) => (answer = resolve)) });
+    await waitFor(() => expect(reads["/api/admin/server"]).toBe(1));
+    expect(screen.getByText("Loading")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create a library" })).toBeNull();
+    await act(async () => answer({ body: serverState() }));
+    expect(await screen.findByRole("button", { name: "Create a library" })).toBeTruthy();
+  });
+
   it("gives a member the not-found page and asks the server for nothing", async () => {
     const { reads } = openAt(PATH, state, { account: member });
     expect(await screen.findByText("There is nothing at this address.")).toBeTruthy();

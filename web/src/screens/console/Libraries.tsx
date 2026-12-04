@@ -157,12 +157,14 @@ export function Libraries() {
     <ConsolePage title={t("libraries.title")} lead={t("libraries.lead")} query={server}>
       {(state) => (
         <>
-          <div>
-            <Button variant="go" onClick={() => setCreating(true)}>
-              {t("libraries.create")}
-            </Button>
+          <div className="flex flex-col gap-2">
+            <div>
+              <Button variant="go" onClick={() => setCreating(true)}>
+                {t("libraries.create")}
+              </Button>
+            </div>
+            <output className="text-muted">{notice}</output>
           </div>
-          <output className="text-muted">{notice}</output>
           <Busy jobs={jobs} shown={["scan"]} />
           <ul className="flex flex-col gap-3">
             {state.libraries.map((library) => (
