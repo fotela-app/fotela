@@ -1,9 +1,13 @@
 // Where the server listens, in Settings → Server: the address and port, the names it answers to and the
 // trusted proxies, each with where it came from.
-import type { ReactNode } from "react";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { leaveFor } from "../../api/client";
+import { useChangeListening } from "../../api/queries";
 import type { ServerState } from "../../api/shapes";
 import { t } from "../../i18n";
-import { Said } from "./parts";
+import { ErrorText } from "../../shell/ErrorText";
+import { Button, Dialog, Field, inputClass } from "../../ui";
+import { NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
 
 type Setting = ServerState["listen"] | ServerState["origins"];
 
@@ -44,8 +48,106 @@ export function flagsOf(state: ServerState): string[] {
   return [...new Set(flags)];
 }
 
+const lines = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+
+const portOf = (listen: string) => /:(\d+)$/.exec(listen.trim())?.[1];
+
+/** A textarea that takes one value per line. */
+function Lines({ label, hint, value, onChange }: { label: string; hint: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <Field label={label} hint={hint}>
+      {(props) => (
+        <textarea
+          {...props}
+          translate="no"
+          rows={2}
+          className={inputClass}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          autoCapitalize="none"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      )}
+    </Field>
+  );
+}
+
+/**
+ * The change: on 200 the page goes at once to where the server now answers, and sends nothing more to where it
+ * was (`leaveFor`). Nothing is read again here: the old address may already be closed.
+ */
+function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => void }) {
+  const change = useChangeListening();
+  const [listen, setListen] = useState(state.listen.value);
+  const [origins, setOrigins] = useState(state.origins.value.join("\n"));
+  const [proxies, setProxies] = useState(state.trust_proxy.value.join("\n"));
+  const [own, setOwn] = useState("");
+  const [problem, setProblem] = useState<{ field: "listen" | "own"; text: string } | null>(null);
+  const ownField = useRef<HTMLInputElement>(null);
+  const portMoves = portOf(listen) !== portOf(state.listen.value);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const found =
+      listen.trim() === "" ? { field: "listen" as const, text: t("server.listenEmpty") } : own === "" ? { field: "own" as const, text: t("jobs.yourPasswordEmpty") } : null;
+    setProblem(found);
+    if (found !== null) return;
+    change.mutate(
+      { listen: listen.trim(), origins: lines(origins), trust_proxy: lines(proxies), password: own },
+      {
+        onSuccess: (answer) => leaveFor(new URL("/settings/server", answer?.origin ?? window.location.origin).href),
+        onError: (error) => {
+          if (!wrongPassword(error)) return;
+          setOwn("");
+          ownField.current?.focus();
+        },
+      },
+    );
+  };
+  return (
+    <Dialog title={t("server.dialogTitle")} onClose={onClose}>
+      <form onSubmit={submit} noValidate className="mt-4 flex flex-col gap-4">
+        <Field label={t("server.listen")} hint={t("server.listenHint")} error={problem?.field === "listen" ? problem.text : null}>
+          {(props) => (
+            <input
+              {...props}
+              translate="no"
+              className={inputClass}
+              value={listen}
+              onChange={(event) => setListen(event.target.value)}
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          )}
+        </Field>
+        <Lines label={t("server.originsLabel")} hint={t("server.originsHint")} value={origins} onChange={setOrigins} />
+        <Lines label={t("server.proxiesLabel")} hint={t("server.proxiesHint")} value={proxies} onChange={setProxies} />
+        <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problem?.field === "own" ? problem.text : null} />
+        <div className="flex flex-col gap-2 rounded bg-warn px-3.5 py-3 text-warn-ink">
+          {portMoves ? <p>{t("server.portNote")}</p> : null}
+          <p>{t("server.undoNote")}</p>
+        </div>
+        <ErrorText error={change.error} />
+        <div className="flex flex-wrap justify-end gap-3">
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button type="submit" variant="go" disabled={change.isPending || change.isSuccess}>
+            {t("server.save")}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 export function Listening({ state }: { state: ServerState }) {
   const flags = flagsOf(state);
+  const loginOff = useLoginOff();
+  const [changing, setChanging] = useState(false);
   return (
     <section className="flex min-w-0 flex-col gap-3">
       <h2 className="text-lg font-semibold">{t("server.listening")}</h2>
@@ -66,7 +168,14 @@ export function Listening({ state }: { state: ServerState }) {
         <p className="rounded bg-warn px-3.5 py-3 text-warn-ink">
           {t("server.flagNote", { flags: flags.join(", ") })}
         </p>
-      ) : null}
+      ) : loginOff ? (
+        <NeedsLogin />
+      ) : (
+        <div>
+          <Button onClick={() => setChanging(true)}>{t("server.change")}</Button>
+        </div>
+      )}
+      {changing ? <ChangeDialog state={state} onClose={() => setChanging(false)} /> : null}
     </section>
   );
 }

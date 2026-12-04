@@ -49,7 +49,7 @@ export const server = {
   originsHint: "With http:// or https:// and the port, for example http://nas.local:8470. Needed for any address other than this computer's.",
   proxiesLabel: "Trusted proxies, one per line",
   proxiesHint: "The address of a reverse proxy in front of fotela, for example 127.0.0.1. Leave it empty without one.",
-  undoNote: "If the server cannot be reached there (a firewall, a wrong name), stop it and run fotela listen set --port 8470 on the computer it runs on, or start it once with --port 8470 to reach it on that computer for one run.",
+  undoNote: "If the server cannot be reached there (a firewall, a wrong name), start it once with --listen, or with --port 8470 to reach it from its own computer, and while it is stopped save another setting with fotela listen set.",
   portNote: "When the port changes, you log in again at the new address.",
   save: "Save and move there",
   listenEmpty: "Type an address and port.",

@@ -41,7 +41,7 @@ export const serverState = (more: Record<string, unknown> = {}) => ({
 });
 
 type Answer = { status?: number; body?: unknown };
-type Route = Answer | ((body: unknown) => Answer | Promise<Answer>);
+export type Route = Answer | ((body: unknown) => Answer | Promise<Answer>);
 
 export type Sent = { url: string; method: string; body: unknown };
 
