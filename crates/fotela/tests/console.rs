@@ -358,6 +358,40 @@ fn turning_deletion_on_from_the_page_asks_the_password_and_takes_effect_without_
     assert!(phone.join("IMG_3.jpg").is_file());
 }
 
+/// `disk/pics/drop` watched without the delete switch, and the external
+/// library `trips` over `mnt/pics` while `mnt` was a folder of its own; `mnt`
+/// a link to `disk` since, while the server runs: deletion is not turned on
+/// in a folder of the library, and turning it off is never refused.
+#[cfg(unix)]
+#[test]
+fn deletion_is_not_turned_on_from_the_page_in_a_folder_that_lies_inside_an_external_library_now() {
+    let cli = Cli::new();
+    let (mnt, disk) = (folder_of(&cli, "mnt"), folder_of(&cli, "disk"));
+    std::fs::create_dir_all(mnt.join("pics")).unwrap();
+    std::fs::create_dir_all(disk.join("pics/drop")).unwrap();
+    let pics = text_of(&mnt.join("pics"));
+    cli.run(&["library", "create", "trips", "--external", &pics]).ok();
+    let drop = disk.join("pics/drop");
+    let server = serve_watching(&cli, &[], &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    assert_eq!(add(&server, &admin, &drop, false, PASSWORD).status, 201);
+    std::fs::rename(&mnt, cli.dir.path().join("old")).unwrap();
+    std::os::unix::fs::symlink(&disk, &mnt).unwrap();
+    let before = std::fs::read(cli.data().join("watch.json")).unwrap();
+
+    let on = turn(&server, &admin, &drop, true, Some(PASSWORD));
+    assert_eq!(
+        (on.status, error_of(&on)),
+        (
+            400,
+            format!("{} overlaps the folder of the external library trips", text_of(&drop))
+        )
+    );
+    assert_eq!(std::fs::read(cli.data().join("watch.json")).unwrap(), before);
+    let off = turn(&server, &admin, &drop, false, None);
+    assert_eq!(off.status, 200, "{}", text(&off));
+}
+
 #[test]
 fn a_wrong_password_is_403_leaves_watch_json_alone_and_counts_toward_the_login_throttle() {
     let cli = Cli::new();

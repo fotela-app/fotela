@@ -103,29 +103,11 @@ impl Instance {
         let Some(text) = found.path().to_str() else {
             return Err(Error::Rejected(format!("{shown}: the folder's path is not valid UTF-8")));
         };
-        if found.overlaps(&self.data_dir) {
-            return Err(Error::Rejected(
-                "the watched folder and the data directory must not contain one another".into(),
-            ));
-        }
-        for other in self.libraries() {
-            let Some(root) = &other.external_root else { continue };
-            if around.overlaps(found, root) {
-                return Err(Error::Rejected(format!(
-                    "{shown} overlaps the folder of the external library {}",
-                    other.slug
-                )));
-            }
-        }
         let mut folders = self.watch_folders()?;
-        for other in &folders {
-            if other.dir == text {
-                return Err(Error::Rejected(format!("{shown} is already watched")));
-            }
-            if around.overlaps(found, &other.dir) {
-                return Err(Error::Rejected(format!("{shown} overlaps the watched folder {}", other.dir)));
-            }
+        if folders.iter().any(|other| other.dir == text) {
+            return Err(Error::Rejected(format!("{shown} is already watched")));
         }
+        self.refuse_overlap(&shown.to_string(), found, &folders, around)?;
         let folder = WatchFolder {
             dir: text.to_owned(),
             library_id: lib.library_id.clone(),
@@ -154,14 +136,58 @@ impl Instance {
     /// the folder as recorded now. What the index remembers of it stays: a
     /// file already dealt with is not read again, so turning the switch on
     /// removes only files dealt with from then on.
-    pub fn watch_change(&self, dir: &Named, delete_after_import: bool) -> Result<WatchFolder> {
+    ///
+    /// Turning it on is refused, as `watch_add` refuses, when the folder
+    /// overlaps the data directory, an external library's folder or another
+    /// watched folder: as recorded, as `dir` was found ([`Named::look`]) and
+    /// as `around` holds them ([`Resolved::around`]). A path may have become a
+    /// link, or a library been created, since the folder was added. Turning
+    /// it off is never refused, and `around` is not read.
+    pub fn watch_change(&self, dir: &Named, delete_after_import: bool, around: &Resolved) -> Result<WatchFolder> {
         self.writable()?;
         let mut folders = self.watch_folders()?;
         let at = position(&folders, dir)?;
+        if delete_after_import {
+            let recorded = folders[at].dir.clone();
+            let others: Vec<WatchFolder> = (folders.iter().enumerate())
+                .filter(|(n, _)| *n != at)
+                .map(|(_, f)| f.clone())
+                .collect();
+            let as_recorded = Located::recorded(Path::new(&recorded));
+            for found in std::iter::once(&as_recorded).chain(&dir.found) {
+                self.refuse_overlap(&recorded, found, &others, around)?;
+            }
+        }
         folders[at].delete_after_import = delete_after_import;
         let folder = folders[at].clone();
         self.write_watch_folders(folders)?;
         Ok(folder)
+    }
+
+    /// Refused when the folder `dir`, said as `shown`, overlaps the data
+    /// directory, an external library's folder or one of `others`, each as
+    /// recorded or as `around` found it.
+    fn refuse_overlap(&self, shown: &str, dir: &Located, others: &[WatchFolder], around: &Resolved) -> Result<()> {
+        if dir.overlaps(&self.data_dir) {
+            return Err(Error::Rejected(
+                "the watched folder and the data directory must not contain one another".into(),
+            ));
+        }
+        for other in self.libraries() {
+            let Some(root) = &other.external_root else { continue };
+            if around.overlaps(dir, root) {
+                return Err(Error::Rejected(format!(
+                    "{shown} overlaps the folder of the external library {}",
+                    other.slug
+                )));
+            }
+        }
+        for other in others {
+            if around.overlaps(dir, &other.dir) {
+                return Err(Error::Rejected(format!("{shown} overlaps the watched folder {}", other.dir)));
+            }
+        }
+        Ok(())
     }
 
     fn write_watch_folders(&self, mut folders: Vec<WatchFolder>) -> Result<()> {

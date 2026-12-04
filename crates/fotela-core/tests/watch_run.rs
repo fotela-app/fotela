@@ -279,7 +279,7 @@ fn a_batch_planned_before_the_switch_was_turned_off_removes_nothing() {
     let left = writer
         .run(move |inst| {
             let left = list(&folder).len();
-            inst.watch_change(&Named::look(&dir), false)?;
+            inst.watch_change(&Named::look(&dir), false, &fotela_core::Resolved::default())?;
             Ok(left)
         })
         .unwrap();

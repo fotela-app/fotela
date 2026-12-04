@@ -298,7 +298,7 @@ fn a_folder_named_by_a_link_is_found_by_where_the_link_led_when_it_was_looked_at
     let (change, remove) = (named(&inst, &link), named(&inst, &link));
     // Looked at now, the link would lead nowhere.
     fs::remove_file(&link).unwrap();
-    let on = inst.watch_change(&change, true).unwrap();
+    let on = inst.watch_change(&change, true, &roots(&inst)).unwrap();
     assert_eq!((on.dir.as_str(), on.delete_after_import), (folder.dir.as_str(), true));
     assert_eq!(inst.watch_remove(&remove).unwrap().dir, folder.dir);
     assert!(inst.watch_folders().unwrap().is_empty());
@@ -335,7 +335,7 @@ fn turning_the_switch_changes_only_the_switch_and_keeps_what_was_seen() {
     };
     inst.watch_remember(&folder.dir, &[("a.jpg".into(), seen)]).unwrap();
 
-    let on = inst.watch_change(&named(&inst, &dir), true).unwrap();
+    let on = inst.watch_change(&named(&inst, &dir), true, &roots(&inst)).unwrap();
     assert_eq!(
         on,
         fotela_core::watch::WatchFolder {
@@ -346,9 +346,44 @@ fn turning_the_switch_changes_only_the_switch_and_keeps_what_was_seen() {
     assert_eq!(inst.watch_folders().unwrap(), vec![other.clone(), on]);
     assert_eq!(inst.watch_seen(&folder.dir).unwrap().len(), 1, "what was seen stays");
     // By the name recorded, as the page sends it.
-    let off = inst.watch_change(&named(&inst, &PathBuf::from(&folder.dir)), false).unwrap();
+    let off = inst
+        .watch_change(&named(&inst, &PathBuf::from(&folder.dir)), false, &roots(&inst))
+        .unwrap();
     assert_eq!(off, folder);
     assert_eq!(inst.watch_folders().unwrap(), vec![other, folder]);
+}
+
+/// `disk/pics/drop` watched without the delete switch while `mnt` was a
+/// folder of its own, and the external library `trips` over `mnt/pics`;
+/// `mnt` a link to `disk` since (a share mounted elsewhere): the watched
+/// folder lies inside the library's folder now.
+#[cfg(unix)]
+#[test]
+fn turning_deletion_on_for_a_folder_inside_an_external_library_is_refused_and_turning_it_off_never_is() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    let base = fs::canonicalize(sb.dir.path()).unwrap();
+    let (mnt, disk) = (base.join("mnt"), base.join("disk"));
+    fs::create_dir_all(mnt.join("pics")).unwrap();
+    fs::create_dir_all(disk.join("pics/drop")).unwrap();
+    let folder = fotela_core::ExternalFolder::check(&mnt.join("pics")).unwrap();
+    inst.create_external_library("trips", None, &folder, &roots(&inst)).unwrap();
+    let drop = disk.join("pics/drop");
+    let watched = inst.watch_add(&Named::look(&drop), "family", false, &roots(&inst)).unwrap();
+    fs::rename(&mnt, base.join("old")).unwrap();
+    std::os::unix::fs::symlink(&disk, &mnt).unwrap();
+    let before = fs::read(sb.data().join("watch.json")).unwrap();
+
+    for asked in [Named::look(&drop), named(&inst, &drop)] {
+        let why = rejected(inst.watch_change(&asked, true, &roots(&inst)));
+        assert_eq!(
+            why,
+            format!("{} overlaps the folder of the external library trips", watched.dir)
+        );
+    }
+    assert_eq!(fs::read(sb.data().join("watch.json")).unwrap(), before, "nothing written");
+    let off = inst.watch_change(&named(&inst, &drop), false, &Resolved::default()).unwrap();
+    assert_eq!(off, watched);
 }
 
 #[test]
@@ -360,7 +395,7 @@ fn changing_a_folder_that_is_not_watched_is_refused_and_writes_nothing() {
         .unwrap();
     let before = fs::read(sb.data().join("watch.json")).unwrap();
     let other = phone(&sb, "other");
-    let why = rejected(inst.watch_change(&named(&inst, &other), true));
+    let why = rejected(inst.watch_change(&named(&inst, &other), true, &roots(&inst)));
     assert_eq!(why, format!("{} is not a watched folder", other.display()));
     assert_eq!(inst.watch_folders().unwrap(), vec![watched]);
     assert_eq!(fs::read(sb.data().join("watch.json")).unwrap(), before);
@@ -380,7 +415,7 @@ fn a_read_only_instance_can_list_but_not_change() {
             .is_err()
     );
     assert!(ro.watch_remove(&named(&ro, &dir)).is_err());
-    assert!(ro.watch_change(&named(&ro, &dir), true).is_err());
+    assert!(ro.watch_change(&named(&ro, &dir), true, &roots(&ro)).is_err());
     assert_eq!(ro.watch_folders().unwrap(), vec![added]);
 }
 

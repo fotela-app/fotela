@@ -249,11 +249,24 @@ pub(crate) async fn change(
             return refusal;
         }
     }
-    let named = match among(&app, dir).await {
-        Ok(named) => named,
+    // Turning deletion on, the folder and what it must not overlap are
+    // looked at, off the writer; turning it off looks at nothing it need not.
+    let looked = if delete_after_import {
+        let around = match around(&app).await {
+            Ok(around) => around,
+            Err(failure) => return failure.into_response(),
+        };
+        tokio::task::spawn_blocking(move || (Named::look(&dir), around()))
+            .await
+            .map_err(|_| abandoned())
+    } else {
+        among(&app, dir).await.map(|named| (named, Resolved::default()))
+    };
+    let (named, around) = match looked {
+        Ok(looked) => looked,
         Err(failure) => return failure.into_response(),
     };
-    match commit(app, move |inst| inst.watch_change(&named, delete_after_import)).await {
+    match commit(app, move |inst| inst.watch_change(&named, delete_after_import, &around)).await {
         Ok(folder) => answer(StatusCode::OK, &folder),
         Err(refusal) => refusal.into_response(),
     }

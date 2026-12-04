@@ -82,6 +82,15 @@ impl Located {
         path.is_dir().then(|| Located::at(path))
     }
 
+    /// A folder by the path recorded for it, not looked at: compared by
+    /// path alone.
+    pub(crate) fn recorded(path: &Path) -> Located {
+        Located {
+            path: path.to_owned(),
+            ids: Vec::new(),
+        }
+    }
+
     /// `path`, already resolved.
     fn at(path: PathBuf) -> Located {
         let ids = identities(&path);
