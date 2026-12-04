@@ -15,6 +15,7 @@ mod interface;
 mod interim;
 mod libraries;
 mod login;
+mod maintenance;
 mod origin;
 mod range;
 mod serve;
@@ -1135,15 +1136,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                         issue.library, issue.kind, issue.subject, issue.detail
                     );
                 }
-                println!(
-                    "{} sidecars, {} originals ({} hashed), {} journal records: {} errors, {} warnings",
-                    report.sidecars,
-                    report.blobs,
-                    report.blobs_hashed,
-                    report.journal_records,
-                    report.errors.len(),
-                    report.warnings.len()
-                );
+                println!("{}", report.summary());
             });
             return Ok(report.ok());
         }

@@ -1140,6 +1140,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Administrator,
             post(crate::libraries::scan),
         ),
+        entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
         entry("POST", "/api/setup", Nothing, post(login::setup)),
         entry("POST", "/api/account/password", Session, post(login::change_password)),
         entry("GET", "/api/accounts", Administrator, get(admin::list)),
@@ -2437,7 +2438,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 76 * 4 + 76 * 3);
+        assert_eq!(cases, 77 * 4 + 77 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2523,7 +2524,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (21, 2));
+        assert_eq!((changes, for_devices), (22, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2650,6 +2651,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 76);
+        assert_eq!(listed.len(), 77);
     }
 }

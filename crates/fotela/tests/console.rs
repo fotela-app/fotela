@@ -520,6 +520,7 @@ fn a_change_while_a_job_runs_is_409_naming_the_job_and_writes_nothing() {
         remove(&server, &admin, &phone),
         create(&server, &admin, json!({ "slug": "pets" })),
         scan(&server, &admin, "shoebox", false),
+        server.post("/api/admin/verify", r#"{"full": false}"#, &cookie),
     ] {
         assert_eq!((reply.status, error_of(&reply).as_str()), (409, "a backup is running"));
     }

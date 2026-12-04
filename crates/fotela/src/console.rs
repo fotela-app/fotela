@@ -2,8 +2,9 @@
 //! (OpenSpec `admin-console`): the desk of long jobs, and the routes under
 //! `/api/admin/`. Every one is an `Administrator` entry of the route table.
 //!
-//! A long job (a backup, a scan) runs one at a time, server-wide: a second
-//! start while one runs is refused with a sentence naming the one that runs.
+//! A long job (a backup, a scan, a verify) runs one at a time, server-wide:
+//! a second start while one runs is refused with a sentence naming the one
+//! that runs.
 //! The desk keeps what runs, how far it has come, and how the last job of
 //! each kind ended. What a job does is its own module's; the desk only
 //! knows that it runs. A change to what `serve` built at startup (a watched
@@ -19,12 +20,16 @@ use fotela_protocol::{Mode, Timestamp};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+/// At most this many of what a job found are answered; its summary counts all.
+pub(crate) const MAX_FINDINGS: usize = 100;
+
 /// A long job an administrator starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Kind {
     Backup,
     /// Of an external library.
     Scan,
+    Verify,
 }
 
 impl Kind {
@@ -32,6 +37,7 @@ impl Kind {
         match self {
             Kind::Backup => "backup",
             Kind::Scan => "scan",
+            Kind::Verify => "verify",
         }
     }
 }
@@ -50,6 +56,7 @@ impl Running {
         let what = match self.kind {
             Kind::Backup => "a backup",
             Kind::Scan => "a scan",
+            Kind::Verify => "a verify",
         };
         match &self.library {
             Some(slug) => format!("{what} of {slug} is running"),

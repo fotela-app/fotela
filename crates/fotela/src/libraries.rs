@@ -20,7 +20,7 @@
 //! recovery reads what was written.
 
 use crate::auth::Identity;
-use crate::console::{Kind, Ticket};
+use crate::console::{Kind, MAX_FINDINGS, Ticket};
 use crate::interim::Peer;
 use crate::login::{bad_request, password_again};
 use crate::serve::{App, Failure, fail_stop, only_keys};
@@ -31,9 +31,6 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::{Error, ExternalFolder, Resolved, ScanOptions, ScanReport, Writer};
 use std::sync::Arc;
-
-/// At most this many files that could not be read are answered; the summary counts all.
-const MAX_FINDINGS: usize = 100;
 
 fn abandoned() -> Response {
     Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response()

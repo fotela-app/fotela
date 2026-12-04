@@ -60,6 +60,19 @@ impl VerifyReport {
     pub fn ok(&self) -> bool {
         self.errors.is_empty()
     }
+
+    /// What was looked at and what was found, in the words `fotela verify` ends with.
+    pub fn summary(&self) -> String {
+        format!(
+            "{} sidecars, {} originals ({} hashed), {} journal records: {} errors, {} warnings",
+            self.sidecars,
+            self.blobs,
+            self.blobs_hashed,
+            self.journal_records,
+            self.errors.len(),
+            self.warnings.len()
+        )
+    }
 }
 
 /// What the journal pass learned.
@@ -561,6 +574,7 @@ impl VerifyRun {
     /// reached, then each file's size), and every original to hash. What is
     /// wrong is kept for [`VerifyRun::finish`]. Whether a part is left.
     pub fn read(&mut self) -> bool {
+        crate::failpoint::hit("verify.part");
         let (mut blobs, mut bytes) = (0, 0u64);
         while blobs < PART_BLOBS && bytes < PART_BYTES {
             let (l, b) = self.at;
