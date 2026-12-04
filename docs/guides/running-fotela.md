@@ -1,7 +1,7 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs]
 ---
 

@@ -19,7 +19,7 @@ pub(crate) enum LockMode {
 }
 
 impl LockMode {
-    fn text(self) -> &'static str {
+    pub(crate) fn text(self) -> &'static str {
         match self {
             LockMode::Flock => "flock",
             LockMode::Lease => "lease",

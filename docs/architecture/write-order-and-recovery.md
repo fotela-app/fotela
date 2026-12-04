@@ -1,7 +1,7 @@
 ---
 title: Write order and crash recovery
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-04
 applies_to: [crates/fotela-core/src/instance.rs, crates/fotela-core/src/import.rs, crates/fotela-core/src/ops.rs, crates/fotela-core/src/rebuild.rs, crates/fotela/tests/crash.rs]
 ---
 

@@ -69,7 +69,7 @@ pub(crate) struct BackupDesk {
     /// Held by whoever purges for a whole run, and by a backup for all of it.
     pub(crate) purging: Arc<tokio::sync::Mutex<()>>,
     /// What restic is, for a person; `None` when this build came without.
-    tool: Option<String>,
+    pub(crate) tool: Option<String>,
     /// Where restic is looked for, when not beside the executable.
     pub(crate) tool_dir: Option<PathBuf>,
     /// The server's libraries, for the slugs of the external ones.

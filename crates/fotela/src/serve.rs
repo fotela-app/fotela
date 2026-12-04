@@ -140,6 +140,8 @@ pub(crate) struct App {
     pub(crate) backup: Arc<crate::backup::BackupDesk>,
     /// The one long job that runs, and how the last of each kind ended.
     pub(crate) jobs: Arc<crate::console::Jobs>,
+    /// What the server knew once it was listening, for `GET /api/admin/server`.
+    pub(crate) started: crate::console::Started,
     /// The uploads being received now.
     pub(crate) receiving: upload::Receiving,
     /// What each route needs: the first halves of [`table`].
@@ -1135,6 +1137,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("GET", "/api/backup", Administrator, get(crate::backup::status)),
         entry("POST", "/api/backup/start", Administrator, post(crate::backup::start_route)),
         entry("POST", "/api/backup/folder", Administrator, post(crate::backup::folder_route)),
+        entry("GET", "/api/admin/server", Administrator, get(crate::console::server)),
         entry("GET", "/api/admin/jobs", Administrator, get(crate::console::jobs)),
         entry("POST", "/api/setup", Nothing, post(login::setup)),
         entry("POST", "/api/account/password", Session, post(login::change_password)),
@@ -1257,10 +1260,13 @@ fn router(app: Arc<App>) -> Router {
 pub struct Options {
     /// Address and port to listen on; port 0 picks a free one.
     pub listen: SocketAddr,
+    pub listen_from: crate::console::Source,
     /// The names the server is reached by, besides the loopback ones.
     pub origins: Vec<Origin>,
+    pub origins_from: crate::console::Source,
     /// Reverse proxies whose forwarded client address is believed.
     pub trusted_proxies: Vec<IpAddr>,
+    pub trust_proxy_from: crate::console::Source,
     /// A request without a session is the administrator.
     pub no_login: bool,
     /// The account document as read at start.
@@ -1361,8 +1367,11 @@ async fn empty_one(writer: &Writer, slug: &str, retention_s: u64) -> Result<Opti
 pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcement)) -> std::io::Result<()> {
     let Options {
         listen,
+        listen_from,
         origins,
+        origins_from,
         trusted_proxies,
+        trust_proxy_from,
         no_login,
         accounts,
         empty_trash,
@@ -1381,6 +1390,12 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     let viewer = Viewer::beside(&instance).map_err(std::io::Error::other)?;
     let uploads = instance.upload_desk();
     let lease = instance.lease();
+    let (data_dir, mode, lock) = (
+        instance.data_dir().display().to_string(),
+        instance.mode(),
+        instance.lock_mode(),
+    );
+    let recovery = instance.recovery_notes().to_vec();
     let jobs = Arc::new(crate::console::Jobs::default());
     let (backup, backup_target) =
         crate::backup::BackupDesk::new(&instance, libraries.clone(), jobs.clone(), backup_tool, backup_tool_dir);
@@ -1437,6 +1452,25 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             listen: bound.to_string(),
             origins: origins.iter().map(|o| o.text.clone()).collect(),
         };
+        let started = crate::console::Started {
+            data_dir,
+            mode,
+            lock,
+            listen: crate::console::Given {
+                value: bound.to_string(),
+                from: listen_from,
+            },
+            origins: crate::console::Given {
+                value: origins.iter().map(|o| o.text.clone()).collect(),
+                from: origins_from,
+            },
+            trust_proxy: crate::console::Given {
+                value: trusted_proxies.iter().map(IpAddr::to_string).collect(),
+                from: trust_proxy_from,
+            },
+            empty_trash,
+            recovery,
+        };
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
         let app = Arc::new(App {
             viewer,
@@ -1453,6 +1487,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             libraries,
             backup,
             jobs,
+            started,
             receiving: upload::Receiving::new(),
             routes: routes(),
             feed_view: fotela_core::feed_view(),
@@ -1740,6 +1775,25 @@ pub(crate) mod tests {
                 libraries,
                 backup,
                 jobs,
+                started: crate::console::Started {
+                    data_dir: data.display().to_string(),
+                    mode: fotela_protocol::Mode::Plain,
+                    lock: "flock",
+                    listen: crate::console::Given {
+                        value: format!("127.0.0.1:{port}"),
+                        from: crate::console::Source::Flag,
+                    },
+                    origins: crate::console::Given {
+                        value: Vec::new(),
+                        from: crate::console::Source::Default,
+                    },
+                    trust_proxy: crate::console::Given {
+                        value: Vec::new(),
+                        from: crate::console::Source::Default,
+                    },
+                    empty_trash: false,
+                    recovery: Vec::new(),
+                },
                 receiving: upload::Receiving::new(),
                 routes: routes(),
                 feed_view: String::from("test"),
@@ -2376,7 +2430,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 70 * 4 + 70 * 3);
+        assert_eq!(cases, 71 * 4 + 71 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2589,6 +2643,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 70);
+        assert_eq!(listed.len(), 71);
     }
 }

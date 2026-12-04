@@ -78,6 +78,22 @@ pub struct Thumb {
     pub provisional: bool,
 }
 
+/// What `fotela status` says of a library, as far as the index knows it: all
+/// but the count of journal segments. `journal_seq` is the last record the
+/// index has applied, which is the journal's last once the writer committed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LibraryCounts {
+    pub slug: String,
+    pub library_id: String,
+    pub name: String,
+    pub assets: u64,
+    pub trashed: u64,
+    pub blobs: u64,
+    pub bytes: u64,
+    pub albums: u64,
+    pub journal_seq: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LibrarySummary {
     pub slug: String,
@@ -422,6 +438,28 @@ impl Viewer {
                 dated,
                 undated,
                 trashed,
+            });
+        }
+        Ok(out)
+    }
+
+    /// What `fotela status` says of each library, from the index alone (see [`LibraryCounts`]).
+    pub fn library_counts(&self) -> Result<Vec<LibraryCounts>> {
+        let libraries = self.libraries.read().unwrap().clone();
+        let ix = self.index.lock().unwrap();
+        let mut out = Vec::new();
+        for lib in &libraries {
+            let counts = index::counts(ix.conn(), &lib.library_id)?;
+            out.push(LibraryCounts {
+                slug: lib.slug.to_string(),
+                library_id: lib.library_id.to_string(),
+                name: lib.name.clone(),
+                assets: counts.assets,
+                trashed: counts.trashed,
+                blobs: counts.blobs,
+                bytes: counts.bytes,
+                albums: counts.albums,
+                journal_seq: counts.applied_seq,
             });
         }
         Ok(out)

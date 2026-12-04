@@ -448,6 +448,21 @@ impl Instance {
         &self.libraries
     }
 
+    /// The data directory, as it was given when this instance was opened.
+    pub fn data_dir(&self) -> &Path {
+        &self.root
+    }
+
+    /// Plain or encrypted, as `init` chose.
+    pub fn mode(&self) -> fotela_protocol::Mode {
+        self.doc.mode
+    }
+
+    /// How the data directory is held: `flock`, `lease` or `none` (§29).
+    pub fn lock_mode(&self) -> &'static str {
+        self._lock.mode().text()
+    }
+
     /// The tunable values this instance was opened with.
     pub fn tuning(&self) -> &crate::Tuning {
         &self.env.tuning

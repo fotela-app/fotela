@@ -1300,9 +1300,19 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     println!("Trash older than 30 days is emptied every day");
                 }
             }
+            let given = |flag: bool| {
+                if flag {
+                    console::Source::Flag
+                } else {
+                    console::Source::Default
+                }
+            };
             let options = serve::Options {
                 listen,
+                listen_from: given(listen_given || port.is_some()),
+                origins_from: given(!origins.is_empty()),
                 origins,
+                trust_proxy_from: given(!trust_proxy.is_empty()),
                 trusted_proxies: trust_proxy,
                 no_login,
                 accounts,

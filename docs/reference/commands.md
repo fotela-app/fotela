@@ -1,7 +1,7 @@
 ---
 title: Commands (P0)
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-04
 applies_to: [crates/fotela/src/main.rs]
 ---
 

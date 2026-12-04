@@ -8,12 +8,12 @@
 //! each kind ended. What a job does is its own module's; the desk only
 //! knows that it runs.
 
-use crate::serve::App;
+use crate::serve::{App, Failure, blocking};
 use axum::Json;
 use axum::extract::State;
-use axum::http::header;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use fotela_protocol::Timestamp;
+use fotela_protocol::{Mode, Timestamp};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -179,6 +179,93 @@ impl Drop for Ticket {
             self.jobs.end(false, "the job was abandoned".into());
         }
     }
+}
+
+/// Where a listening setting came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// `--port`, `--listen`, `--origin` or `--trust-proxy`.
+    Flag,
+    /// Nothing said it: the built-in value.
+    Default,
+}
+
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Source::Flag => "flag",
+            Source::Default => "default",
+        }
+    }
+}
+
+/// A setting and where it came from.
+pub(crate) struct Given<T> {
+    pub(crate) value: T,
+    pub(crate) from: Source,
+}
+
+impl<T: serde::Serialize> Given<T> {
+    fn answer(&self) -> serde_json::Value {
+        serde_json::json!({ "value": self.value, "from": self.from.name() })
+    }
+}
+
+/// What `GET /api/admin/server` says that `serve` knew once it was listening
+/// and that does not change while it runs.
+pub(crate) struct Started {
+    pub(crate) data_dir: String,
+    pub(crate) mode: Mode,
+    /// `flock`, `lease` or `none`.
+    pub(crate) lock: &'static str,
+    /// The address bound, with its real port.
+    pub(crate) listen: Given<String>,
+    /// The `--origin` values, besides the loopback ones every server has.
+    pub(crate) origins: Given<Vec<String>>,
+    pub(crate) trust_proxy: Given<Vec<String>>,
+    pub(crate) empty_trash: bool,
+    /// What recovery did while opening, as printed at startup.
+    pub(crate) recovery: Vec<String>,
+}
+
+/// `GET /api/admin/server`: the server's state, from what `serve` holds. It
+/// opens nothing again; the counts come from the index through the viewer.
+/// It holds no password, hash or token.
+pub(crate) async fn server(State(app): State<Arc<App>>) -> Result<Response, Failure> {
+    let libraries = blocking(&app, |v| v.library_counts()).await?;
+    // Found once and kept: under `--json` nothing has asked yet.
+    let (heif, raw, video) = tokio::task::spawn_blocking(|| {
+        (
+            fotela_core::heif_decoder(),
+            fotela_core::raw_helper(),
+            fotela_core::video_decoder(),
+        )
+    })
+    .await
+    .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()))?;
+    let login = if app.auth.no_login() {
+        "off"
+    } else if app.auth.accounts().accounts.is_empty() {
+        "none"
+    } else {
+        "accounts"
+    };
+    let s = &app.started;
+    let body = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "data_dir": s.data_dir,
+        "mode": s.mode,
+        "lock": s.lock,
+        "listen": s.listen.answer(),
+        "origins": s.origins.answer(),
+        "trust_proxy": s.trust_proxy.answer(),
+        "login": login,
+        "helpers": { "heif": heif, "raw": raw, "video": video, "backup": app.backup.tool },
+        "empty_trash": s.empty_trash,
+        "recovery": s.recovery,
+        "libraries": libraries,
+    });
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }
 
 /// `GET /api/admin/jobs`

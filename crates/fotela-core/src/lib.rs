@@ -53,8 +53,8 @@ pub use repair::AdoptReport;
 pub use scan::{ORIGINAL_MISSING, ScanOptions, ScanReport};
 pub use verify::{Issue, VerifyOptions, VerifyReport};
 pub use view::{
-    AlbumSummary, Collection, HashReport, LibrarySummary, MAX_PAGE, Original, Shown, TagSummary, Thumb, ThumbSize, TimelineItem,
-    TimelinePage, Viewer, heif_decoder, raw_helper, video_decoder,
+    AlbumSummary, Collection, HashReport, LibraryCounts, LibrarySummary, MAX_PAGE, Original, Shown, TagSummary, Thumb, ThumbSize,
+    TimelineItem, TimelinePage, Viewer, heif_decoder, raw_helper, video_decoder,
 };
 pub use writer::Writer;
 
