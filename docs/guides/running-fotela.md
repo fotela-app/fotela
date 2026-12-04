@@ -21,7 +21,7 @@ target/release/fotela library create trips --external ~/Pictures/Trips   # an ex
 target/release/fotela scan --library trips [--full] [--accept-empty]     # index it; again after the folder changed (while `serve` runs, POST /api/admin/libraries/trips/scan {"full", "accept_empty"?})
 target/release/fotela watch add ~/PhoneSync --library family [--delete-after-import]   # a watched folder; also `watch list`, `watch remove <dir>`; only while no server runs (while `serve` runs, an administrator's POST /api/admin/watch does it)
 target/release/fotela watch run [--once]   # import what appears there, without the web server (`serve` does the same while it runs)
-target/release/fotela verify --full   # also `rebuild`, `repair [--adopt-orphans]`, `status`; `debug routes` prints every route and what it needs
+target/release/fotela verify --full   # while `serve` runs, an administrator's POST /api/admin/verify {"full": true} does it; also `rebuild`, `repair [--adopt-orphans]`, `status`; `debug routes` prints every route and what it needs
 target/release/fotela backup set <dir> [--external] [--password-stdin]   # where backups go (an existing folder, empty or already holding this data directory's backup); also `backup unset|push [--accept-gone]|status`; only while no server runs (the page has a button)
 target/release/fotela backup list|verify [--full]|prune [--apply] --from <dir>   # the backup folder alone, also while a server runs; `backup restore --from <dir> <new-data-dir> [--at ID] [--external-to DIR] [--full]`
 target/release/fotela serve [--no-login] # http://127.0.0.1:8470 (`--port N` for another); the only process using the data directory while it runs; --no-login lets anyone on this computer in as the administrator for that run
@@ -31,7 +31,7 @@ echo 'the password' | target/release/fotela account create anna --admin [--name 
 target/release/fotela takeout <takeout-dir> --library family [--apply]   # fill missing metadata from Takeout sidecars
 target/release/fotela time-zone America/New_York --library family [--from D --to D] [--apply]
 target/release/fotela reextract --library family [--apply]   # rewrite sidecars written by an older metadata extractor
-target/release/fotela trash add <asset-id>... --library family   # also `trash list`, `trash empty [--older-than 30d] [--apply]`; `fotela restore <asset-id>... --library family` takes assets out of the trash; `serve --empty-trash` empties daily what is 30 days old (never without the flag), and an administrator can have it emptied on the page; neither while a backup folder is set up and its newest backup is not complete
+target/release/fotela trash add <asset-id>... --library family   # also `trash list`, `trash empty [--older-than 30d] [--apply]`; `fotela restore <asset-id>... --library family` takes assets out of the trash; `serve --empty-trash` empties daily what is 30 days old (never without the flag), and an administrator can have it emptied on the page (POST /api/admin/trash/empty); neither while a backup folder is set up and its newest backup is not complete
 target/release/fotela merge <picture-id> <video-id> --library family [--apply]   # one asset out of a picture and its video
 target/release/fotela repair --pair-live-photos [--apply]    # merge Live Photo halves imported apart, by Apple's content identifier
 ```
