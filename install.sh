@@ -14,6 +14,11 @@
 #                       http://nas.local:8470; fotela then listens on every address
 #                       of this computer and needs an account, asked for here
 #   --port <n>          the port (default: 8470)
+#
+#   Where fotela listens is kept in the data directory (config.toml), where its
+#   page changes it too: --origin and --port change it, and a run without them
+#   leaves it as it is.
+#
 #   --archive <file>    install from a release archive already downloaded
 #   --uninstall         stop and remove fotela; the data directory is kept
 #
@@ -22,8 +27,9 @@
 # ~/.local/share/fotela and a link at ~/.local/bin/fotela; makes the data
 # directory and its first library if there is none; and starts `fotela serve`
 # as a service of this user (systemd on Linux, launchd on macOS) at
-# http://127.0.0.1:8470. Run it again to upgrade: the options given last time
-# are kept. Nothing is installed for other users and nothing needs root.
+# http://127.0.0.1:8470. Run it again to upgrade: the data directory and where
+# fotela listens stay as they are. Nothing is installed for other users and
+# nothing needs root.
 #
 # FOTELA_DOWNLOAD_URL replaces https://github.com/fotela-app/fotela/releases
 # (a mirror, or a test).
@@ -83,7 +89,9 @@ detect_platform() {
 load_config() {
   OLD_DATA='' OLD_ORIGINS='' OLD_PORT=''
   [ -f "$CONFIG" ] || return 0
-  # Written by write_config: three lines, KEY=value, nothing to evaluate.
+  # Written by write_config: KEY=value lines, nothing to evaluate. origins=
+  # and port= only by an install.sh that put them in the service's command
+  # line, before fotela kept them in the data directory.
   OLD_DATA=$(sed -n 's/^data=//p' "$CONFIG")
   OLD_ORIGINS=$(sed -n 's/^origins=//p' "$CONFIG")
   OLD_PORT=$(sed -n 's/^port=//p' "$CONFIG")
@@ -91,7 +99,7 @@ load_config() {
 
 write_config() {
   mkdir -p "$CONFIG_DIR"
-  printf 'data=%s\norigins=%s\nport=%s\n' "$DATA" "$ORIGINS" "$PORT" >"$CONFIG.part"
+  printf 'data=%s\n' "$DATA" >"$CONFIG.part"
   mv "$CONFIG.part" "$CONFIG"
 }
 
@@ -151,27 +159,77 @@ has_systemd() {
   command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
 }
 
+# Stop the service, and wait until it has let go of the data directory: a
+# command that reads it, with the fotela given, is refused until then.
 service_stop() {
   case $OS in
     linux) if has_systemd; then systemctl --user stop fotela.service 2>/dev/null || true; fi ;;
     macos) launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true ;;
   esac
-  # Until it has let go of the data directory.
+  [ -n "$DATA" ] && [ -f "$DATA/instance.json" ] && [ -x "$1" ] || return 0
   i=0
-  while [ $i -lt 20 ] && curl -fs -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; do
+  while [ $i -lt 20 ] && ! FOTELA_DATA=$DATA "$1" status >/dev/null 2>&1; do
     sleep 0.5
     i=$((i + 1))
   done
 }
 
-# The words after `fotela serve`, one per line.
-serve_args() {
-  if [ -z "$ORIGINS" ]; then
-    [ "$PORT" = 8470 ] || printf '%s\n' --port "$PORT"
-    return 0
+# --- where it listens ----------------------------------------------------------------
+
+# One key of `fotela listen show --json` in $SHOWN: a string, or the strings
+# of a list one per line. None of them holds a quote or a backslash.
+shown() {
+  printf '%s\n' "$SHOWN" | sed -n \
+    -e "/^  \"$1\": \\[\$/,/^  \\]/s/^    \"\\(.*\\)\",\\{0,1\\}\$/\\1/p" \
+    -e "s/^  \"$1\": \"\\(.*\\)\",\\{0,1\\}\$/\\1/p"
+}
+
+# Where `fotela serve` is reached from this computer when it listens on $1,
+# as `fotela listen show` says it.
+url_of() {
+  case ${1%:*} in
+    0.0.0.0 | 127.*) printf 'http://127.0.0.1:%s\n' "${1##*:}" ;;
+    '[::]' | '[::1]') printf 'http://[::1]:%s\n' "${1##*:}" ;;
+    *) printf 'http://%s\n' "$1" ;;
+  esac
+}
+
+# Decide where fotela listens from now on: LISTEN, ORIGINS, PROXIES, URL, and
+# SAVE=yes when that is to be saved. What is saved stays, unless this run
+# gives --port or --origin, which change the port and the names and keep the
+# rest. An install.sh before fotela kept the setting put it in the service's
+# command line and in install.conf: that is carried over once.
+listening() {
+  listen=127.0.0.1:8470 origins='' PROXIES='' SAVE=no
+  if [ -f "$DATA/instance.json" ]; then
+    SHOWN=$(FOTELA_DATA=$DATA "$NEW/fotela" listen show --json 2>&1) || die "$SHOWN"
+    listen=$(shown listen)
+    origins=$(shown origins | tr '\n' ' ')
+    PROXIES=$(shown trust_proxy | tr '\n' ' ')
   fi
-  printf '%s\n' --listen "0.0.0.0:$PORT"
-  for o in $ORIGINS; do printf '%s\n' --origin "$o"; done
+  if [ -n "$OLD_PORT" ]; then
+    if [ -n "$OLD_ORIGINS" ]; then listen=0.0.0.0:$OLD_PORT; else listen=127.0.0.1:$OLD_PORT; fi
+    origins=$OLD_ORIGINS
+    [ "$listen" = 127.0.0.1:8470 ] || SAVE=yes
+  fi
+  if [ "$PORT_GIVEN" = yes ] || [ "$ORIGINS_GIVEN" = yes ]; then SAVE=yes; fi
+  [ "$ORIGINS_GIVEN" = yes ] || ORIGINS=${origins% }
+  PORT=${PORT:-${listen##*:}}
+  host=${listen%:*}
+  # Names for other devices: every address, unless one was chosen.
+  if [ -n "$ORIGINS" ]; then case $host in 127.* | '[::1]') host=0.0.0.0 ;; esac; fi
+  LISTEN=$host:$PORT
+  URL=$(url_of "$LISTEN")
+}
+
+# `fotela listen set` with what listening decided, once there is an account
+# when one is needed.
+save_listening() {
+  [ "$SAVE" = yes ] || return 0
+  set -- listen set --listen "$LISTEN"
+  for o in $ORIGINS; do set -- "$@" --origin "$o"; done
+  for p in $PROXIES; do set -- "$@" --trust-proxy "$p"; done
+  said=$(FOTELA_DATA=$DATA "$APP/fotela" "$@" 2>&1) || die "where fotela listens was not saved: $said"
 }
 
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
@@ -187,9 +245,7 @@ write_service() {
         say ""
         say "[Service]"
         say "Environment=\"FOTELA_DATA=$DATA\""
-        printf 'ExecStart="%s" serve' "$APP/fotela"
-        serve_args | while read -r a; do printf ' "%s"' "$a"; done
-        say ""
+        say "ExecStart=\"$APP/fotela\" serve"
         say "Restart=on-failure"
         say "RestartSec=5"
         say ""
@@ -207,7 +263,6 @@ write_service() {
         say "  <key>Label</key><string>$LABEL</string>"
         say '  <key>ProgramArguments</key><array>'
         say "    <string>$(xml "$APP/fotela")</string><string>serve</string>"
-        serve_args | while read -r a; do say "    <string>$(xml "$a")</string>"; done
         say '  </array>'
         say "  <key>EnvironmentVariables</key><dict><key>FOTELA_DATA</key><string>$(xml "$DATA")</string></dict>"
         say '  <key>RunAtLoad</key><true/>'
@@ -254,13 +309,13 @@ restart_if_stopped() {
 wait_until_serving() {
   i=0
   while [ $i -lt 30 ]; do
-    if curl -fs -o /dev/null "http://127.0.0.1:$PORT/"; then return 0; fi
+    if curl -fs -o /dev/null "$URL/"; then return 0; fi
     sleep 1
     i=$((i + 1))
   done
   case $OS in
-    linux) die "fotela did not answer on port $PORT; see: journalctl --user -u fotela" ;;
-    macos) die "fotela did not answer on port $PORT; see $LOG" ;;
+    linux) die "fotela did not answer at $URL; see: journalctl --user -u fotela" ;;
+    macos) die "fotela did not answer at $URL; see $LOG" ;;
   esac
 }
 
@@ -320,8 +375,6 @@ install() {
   DATA=${DATA:-${OLD_DATA:-${FOTELA_DATA:-$HOME/fotela-data}}}
   case $DATA in /*) ;; *) DATA=$(pwd)/$DATA ;; esac
   case $DATA/ in "$APP"/*) die "the data directory cannot be inside $APP, which an upgrade replaces" ;; esac
-  [ "$ORIGINS_GIVEN" = yes ] || ORIGINS=$OLD_ORIGINS
-  PORT=${PORT:-${OLD_PORT:-8470}}
   if [ -e "$APP" ] && ! app_is_ours; then
     die "$APP is in the way and is not a fotela this script installed; move it away first"
   fi
@@ -345,10 +398,11 @@ install() {
 
   # The data directory is used by one process at a time: stop the service
   # before the folder is replaced and the data directory is touched.
-  service_stop
+  service_stop "$NEW/fotela"
   STOPPED=yes
-  if curl -fs -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; then
-    die "another program answers on port $PORT; stop it, or choose another port with --port"
+  listening
+  if curl -fs -o /dev/null "$URL/" 2>/dev/null; then
+    die "another program answers at $URL; stop it, or choose another port with --port"
   fi
   rm -rf "$WORK/previous"
   if [ -e "$APP" ]; then mv "$APP" "$WORK/previous"; fi
@@ -358,6 +412,7 @@ install() {
 
   prepare_data
   first_account
+  save_listening
   if has_account; then ACCOUNT=yes; else ACCOUNT=no; fi
   write_config
   write_service
@@ -366,8 +421,9 @@ install() {
   wait_until_serving
 
   say ""
-  say "fotela $NEW_VERSION is running at http://127.0.0.1:$PORT"
+  say "fotela $NEW_VERSION is running at $URL"
   for o in $ORIGINS; do say "  and at $o"; done
+  say "Where it listens is changed on its page (Settings, Server), or here with --port and --origin."
   [ "$ACCOUNT" = yes ] || say "Open it to make the first account."
   say "Photos are kept in $DATA. The program is $LINK."
   case :$PATH: in *:"$BIN_DIR":*) ;; *) say "Add $BIN_DIR to your PATH to type fotela." ;; esac
@@ -380,8 +436,8 @@ install() {
 
 uninstall() {
   load_config
-  PORT=${OLD_PORT:-8470}
-  service_stop
+  DATA=$OLD_DATA
+  service_stop "$APP/fotela"
   case $OS in
     linux)
       if [ -f "$UNIT" ]; then
@@ -404,7 +460,7 @@ uninstall() {
 }
 
 main() {
-  VERSION='' DATA='' LIBRARY=photos ORIGINS='' ORIGINS_GIVEN=no PORT='' ARCHIVE='' ACTION=install
+  VERSION='' DATA='' LIBRARY=photos ORIGINS='' ORIGINS_GIVEN=no PORT='' PORT_GIVEN=no ARCHIVE='' ACTION=install
   while [ $# -gt 0 ]; do
     case $1 in
       --version) [ $# -ge 2 ] || die "--version needs a value"; VERSION=${2#v}; shift 2 ;;
@@ -416,7 +472,7 @@ main() {
         ORIGINS=${ORIGINS:+$ORIGINS }$2 ORIGINS_GIVEN=yes; shift 2 ;;
       --port)
         case ${2:-} in '' | *[!0-9]*) die "--port needs a number" ;; esac
-        PORT=$2; shift 2 ;;
+        PORT=$2 PORT_GIVEN=yes; shift 2 ;;
       --archive) [ $# -ge 2 ] || die "--archive needs a value"; ARCHIVE=$2; shift 2 ;;
       --uninstall) ACTION=uninstall; shift ;;
       -h | --help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" 2>/dev/null || say "see https://github.com/fotela-app/fotela"; exit 0 ;;
