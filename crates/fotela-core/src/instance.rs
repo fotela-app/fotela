@@ -7,9 +7,7 @@ use crate::{Env, Error, Result, io_err};
 use fotela_index::{self as index, Index};
 use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, LibraryId, Mode, Slug};
 use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_path, read_epoch, record_epoch};
-use fotela_store::{
-    BlobStore, DocScope, Durability, ExternalStore, Fence, FsFamily, FsKind, MetaStore, RealOps, Stores, fs_kind,
-};
+use fotela_store::{BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, MetaStore, RealOps, Stores, fs_kind};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
@@ -486,14 +484,6 @@ impl Instance {
     }
     pub(crate) fn meta(&self) -> &dyn MetaStore {
         &self.store
-    }
-    /// The store over the folder of an external library; `None` for a
-    /// library whose originals are in the data directory. Only `scan`, the
-    /// importer of an external library, and `verify` (to tell an unreachable
-    /// folder from missing files) have a use for it: everything else learns
-    /// what a library can do from `blobs().capabilities(lib)`.
-    pub(crate) fn external(&self, lib: &LibraryId) -> Option<&ExternalStore> {
-        self.store.external(lib)
     }
     pub(crate) fn index(&self) -> &Index {
         self.index.as_ref().expect("a writable instance always has an index")

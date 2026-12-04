@@ -294,3 +294,31 @@ fn an_index_that_disagrees_with_the_truth_files() {
     let (quick, full) = verify(&sb);
     assert!(quick.ok() && full.ok() && full.warnings.is_empty(), "{full:#?}");
 }
+
+#[test]
+fn an_original_purged_while_a_full_verify_reads_is_no_finding_and_one_damaged_meanwhile_is() {
+    let sb = healthy();
+    let inst = sb.open();
+    let trashed = sb.asset_ids()[0].clone();
+    fotela_core::trash::trash(&inst, "family", &[trashed], "user:test").unwrap();
+    let before = sb.originals();
+    let mut run = inst.verify_begin(None, FULL).unwrap();
+    while run.step(&inst).unwrap() {}
+
+    // Between the steps on the writer and the reading off it.
+    let emptied = fotela_core::trash::empty(&inst, "family", 0, "trash").unwrap().unwrap();
+    assert_eq!(emptied.purged, 1);
+    let after = sb.originals();
+    assert!(after.len() < before.len(), "its originals are gone");
+    let damaged = sb.data().join("originals/family").join(&after[0]);
+    let mut bytes = fs::read(&damaged).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    fs::write(&damaged, bytes).unwrap();
+
+    while run.read() {}
+    let report = run.finish(&inst).unwrap();
+    let found: Vec<(&str, &str)> = (report.errors.iter()).map(|e| (e.kind, e.subject.as_str())).collect();
+    assert_eq!(found, [("hash-mismatch", format!("p:{}", after[0]).as_str())], "{report:#?}");
+    assert!(report.warnings.is_empty(), "{report:#?}");
+}

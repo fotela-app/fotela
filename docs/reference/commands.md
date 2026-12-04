@@ -79,6 +79,8 @@ When `index-behind`, `index-stale`, `interrupted-import`, `interrupted-merge` or
 
 How the sample works: each original falls, by its hash, on a fixed day out of 100 days. So running the default `verify` once a day covers the whole library once every 100 days.
 
+**In steps** (`fotela-core/src/verify.rs`, OpenSpec `admin-console` D7). A verify is a `VerifyRun`, so that `serve` runs it as a job beside its writes (`POST /api/admin/verify`, [serve](../architecture/serve.md)); `fotela verify` runs the same steps in one thread, so the two find the same things. `Instance::verify_begin` reads the account document; one `step` per library checks, in one go, what must be consistent: the journal, the sidecars, a plain library's originals by size, the orphans and the index counts. `read` then looks at originals apart from the instance, a part at a time: an external library's folder (whether it can be reached, then each file's size) and every original to hash (originals never change once written, so reading them while others write is safe). `finish` reports what `read` found only for an original its sidecar still lists, so an original purged in the meantime is not a finding, and then compares the index with a rebuild. In `serve` the steps and `finish` are writer jobs and `read` is not, so a hash of a large library, or a share that hangs, holds up the job and not the writes.
+
 ### 8.2 The rebuild algorithm
 
 1. Create `index.db.rebuild` under `db/`, and create the tables.

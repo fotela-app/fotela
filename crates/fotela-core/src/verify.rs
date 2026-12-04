@@ -1,15 +1,33 @@
 //! `verify` (design doc §8.1): compare what is on disk with what should be.
 //! Strictly read-only.
+//!
+//! A verify is a [`VerifyRun`] in steps (OpenSpec `admin-console`, D7), so
+//! that a server runs it as a job beside its writes: [`Instance::verify_begin`]
+//! and one [`VerifyRun::step`] per library run on the writer thread (the
+//! sidecars, the journal, the index counts, a plain library's originals by
+//! size, the orphans: what must be read in one go to be consistent);
+//! [`VerifyRun::read`] looks at the originals that need it apart from the
+//! instance (an external library's folder, and every original that is
+//! hashed: originals never change once written); [`VerifyRun::finish`], on
+//! the writer again, reports what reading found only for an original its
+//! sidecar still lists, so that one purged meanwhile is not a finding, and
+//! compares the index with a rebuild. `fotela verify` runs the same steps in
+//! one thread: there is one verify.
 
 use crate::accounts::ACCOUNTS_SHOWN;
 use crate::rebuild::{self, PurgeFiles};
 use crate::{Error, Instance, Result};
 use fotela_index::{self as index, Index};
 use fotela_protocol::journal::{JOURNAL_VERSION, parse_segment_file_name};
-use fotela_protocol::{ContentHash, LibraryDoc, Locator, Record, SegmentHeader, SidecarFile};
-use fotela_store::DocScope;
+use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Record, SegmentHeader, SidecarFile, SidecarKey};
+use fotela_store::{BlobStore, DocScope, Durability, Stores};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+
+/// Originals looked at in one [`VerifyRun::read`] at most ...
+const PART_BLOBS: usize = 64;
+/// ... or about this many bytes of them hashed.
+const PART_BYTES: u64 = 256 << 20;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VerifyOptions {
@@ -58,73 +76,125 @@ struct Sink<'a> {
 
 impl Sink<'_> {
     fn error(&mut self, kind: &'static str, subject: impl ToString, detail: impl Into<String>) {
-        self.report.errors.push(Issue {
-            library: self.library.clone(),
-            kind,
-            subject: subject.to_string(),
-            detail: detail.into(),
-        });
+        self.report.errors.push(issue(&self.library, kind, subject, detail));
     }
     fn warning(&mut self, kind: &'static str, subject: impl ToString, detail: impl Into<String>) {
-        self.report.warnings.push(Issue {
-            library: self.library.clone(),
-            kind,
-            subject: subject.to_string(),
-            detail: detail.into(),
-        });
+        self.report.warnings.push(issue(&self.library, kind, subject, detail));
     }
 }
 
+fn issue(library: &str, kind: &'static str, subject: impl ToString, detail: impl Into<String>) -> Issue {
+    Issue {
+        library: library.to_owned(),
+        kind,
+        subject: subject.to_string(),
+        detail: detail.into(),
+    }
+}
+
+/// The originals of one library that [`VerifyRun::read`] looks at.
+struct ToRead {
+    slug: String,
+    id: LibraryId,
+    /// An external library's folder is looked at here, whether it can be
+    /// reached first, and each file's size; a plain library's were looked at
+    /// on the writer.
+    external: bool,
+    blobs: Vec<ToLook>,
+}
+
+struct ToLook {
+    key: SidecarKey,
+    locator: Locator,
+    content_hash: ContentHash,
+    size: u64,
+    /// Read it whole and compare its hash; otherwise only its size.
+    hash: bool,
+}
+
+/// What reading found: reported by [`VerifyRun::finish`] only if the sidecar
+/// still lists the original.
+struct Suspect {
+    lib: LibraryId,
+    key: SidecarKey,
+    locator: Locator,
+    content_hash: ContentHash,
+    issue: Issue,
+}
+
+/// A verify under way (module docs).
+pub struct VerifyRun {
+    options: VerifyOptions,
+    /// Only one library was asked for: the index is not compared with a rebuild.
+    only: bool,
+    /// A different slice of the library is hashed each day, so that a daily
+    /// run covers everything in a hundred days.
+    today: i64,
+    /// Set when the index is merely waiting for the recovery a writer
+    /// performs at start; comparing it with a rebuild would be pointless.
+    pending: bool,
+    /// Still to check on the writer.
+    libraries: Vec<LibraryDoc>,
+    /// Read off the writer: by library, the next from `(library, original)`.
+    reading: Vec<ToRead>,
+    at: (usize, usize),
+    done: u64,
+    total: u64,
+    suspects: Vec<Suspect>,
+    /// Its own stores, for reading apart from the instance.
+    stores: Stores,
+    report: VerifyReport,
+}
+
 impl Instance {
+    /// Verify everything, or only the library `only`: every step of a
+    /// [`VerifyRun`], in this thread.
     pub fn verify(&self, only: Option<&str>, options: VerifyOptions) -> Result<VerifyReport> {
+        let mut run = self.verify_begin(only, options)?;
+        while run.step(self)? {}
+        while run.read() {}
+        run.finish(self)
+    }
+
+    /// Begin a verify of every library, or only of `only`. Reads the account
+    /// document, and opens the stores the run reads originals through.
+    pub fn verify_begin(&self, only: Option<&str>, options: VerifyOptions) -> Result<VerifyRun> {
         let mut report = VerifyReport::default();
         // The account document belongs to no library: checked whatever `only` is.
         match self.accounts() {
             Ok(_) => {}
-            Err(Error::Damaged(why)) => report.errors.push(Issue {
-                library: String::new(),
-                kind: "accounts-unreadable",
-                subject: ACCOUNTS_SHOWN.into(),
-                detail: why,
-            }),
+            Err(Error::Damaged(why)) => report.errors.push(issue("", "accounts-unreadable", ACCOUNTS_SHOWN, why)),
             Err(e) => return Err(e),
         }
-        let libraries: Vec<&LibraryDoc> = match only {
-            Some(slug) => vec![self.library(slug)?],
-            None => self.libraries.iter().collect(),
+        let libraries: Vec<LibraryDoc> = match only {
+            Some(slug) => vec![self.library(slug)?.clone()],
+            None => self.libraries.clone(),
         };
-        // A different slice of the library is hashed each day, so that a
-        // daily run covers everything in a hundred days.
-        let today = self.env.clock.now().unix_seconds().div_euclid(86_400);
-        // Set when the index is merely waiting for the recovery a writer
-        // performs at start; comparing it with a rebuild would be pointless.
         let mut pending = false;
         if self.epoch_stale && self.index.is_some() {
-            report.warnings.push(Issue {
-                library: String::new(),
-                kind: "index-stale",
-                subject: self.index_subject(),
-                detail: format!("{}; it is rebuilt on the next start", crate::instance::EPOCH_STALE),
-            });
+            let detail = format!("{}; it is rebuilt on the next start", crate::instance::EPOCH_STALE);
+            report.warnings.push(issue("", "index-stale", self.index_subject(), detail));
             pending = true;
         }
-        for lib in &libraries {
-            let mut sink = Sink {
-                report: &mut report,
-                library: lib.slug.to_string(),
-            };
-            let journal = self.verify_journal(lib, &mut sink)?;
-            let asset_sidecars = self.verify_files(lib, options, today, &journal.purged, &mut sink)?;
-            pending |= self.verify_index_counts(lib, asset_sidecars, journal.last_seq, &mut sink)?;
-        }
-        if options.full && only.is_none() && !pending {
-            self.verify_index_equivalence(&mut report)?;
-        }
-        Ok(report)
+        Ok(VerifyRun {
+            options,
+            only: only.is_some(),
+            today: self.env.clock.now().unix_seconds().div_euclid(86_400),
+            pending,
+            libraries,
+            reading: Vec::new(),
+            at: (0, 0),
+            done: 0,
+            total: 0,
+            suspects: Vec::new(),
+            stores: Stores::open_in(&self.root, &self.cache_dir, Durability::Skip)?,
+            report,
+        })
     }
 
-    /// Sidecars against originals, and originals against sidecars.
-    /// Returns the number of asset sidecars.
+    /// Sidecars against originals, and originals against sidecars, as far
+    /// as it is done on the writer. Returns the number of asset sidecars,
+    /// and what [`VerifyRun::read`] is to look at.
     fn verify_files(
         &self,
         lib: &LibraryDoc,
@@ -132,21 +202,19 @@ impl Instance {
         today: i64,
         purged: &HashSet<String>,
         sink: &mut Sink,
-    ) -> Result<u64> {
+    ) -> Result<(u64, ToRead)> {
         let id = &lib.library_id;
         let mut referenced: HashSet<Locator> = HashSet::new();
         let mut ids: HashMap<String, String> = HashMap::new();
         let mut hashes: HashMap<ContentHash, String> = HashMap::new();
         let mut assets = 0u64;
         let external = !self.blobs().capabilities(id).writable;
-        let offline = self.external(id).is_some_and(|s| !s.online());
-        if offline {
-            sink.warning(
-                "library-offline",
-                lib.slug.as_str(),
-                "its folder cannot be reached; the files were not checked",
-            );
-        }
+        let mut to_read = ToRead {
+            slug: lib.slug.to_string(),
+            id: id.clone(),
+            external,
+            blobs: Vec::new(),
+        };
         for key in self.meta().list_sidecars(id)? {
             let key = key?;
             let Some(bytes) = self.meta().get_sidecar(id, &key)? else {
@@ -192,81 +260,38 @@ impl Instance {
                         format!("the same content is also listed by {other}"),
                     );
                 }
-                if offline {
-                    continue;
-                }
-                match self.blobs().stat(id, &blob.locator) {
-                    Ok(Some(stat)) if stat.len == blob.size => {}
-                    Ok(Some(stat)) if external => {
-                        sink.error(
-                            "external-changed",
-                            &blob.locator,
-                            format!(
-                                "{} bytes in the folder, {} in the sidecar; run `fotela scan`",
-                                stat.len, blob.size
-                            ),
-                        );
-                        continue;
-                    }
-                    Ok(Some(stat)) => {
-                        sink.error(
-                            "size-mismatch",
-                            &blob.locator,
-                            format!("{} bytes on disk, {} in the sidecar", stat.len, blob.size),
-                        );
-                        continue;
-                    }
-                    Ok(None) if external => {
-                        sink.error(
-                            "external-missing",
-                            &blob.locator,
-                            format!("the file listed by sidecar {key} is not in the folder; run `fotela scan`"),
-                        );
-                        continue;
-                    }
-                    Ok(None) => {
-                        sink.error("missing-blob", &blob.locator, format!("listed by sidecar {key}"));
-                        continue;
-                    }
-                    Err(e) => {
-                        sink.error("bad-locator", &blob.locator, e.to_string());
-                        continue;
-                    }
-                }
                 let prefix = u64::from_str_radix(blob.content_hash.prefix(8), 16).unwrap_or(0) as i64;
-                if options.full || prefix % 100 == today.rem_euclid(100) {
-                    sink.report.blobs_hashed += 1;
-                    let mut hasher = blake3::Hasher::new();
-                    let read = self
-                        .blobs()
-                        .open(id, &blob.locator)
-                        .map_err(|e| e.to_string())
-                        .and_then(|mut r| {
-                            let mut buf = vec![0u8; 1 << 16];
-                            loop {
-                                match r.read(&mut buf) {
-                                    Ok(0) => return Ok(()),
-                                    Ok(n) => {
-                                        hasher.update(&buf[..n]);
-                                    }
-                                    Err(e) => return Err(e.to_string()),
-                                }
-                            }
-                        });
-                    match read {
-                        Err(e) => sink.error("unreadable-blob", &blob.locator, e),
-                        Ok(()) if hasher.finalize().to_hex().as_str() != blob.content_hash.as_str() && external => sink.error(
-                            "external-changed",
-                            &blob.locator,
-                            "the file no longer has the content that was indexed; run `fotela scan --full`",
-                        ),
-                        Ok(()) if hasher.finalize().to_hex().as_str() != blob.content_hash.as_str() => sink.error(
-                            "hash-mismatch",
-                            &blob.locator,
-                            "the content no longer matches its recorded hash",
-                        ),
-                        Ok(()) => {}
+                let look = ToLook {
+                    key: key.clone(),
+                    locator: blob.locator.clone(),
+                    content_hash: blob.content_hash.clone(),
+                    size: blob.size,
+                    hash: options.full || prefix % 100 == today.rem_euclid(100),
+                };
+                // An external library's folder is looked at off the writer.
+                if !external {
+                    match self.blobs().stat(id, &blob.locator) {
+                        Ok(Some(stat)) if stat.len == blob.size => {}
+                        Ok(Some(stat)) => {
+                            sink.error(
+                                "size-mismatch",
+                                &blob.locator,
+                                format!("{} bytes on disk, {} in the sidecar", stat.len, blob.size),
+                            );
+                            continue;
+                        }
+                        Ok(None) => {
+                            sink.error("missing-blob", &blob.locator, format!("listed by sidecar {key}"));
+                            continue;
+                        }
+                        Err(e) => {
+                            sink.error("bad-locator", &blob.locator, e.to_string());
+                            continue;
+                        }
                     }
+                }
+                if external || look.hash {
+                    to_read.blobs.push(look);
                 }
             }
         }
@@ -289,7 +314,7 @@ impl Instance {
                 }
             }
         }
-        Ok(assets)
+        Ok((assets, to_read))
     }
 
     /// Segment chain and record numbering. Returns the last sequence number.
@@ -508,4 +533,169 @@ impl Instance {
         }
         Ok(())
     }
+}
+
+impl VerifyRun {
+    /// Check the next library on the writer: its journal, its sidecars, a
+    /// plain library's originals by size and its orphans, and the index
+    /// counts. Whether a library is left.
+    pub fn step(&mut self, inst: &Instance) -> Result<bool> {
+        let Some(lib) = self.libraries.first().cloned() else {
+            return Ok(false);
+        };
+        self.libraries.remove(0);
+        let mut sink = Sink {
+            report: &mut self.report,
+            library: lib.slug.to_string(),
+        };
+        let journal = inst.verify_journal(&lib, &mut sink)?;
+        let (assets, to_read) = inst.verify_files(&lib, self.options, self.today, &journal.purged, &mut sink)?;
+        self.pending |= inst.verify_index_counts(&lib, assets, journal.last_seq, &mut sink)?;
+        self.total += to_read.blobs.len() as u64;
+        self.reading.push(to_read);
+        Ok(!self.libraries.is_empty())
+    }
+
+    /// Look at the next part of the originals the steps found, apart from
+    /// the instance: an external library's folder (whether it can be
+    /// reached, then each file's size), and every original to hash. What is
+    /// wrong is kept for [`VerifyRun::finish`]. Whether a part is left.
+    pub fn read(&mut self) -> bool {
+        let (mut blobs, mut bytes) = (0, 0u64);
+        while blobs < PART_BLOBS && bytes < PART_BYTES {
+            let (l, b) = self.at;
+            let Some(lib) = self.reading.get(l) else {
+                return false;
+            };
+            if b == 0 && lib.external && !self.stores.external(&lib.id).is_some_and(|s| s.online()) {
+                self.report.warnings.push(issue(
+                    &lib.slug,
+                    "library-offline",
+                    &lib.slug,
+                    "its folder cannot be reached; the files were not checked",
+                ));
+                self.done += lib.blobs.len() as u64;
+                self.at = (l + 1, 0);
+                continue;
+            }
+            let Some(look) = lib.blobs.get(b) else {
+                self.at = (l + 1, 0);
+                continue;
+            };
+            self.at = (l, b + 1);
+            self.done += 1;
+            blobs += 1;
+            let found = if lib.external {
+                look_at_size(&self.stores, lib, look)
+            } else {
+                None
+            };
+            let found = found.or_else(|| {
+                look.hash.then(|| {
+                    self.report.blobs_hashed += 1;
+                    bytes += look.size;
+                    look_at_content(&self.stores, lib, look)
+                })?
+            });
+            if let Some(issue) = found {
+                self.suspects.push(Suspect {
+                    lib: lib.id.clone(),
+                    key: look.key.clone(),
+                    locator: look.locator.clone(),
+                    content_hash: look.content_hash.clone(),
+                    issue,
+                });
+            }
+        }
+        self.reading.get(self.at.0).is_some()
+    }
+
+    /// Originals looked at by [`VerifyRun::read`], of those the steps found
+    /// so far.
+    pub fn progress(&self) -> (u64, u64) {
+        (self.done, self.total)
+    }
+
+    /// On the writer: report what reading found, for each original its
+    /// sidecar still lists (one purged meanwhile is not a finding); then,
+    /// for a full verify of everything, compare the index with a rebuild.
+    pub fn finish(mut self, inst: &Instance) -> Result<VerifyReport> {
+        for suspect in std::mem::take(&mut self.suspects) {
+            if still_listed(inst, &suspect)? {
+                self.report.errors.push(suspect.issue);
+            }
+        }
+        if self.options.full && !self.only && !self.pending {
+            inst.verify_index_equivalence(&mut self.report)?;
+        }
+        Ok(self.report)
+    }
+}
+
+/// Whether the sidecar of a suspect still lists its original. A sidecar
+/// that cannot be read any more still does: what was found stays.
+fn still_listed(inst: &Instance, suspect: &Suspect) -> Result<bool> {
+    let Some(bytes) = inst.meta().get_sidecar(&suspect.lib, &suspect.key)? else {
+        return Ok(false);
+    };
+    Ok(match SidecarFile::parse(&bytes) {
+        Ok(SidecarFile::Asset(sidecar)) => {
+            (sidecar.blobs.iter()).any(|b| b.locator == suspect.locator && b.content_hash == suspect.content_hash)
+        }
+        Ok(_) => false,
+        Err(_) => true,
+    })
+}
+
+/// An external library's file against its sidecar's size.
+fn look_at_size(stores: &Stores, lib: &ToRead, look: &ToLook) -> Option<Issue> {
+    let (kind, detail) = match stores.stat(&lib.id, &look.locator) {
+        Ok(Some(stat)) if stat.len == look.size => return None,
+        Ok(Some(stat)) => (
+            "external-changed",
+            format!(
+                "{} bytes in the folder, {} in the sidecar; run `fotela scan`",
+                stat.len, look.size
+            ),
+        ),
+        Ok(None) => (
+            "external-missing",
+            format!(
+                "the file listed by sidecar {} is not in the folder; run `fotela scan`",
+                look.key
+            ),
+        ),
+        Err(e) => ("bad-locator", e.to_string()),
+    };
+    Some(issue(&lib.slug, kind, &look.locator, detail))
+}
+
+/// An original's content against its recorded hash.
+fn look_at_content(stores: &Stores, lib: &ToRead, look: &ToLook) -> Option<Issue> {
+    let mut hasher = blake3::Hasher::new();
+    let read = stores
+        .open(&lib.id, &look.locator)
+        .map_err(|e| e.to_string())
+        .and_then(|mut r| {
+            let mut buf = vec![0u8; 1 << 16];
+            loop {
+                match r.read(&mut buf) {
+                    Ok(0) => return Ok(()),
+                    Ok(n) => {
+                        hasher.update(&buf[..n]);
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+        });
+    let (kind, detail) = match read {
+        Err(e) => ("unreadable-blob", e),
+        Ok(()) if hasher.finalize().to_hex().as_str() == look.content_hash.as_str() => return None,
+        Ok(()) if lib.external => (
+            "external-changed",
+            "the file no longer has the content that was indexed; run `fotela scan --full`".to_owned(),
+        ),
+        Ok(()) => ("hash-mismatch", "the content no longer matches its recorded hash".to_owned()),
+    };
+    Some(issue(&lib.slug, kind, &look.locator, detail))
 }
