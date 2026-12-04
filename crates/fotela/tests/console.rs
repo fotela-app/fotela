@@ -1068,3 +1068,32 @@ fn while_a_scan_of_many_files_runs_page_writes_are_answered_within_a_second() {
     );
     assert_eq!(snapshot(&many), before, "the folder is as it was");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_scan_that_could_not_read_a_file_ends_not_ok_and_names_the_file_among_its_findings() {
+    use std::os::unix::fs::PermissionsExt;
+    let cli = Cli::new();
+    let shut = cli.src().join("shut.jpg");
+    std::fs::write(&shut, picture(99)).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&shut).is_ok() {
+        println!("NOT TESTED: this user reads files it has no permission for (root?), so nothing can be made unreadable");
+        return;
+    }
+    let server = start(&cli, &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    external_trips(&server, &admin, &cli.src());
+    assert_eq!(scan(&server, &admin, "trips", false).status, 202);
+    let last = scanned(&server, &admin);
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(last["ok"], false, "{last}");
+    assert_eq!(
+        last["summary"],
+        "14 files scanned (13 read): 13 new assets, 0 already in the library; 1 could not be read"
+    );
+    let findings = last["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{last}");
+    assert!(findings[0]["path"].as_str().unwrap().ends_with("shut.jpg"), "{last}");
+    assert!(!findings[0]["reason"].as_str().unwrap().is_empty(), "{last}");
+}
