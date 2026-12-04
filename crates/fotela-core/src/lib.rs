@@ -50,7 +50,7 @@ pub use pair::{PairReport, PairSkipped};
 pub use rebuild::RebuildReport;
 pub use reextract::{Held, ReextractReport};
 pub use repair::AdoptReport;
-pub use scan::{ORIGINAL_MISSING, ScanOptions, ScanReport};
+pub use scan::{ORIGINAL_MISSING, ScanOptions, ScanReport, ScanRun};
 pub use verify::{Issue, VerifyOptions, VerifyReport};
 pub use view::{
     AlbumSummary, Collection, HashReport, LibraryCounts, LibrarySummary, MAX_PAGE, Original, Shown, TagSummary, Thumb, ThumbSize,
