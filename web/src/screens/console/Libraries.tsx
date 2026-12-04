@@ -6,7 +6,7 @@ import { formatBytes, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { Button, Dialog, Field, inputClass } from "../../ui";
-import { Busy, ConsolePage, JobEnded, JobRunning, NeedsLogin, OwnPassword, PathAndReason, useLoginOff, wrongPassword } from "./parts";
+import { Busy, ConsolePage, JobEnded, JobRunning, LibraryName, NeedsLogin, OwnPassword, PathAndReason, useLoginOff, wrongPassword } from "./parts";
 
 type Problem = { field: "slug" | "own"; text: string };
 
@@ -167,14 +167,7 @@ export function Libraries() {
           <ul className="flex flex-col gap-3">
             {state.libraries.map((library) => (
               <li key={library.slug} className="flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-surface p-4">
-                <p className="min-w-0 break-words">
-                  <span translate="no" className="font-semibold">
-                    {library.name}
-                  </span>{" "}
-                  <span translate="no" className="text-muted">
-                    {library.slug}
-                  </span>
-                </p>
+                <LibraryName library={library} />
                 <p className="text-muted">
                   {t("common.photos", { count: library.assets })} · <span data-format>{formatBytes(library.bytes)}</span>
                   {library.trashed > 0 ? <> · {t("libraries.inTrash", { count: library.trashed })}</> : null}

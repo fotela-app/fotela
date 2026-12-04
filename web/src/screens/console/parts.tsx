@@ -219,3 +219,22 @@ export function Busy({ jobs, shown }: { jobs: Jobs | undefined; shown: JobKind[]
   if (running === undefined || shown.includes(running.kind as JobKind)) return null;
   return <p className="rounded bg-warn px-3.5 py-3 text-warn-ink">{busy(running)}</p>;
 }
+
+/** A library's name, and its short name beside it when the two differ. */
+export function LibraryName({ library }: { library: { slug: string; name: string } }) {
+  return (
+    <p className="min-w-0 break-words">
+      <span translate="no" className="font-semibold">
+        {library.name}
+      </span>
+      {library.name !== library.slug ? (
+        <>
+          {" "}
+          <span translate="no" className="text-muted">
+            {library.slug}
+          </span>
+        </>
+      ) : null}
+    </p>
+  );
+}

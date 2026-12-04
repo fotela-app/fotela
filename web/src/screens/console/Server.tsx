@@ -5,7 +5,7 @@ import type { LibraryCounts, ServerState } from "../../api/shapes";
 import { formatBytes, formatNumber, t } from "../../i18n";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { Listening } from "./Listening";
-import { ConsolePage, Said } from "./parts";
+import { ConsolePage, LibraryName, Said } from "./parts";
 
 function Entry({ term, children }: { term: string; children: ReactNode }) {
   return (
@@ -61,14 +61,7 @@ function Counts({ library }: { library: LibraryCounts }) {
   ];
   return (
     <li className="flex min-w-0 flex-col gap-3 rounded-lg border border-line bg-surface p-4">
-      <p className="min-w-0 break-words">
-        <span translate="no" className="font-semibold">
-          {library.name}
-        </span>{" "}
-        <span translate="no" className="text-muted">
-          {library.slug}
-        </span>
-      </p>
+      <LibraryName library={library} />
       <dl className="grid grid-cols-2 gap-3 wide:grid-cols-3">
         {counts.map(([term, value]) => (
           <Entry key={term} term={term}>
