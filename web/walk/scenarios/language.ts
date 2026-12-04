@@ -1,17 +1,22 @@
 // The page in the made-up language (`vite build --mode pseudo`): every string must come from the catalogue, and dates are the language's.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import type { Route } from "playwright-core";
 import { accounts as accountsWords } from "../../src/i18n/en/accounts.ts";
 import { common } from "../../src/i18n/en/common.ts";
+import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
+import { maintenance as maintenanceWords } from "../../src/i18n/en/maintenance.ts";
+import { server as serverWords } from "../../src/i18n/en/server.ts";
 import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
+import { watched as watchedWords } from "../../src/i18n/en/watched.ts";
 import { zones as zonesWords } from "../../src/i18n/en/zones.ts";
 import type { Opened, RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
 import { repoRoot } from "../server.ts";
+import { jobEnded } from "./console.ts";
 import {
   addMember,
   addressOf,
@@ -29,6 +34,7 @@ import {
   say,
   scenarios,
   serve,
+  serveSaved,
   setUpAdministrator,
   succeeded,
   ulid,
@@ -250,6 +256,65 @@ const screens: Screen[] = [
     },
   },
   {
+    name: "settings: server",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/server", "main h1");
+      await page.getByRole("button", { name: named(serverWords.change) }).waitFor();
+    },
+  },
+  {
+    name: "settings: server, the listening dialog",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/server", "main h1");
+      await page.getByRole("button", { name: named(serverWords.change) }).click();
+      await page.locator(DIALOG).waitFor();
+    },
+  },
+  {
+    name: "settings: libraries, an external one scanned",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/libraries", "main h1");
+      await page.getByRole("heading", { name: named(librariesWords.lastScan) }).waitFor();
+    },
+  },
+  {
+    name: "settings: libraries, the create dialog",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/libraries", "main h1");
+      await page.getByRole("button", { name: named(librariesWords.create) }).click();
+      await page.locator(DIALOG).waitFor();
+    },
+  },
+  {
+    name: "settings: watched folders, with one folder",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/watched-folders", "main h1");
+      await page.getByRole("button", { name: named(watchedWords.remove) }).waitFor();
+    },
+  },
+  {
+    name: "settings: watched folders, the add dialog",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/watched-folders", "main h1");
+      await page.getByRole("button", { name: named(watchedWords.add) }).click();
+      await page.locator(DIALOG).waitFor();
+    },
+  },
+  {
+    name: "settings: maintenance, after a verify",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/maintenance", "main h1");
+      await page.getByRole("heading", { name: named(maintenanceWords.lastVerify) }).waitFor();
+    },
+  },
+  {
     name: "an address with nothing",
     needs: "session",
     async open(page, world) {
@@ -308,7 +373,8 @@ export async function visitScreens(
   finish?: (visit: Visit) => Promise<void>,
 ): Promise<Walked> {
   const walked: Walked = { visits: 0, expected: screens.length * languages.length, unopened: [] };
-  const server = await serve(ctx, freshData(ctx));
+  // A port saved as install.sh saves it, so that where the server listens can be changed on the page.
+  const server = await serveSaved(ctx, freshData(ctx));
   const emptyData = mkdtempSync(join(ctx.dir, "empty-"));
   fotela(ctx, emptyData, ["init", emptyData]);
   const empty = await serve(ctx, emptyData);
@@ -364,6 +430,20 @@ export async function visitScreens(
     const toTrash = [(await itemNamed(anna, "family", "tall.jpg")).item.id, (await itemNamed(anna, "family", "one-second.mp4")).item.id];
     succeeded(await anna.post("/api/v1/libraries/family/ops", { op_id: ulid(), op: "asset.trash", args: { assets: toTrash } }), "trash two photos");
     world.address["trashed"] = toTrash[0] ?? "";
+    // The console's sections with something in them: an external library scanned, a watched folder, a verify.
+    const external = mkdtempSync(join(ctx.dir, "holiday-"));
+    for (const name of ["wide.jpg", "tall.jpg"]) copyFileSync(join(ctx.dir, "samples", "family", "big", name), join(external, name));
+    succeeded(await anna.post("/api/admin/libraries", { slug: "holiday", name: "Holiday", external_root: external, password: PASSWORD }), "an external library");
+    succeeded(await anna.post("/api/admin/libraries/holiday/scan", { full: false }), "a scan");
+    await jobEnded(anna, "scan");
+    const drop = realpathSync(mkdtempSync(join(ctx.dir, "drop-")));
+    succeeded(await anna.post("/api/admin/watch", { dir: drop, library: "family", delete_after_import: false, password: PASSWORD }), "a watched folder");
+    succeeded(await anna.post("/api/admin/verify", { full: false }), "a verify");
+    await jobEnded(anna, "verify");
+    await until("the watcher to list the folder", async () => {
+      const state = succeeded(await anna.get("/api/watch"), "watch") as { folders: { dir: string }[] };
+      return state.folders.some((one) => one.dir === drop) ? true : undefined;
+    });
     await phase("session", anna);
     await phase("no library");
   } finally {

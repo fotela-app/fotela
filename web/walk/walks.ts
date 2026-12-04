@@ -8,10 +8,11 @@ import { shell as shellWords } from "../src/i18n/en/shell.ts";
 import type { BrowserContextOptions, Request } from "playwright-core";
 import { type Allowed, type Opened, open, newPage, type RecordingPage } from "./browser.ts";
 import type { Report } from "./report.ts";
-import { makeData, type Running, start } from "./server.ts";
+import { makeData, type Running, savePort, start } from "./server.ts";
 import { accounts } from "./scenarios/accounts.ts";
 import { backup } from "./scenarios/backup.ts";
 import { app } from "./scenarios/app.ts";
+import { adminConsole } from "./scenarios/console.ts";
 import { devices } from "./scenarios/devices.ts";
 import { language } from "./scenarios/language.ts";
 import { layout } from "./scenarios/layout.ts";
@@ -196,8 +197,8 @@ export async function expectBuiltPage(origin: string): Promise<void> {
   if (!/<meta name="fotela-page" content="built"/.test(text)) throw new Error("`/` is not the page of the build (no meta fotela-page)");
 }
 
-/** Starts the server on a data directory, after seeing that it carries the real page. */
-export async function serve(ctx: Ctx, data: string, args: string[] = [], port = 0): Promise<Running> {
+/** Starts the server on a data directory, after seeing that it carries the real page; `port` null: where `config.toml` says. */
+export async function serve(ctx: Ctx, data: string, args: string[] = [], port: number | null = 0): Promise<Running> {
   const server = await start(data, ctx.options.bin, args, port);
   try {
     await expectBuiltPage(server.url);
@@ -206,6 +207,15 @@ export async function serve(ctx: Ctx, data: string, args: string[] = [], port = 
     throw error;
   }
   return server;
+}
+
+/**
+ * Starts the server on a port saved in the data directory, as `install.sh` sets it up: no listening flag, so an
+ * administrator may change where it listens from the page.
+ */
+export async function serveSaved(ctx: Ctx, data: string, args: string[] = []): Promise<Running> {
+  await savePort(data, ctx.options.bin);
+  return serve(ctx, data, args, null);
 }
 
 /** A browser for one group of scenarios. */
@@ -330,6 +340,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["layout", layout],
   ["timeline", timeline],
   ["organise", organise],
+  ["console", adminConsole],
 ];
 
 export const walks: Walk[] = groups.map(([name, run]) => ({
