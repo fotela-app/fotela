@@ -125,7 +125,7 @@ describe("who is asked for what", () => {
   });
 
   it("offers the console's sections to an administrator, under the administrators' heading, and none to a member", async () => {
-    const names = ["Server", "Libraries", "Watched folders", "Accounts", "Backup"];
+    const names = ["Server", "Libraries", "Watched folders", "Accounts", "Backup", "Maintenance"];
     open("/more", world());
     await screen.findByRole("link", { name: "Your account" });
     for (const name of names) expect(screen.queryByRole("link", { name })).toBeNull();

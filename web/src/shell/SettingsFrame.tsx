@@ -18,6 +18,7 @@ const ADMINISTRATORS = [
   ["watched-folders", "shell.watchedFolders"],
   ["accounts", "shell.accounts"],
   ["backup", "shell.backup"],
+  ["maintenance", "shell.maintenance"],
 ] as const;
 
 /** Whether this person may manage the server: an administrator, or anyone when login is off. */
