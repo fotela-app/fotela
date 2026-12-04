@@ -303,14 +303,31 @@ first_account() {
 
 # --- install and uninstall ---------------------------------------------------------
 
+# Only what this script put there is replaced or removed: the folder of a
+# release archive (never a data directory), and a link to it.
+app_is_ours() {
+  [ -f "$APP/fotela" ] && [ -f "$APP/README.txt" ] && [ ! -e "$APP/instance.json" ]
+}
+
+link_is_ours() {
+  [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$APP/fotela" ]
+}
+
 install() {
   [ "$(id -u)" != 0 ] || die "run this as the person who will own the photos, without sudo"
+  need curl
   load_config
   DATA=${DATA:-${OLD_DATA:-${FOTELA_DATA:-$HOME/fotela-data}}}
   case $DATA in /*) ;; *) DATA=$(pwd)/$DATA ;; esac
   case $DATA/ in "$APP"/*) die "the data directory cannot be inside $APP, which an upgrade replaces" ;; esac
   [ "$ORIGINS_GIVEN" = yes ] || ORIGINS=$OLD_ORIGINS
   PORT=${PORT:-${OLD_PORT:-8470}}
+  if [ -e "$APP" ] && ! app_is_ours; then
+    die "$APP is in the way and is not a fotela this script installed; move it away first"
+  fi
+  if { [ -e "$LINK" ] || [ -L "$LINK" ]; } && ! link_is_ours; then
+    die "$LINK is in the way and is not the link this script makes; move it away first"
+  fi
   if [ "$OS" = linux ] && ! has_systemd; then
     die "this Linux has no systemd user session to run fotela in. Use the release archive by hand, or the Docker image."
   fi
@@ -375,8 +392,9 @@ uninstall() {
       ;;
     macos) rm -f "$PLIST" "$LOG" ;;
   esac
-  if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$APP/fotela" ]; then rm -f "$LINK"; fi
-  rm -rf "$APP"
+  if link_is_ours; then rm -f "$LINK"; fi
+  if app_is_ours; then rm -rf "$APP"
+  elif [ -e "$APP" ]; then warn "$APP was left alone: it is not a fotela this script installed"; fi
   rm -f "$CONFIG"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
   say "fotela is removed."

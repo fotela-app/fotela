@@ -16,7 +16,11 @@ checks ([CI and releases](ci-and-releases.md)). Neither builds anything on the u
 on `ghcr.io` have not been used for real. Everything else on this page was run on 2026-12-03 with
 archives built and checked locally: `install.sh` on macOS 27 (arm64, launchd) and Debian 13
 (arm64, systemd), against a stand-in for GitHub's release pages; the image on Docker 29 (arm64,
-OrbStack). The amd64 image and the push are checked only by CI.
+OrbStack). The amd64 image and the push are checked only by CI. Also not tried: the piped
+`curl | sh` form itself (the script was run as `sh install.sh`), `--origin` and its account prompt
+on Linux, any x86_64 machine, a Linux host folder mounted as `/data`, and on macOS whether the
+launchd agent may read a watched folder under `~/Documents` or a backup folder on an external
+drive, which macOS privacy settings can deny to a program running in the background.
 
 ## The install script
 

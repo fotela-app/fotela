@@ -399,6 +399,45 @@ fn serve_says_at_start_which_raw_helper_it_uses() {
     assert_eq!(lines.iter().filter(|l| l.starts_with("HEIC photos")).count(), 1, "{lines:?}");
 }
 
+/// install.sh links `fotela` into a folder on `PATH`; macOS then reports the
+/// link as the executable, and the helpers beside the real file must still be
+/// found. The RAW helper is the one to ask: it is never looked for on `PATH`.
+#[cfg(unix)]
+#[test]
+fn a_fotela_started_through_a_symbolic_link_finds_the_helper_beside_the_real_file() {
+    use std::io::BufRead;
+    let cli = dng_library();
+    let real = std::path::Path::new(env!("CARGO_BIN_EXE_fotela"));
+    if !real.with_file_name("fotela-raw").is_file() {
+        raw_helper_missing("no RAW helper beside the fotela binary");
+        return;
+    }
+    let link = cli.data().with_file_name("linked-fotela");
+    std::os::unix::fs::symlink(real, &link).unwrap();
+    let mut child = std::process::Command::new(&link)
+        .args(["serve", "--port", "0"])
+        .env("FOTELA_DATA", cli.data())
+        .env_remove("FOTELA_RAW_DIR")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = Vec::new();
+    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        if line.starts_with("serving at ") {
+            break;
+        }
+        lines.push(line);
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        lines.iter().any(|l| l == "DNG photos are developed by fotela-raw (included)"),
+        "{lines:?}"
+    );
+}
+
 /// The id of the item called `name` on the undated timeline, where clips
 /// without a capture date are; `item_named` only reads the dated one.
 fn undated_item(server: &Server, name: &str) -> serde_json::Value {

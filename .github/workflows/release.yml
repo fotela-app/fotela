@@ -153,7 +153,7 @@ jobs:
   # emulator for the Dockerfile's one RUN. A tag pushes it to ghcr.io; any
   # other run builds both platforms and checks the amd64 one, pushing nothing.
   image:
-    needs: [version, build]
+    needs: [version, build, deny]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

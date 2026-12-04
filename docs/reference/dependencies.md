@@ -53,6 +53,10 @@ The programs that ship beside the executable are not Rust dependencies and are n
 (LGPL-2.1 or later, §19) and restic (BSD-2-Clause, with one MPL-2.0 module inside, see
 [restic-licences.md](restic-licences.md)). Each is a separate program, never linked into fotela.
 
+The Docker image (`docker/Dockerfile`) adds what it is built on: `debian:trixie-slim`, whose
+programs carry Debian's licences (GPL and LGPL among them), and Debian's `tini` package (MIT) as
+PID 1. Neither is pinned to a version, and neither is linked into fotela.
+
 Differences from the v0.1 candidates:
 
 - **EXIF and video use the same library, `nom-exif`**, not `kamadak-exif`. It reads EXIF directly

@@ -7,7 +7,7 @@ applies_to: [crates/fotela-media/src/heif.rs, crates/fotela-media/src/icc.rs, sc
 
 # HEIC decoding
 
-HEIC is decoded by a separate program, never by code linked into fotela (`fotela-media/src/heif.rs`). Candidates in order: the bundled `fotela-heif/heif-dec` (`FOTELA_HEIF_DIR`, then beside the executable), then `heif-dec`, `heif-convert` (its name before libheif 1.18) or `ffmpeg` on `PATH`. A candidate is used only after it decodes the embedded known picture (`assets/tiled-rotated.heic`) to the right size and colours: Debian's ffmpeg 7.1 returns one 512×512 tile of an iPhone photo with exit code 0. The self-check does not look at colour profiles; `assets/display-p3.heic` is the picture the profile tests use. For HEIC the decoder's rotation is final and the sidecar's EXIF orientation is not applied on top; for JPEG and the other built-in formats the sidecar orientation is applied exactly once.
+HEIC is decoded by a separate program, never by code linked into fotela (`fotela-media/src/heif.rs`). Candidates in order: the bundled `fotela-heif/heif-dec` (`FOTELA_HEIF_DIR`, then beside the executable, after symbolic links), then `heif-dec`, `heif-convert` (its name before libheif 1.18) or `ffmpeg` on `PATH`. A candidate is used only after it decodes the embedded known picture (`assets/tiled-rotated.heic`) to the right size and colours: Debian's ffmpeg 7.1 returns one 512×512 tile of an iPhone photo with exit code 0. The self-check does not look at colour profiles; `assets/display-p3.heic` is the picture the profile tests use. For HEIC the decoder's rotation is final and the sidecar's EXIF orientation is not applied on top; for JPEG and the other built-in formats the sidecar orientation is applied exactly once.
 
 ## 17. HEIC decoding
 
