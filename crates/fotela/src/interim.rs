@@ -30,12 +30,27 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 
 /// Above this many queued bytes a write waits for the socket.
 const QUEUE_LIMIT: usize = 256 * 1024;
 
-/// A TCP listener whose connections can carry interim responses.
-pub(crate) struct InterimListener(pub(crate) TcpListener);
+/// A TCP listener whose connections can carry interim responses, and that
+/// takes the listener it is handed when the server is told to listen
+/// elsewhere: the one it had is closed then, and the connections it accepted
+/// go on.
+pub(crate) struct InterimListener {
+    listener: TcpListener,
+    next: mpsc::UnboundedReceiver<TcpListener>,
+}
+
+impl InterimListener {
+    /// Listen with `listener`, until a listener is sent to the other half.
+    pub(crate) fn new(listener: TcpListener) -> (Self, mpsc::UnboundedSender<TcpListener>) {
+        let (send, next) = mpsc::unbounded_channel();
+        (InterimListener { listener, next }, send)
+    }
+}
 
 impl Listener for InterimListener {
     type Io = InterimStream;
@@ -43,18 +58,22 @@ impl Listener for InterimListener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-            match self.0.accept().await {
-                Ok((stream, addr)) => return (InterimStream::new(stream), addr),
-                // As axum's own listener: a connection that failed is
-                // skipped; anything else (out of descriptors) waits a moment.
-                Err(e) if is_connection_error(&e) => {}
-                Err(_) => tokio::time::sleep(std::time::Duration::from_secs(1)).await,
+            tokio::select! {
+                // Both are cancel safe: neither loses what it was waiting for.
+                Some(next) = self.next.recv() => self.listener = next,
+                accepted = self.listener.accept() => match accepted {
+                    Ok((stream, addr)) => return (InterimStream::new(stream), addr),
+                    // As axum's own listener: a connection that failed is
+                    // skipped; anything else (out of descriptors) waits a moment.
+                    Err(e) if is_connection_error(&e) => {}
+                    Err(_) => tokio::time::sleep(std::time::Duration::from_secs(1)).await,
+                },
             }
         }
     }
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
-        self.0.local_addr()
+        self.listener.local_addr()
     }
 }
 
@@ -282,7 +301,11 @@ mod tests {
             .unwrap();
         let addr = listener.local_addr().unwrap();
         runtime.spawn(async move {
-            axum::serve(InterimListener(listener), app().into_make_service_with_connect_info::<Peer>()).await
+            axum::serve(
+                InterimListener::new(listener).0,
+                app().into_make_service_with_connect_info::<Peer>(),
+            )
+            .await
         });
         (runtime, addr)
     }
@@ -485,6 +508,46 @@ mod tests {
         assert!(held.0.lock().unwrap().queue.is_empty());
         let free = Interim(Arc::default());
         assert_eq!(free.send(104, RESUMPTION, &[("Location", "/u/1")]), Ok(true));
+    }
+
+    #[test]
+    fn a_listener_handed_over_takes_the_new_connections_and_one_accepted_before_goes_on() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .unwrap();
+        let bind = || {
+            runtime
+                .block_on(TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))))
+                .unwrap()
+        };
+        let first = bind();
+        let old = first.local_addr().unwrap();
+        let (listener, hand) = InterimListener::new(first);
+        runtime.spawn(async move { axum::serve(listener, app().into_make_service_with_connect_info::<Peer>()).await });
+        let plain = request("GET /plain HTTP/1.1\nHost: x\n\n");
+        let mut kept = connect(old);
+        kept.send(&plain);
+        assert_eq!(status(&kept.head()), "HTTP/1.1 200 OK");
+
+        let second = bind();
+        let new = second.local_addr().unwrap();
+        hand.send(second).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while std::net::TcpStream::connect(old).is_ok() {
+            assert!(std::time::Instant::now() < end, "{old} still takes connections");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut fresh = connect(new);
+        fresh.send(&plain);
+        assert_eq!(status(&fresh.head()), "HTTP/1.1 200 OK");
+        kept.send(&plain);
+        assert_eq!(
+            status(&kept.head()),
+            "HTTP/1.1 200 OK",
+            "a connection accepted before goes on"
+        );
     }
 
     /// Not a test: serves `/up`, `/early` and `/plain` on the port in

@@ -2,7 +2,7 @@
 title: Listening beyond this computer, and device tokens
 status: current
 last_reviewed: 2026-12-04
-applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/throttle.rs]
+applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/throttle.rs, crates/fotela/src/listening.rs, crates/fotela/src/interim.rs, crates/fotela-core/src/config.rs]
 ---
 
 # Listening beyond this computer, and device tokens
@@ -13,12 +13,12 @@ OpenSpec change `listen-and-device-tokens` (2026-11-28), plan §3.17. `serve` ca
 
 ### 28.1 Listening and names
 
-- `fotela serve --listen <address:port>`, in place of `--port` (one or the other). Without `--listen` it binds `127.0.0.1` only.
+- `fotela serve --listen <address:port>`, in place of `--port` (one or the other). Without either it listens where the `[serve]` table of `config.toml` says, else on `127.0.0.1:8470` (28.9).
 - `--origin <scheme://host[:port]>` (more than one may be given): the names by which the server is reached must be stated one by one. Only http and https are accepted, with no path; the default ports (80 for http, 443 for https) are removed, as a browser sends them. The `Host` check and the check "accept changes only from our own page" both follow this list; `127.0.0.1:<port>`, `localhost:<port>` and `[::1]:<port>` are always in the list. The parsing is written by hand (`crates/fotela/src/origin.rs`), and the `url` library was not added for it.
 - The test for **"other devices can reach it"**: the listen address is not a loopback address of this computer, **or** the host name of one `--origin` is not a loopback name. The second half matters: `--listen 127.0.0.1:8470 --origin https://photos.example` (the reverse proxy on the same machine as fotela) is the most common setup at home, and it is on the network all the same.
-- Refused at start (exit code 2, each with one sentence of explanation): listening on a non-loopback address without an `--origin`; reachable and not one account exists; reachable with `--no-login`; `--origin` or `--trust-proxy` without `--listen`; an `--origin` written wrongly.
+- Refused at start (exit code 2, each with one sentence of explanation): listening on a non-loopback address without an `--origin`; reachable and not one account exists; reachable with `--no-login`; `--origin` or `--trust-proxy` without `--listen`; an `--origin` written wrongly. `Listening::check` (`crates/fotela/src/listening.rs`) is the one check of these, for the flags, the saved setting, `fotela listen set` and the page (28.9).
 - **Plain HTTP is allowed** (decided by the user): the part from the reverse proxy to fotela is plaintext anyway. When there is a non-loopback http name, start prints one line, and the page's login form shows one line of warning when it is "http and not a loopback name".
-- Cookie: when the `Origin` of the request that sets or clears the cookie (login, creating the first administrator, logout) is https, `Secure` is added; otherwise it is not. The name is still `fotela_session_<listen port>`; behind a proxy this is not the port the browser sees, which does no harm (the name only has to differ between two services on the same host).
+- Cookie: when the `Origin` of the request that sets or clears the cookie (login, creating the first administrator, logout) is https, `Secure` is added; otherwise it is not. The name is still `fotela_session_<listen port>`; behind a proxy this is not the port the browser sees, which does no harm (the name only has to differ between two services on the same host). A port changed from the page changes the name, so the page logs in again there (28.9).
 - Without `--listen`, the sentence that refuses another `Host` is `this server only answers on localhost`; with it, the sentence is `this server is not reached by that name`.
 
 ### 28.2 `devices` in the account document
@@ -109,3 +109,21 @@ This route was taken once on 2026-11-30, with Tailscale serve as the reverse pro
 - A DELETE of a session or a device, with a token too, needs `Content-Type: application/json`, because those routes take JSON (28.3).
 - On Windows and Linux this code has run only in CI.
 - Firefox was not tried.
+
+### 28.9 The saved setting, and changing it while `serve` runs
+
+OpenSpec `admin-console` (U3, U4, D8), 2026-12-04.
+
+- **Where a setting comes from.** The flags (`--port`, or `--listen` with `--origin` and `--trust-proxy`) for one run; else the `[serve]` table of `config.toml` (`listen`, `origins`, `trust_proxy`); else `127.0.0.1:8470`. A flag always wins, and with one `config.toml` is not read at all, so a flag is the way past a saved setting that locks someone out, or a file that cannot be read. Every source goes through `Listening::check`. A saved setting the check refuses (reachable under `--no-login`, say) stops the start with the reason and "start with --port <n> (this computer only) or --listen to use another for this run".
+- **`config.toml`** (`fotela-core/src/config.rs`, `toml` 0.8): written whole and atomically through `put_doc`. The comment at its head and every key this version does not know, in `[serve]` and elsewhere, are kept, in the order of their names; other comments are not. The comment `init` wrote before anything was configurable is replaced at the first save. A port of 0 cannot be saved, as it would be another port at every start; `--port 0` still works for one run.
+- **`fotela listen set`** takes the flags of `serve` and saves them, only while no server runs. `fotela listen show [--json]` answers `{"listen", "origins", "trust_proxy", "from": "saved" | "default", "url"}`, where `url` is how this computer reaches it (`127.0.0.1` or `[::1]` for a loopback or every-address listener).
+- **`POST /api/admin/listen`** `{"listen", "origins", "trust_proxy", "password"}`, an administrator's route, all four keys needed:
+  1. 409 when the setting came from a flag, with a sentence naming the flag; 400 for what `Listening::check` refuses or a body it cannot read; 403 for a wrong password (counted as a login), with no account, and under `--no-login`; 409 while a job runs, as the change holds the job desk (`Jobs::hold`) for its whole length.
+  2. The new address is bound while the old one still serves, unless it is the same address (only names or proxies change). A bind that fails is 400 `cannot listen on <address>: <the system's reason>`, and nothing is saved or changed.
+  3. The `[serve]` table is saved on the writer thread; whatever goes wrong there is the answer (400 for port 0, 500 for the disk), never the writer's.
+  4. `Reach` is replaced (the `Host` and `Origin` values, the proxies, the cookie's name), and then the accept loop (`InterimListener`) is handed the new listener and closes the old one. The connections it accepted go on, the one carrying the answer among them. Both happen before the answer is sent, in a task of their own, so a client that goes away leaves no setting saved that the server does not answer to.
+  5. 200 `{"origin", "listen", "origins", "trust_proxy"}`. `origin` is where the page goes: where it is, when the server is still reached by that name or the page is on this computer and the server still listens on loopback; else the first named origin; else this computer.
+- **Sessions** last through every change but one of the port, since the cookie is named for it.
+- **One port, two addresses.** Linux does not let `0.0.0.0:<p>` be bound while `127.0.0.1:<p>` listens, nor the reverse (measured 2026-12-04 in a Debian container: `EADDRINUSE`); macOS does. On Linux, widening or narrowing on the same port is therefore 400 with "… they share port <p> and this system does not let both be listened on at once. Move to another port first, and from there to <address>": two changes get there. Windows has not been tried. The old address is never let go before the new one is bound (D8), which is what keeps a mistake from locking the administrator out.
+- **A setting that binds but cannot be reached** (a firewall, a proxy left pointing at the old port, a wrong name) is undone by starting once with `--port` or `--listen` and changing it on the page, or with `fotela listen set` while the server is stopped.
+- Tests: `crates/fotela/tests/listen_setting.rs` against the real binary (`listen set` and `show`; a flag winning, and `config.toml` not read with one; a port changed from the page, the old port closed, a login asked at the new one, a restart keeping it; names and proxies changed with the session living on; a port held by another program and an address the computer does not have, changing nothing; what the page is refused; the same-port widening, one test for Linux and one for macOS); `fotela-core/tests/config.rs`; the unit tests of `listening.rs` and `interim.rs` (a listener handed over takes the new connections while one accepted before goes on).

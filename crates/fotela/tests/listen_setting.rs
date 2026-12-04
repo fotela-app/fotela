@@ -205,3 +205,240 @@ fn while_serve_runs_listen_set_and_show_are_refused_as_every_other_command_is() 
     drop(server);
     assert_eq!(show(&cli)["from"], "default", "nothing was saved");
 }
+
+// ---- From the page --------------------------------------------------------------------------
+
+/// A server started with no listening flag on `port`, saved, and its administrator's cookie.
+fn saved_on(cli: &Cli, port: u16) -> (Server, String) {
+    cli.run(&["listen", "set", "--port", &port.to_string()]).ok();
+    let server = Server::start_listening(cli, &[], NO_ENV);
+    assert_eq!(server.addr, format!("127.0.0.1:{port}"));
+    let cookie = server.setup("anna", "Anna", PASSWORD);
+    (server, cookie)
+}
+
+fn listen_at(server: &Server, cookie: &str, listen: &str, origins: &[&str], trust_proxy: &[&str]) -> Reply {
+    let body = json!({ "listen": listen, "origins": origins, "trust_proxy": trust_proxy, "password": PASSWORD });
+    server.post("/api/admin/listen", &body.to_string(), &[("Cookie", cookie)])
+}
+
+fn error_of(reply: &Reply) -> String {
+    reply.json()["error"].as_str().unwrap_or_default().to_owned()
+}
+
+#[track_caller]
+fn until_refused(port: u16) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        assert!(std::time::Instant::now() < end, "port {port} still takes connections");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_port_changed_from_the_page_moves_the_server_asks_for_a_login_there_and_is_kept_across_a_restart() {
+    let cli = Cli::new();
+    let first = free_port();
+    let (mut server, cookie) = saved_on(&cli, first);
+    let second = free_port();
+    let moved = listen_at(&server, &cookie, &format!("127.0.0.1:{second}"), &[], &[]);
+    assert_eq!(moved.status, 200, "{}", error_of(&moved));
+    assert_eq!(moved.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        moved.json(),
+        json!({ "origin": format!("http://127.0.0.1:{second}"), "listen": format!("127.0.0.1:{second}"), "origins": [], "trust_proxy": [] })
+    );
+    until_refused(first);
+    server.addr = format!("127.0.0.1:{second}");
+    // The session's cookie was named for the old port: the new one asks for a login.
+    assert_eq!(server.request("/api/admin/server", &[("Cookie", &cookie)]).status, 401);
+    let cookie = server.login("anna", PASSWORD);
+    assert!(cookie.starts_with(&format!("fotela_session_{second}=")), "{cookie}");
+    assert_eq!(
+        served(&server, &cookie)["listen"],
+        json!({ "value": format!("127.0.0.1:{second}"), "from": "saved" })
+    );
+    assert!(
+        config(&cli).contains(&format!("listen = \"127.0.0.1:{second}\"")),
+        "{}",
+        config(&cli)
+    );
+
+    drop(server);
+    let server = Server::start_listening(&cli, &[], NO_ENV);
+    assert_eq!(server.addr, format!("127.0.0.1:{second}"), "a restart keeps it");
+}
+
+#[test]
+fn names_and_proxies_changed_from_the_page_keep_the_address_and_the_session() {
+    let cli = Cli::new();
+    let port = free_port();
+    let (server, cookie) = saved_on(&cli, port);
+    assert_eq!(server.request("/", &[("Host", "photos.example")]).status, 403);
+    let addr = format!("127.0.0.1:{port}");
+    let moved = listen_at(&server, &cookie, &addr, &["https://photos.example"], &["127.0.0.1"]);
+    assert_eq!(moved.status, 200, "{}", error_of(&moved));
+    assert_eq!(moved.json()["origin"], format!("http://{addr}"), "the page stays where it is");
+    assert_eq!(
+        served(&server, &cookie),
+        json!({
+            "listen": { "value": addr, "from": "saved" },
+            "origins": { "value": ["https://photos.example"], "from": "saved" },
+            "trust_proxy": { "value": ["127.0.0.1"], "from": "saved" },
+        }),
+        "the session lives on"
+    );
+    assert_eq!(
+        server.request("/", &[("Host", "photos.example")]).status,
+        200,
+        "the new name is answered"
+    );
+    drop(server);
+    assert_eq!(show(&cli)["origins"], json!(["https://photos.example"]));
+}
+
+#[test]
+fn an_address_that_cannot_be_bound_is_400_with_the_reason_and_nothing_changes() {
+    let cli = Cli::new();
+    let port = free_port();
+    let (server, cookie) = saved_on(&cli, port);
+    let (before, saved) = (served(&server, &cookie), config(&cli));
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = taken.local_addr().unwrap().to_string();
+    let refused = listen_at(&server, &cookie, &taken, &[], &[]);
+    assert_eq!(refused.status, 400);
+    assert!(
+        error_of(&refused).starts_with(&format!("cannot listen on {taken}: ")),
+        "{}",
+        error_of(&refused)
+    );
+    // An address this computer does not have (TEST-NET-1).
+    let elsewhere = listen_at(&server, &cookie, "192.0.2.1:8470", &["http://192.0.2.1:8470"], &[]);
+    assert_eq!(elsewhere.status, 400);
+    assert!(
+        error_of(&elsewhere).starts_with("cannot listen on 192.0.2.1:8470: "),
+        "{}",
+        error_of(&elsewhere)
+    );
+    assert_eq!(
+        served(&server, &cookie),
+        before,
+        "the old address still serves, the session too"
+    );
+    assert_eq!(config(&cli), saved, "nothing was saved");
+}
+
+#[test]
+fn the_page_is_refused_what_the_command_line_refuses_and_a_flag_s_setting() {
+    let cli = Cli::new();
+    let port = free_port();
+    let (server, cookie) = saved_on(&cli, port);
+    let saved = config(&cli);
+    let reachable = format!("0.0.0.0:{}", free_port());
+    let refused = listen_at(&server, &cookie, &reachable, &[], &[]);
+    assert_eq!(refused.status, 400);
+    assert_eq!(
+        error_of(&refused),
+        format!(
+            "listening on {reachable}, an address other than this computer's, needs an origin (--origin): the name people will type to reach the server, e.g. http://nas.local:{}",
+            reachable.rsplit(':').next().unwrap()
+        )
+    );
+    for (body, said) in [
+        (
+            json!({ "listen": "nas.local:1", "origins": [], "trust_proxy": [], "password": PASSWORD }),
+            "\"nas.local:1\" is not an address and port, e.g. 0.0.0.0:8470",
+        ),
+        (
+            json!({ "listen": "127.0.0.1:1", "origins": [], "password": PASSWORD }),
+            "\"trust_proxy\" is missing",
+        ),
+        (
+            json!({ "listen": "127.0.0.1:1", "origins": [1], "trust_proxy": [], "password": PASSWORD }),
+            "\"origins\" is not a list of strings",
+        ),
+        (
+            json!({ "listen": "127.0.0.1:0", "origins": [], "trust_proxy": [], "password": PASSWORD }),
+            "port 0 picks a different port at every start and cannot be saved",
+        ),
+        (
+            json!({ "listen": "127.0.0.1:1", "origins": [], "trust_proxy": [], "password": "wrong" }),
+            "the password is wrong",
+        ),
+    ] {
+        let reply = server.post("/api/admin/listen", &body.to_string(), &[("Cookie", cookie.as_str())]);
+        assert_eq!(error_of(&reply), said, "{body}");
+        assert_eq!(reply.status, if said.contains("password") { 403 } else { 400 }, "{body}");
+    }
+    assert_eq!(config(&cli), saved, "nothing was saved");
+    assert_eq!(server.get("/").status, 200);
+    drop(server);
+
+    // Given by a flag, the setting is the command line's.
+    let server = Server::start_listening(&cli, &["--port", "0"], NO_ENV);
+    let cookie = server.login("anna", PASSWORD);
+    let refused = listen_at(&server, &cookie, &format!("127.0.0.1:{}", free_port()), &[], &[]);
+    assert_eq!((refused.status, error_of(&refused)), (409, "the server was started with --port, so where it listens is the command line's for this run; start it without --port, --listen, --origin and --trust-proxy to change it here".to_owned()));
+    assert_eq!(config(&cli), saved);
+}
+
+#[test]
+fn without_an_account_or_under_no_login_the_page_cannot_change_where_the_server_listens() {
+    let refused = "log in to change where the server listens; without a login, stop the server and run `fotela listen set`";
+    let cli = Cli::new();
+    cli.run(&["listen", "set", "--port", &free_port().to_string()]).ok();
+    let saved = config(&cli);
+    let body = json!({ "listen": format!("127.0.0.1:{}", free_port()), "origins": [], "trust_proxy": [], "password": PASSWORD })
+        .to_string();
+    let server = Server::start_listening(&cli, &[], NO_ENV);
+    let reply = server.post("/api/admin/listen", &body, &[]);
+    assert_eq!((reply.status, error_of(&reply).as_str()), (403, refused), "no account");
+    drop(server);
+    create_account(&cli);
+    let server = Server::start_listening(&cli, &["--no-login"], NO_ENV);
+    let reply = server.post("/api/admin/listen", &body, &[]);
+    assert_eq!((reply.status, error_of(&reply).as_str()), (403, refused), "--no-login");
+    assert_eq!(config(&cli), saved);
+}
+
+/// Linux does not let `0.0.0.0:<port>` be bound while `127.0.0.1:<port>`
+/// listens (measured 2026-12-04, in a Debian container); the server says
+/// how to get there.
+#[cfg(target_os = "linux")]
+#[test]
+fn widening_to_every_address_on_the_same_port_is_refused_with_the_way_there() {
+    let cli = Cli::new();
+    let port = free_port();
+    let (server, cookie) = saved_on(&cli, port);
+    let saved = config(&cli);
+    let every = format!("0.0.0.0:{port}");
+    let refused = listen_at(&server, &cookie, &every, &[&format!("http://nas.local:{port}")], &[]);
+    assert_eq!(refused.status, 400);
+    assert_eq!(
+        error_of(&refused),
+        format!(
+            "cannot listen on {every} while the server listens on 127.0.0.1:{port}: they share port {port} and this system does not let both be listened on at once. Move to another port first, and from there to {every}"
+        )
+    );
+    assert_eq!(config(&cli), saved);
+    assert_eq!(server.get("/").status, 200);
+}
+
+/// macOS lets `0.0.0.0:<port>` be bound while `127.0.0.1:<port>` listens
+/// (measured 2026-12-04): the server widens in one change, and a page on
+/// this computer stays where it is, logged in.
+#[cfg(target_os = "macos")]
+#[test]
+fn widening_to_every_address_on_the_same_port_keeps_the_page_and_its_session() {
+    let cli = Cli::new();
+    let port = free_port();
+    let (server, cookie) = saved_on(&cli, port);
+    let every = format!("0.0.0.0:{port}");
+    let named = format!("http://nas.local:{port}");
+    let moved = listen_at(&server, &cookie, &every, &[&named], &[]);
+    assert_eq!(moved.status, 200, "{}", error_of(&moved));
+    assert_eq!(moved.json()["origin"], format!("http://127.0.0.1:{port}"));
+    assert_eq!(served(&server, &cookie)["listen"]["value"], every.as_str());
+    let host = format!("nas.local:{port}");
+    assert_eq!(server.request("/", &[("Host", &host)]).status, 200);
+}

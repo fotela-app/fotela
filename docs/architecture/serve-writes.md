@@ -11,7 +11,7 @@ applies_to: [crates/fotela-core/src/writer.rs, crates/fotela-core/src/ops.rs, cr
 
 OpenSpec change `serve-write-ops`. Everything a person decides (tags, albums, favourites, field edits, trash) has an operation in the journal, and the running server is the writer that records them. Before this change (2026-11-27) `serve` was read-only and only `fotela debug op` could reach these operations. §11 is untouched: only existing operations are recorded, and the record format is unchanged, byte for byte.
 
-`serve` writes eleven things only, each added by the user; another is the user's decision:
+`serve` writes twelve things only, each added by the user; another is the user's decision:
 
 1. the journal, through the writer thread (`Writer`, which calls `Instance::submit_group`);
 2. thumbnails under `derived/`;
@@ -23,7 +23,8 @@ OpenSpec change `serve-write-ops`. Everything a person decides (tags, albums, fa
 8. only where a backup is set up: `backup.json` (§34);
 9. `watch.json` (§26.1), through `Instance::watch_add`, `watch_change` and `watch_remove` inside a `Writer::run` closure, from an administrator's routes under `/api/admin/watch` (OpenSpec `admin-console`, U1 (a)); the watcher then reads it again;
 10. a new library (§24): its `meta/<slug>/`, its `originals/<slug>/` with the staging folder unless it is external, and its index rows, through `Instance::create_library` or `create_external_library` inside a `Writer::run_mut` closure, from an administrator's `POST /api/admin/libraries` (U1 (b)); the same closure makes it known to the viewer, the upload desk and the library list (`App::add_library`);
-11. an external library's sidecars, index rows, `.importing` marker and the `tag.add`/`tag.remove` of "original missing" (§24.2), through the stepped scan, each step in a `Writer::run` closure of its own, from an administrator's `POST /api/admin/libraries/{slug}/scan` (U1 (c), §24.6); the folder itself is only read, off the writer thread.
+11. an external library's sidecars, index rows, `.importing` marker and the `tag.add`/`tag.remove` of "original missing" (§24.2), through the stepped scan, each step in a `Writer::run` closure of its own, from an administrator's `POST /api/admin/libraries/{slug}/scan` (U1 (c), §24.6); the folder itself is only read, off the writer thread;
+12. the `[serve]` table of `config.toml` (§28.9), written whole through `Instance::save_serve_settings` inside a `Writer::run` closure, from an administrator's `POST /api/admin/listen` with the password again (U1 (d)), holding the job desk, once the new address is bound.
 
 No handler touches the index or the journal itself.
 

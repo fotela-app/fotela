@@ -124,6 +124,8 @@ pub(crate) struct App {
     decoders: Semaphore,
     /// What the server answers to, read once per request through [`App::reach`].
     pub(crate) reach: ReachCell,
+    /// Hands the accept loop the listener it takes from then on.
+    pub(crate) listeners: tokio::sync::mpsc::UnboundedSender<tokio::net::TcpListener>,
     /// Who may log in, who is logged in, and the libraries.
     pub(crate) auth: Auth,
     /// Logging in: the throttle, the hashing permits.
@@ -1142,6 +1144,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             post(crate::libraries::scan),
         ),
         entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
+        entry("POST", "/api/admin/listen", Administrator, post(crate::listening::change)),
         entry("GET", "/api/admin/trash", Administrator, get(crate::maintenance::trash_plan)),
         entry(
             "POST",
@@ -1353,6 +1356,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     runtime.block_on(async move {
         let listener = tokio::net::TcpListener::bind(listening.listen).await?;
         let bound = listener.local_addr()?;
+        let (listener, listeners) = InterimListener::new(listener);
         let reach = ReachCell::new(Reach::new(listening, bound, from));
         let announcement = Announcement {
             url: crate::listening::local_url(bound),
@@ -1373,6 +1377,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             watch,
             decoders: Semaphore::new(cores.min(8)),
             reach: reach.clone(),
+            listeners,
             auth: Auth::new(accounts, libraries.clone(), reach, no_login, session_idle_ms),
             login,
             uploads: RwLock::new(uploads),
@@ -1395,11 +1400,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         ready(&announcement);
         // Handlers that throttle by address read it from the connection, and
         // the upload handler sends its interim response through it.
-        axum::serve(
-            InterimListener(listener),
-            router(app).into_make_service_with_connect_info::<Peer>(),
-        )
-        .await
+        axum::serve(listener, router(app).into_make_service_with_connect_info::<Peer>()).await
     })
 }
 
@@ -1640,6 +1641,7 @@ pub(crate) mod tests {
                 .unwrap();
             let bound = listener.local_addr().unwrap();
             let port = bound.port();
+            let (listener, listeners) = InterimListener::new(listener);
             let reach = ReachCell::new(Reach::new(
                 Listening::default_setting(),
                 bound,
@@ -1652,6 +1654,7 @@ pub(crate) mod tests {
                 watch,
                 decoders: Semaphore::new(2),
                 reach: reach.clone(),
+                listeners,
                 auth: Auth::new(
                     AccountsDoc {
                         accounts,
@@ -1680,13 +1683,7 @@ pub(crate) mod tests {
                 trash_retention_s: 30 * 86_400,
             });
             let served = router(app.clone());
-            runtime.spawn(async move {
-                axum::serve(
-                    InterimListener(listener),
-                    served.into_make_service_with_connect_info::<Peer>(),
-                )
-                .await
-            });
+            runtime.spawn(async move { axum::serve(listener, served.into_make_service_with_connect_info::<Peer>()).await });
             Library {
                 dir,
                 app,
@@ -2316,7 +2313,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 79 * 4 + 79 * 3);
+        assert_eq!(cases, 80 * 4 + 80 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2402,7 +2399,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (23, 2));
+        assert_eq!((changes, for_devices), (24, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2529,6 +2526,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 79);
+        assert_eq!(listed.len(), 80);
     }
 }

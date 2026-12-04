@@ -8,8 +8,17 @@
 //! checked by [`Listening::check`] alone, so the page and `fotela listen set`
 //! refuse what the command line refuses.
 
+use crate::auth::Identity;
+use crate::interim::Peer;
+use crate::login::{bad_request, password_again};
 use crate::origin::Origin;
-use fotela_core::ServeSettings;
+use crate::serve::{App, Failure, fail_stop, only_keys};
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use fotela_core::{Error, ServeSettings};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 
@@ -152,6 +161,15 @@ impl Sources {
             trust_proxy: source,
         }
     }
+
+    /// The flag the setting was given with, when the command line gave it:
+    /// then it is not changed from the page.
+    pub fn flag(&self) -> Option<&'static str> {
+        match self.listen {
+            Source::Flag(flag) => Some(flag),
+            Source::Saved | Source::Default => None,
+        }
+    }
 }
 
 /// What the server answers to, made from a setting and the address it
@@ -220,6 +238,182 @@ impl ReachCell {
         // A holder that panicked leaves a whole value: it is replaced in one assignment.
         self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
+
+    pub(crate) fn replace(&self, reach: Reach) {
+        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(reach);
+    }
+}
+
+/// Where a page that is at `asked` goes once the server answers to `reach`:
+/// where it is, when the server is still reached by that name; through
+/// loopback, when it came that way and the server still listens there;
+/// else the first name the server is reached by, or this computer.
+fn destination(asked: Option<&str>, reach: &Reach) -> String {
+    let listen = reach.setting.listen;
+    let takes_loopback = listen.ip().is_loopback() || listen.ip().is_unspecified();
+    let asked = asked.and_then(|text| Origin::parse(text).ok());
+    if let Some(asked) = &asked {
+        let named = reach.setting.origins.iter().any(|o| o.text == asked.text);
+        if named || (asked.loopback && takes_loopback && reach.origins.contains(&asked.text)) {
+            return asked.text.clone();
+        }
+    }
+    match reach.setting.origins.first() {
+        Some(first) if !asked.as_ref().is_some_and(|a| a.loopback && takes_loopback) => first.text.clone(),
+        _ => local_url(listen),
+    }
+}
+
+/// Why `to` cannot be listened on, for a person: the system's reason, and
+/// what to do when it is the address the server listens on now, `at`,
+/// that holds the port.
+fn bind_refusal(to: SocketAddr, at: SocketAddr, e: &std::io::Error) -> String {
+    let shared = to.port() == at.port() && (to.ip().is_unspecified() || at.ip().is_unspecified());
+    if e.kind() == std::io::ErrorKind::AddrInUse && shared {
+        format!(
+            "cannot listen on {to} while the server listens on {at}: they share port {} and this system does not let both be listened on at once. Move to another port first, and from there to {to}",
+            to.port()
+        )
+    } else {
+        format!("cannot listen on {to}: {e}")
+    }
+}
+
+/// `POST /api/admin/listen` `{"listen", "origins", "trust_proxy", "password"}`:
+/// listen elsewhere, from now on and at every start, as `fotela listen set`
+/// saves it. The new address is bound while the old one still serves; then
+/// the setting is saved, the server answers to it, and the new listener
+/// takes the place of the old. A setting given on the command line is not
+/// changed here (409). 200 `{"origin", "listen", "origins", "trust_proxy"}`:
+/// `origin` is where the page goes now. A session lasts unless the port
+/// changed: the cookie's name follows it.
+pub(crate) async fn change(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (listen, origins, trust_proxy, password) = match parse_change(&body) {
+        Ok(asked) => asked,
+        Err(message) => return bad_request(message),
+    };
+    if let Some(flag) = app.reach().from.flag() {
+        let refused = format!(
+            "the server was started with {flag}, so where it listens is the command line's for this run; start it without --port, --listen, --origin and --trust-proxy to change it here"
+        );
+        return Failure(StatusCode::CONFLICT, refused.into()).into_response();
+    }
+    let accounts = !app.auth.accounts().accounts.is_empty();
+    let setting = match Listening::check(listen, &origins, trust_proxy, accounts, app.auth.no_login()) {
+        Ok(setting) => setting,
+        Err(message) => return bad_request(message),
+    };
+    let refused = "log in to change where the server listens; without a login, stop the server and run `fotela listen set`";
+    if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
+        return refusal;
+    }
+    let hold = match app.jobs.hold() {
+        Ok(hold) => hold,
+        Err(running) => return Failure(StatusCode::CONFLICT, running.into()).into_response(),
+    };
+    let asked = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|o| o.to_str().ok())
+        .map(str::to_owned);
+    // A task of its own: a client that goes away leaves no setting saved
+    // that the server does not answer to.
+    let moved = tokio::spawn(async move {
+        let _hold = hold;
+        move_to(&app, setting, asked.as_deref()).await
+    });
+    match moved.await {
+        Ok(Ok(answer)) => ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(answer)).into_response(),
+        Ok(Err(failure)) => failure.into_response(),
+        Err(_) => Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response(),
+    }
+}
+
+fn parse_change(body: &[u8]) -> Result<(SocketAddr, Vec<String>, Vec<IpAddr>, String), String> {
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
+    let object = value.as_object().ok_or("the body is not a JSON object")?;
+    only_keys(object, &["listen", "origins", "trust_proxy", "password"])?;
+    let text = |name: &str| match object.get(name) {
+        Some(serde_json::Value::String(s)) => Ok(s.clone()),
+        Some(_) => Err(format!("\"{name}\" is not a string")),
+        None => Err(format!("\"{name}\" is missing")),
+    };
+    let texts = |name: &str| -> Result<Vec<String>, String> {
+        let not = || format!("\"{name}\" is not a list of strings");
+        let items = object.get(name).ok_or_else(|| format!("\"{name}\" is missing"))?;
+        let items = items.as_array().ok_or_else(not)?;
+        items.iter().map(|i| i.as_str().map(str::to_owned).ok_or_else(not)).collect()
+    };
+    let listen = text("listen")?;
+    let listen = listen
+        .parse()
+        .map_err(|_| format!("{listen:?} is not an address and port, e.g. 0.0.0.0:8470"))?;
+    let trust_proxy = (texts("trust_proxy")?.iter())
+        .map(|p| p.parse().map_err(|_| format!("{p:?} is not an address")))
+        .collect::<Result<_, _>>()?;
+    Ok((listen, texts("origins")?, trust_proxy, text("password")?))
+}
+
+/// Bind, save, answer to the setting, hand the listener over; on a failure
+/// before the last two, nothing has changed.
+async fn move_to(app: &Arc<App>, setting: Listening, asked: Option<&str>) -> Result<serde_json::Value, Failure> {
+    let at = app.reach().setting.listen;
+    let listener = if setting.listen == at {
+        None
+    } else {
+        let bound = tokio::net::TcpListener::bind(setting.listen).await;
+        Some(bound.map_err(|e| Failure(StatusCode::BAD_REQUEST, bind_refusal(setting.listen, at, &e).into()))?)
+    };
+    let bound = match &listener {
+        Some(listener) => listener
+            .local_addr()
+            .map_err(|e| Failure(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().into()))?,
+        None => at,
+    };
+    let saved = setting.saved();
+    let w = app.writer.clone();
+    let done = tokio::task::spawn_blocking(move || {
+        w.run(move |inst| {
+            // Answered whatever happens, so that the writer goes on.
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.save_serve_settings(&saved)))
+                .unwrap_or_else(|_| Err(Error::Environment("the setting could not be saved".into())));
+            Ok(done)
+        })
+    })
+    .await;
+    match done {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(Error::Rejected(message)))) => return Err(Failure(StatusCode::BAD_REQUEST, message.into())),
+        Ok(Ok(Err(e))) => {
+            eprintln!("error: {e}");
+            return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().into()));
+        }
+        // Only a writer that had stopped before.
+        Ok(Err(e)) => return Err(fail_stop(app, &e)),
+        Err(_) => return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
+    }
+    let reach = Reach::new(setting, bound, Sources::all(Source::Saved));
+    let answer = serde_json::json!({
+        "origin": destination(asked, &reach),
+        "listen": bound.to_string(),
+        "origins": reach.setting.origin_texts(),
+        "trust_proxy": reach.setting.trust_proxy.iter().map(ToString::to_string).collect::<Vec<_>>(),
+    });
+    // What the server answers to first: the first request on a new port
+    // must find its name among them.
+    app.reach.replace(reach);
+    if let Some(listener) = listener {
+        // The old one is closed by the accept loop; the connection that
+        // carries this answer is not its and goes on.
+        let _ = app.listeners.send(listener);
+    }
+    eprintln!("listening on {bound} from now on");
+    Ok(answer)
 }
 
 /// Where a server listening on `addr` is reached from this computer:
