@@ -86,6 +86,7 @@ Layers: `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `
 | Backup and restore | `docs/architecture/backup.md` |
 | Takeout, time zones, `reextract` | `docs/architecture/takeout-and-time-zones.md`, `docs/architecture/reextract.md` |
 | Windows, Linux, case-insensitive file systems | `docs/architecture/platforms.md` |
+| `install.sh`, the Docker image | `docs/guides/installing.md` |
 | Tests: the original strategy (P0) and its harnesses | `docs/guides/testing.md`; the current conventions are under "Test style" below |
 
 ## Rules specific to this project

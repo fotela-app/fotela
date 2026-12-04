@@ -305,7 +305,7 @@ pub fn raw_helper() -> Option<&'static RawHelper> {
     CHOSEN
         .get_or_init(|| {
             let set = std::env::var_os(HELPER_DIR_ENV);
-            let exe = std::env::current_exe().ok();
+            let exe = crate::running_exe();
             let folder = helper_folder(set.as_deref(), exe.as_deref())?;
             Some(RawHelper::in_folder(&folder)).filter(|h| h.works().is_ok())
         })
@@ -357,7 +357,7 @@ mod tests {
             Some(h) => eprintln!("{}: {}", h.describe(), h.program().display()),
             None => {
                 let set = std::env::var_os(HELPER_DIR_ENV);
-                let exe = std::env::current_exe().ok();
+                let exe = crate::running_exe();
                 let why = match helper_folder(set.as_deref(), exe.as_deref()) {
                     Some(folder) => RawHelper::in_folder(&folder)
                         .works()

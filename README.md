@@ -7,7 +7,8 @@ account for each person, no third party in between.
 
 ## Where it stands
 
-fotela is early, with no release download yet: build it from source ([Try it](#try-it)).
+fotela is early, with no release download yet: build it from source ([Try it](#try-it)). Once
+there is a release, it installs with one command ([Install](#install)).
 
 | Working now | Still to come |
 |---|---|
@@ -18,6 +19,36 @@ fotela is early, with no release download yet: build it from source ([Try it](#t
 | A bin that keeps what you delete for thirty days | A phone app that uploads in the background |
 | Backups to a drive you choose | Encryption, so a stolen computer is no use to a thief |
 | | A download, instead of building it yourself |
+
+## Install
+
+These work once the first release is published. Until then, build from source ([Try it](#try-it)).
+
+On Linux (x86_64, arm64) or macOS (Apple silicon), for the person who will own the photos:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/fotela-app/fotela/main/install.sh | sh
+```
+
+It puts fotela in `~/.local/share/fotela`, makes a data directory at `~/fotela-data`, and runs
+fotela in the background (systemd or launchd) at http://127.0.0.1:8470, where you make the first
+account. Run it again to upgrade. To remove fotela and keep your photos:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/fotela-app/fotela/main/install.sh | sh -s -- --uninstall
+```
+
+With Docker, take [`docker/compose.yaml`](docker/compose.yaml) and run, once:
+
+```sh
+docker compose run --rm fotela init /data
+docker compose run --rm fotela library create photos
+docker compose run --rm -it fotela account create <login> --admin
+docker compose up -d
+```
+
+Options (another data directory, reaching fotela from other devices, ports, volumes) are in
+[Installing fotela](docs/guides/installing.md).
 
 ## Try it
 

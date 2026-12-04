@@ -66,7 +66,9 @@ A helper is used only after it decodes a test picture correctly: `ffmpeg` 7.1, f
 only a corner of an iPhone photo and is refused. Until then, or with no helper installed, the page
 draws a placeholder cell and the original is still there. `heif-dec`, `heif-convert` and `ffmpeg`
 are also looked for on `PATH`; restic and `fotela-raw` never are, only in `FOTELA_BACKUP_TOOL_DIR`
-or `FOTELA_RAW_DIR` and next to the executable. What each one reads is in
+or `FOTELA_RAW_DIR` and next to the executable. "Next to the executable" is after symbolic links,
+so a `fotela` linked into a folder on `PATH` finds the helpers beside the real file (macOS reports
+the link itself as the executable). What each one reads is in
 [HEIC](../architecture/heic.md), [DNG](../architecture/dng.md), [video](../architecture/video.md)
 and [backup](../architecture/backup.md).
 

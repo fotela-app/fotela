@@ -337,6 +337,17 @@ fn parse_iso8601(s: &str) -> Option<(LocalDateTime, Option<i32>)> {
     Some((wall, offset))
 }
 
+/// This program's own path, after symbolic links, which is where the bundled
+/// helpers are looked for: a `fotela` linked into a folder on `PATH` must
+/// find the ones beside the real file, and on macOS `current_exe` gives the
+/// link itself. Windows keeps the path as given.
+pub(crate) fn running_exe() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    #[cfg(unix)]
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    Some(exe)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

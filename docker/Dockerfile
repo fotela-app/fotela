@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+#
+# fotela in a container: the folder of a Linux release archive, unchanged, on
+# Debian. release.yml builds it from the archives it has just checked, so
+# nothing here is compiled. The build context holds one unpacked archive per
+# platform, named for Docker's platform:
+#
+#   <context>/linux/amd64/fotela/   (fotela-<version>-linux-x86_64)
+#   <context>/linux/arm64/fotela/   (fotela-<version>-linux-arm64)
+#
+# The data directory is the volume /data. Listening on every address needs
+# an account and the names fotela is reached by: see docs/guides/installing.md.
+FROM debian:trixie-slim
+
+ARG TARGETPLATFORM
+ARG VERSION=unknown
+LABEL org.opencontainers.image.title=fotela \
+      org.opencontainers.image.description="A file-first personal photo library" \
+      org.opencontainers.image.source=https://github.com/fotela-app/fotela \
+      org.opencontainers.image.licenses=AGPL-3.0-only \
+      org.opencontainers.image.version=$VERSION
+
+# tini as PID 1: fotela installs no SIGTERM handler outside lease mode, and a
+# PID 1 without one ignores `docker stop` until it is killed.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tini \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 1000 --user-group --home-dir /data --no-create-home fotela \
+ && mkdir /data && chown fotela:fotela /data
+
+COPY ${TARGETPLATFORM}/fotela/ /opt/fotela/
+ENV FOTELA_DATA=/data PATH=/opt/fotela:$PATH
+VOLUME /data
+USER fotela
+EXPOSE 8470
+ENTRYPOINT ["tini", "--", "fotela"]
+CMD ["serve", "--listen", "0.0.0.0:8470", "--origin", "http://localhost:8470"]

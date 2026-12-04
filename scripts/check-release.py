@@ -59,6 +59,41 @@ def get(url):
         return e.code, e.headers.get("content-type"), e.read()
 
 
+def start(exe, env, log_path):
+    """Start `serve` on a free port; fail unless it says every helper is the included one."""
+    log = open(log_path, "w+")
+    server = subprocess.Popen([str(exe), "serve", "--listen", "127.0.0.1:0"],
+                              env=env, stdout=log, stderr=subprocess.STDOUT, text=True)
+    url, deadline = None, time.monotonic() + 60
+    while url is None and time.monotonic() < deadline:
+        if server.poll() is not None:
+            break
+        log.seek(0)
+        for line in log.read().splitlines():
+            if line.startswith("serving at "):
+                url = line.split()[2]
+        time.sleep(0.2)
+    log.seek(0)
+    said = log.read()
+    print(said.strip())
+    try:
+        if url is None:
+            fail(f"{exe} serve did not start")
+        for begin in INCLUDED:
+            if not any(l.startswith(begin) and l.endswith("(included)") for l in said.splitlines()):
+                fail(f"{exe} serve did not say {begin!r} ... (included)")
+    except SystemExit:
+        stop(server, log)
+        raise
+    return server, log, url, said
+
+
+def stop(server, log):
+    server.terminate()
+    server.wait(timeout=30)
+    log.close()
+
+
 def main():
     if len(sys.argv) != 3:
         fail("usage: check-release.py <archive.tar.gz> <version>")
@@ -102,27 +137,8 @@ def main():
         run(exe, "library", "create", "family", env=env)
         print(run(exe, "import", str(source), "--library", "family", env=env).strip())
 
-        log = open(work / "serve.log", "w+")
-        server = subprocess.Popen([str(exe), "serve", "--listen", "127.0.0.1:0"],
-                                  env=env, stdout=log, stderr=subprocess.STDOUT, text=True)
+        server, log, url, said = start(exe, env, work / "serve.log")
         try:
-            url, deadline = None, time.monotonic() + 60
-            while url is None and time.monotonic() < deadline:
-                if server.poll() is not None:
-                    break
-                log.seek(0)
-                for line in log.read().splitlines():
-                    if line.startswith("serving at "):
-                        url = line.split()[2]
-                time.sleep(0.2)
-            log.seek(0)
-            said = log.read()
-            print(said.strip())
-            if url is None:
-                fail("serve did not start")
-            for start in INCLUDED:
-                if not any(l.startswith(start) and l.endswith("(included)") for l in said.splitlines()):
-                    fail(f"serve did not say {start!r} ... (included)")
             if "without the web page" in said:
                 fail("this build has no web page")
             status, kind, body = get(url + "/")
@@ -142,9 +158,14 @@ def main():
                     fail(f"no thumbnail for {item['name']}: {status} {kind}")
                 print(f"thumbnail of {item['name']}: {len(body)} bytes")
         finally:
-            server.terminate()
-            server.wait(timeout=30)
-            log.close()
+            stop(server, log)
+
+        # Linked onto PATH, as install.sh does: the helpers are still found
+        # beside the real file (macOS reports the link as the executable).
+        linked = work / "bin" / "fotela"
+        linked.parent.mkdir()
+        linked.symlink_to(exe)
+        stop(*start(linked, env, work / "linked.log")[:2])
 
         run(exe, "verify", "--full", env=env)
         print(f"{archive.name}: works as shipped")
