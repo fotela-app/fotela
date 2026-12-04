@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use fotela_core::backup::{self, Report};
 use fotela_core::trash;
-use fotela_core::{Env, Error, Instance, StorageOptions, VerifyOptions};
+use fotela_core::{Env, Error, Instance, Resolved, StorageOptions, VerifyOptions};
 use fotela_protocol::{BackupTags, InstanceId, Part};
 use fotela_store::backup::{BackupTool, Repo, Snapshot, complete_restored};
 use std::collections::BTreeSet;
@@ -518,7 +518,8 @@ fn a_folder_that_overlaps_an_external_library_or_a_watched_folder_is_refused() {
 
     let watched = sb.dir.path().join("phone");
     fs::create_dir_all(watched.join("sub")).unwrap();
-    inst.watch_add(&watched, "family", false).unwrap();
+    inst.watch_add(&watched, "family", false, &Resolved::external_roots(inst.libraries()))
+        .unwrap();
     assert!(rejected(&inst, &watched).contains("watched folder"));
     assert!(rejected(&inst, &watched.join("sub")).contains("watched folder"));
 }

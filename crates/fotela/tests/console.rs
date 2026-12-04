@@ -769,6 +769,59 @@ fn an_external_library_needs_the_password_and_a_folder_and_backup_knows_it_at_on
     );
 }
 
+/// `mnt/pics` an external library's folder and `mnt/drop` a watched folder,
+/// both made while `mnt` was a folder; since then `mnt` is a link to `disk`
+/// (a share mounted elsewhere), so both lead into `disk` now.
+#[cfg(unix)]
+#[test]
+fn a_folder_is_compared_with_the_folders_it_overlaps_where_they_lead_now_not_as_recorded() {
+    let cli = Cli::new();
+    let server = start(&cli, &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    let base = cli.dir.path().canonicalize().unwrap();
+    let (mnt, disk) = (base.join("mnt"), base.join("disk"));
+    for dir in [mnt.join("pics"), mnt.join("drop"), disk.join("pics/new"), disk.join("drop")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let made = create(
+        &server,
+        &admin,
+        json!({ "slug": "trips", "external_root": mnt.join("pics"), "password": PASSWORD }),
+    );
+    assert_eq!(made.status, 201, "{}", text(&made));
+    let added = add(&server, &admin, &mnt.join("drop"), true, PASSWORD);
+    assert_eq!(added.status, 201, "{}", text(&added));
+    std::fs::rename(&mnt, base.join("old")).unwrap();
+    std::os::unix::fs::symlink(&disk, &mnt).unwrap();
+
+    // A watched folder with the delete switch inside the external library's folder.
+    let inside = disk.join("pics/new");
+    let refused = add(&server, &admin, &inside, true, PASSWORD);
+    assert_eq!(
+        (refused.status, error_of(&refused)),
+        (
+            400,
+            format!("{} overlaps the folder of the external library trips", inside.display())
+        )
+    );
+    // An external library on the watched folder.
+    let body = json!({ "slug": "pets", "external_root": disk.join("drop"), "password": PASSWORD });
+    let refused = create(&server, &admin, body);
+    assert_eq!(
+        (refused.status, error_of(&refused)),
+        (
+            400,
+            format!(
+                "{} overlaps the watched folder {}",
+                disk.join("drop").display(),
+                mnt.join("drop").display()
+            )
+        )
+    );
+    assert_eq!(watched(&server, &admin), [text_of(&mnt.join("drop"))]);
+    assert_eq!(slugs(&server, &admin), ["family", "trips"]);
+}
+
 #[test]
 fn without_an_account_or_under_no_login_an_external_library_cannot_be_created_but_a_library_can() {
     for args in [vec![], vec!["--no-login"]] {

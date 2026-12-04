@@ -1991,7 +1991,12 @@ pub(crate) mod tests {
             .run_mut(move |inst| {
                 let pets = inst.create_library("pets", None)?;
                 inst.import("pets", &pets_src)?;
-                let external = inst.create_external_library("shoebox", None, &fotela_core::ExternalFolder::check(&shoebox)?)?;
+                let external = inst.create_external_library(
+                    "shoebox",
+                    None,
+                    &fotela_core::ExternalFolder::check(&shoebox)?,
+                    &fotela_core::Resolved::default(),
+                )?;
                 Ok((pets, external, inst.upload_desk()))
             })
             .unwrap();

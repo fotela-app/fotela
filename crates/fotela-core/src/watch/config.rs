@@ -1,5 +1,6 @@
 //! Which folders are watched, for which library (`watch.json`). Brief 03.
 
+use crate::instance::{Resolved, overlaps};
 use crate::watch::WatchFolder;
 use crate::{Error, Instance, Result, io_err};
 use fotela_store::DocScope;
@@ -29,11 +30,6 @@ fn position(folders: &[WatchFolder], dir: &Path) -> Result<usize> {
         .ok_or_else(|| Error::Rejected(format!("{} is not a watched folder", dir.display())))
 }
 
-/// Whether one path equals, contains or lies inside the other.
-fn overlaps(a: &Path, b: &Path) -> bool {
-    a.starts_with(b) || b.starts_with(a)
-}
-
 impl Instance {
     /// The watched folders, sorted by `dir`. Works on a read-only instance.
     pub fn watch_folders(&self) -> Result<Vec<WatchFolder>> {
@@ -51,7 +47,10 @@ impl Instance {
     }
 
     /// Start watching `dir` for the library `slug`. Returns what was recorded.
-    pub fn watch_add(&self, dir: &Path, slug: &str, delete_after_import: bool) -> Result<WatchFolder> {
+    /// `roots`: the folders of the external libraries, resolved by the caller
+    /// ([`Resolved::external_roots`]); `dir` may not overlap one, as recorded
+    /// or where it leads now.
+    pub fn watch_add(&self, dir: &Path, slug: &str, delete_after_import: bool, roots: &Resolved) -> Result<WatchFolder> {
         self.writable()?;
         let lib = self.library(slug)?.clone();
         if !self.blobs().capabilities(&lib.library_id).writable {
@@ -73,11 +72,11 @@ impl Instance {
                 "the watched folder and the data directory must not contain one another".into(),
             ));
         }
-        // Each external root was recorded by the path it really had: compared
-        // as recorded, so that a share that hangs does not hold up the writer.
+        // A library made after `roots` was resolved is compared as recorded:
+        // nothing is resolved here, so a share that hangs does not hold up the writer.
         for other in self.libraries() {
             let Some(root) = &other.external_root else { continue };
-            if overlaps(&canonical, Path::new(root)) {
+            if roots.overlaps(&canonical, root) {
                 return Err(Error::Rejected(format!(
                     "{shown} overlaps the folder of the external library {}",
                     other.slug

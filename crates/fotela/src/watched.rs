@@ -19,7 +19,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::watch::WatchFolder;
-use fotela_core::{Error, Instance};
+use fotela_core::{Error, Instance, Resolved};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -168,10 +168,19 @@ pub(crate) async fn add(
     }
     // Looked at off the writer first: a folder on a share that hangs holds
     // up this request, not the writer. What is found there is said by
-    // `watch_add`, which looks again.
-    let look = dir.clone();
-    let _ = tokio::task::spawn_blocking(move || std::fs::canonicalize(look)).await;
-    match commit(app, move |inst| inst.watch_add(&dir, &library, delete_after_import)).await {
+    // `watch_add`, which looks again at the folder only; the external
+    // libraries' folders are resolved here alone.
+    let (look, libraries) = (dir.clone(), app.libraries.now());
+    let roots = match tokio::task::spawn_blocking(move || {
+        let _ = std::fs::canonicalize(look);
+        Resolved::external_roots(&libraries)
+    })
+    .await
+    {
+        Ok(roots) => roots,
+        Err(_) => return Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response(),
+    };
+    match commit(app, move |inst| inst.watch_add(&dir, &library, delete_after_import, &roots)).await {
         Ok(folder) => answer(StatusCode::CREATED, &folder),
         Err(refusal) => refusal.into_response(),
     }

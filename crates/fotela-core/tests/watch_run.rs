@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use fotela_core::watch::FolderStatus;
 use fotela_core::watch::run::{WatchHandle, run_once};
-use fotela_core::{Instance, Writer};
+use fotela_core::{Instance, Resolved, Writer};
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,8 @@ fn open(sb: &Sandbox, n: u128, watch: bool) -> (Instance, PathBuf) {
     fs::create_dir_all(&phone).unwrap();
     let phone = phone.canonicalize().unwrap();
     if watch {
-        inst.watch_add(&phone, "family", false).unwrap();
+        inst.watch_add(&phone, "family", false, &Resolved::external_roots(inst.libraries()))
+            .unwrap();
     }
     (inst, phone)
 }
@@ -91,7 +92,10 @@ fn with_no_watched_folder_the_watcher_runs_and_takes_one_added_on_reload() {
     put(&phone, "b.jpg", &photo(2));
     let dir = phone.clone();
     writer
-        .run(move |inst| inst.watch_add(&dir, "family", false).map(drop))
+        .run(move |inst| {
+            inst.watch_add(&dir, "family", false, &Resolved::external_roots(inst.libraries()))
+                .map(drop)
+        })
         .unwrap();
     assert!(handle.reload());
     wait_for_assets(&sb, &handle, 2);
@@ -110,7 +114,8 @@ fn a_folder_removed_and_reloaded_is_no_longer_imported_from_and_the_one_that_sta
     let camera = sb.dir.path().join("camera");
     fs::create_dir_all(&camera).unwrap();
     let camera = camera.canonicalize().unwrap();
-    inst.watch_add(&camera, "family", false).unwrap();
+    inst.watch_add(&camera, "family", false, &Resolved::external_roots(inst.libraries()))
+        .unwrap();
     put(&phone, "a.jpg", &photo(1));
     put(&camera, "b.jpg", &photo(2));
     let writer = Writer::start(inst);
@@ -239,7 +244,8 @@ fn a_batch_planned_before_the_switch_was_turned_off_removes_nothing() {
     const COUNT: u32 = 200;
     let sb = Sandbox::new();
     let (inst, phone) = open(&sb, 53, false);
-    inst.watch_add(&phone, "family", true).unwrap();
+    inst.watch_add(&phone, "family", true, &Resolved::external_roots(inst.libraries()))
+        .unwrap();
     drop_many(&phone, COUNT);
     let writer = Writer::start(inst);
     let handle = WatchHandle::start(writer.clone()).unwrap();
@@ -598,7 +604,8 @@ fn a_folder_added_again_is_gone_through_before_anything_in_it_is_new() {
     let (sb, phone) = watched_and_trashed();
     let (inst, _) = open(&sb, 43, false);
     inst.watch_remove(&phone).unwrap();
-    inst.watch_add(&phone, "family", false).unwrap();
+    inst.watch_add(&phone, "family", false, &Resolved::external_roots(inst.libraries()))
+        .unwrap();
     drop(inst);
     once(&sb, 44);
     assert_eq!(trashed(&sb, 45), 2);

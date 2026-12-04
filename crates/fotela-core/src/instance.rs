@@ -95,6 +95,41 @@ impl ExternalFolder {
     }
 }
 
+/// Where folders recorded by their path lead now: a part of a recorded path
+/// may have become a symbolic link since (a share mounted elsewhere). Looked
+/// up apart from the instance, so that a server does it off its writer
+/// thread: a share that hangs holds up the request, not every write. A path
+/// that cannot be resolved is left out and compared as recorded.
+#[derive(Debug, Clone, Default)]
+pub struct Resolved(HashMap<String, PathBuf>);
+
+impl Resolved {
+    /// Resolve each recorded path.
+    pub fn of<'a>(recorded: impl IntoIterator<Item = &'a str>) -> Resolved {
+        let found = recorded
+            .into_iter()
+            .filter_map(|path| Some((path.to_owned(), fs::canonicalize(path).ok()?)));
+        Resolved(found.collect())
+    }
+
+    /// The folders of the external libraries among `libraries`.
+    pub fn external_roots(libraries: &[LibraryDoc]) -> Resolved {
+        Resolved::of(libraries.iter().filter_map(|l| l.external_root.as_deref()))
+    }
+
+    /// Whether `dir` (a path with its links resolved) equals, contains or
+    /// lies inside the folder recorded as `recorded`, as recorded or where it
+    /// leads now.
+    pub(crate) fn overlaps(&self, dir: &Path, recorded: &str) -> bool {
+        overlaps(dir, Path::new(recorded)) || self.0.get(recorded).is_some_and(|now| overlaps(dir, now))
+    }
+}
+
+/// Whether one path equals, contains or lies inside the other.
+pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LibraryStatus {
     pub slug: String,
@@ -547,24 +582,41 @@ impl Instance {
     /// Create a library whose originals stay in `folder`, a folder of the
     /// user's. Nothing is created or changed there, now or later; `scan`
     /// indexes it. The folder itself is not looked at again here: only its
-    /// path, against the data directory and the other external libraries.
-    pub fn create_external_library(&mut self, slug: &str, name: Option<&str>, folder: &ExternalFolder) -> Result<LibraryDoc> {
+    /// path, against the data directory, the other external libraries and
+    /// the watched folders, each of these as recorded and where `watched`
+    /// (the watched folders, resolved by the caller) says it leads now: a
+    /// watched folder with the delete switch inside it would remove its files.
+    pub fn create_external_library(
+        &mut self,
+        slug: &str,
+        name: Option<&str>,
+        folder: &ExternalFolder,
+        watched: &Resolved,
+    ) -> Result<LibraryDoc> {
         self.writable()?;
         let dir = folder.path();
         let data_dir = fs::canonicalize(&self.root).map_err(io_err(&self.root))?;
-        if dir.starts_with(&data_dir) || data_dir.starts_with(dir) {
+        if overlaps(dir, &data_dir) {
             return Err(Error::Rejected(
                 "the external folder and the data directory must not contain one another".into(),
             ));
         }
         for other in &self.libraries {
             let Some(root) = &other.external_root else { continue };
-            let root = Path::new(root);
-            if dir.starts_with(root) || root.starts_with(dir) {
+            if overlaps(dir, Path::new(root)) {
                 return Err(Error::Rejected(format!(
                     "{} overlaps the folder of library {}",
                     dir.display(),
                     other.slug
+                )));
+            }
+        }
+        for other in self.watch_folders()? {
+            if watched.overlaps(dir, &other.dir) {
+                return Err(Error::Rejected(format!(
+                    "{} overlaps the watched folder {}",
+                    dir.display(),
+                    other.dir
                 )));
             }
         }

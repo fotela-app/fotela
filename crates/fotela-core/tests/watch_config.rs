@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use fotela_core::{Error, Instance};
+use fotela_core::{Error, Instance, Resolved};
 use std::fs;
 use std::path::PathBuf;
 
@@ -11,6 +11,11 @@ fn phone(sb: &Sandbox, name: &str) -> PathBuf {
     let dir = sb.dir.path().join(name);
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// What a caller hands `watch_add`: the folders of the external libraries, resolved.
+fn roots(inst: &Instance) -> Resolved {
+    Resolved::external_roots(inst.libraries())
 }
 
 fn rejected(result: fotela_core::Result<impl std::fmt::Debug>) -> String {
@@ -24,7 +29,9 @@ fn rejected(result: fotela_core::Result<impl std::fmt::Debug>) -> String {
 fn a_watched_folder_is_remembered_across_opens() {
     let sb = Sandbox::new();
     let dir = phone(&sb, "phone");
-    let added = sb.open().watch_add(&dir, "family", true).unwrap();
+    let inst = sb.open();
+    let added = inst.watch_add(&dir, "family", true, &roots(&inst)).unwrap();
+    drop(inst);
     assert_eq!(added.dir, fs::canonicalize(&dir).unwrap().to_str().unwrap());
     assert!(added.delete_after_import);
     assert_eq!(sb.open().watch_folders().unwrap(), vec![added]);
@@ -34,7 +41,9 @@ fn a_watched_folder_is_remembered_across_opens() {
 fn the_document_is_the_documented_json() {
     let sb = Sandbox::new();
     let dir = phone(&sb, "phone");
-    let added = sb.open().watch_add(&dir, "family", false).unwrap();
+    let inst = sb.open();
+    let added = inst.watch_add(&dir, "family", false, &roots(&inst)).unwrap();
+    drop(inst);
     let text = fs::read_to_string(sb.data().join("watch.json")).unwrap();
     assert!(text.ends_with("}\n"));
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -57,10 +66,10 @@ fn no_document_means_no_watched_folders() {
 fn a_folder_that_does_not_exist_is_refused() {
     let sb = Sandbox::new();
     let inst = sb.open();
-    let why = rejected(inst.watch_add(&sb.dir.path().join("nowhere"), "family", false));
+    let why = rejected(inst.watch_add(&sb.dir.path().join("nowhere"), "family", false, &roots(&inst)));
     assert!(why.ends_with(": not a folder that can be read"), "{why}");
     let file = sb.write("a.jpg", &photo(1));
-    let why = rejected(inst.watch_add(&file, "family", false));
+    let why = rejected(inst.watch_add(&file, "family", false, &roots(&inst)));
     assert!(why.ends_with(": not a folder that can be read"), "{why}");
     assert!(inst.watch_folders().unwrap().is_empty());
 }
@@ -70,7 +79,7 @@ fn the_data_directory_and_folders_inside_or_around_it_are_refused() {
     let sb = Sandbox::new();
     let inst = sb.open();
     for dir in [sb.data(), sb.data().join("originals"), sb.dir.path().to_owned()] {
-        let why = rejected(inst.watch_add(&dir, "family", false));
+        let why = rejected(inst.watch_add(&dir, "family", false, &roots(&inst)));
         assert_eq!(why, "the watched folder and the data directory must not contain one another");
     }
     assert!(inst.watch_folders().unwrap().is_empty());
@@ -81,7 +90,7 @@ fn an_external_library_is_refused_as_the_target() {
     let sb = Sandbox::with_external();
     let inst = sb.open();
     let dir = phone(&sb, "phone");
-    let why = rejected(inst.watch_add(&dir, "shared", false));
+    let why = rejected(inst.watch_add(&dir, "shared", false, &roots(&inst)));
     assert_eq!(
         why,
         "library shared is an external library: a watched folder cannot import into it"
@@ -96,13 +105,46 @@ fn the_folder_of_an_external_library_is_refused() {
     let inside = sb.external().join("trip");
     fs::create_dir_all(&inside).unwrap();
     for dir in [sb.external(), inside] {
-        let why = rejected(inst.watch_add(&dir, "family", false));
+        let why = rejected(inst.watch_add(&dir, "family", false, &roots(&inst)));
         assert_eq!(
             why,
             format!("{} overlaps the folder of the external library shared", dir.display())
         );
     }
     assert!(inst.watch_folders().unwrap().is_empty());
+}
+
+/// A folder `mnt/pics` recorded as an external library's while `mnt` was a
+/// folder, and `mnt` made a link to `disk` since (a share mounted elsewhere):
+/// the library's files are read from `disk/pics` now. Returns `disk/pics`.
+#[cfg(unix)]
+fn external_moved_behind_a_link(sb: &Sandbox, inst: &mut Instance) -> PathBuf {
+    let base = fs::canonicalize(sb.dir.path()).unwrap();
+    let (mnt, disk) = (base.join("mnt"), base.join("disk"));
+    fs::create_dir_all(mnt.join("pics")).unwrap();
+    fs::create_dir_all(disk.join("pics/drop")).unwrap();
+    let folder = fotela_core::ExternalFolder::check(&mnt.join("pics")).unwrap();
+    inst.create_external_library("trips", None, &folder, &Resolved::default())
+        .unwrap();
+    fs::rename(&mnt, base.join("old")).unwrap();
+    std::os::unix::fs::symlink(&disk, &mnt).unwrap();
+    disk.join("pics")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_inside_an_external_library_reached_through_a_link_made_since_is_refused() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    let drop = external_moved_behind_a_link(&sb, &mut inst).join("drop");
+    let why = rejected(inst.watch_add(&drop, "family", true, &roots(&inst)));
+    assert_eq!(
+        why,
+        format!("{} overlaps the folder of the external library trips", drop.display())
+    );
+    assert!(inst.watch_folders().unwrap().is_empty());
+    // The control: compared as recorded alone, it would have been watched.
+    inst.watch_add(&drop, "family", true, &Resolved::default()).unwrap();
 }
 
 #[test]
@@ -112,17 +154,17 @@ fn a_folder_watched_already_or_overlapping_one_is_refused() {
     let dir = phone(&sb, "phone");
     let child = dir.join("camera");
     fs::create_dir_all(&child).unwrap();
-    let added = inst.watch_add(&dir, "family", false).unwrap();
+    let added = inst.watch_add(&dir, "family", false, &roots(&inst)).unwrap();
     let before = inst.watch_folders().unwrap();
 
-    let why = rejected(inst.watch_add(&dir, "family", false));
+    let why = rejected(inst.watch_add(&dir, "family", false, &roots(&inst)));
     assert_eq!(why, format!("{} is already watched", dir.display()));
-    let why = rejected(inst.watch_add(&child, "family", false));
+    let why = rejected(inst.watch_add(&child, "family", false, &roots(&inst)));
     assert_eq!(why, format!("{} overlaps the watched folder {}", child.display(), added.dir));
     inst.watch_remove(&dir).unwrap();
-    inst.watch_add(&child, "family", false).unwrap();
+    inst.watch_add(&child, "family", false, &roots(&inst)).unwrap();
     let before_parent = inst.watch_folders().unwrap();
-    let why = rejected(inst.watch_add(&dir, "family", false));
+    let why = rejected(inst.watch_add(&dir, "family", false, &roots(&inst)));
     assert!(why.contains("overlaps the watched folder"), "{why}");
     assert_eq!(inst.watch_folders().unwrap(), before_parent);
     assert_eq!(before.len(), 1);
@@ -132,8 +174,8 @@ fn a_folder_watched_already_or_overlapping_one_is_refused() {
 fn a_sibling_whose_name_starts_the_same_is_accepted() {
     let sb = Sandbox::new();
     let inst = sb.open();
-    let a = inst.watch_add(&phone(&sb, "phone"), "family", false).unwrap();
-    let b = inst.watch_add(&phone(&sb, "phone2"), "family", false).unwrap();
+    let a = inst.watch_add(&phone(&sb, "phone"), "family", false, &roots(&inst)).unwrap();
+    let b = inst.watch_add(&phone(&sb, "phone2"), "family", false, &roots(&inst)).unwrap();
     assert_eq!(inst.watch_folders().unwrap(), vec![a, b]);
 }
 
@@ -145,7 +187,7 @@ fn removing_a_watch_keeps_the_assets_and_forgets_what_was_seen() {
     inst.import("family", &sb.src()).unwrap();
     let assets = sb.asset_ids();
     assert!(!assets.is_empty());
-    let folder = inst.watch_add(&phone(&sb, "phone"), "family", false).unwrap();
+    let folder = inst.watch_add(&phone(&sb, "phone"), "family", false, &roots(&inst)).unwrap();
     inst.watch_remember(
         &folder.dir,
         &[(
@@ -177,7 +219,7 @@ fn removing_a_folder_that_is_gone_from_disk_works_by_its_recorded_name() {
     let sb = Sandbox::new();
     let inst = sb.open();
     let dir = phone(&sb, "phone");
-    let folder = inst.watch_add(&dir, "family", false).unwrap();
+    let folder = inst.watch_add(&dir, "family", false, &roots(&inst)).unwrap();
     fs::remove_dir(&dir).unwrap();
     let removed = inst.watch_remove(&PathBuf::from(&folder.dir)).unwrap();
     assert_eq!(removed, folder);
@@ -188,7 +230,7 @@ fn removing_a_folder_that_is_gone_from_disk_works_by_its_recorded_name() {
 fn removing_a_folder_that_is_not_watched_is_refused() {
     let sb = Sandbox::new();
     let inst = sb.open();
-    let watched = inst.watch_add(&phone(&sb, "phone"), "family", false).unwrap();
+    let watched = inst.watch_add(&phone(&sb, "phone"), "family", false, &roots(&inst)).unwrap();
     let other = phone(&sb, "other");
     let why = rejected(inst.watch_remove(&other));
     assert_eq!(why, format!("{} is not a watched folder", other.display()));
@@ -200,8 +242,8 @@ fn turning_the_switch_changes_only_the_switch_and_keeps_what_was_seen() {
     let sb = Sandbox::new();
     let inst = sb.open();
     let dir = phone(&sb, "phone");
-    let other = inst.watch_add(&phone(&sb, "other"), "family", false).unwrap();
-    let folder = inst.watch_add(&dir, "family", false).unwrap();
+    let other = inst.watch_add(&phone(&sb, "other"), "family", false, &roots(&inst)).unwrap();
+    let folder = inst.watch_add(&dir, "family", false, &roots(&inst)).unwrap();
     let seen = fotela_index::WatchSeen {
         size: 1,
         modified_ns: 1,
@@ -231,7 +273,7 @@ fn turning_the_switch_changes_only_the_switch_and_keeps_what_was_seen() {
 fn changing_a_folder_that_is_not_watched_is_refused_and_writes_nothing() {
     let sb = Sandbox::new();
     let inst = sb.open();
-    let watched = inst.watch_add(&phone(&sb, "phone"), "family", false).unwrap();
+    let watched = inst.watch_add(&phone(&sb, "phone"), "family", false, &roots(&inst)).unwrap();
     let before = fs::read(sb.data().join("watch.json")).unwrap();
     let other = phone(&sb, "other");
     let why = rejected(inst.watch_change(&other, true));
@@ -244,10 +286,12 @@ fn changing_a_folder_that_is_not_watched_is_refused_and_writes_nothing() {
 fn a_read_only_instance_can_list_but_not_change() {
     let sb = Sandbox::new();
     let dir = phone(&sb, "phone");
-    let added = sb.open().watch_add(&dir, "family", false).unwrap();
+    let inst = sb.open();
+    let added = inst.watch_add(&dir, "family", false, &roots(&inst)).unwrap();
+    drop(inst);
     let ro: Instance = sb.open_read_only();
     assert_eq!(ro.watch_folders().unwrap(), vec![added.clone()]);
-    assert!(ro.watch_add(&phone(&sb, "phone2"), "family", false).is_err());
+    assert!(ro.watch_add(&phone(&sb, "phone2"), "family", false, &roots(&ro)).is_err());
     assert!(ro.watch_remove(&dir).is_err());
     assert!(ro.watch_change(&dir, true).is_err());
     assert_eq!(ro.watch_folders().unwrap(), vec![added]);
@@ -270,7 +314,7 @@ fn a_library_that_does_not_exist_is_refused_as_the_target() {
     let sb = Sandbox::new();
     let dir = phone(&sb, "phone");
     let inst = sb.open();
-    let why = rejected(inst.watch_add(&dir, "nobody", false));
+    let why = rejected(inst.watch_add(&dir, "nobody", false, &roots(&inst)));
     assert!(why.contains("nobody"), "{why}");
     assert!(inst.watch_folders().unwrap().is_empty());
 }

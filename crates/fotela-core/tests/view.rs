@@ -378,7 +378,12 @@ fn a_library_created_by_the_writer_is_read_once_the_viewer_beside_it_adds_it() {
         writer
             .run_mut(move |inst| {
                 let trips = inst.create_library("trips", Some("Trips"))?;
-                let external = inst.create_external_library("shoebox", None, &fotela_core::ExternalFolder::check(&dir)?)?;
+                let external = inst.create_external_library(
+                    "shoebox",
+                    None,
+                    &fotela_core::ExternalFolder::check(&dir)?,
+                    &fotela_core::Resolved::default(),
+                )?;
                 inst.import("trips", &src)?;
                 inst.scan("shoebox", fotela_core::ScanOptions::default())?;
                 Ok((trips, external))

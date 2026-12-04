@@ -4,7 +4,7 @@
 
 mod common;
 use common::*;
-use fotela_core::{Error, ExternalFolder, Instance, Viewer};
+use fotela_core::{Error, ExternalFolder, Instance, Resolved, Viewer};
 use fotela_protocol::LibraryDoc;
 use std::fs;
 use std::path::Path;
@@ -35,9 +35,12 @@ fn photos(sb: &Sandbox) {
     fs::write(sb.external().join("2019/trip/b.jpg"), photo(2)).unwrap();
 }
 
-/// The folder looked at, then the library created on it.
+/// The folder looked at, and the watched folders resolved, as `fotela
+/// library create --external` does; then the library created on it.
 fn create(inst: &mut Instance, slug: &str, dir: &Path) -> fotela_core::Result<LibraryDoc> {
-    inst.create_external_library(slug, None, &ExternalFolder::check(dir)?)
+    let watched = inst.watch_folders()?;
+    let watched = Resolved::of(watched.iter().map(|f| f.dir.as_str()));
+    inst.create_external_library(slug, None, &ExternalFolder::check(dir)?, &watched)
 }
 
 fn rejected(result: fotela_core::Result<impl std::fmt::Debug>) -> String {
@@ -54,7 +57,12 @@ fn creating_an_external_library_changes_nothing_in_the_folder() {
     let before = entries(&sb.external());
     let doc = sb
         .open()
-        .create_external_library("shared", Some("Shared"), &ExternalFolder::check(&sb.external()).unwrap())
+        .create_external_library(
+            "shared",
+            Some("Shared"),
+            &ExternalFolder::check(&sb.external()).unwrap(),
+            &Resolved::default(),
+        )
         .unwrap();
     assert_eq!(entries(&sb.external()), before);
     let root = fs::canonicalize(sb.external()).unwrap();
@@ -114,6 +122,46 @@ fn two_external_libraries_cannot_overlap() {
     let apart = sb.dir.path().join("other-photos");
     fs::create_dir_all(&apart).unwrap();
     create(&mut inst, "second", &apart).unwrap();
+}
+
+#[test]
+fn a_folder_that_overlaps_a_watched_folder_is_refused() {
+    let sb = Sandbox::new();
+    photos(&sb);
+    let mut inst = sb.open();
+    let watched = sb.external().join("2019");
+    let roots = Resolved::external_roots(inst.libraries());
+    let recorded = inst.watch_add(&watched, "family", true, &roots).unwrap().dir;
+    for dir in [sb.external(), watched.clone(), watched.join("trip")] {
+        let why = rejected(create(&mut inst, "shared", &dir));
+        let dir = fs::canonicalize(&dir).unwrap();
+        assert_eq!(why, format!("{} overlaps the watched folder {recorded}", dir.display()));
+    }
+    assert_eq!(inst.libraries().len(), 1, "only family");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_watched_folder_reached_through_a_link_made_since_is_refused_as_an_external_folder() {
+    // `mnt/drop` watched, with the delete switch, while `mnt` was a folder;
+    // `mnt` a link to `disk` since: the watcher takes files from `disk/drop` now.
+    let sb = Sandbox::new();
+    let base = fs::canonicalize(sb.dir.path()).unwrap();
+    let (mnt, disk) = (base.join("mnt"), base.join("disk"));
+    fs::create_dir_all(mnt.join("drop")).unwrap();
+    fs::create_dir_all(disk.join("drop")).unwrap();
+    let mut inst = sb.open();
+    let roots = Resolved::external_roots(inst.libraries());
+    let recorded = inst.watch_add(&mnt.join("drop"), "family", true, &roots).unwrap().dir;
+    fs::rename(&mnt, base.join("old")).unwrap();
+    std::os::unix::fs::symlink(&disk, &mnt).unwrap();
+    let why = rejected(create(&mut inst, "shared", &disk));
+    assert_eq!(why, format!("{} overlaps the watched folder {recorded}", disk.display()));
+    assert_eq!(inst.libraries().len(), 1, "only family");
+    // The control: compared as recorded alone, it would have been created.
+    let folder = ExternalFolder::check(&disk).unwrap();
+    inst.create_external_library("shared", None, &folder, &Resolved::default())
+        .unwrap();
 }
 
 #[test]

@@ -29,7 +29,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::{Error, ExternalFolder, ScanOptions, ScanReport, Writer};
+use fotela_core::{Error, ExternalFolder, Resolved, ScanOptions, ScanReport, Writer};
 use std::sync::Arc;
 
 /// At most this many files that could not be read are answered; the summary counts all.
@@ -99,8 +99,15 @@ pub(crate) async fn create(
             if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
                 return refusal;
             }
-            match tokio::task::spawn_blocking(move || ExternalFolder::check(&dir)).await {
-                Ok(Ok(folder)) => Some(folder),
+            // The watched folders as the watcher follows them; one added since
+            // is compared as recorded.
+            let watched: Vec<String> = app.watch.status().into_iter().map(|f| f.dir).collect();
+            let checked = tokio::task::spawn_blocking(move || {
+                let folder = ExternalFolder::check(&dir)?;
+                Ok((folder, Resolved::of(watched.iter().map(String::as_str))))
+            });
+            match checked.await {
+                Ok(Ok(found)) => Some(found),
                 // About the folder the person named, whatever it is.
                 Ok(Err(Error::Rejected(message))) => return bad_request(message),
                 Ok(Err(e)) => return bad_request(e.to_string()),
@@ -123,7 +130,7 @@ pub(crate) async fn create(
             // went wrong is this request's.
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let doc = match &folder {
-                    Some(folder) => inst.create_external_library(&slug, name.as_deref(), folder)?,
+                    Some((folder, watched)) => inst.create_external_library(&slug, name.as_deref(), folder, watched)?,
                     None => inst.create_library(&slug, name.as_deref())?,
                 };
                 app.add_library(doc.clone(), inst.upload_desk());
