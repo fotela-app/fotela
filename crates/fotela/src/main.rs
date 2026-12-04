@@ -192,8 +192,9 @@ enum Command {
     /// with Ctrl-C first. It writes the journal (what a person decides in the
     /// page), thumbnails under derived/, what it imports from watched folders
     /// and from uploads, the accounts and devices, and lock state; with
-    /// --empty-trash, what emptying the trash removes; and, where a backup is
-    /// set up, the backup folder (through restic) and backup.json.
+    /// --empty-trash, or when an administrator asks on the page, what emptying
+    /// the trash removes; and, where a backup is set up, the backup folder
+    /// (through restic) and backup.json.
     Serve {
         /// Port to listen on, on this computer only; 0 picks a free one. Default 8470.
         #[arg(long, conflicts_with = "listen")]
@@ -210,7 +211,7 @@ enum Command {
         /// Let anyone using this computer in as the administrator, for this run. The way back in after a lost administrator password.
         #[arg(long)]
         no_login: bool,
-        /// Empty what has been in the trash for 30 days, every day while the server runs. Destroys originals for good.
+        /// Empty what has been in the trash for 30 days, every day while the server runs, unless a backup folder is set up and its newest backup is not complete. Destroys originals for good.
         #[arg(long)]
         empty_trash: bool,
     },

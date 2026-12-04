@@ -3,7 +3,9 @@
 //!
 //! The cut is taken by one job of the writer thread; everything after it runs
 //! beside the server. Nothing may be purged until a backup has ended, so it
-//! and the emptying of the trash take the same lock ([`BackupDesk::purging`]).
+//! and the emptying of the trash take the same lock ([`BackupDesk::purging`]);
+//! and while a backup folder is set up, nothing is purged until its newest
+//! backup is known to be complete ([`BackupDesk::purge_refusal`]).
 //! Whatever goes wrong with a backup is kept here for the administrator to
 //! see; it never stops the writer. A backup is a job of the server's one desk
 //! ([`Jobs`]): it does not start while another job runs. Restic is this
@@ -62,6 +64,41 @@ struct Now {
     last: Option<Last>,
     /// Why the latest attempt made no backup; gone once one is made.
     failed: Option<Failed>,
+    /// The folder set up has been looked at ([`look`]): `last` is what it holds.
+    looked: bool,
+}
+
+impl Now {
+    /// Why nothing may be purged now (OpenSpec `admin-console`, U6): a
+    /// backup folder is set up and its newest backup is not known to be
+    /// complete. `None` with no folder set up, or a complete newest backup.
+    /// `tool`: whether restic came with this build.
+    fn purge_refusal(&self, tool: bool) -> Option<String> {
+        let why = match &self.view {
+            // `backup.json` could not be read at the start: what is set up is not known.
+            None => format!("the backup set-up cannot be read: {}", self.failed.as_ref()?.message),
+            Some(view) => self.refusal_with_folder(&view.dir, tool)?,
+        };
+        Some(format!("{why}; nothing is deleted for good until a backup is complete"))
+    }
+
+    /// [`Now::purge_refusal`] once a folder is set up: `at`.
+    fn refusal_with_folder(&self, at: &str, tool: bool) -> Option<String> {
+        Some(match &self.last {
+            _ if !tool => format!(
+                "a backup folder is set up ({at}) but this build came without restic, so no backup can be known to be complete"
+            ),
+            Some(last) if last.complete => return None,
+            Some(last) => format!("the newest backup in {at}, of {}, is incomplete", last.time),
+            None if self.running.is_some() => format!("no backup has been made in {at} yet: the first is running"),
+            None if self.failed.is_some() => format!(
+                "no complete backup is known in {at}: {}",
+                self.failed.as_ref().map(|f| f.message.as_str()).unwrap_or_default()
+            ),
+            None if !self.looked => format!("the backup folder {at} has not been looked at yet"),
+            None => format!("no backup has been made in {at} yet"),
+        })
+    }
 }
 
 /// One backup at a time, and what is known of the last.
@@ -134,6 +171,13 @@ impl BackupDesk {
         self.now.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Why the trash may not be emptied now, when it may not (OpenSpec
+    /// `admin-console`, U6): a backup folder is set up and its newest backup
+    /// is not known to be complete. Asked by each emptying before each library.
+    pub(crate) fn purge_refusal(&self) -> Option<String> {
+        self.now().purge_refusal(self.tool.is_some())
+    }
+
     /// What `GET /api/backup` answers. `settable`: whether whoever asks could set the folder.
     pub(crate) fn answer(&self, settable: bool) -> serde_json::Value {
         let external: Vec<String> = (self.libraries.now().iter())
@@ -192,6 +236,7 @@ impl BackupDesk {
         now.view = Some(view);
         now.last = None;
         now.failed = None;
+        now.looked = false;
         now.generation += 1;
     }
 
@@ -240,6 +285,7 @@ pub(crate) fn look(desk: Arc<BackupDesk>, target: Target) {
         if now.generation != generation {
             return;
         }
+        now.looked = true;
         // A backup was made, tried, or set up elsewhere in the meantime.
         if now.running.is_some() || now.last.is_some() || now.failed.is_some() {
             return;
@@ -555,5 +601,108 @@ async fn set_folder(app: Arc<App>, _setting: Setting, asked: Folder) -> Response
         }
         Ok(Err(e)) => refused(&app, &e),
         Err(_) => abandoned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set_up() -> Now {
+        Now {
+            view: Some(View {
+                dir: "/backups/photos".into(),
+                password: false,
+                external: false,
+            }),
+            ..Now::default()
+        }
+    }
+
+    fn last(complete: bool) -> Option<Last> {
+        Some(Last {
+            backup_id: "b1".into(),
+            time: "2026-12-04T08:00:00Z".into(),
+            complete,
+            report: None,
+        })
+    }
+
+    fn failed(message: &str) -> Option<Failed> {
+        Some(Failed {
+            time: time_now(),
+            message: message.into(),
+        })
+    }
+
+    #[test]
+    fn the_trash_is_emptied_with_no_backup_folder_or_a_complete_newest_backup_and_otherwise_not_with_the_reason() {
+        let after = "; nothing is deleted for good until a backup is complete";
+        let looked = |now: Now| Now { looked: true, ..now };
+        for (now, tool, expected) in [
+            (Now::default(), true, None),
+            (Now::default(), false, None),
+            (
+                looked(Now {
+                    last: last(true),
+                    ..set_up()
+                }),
+                true,
+                None,
+            ),
+            (
+                Now {
+                    last: last(true),
+                    failed: failed("the folder went away"),
+                    ..set_up()
+                },
+                true,
+                None,
+            ),
+            (
+                looked(Now {
+                    last: last(false),
+                    ..set_up()
+                }),
+                true,
+                Some("the newest backup in /backups/photos, of 2026-12-04T08:00:00Z, is incomplete"),
+            ),
+            (looked(set_up()), true, Some("no backup has been made in /backups/photos yet")),
+            (
+                set_up(),
+                true,
+                Some("the backup folder /backups/photos has not been looked at yet"),
+            ),
+            (
+                looked(Now {
+                    last: last(true),
+                    ..set_up()
+                }),
+                false,
+                Some(
+                    "a backup folder is set up (/backups/photos) but this build came without restic, \
+                     so no backup can be known to be complete",
+                ),
+            ),
+            (
+                looked(Now {
+                    failed: failed("restic: the repository cannot be read"),
+                    ..set_up()
+                }),
+                true,
+                Some("no complete backup is known in /backups/photos: restic: the repository cannot be read"),
+            ),
+        ] {
+            let expected = expected.map(|why| format!("{why}{after}"));
+            assert_eq!(now.purge_refusal(tool), expected);
+        }
+        let unreadable = Now {
+            failed: failed("backup.json cannot be read"),
+            ..Now::default()
+        };
+        assert_eq!(
+            unreadable.purge_refusal(true),
+            Some(format!("the backup set-up cannot be read: backup.json cannot be read{after}"))
+        );
     }
 }

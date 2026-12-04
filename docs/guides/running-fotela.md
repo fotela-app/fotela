@@ -31,7 +31,7 @@ echo 'the password' | target/release/fotela account create anna --admin [--name 
 target/release/fotela takeout <takeout-dir> --library family [--apply]   # fill missing metadata from Takeout sidecars
 target/release/fotela time-zone America/New_York --library family [--from D --to D] [--apply]
 target/release/fotela reextract --library family [--apply]   # rewrite sidecars written by an older metadata extractor
-target/release/fotela trash add <asset-id>... --library family   # also `trash list`, `trash empty [--older-than 30d] [--apply]`; `fotela restore <asset-id>... --library family` takes assets out of the trash; `serve --empty-trash` empties daily what is 30 days old (never without the flag)
+target/release/fotela trash add <asset-id>... --library family   # also `trash list`, `trash empty [--older-than 30d] [--apply]`; `fotela restore <asset-id>... --library family` takes assets out of the trash; `serve --empty-trash` empties daily what is 30 days old (never without the flag), and an administrator can have it emptied on the page; neither while a backup folder is set up and its newest backup is not complete
 target/release/fotela merge <picture-id> <video-id> --library family [--apply]   # one asset out of a picture and its video
 target/release/fotela repair --pair-live-photos [--apply]    # merge Live Photo halves imported apart, by Apple's content identifier
 ```

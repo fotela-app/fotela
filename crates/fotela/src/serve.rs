@@ -152,6 +152,8 @@ pub(crate) struct App {
     routes: Vec<Route>,
     /// The identity of what the thumbnails and the feed are made of; read once at start, as it may run decoders.
     pub(crate) feed_view: String,
+    /// What has been in the trash this long, or longer, is emptied: 30 days, unless tuned for tests.
+    pub(crate) trash_retention_s: u64,
 }
 
 impl App {
@@ -1141,6 +1143,13 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             post(crate::libraries::scan),
         ),
         entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
+        entry("GET", "/api/admin/trash", Administrator, get(crate::maintenance::trash_plan)),
+        entry(
+            "POST",
+            "/api/admin/trash/empty",
+            Administrator,
+            post(crate::maintenance::trash_empty),
+        ),
         entry("POST", "/api/setup", Nothing, post(login::setup)),
         entry("POST", "/api/account/password", Session, post(login::change_password)),
         entry("GET", "/api/accounts", Administrator, get(admin::list)),
@@ -1291,78 +1300,6 @@ pub struct Announcement {
     pub origins: Vec<String>,
 }
 
-/// Empty the trash of every library after `first_ms`, then every `every_ms`,
-/// until the writer stops; a run that is refused is tried again next time. Each step is a writer job of its own, so requests
-/// and writes are answered in between. The libraries are those of the list at the start of each round.
-fn empty_trash_every(
-    writer: Writer,
-    purging: Arc<tokio::sync::Mutex<()>>,
-    libraries: Libraries,
-    (first_ms, every_ms, retention_s): (u64, u64, u64),
-) {
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(first_ms)).await;
-        loop {
-            for slug in libraries.now().iter().map(|l| l.slug.as_str()) {
-                // A backup that is running ends first: nothing may be purged under it.
-                let _purging = purging.lock().await;
-                match empty_one(&writer, slug, retention_s).await {
-                    Ok(Some(report)) => eprintln!(
-                        "trash {slug}: purged {}, kept {}, {} files could not be removed",
-                        report.purged,
-                        report.kept,
-                        report.leftovers.len()
-                    ),
-                    Ok(None) => {}
-                    Err(e) => {
-                        eprintln!("error: emptying the trash {slug}: {e}");
-                        if writer.stopped() {
-                            return;
-                        }
-                    }
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(every_ms.max(1))).await;
-        }
-    });
-}
-
-/// One library's emptying, in writer jobs of their own. `Ok(None)` when nothing was to do.
-async fn empty_one(writer: &Writer, slug: &str, retention_s: u64) -> Result<Option<fotela_core::trash::EmptyReport>, String> {
-    let blocking = |e: tokio::task::JoinError| e.to_string();
-    let (w, slug) = (writer.clone(), slug.to_owned());
-    let begun =
-        tokio::task::spawn_blocking(move || w.run(move |inst| fotela_core::trash::begin(inst, &slug, retention_s, "trash")))
-            .await
-            .map_err(blocking)?
-            .map_err(|e| e.to_string())?;
-    let Some(mut run) = begun else {
-        return Ok(None);
-    };
-    loop {
-        let w = writer.clone();
-        let (back, more) = tokio::task::spawn_blocking(move || {
-            w.run(move |inst| {
-                let more = run.step(inst)?;
-                Ok((run, more))
-            })
-        })
-        .await
-        .map_err(blocking)?
-        .map_err(|e| e.to_string())?;
-        run = back;
-        if !more {
-            break;
-        }
-    }
-    let w = writer.clone();
-    let report = tokio::task::spawn_blocking(move || w.run(move |inst| run.finish(inst)))
-        .await
-        .map_err(blocking)?
-        .map_err(|e| e.to_string())?;
-    Ok(Some(report))
-}
-
 /// Serve `instance` (opened with `Instance::open`) on `options.listen` until
 /// the process is stopped. `ready` is told where the server is once it is
 /// listening.
@@ -1493,15 +1430,11 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             receiving: upload::Receiving::new(),
             routes: routes(),
             feed_view: fotela_core::feed_view(),
+            trash_retention_s: trash_timing.2,
         });
         upload::sweep_every(app.writer.clone(), sweep_every_ms);
         if empty_trash {
-            empty_trash_every(
-                app.writer.clone(),
-                app.backup.purging.clone(),
-                app.libraries.clone(),
-                trash_timing,
-            );
+            crate::maintenance::empty_trash_every(app.clone(), trash_timing.0, trash_timing.1);
         }
         if let Some(lease) = lease {
             watch_lease(lease, app.writer.clone(), app.backup.clone());
@@ -1800,6 +1733,7 @@ pub(crate) mod tests {
                 receiving: upload::Receiving::new(),
                 routes: routes(),
                 feed_view: String::from("test"),
+                trash_retention_s: 30 * 86_400,
             });
             let served = router(app.clone());
             runtime.spawn(async move {
@@ -2438,7 +2372,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 77 * 4 + 77 * 3);
+        assert_eq!(cases, 79 * 4 + 79 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2524,7 +2458,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (22, 2));
+        assert_eq!((changes, for_devices), (23, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2651,6 +2585,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 77);
+        assert_eq!(listed.len(), 79);
     }
 }

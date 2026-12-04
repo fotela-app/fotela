@@ -2,9 +2,9 @@
 //! (OpenSpec `admin-console`): the desk of long jobs, and the routes under
 //! `/api/admin/`. Every one is an `Administrator` entry of the route table.
 //!
-//! A long job (a backup, a scan, a verify) runs one at a time, server-wide:
-//! a second start while one runs is refused with a sentence naming the one
-//! that runs.
+//! A long job (a backup, a scan, a verify, emptying the trash) runs one at a
+//! time, server-wide: a second start while one runs is refused with a
+//! sentence naming the one that runs.
 //! The desk keeps what runs, how far it has come, and how the last job of
 //! each kind ended. What a job does is its own module's; the desk only
 //! knows that it runs. A change to what `serve` built at startup (a watched
@@ -30,6 +30,8 @@ pub(crate) enum Kind {
     /// Of an external library.
     Scan,
     Verify,
+    /// Emptying the trash: an administrator's, or the daily one of `--empty-trash`.
+    Trash,
 }
 
 impl Kind {
@@ -38,6 +40,7 @@ impl Kind {
             Kind::Backup => "backup",
             Kind::Scan => "scan",
             Kind::Verify => "verify",
+            Kind::Trash => "trash",
         }
     }
 }
@@ -57,6 +60,7 @@ impl Running {
             Kind::Backup => "a backup",
             Kind::Scan => "a scan",
             Kind::Verify => "a verify",
+            Kind::Trash => return "the trash is being emptied".into(),
         };
         match &self.library {
             Some(slug) => format!("{what} of {slug} is running"),
