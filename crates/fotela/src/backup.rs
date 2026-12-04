@@ -13,7 +13,7 @@
 use crate::auth::Identity;
 use crate::console::{Jobs, Kind, time_now};
 use crate::interim::Peer;
-use crate::login::{Attempt, attempt, bad_request, busy, client_addr, too_many};
+use crate::login::{bad_request, password_again};
 use crate::serve::{App, Failure, Libraries, Message, code, fail_stop, only_keys};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
@@ -462,27 +462,9 @@ pub(crate) async fn folder_route(
         Err(message) => return bad_request(message),
     };
     // Only a person who proved who they are just now may point the server at a folder.
-    let Identity::Account(account) = identity else {
-        return Failure(StatusCode::FORBIDDEN, "log in to set the backup folder".into()).into_response();
-    };
-    if app.auth.no_login() {
-        return Failure(StatusCode::FORBIDDEN, "log in to set the backup folder".into()).into_response();
-    }
-    let addr = client_addr(&app, peer, &headers);
-    match attempt(
-        &app,
-        addr,
-        account.login.clone(),
-        asked.password.clone(),
-        Some(account.account_id.clone()),
-    )
-    .await
-    {
-        Ok(Attempt::Right(_)) => app.login.throttle.succeeded(addr, &account.login),
-        Ok(Attempt::Wrong) => return Failure(StatusCode::FORBIDDEN, "the password is wrong".into()).into_response(),
-        Ok(Attempt::Wait { ms }) => return too_many(ms),
-        Ok(Attempt::Busy) => return busy(),
-        Err(failure) => return failure.into_response(),
+    let refused = "log in to set the backup folder";
+    if let Some(refusal) = password_again(&app, &identity, peer, &headers, asked.password.clone(), refused).await {
+        return refusal;
     }
     if app.backup.tool.is_none() {
         return Failure(

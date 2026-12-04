@@ -277,6 +277,41 @@ pub(crate) async fn attempt(
     Ok(found.map_or(Attempt::Wrong, Attempt::Right))
 }
 
+/// The password of the account a request is from, asked again in the same
+/// request before a change that reaches outside the data directory or
+/// destroys (OpenSpec `admin-console`, D2): checked and throttled as a login.
+/// The answer that refuses the request, or `None` when the password is right:
+/// 403 saying `refused` when there is no account to ask (no account exists,
+/// or `--no-login`, where there is no password), 403 for a wrong password,
+/// 429 or 503 as for a login.
+pub(crate) async fn password_again(
+    app: &Arc<App>,
+    identity: &Identity,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    password: String,
+    refused: &str,
+) -> Option<Response> {
+    let Identity::Account(account) = identity else {
+        return Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response());
+    };
+    if app.auth.no_login() {
+        return Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response());
+    }
+    let addr = client_addr(app, peer, headers);
+    let login = account.login.clone();
+    match attempt(app, addr, login, password, Some(account.account_id.clone())).await {
+        Ok(Attempt::Right(_)) => {
+            app.login.throttle.succeeded(addr, &account.login);
+            None
+        }
+        Ok(Attempt::Wrong) => Some(Failure(StatusCode::FORBIDDEN, "the password is wrong".into()).into_response()),
+        Ok(Attempt::Wait { ms }) => Some(too_many(ms)),
+        Ok(Attempt::Busy) => Some(busy()),
+        Err(failure) => Some(failure.into_response()),
+    }
+}
+
 /// A new session for `account`, answered as a successful login.
 fn logged_in(app: &App, account: &Account, secure: bool) -> Response {
     let token = app.auth.sessions().create(&account.account_id, app.auth.now_ms());
