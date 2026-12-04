@@ -21,6 +21,7 @@ mod session;
 mod signals;
 mod throttle;
 mod upload;
+mod watched;
 
 use clap::{Args, Parser, Subcommand};
 use fotela_core::{Env, Error, FsChecks, Instance, LockChoice, MergePair, ScanOptions, VerifyOptions};

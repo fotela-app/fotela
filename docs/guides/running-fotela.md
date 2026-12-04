@@ -19,7 +19,7 @@ target/release/fotela init "$FOTELA_DATA" && target/release/fotela library creat
 target/release/fotela import <path> --library family
 target/release/fotela library create trips --external ~/Pictures/Trips   # an external library: the folder is indexed in place, never written to
 target/release/fotela scan --library trips [--full] [--accept-empty]     # index it; again after the folder changed
-target/release/fotela watch add ~/PhoneSync --library family [--delete-after-import]   # a watched folder; also `watch list`, `watch remove <dir>`; only while no server runs
+target/release/fotela watch add ~/PhoneSync --library family [--delete-after-import]   # a watched folder; also `watch list`, `watch remove <dir>`; only while no server runs (while `serve` runs, an administrator's POST /api/admin/watch does it)
 target/release/fotela watch run [--once]   # import what appears there, without the web server (`serve` does the same while it runs)
 target/release/fotela verify --full   # also `rebuild`, `repair [--adopt-orphans]`, `status`; `debug routes` prints every route and what it needs
 target/release/fotela backup set <dir> [--external] [--password-stdin]   # where backups go (an existing folder, empty or already holding this data directory's backup); also `backup unset|push [--accept-gone]|status`; only while no server runs (the page has a button)
@@ -75,6 +75,7 @@ and [backup](../architecture/backup.md).
 `serve` listens on the loopback interface only. While it runs it holds the data directory alone, so
 every command that opens it for writing refuses to start, dry runs included; the page does that work
 instead. The commands above marked "only while no server runs" are the same rule, and they name the
-settings a running server reads once, at start.
+settings a running server reads once, at start, but for the watched folders, which an administrator
+can also change from the page while it runs.
 
 Packaging the archive that ships, and checking it, are in [CI and releases](ci-and-releases.md).

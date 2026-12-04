@@ -204,3 +204,327 @@ fn the_server_answer_says_what_serve_holds_to_an_administrator_and_nothing_to_an
     assert_eq!(answer["libraries"][0]["slug"], "family");
     assert!(answer["libraries"][0]["assets"].as_u64().unwrap() > 0, "{answer}");
 }
+
+// ---- Watched folders from the page ----------------------------------------------------------
+
+/// Small times for the watcher, and cheap password hashes.
+const WATCHING: &str =
+    "durable=0,password_memory_kib=64,password_passes=1,watch_settle_ms=150,watch_scan_every_ms=300,watch_batch_files=4";
+
+fn serve_watching(cli: &Cli, args: &[&str], env: &[(&str, &OsStr)]) -> Server {
+    let mut all = vec![("FOTELA_DEBUG_TUNING", OsStr::new(WATCHING))];
+    all.extend_from_slice(env);
+    Server::start_plain_args(cli, args, &all).0
+}
+
+/// An empty folder beside the data directory, by the name the server records.
+fn folder_of(cli: &Cli, name: &str) -> PathBuf {
+    let dir = cli.dir.path().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
+fn picture(n: u32) -> Vec<u8> {
+    let date = format!("2021:03:{:02} 09:00:00", 1 + n % 28);
+    fotela_media::testkit::jpeg(&fotela_media::testkit::JpegSpec {
+        date_time_original: Some(&date),
+        payload: format!("dropped {n}").as_bytes(),
+        ..Default::default()
+    })
+}
+
+fn add(server: &Server, cookie: &str, dir: &std::path::Path, delete_after_import: bool, password: &str) -> Reply {
+    let body = json!({ "dir": dir, "library": "family", "delete_after_import": delete_after_import, "password": password });
+    server.post("/api/admin/watch", &body.to_string(), &[("Cookie", cookie)])
+}
+
+fn turn(server: &Server, cookie: &str, dir: &std::path::Path, delete_after_import: bool, password: Option<&str>) -> Reply {
+    let mut body = json!({ "dir": dir, "delete_after_import": delete_after_import });
+    if let Some(password) = password {
+        body["password"] = password.into();
+    }
+    server.post("/api/admin/watch/change", &body.to_string(), &[("Cookie", cookie)])
+}
+
+fn remove(server: &Server, cookie: &str, dir: &std::path::Path) -> Reply {
+    let body = json!({ "dir": dir });
+    server.post("/api/admin/watch/remove", &body.to_string(), &[("Cookie", cookie)])
+}
+
+fn error_of(reply: &Reply) -> String {
+    reply.json()["error"].as_str().unwrap_or_default().to_owned()
+}
+
+/// The watched folders as `GET /api/watch` lists them.
+fn watched(server: &Server, cookie: &str) -> Vec<String> {
+    let answer = get(server, "/api/watch", cookie);
+    (answer["folders"].as_array().unwrap().iter())
+        .map(|f| f["dir"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn names_on_timeline(server: &Server, cookie: &str) -> Vec<String> {
+    let timeline = get(server, "/api/v1/libraries/family/timeline?limit=500", cookie);
+    let mut names: Vec<String> = (timeline["items"].as_array().unwrap().iter())
+        .map(|i| i["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn text_of(dir: &std::path::Path) -> String {
+    dir.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_folder_added_from_the_page_is_imported_from_without_a_restart_one_removed_is_not_and_the_session_lives_on() {
+    let cli = Cli::new();
+    let (phone, camera) = (folder_of(&cli, "phone"), folder_of(&cli, "camera"));
+    let server = serve_watching(&cli, &[], &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    assert_eq!(get(&server, "/api/watch", &admin), json!({ "folders": [] }));
+
+    let added = add(&server, &admin, &phone, false, PASSWORD);
+    assert_eq!(added.status, 201, "{}", text(&added));
+    assert_eq!(
+        added.json(),
+        json!({ "dir": text_of(&phone), "library": "family", "delete_after_import": false })
+    );
+    assert_eq!(add(&server, &admin, &camera, false, PASSWORD).status, 201);
+    until("both folders to be watched", || watched(&server, &admin).len() == 2);
+    std::fs::write(phone.join("IMG_1.jpg"), picture(1)).unwrap();
+    until("the photo from the folder added", || {
+        names_on_timeline(&server, &admin) == ["IMG_1.jpg"]
+    });
+
+    let removed = remove(&server, &admin, &camera);
+    assert_eq!(removed.status, 204, "{}", text(&removed));
+    assert!(removed.body.is_empty());
+    until("the camera to leave", || watched(&server, &admin) == [text_of(&phone)]);
+    std::fs::write(camera.join("IMG_2.jpg"), picture(2)).unwrap();
+    // Written after, in the folder that stays: once it is in, a look has
+    // gone by that would have taken the other one too.
+    std::fs::write(phone.join("IMG_3.jpg"), picture(3)).unwrap();
+    until("the photo written after", || {
+        names_on_timeline(&server, &admin).contains(&"IMG_3.jpg".to_owned())
+    });
+    assert_eq!(names_on_timeline(&server, &admin), ["IMG_1.jpg", "IMG_3.jpg"]);
+    assert!(camera.join("IMG_2.jpg").is_file());
+
+    // The session that made both changes is the one that reads now.
+    assert_eq!(server.request("/api/admin/server", &[("Cookie", &admin)]).status, 200);
+    let recorded = std::fs::read_to_string(cli.data().join("watch.json")).unwrap();
+    assert!(
+        recorded.contains(&text_of(&phone)) && !recorded.contains(&text_of(&camera)),
+        "{recorded}"
+    );
+}
+
+#[test]
+fn turning_deletion_on_from_the_page_asks_the_password_and_takes_effect_without_a_restart() {
+    let cli = Cli::new();
+    let phone = folder_of(&cli, "phone");
+    let server = serve_watching(&cli, &[], &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    assert_eq!(add(&server, &admin, &phone, false, PASSWORD).status, 201);
+    std::fs::write(phone.join("IMG_1.jpg"), picture(1)).unwrap();
+    until("the first photo", || names_on_timeline(&server, &admin) == ["IMG_1.jpg"]);
+
+    let unasked = turn(&server, &admin, &phone, true, None);
+    assert_eq!(
+        (unasked.status, error_of(&unasked).as_str()),
+        (400, "\"password\" is missing")
+    );
+    let on = turn(&server, &admin, &phone, true, Some(PASSWORD));
+    assert_eq!(on.status, 200, "{}", text(&on));
+    assert_eq!(on.json()["delete_after_import"], true);
+    until("the switch in the status", || {
+        get(&server, "/api/watch", &admin)["folders"][0]["delete_after_import"] == true
+    });
+    std::fs::write(phone.join("IMG_2.jpg"), picture(2)).unwrap();
+    until("the second photo, removed once in", || {
+        names_on_timeline(&server, &admin).len() == 2 && !phone.join("IMG_2.jpg").exists()
+    });
+    assert!(phone.join("IMG_1.jpg").is_file(), "a file dealt with before stays");
+
+    // Turning it off asks nothing.
+    let off = turn(&server, &admin, &phone, false, None);
+    assert_eq!(off.status, 200, "{}", text(&off));
+    until("the switch off in the status", || {
+        get(&server, "/api/watch", &admin)["folders"][0]["delete_after_import"] == false
+    });
+    std::fs::write(phone.join("IMG_3.jpg"), picture(3)).unwrap();
+    until("the third photo", || names_on_timeline(&server, &admin).len() == 3);
+    assert!(phone.join("IMG_3.jpg").is_file());
+}
+
+#[test]
+fn a_wrong_password_is_403_leaves_watch_json_alone_and_counts_toward_the_login_throttle() {
+    let cli = Cli::new();
+    let phone = folder_of(&cli, "phone");
+    let server = serve_watching(&cli, &[], &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    let doc = cli.data().join("watch.json");
+    for n in 0..4 {
+        let reply = add(&server, &admin, &phone, false, "not her password");
+        assert_eq!(
+            (reply.status, error_of(&reply).as_str()),
+            (403, "the password is wrong"),
+            "attempt {n}"
+        );
+    }
+    let reply = turn(&server, &admin, &phone, true, Some("not her password"));
+    assert_eq!((reply.status, error_of(&reply).as_str()), (403, "the password is wrong"));
+    assert!(!doc.exists(), "watch.json was written");
+    // Five wrong passwords from this address for anna: her login waits now.
+    let login = json!({ "login": "anna", "password": PASSWORD }).to_string();
+    let slowed = server.post("/api/v1/session", &login, &[]);
+    assert_eq!(slowed.status, 429, "{}", text(&slowed));
+    assert_eq!(add(&server, &admin, &phone, false, PASSWORD).status, 429);
+    assert!(!doc.exists());
+}
+
+#[test]
+fn without_an_account_or_under_no_login_a_folder_cannot_be_added_or_deletion_turned_on_but_both_can_be_undone() {
+    for args in [vec![], vec!["--no-login"]] {
+        let cli = Cli::new();
+        if !args.is_empty() {
+            cli.run_with_input(&["account", "create", "anna", "--admin"], &format!("{PASSWORD}\n"))
+                .ok();
+        }
+        let (phone, camera) = (folder_of(&cli, "phone"), folder_of(&cli, "camera"));
+        cli.run(&[
+            "watch",
+            "add",
+            phone.to_str().unwrap(),
+            "--library",
+            "family",
+            "--delete-after-import",
+        ])
+        .ok();
+        let doc = cli.data().join("watch.json");
+        let before = std::fs::read(&doc).unwrap();
+        let server = serve_watching(&cli, &args, &[]);
+
+        let added = add(&server, "", &camera, false, PASSWORD);
+        assert_eq!(
+            (added.status, error_of(&added).as_str()),
+            (403, "log in to add a watched folder"),
+            "{args:?}"
+        );
+        let on = turn(&server, "", &phone, true, Some(PASSWORD));
+        assert_eq!(
+            (on.status, error_of(&on).as_str()),
+            (403, "log in to have files deleted after import"),
+            "{args:?}"
+        );
+        assert_eq!(std::fs::read(&doc).unwrap(), before, "{args:?}");
+
+        assert_eq!(turn(&server, "", &phone, false, None).status, 200, "{args:?}");
+        assert_eq!(remove(&server, "", &phone).status, 204, "{args:?}");
+        until("the folder to leave", || watched(&server, "").is_empty());
+    }
+}
+
+#[test]
+fn what_cannot_be_watched_is_400_with_the_reason_a_broken_watch_json_is_500_and_the_writer_goes_on() {
+    let cli = Cli::new();
+    cli.import().ok();
+    let server = serve_watching(&cli, &[], &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    let phone = folder_of(&cli, "phone");
+    let nowhere = cli.dir.path().join("nowhere");
+    for (reply, why) in [
+        (
+            add(&server, &admin, &nowhere, false, PASSWORD),
+            format!("{}: not a folder that can be read", nowhere.display()),
+        ),
+        (
+            add(&server, &admin, &cli.data(), false, PASSWORD),
+            "the watched folder and the data directory must not contain one another".to_owned(),
+        ),
+        (
+            remove(&server, &admin, &phone),
+            format!("{} is not a watched folder", phone.display()),
+        ),
+        (
+            turn(&server, &admin, &phone, false, None),
+            format!("{} is not a watched folder", phone.display()),
+        ),
+    ] {
+        assert_eq!((reply.status, error_of(&reply)), (400, why));
+    }
+    let relative = server.post(
+        "/api/admin/watch/remove",
+        &json!({ "dir": "phone" }).to_string(),
+        &[("Cookie", &admin)],
+    );
+    assert_eq!(
+        (relative.status, error_of(&relative).as_str()),
+        (400, "\"dir\" must be an absolute path")
+    );
+    let first = add(&server, &admin, &phone, false, PASSWORD);
+    assert_eq!(first.status, 201, "{}", text(&first));
+    let again = add(&server, &admin, &phone, false, PASSWORD);
+    assert_eq!(
+        (again.status, error_of(&again)),
+        (400, format!("{} is already watched", phone.display()))
+    );
+
+    // Damaged by hand while the server runs: the change says why, and the writer goes on.
+    std::fs::write(cli.data().join("watch.json"), b"{ not json").unwrap();
+    let broken = remove(&server, &admin, &phone);
+    assert_eq!(broken.status, 500, "{}", text(&broken));
+    assert!(
+        error_of(&broken).starts_with("watch.json cannot be read"),
+        "{}",
+        text(&broken)
+    );
+    let asset = cli.assets()[0].0.clone();
+    let favourite = json!({
+        "op_id": "01JDXM00000000000000000002",
+        "op": "favorite.set",
+        "args": { "assets": [asset], "value": true },
+    });
+    let written = server.post("/api/v1/libraries/family/ops", &favourite.to_string(), &[("Cookie", &admin)]);
+    assert_eq!(written.status, 200, "{}", text(&written));
+}
+
+#[test]
+fn a_change_while_a_job_runs_is_409_naming_the_job_and_writes_nothing() {
+    let Some(_) = restic() else { return };
+    let cli = Cli::new();
+    cli.write("a.jpg", &fotela_media::testkit::photo_jpeg(&Default::default(), 64, 32));
+    cli.import().ok();
+    let phone = folder_of(&cli, "phone");
+    cli.run(&["watch", "add", phone.to_str().unwrap(), "--library", "family"])
+        .ok();
+    let doc = cli.data().join("watch.json");
+    let before = std::fs::read(&doc).unwrap();
+    // The backup waits on the writer thread once its cut is taken: it runs for that long at least.
+    let server = serve_watching(&cli, &[], &[("FOTELA_FAILPOINT", OsStr::new("backup.cut_taken:pause=3000"))]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    let repo = folder_of(&cli, "repo");
+    let body = json!({ "dir": repo, "external": false, "password": PASSWORD });
+    let cookie = [("Cookie", admin.as_str())];
+    assert_eq!(server.post("/api/backup/folder", &body.to_string(), &cookie).status, 200);
+    assert_eq!(server.post("/api/backup/start", "{}", &cookie).status, 202);
+
+    let camera = folder_of(&cli, "camera");
+    for reply in [
+        add(&server, &admin, &camera, false, PASSWORD),
+        turn(&server, &admin, &phone, true, Some(PASSWORD)),
+        remove(&server, &admin, &phone),
+    ] {
+        assert_eq!((reply.status, error_of(&reply).as_str()), (409, "a backup is running"));
+    }
+    assert!(
+        get(&server, "/api/admin/jobs", &admin).get("running").is_some(),
+        "the backup ended before the changes were asked: nothing was shown"
+    );
+    assert_eq!(std::fs::read(&doc).unwrap(), before);
+    until("the backup to end", || {
+        get(&server, "/api/admin/jobs", &admin).get("running").is_none()
+    });
+    assert_eq!(add(&server, &admin, &camera, false, PASSWORD).status, 201);
+}

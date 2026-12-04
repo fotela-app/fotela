@@ -11,7 +11,7 @@ applies_to: [crates/fotela-core/src/writer.rs, crates/fotela-core/src/ops.rs]
 
 OpenSpec change `serve-write-ops`. Everything a person decides (tags, albums, favourites, field edits, trash) has an operation in the journal, and the running server is the writer that records them. Before this change (2026-11-27) `serve` was read-only and only `fotela debug op` could reach these operations. §11 is untouched: only existing operations are recorded, and the record format is unchanged, byte for byte.
 
-`serve` writes eight things only, each added by the user; another is the user's decision:
+`serve` writes nine things only, each added by the user; another is the user's decision:
 
 1. the journal, through the writer thread (`Writer`, which calls `Instance::submit_group`);
 2. thumbnails under `derived/`;
@@ -20,7 +20,8 @@ OpenSpec change `serve-write-ops`. Everything a person decides (tags, albums, fa
 5. lock state under `.fotela-lock/` with its twins beside the index, and the filesystem probe's own files, removed before the open finishes (§29);
 6. only with `--empty-trash`: expired trash is purged through the writer thread, which removes originals, sidecars and thumbnails, and the run documents under `meta/<slug>/trash/` are written (§33);
 7. only where a backup is set up: the backup folder, outside the data directory and through restic only (§34);
-8. only where a backup is set up: `backup.json` (§34).
+8. only where a backup is set up: `backup.json` (§34);
+9. `watch.json` (§26.1), through `Instance::watch_add`, `watch_change` and `watch_remove` inside a `Writer::run` closure, from an administrator's routes under `/api/admin/watch` (OpenSpec `admin-console`, U1 (a)); the watcher then reads it again.
 
 No handler touches the index or the journal itself.
 

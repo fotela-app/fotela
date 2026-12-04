@@ -6,7 +6,9 @@
 //! start while one runs is refused with a sentence naming the one that runs.
 //! The desk keeps what runs, how far it has come, and how the last job of
 //! each kind ended. What a job does is its own module's; the desk only
-//! knows that it runs.
+//! knows that it runs. A change to what `serve` built at startup (a watched
+//! folder today) holds the desk too, for its whole length ([`Jobs::hold`]):
+//! it is refused while a job runs, and no job starts while it is made.
 
 use crate::serve::{App, Failure, blocking};
 use axum::Json;
@@ -63,8 +65,14 @@ struct Last {
 #[derive(Default)]
 struct Now {
     running: Option<Running>,
+    /// Changes being made now. They do not keep one another out: each is a
+    /// job of the writer thread, which makes them one after the other.
+    changes: usize,
     last: BTreeMap<Kind, Last>,
 }
+
+/// What a job that may not start while a change is made is told.
+const CHANGING: &str = "the server's settings are being changed; try again in a moment";
 
 /// One long job at a time, server-wide, and how the last of each kind ended.
 #[derive(Default)]
@@ -92,6 +100,9 @@ impl Jobs {
         if let Some(running) = &now.running {
             return Err(running.sentence());
         }
+        if now.changes > 0 {
+            return Err(CHANGING.into());
+        }
         now.running = Some(Running {
             kind,
             library,
@@ -103,6 +114,19 @@ impl Jobs {
             jobs: self.clone(),
             ended: false,
         })
+    }
+
+    /// Hold the desk for a change to what `serve` built at startup, until the
+    /// [`Hold`] is dropped: no job starts meanwhile. A change is not a job,
+    /// and leaves nothing in [`Jobs::answer`]. `Err`: the sentence that names
+    /// the job that runs.
+    pub(crate) fn hold(self: &Arc<Self>) -> Result<Hold, String> {
+        let mut now = self.now();
+        if let Some(running) = &now.running {
+            return Err(running.sentence());
+        }
+        now.changes += 1;
+        Ok(Hold(self.clone()))
     }
 
     /// What `GET /api/admin/jobs` answers: `running` while a job runs, and
@@ -178,6 +202,15 @@ impl Drop for Ticket {
         if !self.ended {
             self.jobs.end(false, "the job was abandoned".into());
         }
+    }
+}
+
+/// The desk held by a change; a job may start again once every hold is dropped.
+pub(crate) struct Hold(Arc<Jobs>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.now().changes -= 1;
     }
 }
 
@@ -298,6 +331,30 @@ mod tests {
             .expect("the desk is free again")
             .end(false, "failed".into());
         assert_eq!(jobs.answer()["last"]["backup"]["summary"], "failed", "the last one is kept");
+    }
+
+    #[test]
+    fn a_change_is_refused_while_a_job_runs_keeps_a_job_from_starting_and_leaves_no_trace() {
+        let jobs = Arc::new(Jobs::default());
+        let ticket = jobs.begin(Kind::Backup, None).unwrap();
+        assert_eq!(jobs.hold().err().unwrap(), "a backup is running");
+        ticket.end(true, "complete; 0 problems".into());
+        let before = jobs.answer();
+
+        let one = jobs.hold().unwrap();
+        let two = jobs.hold().expect("changes do not keep one another out");
+        assert_eq!(jobs.begin(Kind::Backup, None).err().unwrap(), CHANGING);
+        assert_eq!(jobs.answer(), before, "a change is not a job");
+        drop(one);
+        assert_eq!(
+            jobs.begin(Kind::Backup, None).err().unwrap(),
+            CHANGING,
+            "one change is still made"
+        );
+        drop(two);
+        jobs.begin(Kind::Backup, None)
+            .expect("the desk is free again")
+            .end(true, "".into());
     }
 
     #[test]

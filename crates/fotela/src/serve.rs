@@ -4,8 +4,9 @@
 //! through the [`Writer`], one journal operation per request; the only other
 //! things it writes are the thumbnail cache and what it imports from the
 //! watched folders the data directory is configured with, which happens on the
-//! writer thread through `fotela_core::watch`, and the account document, also
-//! on the writer thread (`login.rs`, `admin.rs`). It listens where it is told
+//! writer thread through `fotela_core::watch`, and the account document and
+//! `watch.json`, also on the writer thread (`login.rs`, `admin.rs`,
+//! `watched.rs`; the full list is in `CLAUDE.md`). It listens where it is told
 //! to (the loopback interface unless `--listen` says otherwise), answers only
 //! requests addressed to it by a name it was given (the loopback names and
 //! each `--origin`). There are two ways in, never mixed: the session cookie of
@@ -107,7 +108,8 @@ impl Libraries {
 ///   ([`App::uploads`], replaced whole). [`App::add_library`] updates all of
 ///   them, in that order.
 /// - `watch.json`: the watcher ([`App::watch`]), which runs with no folder
-///   too and reads it again on [`WatchHandle::reload`](fotela_core::watch::run::WatchHandle::reload).
+///   too and reads it again on [`WatchHandle::reload`](fotela_core::watch::run::WatchHandle::reload),
+///   sent once a route of `watched.rs` has changed it.
 /// - the address: `hosts`, `origins`, `host_refusal`, `trusted_proxies`, the
 ///   session cookie's name ([`Auth::cookie_name`]) and the listener. These do
 ///   not change yet.
@@ -386,15 +388,6 @@ async fn favicon() -> Response {
             .into_response(),
         None => StatusCode::NO_CONTENT.into_response(),
     }
-}
-
-async fn watch(State(app): State<Arc<App>>) -> Response {
-    let folders = app.watch.status();
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "folders": folders })),
-    )
-        .into_response()
 }
 
 /// What a client that does not ship with the server may rely on.
@@ -1125,7 +1118,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         // Browsers and other programs ask for one unprompted.
         entry("GET", "/favicon.ico", Nothing, get(favicon)),
         entry("GET", "/api/time-zones", Session, get(time_zones)),
-        entry("GET", "/api/watch", Administrator, get(watch)),
+        entry("GET", "/api/watch", Administrator, get(crate::watched::status)),
         entry("GET", "/t/{asset_id}/{edge}", Shown(Asset), get(thumbnail)),
         entry("GET", "/o/{asset_id}", Shown(Asset), get(original)),
         entry("GET", "/api/v1/assets/{asset_id}/jpeg", Shown(Asset), get(jpeg_copy)),
@@ -1141,6 +1134,9 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("POST", "/api/backup/folder", Administrator, post(crate::backup::folder_route)),
         entry("GET", "/api/admin/server", Administrator, get(crate::console::server)),
         entry("GET", "/api/admin/jobs", Administrator, get(crate::console::jobs)),
+        entry("POST", "/api/admin/watch", Administrator, post(crate::watched::add)),
+        entry("POST", "/api/admin/watch/change", Administrator, post(crate::watched::change)),
+        entry("POST", "/api/admin/watch/remove", Administrator, post(crate::watched::remove)),
         entry("POST", "/api/setup", Nothing, post(login::setup)),
         entry("POST", "/api/account/password", Session, post(login::change_password)),
         entry("GET", "/api/accounts", Administrator, get(admin::list)),
@@ -2433,7 +2429,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 71 * 4 + 71 * 3);
+        assert_eq!(cases, 74 * 4 + 74 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2519,7 +2515,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (16, 2));
+        assert_eq!((changes, for_devices), (19, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2646,6 +2642,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 71);
+        assert_eq!(listed.len(), 74);
     }
 }
