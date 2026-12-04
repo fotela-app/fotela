@@ -443,9 +443,7 @@ fn number(headers: &HeaderMap, name: &str) -> Result<Option<u64>, Failure> {
 /// takes changes from whose host is the request's `Host`.
 fn upload_url(app: &App, headers: &HeaderMap, id: &UploadId) -> String {
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
-    let base = app
-        .origins
-        .iter()
+    let base = (app.reach().origins.iter())
         .find(|o| o.split_once("://").is_some_and(|(_, h)| h.eq_ignore_ascii_case(host)))
         .cloned()
         .unwrap_or_else(|| format!("http://{host}"));

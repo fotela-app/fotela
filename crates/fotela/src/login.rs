@@ -69,7 +69,7 @@ fn abandoned() -> Failure {
 /// trusted proxy that says who it forwards for.
 pub(crate) fn client_addr(app: &App, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
     let peer_ip = peer.ip().to_canonical();
-    if !app.trusted_proxies.iter().any(|p| p.to_canonical() == peer_ip) {
+    if !(app.reach().setting.trust_proxy.iter()).any(|p| p.to_canonical() == peer_ip) {
         return peer_ip;
     }
     // The last entry of the last header is the one the trusted proxy itself appended;

@@ -11,6 +11,7 @@
 use crate::origin::Origin;
 use fotela_core::ServeSettings;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, RwLock};
 
 /// Where `serve` listens when nothing says otherwise.
 pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8470);
@@ -150,6 +151,74 @@ impl Sources {
             origins: source,
             trust_proxy: source,
         }
+    }
+}
+
+/// What the server answers to, made from a setting and the address it
+/// bound: the names it is reached by, the page it takes changes from, the
+/// proxies it believes and the session cookie's name. Replaced whole when the
+/// setting changes ([`ReachCell::replace`]); a request reads it once.
+pub(crate) struct Reach {
+    /// The setting, `listen` with the port actually bound.
+    pub(crate) setting: Listening,
+    pub(crate) from: Sources,
+    /// The `Host` values this server answers to.
+    pub(crate) hosts: Vec<String>,
+    /// The `Origin` values a change is taken from: this server's own page.
+    pub(crate) origins: Vec<String>,
+    /// What a request for a `Host` this server does not answer to is told.
+    pub(crate) host_refusal: &'static str,
+    /// The session cookie's name. It follows the port, so that two servers on
+    /// one machine do not share sessions: a session survives a change of the
+    /// setting but not of the port.
+    pub(crate) cookie_name: String,
+}
+
+impl Reach {
+    /// What a server with `setting`, bound to `bound`, answers to.
+    pub(crate) fn new(mut setting: Listening, bound: SocketAddr, from: Sources) -> Self {
+        let port = bound.port();
+        setting.listen = bound;
+        let host_refusal = if setting.origins.is_empty() && bound.ip().is_loopback() {
+            "this server only answers on localhost"
+        } else {
+            "this server is not reached by that name"
+        };
+        let loopback = [
+            format!("127.0.0.1:{port}"),
+            format!("localhost:{port}"),
+            format!("[::1]:{port}"),
+        ];
+        let hosts = (loopback.iter().cloned())
+            .chain(setting.origins.iter().map(|o| o.host.clone()))
+            .collect();
+        let origins = (loopback.iter().map(|host| format!("http://{host}")))
+            .chain(setting.origins.iter().map(|o| o.text.clone()))
+            .collect();
+        Reach {
+            setting,
+            from,
+            hosts,
+            origins,
+            host_refusal,
+            cookie_name: format!("fotela_session_{port}"),
+        }
+    }
+}
+
+/// The one [`Reach`] of a server, shared by everything that reads it.
+#[derive(Clone)]
+pub(crate) struct ReachCell(Arc<RwLock<Arc<Reach>>>);
+
+impl ReachCell {
+    pub(crate) fn new(reach: Reach) -> Self {
+        ReachCell(Arc::new(RwLock::new(Arc::new(reach))))
+    }
+
+    /// What the server answers to now.
+    pub(crate) fn now(&self) -> Arc<Reach> {
+        // A holder that panicked leaves a whole value: it is replaced in one assignment.
+        self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 }
 

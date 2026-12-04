@@ -9,6 +9,7 @@
 //! page, and a device token in `Authorization: Bearer` ([`Auth::carried`],
 //! [`Auth::device`]). A token is never [`Identity::Open`].
 
+use crate::listening::ReachCell;
 use crate::serve::Libraries;
 use crate::session::Sessions;
 use axum::http::HeaderMap;
@@ -254,7 +255,8 @@ pub struct Auth {
     accounts: RwLock<Arc<AccountsDoc>>,
     sessions: Sessions,
     no_login: bool,
-    cookie_name: String,
+    /// What the server answers to now, for the session cookie's name.
+    reach: ReachCell,
     /// The server's one list, shared with the rest of it: a library created while it runs is here.
     libraries: Libraries,
     start: Instant,
@@ -263,14 +265,19 @@ pub struct Auth {
 }
 
 impl Auth {
-    /// `port`: the port the server listens on; the cookie is named after it,
-    /// so that two servers on one machine do not share sessions.
-    pub fn new(accounts: AccountsDoc, libraries: Libraries, no_login: bool, port: u16, session_idle_ms: u64) -> Self {
+    /// `reach`: what the server answers to, which names the session cookie.
+    pub(crate) fn new(
+        accounts: AccountsDoc,
+        libraries: Libraries,
+        reach: ReachCell,
+        no_login: bool,
+        session_idle_ms: u64,
+    ) -> Self {
         Auth {
             accounts: RwLock::new(Arc::new(accounts)),
             sessions: Sessions::new(session_idle_ms),
             no_login,
-            cookie_name: format!("fotela_session_{port}"),
+            reach,
             libraries,
             start: Instant::now(),
             last_used: Mutex::new(HashMap::new()),
@@ -300,8 +307,9 @@ impl Auth {
         self.no_login
     }
 
-    pub fn cookie_name(&self) -> &str {
-        &self.cookie_name
+    /// The session cookie's name now: it follows the port.
+    pub fn cookie_name(&self) -> String {
+        self.reach.now().cookie_name.clone()
     }
 
     /// The libraries as they are now.
@@ -315,13 +323,14 @@ impl Auth {
 
     /// The session token a request carries: the value of the cookie named `cookie_name()`.
     pub fn token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+        let name = self.cookie_name();
         headers
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|value| value.to_str().ok())
             .flat_map(|value| value.split(';'))
             .filter_map(|pair| pair.trim().split_once('='))
-            .find(|(name, _)| *name == self.cookie_name())
+            .find(|(found, _)| *found == name)
             .map(|(_, value)| value)
     }
 
@@ -458,11 +467,16 @@ mod tests {
     }
 
     fn auth(accounts: Vec<Account>, no_login: bool) -> Auth {
+        let reach = crate::listening::Reach::new(
+            crate::listening::Listening::default_setting(),
+            std::net::SocketAddr::from(([127, 0, 0, 1], PORT)),
+            crate::listening::Sources::all(crate::listening::Source::Default),
+        );
         Auth::new(
             doc(accounts),
             Libraries::new(vec![library(1, "family"), library(2, "trips")]),
+            ReachCell::new(reach),
             no_login,
-            PORT,
             IDLE,
         )
     }

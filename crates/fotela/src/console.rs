@@ -11,7 +11,6 @@
 //! folder, a new library) holds the desk too, for its whole length ([`Jobs::hold`]):
 //! it is refused while a job runs, and no job starts while it is made.
 
-use crate::listening::Source;
 use crate::serve::{App, Failure, blocking};
 use axum::Json;
 use axum::extract::State;
@@ -241,18 +240,6 @@ impl Drop for Hold {
     }
 }
 
-/// A setting and where it came from.
-pub(crate) struct Given<T> {
-    pub(crate) value: T,
-    pub(crate) from: Source,
-}
-
-impl<T: serde::Serialize> Given<T> {
-    fn answer(&self) -> serde_json::Value {
-        self.from.answer(serde_json::json!(self.value))
-    }
-}
-
 /// What `GET /api/admin/server` says that `serve` knew once it was listening
 /// and that does not change while it runs.
 pub(crate) struct Started {
@@ -260,11 +247,6 @@ pub(crate) struct Started {
     pub(crate) mode: Mode,
     /// `flock`, `lease` or `none`.
     pub(crate) lock: &'static str,
-    /// The address bound, with its real port.
-    pub(crate) listen: Given<String>,
-    /// The `--origin` values, besides the loopback ones every server has.
-    pub(crate) origins: Given<Vec<String>>,
-    pub(crate) trust_proxy: Given<Vec<String>>,
     pub(crate) empty_trash: bool,
     /// What recovery did while opening, as printed at startup.
     pub(crate) recovery: Vec<String>,
@@ -293,14 +275,16 @@ pub(crate) async fn server(State(app): State<Arc<App>>) -> Result<Response, Fail
         "accounts"
     };
     let s = &app.started;
+    let reach = app.reach();
+    let proxies: Vec<String> = reach.setting.trust_proxy.iter().map(ToString::to_string).collect();
     let body = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "data_dir": s.data_dir,
         "mode": s.mode,
         "lock": s.lock,
-        "listen": s.listen.answer(),
-        "origins": s.origins.answer(),
-        "trust_proxy": s.trust_proxy.answer(),
+        "listen": reach.from.listen.answer(reach.setting.listen.to_string().into()),
+        "origins": reach.from.origins.answer(reach.setting.origin_texts().into()),
+        "trust_proxy": reach.from.trust_proxy.answer(proxies.into()),
         "login": login,
         "helpers": { "heif": heif, "raw": raw, "video": video, "backup": app.backup.tool },
         "empty_trash": s.empty_trash,

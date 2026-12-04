@@ -21,7 +21,7 @@ use crate::devices;
 use crate::embedded;
 use crate::interface;
 use crate::interim::{InterimListener, Peer};
-use crate::listening::{Listening, Sources};
+use crate::listening::{Listening, Reach, ReachCell, Sources};
 use crate::login::{self, Login};
 use crate::range::{self, Range};
 use crate::upload;
@@ -39,7 +39,6 @@ use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, Op};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -110,9 +109,9 @@ impl Libraries {
 /// - `watch.json`: the watcher ([`App::watch`]), which runs with no folder
 ///   too and reads it again on [`WatchHandle::reload`](fotela_core::watch::run::WatchHandle::reload),
 ///   sent once a route of `watched.rs` has changed it.
-/// - the address: `hosts`, `origins`, `host_refusal`, `trusted_proxies`, the
-///   session cookie's name ([`Auth::cookie_name`]) and the listener. These do
-///   not change yet.
+/// - the address: [`App::reach`] (the `Host` and `Origin` values answered,
+///   the proxies believed, the session cookie's name), replaced whole by a
+///   listening change, and the listener.
 pub(crate) struct App {
     pub(crate) viewer: Viewer,
     /// The one thread that records operations.
@@ -123,14 +122,8 @@ pub(crate) struct App {
     /// Decoding a photo takes a core and tens of megabytes; a grid asks for
     /// dozens at once.
     decoders: Semaphore,
-    /// The `Host` values this server answers to.
-    hosts: Vec<String>,
-    /// The `Origin` values a change is taken from: this server's own page.
-    pub(crate) origins: Vec<String>,
-    /// Reverse proxies whose forwarded client address is believed.
-    pub(crate) trusted_proxies: Vec<IpAddr>,
-    /// What a request for a `Host` this server does not answer to is told.
-    host_refusal: &'static str,
+    /// What the server answers to, read once per request through [`App::reach`].
+    pub(crate) reach: ReachCell,
     /// Who may log in, who is logged in, and the libraries.
     pub(crate) auth: Auth,
     /// Logging in: the throttle, the hashing permits.
@@ -157,6 +150,11 @@ pub(crate) struct App {
 }
 
 impl App {
+    /// What the server answers to now.
+    pub(crate) fn reach(&self) -> Arc<Reach> {
+        self.reach.now()
+    }
+
     /// The upload desk as it is now.
     pub(crate) fn uploads(&self) -> fotela_core::upload::Desk {
         self.uploads.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
@@ -846,9 +844,9 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 /// add the custom header.
 ///
 /// Each of these headers must be there exactly once.
-fn refuse_foreign_page(app: &App, headers: &HeaderMap) -> Option<Failure> {
+fn refuse_foreign_page(reach: &Reach, headers: &HeaderMap) -> Option<Failure> {
     let origin = single(headers, "origin");
-    let own_page = origin.is_some_and(|o| app.origins.iter().any(|allowed| allowed.eq_ignore_ascii_case(o)))
+    let own_page = origin.is_some_and(|o| reach.origins.iter().any(|allowed| allowed.eq_ignore_ascii_case(o)))
         && single(headers, "x-fotela-request") == Some("1");
     if !own_page {
         return Some(Failure(
@@ -1021,11 +1019,12 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
     // is refused as any change from it is. The upload preflight is a route
     // for devices, so Apple's, which has no `Origin`, gets through.
     let changes = request.method() != Method::GET && request.method() != Method::HEAD;
-    let (refusal, device) = if !host.is_some_and(|h| app.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(h))) {
+    let reach = app.reach();
+    let (refusal, device) = if !host.is_some_and(|h| reach.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(h))) {
         (
             Some(Failure(
                 StatusCode::FORBIDDEN,
-                Message::coded(code::WRONG_HOST, app.host_refusal),
+                Message::coded(code::WRONG_HOST, reach.host_refusal),
             )),
             None,
         )
@@ -1055,7 +1054,7 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
                 let refusal = if for_devices && !headers.contains_key(header::ORIGIN) {
                     refuse_body(&app, &request)
                 } else {
-                    refuse_foreign_page(&app, headers).or_else(|| refuse_body(&app, &request))
+                    refuse_foreign_page(&reach, headers).or_else(|| refuse_body(&app, &request))
                 };
                 (refusal, None)
             }
@@ -1300,11 +1299,7 @@ pub struct Announcement {
 /// listening.
 pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcement)) -> std::io::Result<()> {
     let Options {
-        listening: Listening {
-            listen,
-            origins,
-            trust_proxy: trusted_proxies,
-        },
+        listening,
         from,
         no_login,
         accounts,
@@ -1356,47 +1351,18 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         .enable_time()
         .build()?;
     runtime.block_on(async move {
-        let listener = tokio::net::TcpListener::bind(listen).await?;
+        let listener = tokio::net::TcpListener::bind(listening.listen).await?;
         let bound = listener.local_addr()?;
-        let port = bound.port();
-        let host_refusal = if origins.is_empty() && listen.ip().is_loopback() {
-            "this server only answers on localhost"
-        } else {
-            "this server is not reached by that name"
-        };
-        let mut hosts = vec![
-            format!("127.0.0.1:{port}"),
-            format!("localhost:{port}"),
-            format!("[::1]:{port}"),
-        ];
-        hosts.extend(origins.iter().map(|o| o.host.clone()));
-        let mut allowed = vec![
-            format!("http://127.0.0.1:{port}"),
-            format!("http://localhost:{port}"),
-            format!("http://[::1]:{port}"),
-        ];
-        allowed.extend(origins.iter().map(|o| o.text.clone()));
+        let reach = ReachCell::new(Reach::new(listening, bound, from));
         let announcement = Announcement {
             url: crate::listening::local_url(bound),
             listen: bound.to_string(),
-            origins: origins.iter().map(|o| o.text.clone()).collect(),
+            origins: reach.now().setting.origin_texts(),
         };
         let started = crate::console::Started {
             data_dir,
             mode,
             lock,
-            listen: crate::console::Given {
-                value: bound.to_string(),
-                from: from.listen,
-            },
-            origins: crate::console::Given {
-                value: origins.iter().map(|o| o.text.clone()).collect(),
-                from: from.origins,
-            },
-            trust_proxy: crate::console::Given {
-                value: trusted_proxies.iter().map(IpAddr::to_string).collect(),
-                from: from.trust_proxy,
-            },
             empty_trash,
             recovery,
         };
@@ -1406,11 +1372,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             writer,
             watch,
             decoders: Semaphore::new(cores.min(8)),
-            hosts,
-            origins: allowed,
-            trusted_proxies,
-            host_refusal,
-            auth: Auth::new(accounts, libraries.clone(), no_login, port, session_idle_ms),
+            reach: reach.clone(),
+            auth: Auth::new(accounts, libraries.clone(), reach, no_login, session_idle_ms),
             login,
             uploads: RwLock::new(uploads),
             libraries,
@@ -1675,25 +1638,28 @@ pub(crate) mod tests {
             let listener = runtime
                 .block_on(tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
                 .unwrap();
-            let port = listener.local_addr().unwrap().port();
+            let bound = listener.local_addr().unwrap();
+            let port = bound.port();
+            let reach = ReachCell::new(Reach::new(
+                Listening::default_setting(),
+                bound,
+                Sources::flags("--port", false, false),
+            ));
             let watch = fotela_core::watch::run::WatchHandle::start(writer.clone()).unwrap();
             let app = Arc::new(App {
                 viewer,
                 writer,
                 watch,
                 decoders: Semaphore::new(2),
-                hosts: vec![format!("127.0.0.1:{port}")],
-                origins: vec![format!("http://127.0.0.1:{port}")],
-                trusted_proxies: Vec::new(),
-                host_refusal: "this server only answers on localhost",
+                reach: reach.clone(),
                 auth: Auth::new(
                     AccountsDoc {
                         accounts,
                         ..AccountsDoc::empty()
                     },
                     libraries.clone(),
+                    reach,
                     no_login,
-                    port,
                     60_000,
                 ),
                 login: Login::new(&quick_env().tuning).unwrap(),
@@ -1705,18 +1671,6 @@ pub(crate) mod tests {
                     data_dir: data.display().to_string(),
                     mode: fotela_protocol::Mode::Plain,
                     lock: "flock",
-                    listen: crate::console::Given {
-                        value: format!("127.0.0.1:{port}"),
-                        from: crate::listening::Source::Flag("--port"),
-                    },
-                    origins: crate::console::Given {
-                        value: Vec::new(),
-                        from: crate::listening::Source::Default,
-                    },
-                    trust_proxy: crate::console::Given {
-                        value: Vec::new(),
-                        from: crate::listening::Source::Default,
-                    },
                     empty_trash: false,
                     recovery: Vec::new(),
                 },
