@@ -457,6 +457,42 @@ fn while_a_backup_folder_is_set_up_and_no_backup_has_been_made_neither_emptying_
 }
 
 #[test]
+fn a_daily_round_kept_from_emptying_is_recorded_once_while_the_reason_holds_and_empties_soon_after_a_complete_backup() {
+    let Some(_) = restic() else { return };
+    let cli = Cli::new();
+    cli.import().ok();
+    trash(&cli, &ids(&cli));
+    let repo = backup_set(&cli);
+    let said_why = format!(
+        "trash: nothing more was emptied: no backup has been made in {} yet{NOTHING}",
+        repo.display()
+    );
+
+    // Every fifth of a second: within the hour.
+    let tuning = emptying(0);
+    let env = [("FOTELA_DEBUG_TUNING", OsStr::new(&tuning))];
+    let (server, captured) = Server::start_captured(&cli, &["--empty-trash"], &env);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    until("the daily round to say why it emptied nothing", || {
+        captured.has_said(&said_why)
+    });
+    let first = jobs(&server, &admin)["last"]["trash"].clone();
+    assert_eq!(first["ok"], false, "{first}");
+    // Several rounds later, still the same reason: the round recorded is the first.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(jobs(&server, &admin)["last"]["trash"], first);
+
+    assert_eq!(back_up(&server, &admin)["complete"], true);
+    until("the daily round to empty the trash", || {
+        jobs(&server, &admin)["last"]["trash"]["ok"] == true
+    });
+    assert!(trashed(&server, &admin).is_empty());
+    drop(server);
+    let said = String::from_utf8_lossy(&captured.finish()).into_owned();
+    assert_eq!(said.matches(&said_why).count(), 1, "said once: {said}");
+}
+
+#[test]
 fn an_incomplete_backup_keeps_both_emptyings_from_removing_anything_right_after_it_and_after_a_restart() {
     let Some(_) = restic() else { return };
     let cli = Cli::new();

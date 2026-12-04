@@ -16,7 +16,9 @@
 //! at all while a backup folder is set up and its newest backup is not known
 //! to be complete ([`BackupDesk::purge_refusal`]). Both take the desk, so no
 //! two jobs overlap; the daily round, finding it taken, tries again within a
-//! minute. No other route purges: the write route refuses `asset.purge`.
+//! minute, and kept from emptying by a backup, within the hour, recording
+//! a round again only when the reason has changed. No other route purges:
+//! the write route refuses `asset.purge`.
 //!
 //! [`trash::begin`]: fotela_core::trash::begin
 //! [`BackupDesk::purging`]: crate::backup::BackupDesk::purging
@@ -348,18 +350,30 @@ async fn empty_all(app: &App, ticket: &Ticket) -> Round {
 /// Under `serve --empty-trash`: a round after `first_ms`, then every
 /// `every_ms`, until the writer stops. A round takes the desk only when
 /// something is due, and finding it taken (another job, a change) tries again
-/// after `every_ms`, at most a minute.
+/// after `every_ms`, at most a minute. Kept from emptying by a backup, it
+/// tries again after `every_ms`, at most an hour, so that the trash is
+/// emptied soon after a complete backup; a round is run and recorded again
+/// only when the reason has changed, so `last.trash` stays the first refusal.
 pub(crate) fn empty_trash_every(app: Arc<App>, first_ms: u64, every_ms: u64) {
     let again_ms = every_ms.min(60_000);
+    let refused_again_ms = every_ms.min(3_600_000);
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(first_ms)).await;
         // Said once while the desk stays taken, not at every try.
         let mut waiting = false;
+        // Why the last round emptied nothing more, while that holds.
+        let mut refused: Option<String> = None;
         loop {
-            let wait = match daily(&app).await {
+            let wait = match daily(&app, refused.as_deref()).await {
                 Daily::Done => {
                     waiting = false;
+                    refused = None;
                     every_ms
+                }
+                Daily::Refused(why) => {
+                    waiting = false;
+                    refused = Some(why);
+                    refused_again_ms
                 }
                 Daily::Busy(running) => {
                     if !waiting {
@@ -377,24 +391,36 @@ pub(crate) fn empty_trash_every(app: Arc<App>, first_ms: u64, every_ms: u64) {
 
 enum Daily {
     Done,
+    /// A backup kept the round from emptying (the rest): why, in words.
+    Refused(String),
     /// The desk is taken: what holds it, in words.
     Busy(String),
     Stopped,
 }
 
-/// One daily round.
-async fn daily(app: &Arc<App>) -> Daily {
+/// One daily round; `refused`, why the last one emptied nothing more. While
+/// that reason holds the round is not run again, so not recorded again.
+async fn daily(app: &Arc<App>, refused: Option<&str>) -> Daily {
     match due(app).await {
         Ok(false) => return Daily::Done,
         Ok(true) => {}
         Err(_) => return Daily::Stopped,
     }
+    if let Some(why) = app.backup.purge_refusal().filter(|why| Some(why.as_str()) == refused) {
+        return Daily::Refused(why);
+    }
     let ticket = match app.jobs.begin(Kind::Trash, None) {
         Ok(ticket) => ticket,
         Err(running) => return Daily::Busy(running),
     };
-    empty_all(app, &ticket).await.end(ticket);
-    if app.writer.stopped() { Daily::Stopped } else { Daily::Done }
+    let round = empty_all(app, &ticket).await;
+    let refused = round.refused.clone();
+    round.end(ticket);
+    match refused {
+        _ if app.writer.stopped() => Daily::Stopped,
+        Some(why) => Daily::Refused(why),
+        None => Daily::Done,
+    }
 }
 
 /// Whether any library has something to empty: what has been in the trash
