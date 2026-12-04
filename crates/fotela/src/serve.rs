@@ -21,8 +21,8 @@ use crate::devices;
 use crate::embedded;
 use crate::interface;
 use crate::interim::{InterimListener, Peer};
+use crate::listening::{Listening, Sources};
 use crate::login::{self, Login};
-use crate::origin::Origin;
 use crate::range::{self, Range};
 use crate::upload;
 use axum::body::{Body, Bytes};
@@ -39,7 +39,7 @@ use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, Op};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -1269,15 +1269,10 @@ fn router(app: Arc<App>) -> Router {
 
 /// How to serve.
 pub struct Options {
-    /// Address and port to listen on; port 0 picks a free one.
-    pub listen: SocketAddr,
-    pub listen_from: crate::console::Source,
-    /// The names the server is reached by, besides the loopback ones.
-    pub origins: Vec<Origin>,
-    pub origins_from: crate::console::Source,
-    /// Reverse proxies whose forwarded client address is believed.
-    pub trusted_proxies: Vec<IpAddr>,
-    pub trust_proxy_from: crate::console::Source,
+    /// Where to listen, and who may reach the server: checked.
+    pub listening: Listening,
+    /// Where each part of it came from.
+    pub from: Sources,
     /// A request without a session is the administrator.
     pub no_login: bool,
     /// The account document as read at start.
@@ -1305,12 +1300,12 @@ pub struct Announcement {
 /// listening.
 pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcement)) -> std::io::Result<()> {
     let Options {
-        listen,
-        listen_from,
-        origins,
-        origins_from,
-        trusted_proxies,
-        trust_proxy_from,
+        listening: Listening {
+            listen,
+            origins,
+            trust_proxy: trusted_proxies,
+        },
+        from,
         no_login,
         accounts,
         empty_trash,
@@ -1381,13 +1376,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             format!("http://[::1]:{port}"),
         ];
         allowed.extend(origins.iter().map(|o| o.text.clone()));
-        let url = if bound.ip().is_loopback() || bound.ip().is_unspecified() {
-            format!("http://127.0.0.1:{port}")
-        } else {
-            format!("http://{bound}")
-        };
         let announcement = Announcement {
-            url,
+            url: crate::listening::local_url(bound),
             listen: bound.to_string(),
             origins: origins.iter().map(|o| o.text.clone()).collect(),
         };
@@ -1397,15 +1387,15 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             lock,
             listen: crate::console::Given {
                 value: bound.to_string(),
-                from: listen_from,
+                from: from.listen,
             },
             origins: crate::console::Given {
                 value: origins.iter().map(|o| o.text.clone()).collect(),
-                from: origins_from,
+                from: from.origins,
             },
             trust_proxy: crate::console::Given {
                 value: trusted_proxies.iter().map(IpAddr::to_string).collect(),
-                from: trust_proxy_from,
+                from: from.trust_proxy,
             },
             empty_trash,
             recovery,
@@ -1459,7 +1449,7 @@ pub(crate) mod tests {
     use fotela_protocol::{Account, AccountId, Device, DeviceId, Grant, Level, Role, Timestamp};
     use std::collections::{BTreeMap, BTreeSet};
     use std::io::Write as _;
-    use std::net::{Ipv4Addr, TcpStream};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
     use std::path::{Path as FsPath, PathBuf};
 
     /// The routes the app contract promises: `/api/v1`, and the pictures and originals.
@@ -1717,15 +1707,15 @@ pub(crate) mod tests {
                     lock: "flock",
                     listen: crate::console::Given {
                         value: format!("127.0.0.1:{port}"),
-                        from: crate::console::Source::Flag,
+                        from: crate::listening::Source::Flag("--port"),
                     },
                     origins: crate::console::Given {
                         value: Vec::new(),
-                        from: crate::console::Source::Default,
+                        from: crate::listening::Source::Default,
                     },
                     trust_proxy: crate::console::Given {
                         value: Vec::new(),
-                        from: crate::console::Source::Default,
+                        from: crate::listening::Source::Default,
                     },
                     empty_trash: false,
                     recovery: Vec::new(),

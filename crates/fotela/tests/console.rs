@@ -136,7 +136,7 @@ fn the_server_answer_says_what_serve_holds_to_an_administrator_and_nothing_to_an
     );
     assert_eq!(
         answer["listen"],
-        json!({ "value": server.addr, "from": "flag" }),
+        json!({ "value": server.addr, "from": "flag", "flag": "--port" }),
         "--port 0 was given"
     );
     assert_eq!(answer["origins"], json!({ "value": [], "from": "default" }));

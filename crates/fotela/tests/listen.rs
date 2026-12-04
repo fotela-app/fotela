@@ -136,7 +136,7 @@ fn listening_elsewhere_without_an_origin_is_refused_exit_code_2() {
     create_account(&cli);
     let run = cli.run(&["serve", "--listen", "0.0.0.0:0"]);
     refused_with_code_2(&run);
-    assert!(run.stderr.contains("needs --origin"), "{}", run.stderr);
+    assert!(run.stderr.contains("needs an origin (--origin)"), "{}", run.stderr);
 }
 
 #[test]

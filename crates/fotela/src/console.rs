@@ -11,6 +11,7 @@
 //! folder, a new library) holds the desk too, for its whole length ([`Jobs::hold`]):
 //! it is refused while a job runs, and no job starts while it is made.
 
+use crate::listening::Source;
 use crate::serve::{App, Failure, blocking};
 use axum::Json;
 use axum::extract::State;
@@ -240,24 +241,6 @@ impl Drop for Hold {
     }
 }
 
-/// Where a listening setting came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    /// `--port`, `--listen`, `--origin` or `--trust-proxy`.
-    Flag,
-    /// Nothing said it: the built-in value.
-    Default,
-}
-
-impl Source {
-    fn name(self) -> &'static str {
-        match self {
-            Source::Flag => "flag",
-            Source::Default => "default",
-        }
-    }
-}
-
 /// A setting and where it came from.
 pub(crate) struct Given<T> {
     pub(crate) value: T,
@@ -266,7 +249,7 @@ pub(crate) struct Given<T> {
 
 impl<T: serde::Serialize> Given<T> {
     fn answer(&self) -> serde_json::Value {
-        serde_json::json!({ "value": self.value, "from": self.from.name() })
+        self.from.answer(serde_json::json!(self.value))
     }
 }
 
