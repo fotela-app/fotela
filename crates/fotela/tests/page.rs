@@ -226,10 +226,13 @@ fn every_asset_of_the_document_is_served_to_anyone_and_never_asked_for_again() {
     for address in assets(&html) {
         let reply = server.get(&address);
         assert_eq!(reply.status, 200, "{address}");
-        let expected = if address.ends_with(".js") {
-            "text/javascript; charset=utf-8"
-        } else {
-            "text/css; charset=utf-8"
+        let expected = match address.rsplit_once('.').unwrap().1 {
+            "js" => "text/javascript; charset=utf-8",
+            "css" => "text/css; charset=utf-8",
+            "svg" => "image/svg+xml",
+            "png" => "image/png",
+            "ico" => "image/x-icon",
+            other => panic!("{address}: an asset of a kind not expected here ({other})"),
         };
         assert_eq!(reply.header("content-type"), Some(expected), "{address}");
         assert_eq!(
@@ -238,16 +241,50 @@ fn every_asset_of_the_document_is_served_to_anyone_and_never_asked_for_again() {
             "{address}"
         );
         assert!(!reply.body.is_empty(), "{address}");
-        let body = text(&reply);
-        // An address made of the content of the file: the name ends in a hash.
+        // An address made of the content of the file: the name ends in a dash and a hash of 8.
         let stem = address.rsplit('/').next().unwrap().rsplit_once('.').unwrap().0;
-        let hash = stem.split_once('-').map(|(_, h)| h).unwrap_or_default();
-        assert!(hash.len() >= 8, "{address} has no hash of its content");
-        for elsewhere in ["url(http", "url(//", "url(data:", "@import"] {
-            assert!(!body.contains(elsewhere), "{address} holds {elsewhere}");
+        assert!(
+            stem.len() > 9 && stem[..stem.len() - 8].ends_with('-'),
+            "{address} has no hash of its content"
+        );
+        if !matches!(expected, "image/png" | "image/x-icon") {
+            let body = text(&reply);
+            for elsewhere in ["url(http", "url(//", "url(data:", "@import", "href=\"http", "href=\"//"] {
+                assert!(!body.contains(elsewhere), "{address} holds {elsewhere}");
+            }
         }
         assert_eq!(server.head(&address, &[]).status, 200, "{address}");
     }
+}
+
+#[test]
+fn the_document_names_the_icon_and_favicon_ico_is_that_icon() {
+    let cli = Cli::new();
+    let server = Server::start(&cli);
+    let Some(html) = document(&server) else {
+        // Without the page there is no icon either: nothing, rather than a 404 in every log.
+        let reply = server.get("/favicon.ico");
+        assert_eq!(reply.status, 204);
+        assert!(reply.body.is_empty());
+        return;
+    };
+    let named = assets(&html);
+    for (rel, ends) in [("icon", ".ico"), ("icon", ".svg"), ("apple-touch-icon", ".png")] {
+        let tag = format!("<link rel=\"{rel}\" href=\"");
+        let linked = html
+            .match_indices(&tag)
+            .map(|(at, _)| html[at + tag.len()..].split('"').next().unwrap())
+            .any(|href| href.starts_with("/assets/") && href.ends_with(ends));
+        assert!(linked, "no <link rel=\"{rel}\"> to a {ends} of the page's own: {named:?}");
+    }
+    let ico = named.iter().find(|a| a.ends_with(".ico")).unwrap();
+    let reply = server.get("/favicon.ico");
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("content-type"), Some("image/x-icon"));
+    assert_eq!(reply.header("cache-control"), Some("no-cache"));
+    assert_eq!(reply.body, server.get(ico).body, "/favicon.ico is not {ico}");
+    // An ICO file: reserved 0, type 1, and the 16, 32 and 48 px pictures.
+    assert_eq!(reply.body[..6], [0, 0, 1, 0, 3, 0]);
 }
 
 #[test]
