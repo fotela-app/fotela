@@ -1,7 +1,7 @@
 ---
 title: The app contract
 status: current
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 

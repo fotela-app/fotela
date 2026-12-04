@@ -1,7 +1,7 @@
 ---
 title: The server and the web slice
 status: current
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-04
 applies_to: [crates/fotela/src/serve.rs, crates/fotela-core/src/view.rs, crates/fotela/tests/common/mod.rs]
 ---
 
@@ -28,7 +28,7 @@ This section began as the first slice of P1, built on 2026-11-25: a read-only su
 | Storage layer | The interface `DerivedStore`: `put_derived` / `get_derived`, addressed by "library + kind + content hash of the original". The plaintext implementation puts files at `derived/<slug>/<kind>/<first two characters of the hash>/<hash>`, writes atomically and does not flush to disk | `fotela-store` |
 | Media layer | `thumbnail`: decode, scale, turn upright by the EXIF orientation, output JPEG. Built in are JPEG, PNG, GIF and WebP (pure Rust decoders, all licences on the allow-list); HEIC (§17), DNG (§18) and video (§19) go through separate programs | `fotela-media/src/thumb.rs` |
 | Index layer | Read-only queries: timeline paging, counts, getting the primary blob | `fotela-index/src/query.rs` |
-| Core layer | `Viewer`: opens the index read-only and offers the library list, timeline paging, thumbnails and originals. `Viewer::open` takes the shared lock; `serve` uses `Viewer::beside`, which takes none (§22) | `fotela-core/src/view.rs` |
+| Core layer | `Viewer`: opens the index read-only and offers the library list, timeline paging, thumbnails and originals. `Viewer::open` takes the shared lock; `serve` uses `Viewer::beside`, which takes none (§22). A library the writer creates later is read once `Viewer::add_library` has opened its stores | `fotela-core/src/view.rs` |
 | Executable | `fotela serve`: axum, the embedded page of §32 | `fotela/src/serve.rs`, `web/` |
 
 **Interface**

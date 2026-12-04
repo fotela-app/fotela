@@ -72,7 +72,7 @@ impl Viewer {
     /// [`Changes::StartOver`] when that position cannot be continued. Without a position, the
     /// whole library, leaving out what is gone. `view` is [`feed_view`]'s answer.
     pub fn changes(&self, slug: &str, after: Option<&str>, limit: u32, view: &str) -> Result<Changes> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         let after = after.map(parse_position).transpose()?;
         let limit = limit.clamp(1, MAX_PAGE);
         // One transaction: the writer commits on another connection meanwhile.

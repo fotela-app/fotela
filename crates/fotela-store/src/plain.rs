@@ -193,6 +193,11 @@ impl PlainStore {
         Ok(())
     }
 
+    /// Knows a library that another store on this data directory created; writes nothing.
+    pub(crate) fn open_library(&self, doc: &LibraryDoc) {
+        self.libs.write().unwrap().insert(doc.library_id.clone(), doc.slug.clone());
+    }
+
     fn flush(&self) -> bool {
         self.durability == Durability::Flush
     }

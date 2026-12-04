@@ -346,6 +346,86 @@ fn a_viewer_beside_a_writer_sees_what_the_writer_has_just_recorded() {
     assert_eq!(after.items.len(), before.items.len() - 1);
 }
 
+/// Every byte of the original of `id`.
+fn original_bytes(v: &Viewer, id: &str) -> Vec<u8> {
+    use std::io::Read;
+    let mut got = Vec::new();
+    v.original(id)
+        .unwrap()
+        .expect("an original")
+        .reader
+        .read_to_end(&mut got)
+        .unwrap();
+    got
+}
+
+#[test]
+fn a_library_created_by_the_writer_is_read_once_the_viewer_beside_it_adds_it() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let v = Viewer::beside(&inst).unwrap();
+    let writer = fotela_core::Writer::start(inst);
+
+    // An internal library with a photo imported, and an external one scanned.
+    let trips_src = sb.dir.path().join("trips-src");
+    fs::create_dir_all(&trips_src).unwrap();
+    fs::write(trips_src.join("beach.jpg"), real_photo(5, None)).unwrap();
+    let shoebox = sb.dir.path().join("shoebox");
+    fs::create_dir_all(&shoebox).unwrap();
+    fs::write(shoebox.join("attic.jpg"), real_photo(6, None)).unwrap();
+    let (trips, shoebox_doc) = {
+        let (src, dir) = (trips_src.clone(), shoebox.clone());
+        writer
+            .run_mut(move |inst| {
+                let trips = inst.create_library("trips", Some("Trips"))?;
+                let external = inst.create_external_library("shoebox", None, &dir)?;
+                inst.import("trips", &src)?;
+                inst.scan("shoebox", fotela_core::ScanOptions::default())?;
+                Ok((trips, external))
+            })
+            .unwrap()
+    };
+    // The one asset of `slug`, from its sidecar.
+    let asset_in = |slug: &str| {
+        let assets = sb.data().join("meta").join(slug).join("assets");
+        let sidecars = common::list(&assets);
+        assert_eq!(sidecars.len(), 1, "{slug}: {sidecars:?}");
+        let text = fs::read_to_string(assets.join(&sidecars[0])).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["asset_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    // Not yet added: the slugs are unknown, and the bytes of what is in them cannot be read.
+    for slug in ["trips", "shoebox"] {
+        let refused = v.timeline(slug, false, None, 10);
+        assert!(
+            matches!(&refused, Err(Error::Rejected(m)) if m.contains("no library")),
+            "{refused:?}"
+        );
+        assert!(
+            v.original(&asset_in(slug)).is_err(),
+            "{slug}: read through a store that does not know it"
+        );
+    }
+    assert_eq!(v.libraries().unwrap().len(), 1);
+
+    v.add_library(&trips);
+    v.add_library(&shoebox_doc);
+    v.add_library(&trips);
+    let slugs: Vec<String> = v.libraries().unwrap().into_iter().map(|l| l.slug).collect();
+    assert_eq!(slugs, ["family", "shoebox", "trips"], "each once, in slug order");
+    for (slug, file) in [("trips", trips_src.join("beach.jpg")), ("shoebox", shoebox.join("attic.jpg"))] {
+        let items = v.timeline(slug, false, None, 10).unwrap().items;
+        assert_eq!(items.len(), 1, "{slug}");
+        assert_eq!(items[0].id, asset_in(slug));
+        assert_eq!(original_bytes(&v, &items[0].id), fs::read(&file).unwrap(), "{slug}");
+        let thumb = v.thumbnail(&items[0].id, ThumbSize::Tile).unwrap().expect("a thumbnail");
+        assert_eq!(dimensions(&thumb.bytes), (256, 128), "{slug}");
+    }
+}
+
 #[test]
 fn a_viewer_beside_a_writer_takes_no_lock_of_its_own() {
     let sb = library();

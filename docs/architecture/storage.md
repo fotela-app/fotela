@@ -1,7 +1,7 @@
 ---
 title: The storage layer
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-04
 applies_to: [crates/fotela-store/src/]
 ---
 
@@ -9,7 +9,7 @@ applies_to: [crates/fotela-store/src/]
 
 ## 4. Storage layer interface
 
-Everything above `fotela-store` sees blobs and metadata mainly through the traits below (`crates/fotela-store/src/lib.rs`); the other ways in are the upload area (`UploadArea`), `Stores::find_original`, the backup's cut (`Stores::take_cut`) and `Stores::external` (for `scan` and `verify`). Two implementations exist: `PlainStore` (`plain.rs`) and `ExternalStore` (`external.rs`, reads only). `fotela_store::Stores` (`stores.rs`) is what `Instance` and `Viewer` hold: it sends the blobs of an external library to its `ExternalStore` and everything else to the `PlainStore`. The encrypted store is planned (P5) and not built; this build refuses an encrypted data directory. In lease mode every `PlainStore` method that writes the truth checks the fence first and refuses with `StoreError::Fenced` once the lease is lost (§29.9).
+Everything above `fotela-store` sees blobs and metadata mainly through the traits below (`crates/fotela-store/src/lib.rs`); the other ways in are the upload area (`UploadArea`), `Stores::find_original`, the backup's cut (`Stores::take_cut`) and `Stores::external` (for `scan` and `verify`). Two implementations exist: `PlainStore` (`plain.rs`) and `ExternalStore` (`external.rs`, reads only). `fotela_store::Stores` (`stores.rs`) is what `Instance` and `Viewer` hold: it sends the blobs of an external library to its `ExternalStore` and everything else to the `PlainStore`. Each knows the libraries that were on disk when it was opened and those it created; a library created through another `Stores` on the same directory (the writer's, seen from `serve`'s reading side) is made known with `Stores::open_library`, which reads and writes nothing. The encrypted store is planned (P5) and not built; this build refuses an encrypted data directory. In lease mode every `PlainStore` method that writes the truth checks the fence first and refuses with `StoreError::Fenced` once the lease is lost (§29.9).
 
 ### 4.1 Constraints all three implementations must meet
 

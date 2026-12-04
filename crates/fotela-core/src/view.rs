@@ -15,16 +15,18 @@ use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Timestamp};
 use fotela_store::{BlobStore, DerivedStore, Stores};
 use std::io::{BufReader, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock, RwLockReadGuard};
 
 /// The largest page [`Viewer::timeline`] hands out.
 pub const MAX_PAGE: u32 = 500;
 
 pub struct Viewer {
-    store: Stores,
+    /// Written only by [`Viewer::add_library`].
+    store: RwLock<Stores>,
     /// One connection, shared: the queries here take microseconds.
     pub(crate) index: Mutex<Index>,
-    libraries: Vec<LibraryDoc>,
+    /// Sorted by slug, as the instance keeps them; written only by [`Viewer::add_library`].
+    libraries: RwLock<Vec<LibraryDoc>>,
     /// `None` for a viewer beside a writer in the same process.
     _lock: Option<crate::dirlock::DirLock>,
 }
@@ -346,9 +348,9 @@ impl Viewer {
         }
         let (store, index, libraries, lock) = instance.into_parts();
         Ok(Self {
-            store,
+            store: RwLock::new(store),
             index: Mutex::new(index.expect("checked by index_lag")),
-            libraries,
+            libraries: RwLock::new(libraries),
             _lock: Some(lock),
         })
     }
@@ -366,31 +368,52 @@ impl Viewer {
         let index = Index::open_read_only(&instance.index_path())?
             .ok_or_else(|| Error::Environment("the index is missing or from another version".into()))?;
         Ok(Self {
-            store,
+            store: RwLock::new(store),
             index: Mutex::new(index),
-            libraries: instance.libraries.clone(),
+            libraries: RwLock::new(instance.libraries.clone()),
             _lock: None,
         })
     }
 
+    /// Read a library created after this viewer was opened, by the writer
+    /// beside it (`Writer::run_mut`): its stores are opened, nothing is read
+    /// or written, and every method then knows its slug. Its index rows are
+    /// seen once the writer has committed them. Adding one it has is nothing.
+    pub fn add_library(&self, doc: &LibraryDoc) {
+        self.store.write().unwrap().open_library(doc);
+        let mut libraries = self.libraries.write().unwrap();
+        if !libraries.iter().any(|l| l.library_id == doc.library_id) {
+            libraries.push(doc.clone());
+            libraries.sort_by(|a, b| a.slug.cmp(&b.slug));
+        }
+    }
+
+    /// The stores, for one call: never held across another call to this.
+    fn stores(&self) -> RwLockReadGuard<'_, Stores> {
+        self.store.read().unwrap()
+    }
+
     /// The assets of `slug` carrying the tag whose folded form is `fold`, not counting the trash.
     pub(crate) fn assets_tagged(&self, slug: &str, fold: &str) -> Result<Vec<index::TaggedAsset>> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         Ok(index::assets_tagged(self.index.lock().unwrap().conn(), lib, fold)?)
     }
 
-    pub(crate) fn library(&self, slug: &str) -> Result<&LibraryId> {
+    pub(crate) fn library(&self, slug: &str) -> Result<LibraryId> {
         self.libraries
+            .read()
+            .unwrap()
             .iter()
             .find(|l| l.slug.as_str() == slug)
-            .map(|l| &l.library_id)
+            .map(|l| l.library_id.clone())
             .ok_or_else(|| Error::Rejected(format!("no library {slug:?}")))
     }
 
     pub fn libraries(&self) -> Result<Vec<LibrarySummary>> {
+        let libraries = self.libraries.read().unwrap().clone();
         let ix = self.index.lock().unwrap();
         let mut out = Vec::new();
-        for lib in &self.libraries {
+        for lib in &libraries {
             let (dated, undated) = index::timeline_counts(ix.conn(), &lib.library_id)?;
             let trashed = index::trash_count(ix.conn(), &lib.library_id)?;
             out.push(LibrarySummary {
@@ -407,7 +430,7 @@ impl Viewer {
     /// One page, newest first. `undated` selects the assets with no capture
     /// time, which are listed apart from the timeline proper.
     pub fn timeline(&self, slug: &str, undated: bool, after: Option<&str>, limit: u32) -> Result<TimelinePage> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         let after = after.map(parse_cursor).transpose()?;
         let limit = limit.clamp(1, MAX_PAGE);
         // One row more than asked for tells whether there is a next page.
@@ -424,13 +447,13 @@ impl Viewer {
 
     /// The months of the dated timeline of `slug`, newest first, with their counts.
     pub fn months(&self, slug: &str) -> Result<Vec<index::MonthCount>> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         Ok(index::months(self.index.lock().unwrap().conn(), lib)?)
     }
 
     /// One page of one month (`YYYY-MM`) of the dated timeline, newest first by the wall clock.
     pub fn month(&self, slug: &str, month: &str, after: Option<&str>, limit: u32) -> Result<TimelinePage> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         if !is_month(month) {
             return Err(Error::Rejected(format!("{month:?} is not a month (YYYY-MM)")));
         }
@@ -462,7 +485,7 @@ impl Viewer {
     /// One page of a collection of `slug`: dated before undated, newest first.
     /// `None` for an album the library does not have; a tag nobody carries is an empty page.
     pub fn collection(&self, slug: &str, which: &Collection, after: Option<&str>, limit: u32) -> Result<Option<TimelinePage>> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         self.collection_in(lib, which, after, limit)
     }
 
@@ -526,7 +549,7 @@ impl Viewer {
 
     /// Every id of the collection, in the order of [`Viewer::collection`]. `None` as there.
     pub fn collection_ids(&self, slug: &str, which: &Collection) -> Result<Option<Vec<String>>> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         if !self.has_collection(lib, which)? {
             return Ok(None);
         }
@@ -535,14 +558,14 @@ impl Viewer {
 
     /// The albums of `slug`, by title.
     pub fn albums(&self, slug: &str) -> Result<Vec<AlbumSummary>> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         let rows = index::albums(self.index.lock().unwrap().conn(), lib)?;
         Ok(rows.into_iter().map(summary_of).collect())
     }
 
     /// The tags of `slug` that some asset not in the trash carries.
     pub fn tags(&self, slug: &str) -> Result<Vec<TagSummary>> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         let rows = index::tags(self.index.lock().unwrap().conn(), lib)?;
         Ok(rows
             .into_iter()
@@ -555,7 +578,7 @@ impl Viewer {
 
     /// One page of the trash of `slug`, most recently trashed first.
     pub fn trash(&self, slug: &str, after: Option<&str>, limit: u32) -> Result<TrashPage> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         let after = after.map(parse_trash_cursor).transpose()?;
         let limit = limit.clamp(1, MAX_PAGE);
         let mut rows = index::trash(self.index.lock().unwrap().conn(), lib, after.as_ref(), limit + 1)?;
@@ -582,7 +605,7 @@ impl Viewer {
 
     /// Those of `ids` that are assets of `slug` in the trash.
     pub fn trashed_among(&self, slug: &str, ids: &[String]) -> Result<Vec<String>> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         Ok(index::trashed_among(self.index.lock().unwrap().conn(), lib, ids)?)
     }
 
@@ -600,13 +623,11 @@ impl Viewer {
     /// showing it under the old content hash would show the wrong picture.
     /// A change that keeps the size is only found by a scan.
     fn no_longer_that_file(&self, blob: &index::PrimaryBlob) -> Result<bool> {
-        if self.store.capabilities(&blob.library_id).writable {
+        if self.stores().capabilities(&blob.library_id).writable {
             return Ok(false);
         }
-        Ok(self
-            .store
-            .stat(&blob.library_id, &blob.locator)?
-            .is_none_or(|stat| stat.len != blob.size))
+        let stat = self.stores().stat(&blob.library_id, &blob.locator)?;
+        Ok(stat.is_none_or(|stat| stat.len != blob.size))
     }
 
     /// Whether `e` says a file of a library that cannot be written to (an
@@ -614,7 +635,7 @@ impl Viewer {
     /// since the last scan. In an internal library that is damage.
     fn folder_is_gone(&self, lib: &LibraryId, e: &fotela_store::StoreError) -> bool {
         matches!(e, fotela_store::StoreError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
-            && !self.store.capabilities(lib).writable
+            && !self.stores().capabilities(lib).writable
     }
 
     /// Which of these contents a library lacks, and which of those were
@@ -622,7 +643,7 @@ impl Viewer {
     /// stop offering it). Content the library has is in neither list; each
     /// list keeps the order given.
     pub fn hashes(&self, slug: &str, hashes: &[ContentHash]) -> Result<HashReport> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         let index = self.index.lock().unwrap();
         let conn = index.conn();
         let mut report = HashReport::default();
@@ -640,7 +661,7 @@ impl Viewer {
 
     /// The asset of a library that holds this content, if any.
     pub fn asset_with(&self, slug: &str, hash: &ContentHash) -> Result<Option<String>> {
-        let lib = self.library(slug)?;
+        let lib = &self.library(slug)?;
         let index = self.index.lock().unwrap();
         Ok(index::find_blob(index.conn(), lib, hash)?.map(|row| row.asset_id))
     }
@@ -667,7 +688,8 @@ impl Viewer {
         if lost || self.no_longer_that_file(&blob)? {
             return Ok(None);
         }
-        let mut reader = match self.store.open(&blob.library_id, &blob.locator) {
+        let opened = self.stores().open(&blob.library_id, &blob.locator);
+        let mut reader = match opened {
             Ok(reader) => reader,
             Err(e) if self.folder_is_gone(&blob.library_id, &e) => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -723,7 +745,8 @@ impl Viewer {
         }
         let version = version_of(blob.content_hash.as_str(), blob.orientation);
         let kind = size.kind(blob.orientation);
-        if let Some(bytes) = self.store.get_derived(&blob.library_id, &kind, &blob.content_hash)? {
+        let cached = self.stores().get_derived(&blob.library_id, &kind, &blob.content_hash)?;
+        if let Some(bytes) = cached {
             return Ok(Some(Thumb {
                 bytes,
                 version,
@@ -733,7 +756,8 @@ impl Viewer {
         if lost || self.no_longer_that_file(&blob)? {
             return Ok(None);
         }
-        let original = match self.store.open(&blob.library_id, &blob.locator) {
+        let opened = self.stores().open(&blob.library_id, &blob.locator);
+        let original = match opened {
             Ok(file) => BufReader::new(file),
             Err(e) if self.folder_is_gone(&blob.library_id, &e) => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -747,12 +771,13 @@ impl Viewer {
             Ok(made) => {
                 let bytes = made.jpeg;
                 if !made.provisional {
-                    self.store.put_derived(&blob.library_id, &kind, &blob.content_hash, &bytes)?;
+                    self.stores()
+                        .put_derived(&blob.library_id, &kind, &blob.content_hash, &bytes)?;
                     // Purged while it was being made: the purge removed what
                     // was there then, so this one has to go as well.
                     let there = index::find_blob(self.index.lock().unwrap().conn(), &blob.library_id, &blob.content_hash)?;
                     if there.is_none() {
-                        let _ = self.store.remove_derived(&blob.library_id, &blob.content_hash);
+                        let _ = self.stores().remove_derived(&blob.library_id, &blob.content_hash);
                         return Ok(None);
                     }
                 }
@@ -781,7 +806,8 @@ impl Viewer {
         if !fotela_media::can_copy(&blob.mime) || lost || self.no_longer_that_file(&blob)? {
             return Ok(None);
         }
-        let original = match self.store.open(&blob.library_id, &blob.locator) {
+        let opened = self.stores().open(&blob.library_id, &blob.locator);
+        let original = match opened {
             Ok(file) => BufReader::new(file),
             Err(e) if self.folder_is_gone(&blob.library_id, &e) => return Ok(None),
             Err(e) => return Err(e.into()),

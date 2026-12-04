@@ -1,7 +1,7 @@
 ---
 title: The version 1 interface
 status: current
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 applies_to: [crates/fotela/src/interface.rs, crates/fotela-core/src/changes.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/view.rs, crates/fotela-index/src/feed.rs, crates/fotela-index/src/query.rs]
 ---
 
