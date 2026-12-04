@@ -49,7 +49,7 @@ npm run check          # types, lint, no string outside the catalogue; check:fil
 npm test               # vitest; npx vitest run src/screens/Viewer.test.tsx for one file
 npm run licences       # every package: what ships keeps to deny.toml, build tools to a list of their own
 npm run build          # into web/dist/page, which cargo embeds: build fotela again after it
-node walk/run.ts --bin ../target/debug/fotela --channel chrome [--only viewer|trash|organise|backup|login|accounts|zones|devices|app|language|layout|contract]   # a real browser on the real binary, about 4 min
+node walk/run.ts --bin ../target/debug/fotela --channel chrome [--only viewer|trash|organise|backup|login|accounts|zones|devices|app|console|language|layout|contract]   # a real browser on the real binary, about 4 min
 FOTELA_REQUIRE_WEB=1 cargo build                       # fails when the page was not built (releases, CI)
 FOTELA_TEST_WEB=works cargo test -p fotela --test page # fails when the stand-in is embedded; without it those tests say NOT TESTED
 ```
