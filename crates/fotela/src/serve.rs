@@ -1577,11 +1577,12 @@ pub(crate) mod tests {
 
     impl Library {
         pub(crate) fn new(accounts: Vec<Person>) -> Self {
-            Library::serving(accounts, false)
+            Library::serving(accounts, false, None)
         }
 
-        /// As [`Library::new`], with `no_login` as `serve --no-login` gives it.
-        fn serving(accounts: Vec<Person>, no_login: bool) -> Self {
+        /// As [`Library::new`], with `no_login` as `serve --no-login` gives
+        /// it, and restic looked for in `backup_tool`.
+        pub(crate) fn serving(accounts: Vec<Person>, no_login: bool, backup_tool: Option<PathBuf>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let data = dir.path().join("data");
             Instance::init(&data, &quick_env()).unwrap();
@@ -1629,7 +1630,8 @@ pub(crate) mod tests {
             let (family, trips) = (first("family"), first("trips"));
             let uploads = inst.upload_desk();
             let jobs = Arc::new(crate::console::Jobs::default());
-            let (backup, _) = crate::backup::BackupDesk::new(&inst, libraries.clone(), jobs.clone(), None, None);
+            let tool = fotela_core::backup::included(backup_tool.as_deref());
+            let (backup, _) = crate::backup::BackupDesk::new(&inst, libraries.clone(), jobs.clone(), tool, backup_tool);
             let writer = Writer::start(inst);
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_io()
@@ -1695,13 +1697,13 @@ pub(crate) mod tests {
         }
 
         /// The token of a new session of account `n`.
-        fn session(&self, n: u128) -> String {
+        pub(crate) fn session(&self, n: u128) -> String {
             let auth = &self.app.auth;
             auth.sessions().create(&AccountId::from_u128(n), auth.now_ms())
         }
 
         /// Status and body; a `body` is sent the way the page sends a change.
-        fn send(&self, method: &str, path: &str, token: &str, body: Option<&str>) -> (u16, Vec<u8>) {
+        pub(crate) fn send(&self, method: &str, path: &str, token: &str, body: Option<&str>) -> (u16, Vec<u8>) {
             let mut text = format!(
                 "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nCookie: theme=dark; {}={token}\r\n",
                 self.addr,
@@ -2448,6 +2450,7 @@ pub(crate) mod tests {
         let lib = Library::serving(
             vec![(1, Role::Administrator, vec![]), member(2, &[("family", Level::Writer)])],
             true,
+            None,
         );
         let token = bearer(&lib.device(20, 2));
         // The control: without a token, --no-login makes anyone the administrator.

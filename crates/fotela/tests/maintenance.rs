@@ -574,3 +574,39 @@ fn a_build_without_restic_and_a_backup_folder_set_up_removes_nothing_and_says_wh
     drop(server);
     assert_eq!(cli.assets().len(), 12);
 }
+
+#[test]
+fn a_backup_that_failed_after_a_complete_one_keeps_both_emptyings_from_removing_anything_until_one_is_made() {
+    let Some(_) = restic() else { return };
+    let cli = Cli::new();
+    cli.import().ok();
+    trash(&cli, &ids(&cli));
+    let repo = backup_set(&cli);
+    let tuning = format!("{TUNED},trash_retention_s=0");
+    let server = start(&cli, &[("FOTELA_DEBUG_TUNING", OsStr::new(&tuning))]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    assert_eq!(back_up(&server, &admin)["complete"], true);
+    assert!(plan(&server, &admin).get("refused").is_none());
+
+    // The folder goes away (a share that is not mounted): the next backup fails.
+    let away = cli.dir.path().join("backup-away");
+    std::fs::rename(&repo, &away).unwrap();
+    let started = server.post("/api/backup/start", "{}", &[("Cookie", &admin)]);
+    assert_eq!(started.status, 202, "{}", text(&started));
+    let status = || server.request("/api/backup", &[("Cookie", &admin)]).json();
+    until("the backup to fail", || status().get("failed").is_some());
+    let failed = status()["failed"]["message"].as_str().unwrap().to_owned();
+    let why = format!("the latest backup in {} failed: {failed}{NOTHING}", repo.display());
+    assert_eq!(plan(&server, &admin)["refused"], why.as_str());
+    let refused = empty(&server, &admin, PASSWORD);
+    assert_eq!((refused.status, error_of(&refused)), (409, why));
+    assert_eq!(trashed(&server, &admin).len(), 12);
+
+    // Back in place, a complete backup lifts it.
+    std::fs::rename(&away, &repo).unwrap();
+    assert_eq!(back_up(&server, &admin)["complete"], true);
+    assert!(plan(&server, &admin).get("refused").is_none());
+    assert_eq!(empty(&server, &admin, PASSWORD).status, 202);
+    assert_eq!(ended(&server, &admin, "trash")["ok"], true);
+    assert!(trashed(&server, &admin).is_empty());
+}

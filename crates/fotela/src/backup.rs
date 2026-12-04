@@ -82,21 +82,21 @@ impl Now {
         Some(format!("{why}; nothing is deleted for good until a backup is complete"))
     }
 
-    /// [`Now::purge_refusal`] once a folder is set up: `at`.
+    /// [`Now::purge_refusal`] once a folder is set up: `at`. A failed attempt
+    /// counts before an older complete backup: what has changed since that
+    /// backup is in no backup.
     fn refusal_with_folder(&self, at: &str, tool: bool) -> Option<String> {
-        Some(match &self.last {
+        Some(match (&self.last, &self.failed) {
             _ if !tool => format!(
                 "a backup folder is set up ({at}) but this build came without restic, so no backup can be known to be complete"
             ),
-            Some(last) if last.complete => return None,
-            Some(last) => format!("the newest backup in {at}, of {}, is incomplete", last.time),
-            None if self.running.is_some() => format!("no backup has been made in {at} yet: the first is running"),
-            None if self.failed.is_some() => format!(
-                "no complete backup is known in {at}: {}",
-                self.failed.as_ref().map(|f| f.message.as_str()).unwrap_or_default()
-            ),
-            None if !self.looked => format!("the backup folder {at} has not been looked at yet"),
-            None => format!("no backup has been made in {at} yet"),
+            (Some(_), Some(failed)) => format!("the latest backup in {at} failed: {}", failed.message),
+            (Some(last), None) if last.complete => return None,
+            (Some(last), None) => format!("the newest backup in {at}, of {}, is incomplete", last.time),
+            (None, _) if self.running.is_some() => format!("no backup has been made in {at} yet: the first is running"),
+            (None, Some(failed)) => format!("no complete backup is known in {at}: {}", failed.message),
+            (None, None) if !self.looked => format!("the backup folder {at} has not been looked at yet"),
+            (None, None) => format!("no backup has been made in {at} yet"),
         })
     }
 }
@@ -582,8 +582,13 @@ async fn set_folder(app: Arc<App>, _setting: Setting, asked: Folder) -> Response
         password: doc.password.is_some(),
         external: doc.external,
     };
+    // A library whose trash is being emptied was let through under the folder
+    // set up now: the new one is recorded once it is done, so the next library
+    // is asked about the new one.
+    let purging = app.backup.purging.clone().lock_owned().await;
     let (writer, desk) = (app.writer.clone(), app.backup.clone());
     let recording = tokio::task::spawn_blocking(move || {
+        let _purging = purging;
         writer.run(move |inst| {
             inst.backup_record(&doc)?;
             let target = inst.backup_target().ok().flatten();
@@ -651,13 +656,22 @@ mod tests {
                 None,
             ),
             (
-                Now {
+                looked(Now {
                     last: last(true),
                     failed: failed("the folder went away"),
                     ..set_up()
-                },
+                }),
                 true,
-                None,
+                Some("the latest backup in /backups/photos failed: the folder went away"),
+            ),
+            (
+                looked(Now {
+                    last: last(false),
+                    failed: failed("the folder went away"),
+                    ..set_up()
+                }),
+                true,
+                Some("the latest backup in /backups/photos failed: the folder went away"),
             ),
             (
                 looked(Now {
@@ -704,5 +718,63 @@ mod tests {
             unreadable.purge_refusal(true),
             Some(format!("the backup set-up cannot be read: backup.json cannot be read{after}"))
         );
+    }
+
+    /// The folder restic is in, when this run has it; `NOT TESTED` otherwise,
+    /// which fails under `FOTELA_TEST_BACKUP=works`.
+    fn restic_dir() -> Option<PathBuf> {
+        let dir = std::env::var_os("FOTELA_BACKUP_TOOL_DIR").map(PathBuf::from);
+        let found = dir.filter(|d| d.join(format!("restic{}", std::env::consts::EXE_SUFFIX)).is_file());
+        if found.is_none() {
+            eprintln!("no restic found: NOT TESTED");
+            assert!(
+                std::env::var("FOTELA_TEST_BACKUP").as_deref() != Ok("works"),
+                "no restic was found"
+            );
+        }
+        found
+    }
+
+    /// A library's trash being emptied holds `purging` and was let through
+    /// under the folder set up then; a folder set meanwhile must wait, or the
+    /// next library would be emptied with nothing known of the new folder.
+    #[test]
+    fn a_backup_folder_is_not_recorded_while_a_library_s_trash_is_being_emptied() {
+        use crate::serve::tests::Library;
+        use fotela_protocol::{AccountId, Role};
+        let Some(tool) = restic_dir() else { return };
+        let lib = Library::serving(vec![(1, Role::Administrator, vec![])], false, Some(tool));
+        let mut doc = (*lib.app.auth.accounts()).clone();
+        let cost = fotela_core::accounts::PasswordCost {
+            memory_kib: 64,
+            passes: 1,
+        };
+        doc.accounts[0].password = fotela_core::accounts::hash_password("correct horse", cost).unwrap();
+        lib.app.auth.replace(doc);
+        assert_eq!(lib.app.auth.accounts().accounts[0].account_id, AccountId::from_u128(1));
+        let token = lib.session(1);
+        let repo = tempfile::tempdir().unwrap();
+        let repo = repo.path().canonicalize().unwrap();
+        let body = serde_json::json!({ "dir": repo, "external": false, "password": "correct horse" }).to_string();
+
+        let emptying = lib.app.backup.purging.blocking_lock();
+        std::thread::scope(|s| {
+            let asked = s.spawn(|| lib.send("POST", "/api/backup/folder", &token, Some(&body)));
+            let end = std::time::Instant::now() + Duration::from_secs(60);
+            while !repo.join("config").is_file() {
+                assert!(std::time::Instant::now() < end, "restic made no repository");
+                assert!(!asked.is_finished(), "answered before the repository was made");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // The rest of restic's set-up took 0.8 s here, and recording is a
+            // writer job of a few milliseconds.
+            std::thread::sleep(Duration::from_secs(3));
+            assert!(!asked.is_finished(), "the folder was set while the trash was being emptied");
+            assert!(lib.app.backup.answer(true).get("dir").is_none());
+            drop(emptying);
+            let (status, answer) = asked.join().unwrap();
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&answer));
+        });
+        assert_eq!(lib.app.backup.answer(true)["dir"], repo.to_str().unwrap());
     }
 }
