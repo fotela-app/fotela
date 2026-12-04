@@ -1,9 +1,10 @@
 // Where the server listens, in Settings → Server: the address and port, the names it answers to and the
-// trusted proxies, each with where it came from.
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+// trusted proxies, each with where it came from; and a change that waits to be kept.
+import { useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { leaveFor } from "../../api/client";
-import { useChangeListening } from "../../api/queries";
-import type { ServerState } from "../../api/shapes";
+import { useChangeListening, useKeepListening } from "../../api/queries";
+import type { PendingListening, ServerState } from "../../api/shapes";
 import { t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, Field, inputClass } from "../../ui";
@@ -78,8 +79,8 @@ function Lines({ label, hint, value, onChange }: { label: string; hint: string; 
 }
 
 /**
- * The change: on 200 the page goes at once to where the server now answers, and sends nothing more to where it
- * was (`leaveFor`). Nothing is read again here: the old address may already be closed.
+ * The change: on 200 the page goes at once to where the server now answers, there to keep it, and sends nothing
+ * more to where it was (`leaveFor`): the old address is let go once the change is kept.
  */
 function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => void }) {
   const change = useChangeListening();
@@ -129,6 +130,7 @@ function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => v
         <Lines label={t("server.proxiesLabel")} hint={t("server.proxiesHint")} value={proxies} onChange={setProxies} />
         <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problem?.field === "own" ? problem.text : null} />
         <div className="flex flex-col gap-2 rounded bg-warn px-3.5 py-3 text-warn-ink">
+          <p>{t("server.keepNote")}</p>
           {portMoves ? <p>{t("server.portNote")}</p> : null}
           <p>{t("server.undoNote")}</p>
         </div>
@@ -141,6 +143,75 @@ function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => v
         </div>
       </form>
     </Dialog>
+  );
+}
+
+/** Seconds until `seconds` from the first render have gone by, counted down each second. */
+function useSecondsLeft(seconds: number): number {
+  const [ends] = useState(() => Date.now() + seconds * 1000);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, []);
+  return Math.max(0, Math.ceil((ends - now) / 1000));
+}
+
+/**
+ * A change that waits to be kept. From the new address it is kept here; from anywhere else the page says where it
+ * is tried. When the time is up the server has gone back on its own, and its state is read again.
+ */
+function Waiting({ pending }: { pending: PendingListening }) {
+  const keep = useKeepListening();
+  const client = useQueryClient();
+  const left = useSecondsLeft(pending.seconds_left);
+  useEffect(() => {
+    if (left > 0) return;
+    // A moment after the server's own end of it.
+    const later = window.setTimeout(() => void client.invalidateQueries({ queryKey: ["admin", "server"] }), 1500);
+    return () => window.clearTimeout(later);
+  }, [left, client]);
+  return (
+    <section aria-labelledby="keep-listening" className="flex min-w-0 flex-col gap-3 rounded bg-warn px-3.5 py-3 text-warn-ink">
+      <h3 id="keep-listening" className="font-semibold">
+        {t("server.keepTitle")}
+      </h3>
+      <dl className="flex flex-col gap-2">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <dt className="text-sm">{t("server.listen")}</dt>
+          <dd className="break-all">
+            <Said>{pending.listen}</Said>
+          </dd>
+        </div>
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <dt className="text-sm">{t("server.origins")}</dt>
+          <dd>
+            <Values values={pending.origins} />
+          </dd>
+        </div>
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <dt className="text-sm">{t("server.trustProxy")}</dt>
+          <dd>
+            <Values values={pending.trust_proxy} />
+          </dd>
+        </div>
+      </dl>
+      {left === 0 ? (
+        <p>{t("server.keepGone")}</p>
+      ) : pending.here ? (
+        <p>{t("server.keepHere", { seconds: left })}</p>
+      ) : (
+        <p>{t("server.keepThere", { listen: pending.listen, seconds: left })}</p>
+      )}
+      <ErrorText error={keep.error} />
+      {pending.here && left > 0 ? (
+        <div>
+          <Button variant="go" onClick={() => keep.mutate()} disabled={keep.isPending}>
+            {t("server.keep")}
+          </Button>
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -164,7 +235,9 @@ export function Listening({ state }: { state: ServerState }) {
           <Values values={state.trust_proxy.value} />
         </Entry>
       </dl>
-      {flags.length > 0 ? (
+      {state.pending !== undefined ? (
+        <Waiting key={`${state.pending.listen} ${state.pending.origins.join(" ")} ${state.pending.trust_proxy.join(" ")}`} pending={state.pending} />
+      ) : flags.length > 0 ? (
         <p className="rounded bg-warn px-3.5 py-3 text-warn-ink">
           {t("server.flagNote", { flags: flags.join(", ") })}
         </p>

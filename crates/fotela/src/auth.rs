@@ -9,7 +9,6 @@
 //! page, and a device token in `Authorization: Bearer` ([`Auth::carried`],
 //! [`Auth::device`]). A token is never [`Identity::Open`].
 
-use crate::listening::ReachCell;
 use crate::serve::Libraries;
 use crate::session::Sessions;
 use axum::http::HeaderMap;
@@ -255,8 +254,6 @@ pub struct Auth {
     accounts: RwLock<Arc<AccountsDoc>>,
     sessions: Sessions,
     no_login: bool,
-    /// What the server answers to now, for the session cookie's name.
-    reach: ReachCell,
     /// The server's one list, shared with the rest of it: a library created while it runs is here.
     libraries: Libraries,
     start: Instant,
@@ -264,20 +261,21 @@ pub struct Auth {
     last_used: Mutex<HashMap<DeviceId, i64>>,
 }
 
+/// The session cookie's name for a request that came to `port`. It follows
+/// the port, so that two servers on one machine do not share sessions: a
+/// session survives a change of the listening setting but not of the port.
+/// While a change waits to be kept the server listens on two ports, and each
+/// takes its own cookie.
+pub fn cookie_name(port: u16) -> String {
+    format!("fotela_session_{port}")
+}
+
 impl Auth {
-    /// `reach`: what the server answers to, which names the session cookie.
-    pub(crate) fn new(
-        accounts: AccountsDoc,
-        libraries: Libraries,
-        reach: ReachCell,
-        no_login: bool,
-        session_idle_ms: u64,
-    ) -> Self {
+    pub(crate) fn new(accounts: AccountsDoc, libraries: Libraries, no_login: bool, session_idle_ms: u64) -> Self {
         Auth {
             accounts: RwLock::new(Arc::new(accounts)),
             sessions: Sessions::new(session_idle_ms),
             no_login,
-            reach,
             libraries,
             start: Instant::now(),
             last_used: Mutex::new(HashMap::new()),
@@ -307,11 +305,6 @@ impl Auth {
         self.no_login
     }
 
-    /// The session cookie's name now: it follows the port.
-    pub fn cookie_name(&self) -> String {
-        self.reach.now().cookie_name.clone()
-    }
-
     /// The libraries as they are now.
     pub fn libraries(&self) -> Arc<Vec<LibraryDoc>> {
         self.libraries.now()
@@ -321,9 +314,10 @@ impl Auth {
         self.libraries.find(slug)
     }
 
-    /// The session token a request carries: the value of the cookie named `cookie_name()`.
-    pub fn token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
-        let name = self.cookie_name();
+    /// The session token a request that came to `port` carries: the value
+    /// of the cookie named [`cookie_name`] for it.
+    pub fn token(headers: &HeaderMap, port: u16) -> Option<&str> {
+        let name = cookie_name(port);
         headers
             .get_all(header::COOKIE)
             .iter()
@@ -391,15 +385,16 @@ impl Auth {
     }
 
     /// `None`: the request must log in first. A device token is its device's
-    /// account or no one, never [`Identity::Open`].
-    pub fn identify(&self, headers: &HeaderMap) -> Option<Identity> {
+    /// account or no one, never [`Identity::Open`]. `port`: the one the
+    /// request came to.
+    pub fn identify(&self, headers: &HeaderMap, port: u16) -> Option<Identity> {
         match self.carried(headers) {
             Carried::Token(token) => return self.device(token),
             Carried::Several => return None,
             Carried::NoToken => {}
         }
         let doc = self.accounts();
-        if let Some(token) = self.token(headers)
+        if let Some(token) = Auth::token(headers, port)
             && let Some(id) = self.sessions().find(token, self.now_ms())
             && let Some(account) = doc.accounts.iter().find(|a| a.account_id == id && !a.disabled)
         {
@@ -467,15 +462,9 @@ mod tests {
     }
 
     fn auth(accounts: Vec<Account>, no_login: bool) -> Auth {
-        let reach = crate::listening::Reach::new(
-            crate::listening::Listening::default_setting(),
-            std::net::SocketAddr::from(([127, 0, 0, 1], PORT)),
-            crate::listening::Sources::all(crate::listening::Source::Default),
-        );
         Auth::new(
             doc(accounts),
             Libraries::new(vec![library(1, "family"), library(2, "trips")]),
-            ReachCell::new(reach),
             no_login,
             IDLE,
         )
@@ -491,7 +480,7 @@ mod tests {
 
     fn session(auth: &Auth, n: u128) -> HeaderMap {
         let token = auth.sessions().create(&AccountId::from_u128(n), auth.now_ms());
-        cookies(&[&format!("{}={token}", auth.cookie_name())])
+        cookies(&[&format!("{}={token}", cookie_name(PORT))])
     }
 
     fn of(identity: Option<Identity>) -> Option<AccountId> {
@@ -764,9 +753,9 @@ mod tests {
     #[test]
     fn without_accounts_everyone_is_open_whatever_they_carry() {
         let auth = auth(vec![], false);
-        let made_up = format!("{}={}", auth.cookie_name(), "a".repeat(64));
+        let made_up = format!("{}={}", cookie_name(PORT), "a".repeat(64));
         for headers in [HeaderMap::new(), session(&auth, 1), cookies(&[&made_up])] {
-            assert!(matches!(auth.identify(&headers), Some(Identity::Open)));
+            assert!(matches!(auth.identify(&headers, PORT), Some(Identity::Open)));
         }
     }
 
@@ -775,12 +764,15 @@ mod tests {
         let mut disabled = account(2, Role::Member, &[]);
         disabled.disabled = true;
         let auth = auth(vec![account(1, Role::Administrator, &[]), disabled], false);
-        assert_eq!(of(auth.identify(&session(&auth, 1))), Some(AccountId::from_u128(1)));
-        assert!(auth.identify(&session(&auth, 2)).is_none(), "a disabled account");
-        assert!(auth.identify(&session(&auth, 3)).is_none(), "an account not in the document");
-        let made_up = format!("{}={}", auth.cookie_name(), "a".repeat(64));
-        assert!(auth.identify(&cookies(&[&made_up])).is_none(), "a made-up token");
-        assert!(auth.identify(&HeaderMap::new()).is_none(), "no cookie");
+        assert_eq!(of(auth.identify(&session(&auth, 1), PORT)), Some(AccountId::from_u128(1)));
+        assert!(auth.identify(&session(&auth, 2), PORT).is_none(), "a disabled account");
+        assert!(
+            auth.identify(&session(&auth, 3), PORT).is_none(),
+            "an account not in the document"
+        );
+        let made_up = format!("{}={}", cookie_name(PORT), "a".repeat(64));
+        assert!(auth.identify(&cookies(&[&made_up]), PORT).is_none(), "a made-up token");
+        assert!(auth.identify(&HeaderMap::new(), PORT).is_none(), "no cookie");
     }
 
     #[test]
@@ -790,9 +782,9 @@ mod tests {
             false,
         );
         let headers = session(&auth, 2);
-        assert!(of(auth.identify(&headers)).is_some());
+        assert!(of(auth.identify(&headers, PORT)).is_some());
         auth.replace(doc(vec![account(1, Role::Administrator, &[])]));
-        assert!(auth.identify(&headers).is_none());
+        assert!(auth.identify(&headers, PORT).is_none());
     }
 
     #[test]
@@ -801,37 +793,37 @@ mod tests {
         disabled.disabled = true;
         let auth = auth(vec![account(1, Role::Administrator, &[]), disabled], true);
         assert!(auth.no_login());
-        assert_eq!(of(auth.identify(&session(&auth, 1))), Some(AccountId::from_u128(1)));
-        let made_up = format!("{}={}", auth.cookie_name(), "a".repeat(64));
+        assert_eq!(of(auth.identify(&session(&auth, 1), PORT)), Some(AccountId::from_u128(1)));
+        let made_up = format!("{}={}", cookie_name(PORT), "a".repeat(64));
         for headers in [session(&auth, 2), session(&auth, 3), cookies(&[&made_up]), HeaderMap::new()] {
-            assert!(matches!(auth.identify(&headers), Some(Identity::Open)));
+            assert!(matches!(auth.identify(&headers, PORT), Some(Identity::Open)));
         }
     }
 
     #[test]
     fn the_token_is_the_value_of_the_cookie_named_for_this_port() {
         let auth = auth(vec![], false);
-        assert_eq!(auth.cookie_name(), "fotela_session_8470");
+        assert_eq!(cookie_name(PORT), "fotela_session_8470");
         assert_eq!(auth.libraries().len(), 2);
         let several = cookies(&["theme=dark; fotela_session_8470=abc ;other=1"]);
-        assert_eq!(auth.token(&several), Some("abc"));
+        assert_eq!(Auth::token(&several, PORT), Some("abc"));
         let other_port = cookies(&["fotela_session_8471=abc; fotela_session_84700=def"]);
-        assert_eq!(auth.token(&other_port), None);
+        assert_eq!(Auth::token(&other_port, PORT), None);
+        assert_eq!(Auth::token(&other_port, 8471), Some("abc"), "a request that came to 8471");
         let two_headers = cookies(&["theme=dark", "fotela_session_8470=second"]);
-        assert_eq!(auth.token(&two_headers), Some("second"));
+        assert_eq!(Auth::token(&two_headers, PORT), Some("second"));
         let first_wins = cookies(&["fotela_session_8470=one; fotela_session_8470=two"]);
-        assert_eq!(auth.token(&first_wins), Some("one"));
-        assert_eq!(auth.token(&HeaderMap::new()), None);
-        assert_eq!(auth.token(&cookies(&["fotela_session_8470="])), Some(""));
+        assert_eq!(Auth::token(&first_wins, PORT), Some("one"));
+        assert_eq!(Auth::token(&HeaderMap::new(), PORT), None);
+        assert_eq!(Auth::token(&cookies(&["fotela_session_8470="]), PORT), Some(""));
     }
 
     #[test]
     fn a_cookie_header_that_is_not_text_is_skipped() {
-        let auth = auth(vec![], false);
         let mut headers = HeaderMap::new();
         headers.append(header::COOKIE, HeaderValue::from_bytes(b"fotela_session_8470=\xff").unwrap());
         headers.append(header::COOKIE, HeaderValue::from_static("fotela_session_8470=later"));
-        assert_eq!(auth.token(&headers), Some("later"));
+        assert_eq!(Auth::token(&headers, PORT), Some("later"));
     }
 
     /// A well-formed device token, different for each `n`.
@@ -879,8 +871,14 @@ mod tests {
             vec![device(10, 1, &device_token(1)), device(20, 2, &device_token(2))],
         ));
         assert_eq!(of(auth.device(&device_token(2))), Some(AccountId::from_u128(2)));
-        assert_eq!(of(auth.identify(&bearer(&device_token(1)))), Some(AccountId::from_u128(1)));
-        assert_eq!(of(auth.identify(&bearer(&device_token(2)))), Some(AccountId::from_u128(2)));
+        assert_eq!(
+            of(auth.identify(&bearer(&device_token(1)), PORT)),
+            Some(AccountId::from_u128(1))
+        );
+        assert_eq!(
+            of(auth.identify(&bearer(&device_token(2)), PORT)),
+            Some(AccountId::from_u128(2))
+        );
     }
 
     #[test]
@@ -895,18 +893,21 @@ mod tests {
         let mut seen = 0;
         for (what, auth) in &cases {
             for token in [unknown.as_str(), "", "fd1_", "not a token"] {
-                assert!(auth.identify(&bearer(token)).is_none(), "{what}: {token:?}");
+                assert!(auth.identify(&bearer(token), PORT).is_none(), "{what}: {token:?}");
                 assert!(auth.device(token).is_none(), "{what}: {token:?}");
                 seen += 1;
             }
             // Nor is the scheme with nothing after it, as it arrives.
-            assert!(auth.identify(&authorization(&[b"Bearer"])).is_none(), "{what}: bare");
+            assert!(auth.identify(&authorization(&[b"Bearer"]), PORT).is_none(), "{what}: bare");
             // Two tokens are no one either.
             let two = authorization(&[format!("Bearer {unknown}").as_bytes(), b"Bearer x"]);
-            assert!(auth.identify(&two).is_none(), "{what}: two");
+            assert!(auth.identify(&two, PORT).is_none(), "{what}: two");
             // The control: without a token the same server is open.
             if *what != "accounts" {
-                assert!(matches!(auth.identify(&HeaderMap::new()), Some(Identity::Open)), "{what}");
+                assert!(
+                    matches!(auth.identify(&HeaderMap::new(), PORT), Some(Identity::Open)),
+                    "{what}"
+                );
             }
         }
         assert_eq!(seen, 4 * 4);
@@ -921,9 +922,9 @@ mod tests {
             vec![account(1, Role::Administrator, &[]), disabled],
             vec![device(20, 2, &device_token(2)), device(30, 3, &device_token(3))],
         ));
-        assert!(auth.identify(&bearer(&device_token(2))).is_none(), "a disabled account");
+        assert!(auth.identify(&bearer(&device_token(2)), PORT).is_none(), "a disabled account");
         assert!(
-            auth.identify(&bearer(&device_token(3))).is_none(),
+            auth.identify(&bearer(&device_token(3)), PORT).is_none(),
             "an account not in the document"
         );
         assert_eq!(auth.last_used(&DeviceId::from_u128(20)), None);
@@ -949,7 +950,7 @@ mod tests {
         ));
         for (i, token) in wrong.iter().enumerate() {
             assert!(auth.device(token).is_none(), "{token:?}");
-            assert!(auth.identify(&bearer(token)).is_none(), "{token:?}");
+            assert!(auth.identify(&bearer(token), PORT).is_none(), "{token:?}");
             assert_eq!(auth.last_used(&DeviceId::from_u128(10 + i as u128)), None);
         }
         assert_eq!(wrong.len(), 6);
@@ -983,14 +984,14 @@ mod tests {
         for value in [b"Bearer".as_slice(), b"bearer", b"BEARER  ", b"Bearer \t "] {
             let headers = authorization(&[value]);
             assert_eq!(auth.carried(&headers), Carried::Token(""), "{value:?}");
-            assert!(auth.identify(&headers).is_none(), "{value:?}");
+            assert!(auth.identify(&headers, PORT).is_none(), "{value:?}");
         }
         auth.replace(with_devices(
             vec![account(1, Role::Administrator, &[])],
             vec![device(10, 1, &token)],
         ));
         let spaced = authorization(&[format!("BEARER   {token} ").as_bytes()]);
-        assert_eq!(of(auth.identify(&spaced)), Some(AccountId::from_u128(1)));
+        assert_eq!(of(auth.identify(&spaced, PORT)), Some(AccountId::from_u128(1)));
     }
 
     #[test]
@@ -1018,7 +1019,7 @@ mod tests {
         assert_eq!(auth.carried(&HeaderMap::new()), Carried::NoToken);
         // So a proxy's own password leaves the request as it was: open here.
         let basic = authorization(&[b"Basic YW5uYTpzZWNyZXQ="]);
-        assert!(matches!(auth.identify(&basic), Some(Identity::Open)));
+        assert!(matches!(auth.identify(&basic, PORT), Some(Identity::Open)));
     }
 
     #[test]
@@ -1047,10 +1048,13 @@ mod tests {
             vec![admin.clone()],
             vec![device(10, 1, &device_token(1)), device(11, 1, &device_token(2))],
         ));
-        assert!(of(auth.identify(&bearer(&device_token(1)))).is_some());
+        assert!(of(auth.identify(&bearer(&device_token(1)), PORT)).is_some());
         auth.replace(with_devices(vec![admin], vec![device(11, 1, &device_token(2))]));
-        assert!(auth.identify(&bearer(&device_token(1))).is_none());
-        assert!(of(auth.identify(&bearer(&device_token(2)))).is_some(), "the other device");
+        assert!(auth.identify(&bearer(&device_token(1)), PORT).is_none());
+        assert!(
+            of(auth.identify(&bearer(&device_token(2)), PORT)).is_some(),
+            "the other device"
+        );
     }
 
     #[test]
@@ -1063,11 +1067,11 @@ mod tests {
         let (used, unused) = (DeviceId::from_u128(10), DeviceId::from_u128(11));
         assert_eq!(auth.last_used(&used), None);
         // Failed attempts and other ways in do not count.
-        assert!(auth.identify(&bearer(&device_token(3))).is_none());
-        assert!(of(auth.identify(&session(&auth, 1))).is_some());
+        assert!(auth.identify(&bearer(&device_token(3)), PORT).is_none());
+        assert!(of(auth.identify(&session(&auth, 1), PORT)).is_some());
         assert_eq!(auth.last_used(&used), None);
         let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        assert!(of(auth.identify(&bearer(&device_token(1)))).is_some());
+        assert!(of(auth.identify(&bearer(&device_token(1)), PORT)).is_some());
         let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
         let seen = auth.last_used(&used).expect("marked").unix_seconds();
         assert!((before..=after).contains(&seen), "{before} <= {seen} <= {after}");

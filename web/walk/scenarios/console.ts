@@ -1,5 +1,5 @@
 // The administrators' console, reached through the settings: a library created, a folder watched and no longer watched, a
-// verify followed until it ends, and the server moved to another port with the page following it there.
+// verify followed until it ends, and the server moved to another port with the page following it there to keep it.
 import { mkdtempSync, realpathSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -211,16 +211,27 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             // The session cookie is named for the port: at the new one, the person logs in again.
             await page.getByRole("button", { name: loginWords.logIn, exact: true }).waitFor();
             if (!answered) throw new Error("the page moved without an answer of 200 to the change");
-            if (late.length > 0) throw new Error(`the page sent ${late.length} request(s) to where the server was, after the answer:\n  ${late.join("\n  ")}`);
-            if (!(await refused(Number(old.port)))) throw new Error(`port ${old.port} still takes new connections after the move`);
+            if (await refused(Number(old.port))) throw new Error(`port ${old.port} was let go before the change was kept`);
+            const loggingIn = Date.now();
             await logIn(page, "anna", PASSWORD);
             await waitForAccount(page, WHO);
             await quiet(page);
             if (page.url() !== `${there}/settings/server`) throw new Error(`after logging in again the page is at ${page.url()}, not at ${there}/settings/server`);
-            await page.getByRole("main").getByText(`127.0.0.1:${port}`, { exact: true }).waitFor();
+            // There, the change waits to be kept; once it is, the old port is let go.
+            const waiting = page.getByRole("region", { name: serverWords.keepTitle, exact: true });
+            await waiting.getByText(`127.0.0.1:${port}`, { exact: true }).waitFor();
+            await waiting.getByRole("button", { name: serverWords.keep, exact: true }).click();
+            await waiting.waitFor({ state: "detached" });
+            const keptAfter = Math.round((Date.now() - loggingIn) / 100) / 10;
+            if (!(await refused(Number(old.port)))) throw new Error(`port ${old.port} still takes new connections after the change was kept`);
+            if (late.length > 0) throw new Error(`the page sent ${late.length} request(s) to where the server was, after the answer:\n  ${late.join("\n  ")}`);
+            await listening.getByText(`127.0.0.1:${port}`, { exact: true }).waitFor();
+            await listening.getByText(serverWords.fromSaved, { exact: true }).first().waitFor();
             const left = page.recorder.unexpected(designed).filter((line) => !line.startsWith(`request elsewhere: ${there}/`));
             if (left.length > 0) throw new Error(`${left.length} thing(s) went wrong after the move:\n  ${left.join("\n  ")}`);
-            report.exercised(`the server was moved from port ${old.port} to ${port} on the page; the page went there at once, sent nothing more to the old port, which refuses, and showed the new address after logging in again`);
+            report.exercised(
+              `the server was moved from port ${old.port} to ${port} on the page; the page went there at once and sent nothing more to the old port, which still served until the change was kept there after logging in again (${keptAfter} s from the login form, by the walk) and refuses since; the page shows the new address as saved`,
+            );
           } finally {
             await server.stop();
           }

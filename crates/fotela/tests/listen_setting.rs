@@ -235,6 +235,35 @@ fn until_refused(port: u16) {
     }
 }
 
+/// `server`, asked at `127.0.0.1:<port>`.
+fn at<T>(server: &mut Server, port: u16, ask: impl FnOnce(&Server) -> T) -> T {
+    let was = std::mem::replace(&mut server.addr, format!("127.0.0.1:{port}"));
+    let got = ask(server);
+    server.addr = was;
+    got
+}
+
+/// Keep the change that waits, from where `server.addr` is, as the page does.
+fn keep(server: &Server, cookie: &str, extra: &[(&str, &str)]) -> Reply {
+    let mut headers = vec![("Cookie", cookie)];
+    headers.extend_from_slice(extra);
+    server.post("/api/admin/listen/confirm", "{}", &headers)
+}
+
+/// The change that waits, as `GET /api/admin/server` says it, less the seconds left.
+fn pending(server: &Server, cookie: &str, extra: &[(&str, &str)]) -> Value {
+    let mut headers = vec![("Cookie", cookie)];
+    headers.extend_from_slice(extra);
+    let answer = server.request("/api/admin/server", &headers);
+    assert_eq!(answer.status, 200, "{}", String::from_utf8_lossy(&answer.body));
+    let mut pending = answer.json()["pending"].clone();
+    if let Some(waiting) = pending.as_object_mut() {
+        let left = waiting.remove("seconds_left").and_then(|s| s.as_u64()).expect("seconds_left");
+        assert!((1..=120).contains(&left), "{left}");
+    }
+    pending
+}
+
 #[test]
 fn a_port_changed_from_the_page_moves_the_server_asks_for_a_login_there_and_is_kept_across_a_restart() {
     let cli = Cli::new();
@@ -246,14 +275,51 @@ fn a_port_changed_from_the_page_moves_the_server_asks_for_a_login_there_and_is_k
     assert_eq!(moved.header("cache-control"), Some("no-store"));
     assert_eq!(
         moved.json(),
-        json!({ "origin": format!("http://127.0.0.1:{second}"), "listen": format!("127.0.0.1:{second}"), "origins": [], "trust_proxy": [] })
+        json!({ "origin": format!("http://127.0.0.1:{second}"), "listen": format!("127.0.0.1:{second}"), "origins": [], "trust_proxy": [], "keep_within_s": 120 })
     );
-    until_refused(first);
+    // Until it is kept, the old port answers as it did, the session too,
+    // and says what waits; nothing is saved.
+    let waiting = json!({ "listen": format!("127.0.0.1:{second}"), "origins": [], "trust_proxy": [], "here": false });
+    assert_eq!(pending(&server, &cookie, &[]), waiting);
+    assert_eq!(
+        served(&server, &cookie)["listen"],
+        json!({ "value": format!("127.0.0.1:{first}"), "from": "saved" })
+    );
+    assert!(
+        config(&cli).contains(&format!("listen = \"127.0.0.1:{first}\"")),
+        "{}",
+        config(&cli)
+    );
+    let refused = keep(&server, &cookie, &[]);
+    assert_eq!(
+        (refused.status, error_of(&refused)),
+        (
+            409,
+            format!(
+                "keep this setting from a page that reaches the server where it now listens, 127.0.0.1:{second}, by a name it answers to (http://127.0.0.1:{second}, http://localhost:{second}, http://[::1]:{second}); this one came to 127.0.0.1:{first}"
+            )
+        )
+    );
+    let again = listen_at(&server, &cookie, &format!("127.0.0.1:{}", free_port()), &[], &[]);
+    assert_eq!(again.status, 409, "{}", error_of(&again));
+    assert!(
+        error_of(&again).starts_with(&format!("the change to 127.0.0.1:{second} waits to be kept from there")),
+        "{}",
+        error_of(&again)
+    );
+
     server.addr = format!("127.0.0.1:{second}");
     // The session's cookie was named for the old port: the new one asks for a login.
     assert_eq!(server.request("/api/admin/server", &[("Cookie", &cookie)]).status, 401);
     let cookie = server.login("anna", PASSWORD);
     assert!(cookie.starts_with(&format!("fotela_session_{second}=")), "{cookie}");
+    let mut here = waiting.clone();
+    here["here"] = true.into();
+    assert_eq!(pending(&server, &cookie, &[]), here, "it can be kept from here");
+    let kept = keep(&server, &cookie, &[]);
+    assert_eq!(kept.status, 204, "{}", error_of(&kept));
+    until_refused(first);
+    assert_eq!(pending(&server, &cookie, &[]), Value::Null);
     assert_eq!(
         served(&server, &cookie)["listen"],
         json!({ "value": format!("127.0.0.1:{second}"), "from": "saved" })
@@ -262,6 +328,11 @@ fn a_port_changed_from_the_page_moves_the_server_asks_for_a_login_there_and_is_k
         config(&cli).contains(&format!("listen = \"127.0.0.1:{second}\"")),
         "{}",
         config(&cli)
+    );
+    let twice = keep(&server, &cookie, &[]);
+    assert_eq!(
+        (twice.status, error_of(&twice).as_str()),
+        (409, "no change of where the server listens waits to be kept")
     );
 
     drop(server);
@@ -310,45 +381,211 @@ impl KeptAlive {
 }
 
 #[test]
-fn a_connection_kept_alive_on_the_old_address_is_closed_once_the_server_has_moved() {
+fn a_connection_kept_alive_on_the_old_address_is_answered_while_the_change_waits_and_closed_once_it_is_kept() {
     let cli = Cli::new();
     let first = free_port();
-    let (server, cookie) = saved_on(&cli, first);
+    let (mut server, cookie) = saved_on(&cli, first);
     let mut kept = KeptAlive::open(first);
     assert_eq!(kept.get("/"), 200);
     assert_eq!(kept.get("/"), 200, "kept alive");
     let second = free_port();
     let moved = listen_at(&server, &cookie, &format!("127.0.0.1:{second}"), &[], &[]);
     assert_eq!(moved.status, 200, "{}", error_of(&moved));
+    assert_eq!(kept.get("/"), 200, "the old address is answered while the change waits");
+    let kept_there = at(&mut server, second, |server| {
+        let cookie = server.login("anna", PASSWORD);
+        keep(server, &cookie, &[]).status
+    });
+    assert_eq!(kept_there, 204);
     assert!(kept.closed(), "a connection to the old address goes on being served");
 }
 
+/// How the tests that wait for a change to go back tune the server: two seconds.
+fn going_back() -> [(&'static str, &'static OsStr); 1] {
+    [(
+        "FOTELA_DEBUG_TUNING",
+        OsStr::new("durable=0,password_memory_kib=64,password_passes=1,listen_keep_ms=2000"),
+    )]
+}
+
 #[test]
-fn two_changes_at_once_leave_the_server_listening_where_it_saved_and_answering_to_it() {
+fn a_change_not_kept_in_time_goes_back_on_its_own_and_nothing_was_saved() {
+    let cli = Cli::new();
+    let first = free_port();
+    cli.run(&["listen", "set", "--port", &first.to_string()]).ok();
+    let saved = config(&cli);
+    let server = Server::start_listening(&cli, &[], &going_back());
+    let cookie = server.setup("anna", "Anna", PASSWORD);
+    let second = free_port();
+    let moved = listen_at(&server, &cookie, &format!("127.0.0.1:{second}"), &[], &[]);
+    assert_eq!(moved.status, 200, "{}", error_of(&moved));
+    assert_eq!(moved.json()["keep_within_s"], 2);
+    // A page that went there and kept its connection, but never kept the change.
+    let mut there = KeptAlive::open(second);
+    assert_eq!(there.get("/"), 200);
+    until_refused(second);
+    assert!(there.closed(), "a connection to the address given up goes on being served");
+    assert_eq!(pending(&server, &cookie, &[]), Value::Null);
+    assert_eq!(
+        served(&server, &cookie)["listen"],
+        json!({ "value": format!("127.0.0.1:{first}"), "from": "saved" }),
+        "the old address and its session, as before"
+    );
+    assert_eq!(config(&cli), saved, "nothing was saved");
+    let again = listen_at(&server, &cookie, &format!("127.0.0.1:{}", free_port()), &[], &[]);
+    assert_eq!(again.status, 200, "another change can be made: {}", error_of(&again));
+}
+
+#[test]
+fn a_server_stopped_while_a_change_waits_starts_where_it_listened_before() {
+    let cli = Cli::new();
+    let first = free_port();
+    let (server, cookie) = saved_on(&cli, first);
+    let saved = config(&cli);
+    let moved = listen_at(&server, &cookie, &format!("127.0.0.1:{}", free_port()), &[], &[]);
+    assert_eq!(moved.status, 200, "{}", error_of(&moved));
+    drop(server);
+    assert_eq!(config(&cli), saved);
+    let server = Server::start_listening(&cli, &[], NO_ENV);
+    assert_eq!(server.addr, format!("127.0.0.1:{first}"));
+}
+
+/// The case found in review: a page at `http://nas.local:<first>` changes
+/// only the port, and the name it is at is the setting's on the old port only.
+#[test]
+fn a_page_reached_by_its_name_that_changes_only_the_port_is_refused_before_binding_unless_the_name_follows() {
+    let cli = Cli::new();
+    create_account(&cli);
+    let first = free_port();
+    let named = |port: u16| format!("http://nas.local:{port}");
+    let (every, origin) = (format!("0.0.0.0:{first}"), named(first));
+    cli.run(&["listen", "set", "--listen", &every, "--origin", &origin]).ok();
+    let saved = config(&cli);
+    let mut server = Server::start_listening(&cli, &[], NO_ENV);
+    let host = format!("nas.local:{first}");
+    let page = [("Host", host.as_str()), ("Origin", origin.as_str())];
+    let login = json!({ "login": "anna", "password": PASSWORD }).to_string();
+    let logged = server.post("/api/v1/session", &login, &page);
+    assert_eq!(logged.status, 200, "{}", error_of(&logged));
+    let cookie = logged.header("set-cookie").unwrap().split(';').next().unwrap().to_owned();
+    let second = free_port();
+    let elsewhere = format!("0.0.0.0:{second}");
+    let ask = |server: &Server, origins: &[&str]| {
+        let body = json!({ "listen": elsewhere, "origins": origins, "trust_proxy": [], "password": PASSWORD });
+        let mut headers = vec![("Cookie", cookie.as_str())];
+        headers.extend_from_slice(&page);
+        server.post("/api/admin/listen", &body.to_string(), &headers)
+    };
+
+    let forgotten = ask(&server, &[&origin]);
+    assert_eq!(
+        (forgotten.status, error_of(&forgotten)),
+        (
+            400,
+            format!(
+                "this page is at {origin}, so on port {second} it would be at {}, which the setting does not name: add {} to the origins",
+                named(second),
+                named(second)
+            )
+        )
+    );
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", second)).is_err(),
+        "nothing was bound"
+    );
+    assert_eq!(config(&cli), saved);
+
+    let moved = ask(&server, &[&named(second)]);
+    assert_eq!(moved.status, 200, "{}", error_of(&moved));
+    assert_eq!(moved.json()["origin"], named(second));
+    let (host, origin) = (format!("nas.local:{second}"), named(second));
+    let there = [("Host", host.as_str()), ("Origin", origin.as_str())];
+    let kept = at(&mut server, second, |server| {
+        let logged = server.post("/api/v1/session", &login, &there);
+        assert_eq!(logged.status, 200, "the new name is answered: {}", error_of(&logged));
+        let cookie = logged.header("set-cookie").unwrap().split(';').next().unwrap().to_owned();
+        assert_eq!(pending(server, &cookie, &[("Host", host.as_str())])["here"], true);
+        keep(server, &cookie, &there).status
+    });
+    assert_eq!(kept, 204);
+    until_refused(first);
+    assert!(
+        config(&cli).contains(&format!("listen = \"{elsewhere}\"")),
+        "{}",
+        config(&cli)
+    );
+}
+
+/// A proxy keeps its name whatever the port behind it: the page stays
+/// where it is, but the change is kept only once the proxy leads to the
+/// new port (here, a request to it as a proxy would send it).
+#[test]
+fn a_change_behind_a_proxy_is_kept_only_through_the_new_port() {
+    let cli = Cli::new();
+    create_account(&cli);
+    let first = free_port();
+    let proxy = "https://photos.example";
+    cli.run(&["listen", "set", "--port", &first.to_string()]).ok();
+    let mut server = Server::start_listening(&cli, &[], NO_ENV);
+    let cookie = server.login("anna", PASSWORD);
+    let named = listen_at(&server, &cookie, &format!("127.0.0.1:{first}"), &[proxy], &[]);
+    assert_eq!(named.status, 200, "{}", error_of(&named));
+    assert_eq!(keep(&server, &cookie, &[]).status, 204);
+    let page = [("Host", "photos.example"), ("Origin", proxy)];
+    let second = free_port();
+    let body = json!({ "listen": format!("127.0.0.1:{second}"), "origins": [proxy], "trust_proxy": [], "password": PASSWORD });
+    let mut headers = vec![("Cookie", cookie.as_str())];
+    headers.extend_from_slice(&page);
+    let moved = server.post("/api/admin/listen", &body.to_string(), &headers);
+    assert_eq!(moved.status, 200, "{}", error_of(&moved));
+    assert_eq!(moved.json()["origin"], proxy, "the page stays where it is");
+
+    let through_old = keep(&server, &cookie, &page);
+    assert_eq!(through_old.status, 409);
+    assert!(
+        error_of(&through_old).ends_with(&format!("this one came to 127.0.0.1:{first}")),
+        "{}",
+        error_of(&through_old)
+    );
+    let kept = at(&mut server, second, |server| {
+        let login = json!({ "login": "anna", "password": PASSWORD }).to_string();
+        let logged = server.post("/api/v1/session", &login, &page);
+        let cookie = logged.header("set-cookie").unwrap().split(';').next().unwrap().to_owned();
+        keep(server, &cookie, &page).status
+    });
+    assert_eq!(kept, 204);
+    until_refused(first);
+}
+
+#[test]
+fn two_changes_at_once_are_one_tried_and_the_other_refused_while_it_waits() {
     let cli = Cli::new();
     let first = free_port();
     let (mut server, cookie) = saved_on(&cli, first);
     let ports = [free_port(), free_port()];
-    // Each is answered, unless the other moved the server first: then its
-    // connection is closed, or its name or cookie no longer the server's.
-    let answers: Vec<Option<u16>> = std::thread::scope(|s| {
+    let answers: Vec<Reply> = std::thread::scope(|s| {
         let asked = ports.map(|port| {
             let (server, cookie) = (&server, &cookie);
-            s.spawn(move || listen_at(server, cookie, &format!("127.0.0.1:{port}"), &[], &[]).status)
+            s.spawn(move || listen_at(server, cookie, &format!("127.0.0.1:{port}"), &[], &[]))
         });
-        asked.into_iter().map(|a| a.join().ok()).collect()
+        asked.into_iter().map(|a| a.join().unwrap()).collect()
     });
-    assert!(answers.contains(&Some(200)), "{answers:?}");
-    assert!(answers.iter().flatten().all(|s| [200, 401, 403].contains(s)), "{answers:?}");
-    let saved = config(&cli);
-    let last = *ports
-        .iter()
-        .find(|p| saved.contains(&format!("listen = \"127.0.0.1:{p}\"")))
-        .unwrap();
-    for port in [first, ports[0], ports[1]].into_iter().filter(|p| *p != last) {
-        until_refused(port);
-    }
-    server.addr = format!("127.0.0.1:{last}");
+    let mut statuses: Vec<u16> = answers.iter().map(|a| a.status).collect();
+    statuses.sort();
+    assert_eq!(statuses, [200, 409], "{:?}", answers.iter().map(error_of).collect::<Vec<_>>());
+    let tried = ports[answers.iter().position(|a| a.status == 200).unwrap()];
+    let other = ports.into_iter().find(|p| *p != tried).unwrap();
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", other)).is_err(),
+        "{other} was bound"
+    );
+    let kept = at(&mut server, tried, |server| {
+        let cookie = server.login("anna", PASSWORD);
+        keep(server, &cookie, &[]).status
+    });
+    assert_eq!(kept, 204);
+    until_refused(first);
+    server.addr = format!("127.0.0.1:{tried}");
     let cookie = server.login("anna", PASSWORD);
     assert_eq!(served(&server, &cookie)["listen"]["value"], server.addr.as_str());
 }
@@ -363,6 +600,12 @@ fn names_and_proxies_changed_from_the_page_keep_the_address_and_the_session() {
     let moved = listen_at(&server, &cookie, &addr, &["https://photos.example"], &["127.0.0.1"]);
     assert_eq!(moved.status, 200, "{}", error_of(&moved));
     assert_eq!(moved.json()["origin"], format!("http://{addr}"), "the page stays where it is");
+    assert_eq!(
+        pending(&server, &cookie, &[]),
+        json!({ "listen": addr, "origins": ["https://photos.example"], "trust_proxy": ["127.0.0.1"], "here": true }),
+        "the session lives on, and keeps it from where it is"
+    );
+    assert_eq!(keep(&server, &cookie, &[]).status, 204);
     assert_eq!(
         served(&server, &cookie),
         json!({
@@ -522,6 +765,10 @@ fn widening_to_every_address_on_the_same_port_keeps_the_page_and_its_session() {
     let moved = listen_at(&server, &cookie, &every, &[&named], &[]);
     assert_eq!(moved.status, 200, "{}", error_of(&moved));
     assert_eq!(moved.json()["origin"], format!("http://127.0.0.1:{port}"));
+    // A connection through loopback still lands on the old listener, the
+    // more specific; once the old is let go the new one takes it.
+    assert_eq!(pending(&server, &cookie, &[])["here"], true);
+    assert_eq!(keep(&server, &cookie, &[]).status, 204);
     assert_eq!(served(&server, &cookie)["listen"]["value"], every.as_str());
     let host = format!("nas.local:{port}");
     assert_eq!(server.request("/", &[("Host", &host)]).status, 200);

@@ -473,6 +473,15 @@ export async function contract(report: Report, dir: string, bin: string): Promis
           const answer = await ok(api.post("/api/admin/listen", { listen, origins: [], trust_proxy: [], password }), "listen");
           expectShape("moved", shapes.moved, answer);
           if ((answer as shapes.Moved).listen !== listen) throw new Error(`the server says it listens on ${(answer as shapes.Moved).listen}, not ${listen}`);
+          // The change waits to be kept from the new address, where the session cookie has another name.
+          const there = client(`http://${listen}`);
+          await ok(there.post("/api/v1/session", { login: "anna", password }), "login at the new address");
+          const waiting = (await ok(there.get("/api/admin/server"), "server")) as shapes.ServerState;
+          expectShape("server state (a change waits)", shapes.serverState, waiting);
+          if (waiting.pending?.here !== true) throw new Error(`the new address cannot keep the change: ${JSON.stringify(waiting.pending)}`);
+          const kept = await there.post("/api/admin/listen/confirm", {});
+          if (kept.status !== 204) throw new Error(`keeping the change answered ${kept.status}: ${JSON.stringify(kept.body)}`);
+          expectShape("server state (kept)", shapes.serverState, await ok(there.get("/api/admin/server"), "server"));
         }),
       );
     } finally {

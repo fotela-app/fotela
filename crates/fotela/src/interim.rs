@@ -52,7 +52,12 @@ impl Listener for InterimListener {
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
             match self.listener.accept().await {
-                Ok((stream, addr)) => return (InterimStream::new(stream), addr),
+                Ok((stream, addr)) => {
+                    // One gone already has no address of its own.
+                    if let Ok(local) = stream.local_addr() {
+                        return (InterimStream::new(stream, local), addr);
+                    }
+                }
                 // As axum's own listener: a connection that failed is
                 // skipped; anything else (out of descriptors) waits a moment.
                 Err(e) if is_connection_error(&e) => {}
@@ -73,11 +78,13 @@ fn is_connection_error(e: &io::Error) -> bool {
     )
 }
 
-/// What a connection's handlers know about it: who is at the other end, and
-/// the way to send them an interim response.
+/// What a connection's handlers know about it: who is at the other end, the
+/// address it came to (the session cookie is named for its port), and the
+/// way to send them an interim response.
 #[derive(Clone)]
 pub(crate) struct Peer {
     pub(crate) addr: SocketAddr,
+    pub(crate) local: SocketAddr,
     pub(crate) interim: Interim,
 }
 
@@ -85,6 +92,7 @@ impl Connected<IncomingStream<'_, InterimListener>> for Peer {
     fn connect_info(stream: IncomingStream<'_, InterimListener>) -> Self {
         Peer {
             addr: *stream.remote_addr(),
+            local: stream.io().local,
             interim: Interim(stream.io().shared.clone()),
         }
     }
@@ -107,13 +115,16 @@ struct Shared {
 /// One connection, as hyper sees it.
 pub(crate) struct InterimStream {
     tcp: TcpStream,
+    /// The address it came to.
+    local: SocketAddr,
     shared: Arc<Mutex<Shared>>,
 }
 
 impl InterimStream {
-    fn new(tcp: TcpStream) -> Self {
+    fn new(tcp: TcpStream, local: SocketAddr) -> Self {
         InterimStream {
             tcp,
+            local,
             shared: Arc::default(),
         }
     }

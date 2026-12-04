@@ -11,9 +11,10 @@
 //! folder, a new library) holds the desk too, for its whole length ([`Jobs::hold`]):
 //! it is refused while a job runs, and no job starts while it is made.
 
+use crate::interim::Peer;
 use crate::serve::{App, Failure, blocking};
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fotela_protocol::{Mode, Timestamp};
@@ -254,8 +255,16 @@ pub(crate) struct Started {
 
 /// `GET /api/admin/server`: the server's state, from what `serve` holds. It
 /// opens nothing again; the counts come from the index through the viewer.
-/// It holds no password, hash or token.
-pub(crate) async fn server(State(app): State<Arc<App>>) -> Result<Response, Failure> {
+/// It holds no password, hash or token. `listen`, `origins` and `trust_proxy`
+/// are the setting in force at the next start; while a change waits to be
+/// kept, `pending` is that change: `{listen, origins, trust_proxy,
+/// seconds_left, here}`, `here` saying whether this page, where it is, can
+/// keep it.
+pub(crate) async fn server(
+    State(app): State<Arc<App>>,
+    ConnectInfo(Peer { local, .. }): ConnectInfo<Peer>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, Failure> {
     let libraries = blocking(&app, |v| v.library_counts()).await?;
     // Found once and kept: under `--json` nothing has asked yet.
     let (heif, raw, video) = tokio::task::spawn_blocking(|| {
@@ -275,9 +284,10 @@ pub(crate) async fn server(State(app): State<Arc<App>>) -> Result<Response, Fail
         "accounts"
     };
     let s = &app.started;
-    let reach = app.reach();
+    let now = app.reach();
+    let reach = now.pending.as_ref().map_or(&now, |pending| &pending.before);
     let proxies: Vec<String> = reach.setting.trust_proxy.iter().map(ToString::to_string).collect();
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "data_dir": s.data_dir,
         "mode": s.mode,
@@ -291,6 +301,17 @@ pub(crate) async fn server(State(app): State<Arc<App>>) -> Result<Response, Fail
         "recovery": s.recovery,
         "libraries": libraries,
     });
+    if let Some(pending) = &now.pending {
+        let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+        let after = &pending.after.setting;
+        body["pending"] = serde_json::json!({
+            "listen": after.listen.to_string(),
+            "origins": after.origin_texts(),
+            "trust_proxy": after.trust_proxy.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "seconds_left": pending.seconds_left(),
+            "here": pending.refusal(local, host, None).is_none(),
+        });
+    }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }
 

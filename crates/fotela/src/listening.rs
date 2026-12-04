@@ -21,6 +21,7 @@ use axum::{Extension, Json};
 use fotela_core::{Error, ServeSettings};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 /// Where `serve` listens when nothing says otherwise.
 pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8470);
@@ -173,11 +174,12 @@ impl Sources {
 }
 
 /// What the server answers to, made from a setting and the address it
-/// bound: the names it is reached by, the page it takes changes from, the
-/// proxies it believes and the session cookie's name. Replaced whole when the
-/// setting changes ([`ReachCell::replace`]); a request reads it once.
+/// bound: the names it is reached by, the page it takes changes from and the
+/// proxies it believes. Replaced whole when the setting changes
+/// ([`ReachCell::put`]); a request reads it once.
 pub(crate) struct Reach {
-    /// The setting, `listen` with the port actually bound.
+    /// The setting, `listen` with the port actually bound; while a change
+    /// waits to be kept, the new one.
     pub(crate) setting: Listening,
     pub(crate) from: Sources,
     /// The `Host` values this server answers to.
@@ -186,10 +188,10 @@ pub(crate) struct Reach {
     pub(crate) origins: Vec<String>,
     /// What a request for a `Host` this server does not answer to is told.
     pub(crate) host_refusal: &'static str,
-    /// The session cookie's name. It follows the port, so that two servers on
-    /// one machine do not share sessions: a session survives a change of the
-    /// setting but not of the port.
-    pub(crate) cookie_name: String,
+    /// The proxies whose forwarded client address is believed.
+    pub(crate) proxies: Vec<IpAddr>,
+    /// A change made from the page that waits to be kept.
+    pub(crate) pending: Option<Pending>,
 }
 
 impl Reach {
@@ -214,13 +216,86 @@ impl Reach {
             .chain(setting.origins.iter().map(|o| o.text.clone()))
             .collect();
         Reach {
+            proxies: setting.trust_proxy.clone(),
             setting,
             from,
             hosts,
             origins,
             host_refusal,
-            cookie_name: format!("fotela_session_{port}"),
+            pending: None,
         }
+    }
+
+    /// While the change `id` from `before` to `after` waits to be kept, until
+    /// `ends`: the server answers to both, as each would, so that the page
+    /// that made it keeps working where it is while it goes to the new address.
+    fn trying(before: Arc<Reach>, after: Arc<Reach>, id: u64, ends: tokio::time::Instant) -> Self {
+        fn both<T: Clone + PartialEq>(first: &[T], then: &[T]) -> Vec<T> {
+            let mut all = first.to_vec();
+            all.extend(then.iter().filter(|t| !first.contains(t)).cloned());
+            all
+        }
+        Reach {
+            setting: after.setting.clone(),
+            from: after.from,
+            hosts: both(&after.hosts, &before.hosts),
+            origins: both(&after.origins, &before.origins),
+            host_refusal: after.host_refusal,
+            proxies: both(&after.proxies, &before.proxies),
+            pending: Some(Pending { id, before, after, ends }),
+        }
+    }
+
+    /// Whether a page at `origin` reaches the server answering to this:
+    /// by one of its names, or through loopback when it listens there.
+    fn answers(&self, origin: &Origin) -> bool {
+        let listen = self.setting.listen.ip();
+        let takes_loopback = listen.is_loopback() || listen.is_unspecified();
+        self.setting.origins.iter().any(|o| o.text == origin.text)
+            || (origin.loopback && takes_loopback && self.origins.contains(&origin.text))
+    }
+}
+
+/// A listening change made from the page and not kept yet. The server
+/// listens where it did and where it was asked to, and answers to both,
+/// until the page keeps the change from the new address
+/// (`POST /api/admin/listen/confirm`) or the time runs out and it goes back
+/// on its own: a setting nobody can reach is undone without a restart.
+/// Nothing is saved until it is kept, so a server stopped meanwhile starts
+/// as it was.
+pub(crate) struct Pending {
+    /// Which change: the timer that undoes it undoes no other.
+    id: u64,
+    pub(crate) before: Arc<Reach>,
+    pub(crate) after: Arc<Reach>,
+    /// When it goes back.
+    ends: tokio::time::Instant,
+}
+
+impl Pending {
+    /// Seconds until it goes back, rounded up.
+    pub(crate) fn seconds_left(&self) -> u64 {
+        let left = self.ends.saturating_duration_since(tokio::time::Instant::now());
+        left.as_secs() + u64::from(left.subsec_nanos() > 0)
+    }
+
+    /// Why a request that came to `local`, for `host` and from `origin`
+    /// (`None`: it has none, as a page's reads have none), cannot keep the
+    /// change: it must reach the server as the new setting alone will be
+    /// reached, so that the next request, once the old is let go, is answered.
+    pub(crate) fn refusal(&self, local: SocketAddr, host: Option<&str>, origin: Option<&str>) -> Option<String> {
+        let after = &self.after;
+        let listen = after.setting.listen;
+        let on = local.port() == listen.port()
+            && (listen.ip().is_unspecified() || listen.ip().to_canonical() == local.ip().to_canonical());
+        let among = |list: &[String], value: &str| list.iter().any(|a| a.eq_ignore_ascii_case(value));
+        let named = host.is_some_and(|h| among(&after.hosts, h)) && origin.is_none_or(|o| among(&after.origins, o));
+        (!on || !named).then(|| {
+            format!(
+                "keep this setting from a page that reaches the server where it now listens, {listen}, by a name it answers to ({}); this one came to {local}",
+                after.origins.join(", ")
+            )
+        })
     }
 }
 
@@ -239,41 +314,79 @@ impl ReachCell {
         self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    pub(crate) fn replace(&self, reach: Reach) {
-        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(reach);
+    fn put(&self, reach: Arc<Reach>) {
+        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = reach;
     }
 }
 
-/// The listener the server takes connections on. Its lock is held for the
-/// whole of a change, so changes are made one at a time.
+/// The listeners the server takes connections on. The lock is held for the
+/// whole of a change, of its keeping and of its undoing, so each is made
+/// alone and the reach always says what is listened on.
+pub(crate) struct Listeners {
+    now: tokio::sync::Mutex<Listened>,
+    /// How long a change waits to be kept.
+    keep: Duration,
+}
+
 #[derive(Default)]
-pub(crate) struct Listeners(tokio::sync::Mutex<Option<Serving>>);
+struct Listened {
+    serving: Option<Serving>,
+    /// While a change that moved the address waits to be kept: the listener
+    /// from before it, still served.
+    before: Option<Serving>,
+    /// The changes made, which number them.
+    changes: u64,
+}
 
 impl Listeners {
+    /// `keep`: how long a change waits to be kept ([`fotela_core::Tuning::listen_keep_ms`]).
+    pub(crate) fn new(keep: Duration) -> Self {
+        Listeners {
+            now: Default::default(),
+            keep,
+        }
+    }
+
     /// The first listener, served from the start.
     pub(crate) async fn begin(&self, serving: Serving) {
-        *self.0.lock().await = Some(serving);
+        self.now.lock().await.serving = Some(serving);
     }
 }
 
-/// Where a page that is at `asked` goes once the server answers to `reach`:
-/// where it is, when the server is still reached by that name; through
-/// loopback, when it came that way and the server still listens there;
-/// else the first name the server is reached by, or this computer.
-fn destination(asked: Option<&str>, reach: &Reach) -> String {
-    let listen = reach.setting.listen;
-    let takes_loopback = listen.ip().is_loopback() || listen.ip().is_unspecified();
+/// Where a page that is at `asked` goes once the server answers to `after`
+/// rather than `before`. When the page reached the old port by its number
+/// and the port moves: the same name on the new port, when `after` answers
+/// there; else, through loopback, a name of the setting; else nowhere, and
+/// `Err` says which origin to add. Otherwise: where it is, when `after`
+/// answers there (a proxy's name keeps its port), else the first name
+/// `after` is reached by, or this computer. Never a place `after` does not
+/// answer.
+fn destination(asked: Option<&str>, before: &Reach, after: &Reach) -> Result<String, String> {
+    let listen = after.setting.listen;
     let asked = asked.and_then(|text| Origin::parse(text).ok());
     if let Some(asked) = &asked {
-        let named = reach.setting.origins.iter().any(|o| o.text == asked.text);
-        if named || (asked.loopback && takes_loopback && reach.origins.contains(&asked.text)) {
-            return asked.text.clone();
+        let (was, port) = (before.setting.listen.port(), listen.port());
+        let moved = (asked.port == was && port != was).then(|| asked.with_port(port)).flatten();
+        match moved {
+            Some(moved) if after.answers(&moved) => return Ok(moved.text),
+            // Through loopback the page goes to a name of the setting
+            // instead: none could be added that would take it there.
+            Some(moved) if !asked.loopback => {
+                return Err(format!(
+                    "this page is at {}, so on port {port} it would be at {}, which the setting does not name: add {} to the origins",
+                    asked.text, moved.text, moved.text
+                ));
+            }
+            Some(_) => {}
+            None if after.answers(asked) => return Ok(asked.text.clone()),
+            None => {}
         }
     }
-    match reach.setting.origins.first() {
+    let takes_loopback = listen.ip().is_loopback() || listen.ip().is_unspecified();
+    Ok(match after.setting.origins.first() {
         Some(first) if !asked.as_ref().is_some_and(|a| a.loopback && takes_loopback) => first.text.clone(),
         _ => local_url(listen),
-    }
+    })
 }
 
 /// Why `to` cannot be listened on, for a person: the system's reason, and
@@ -291,14 +404,26 @@ fn bind_refusal(to: SocketAddr, at: SocketAddr, e: &std::io::Error) -> String {
     }
 }
 
+/// What a change asked while another waits to be kept is told.
+fn waiting(pending: &Pending) -> Failure {
+    let refused = format!(
+        "the change to {} waits to be kept from there, and goes back in {} s if it is not; change it again after that",
+        pending.after.setting.listen,
+        pending.seconds_left()
+    );
+    Failure(StatusCode::CONFLICT, refused.into())
+}
+
 /// `POST /api/admin/listen` `{"listen", "origins", "trust_proxy", "password"}`:
-/// listen elsewhere, from now on and at every start, as `fotela listen set`
-/// saves it. The new address is bound while the old one still serves; then
-/// the setting is saved, the server answers to it, and the new listener
-/// takes the place of the old. A setting given on the command line is not
-/// changed here (409). 200 `{"origin", "listen", "origins", "trust_proxy"}`:
-/// `origin` is where the page goes now. A session lasts unless the port
-/// changed: the cookie's name follows it.
+/// listen elsewhere, as `fotela listen set` saves it, once the page keeps
+/// it. The new address is bound while the old one still serves; then the
+/// server answers to both and listens on both ([`Pending`]) until the page
+/// keeps the change from the new address, within
+/// [`listen_keep_ms`](fotela_core::Tuning::listen_keep_ms), or it goes back.
+/// A setting given on the command line is not changed here (409), nor while
+/// another change waits (409). 200 `{"origin", "listen", "origins",
+/// "trust_proxy", "keep_within_s"}`: `origin` is where the page goes now. A
+/// session lasts unless the port changed: the cookie's name follows it.
 pub(crate) async fn change(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
@@ -310,17 +435,25 @@ pub(crate) async fn change(
         Ok(asked) => asked,
         Err(message) => return bad_request(message),
     };
-    if let Some(flag) = app.reach().from.flag() {
+    let reach = app.reach();
+    if let Some(flag) = reach.from.flag() {
         let refused = format!(
             "the server was started with {flag}, so where it listens is the command line's for this run; start it without --port, --listen, --origin and --trust-proxy to change it here"
         );
         return Failure(StatusCode::CONFLICT, refused.into()).into_response();
+    }
+    if let Some(pending) = &reach.pending {
+        return waiting(pending).into_response();
     }
     let accounts = !app.auth.accounts().accounts.is_empty();
     let setting = match Listening::check(listen, &origins, trust_proxy, accounts, app.auth.no_login()) {
         Ok(setting) => setting,
         Err(message) => return bad_request(message),
     };
+    // Checked now: it would be refused only once kept, when saved.
+    if setting.listen.port() == 0 {
+        return bad_request(fotela_core::PORT_ZERO.into());
+    }
     let refused = "log in to change where the server listens; without a login, stop the server and run `fotela listen set`";
     if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
         return refusal;
@@ -333,17 +466,14 @@ pub(crate) async fn change(
         .get(axum::http::header::ORIGIN)
         .and_then(|o| o.to_str().ok())
         .map(str::to_owned);
-    // A task of its own: a client that goes away leaves no setting saved
-    // that the server does not answer to.
-    let moved = tokio::spawn(async move {
+    // A task of its own: a client that goes away leaves the server
+    // listening where its reach says.
+    let tried = tokio::spawn(async move {
         let _hold = hold;
-        // Changes do not keep one another out at the desk; two moves would
-        // leave the setting saved, the names answered and the listener of
-        // different ones.
-        let mut serving = app.listeners.0.lock().await;
-        move_to(&app, &mut serving, setting, asked.as_deref()).await
+        let mut listened = app.listeners.now.lock().await;
+        try_out(&app, &mut listened, setting, asked.as_deref()).await
     });
-    match moved.await {
+    match tried.await {
         Ok(Ok(answer)) => ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(answer)).into_response(),
         Ok(Err(failure)) => failure.into_response(),
         Err(_) => Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response(),
@@ -375,29 +505,136 @@ fn parse_change(body: &[u8]) -> Result<(SocketAddr, Vec<String>, Vec<IpAddr>, St
     Ok((listen, texts("origins")?, trust_proxy, text("password")?))
 }
 
-/// Bind, save, answer to the setting, serve the new listener and stop the
-/// old one (`serving`), whose connections are closed once their exchanges
-/// end; on a failure before the last three, nothing has changed.
-async fn move_to(
+/// Bind, then answer to both settings and serve both listeners until the
+/// change is kept or undone; on a failure, nothing has changed.
+async fn try_out(
     app: &Arc<App>,
-    serving: &mut Option<Serving>,
+    listened: &mut Listened,
     setting: Listening,
     asked: Option<&str>,
 ) -> Result<serde_json::Value, Failure> {
-    let at = app.reach().setting.listen;
-    let listener = if setting.listen == at {
+    let before = app.reach();
+    if let Some(pending) = &before.pending {
+        return Err(waiting(pending));
+    }
+    let at = before.setting.listen;
+    let listen = setting.listen;
+    let after = Reach::new(setting, listen, Sources::all(Source::Saved));
+    let origin = destination(asked, &before, &after).map_err(|message| Failure(StatusCode::BAD_REQUEST, message.into()))?;
+    let listener = if listen == at {
         None
     } else {
-        let bound = tokio::net::TcpListener::bind(setting.listen).await;
-        Some(bound.map_err(|e| Failure(StatusCode::BAD_REQUEST, bind_refusal(setting.listen, at, &e).into()))?)
+        let bound = tokio::net::TcpListener::bind(listen).await;
+        Some(bound.map_err(|e| Failure(StatusCode::BAD_REQUEST, bind_refusal(listen, at, &e).into()))?)
     };
-    let bound = match &listener {
-        Some(listener) => listener
-            .local_addr()
-            .map_err(|e| Failure(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().into()))?,
-        None => at,
+    let keep = app.listeners.keep;
+    let answer = serde_json::json!({
+        "origin": origin,
+        "listen": listen.to_string(),
+        "origins": after.setting.origin_texts(),
+        "trust_proxy": after.setting.trust_proxy.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "keep_within_s": keep.as_secs(),
+    });
+    listened.changes += 1;
+    let id = listened.changes;
+    let ends = tokio::time::Instant::now() + keep;
+    // What the server answers to first: the first request on a new port
+    // must find its name among them.
+    app.reach.put(Arc::new(Reach::trying(before, Arc::new(after), id, ends)));
+    if let Some(listener) = listener {
+        listened.before = listened.serving.replace(Serving::start(app, listener));
+    }
+    let undoing = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep_until(ends).await;
+        undo(&undoing, id).await;
+    });
+    eprintln!(
+        "listening on {listen} as well, until the change is kept from there; it goes back in {} s if it is not",
+        keep.as_secs()
+    );
+    Ok(answer)
+}
+
+/// The change `id`, not kept in time: answer to what the server answered to
+/// before, and stop the listener it brought, whose connections are closed
+/// once their exchanges end. Nothing was saved.
+async fn undo(app: &Arc<App>, id: u64) {
+    let mut listened = app.listeners.now.lock().await;
+    let reach = app.reach();
+    let Some(pending) = reach.pending.as_ref().filter(|p| p.id == id) else {
+        return;
     };
-    let saved = setting.saved();
+    app.reach.put(pending.before.clone());
+    if let Some(before) = listened.before.take()
+        && let Some(tried) = listened.serving.replace(before)
+    {
+        tried.stop();
+    }
+    eprintln!(
+        "the change to {} was not kept in time: listening on {} again",
+        pending.after.setting.listen, pending.before.setting.listen
+    );
+}
+
+/// `POST /api/admin/listen/confirm` `{}`: keep the change that waits, from
+/// a page at the new address. It is saved, the server answers to it alone,
+/// and the listener from before is stopped: it takes no more connections,
+/// and closes those it accepted once their exchanges end. 204; 409 when no
+/// change waits, or when the request did not reach the server as the new
+/// setting alone will (another address, or a name it will not answer to),
+/// with where to keep it from.
+pub(crate) async fn keep(
+    State(app): State<Arc<App>>,
+    ConnectInfo(Peer { local, .. }): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let empty = serde_json::from_slice::<serde_json::Value>(&body)
+        .map_err(|e| format!("the body is not JSON: {e}"))
+        .and_then(|value| match value.as_object() {
+            Some(object) => only_keys(object, &[]),
+            None => Err("the body is not a JSON object".into()),
+        });
+    if let Err(message) = empty {
+        return bad_request(message);
+    }
+    let text = |name| {
+        headers
+            .get(name)
+            .and_then(|v: &axum::http::HeaderValue| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let (host, origin) = (text(axum::http::header::HOST), text(axum::http::header::ORIGIN));
+    // A task of its own, as a change.
+    let kept = tokio::spawn(async move {
+        let mut listened = app.listeners.now.lock().await;
+        let reach = app.reach();
+        let Some(pending) = &reach.pending else {
+            let refused = "no change of where the server listens waits to be kept";
+            return Err(Failure(StatusCode::CONFLICT, refused.into()));
+        };
+        if let Some(refused) = pending.refusal(local, host.as_deref(), origin.as_deref()) {
+            return Err(Failure(StatusCode::CONFLICT, refused.into()));
+        }
+        // Saved first: a save that fails leaves the change to go back.
+        save(&app, pending.after.setting.saved()).await?;
+        app.reach.put(pending.after.clone());
+        if let Some(before) = listened.before.take() {
+            before.stop();
+        }
+        eprintln!("listening on {} from now on", pending.after.setting.listen);
+        Ok(())
+    });
+    match kept.await {
+        Ok(Ok(())) => crate::login::no_content(None),
+        Ok(Err(failure)) => failure.into_response(),
+        Err(_) => Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response(),
+    }
+}
+
+/// Save `saved` as the `[serve]` table of `config.toml`, on the writer.
+async fn save(app: &Arc<App>, saved: ServeSettings) -> Result<(), Failure> {
     let w = app.writer.clone();
     let done = tokio::task::spawn_blocking(move || {
         w.run(move |inst| {
@@ -409,35 +646,16 @@ async fn move_to(
     })
     .await;
     match done {
-        Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(Error::Rejected(message)))) => return Err(Failure(StatusCode::BAD_REQUEST, message.into())),
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(Error::Rejected(message)))) => Err(Failure(StatusCode::BAD_REQUEST, message.into())),
         Ok(Ok(Err(e))) => {
             eprintln!("error: {e}");
-            return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().into()));
+            Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().into()))
         }
         // Only a writer that had stopped before.
-        Ok(Err(e)) => return Err(fail_stop(app, &e)),
-        Err(_) => return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
+        Ok(Err(e)) => Err(fail_stop(app, &e)),
+        Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
     }
-    let reach = Reach::new(setting, bound, Sources::all(Source::Saved));
-    let answer = serde_json::json!({
-        "origin": destination(asked, &reach),
-        "listen": bound.to_string(),
-        "origins": reach.setting.origin_texts(),
-        "trust_proxy": reach.setting.trust_proxy.iter().map(ToString::to_string).collect::<Vec<_>>(),
-    });
-    // What the server answers to first: the first request on a new port
-    // must find its name among them.
-    app.reach.replace(reach);
-    if let Some(listener) = listener
-        && let Some(old) = serving.replace(Serving::start(app, listener))
-    {
-        // The connection that carries this answer is the old one's: it is
-        // closed once the answer is written.
-        old.stop();
-    }
-    eprintln!("listening on {bound} from now on");
-    Ok(answer)
 }
 
 /// Where a server listening on `addr` is reached from this computer:
@@ -487,6 +705,139 @@ mod tests {
     fn a_setting_is_saved_with_its_origins_as_a_browser_sends_them() {
         let saved = check("0.0.0.0:8470", &["HTTP://NAS.local:80/"], true, false).unwrap().saved();
         assert_eq!(saved.origins, vec!["http://nas.local".to_owned()]);
+    }
+
+    fn reach(listen: &str, origins: &[&str]) -> Reach {
+        let origins: Vec<String> = origins.iter().map(|o| o.to_string()).collect();
+        let setting = Listening::check(listen.parse().unwrap(), &origins, Vec::new(), true, false).unwrap();
+        let bound = setting.listen;
+        Reach::new(setting, bound, Sources::all(Source::Saved))
+    }
+
+    #[test]
+    fn a_page_is_sent_only_where_the_new_setting_answers_and_a_port_change_that_leaves_it_nowhere_is_refused() {
+        let nas = "http://nas.local:8470";
+        /// A setting: where it listens, and its names.
+        type Setting<'a> = (&'a str, &'a [&'a str]);
+        let cases: [(&str, Setting, Setting, Result<&str, &str>); 9] = [
+            // The port alone changed, the name forgotten: nowhere to go.
+            (
+                nas,
+                ("0.0.0.0:8470", &[nas]),
+                ("0.0.0.0:9000", &[nas]),
+                Err(
+                    "this page is at http://nas.local:8470, so on port 9000 it would be at http://nas.local:9000, which the setting does not name: add http://nas.local:9000 to the origins",
+                ),
+            ),
+            (
+                nas,
+                ("0.0.0.0:8470", &[nas]),
+                ("0.0.0.0:9000", &["https://photos.example", "http://nas.local:9000"]),
+                Ok("http://nas.local:9000"),
+            ),
+            (
+                "http://localhost:8470",
+                ("127.0.0.1:8470", &[]),
+                ("127.0.0.1:9000", &[]),
+                Ok("http://localhost:9000"),
+            ),
+            // Loopback is not listened on any more: a name of the setting.
+            (
+                "http://127.0.0.1:8470",
+                ("127.0.0.1:8470", &[]),
+                ("192.168.1.5:9000", &["http://nas.local:9000"]),
+                Ok("http://nas.local:9000"),
+            ),
+            (
+                "http://127.0.0.1:8470",
+                ("127.0.0.1:8470", &[]),
+                ("0.0.0.0:8470", &[nas]),
+                Ok("http://127.0.0.1:8470"),
+            ),
+            // Through a proxy, which keeps its name whatever the port behind it.
+            (
+                "https://photos.example",
+                ("127.0.0.1:8470", &["https://photos.example"]),
+                ("127.0.0.1:9000", &["https://photos.example"]),
+                Ok("https://photos.example"),
+            ),
+            // Only the names changed: the first of them.
+            (
+                nas,
+                ("0.0.0.0:8470", &[nas]),
+                ("0.0.0.0:8470", &["http://photos.local:8470"]),
+                Ok("http://photos.local:8470"),
+            ),
+            (
+                "http://[::1]:8470",
+                ("[::1]:8470", &[]),
+                ("[::1]:9000", &[]),
+                Ok("http://[::1]:9000"),
+            ),
+            (
+                "http://127.0.0.1:8470",
+                ("127.0.0.1:8470", &[]),
+                ("127.0.0.1:8470", &[]),
+                Ok("http://127.0.0.1:8470"),
+            ),
+        ];
+        for (asked, before, after, expected) in cases {
+            let (before, after) = (reach(before.0, before.1), reach(after.0, after.1));
+            let found = destination(Some(asked), &before, &after);
+            assert_eq!(found.as_deref(), expected.map_err(str::to_owned).as_deref(), "{asked}");
+            if let Ok(went) = found {
+                assert!(after.answers(&Origin::parse(&went).unwrap()), "{went} is not answered");
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_is_kept_only_by_a_request_that_reaches_the_server_as_the_new_setting_alone_will() {
+        let before = Arc::new(reach("127.0.0.1:8470", &[]));
+        let after = Arc::new(reach("0.0.0.0:9000", &["http://nas.local:9000"]));
+        let ends = tokio::time::Instant::now() + Duration::from_secs(60);
+        let trying = Reach::trying(before, after, 1, ends);
+        for host in ["127.0.0.1:8470", "nas.local:9000", "127.0.0.1:9000"] {
+            assert!(trying.hosts.iter().any(|h| h == host), "{host} is answered while it waits");
+        }
+        let pending = trying.pending.as_ref().unwrap();
+        assert!((59..=60).contains(&pending.seconds_left()));
+        let keeps =
+            |local: &str, host: &str, origin: Option<&str>| pending.refusal(local.parse().unwrap(), Some(host), origin).is_none();
+        assert!(keeps("192.168.1.5:9000", "nas.local:9000", Some("http://nas.local:9000")));
+        assert!(keeps("127.0.0.1:9000", "127.0.0.1:9000", Some("http://127.0.0.1:9000")));
+        assert!(
+            keeps("[::ffff:192.168.1.5]:9000", "NAS.local:9000", None),
+            "a read, which has no Origin"
+        );
+        assert!(
+            !keeps("127.0.0.1:8470", "127.0.0.1:8470", Some("http://127.0.0.1:8470")),
+            "the old address"
+        );
+        assert!(
+            !keeps("127.0.0.1:8470", "127.0.0.1:9000", Some("http://127.0.0.1:9000")),
+            "the new name at the old port"
+        );
+        assert!(
+            !keeps("192.168.1.5:9000", "nas.local:9000", Some("http://127.0.0.1:8470")),
+            "the old page"
+        );
+        assert!(!keeps("192.168.1.5:9000", "photos.example", None), "a name of neither");
+        assert_eq!(
+            pending
+                .refusal("127.0.0.1:8470".parse().unwrap(), Some("127.0.0.1:8470"), None)
+                .unwrap(),
+            "keep this setting from a page that reaches the server where it now listens, 0.0.0.0:9000, by a name it answers to (http://127.0.0.1:9000, http://localhost:9000, http://[::1]:9000, http://nas.local:9000); this one came to 127.0.0.1:8470"
+        );
+        let one = Arc::new(reach("192.168.1.5:9000", &["http://nas.local:9000"]));
+        let trying = Reach::trying(Arc::new(reach("127.0.0.1:8470", &[])), one, 2, ends);
+        let pending = trying.pending.as_ref().unwrap();
+        assert!(
+            pending
+                .refusal("192.168.1.6:9000".parse().unwrap(), Some("nas.local:9000"), None)
+                .is_some(),
+            "another address of this computer"
+        );
     }
 
     #[test]

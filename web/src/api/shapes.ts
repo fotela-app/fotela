@@ -280,7 +280,17 @@ export const libraryCounts = object({
 });
 export type LibraryCounts = Infer<typeof libraryCounts>;
 
-/** `GET /api/admin/server`. A helper is the program found, or null when there is none. */
+/**
+ * A change of where the server listens that waits to be kept: the server listens there as well as where it did, until
+ * a page at the new address keeps it (`here`: this page can) or `seconds_left` run out and it goes back.
+ */
+export const pendingListening = object({ listen: str, origins: list(str), trust_proxy: list(str), seconds_left: num, here: bool });
+export type PendingListening = Infer<typeof pendingListening>;
+
+/**
+ * `GET /api/admin/server`. A helper is the program found, or null when there is none. `listen`, `origins` and
+ * `trust_proxy` are the setting in force at the next start; `pending` a change that waits to be kept.
+ */
 export const serverState = object({
   version: str,
   data_dir: str,
@@ -294,6 +304,7 @@ export const serverState = object({
   empty_trash: bool,
   recovery: list(str),
   libraries: list(libraryCounts),
+  "pending?": pendingListening,
 });
 export type ServerState = Infer<typeof serverState>;
 
@@ -357,8 +368,8 @@ export const trashPlan = object({
 });
 export type TrashPlan = Infer<typeof trashPlan>;
 
-/** `POST /api/admin/listen`: `origin` is where the page goes now. */
-export const moved = object({ origin: str, listen: str, origins: list(str), trust_proxy: list(str) });
+/** `POST /api/admin/listen`: `origin` is where the page goes now, to keep the change within `keep_within_s`. */
+export const moved = object({ origin: str, listen: str, origins: list(str), trust_proxy: list(str), keep_within_s: num });
 export type Moved = Infer<typeof moved>;
 
 /** The answer of a job that has begun (202). */

@@ -40,6 +40,9 @@ const FIRST_CONFIG: &str = "\
 
 const SERVE: &str = "serve";
 
+/// Why a port of 0 is not saved.
+pub const PORT_ZERO: &str = "port 0 picks a different port at every start and cannot be saved";
+
 /// The `[serve]` table: a listening setting as it is saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServeSettings {
@@ -166,14 +169,12 @@ impl Instance {
 
     /// Save `settings` as the `[serve]` table of `config.toml`, the file
     /// written whole: its head comment, the other keys and the keys of
-    /// `[serve]` this version does not know are kept. A port of 0 is refused:
-    /// it would pick another port at every start.
+    /// `[serve]` this version does not know are kept. A port of 0 is refused
+    /// ([`PORT_ZERO`]): it would pick another port at every start.
     pub fn save_serve_settings(&self, settings: &ServeSettings) -> Result<()> {
         self.writable()?;
         if settings.listen.port() == 0 {
-            return Err(Error::Rejected(
-                "port 0 picks a different port at every start and cannot be saved".into(),
-            ));
+            return Err(Error::Rejected(PORT_ZERO.into()));
         }
         let bytes = self.meta().get_doc(&DocScope::Instance, CONFIG)?;
         let (head, mut table) = parse(bytes.as_deref().unwrap_or(DEFAULT_CONFIG.as_bytes()))?;

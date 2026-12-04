@@ -51,6 +51,12 @@ export const server = {
   proxiesHint: "The address of a reverse proxy in front of fotela, for example 127.0.0.1. Leave it empty without one.",
   undoNote: "If the server cannot be reached there (a firewall, a wrong name), start it once with --listen, or with --port 8470 to reach it from its own computer, and while it is stopped save another setting with fotela listen set.",
   portNote: "When the port changes, you log in again at the new address.",
+  keepNote: "The page then goes to the new address, where you keep the setting. Until then the server listens in both places; unless you keep it within two minutes, it goes back to this setting on its own.",
+  keepTitle: "Keep this setting?",
+  keepHere: "The server listens here and where it did before. Keep this setting, or in {seconds} s it goes back to the one above on its own.",
+  keepThere: "The server is trying {listen}. The setting is kept only from a page at the new address; unless it is, in {seconds} s the server goes back to the one above on its own.",
+  keep: "Keep this setting",
+  keepGone: "It was not kept in time: the server has gone back to the setting above.",
   save: "Save and move there",
   listenEmpty: "Type an address and port.",
 } as const;

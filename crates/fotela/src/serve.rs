@@ -21,12 +21,12 @@ use crate::devices;
 use crate::embedded;
 use crate::interface;
 use crate::interim::{InterimListener, Peer};
-use crate::listening::{Listening, Reach, ReachCell, Sources};
+use crate::listening::{Listeners, Listening, Reach, ReachCell, Sources};
 use crate::login::{self, Login};
 use crate::range::{self, Range};
 use crate::upload;
 use axum::body::{Body, Bytes};
-use axum::extract::{MatchedPath, Request, State};
+use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -124,8 +124,8 @@ pub(crate) struct App {
     decoders: Semaphore,
     /// What the server answers to, read once per request through [`App::reach`].
     pub(crate) reach: ReachCell,
-    /// The listener being served, and one change of it at a time.
-    pub(crate) listeners: crate::listening::Listeners,
+    /// The listeners being served, and one change of them at a time.
+    pub(crate) listeners: Listeners,
     /// Who may log in, who is logged in, and the libraries.
     pub(crate) auth: Auth,
     /// Logging in: the throttle, the hashing permits.
@@ -910,13 +910,13 @@ fn route_of<'a>(app: &'a App, request: &Request) -> Option<&'a Route> {
 ///
 /// A request no route matches, or with a method its route does not have, is
 /// let through untouched: the router answers it as it always has.
-async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>) -> Result<Request, Failure> {
+async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, port: u16) -> Result<Request, Failure> {
     let Some(needs) = route_of(app, &request).map(|r| r.needs) else {
         return Ok(request);
     };
     let identity = match device {
         Some(device) => Some(device),
-        None => app.auth.identify(request.headers()),
+        None => app.auth.identify(request.headers(), port),
     };
 
     // Which library the request names matters only for a member: no one is
@@ -1022,52 +1022,27 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
     // for devices, so Apple's, which has no `Origin`, gets through.
     let changes = request.method() != Method::GET && request.method() != Method::HEAD;
     let reach = app.reach();
-    let (refusal, device) = if !host.is_some_and(|h| reach.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(h))) {
-        (
-            Some(Failure(
-                StatusCode::FORBIDDEN,
-                Message::coded(code::WRONG_HOST, reach.host_refusal),
-            )),
-            None,
-        )
-    } else {
-        match app.auth.carried(headers) {
-            auth::Carried::Several => (
-                Some(Failure(
-                    StatusCode::BAD_REQUEST,
-                    "one Authorization header, not several".into(),
-                )),
-                None,
-            ),
-            auth::Carried::Token(_) if app.auth.token(headers).is_some() => (
-                Some(Failure(
-                    StatusCode::BAD_REQUEST,
-                    "send a session cookie or a device token, not both".into(),
-                )),
-                None,
-            ),
-            auth::Carried::Token(token) => match app.auth.device(token) {
-                None => (Some(Failure(StatusCode::UNAUTHORIZED, "log in first".into())), None),
-                Some(device) => (changes.then(|| refuse_body(&app, &request)).flatten(), Some(device)),
-            },
-            auth::Carried::NoToken if !changes => (None, None),
-            auth::Carried::NoToken => {
-                let for_devices = route_of(&app, &request).is_some_and(|r| r.from == auth::From::PageOrDevice);
-                let refusal = if for_devices && !headers.contains_key(header::ORIGIN) {
-                    refuse_body(&app, &request)
-                } else {
-                    refuse_foreign_page(&reach, headers).or_else(|| refuse_body(&app, &request))
-                };
-                (refusal, None)
-            }
-        }
+    // The port the request came to, which names the session cookie: while a
+    // listening change waits to be kept, the server listens on two.
+    // Every connection has one; a request without it is not served.
+    let port = request.extensions().get::<ConnectInfo<Peer>>().map(|c| c.0.local.port());
+    let admitted = match port {
+        None => Err(Failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the connection is not known".into(),
+        )),
+        Some(_) if !host.is_some_and(|h| reach.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(h))) => Err(Failure(
+            StatusCode::FORBIDDEN,
+            Message::coded(code::WRONG_HOST, reach.host_refusal),
+        )),
+        Some(port) => way_in(&app, &request, &reach, port, changes).map(|device| (device, port)),
     };
-    let mut response = match refusal {
-        Some(failure) => failure.into_response(),
-        None => match admit(&app, request, device).await {
+    let mut response = match admitted {
+        Ok((device, port)) => match admit(&app, request, device, port).await {
             Ok(request) => next.run(request).await,
             Err(failure) => failure.into_response(),
         },
+        Err(failure) => failure.into_response(),
     };
     let headers = response.headers_mut();
     for (name, value) in [
@@ -1083,6 +1058,40 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
         headers.insert(HeaderName::from_static(name), HeaderValue::from_static(value));
     }
     response
+}
+
+/// Past the `Host` check, the way a request that came to `port` is in: the
+/// device its token is for, or none (a session, or no one); `Err` when it is
+/// refused.
+fn way_in(app: &Arc<App>, request: &Request, reach: &Reach, port: u16, changes: bool) -> Result<Option<Identity>, Failure> {
+    let headers = request.headers();
+    match app.auth.carried(headers) {
+        auth::Carried::Several => Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "one Authorization header, not several".into(),
+        )),
+        auth::Carried::Token(_) if Auth::token(headers, port).is_some() => Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "send a session cookie or a device token, not both".into(),
+        )),
+        auth::Carried::Token(token) => match app.auth.device(token) {
+            None => Err(Failure(StatusCode::UNAUTHORIZED, "log in first".into())),
+            Some(device) => match changes.then(|| refuse_body(app, request)).flatten() {
+                Some(refusal) => Err(refusal),
+                None => Ok(Some(device)),
+            },
+        },
+        auth::Carried::NoToken if !changes => Ok(None),
+        auth::Carried::NoToken => {
+            let for_devices = route_of(app, request).is_some_and(|r| r.from == auth::From::PageOrDevice);
+            let refusal = if for_devices && !headers.contains_key(header::ORIGIN) {
+                refuse_body(app, request)
+            } else {
+                refuse_foreign_page(reach, headers).or_else(|| refuse_body(app, request))
+            };
+            refusal.map_or(Ok(None), Err)
+        }
+    }
 }
 
 /// Every route, what it needs, and what answers it. The router is built from
@@ -1145,6 +1154,12 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         ),
         entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
         entry("POST", "/api/admin/listen", Administrator, post(crate::listening::change)),
+        entry(
+            "POST",
+            "/api/admin/listen/confirm",
+            Administrator,
+            post(crate::listening::keep),
+        ),
         entry("GET", "/api/admin/trash", Administrator, get(crate::maintenance::trash_plan)),
         entry(
             "POST",
@@ -1343,6 +1358,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     } = options;
     let libraries = Libraries::new(instance.libraries().to_vec());
     let session_idle_ms = instance.tuning().session_idle_ms;
+    let listen_keep_ms = instance.tuning().listen_keep_ms;
     let sweep_every_ms = instance.tuning().upload_sweep_every_ms;
     let trash_timing = (
         instance.tuning().trash_empty_first_ms,
@@ -1407,8 +1423,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             watch,
             decoders: Semaphore::new(cores.min(8)),
             reach: reach.clone(),
-            listeners: Default::default(),
-            auth: Auth::new(accounts, libraries.clone(), reach, no_login, session_idle_ms),
+            listeners: Listeners::new(Duration::from_millis(listen_keep_ms)),
+            auth: Auth::new(accounts, libraries.clone(), no_login, session_idle_ms),
             login,
             uploads: RwLock::new(uploads),
             libraries,
@@ -1571,6 +1587,8 @@ pub(crate) mod tests {
         dir: tempfile::TempDir,
         pub(crate) app: Arc<App>,
         pub(crate) addr: String,
+        /// The session cookie's name, for the port it listens on.
+        cookie: String,
         /// The asset ids of the picture in `family` and in `trips`.
         family: String,
         trips: String,
@@ -1685,14 +1703,13 @@ pub(crate) mod tests {
                 watch,
                 decoders: Semaphore::new(2),
                 reach: reach.clone(),
-                listeners: Default::default(),
+                listeners: Listeners::new(Duration::from_secs(120)),
                 auth: Auth::new(
                     AccountsDoc {
                         accounts,
                         ..AccountsDoc::empty()
                     },
                     libraries.clone(),
-                    reach,
                     no_login,
                     60_000,
                 ),
@@ -1718,6 +1735,7 @@ pub(crate) mod tests {
                 dir,
                 app,
                 addr: format!("127.0.0.1:{port}"),
+                cookie: auth::cookie_name(port),
                 family,
                 trips,
                 _runtime: runtime,
@@ -1734,8 +1752,7 @@ pub(crate) mod tests {
         pub(crate) fn send(&self, method: &str, path: &str, token: &str, body: Option<&str>) -> (u16, Vec<u8>) {
             let mut text = format!(
                 "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nCookie: theme=dark; {}={token}\r\n",
-                self.addr,
-                self.app.auth.cookie_name()
+                self.addr, self.cookie
             );
             if let Some(body) = body {
                 text.push_str(&format!(
@@ -1800,7 +1817,7 @@ pub(crate) mod tests {
 
         /// The cookie line of a session of account `n`.
         fn cookie(&self, n: u128) -> String {
-            format!("Cookie: {}={}", self.app.auth.cookie_name(), self.session(n))
+            format!("Cookie: {}={}", self.cookie, self.session(n))
         }
 
         /// Every journal file of both libraries and its bytes.
@@ -2176,7 +2193,7 @@ pub(crate) mod tests {
             400,
             serde_json::json!({ "error": "send a session cookie or a device token, not both", "code": "bad_request" }),
         );
-        let name = lib.app.auth.cookie_name().to_owned();
+        let name = lib.cookie.clone();
         let body = format!(
             r#"{{"op_id":"01JDXM00000000000000000001","op":"favorite.set","args":{{"assets":["{}"],"value":true}}}}"#,
             lib.family
@@ -2343,7 +2360,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 80 * 4 + 80 * 3);
+        assert_eq!(cases, 81 * 4 + 81 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2429,7 +2446,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (24, 2));
+        assert_eq!((changes, for_devices), (25, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2526,7 +2543,7 @@ pub(crate) mod tests {
         // No account: without a token everything is open.
         let lib = Library::new(vec![]);
         assert_eq!(lib.send_lines("GET", "/api/v1/libraries", &[], None).0, 200, "the control");
-        let made_up = format!("Cookie: {}=", lib.app.auth.cookie_name());
+        let made_up = format!("Cookie: {}=", lib.cookie);
         let both = (
             400,
             serde_json::json!({ "error": "send a session cookie or a device token, not both", "code": "bad_request" }),
@@ -2557,6 +2574,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 80);
+        assert_eq!(listed.len(), 81);
     }
 }

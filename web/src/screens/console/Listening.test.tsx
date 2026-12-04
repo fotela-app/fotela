@@ -26,7 +26,7 @@ async function openDialog(routes: Record<string, Route> = {}) {
 
 describe("changing where the server listens", () => {
   it("starts from the current values, sends one value per line, and on 200 goes at once to where the server now answers", async () => {
-    const moved = { origin: "http://nas.local:8471", listen: "0.0.0.0:8471", origins: ["http://nas.local:8471"], trust_proxy: ["127.0.0.1"] };
+    const moved = { origin: "http://nas.local:8471", listen: "0.0.0.0:8471", origins: ["http://nas.local:8471"], trust_proxy: ["127.0.0.1"], keep_within_s: 120 };
     const { dialog, sent, reads } = await openDialog({ "POST /api/admin/listen": { body: moved } });
     const listen = within(dialog).getByLabelText("Address and port") as HTMLInputElement;
     expect(listen.value).toBe("127.0.0.1:8470");
@@ -52,6 +52,7 @@ describe("changing where the server listens", () => {
 
   it("says before saving how a setting that cannot be reached is undone, and that a new port means logging in again", async () => {
     const { dialog } = await openDialog();
+    expect(within(dialog).getByText(/^The page then goes to the new address, where you keep the setting\..* within two minutes, it goes back/)).toBeTruthy();
     expect(within(dialog).getByText(/^If the server cannot be reached there .* start it once with --listen/)).toBeTruthy();
     expect(within(dialog).queryByText("When the port changes, you log in again at the new address.")).toBeNull();
     fill(dialog, "Address and port", "127.0.0.1:8471");
@@ -103,5 +104,65 @@ describe("changing where the server listens", () => {
     await screen.findByRole("heading", { name: "Where the server listens" });
     expect(screen.queryByRole("button", { name: "Change where it listens" })).toBeNull();
     expect(screen.getByText(/login is off \(--no-login\)/)).toBeTruthy();
+  });
+});
+
+describe("a change that waits to be kept", () => {
+  const pending = { listen: "0.0.0.0:8471", origins: ["http://nas.local:8471"], trust_proxy: [], seconds_left: 95 };
+
+  it("is kept from the new address with one press, and the state read again", async () => {
+    const kept = serverState({ listen: { value: "0.0.0.0:8471", from: "saved" }, origins: { value: ["http://nas.local:8471"], from: "saved" } });
+    let keptYet = false;
+    const { sent, reads } = openAt(PATH, {
+      "GET /api/admin/server": () => ({ body: keptYet ? kept : { ...saved, pending: { ...pending, here: true } } }),
+      "POST /api/admin/listen/confirm": () => {
+        keptYet = true;
+        return { status: 204 };
+      },
+    });
+    const box = await screen.findByRole("region", { name: "Keep this setting?" });
+    expect(within(box).getByText("0.0.0.0:8471")).toBeTruthy();
+    expect(within(box).getByText("http://nas.local:8471")).toBeTruthy();
+    expect(within(box).getByText(/^The server listens here and where it did before\. Keep this setting, or in 95 s it goes back/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change where it listens" })).toBeNull();
+    fireEvent.click(within(box).getByRole("button", { name: "Keep this setting" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Keep this setting?" })).toBeNull());
+    expect(sent).toEqual([{ url: "/api/admin/listen/confirm", method: "POST", body: {} }]);
+    expect(reads["/api/admin/server"]).toBe(2);
+    expect(await screen.findByRole("button", { name: "Change where it listens" })).toBeTruthy();
+  });
+
+  it("is not offered to be kept from elsewhere, and says where it is tried", async () => {
+    openAt(PATH, { "GET /api/admin/server": { body: { ...saved, pending: { ...pending, here: false } } } });
+    const box = await screen.findByRole("region", { name: "Keep this setting?" });
+    expect(within(box).getByText(/^The server is trying 0\.0\.0\.0:8471\. The setting is kept only from a page at the new address; unless it is, in 95 s/)).toBeTruthy();
+    expect(within(box).queryByRole("button", { name: "Keep this setting" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change where it listens" })).toBeNull();
+  });
+
+  it("shows the sentence of a refused keeping", async () => {
+    const refused = "keep this setting from a page that reaches the server where it now listens, 0.0.0.0:8471, by a name it answers to (http://nas.local:8471); this one came to 127.0.0.1:8470";
+    openAt(PATH, { "GET /api/admin/server": { body: { ...saved, pending: { ...pending, here: true } } }, "POST /api/admin/listen/confirm": refusal(409, refused) });
+    const box = await screen.findByRole("region", { name: "Keep this setting?" });
+    fireEvent.click(within(box).getByRole("button", { name: "Keep this setting" }));
+    expect((await within(box).findByRole("alert")).textContent).toBe(refused);
+  });
+
+  it("says when the time is up that the server went back, and reads its state again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let back = false;
+      const { reads } = openAt(PATH, { "GET /api/admin/server": () => ({ body: back ? saved : { ...saved, pending: { ...pending, seconds_left: 2, here: true } } }) });
+      const box = await screen.findByRole("region", { name: "Keep this setting?" });
+      back = true;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(within(box).getByText("It was not kept in time: the server has gone back to the setting above.")).toBeTruthy();
+      expect(within(box).queryByRole("button", { name: "Keep this setting" })).toBeNull();
+      await vi.advanceTimersByTimeAsync(1500);
+      await waitFor(() => expect(reads["/api/admin/server"]).toBe(2));
+      expect(await screen.findByRole("button", { name: "Change where it listens" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

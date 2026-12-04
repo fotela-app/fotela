@@ -81,6 +81,11 @@ pub struct Tuning {
     pub login_lock_ms: u64,
     /// A session not used for this long is gone.
     pub session_idle_ms: u64,
+    /// A change of where `serve` listens, made from the page, is undone
+    /// unless the page keeps it from the new address within this long:
+    /// two minutes, for the page to get there and the person to log in
+    /// again by hand when the port changed.
+    pub listen_keep_ms: u64,
     /// At most this many logins wait for a hashing permit; one more is refused.
     pub login_queue: usize,
     /// A complete upload whose Live Photo partner has not come waits this long, then is imported alone.
@@ -125,6 +130,7 @@ impl Default for Tuning {
             login_lock_after: 20,
             login_lock_ms: 900_000,
             session_idle_ms: 30 * 24 * 3600 * 1000,
+            listen_keep_ms: 120_000,
             login_queue: 32,
             upload_pair_wait_ms: 24 * 3600 * 1000,
             upload_abandon_ms: 7 * 24 * 3600 * 1000,

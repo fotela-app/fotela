@@ -10,6 +10,10 @@ pub struct Origin {
     pub https: bool,
     /// The host is `localhost`, `127.0.0.1` or `[::1]`.
     pub loopback: bool,
+    /// The port it is reached on: the one written, or the scheme's.
+    pub port: u16,
+    /// The host without its port.
+    name: String,
 }
 
 impl Origin {
@@ -70,7 +74,15 @@ impl Origin {
             loopback: matches!(name, "localhost" | "127.0.0.1" | "[::1]"),
             host,
             https,
+            port: port.unwrap_or(default),
+            name: name.to_owned(),
         })
+    }
+
+    /// The same scheme and name on `port`; `None` for port 0.
+    pub fn with_port(&self, port: u16) -> Option<Origin> {
+        let scheme = if self.https { "https" } else { "http" };
+        Origin::parse(&format!("{scheme}://{}:{port}", self.name)).ok()
     }
 }
 
@@ -98,6 +110,24 @@ mod tests {
         assert_eq!(Origin::parse("https://photos.example:443").unwrap().host, "photos.example");
         assert_eq!(Origin::parse("https://photos.example:80").unwrap().host, "photos.example:80");
         assert_eq!(Origin::parse("http://nas.local:443").unwrap().host, "nas.local:443");
+    }
+
+    #[test]
+    fn an_origin_moved_to_another_port_keeps_its_scheme_and_name() {
+        let at = |text: &str| Origin::parse(text).unwrap();
+        assert_eq!(
+            (at("http://nas.local:8470").port, at("https://photos.example").port),
+            (8470, 443)
+        );
+        assert_eq!(at("http://nas.local:8470").with_port(9000), Some(at("http://nas.local:9000")));
+        assert_eq!(at("http://nas.local").with_port(9000).unwrap().port, 9000);
+        assert_eq!(
+            at("https://photos.example:8443").with_port(443).unwrap().text,
+            "https://photos.example"
+        );
+        assert_eq!(at("http://[::1]:8470").with_port(9000).unwrap().text, "http://[::1]:9000");
+        assert!(at("http://[::1]:8470").with_port(9000).unwrap().loopback);
+        assert_eq!(at("http://nas.local:8470").with_port(0), None);
     }
 
     #[test]

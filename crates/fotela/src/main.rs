@@ -501,6 +501,7 @@ fn env() -> Result<Env, Failure> {
                 "login_lock_after" => t.login_lock_after = number as u32,
                 "login_lock_ms" => t.login_lock_ms = number,
                 "session_idle_ms" => t.session_idle_ms = number,
+                "listen_keep_ms" => t.listen_keep_ms = number,
                 "login_queue" => t.login_queue = number as usize,
                 "lease_ttl_ms" => t.lease_ttl_ms = number,
                 _ => return Err(bad()),

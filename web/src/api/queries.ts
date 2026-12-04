@@ -576,6 +576,16 @@ export function useChangeListening() {
   });
 }
 
+/** Keeps the change of where the server listens that waits, from the new address (204). */
+export function useKeepListening() {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: () => sendJson("POST", "/api/admin/listen/confirm", {}, null),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["admin", "server"] }),
+  });
+}
+
 export type AccountChange = {
   name?: string;
   role?: string;

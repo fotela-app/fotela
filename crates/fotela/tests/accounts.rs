@@ -1129,6 +1129,7 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/admin/libraries/{slug}/scan administrator from page body json",
         "POST /api/admin/verify administrator from page body json",
         "POST /api/admin/listen administrator from page body json",
+        "POST /api/admin/listen/confirm administrator from page body json",
         "GET /api/admin/trash administrator from page body empty",
         "POST /api/admin/trash/empty administrator from page body json",
         "GET /api/accounts administrator from page body empty",
