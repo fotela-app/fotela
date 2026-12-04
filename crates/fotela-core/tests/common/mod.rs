@@ -2,7 +2,7 @@
 //! data directory and a source directory.
 #![allow(dead_code)]
 
-use fotela_core::{Clock, Env, IdSource, Instance, Tuning};
+use fotela_core::{Clock, Env, ExternalFolder, IdSource, Instance, Tuning};
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
 use fotela_protocol::Timestamp;
 use std::path::{Path, PathBuf};
@@ -69,7 +69,7 @@ impl Sandbox {
         let this = Self::new();
         std::fs::create_dir_all(this.external()).unwrap();
         this.open()
-            .create_external_library("shared", Some("Shared"), &this.external())
+            .create_external_library("shared", Some("Shared"), &ExternalFolder::check(&this.external()).unwrap())
             .unwrap();
         this
     }

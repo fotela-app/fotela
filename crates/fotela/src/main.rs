@@ -24,7 +24,7 @@ mod upload;
 mod watched;
 
 use clap::{Args, Parser, Subcommand};
-use fotela_core::{Env, Error, FsChecks, Instance, LockChoice, MergePair, ScanOptions, VerifyOptions};
+use fotela_core::{Env, Error, ExternalFolder, FsChecks, Instance, LockChoice, MergePair, ScanOptions, VerifyOptions};
 use fotela_protocol::Op;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -569,7 +569,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let mut inst = Instance::open(&data()?, env()?)?;
             note_recovery(&inst);
             if let Some(dir) = external {
-                let doc = inst.create_external_library(&slug, name.as_deref(), &dir)?;
+                let doc = inst.create_external_library(&slug, name.as_deref(), &ExternalFolder::check(&dir)?)?;
                 print(json, &doc, || {
                     println!(
                         "created external library {} ({}) on {}",

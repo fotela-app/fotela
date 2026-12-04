@@ -4,7 +4,8 @@
 
 mod common;
 use common::*;
-use fotela_core::{Error, Instance, Viewer};
+use fotela_core::{Error, ExternalFolder, Instance, Viewer};
+use fotela_protocol::LibraryDoc;
 use std::fs;
 use std::path::Path;
 
@@ -34,6 +35,11 @@ fn photos(sb: &Sandbox) {
     fs::write(sb.external().join("2019/trip/b.jpg"), photo(2)).unwrap();
 }
 
+/// The folder looked at, then the library created on it.
+fn create(inst: &mut Instance, slug: &str, dir: &Path) -> fotela_core::Result<LibraryDoc> {
+    inst.create_external_library(slug, None, &ExternalFolder::check(dir)?)
+}
+
 fn rejected(result: fotela_core::Result<impl std::fmt::Debug>) -> String {
     match result {
         Err(Error::Rejected(why)) => why,
@@ -48,7 +54,7 @@ fn creating_an_external_library_changes_nothing_in_the_folder() {
     let before = entries(&sb.external());
     let doc = sb
         .open()
-        .create_external_library("shared", Some("Shared"), &sb.external())
+        .create_external_library("shared", Some("Shared"), &ExternalFolder::check(&sb.external()).unwrap())
         .unwrap();
     assert_eq!(entries(&sb.external()), before);
     let root = fs::canonicalize(sb.external()).unwrap();
@@ -76,15 +82,15 @@ fn a_folder_inside_the_data_directory_is_refused() {
     let mut inst = sb.open();
     let inside = sb.data().join("derived");
     fs::create_dir_all(&inside).unwrap();
-    let why = rejected(inst.create_external_library("shared", None, &inside));
+    let why = rejected(create(&mut inst, "shared", &inside));
     assert!(why.contains("must not contain one another"), "{why}");
     // The folder that holds the data directory is no better.
-    let why = rejected(inst.create_external_library("shared", None, sb.dir.path()));
+    let why = rejected(create(&mut inst, "shared", sb.dir.path()));
     assert!(why.contains("must not contain one another"), "{why}");
-    let why = rejected(inst.create_external_library("shared", None, &sb.dir.path().join("nowhere")));
+    let why = rejected(create(&mut inst, "shared", &sb.dir.path().join("nowhere")));
     assert!(why.contains("is not a folder"), "{why}");
     let file = sb.write("a.jpg", &photo(1));
-    let why = rejected(inst.create_external_library("shared", None, &file));
+    let why = rejected(create(&mut inst, "shared", &file));
     assert!(why.contains("is not a folder"), "{why}");
     assert!(inst.library("shared").is_err(), "nothing was created");
     assert!(!sb.data().join("meta/shared").exists());
@@ -96,18 +102,18 @@ fn two_external_libraries_cannot_overlap() {
     photos(&sb);
     let mut inst = sb.open();
     for dir in [sb.external(), sb.external().join("2019"), sb.dir.path().to_owned()] {
-        let result = inst.create_external_library("second", None, &dir);
+        let result = create(&mut inst, "second", &dir);
         let why = rejected(result);
         assert!(
             why.contains("overlaps the folder of library shared") || why.contains("must not contain one another"),
             "{why}"
         );
     }
-    let why = rejected(inst.create_external_library("second", None, &sb.external().join("2019")));
+    let why = rejected(create(&mut inst, "second", &sb.external().join("2019")));
     assert!(why.contains("overlaps the folder of library shared"), "{why}");
     let apart = sb.dir.path().join("other-photos");
     fs::create_dir_all(&apart).unwrap();
-    inst.create_external_library("second", None, &apart).unwrap();
+    create(&mut inst, "second", &apart).unwrap();
 }
 
 #[test]

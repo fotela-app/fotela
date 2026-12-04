@@ -67,6 +67,34 @@ pub struct Instance {
     _lock: DirLock,
 }
 
+/// The folder of an external library, looked at before the library is
+/// created: a folder, by the path it really has (symbolic links resolved),
+/// which is what `external_root` records. Looked at apart from the instance,
+/// so that a server does it off its writer thread: a folder on a share that
+/// hangs holds up the request, not every write.
+#[derive(Debug, Clone)]
+pub struct ExternalFolder(String);
+
+impl ExternalFolder {
+    pub fn check(dir: &Path) -> Result<ExternalFolder> {
+        if !dir.is_dir() {
+            return Err(Error::Rejected(format!("{} is not a folder", dir.display())));
+        }
+        let path = fs::canonicalize(dir).map_err(io_err(dir))?;
+        match path.into_os_string().into_string() {
+            Ok(text) => Ok(ExternalFolder(text)),
+            Err(path) => Err(Error::Rejected(format!(
+                "{} cannot be recorded: its path is not valid Unicode",
+                Path::new(&path).display()
+            ))),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        Path::new(&self.0)
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LibraryStatus {
     pub slug: String,
@@ -479,10 +507,11 @@ impl Instance {
     }
 
     pub fn library(&self, slug: &str) -> Result<&LibraryDoc> {
-        self.libraries
-            .iter()
-            .find(|l| l.slug.as_str() == slug)
-            .ok_or_else(|| Error::Rejected(format!("no library {slug:?}; create it with `fotela library create {slug}`")))
+        self.libraries.iter().find(|l| l.slug.as_str() == slug).ok_or_else(|| {
+            Error::Rejected(format!(
+                "no library {slug:?}; create it first, from the settings of the page or with `fotela library create {slug}`"
+            ))
+        })
     }
 
     pub(crate) fn writable(&self) -> Result<()> {
@@ -515,17 +544,15 @@ impl Instance {
         self.new_library(slug, name, None)
     }
 
-    /// Create a library whose originals stay in `dir`, a folder of the
+    /// Create a library whose originals stay in `folder`, a folder of the
     /// user's. Nothing is created or changed there, now or later; `scan`
-    /// indexes it.
-    pub fn create_external_library(&mut self, slug: &str, name: Option<&str>, dir: &Path) -> Result<LibraryDoc> {
+    /// indexes it. The folder itself is not looked at again here: only its
+    /// path, against the data directory and the other external libraries.
+    pub fn create_external_library(&mut self, slug: &str, name: Option<&str>, folder: &ExternalFolder) -> Result<LibraryDoc> {
         self.writable()?;
-        if !dir.is_dir() {
-            return Err(Error::Rejected(format!("{} is not a folder", dir.display())));
-        }
-        let dir = fs::canonicalize(dir).map_err(io_err(dir))?;
+        let dir = folder.path();
         let data_dir = fs::canonicalize(&self.root).map_err(io_err(&self.root))?;
-        if dir.starts_with(&data_dir) || data_dir.starts_with(&dir) {
+        if dir.starts_with(&data_dir) || data_dir.starts_with(dir) {
             return Err(Error::Rejected(
                 "the external folder and the data directory must not contain one another".into(),
             ));
@@ -533,7 +560,7 @@ impl Instance {
         for other in &self.libraries {
             let Some(root) = &other.external_root else { continue };
             let root = Path::new(root);
-            if dir.starts_with(root) || root.starts_with(&dir) {
+            if dir.starts_with(root) || root.starts_with(dir) {
                 return Err(Error::Rejected(format!(
                     "{} overlaps the folder of library {}",
                     dir.display(),
@@ -541,13 +568,7 @@ impl Instance {
                 )));
             }
         }
-        let Some(text) = dir.to_str() else {
-            return Err(Error::Rejected(format!(
-                "{} cannot be recorded: its path is not valid Unicode",
-                dir.display()
-            )));
-        };
-        self.new_library(slug, name, Some(text.to_owned()))
+        self.new_library(slug, name, Some(folder.0.clone()))
     }
 
     fn new_library(&mut self, slug: &str, name: Option<&str>, external_root: Option<String>) -> Result<LibraryDoc> {

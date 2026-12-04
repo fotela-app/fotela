@@ -42,7 +42,7 @@ pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, Sys
 pub use fotela_store::BlobRead;
 pub use fotela_store::{FsChecks, FsFamily, FsKind};
 pub use import::{FileOutcome, ImportReport, Skipped, UnitFile};
-pub use instance::{Instance, LibraryStatus, Status};
+pub use instance::{ExternalFolder, Instance, LibraryStatus, Status};
 pub use lease::LeaseHandle;
 pub use merge::{MergePair, MergeReport, Merged};
 pub use ops::{Batched, GroupItem, ItemResult, MAX_BATCH, Submitted};
