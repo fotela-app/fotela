@@ -15,8 +15,8 @@ use std::sync::{Arc, OnceLock};
 /// Submissions taken into one group at most.
 const MAX_GROUP: usize = 1024;
 
-/// A `run` closure with its answer channel folded in.
-type RunJob = Box<dyn FnOnce(&Instance) + Send>;
+/// A `run` or `run_mut` closure with its answer channel folded in.
+type RunJob = Box<dyn FnOnce(&mut Instance) + Send>;
 
 /// Where the answer to one submission goes.
 type Reply = Sender<Result<Submitted>>;
@@ -120,12 +120,19 @@ impl Writer {
     /// call still gets the original error. `f` must not call back into the
     /// writer: it would wait for itself.
     pub fn run<T: Send + 'static>(&self, f: impl FnOnce(&Instance) -> Result<T> + Send + 'static) -> Result<T> {
+        self.run_mut(move |inst| f(inst))
+    }
+
+    /// As [`Writer::run`], with the instance to change: for what only the
+    /// owner may do, such as creating a library ([`Instance::create_library`]).
+    /// The thread owns the instance, so this is a second door, not a lock.
+    pub fn run_mut<T: Send + 'static>(&self, f: impl FnOnce(&mut Instance) -> Result<T> + Send + 'static) -> Result<T> {
         if let Some(e) = self.shared.refusal() {
             return Err(e);
         }
         let (reply, answer) = mpsc::channel();
         let shared = self.shared.clone();
-        let job = Job::Run(Box::new(move |inst: &Instance| {
+        let job = Job::Run(Box::new(move |inst: &mut Instance| {
             let result = f(inst);
             if let Err(e) = &result
                 && !matches!(e, Error::Rejected(_))
@@ -162,7 +169,7 @@ impl Writer {
 }
 
 /// The writer thread's loop: one job, or one group of submissions, at a time.
-fn serve(instance: Instance, rx: Receiver<Job>, shared: &Shared) {
+fn serve(mut instance: Instance, rx: Receiver<Job>, shared: &Shared) {
     let fence = instance.fence();
     let mut kept: Option<RunJob> = None;
     loop {
@@ -193,7 +200,7 @@ fn serve(instance: Instance, rx: Receiver<Job>, shared: &Shared) {
                 let _ = reply.send(());
                 return;
             }
-            Job::Run(f) => f(&instance),
+            Job::Run(f) => f(&mut instance),
             Job::Submit { slug, item, reply } => {
                 group.push((slug, item, reply));
                 // Only what is already waiting: no timer, no sleeping.
