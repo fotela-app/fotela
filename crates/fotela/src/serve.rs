@@ -124,8 +124,8 @@ pub(crate) struct App {
     decoders: Semaphore,
     /// What the server answers to, read once per request through [`App::reach`].
     pub(crate) reach: ReachCell,
-    /// Hands the accept loop the listener it takes from then on.
-    pub(crate) listeners: tokio::sync::mpsc::UnboundedSender<tokio::net::TcpListener>,
+    /// The listener being served, and one change of it at a time.
+    pub(crate) listeners: crate::listening::Listeners,
     /// Who may log in, who is logged in, and the libraries.
     pub(crate) auth: Auth,
     /// Logging in: the throttle, the hashing permits.
@@ -1257,6 +1257,37 @@ pub fn routes() -> Vec<Route> {
     table().into_iter().map(|(route, _)| route).collect()
 }
 
+/// One listener being served. Stopped, or dropped, it takes no more
+/// connections and closes those it accepted once the exchange each is in has
+/// ended (axum's graceful shutdown): a connection kept alive would otherwise
+/// go on being served there for as long as the client keeps it.
+pub(crate) struct Serving {
+    stop: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Serving {
+    /// Serve `listener`; to be called within the server's runtime.
+    pub(crate) fn start(app: &Arc<App>, listener: tokio::net::TcpListener) -> Serving {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        // Handlers that throttle by address read it from the connection, and
+        // the upload handler sends its interim response through it.
+        let served = router(app.clone()).into_make_service_with_connect_info::<Peer>();
+        tokio::spawn(async move {
+            let stopped = async {
+                let _ = stopped.await;
+            };
+            let _ = axum::serve(InterimListener::new(listener), served)
+                .with_graceful_shutdown(stopped)
+                .await;
+        });
+        Serving { stop }
+    }
+
+    pub(crate) fn stop(self) {
+        let _ = self.stop.send(());
+    }
+}
+
 fn router(app: Arc<App>) -> Router {
     table()
         .into_iter()
@@ -1356,7 +1387,6 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     runtime.block_on(async move {
         let listener = tokio::net::TcpListener::bind(listening.listen).await?;
         let bound = listener.local_addr()?;
-        let (listener, listeners) = InterimListener::new(listener);
         let reach = ReachCell::new(Reach::new(listening, bound, from));
         let announcement = Announcement {
             url: crate::listening::local_url(bound),
@@ -1377,7 +1407,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             watch,
             decoders: Semaphore::new(cores.min(8)),
             reach: reach.clone(),
-            listeners,
+            listeners: Default::default(),
             auth: Auth::new(accounts, libraries.clone(), reach, no_login, session_idle_ms),
             login,
             uploads: RwLock::new(uploads),
@@ -1397,10 +1427,10 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         if let Some(lease) = lease {
             watch_lease(lease, app.writer.clone(), app.backup.clone());
         }
+        app.listeners.begin(Serving::start(&app, listener)).await;
         ready(&announcement);
-        // Handlers that throttle by address read it from the connection, and
-        // the upload handler sends its interim response through it.
-        axum::serve(listener, router(app).into_make_service_with_connect_info::<Peer>()).await
+        // Served until the process is stopped, on whichever listener it has then.
+        std::future::pending::<std::io::Result<()>>().await
     })
 }
 
@@ -1643,7 +1673,6 @@ pub(crate) mod tests {
                 .unwrap();
             let bound = listener.local_addr().unwrap();
             let port = bound.port();
-            let (listener, listeners) = InterimListener::new(listener);
             let reach = ReachCell::new(Reach::new(
                 Listening::default_setting(),
                 bound,
@@ -1656,7 +1685,7 @@ pub(crate) mod tests {
                 watch,
                 decoders: Semaphore::new(2),
                 reach: reach.clone(),
-                listeners,
+                listeners: Default::default(),
                 auth: Auth::new(
                     AccountsDoc {
                         accounts,
@@ -1684,8 +1713,7 @@ pub(crate) mod tests {
                 feed_view: String::from("test"),
                 trash_retention_s: 30 * 86_400,
             });
-            let served = router(app.clone());
-            runtime.spawn(async move { axum::serve(listener, served.into_make_service_with_connect_info::<Peer>()).await });
+            runtime.block_on(async { app.listeners.begin(Serving::start(&app, listener)).await });
             Library {
                 dir,
                 app,

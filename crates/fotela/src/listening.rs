@@ -12,7 +12,7 @@ use crate::auth::Identity;
 use crate::interim::Peer;
 use crate::login::{bad_request, password_again};
 use crate::origin::Origin;
-use crate::serve::{App, Failure, fail_stop, only_keys};
+use crate::serve::{App, Failure, Serving, fail_stop, only_keys};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -244,6 +244,18 @@ impl ReachCell {
     }
 }
 
+/// The listener the server takes connections on. Its lock is held for the
+/// whole of a change, so changes are made one at a time.
+#[derive(Default)]
+pub(crate) struct Listeners(tokio::sync::Mutex<Option<Serving>>);
+
+impl Listeners {
+    /// The first listener, served from the start.
+    pub(crate) async fn begin(&self, serving: Serving) {
+        *self.0.lock().await = Some(serving);
+    }
+}
+
 /// Where a page that is at `asked` goes once the server answers to `reach`:
 /// where it is, when the server is still reached by that name; through
 /// loopback, when it came that way and the server still listens there;
@@ -328,8 +340,8 @@ pub(crate) async fn change(
         // Changes do not keep one another out at the desk; two moves would
         // leave the setting saved, the names answered and the listener of
         // different ones.
-        let _moving = MOVING.lock().await;
-        move_to(&app, setting, asked.as_deref()).await
+        let mut serving = app.listeners.0.lock().await;
+        move_to(&app, &mut serving, setting, asked.as_deref()).await
     });
     match moved.await {
         Ok(Ok(answer)) => ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(answer)).into_response(),
@@ -337,9 +349,6 @@ pub(crate) async fn change(
         Err(_) => Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response(),
     }
 }
-
-/// One listening change at a time.
-static MOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn parse_change(body: &[u8]) -> Result<(SocketAddr, Vec<String>, Vec<IpAddr>, String), String> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
@@ -366,9 +375,15 @@ fn parse_change(body: &[u8]) -> Result<(SocketAddr, Vec<String>, Vec<IpAddr>, St
     Ok((listen, texts("origins")?, trust_proxy, text("password")?))
 }
 
-/// Bind, save, answer to the setting, hand the listener over; on a failure
-/// before the last two, nothing has changed.
-async fn move_to(app: &Arc<App>, setting: Listening, asked: Option<&str>) -> Result<serde_json::Value, Failure> {
+/// Bind, save, answer to the setting, serve the new listener and stop the
+/// old one (`serving`), whose connections are closed once their exchanges
+/// end; on a failure before the last three, nothing has changed.
+async fn move_to(
+    app: &Arc<App>,
+    serving: &mut Option<Serving>,
+    setting: Listening,
+    asked: Option<&str>,
+) -> Result<serde_json::Value, Failure> {
     let at = app.reach().setting.listen;
     let listener = if setting.listen == at {
         None
@@ -414,10 +429,12 @@ async fn move_to(app: &Arc<App>, setting: Listening, asked: Option<&str>) -> Res
     // What the server answers to first: the first request on a new port
     // must find its name among them.
     app.reach.replace(reach);
-    if let Some(listener) = listener {
-        // The old one is closed by the accept loop; the connection that
-        // carries this answer is not its and goes on.
-        let _ = app.listeners.send(listener);
+    if let Some(listener) = listener
+        && let Some(old) = serving.replace(Serving::start(app, listener))
+    {
+        // The connection that carries this answer is the old one's: it is
+        // closed once the answer is written.
+        old.stop();
     }
     eprintln!("listening on {bound} from now on");
     Ok(answer)

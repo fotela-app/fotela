@@ -269,6 +269,60 @@ fn a_port_changed_from_the_page_moves_the_server_asks_for_a_login_there_and_is_k
     assert_eq!(server.addr, format!("127.0.0.1:{second}"), "a restart keeps it");
 }
 
+/// One connection kept open between requests, as a browser keeps it.
+struct KeptAlive {
+    tcp: std::net::TcpStream,
+    port: u16,
+}
+
+impl KeptAlive {
+    fn open(port: u16) -> Self {
+        let tcp = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        KeptAlive { tcp, port }
+    }
+
+    /// The status of `GET path`, its answer read to the end and the connection kept.
+    fn get(&mut self, path: &str) -> u16 {
+        use std::io::{Read, Write};
+        let asked = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", self.port);
+        self.tcp.write_all(asked.as_bytes()).unwrap();
+        let mut got = Vec::new();
+        let mut byte = [0u8; 1];
+        while !got.ends_with(b"\r\n\r\n") {
+            assert_eq!(self.tcp.read(&mut byte).unwrap(), 1, "the connection was closed");
+            got.push(byte[0]);
+        }
+        let head = String::from_utf8(got).unwrap().to_ascii_lowercase();
+        let length: usize = (head.lines())
+            .find_map(|l| l.strip_prefix("content-length: ").map(|v| v.trim().parse().unwrap()))
+            .expect("a length");
+        let mut body = vec![0u8; length];
+        self.tcp.read_exact(&mut body).unwrap();
+        head[9..12].parse().unwrap()
+    }
+
+    /// Whether the server closes the connection within ten seconds.
+    fn closed(&mut self) -> bool {
+        use std::io::Read;
+        matches!(self.tcp.read(&mut [0u8; 1]), Ok(0))
+    }
+}
+
+#[test]
+fn a_connection_kept_alive_on_the_old_address_is_closed_once_the_server_has_moved() {
+    let cli = Cli::new();
+    let first = free_port();
+    let (server, cookie) = saved_on(&cli, first);
+    let mut kept = KeptAlive::open(first);
+    assert_eq!(kept.get("/"), 200);
+    assert_eq!(kept.get("/"), 200, "kept alive");
+    let second = free_port();
+    let moved = listen_at(&server, &cookie, &format!("127.0.0.1:{second}"), &[], &[]);
+    assert_eq!(moved.status, 200, "{}", error_of(&moved));
+    assert!(kept.closed(), "a connection to the old address goes on being served");
+}
+
 #[test]
 fn two_changes_at_once_leave_the_server_listening_where_it_saved_and_answering_to_it() {
     let cli = Cli::new();
