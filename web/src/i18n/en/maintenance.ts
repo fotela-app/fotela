@@ -1,0 +1,28 @@
+export const maintenance = {
+  title: "Maintenance",
+  lead: "Checking the libraries, and emptying the trash. Each runs on the server while the page goes on working, one job at a time.",
+  verify: "Verify",
+  verifyLead: "Checks that the records of every photo, the journal and the index agree, and that every original is where it should be.",
+  full: "Also read every original to compare its bytes (slower)",
+  start: "Verify now",
+  verifying: "Progress of the verify",
+  lastVerify: "Last verify",
+  trash: "Empty the trash",
+  trashLead: {
+    one: "What has been in the trash for {count} day or more is removed for good, with its thumbnails. It cannot be restored.",
+    other: "What has been in the trash for {count} days or more is removed for good, with its thumbnails. It cannot be restored.",
+  },
+  nothing: "Nothing has been in the trash that long.",
+  leftovers: { one: "{count} file left from an earlier emptying", other: "{count} files left from an earlier emptying" },
+  refused: "Emptying is held back:",
+  emptyNow: "Empty the trash now",
+  emptying: "Progress of emptying the trash",
+  lastTrash: "Last emptying",
+  dialogTitle: "Empty the trash",
+  dialogText: {
+    one: "{count} photo is removed for good. It cannot be restored.",
+    other: "{count} photos are removed for good. They cannot be restored.",
+  },
+  leftoversText: "Files left from an earlier emptying are removed too.",
+  confirm: "Remove for good",
+} as const;

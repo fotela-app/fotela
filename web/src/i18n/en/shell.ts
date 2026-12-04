@@ -3,6 +3,7 @@ export const shell = {
   changeLibrary: "Library: {name}. Change library",
   settings: "Settings", yourAccount: "Your account", devices: "Devices", timeZones: "Time zones",
   administratorsOnly: "Administrators only", accounts: "Accounts", backup: "Backup", logOut: "Log out",
+  server: "Server", watchedFolders: "Watched folders", maintenance: "Maintenance",
   loggedInAs: "Logged in as {name}", accountOf: "Account: {name}", setUp: "Set up accounts", loginOff: "Login is off",
   unreachableMore: "You can look at photos that are already loaded.",
   skip: "Skip to the content", views: "Views", notices: "Licences of the software in this page",

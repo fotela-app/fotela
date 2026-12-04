@@ -11,6 +11,11 @@ import { trash } from "./trash";
 import { backup } from "./backup";
 import { organise } from "./organise";
 import { collections } from "./collections";
+import { jobs } from "./jobs";
+import { server } from "./server";
+import { libraries } from "./libraries";
+import { watched } from "./watched";
+import { maintenance } from "./maintenance";
 
-export const catalogue = { language: "en-GB", messages: { common, shell, login, account, devices, accounts, zones, timeline, viewer, trash, backup, organise, collections } } as const;
+export const catalogue = { language: "en-GB", messages: { common, shell, login, account, devices, accounts, zones, timeline, viewer, trash, backup, organise, collections, jobs, server, libraries, watched, maintenance } } as const;
 export type Messages = typeof catalogue.messages;

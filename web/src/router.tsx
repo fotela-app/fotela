@@ -13,6 +13,8 @@ import type { Library } from "./api/shapes";
 import { Account } from "./screens/Account";
 import { Accounts } from "./screens/Accounts";
 import { Backup } from "./screens/Backup";
+import { Libraries } from "./screens/console/Libraries";
+import { Server } from "./screens/console/Server";
 import { Album } from "./screens/Album";
 import { Albums } from "./screens/Albums";
 import { Shared } from "./screens/Shared";
@@ -216,7 +218,7 @@ const trashAssetRoute = createRoute({
   component: () => null,
 });
 
-const sections = ["account", "devices", "time-zones", "accounts", "backup"];
+const sections = ["account", "devices", "time-zones", "accounts", "backup", "server", "libraries"];
 
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -236,6 +238,10 @@ const settingsRoute = createRoute({
           <Accounts />
         ) : section === "backup" ? (
           <Backup />
+        ) : section === "server" ? (
+          <Server />
+        ) : section === "libraries" ? (
+          <Libraries />
         ) : (
           <LibraryGate>{(library) => <TimeZones slug={library.slug} />}</LibraryGate>
         )}

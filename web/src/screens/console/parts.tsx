@@ -1,0 +1,221 @@
+// What the console's four sections share: the page an administrator alone gets, the password asked
+// again, and a job that runs or has ended.
+import { useNavigate } from "@tanstack/react-router";
+import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, type Ref, useEffect } from "react";
+import { ApiError } from "../../api/client";
+import { useSession } from "../../api/queries";
+import type { Ended, Jobs, JobKind } from "../../api/shapes";
+import { formatInstant, formatNumber, t } from "../../i18n";
+import { ErrorText } from "../../shell/ErrorText";
+import { useAdministrator } from "../../shell/SettingsFrame";
+import { LoadingPage, NotFound, UnreachablePage } from "../../shell/states";
+import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
+import { Button, Field, inputClass } from "../../ui";
+
+/** At most this many findings come with a job's end (the server's `MAX_FINDINGS`). */
+const MAX_FINDINGS = 100;
+
+/**
+ * A section of the console, drawn from its first reading. Whoever is not an administrator gets the
+ * not-found page and asks nothing; whoever the server answers 403 leaves, and the session is read
+ * again, but not while the reading is being asked again, or an old refusal would turn away someone
+ * who may by now.
+ */
+export function ConsolePage<T>({
+  title,
+  lead,
+  query,
+  children,
+}: {
+  title: string;
+  lead: string;
+  query: UseQueryResult<T>;
+  children: (data: T) => ReactNode;
+}) {
+  const administrator = useAdministrator();
+  const session = useSession();
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const slug = useCurrentLibrary()?.slug;
+  const forbidden = !query.isFetching && query.error instanceof ApiError && query.error.status === 403;
+  useEffect(() => {
+    if (!forbidden) return;
+    void client.invalidateQueries({ queryKey: ["session"] });
+    if (slug !== undefined) void navigate({ to: "/photos/$slug", params: { slug }, replace: true });
+    else void navigate({ to: "/", replace: true });
+  }, [forbidden, slug, client, navigate]);
+
+  if (session.data !== undefined && !administrator) return <NotFound />;
+  if (forbidden) return null;
+  // What was read before stays when reading it again fails.
+  if (query.data === undefined) {
+    if (!query.isError) return <LoadingPage />;
+    if (query.error instanceof ApiError && query.error.kind === "network") return <UnreachablePage onRetry={() => void query.refetch()} />;
+    return (
+      <main className="flex flex-col gap-4">
+        <h1>{title}</h1>
+        <ErrorText error={query.error} />
+        <div>
+          <Button onClick={() => void query.refetch()}>{t("common.tryAgain")}</Button>
+        </div>
+      </main>
+    );
+  }
+  return (
+    <main className="flex min-w-0 flex-col gap-6">
+      <div className="flex min-w-0 flex-col gap-2">
+        <h1>{title}</h1>
+        <p className="text-muted">{lead}</p>
+      </div>
+      {children(query.data)}
+    </main>
+  );
+}
+
+/** Whether the server was started with --no-login: then no password can be asked again, and every change that asks for one is refused. */
+export function useLoginOff(): boolean {
+  return useSession().data?.no_login === true;
+}
+
+/** Said instead of a change that asks for the password, under --no-login. */
+export function NeedsLogin() {
+  return <p className="text-muted">{t("jobs.needsLogin")}</p>;
+}
+
+/** A refusal of the password itself: the field is emptied and focused, and what else was typed stays. */
+export function wrongPassword(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 403;
+}
+
+/** The person's own password, asked again before a change that reaches outside the data directory or removes something. */
+export function OwnPassword({
+  value,
+  onChange,
+  inputRef,
+  error,
+  hint,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  inputRef: Ref<HTMLInputElement>;
+  error: string | null;
+  hint?: string;
+}) {
+  return (
+    <Field label={t("jobs.yourPassword")} error={error} {...(hint === undefined ? {} : { hint })}>
+      {(props) => (
+        <input
+          {...props}
+          ref={inputRef}
+          type="password"
+          className={inputClass}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          autoComplete="current-password"
+        />
+      )}
+    </Field>
+  );
+}
+
+export function Moment({ iso }: { iso: string }) {
+  return (
+    <time dateTime={iso} data-format>
+      {formatInstant(iso)}
+    </time>
+  );
+}
+
+/** The server's own words (a summary, a reason, a path): shown as they are, in English. */
+export function Said({ children, className }: { children: string; className?: string }) {
+  return (
+    <span lang="en" translate="no" className={className}>
+      {children}
+    </span>
+  );
+}
+
+type Running = NonNullable<Jobs["running"]>;
+
+/** A job that runs: a bar with its name, and how far it has come once the total is known. */
+export function JobRunning({ running, label }: { running: Running; label: string }) {
+  const { done, total } = running.progress;
+  const known = total > 0;
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <progress aria-label={label} className="w-full accent-accent" {...(known ? { value: Math.min(done, total), max: total } : {})} />
+      {known ? (
+        <p className="text-sm text-muted">
+          <span data-format>{t("jobs.progressOf", { done: formatNumber(done), total: formatNumber(total) })}</span>
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** How a job ended: when, whether it completed, its summary, and what it found. */
+export function JobEnded<F>({
+  title,
+  ended,
+  findings,
+  finding,
+}: {
+  title: string;
+  ended: Ended;
+  findings: F[] | undefined;
+  finding: (found: F) => ReactNode;
+}) {
+  const found = findings ?? [];
+  return (
+    <section className="flex min-w-0 flex-col gap-2">
+      <h3 className="font-semibold">{title}</h3>
+      <p>
+        {t("jobs.finished")} <Moment iso={ended.finished} />
+      </p>
+      <p className={ended.ok ? undefined : "text-danger"}>{ended.ok ? t("jobs.completed") : t("jobs.notCompleted")}</p>
+      <p className="break-words">
+        <Said>{ended.summary}</Said>
+      </p>
+      {found.length > 0 ? (
+        <div className="flex min-w-0 flex-col gap-2">
+          <h4 className="font-semibold">{t("jobs.findings")}</h4>
+          {found.length >= MAX_FINDINGS ? <p className="text-muted">{t("jobs.findingsShown", { shown: found.length })}</p> : null}
+          <ul className="flex flex-col">
+            {found.map((one, index) => (
+              <li key={index} className="flex min-w-0 flex-col gap-0.5 border-b border-line py-2">
+                {finding(one)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/** What a file a job could not deal with is called, and why. */
+export function PathAndReason({ path, reason }: { path: string; reason: string }) {
+  return (
+    <>
+      <Said className="break-all">{path}</Said>
+      <Said className="break-words text-muted">{reason}</Said>
+    </>
+  );
+}
+
+const busy = (running: Running): string =>
+  running.kind === "backup"
+    ? t("jobs.busyBackup")
+    : running.kind === "scan"
+      ? t("jobs.busyScan", { library: running.library ?? "" })
+      : running.kind === "verify"
+        ? t("jobs.busyVerify")
+        : t("jobs.busyTrash");
+
+/** Which job runs, when it is not one this section shows: none of its own can start until it ends. */
+export function Busy({ jobs, shown }: { jobs: Jobs | undefined; shown: JobKind[] }) {
+  const running = jobs?.running;
+  if (running === undefined || shown.includes(running.kind as JobKind)) return null;
+  return <p className="rounded bg-warn px-3.5 py-3 text-warn-ink">{busy(running)}</p>;
+}

@@ -124,6 +124,20 @@ describe("who is asked for what", () => {
     expect(accounts.compareDocumentPosition(backup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("offers the console's sections to an administrator, under the administrators' heading, and none to a member", async () => {
+    const names = ["Server", "Libraries", "Accounts", "Backup"];
+    open("/more", world());
+    await screen.findByRole("link", { name: "Your account" });
+    for (const name of names) expect(screen.queryByRole("link", { name })).toBeNull();
+    cleanup();
+    open("/more", world({ session: { setup: false, no_login: false, account: admin } }));
+    const heading = await screen.findByRole("heading", { name: "Administrators only" });
+    const links = names.map((name) => screen.getByRole("link", { name }));
+    expect(heading.compareDocumentPosition(links[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (let i = 1; i < links.length; i++) expect(links[i - 1]!.compareDocumentPosition(links[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(links[0]!.getAttribute("href")).toContain("/settings/server");
+  });
+
   it("does not offer Time zones to a reader, nor when no photo is flagged", async () => {
     const flagged = { months: [{ month: "2020-01", count: 3 }], other: 2 };
     open("/more", world({ libraries: [lib("family", "reader")], flagged }));

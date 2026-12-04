@@ -11,6 +11,14 @@ const link = "flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5";
 // The section is what is current, whichever library the address names.
 const here = { includeSearch: false };
 
+/** The sections of the administrators, in the order they are offered. */
+const ADMINISTRATORS = [
+  ["server", "shell.server"],
+  ["libraries", "shell.libraries"],
+  ["accounts", "shell.accounts"],
+  ["backup", "shell.backup"],
+] as const;
+
 /** Whether this person may manage the server: an administrator, or anyone when login is off. */
 export function useAdministrator(): boolean {
   const session = useSession().data;
@@ -54,21 +62,16 @@ export function SettingsLinks() {
           </Link>
         </li>
       ) : null}
-      {administrator ? (
-        <li>
-          <h2 className="px-3.5 pt-4 pb-1 text-sm font-semibold text-muted">{t("shell.administratorsOnly")}</h2>
-          <Link to="/settings/$section" params={{ section: "accounts" }} search={search} activeOptions={here} className={link} activeProps={navActive} inactiveProps={navInactive}>
-            {t("shell.accounts")}
-          </Link>
-        </li>
-      ) : null}
-      {administrator ? (
-        <li>
-          <Link to="/settings/$section" params={{ section: "backup" }} search={search} activeOptions={here} className={link} activeProps={navActive} inactiveProps={navInactive}>
-            {t("shell.backup")}
-          </Link>
-        </li>
-      ) : null}
+      {administrator
+        ? ADMINISTRATORS.map(([section, name], index) => (
+            <li key={section}>
+              {index === 0 ? <h2 className="px-3.5 pt-4 pb-1 text-sm font-semibold text-muted">{t("shell.administratorsOnly")}</h2> : null}
+              <Link to="/settings/$section" params={{ section }} search={search} activeOptions={here} className={link} activeProps={navActive} inactiveProps={navInactive}>
+                {t(name)}
+              </Link>
+            </li>
+          ))
+        : null}
     </ul>
   );
 }
