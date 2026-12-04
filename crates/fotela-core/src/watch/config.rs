@@ -73,10 +73,11 @@ impl Instance {
                 "the watched folder and the data directory must not contain one another".into(),
             ));
         }
+        // Each external root was recorded by the path it really had: compared
+        // as recorded, so that a share that hangs does not hold up the writer.
         for other in self.libraries() {
             let Some(root) = &other.external_root else { continue };
-            let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.into());
-            if overlaps(&canonical, &root) {
+            if overlaps(&canonical, Path::new(root)) {
                 return Err(Error::Rejected(format!(
                     "{shown} overlaps the folder of the external library {}",
                     other.slug
