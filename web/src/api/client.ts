@@ -58,9 +58,24 @@ export function onLoggedOut(listener: () => void): () => void {
   };
 }
 
+// ---- leaving for another origin --------------------------------------------
+
+let leaving = false;
+
+/**
+ * Sends the page to `url`, on another origin, and nothing more to this one: the server has stopped
+ * answering here, so every later request waits for ever instead of failing on the screen while the
+ * next page loads.
+ */
+export function leaveFor(url: string): void {
+  leaving = true;
+  window.location.assign(url);
+}
+
 // ---- requests --------------------------------------------------------------
 
 async function request(method: string, path: string, init: RequestInit): Promise<Response> {
+  if (leaving) return new Promise<never>(() => {});
   let response: Response;
   try {
     response = await fetch(path, { ...init, method, credentials: "same-origin" });

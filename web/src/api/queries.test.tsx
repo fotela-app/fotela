@@ -8,8 +8,12 @@ import {
   createQueryClient,
   filterQuery,
   listenForFocus,
+  jobEnded,
   useApplyZone,
+  useChangeWatch,
   useCollection,
+  useJobs,
+  useVerify,
   useLibraries,
   useLogIn,
   useLoggedOut,
@@ -425,5 +429,90 @@ describe("the organising queries", () => {
       await result.current.mutateAsync(one);
     });
     expect(seen[3]).not.toBe(seen[0]);
+  });
+});
+
+describe("the jobs of the console", () => {
+  const running = { kind: "verify", started: "2026-12-04T10:00:00Z", progress: { done: 1, total: 4 } };
+  const verified = (finished: string) => ({ started: "2026-12-04T10:00:00Z", finished, ok: true, summary: "0 errors" });
+
+  it("are read every 2 seconds while one runs, and no more once none does", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let now: unknown = { running, last: {} };
+      const calls = serve((path) => (path === "/api/admin/jobs" ? json(now) : json({})));
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useJobs(), { wrapper });
+      // Intervals are fake, and waitFor checks on one: the answers are let in by a real timeout.
+      const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      await settle();
+      expect(result.current.data?.running?.kind).toBe("verify");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      expect(calls.filter((call) => call === "GET /api/admin/jobs")).toHaveLength(2);
+      now = { last: { verify: verified("2026-12-04T10:00:05Z") } };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      await settle();
+      expect(result.current.data?.running).toBeUndefined();
+      const after = calls.filter((call) => call === "GET /api/admin/jobs").length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(calls.filter((call) => call === "GET /api/admin/jobs")).toHaveLength(after);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("read again what a job changed when one has ended since the last reading, even one never seen running", async () => {
+    let now: unknown = { last: { verify: verified("2026-12-04T10:00:05Z") } };
+    const calls = serve((path) => (path === "/api/admin/jobs" ? json(now) : path === "/api/admin/verify" ? json({}, 202) : json({ libraries: [] })));
+    const { wrapper } = setup();
+    const { result } = renderHook(() => ({ jobs: useJobs(), libraries: useLibraries(), verify: useVerify() }), { wrapper });
+    await waitFor(() => expect(result.current.jobs.data).toBeDefined());
+    await waitFor(() => expect(result.current.libraries.data).toBeDefined());
+    const before = calls.filter((call) => call === "GET /api/v1/libraries").length;
+    now = { last: { verify: verified("2026-12-04T10:01:00Z") } };
+    await act(async () => {
+      await result.current.verify.mutateAsync(false);
+    });
+    expect(calls).toContain("POST /api/admin/verify");
+    await waitFor(() => expect(calls.filter((call) => call === "GET /api/v1/libraries")).toHaveLength(before + 1));
+  });
+
+  it("say a job ended only when the last of a kind is a new one", () => {
+    const one = { last: { verify: verified("a") } };
+    expect(jobEnded(one, one)).toBe(false);
+    expect(jobEnded({ last: {} }, one)).toBe(true);
+    expect(jobEnded(one, { last: { verify: verified("b") } })).toBe(true);
+    expect(jobEnded(one, { running, last: one.last })).toBe(false);
+  });
+});
+
+describe("a change to the watched folders", () => {
+  it("is sent to its own route, and the folders are read again", async () => {
+    const sent: [string, unknown][] = [];
+    serve((path, init) => {
+      if (init.method === "POST") {
+        sent.push([path, JSON.parse(init.body as string)]);
+        return path.endsWith("/remove") ? new Response(null, { status: 204 }) : json({ dir: "/d", library: "family", delete_after_import: true }, 201);
+      }
+      return json({ folders: [] });
+    });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useChangeWatch(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({ action: "add", dir: "/d", library: "family", delete_after_import: true, password: "pw" });
+      await result.current.mutateAsync({ action: "change", dir: "/d", delete_after_import: false });
+      await result.current.mutateAsync({ action: "remove", dir: "/d" });
+    });
+    expect(sent).toEqual([
+      ["/api/admin/watch", { dir: "/d", library: "family", delete_after_import: true, password: "pw" }],
+      ["/api/admin/watch/change", { dir: "/d", delete_after_import: false }],
+      ["/api/admin/watch/remove", { dir: "/d" }],
+    ]);
   });
 });

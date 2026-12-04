@@ -1,6 +1,7 @@
 // The real fotela binary on a synthetic library, in a folder that is removed at the end.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
@@ -84,6 +85,25 @@ export function makeSamples(dir: string): string {
   return samples;
 }
 
+/** A port no program listens on now, for a server to be told to listen on. */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      probe.close(() => (typeof address === "object" && address !== null ? resolve(address.port) : reject(new Error("no port"))));
+    });
+  });
+}
+
+/** Saves in `data`'s `config.toml` that `serve` listens on a free port of this computer, as `fotela listen set` does; the port. */
+export async function savePort(data: string, bin: string): Promise<number> {
+  const port = await freePort();
+  run(bin, ["listen", "set", "--port", String(port)], environment({ FOTELA_DATA: data, FOTELA_DEBUG_TUNING: TUNING }));
+  return port;
+}
+
 /** A new data directory under `dir` with both libraries filled in; its path. */
 export function makeData(dir: string, bin: string): string {
   const samples = join(dir, "samples");
@@ -133,9 +153,9 @@ export type Running = {
   stderr(): string;
 };
 
-/** Starts `serve --json` on `data`, with `args` after it, on a free port unless one is given. */
-export async function start(data: string, bin: string, args: string[] = [], port = 0): Promise<Running> {
-  const child: ChildProcess = spawn(bin, ["serve", "--port", String(port), "--json", ...args], {
+/** Starts `serve --json` on `data`, with `args` after it, on a free port unless one is given; with `null`, where `config.toml` says. */
+export async function start(data: string, bin: string, args: string[] = [], port: number | null = 0): Promise<Running> {
+  const child: ChildProcess = spawn(bin, ["serve", ...(port === null ? [] : ["--port", String(port)]), "--json", ...args], {
     env: environment({ FOTELA_DATA: data, FOTELA_DEBUG_TUNING: TUNING }),
     stdio: ["ignore", "pipe", "pipe"],
   });

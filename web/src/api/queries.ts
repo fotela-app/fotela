@@ -16,6 +16,14 @@ import {
   people,
   asset,
   backup,
+  begun,
+  createdLibrary,
+  jobs,
+  moved,
+  serverState,
+  trashPlan,
+  watchSetting,
+  watchState,
   ids,
   conversion,
   devices,
@@ -33,7 +41,7 @@ import {
   trashPage,
   zoneNames,
 } from "./shapes.ts";
-import type { Item, Months, Session, Submitted, TimelinePage, TrashPage } from "./shapes.ts";
+import type { Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage } from "./shapes.ts";
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -326,6 +334,70 @@ export function useBackup({ enabled = true }: Options = {}) {
   });
 }
 
+// ---- the administrator's console ----------------------------------------------
+
+/** What `serve` holds about itself, its listening and its libraries' counts. Only an administrator asks. */
+export function useServerState({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["admin", "server"],
+    enabled,
+    queryFn: () => getJson("/api/admin/server", serverState),
+  });
+}
+
+const JOB_KINDS: JobKind[] = ["backup", "scan", "verify", "trash"];
+
+/** Whether a job ended between the two answers: the last of some kind has a new end. */
+export function jobEnded(before: Jobs, now: Jobs): boolean {
+  return JOB_KINDS.some((kind) => now.last[kind] !== undefined && now.last[kind]?.finished !== before.last[kind]?.finished);
+}
+
+/** What a job may have changed: the counts, the trash, the libraries and their photos. */
+function refreshAfterJob(client: QueryClient): void {
+  for (const queryKey of [["admin", "server"], ["admin", "trash"], ["libraries"], ["backup"], ["watch"], ["timeline"], ["trash"], ["collection"]]) {
+    void client.invalidateQueries({ queryKey });
+  }
+}
+
+/**
+ * The job that runs and how the last of each kind ended. It is read again every 2 s while a job runs,
+ * and not otherwise. A job that has ended since the last reading (a short one may begin and end
+ * between two) has what it changed read again.
+ */
+export function useJobs({ enabled = true }: Options = {}) {
+  const client = useQueryClient();
+  return useQuery({
+    queryKey: ["admin", "jobs"],
+    enabled,
+    queryFn: async () => {
+      const before = client.getQueryData<Jobs>(["admin", "jobs"]);
+      const now = await getJson("/api/admin/jobs", jobs);
+      if (before !== undefined && jobEnded(before, now)) refreshAfterJob(client);
+      return now;
+    },
+    refetchInterval: (query) => (query.state.data?.running !== undefined ? 2000 : false),
+  });
+}
+
+/** The watched folders and how each is doing. */
+export function useWatch({ enabled = true, refetchInterval = false }: Options & { refetchInterval?: number | false } = {}) {
+  return useQuery({
+    queryKey: ["watch"],
+    enabled,
+    refetchInterval,
+    queryFn: () => getJson("/api/watch", watchState),
+  });
+}
+
+/** What emptying the trash would remove now, per library. */
+export function useTrashPlan({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["admin", "trash"],
+    enabled,
+    queryFn: () => getJson("/api/admin/trash", trashPlan),
+  });
+}
+
 export function useZoneNames({ enabled = true }: Options = {}) {
   return useQuery({
     queryKey: ["zones"],
@@ -432,6 +504,75 @@ export function useSetBackupFolder() {
       if (answer !== null) client.setQueryData(["backup"], answer);
       return client.invalidateQueries({ queryKey: ["backup"] });
     },
+  });
+}
+
+/** A job begins (202); the poller then follows it. */
+function useStartJob<Body>(path: (body: Body) => string, body: (asked: Body) => unknown) {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (asked: Body) => sendJson("POST", path(asked), body(asked), begun),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["admin", "jobs"] }),
+  });
+}
+
+export function useScan() {
+  return useStartJob(
+    ({ slug }: { slug: string; full: boolean; accept_empty: boolean }) => `/api/admin/libraries/${enc(slug)}/scan`,
+    ({ full, accept_empty }) => ({ full, accept_empty }),
+  );
+}
+
+export function useVerify() {
+  return useStartJob(
+    () => "/api/admin/verify",
+    (full: boolean) => ({ full }),
+  );
+}
+
+export function useEmptyTrash() {
+  return useStartJob(
+    () => "/api/admin/trash/empty",
+    (password: string) => ({ password }),
+  );
+}
+
+export type NewLibrary = { slug: string; name?: string; external_root?: string; password?: string };
+
+export function useCreateLibrary() {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: NewLibrary) => sendJson("POST", "/api/admin/libraries", body, createdLibrary),
+    onSuccess: () =>
+      Promise.all([["admin", "server"], ["libraries"], ["backup"]].map((queryKey) => client.invalidateQueries({ queryKey }))),
+  });
+}
+
+export type WatchChange =
+  | { action: "add"; dir: string; library: string; delete_after_import: boolean; password: string }
+  | { action: "change"; dir: string; delete_after_import: boolean; password?: string }
+  | { action: "remove"; dir: string };
+
+/** One change to the watched folders; the list is read again after it. */
+export function useChangeWatch() {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: ({ action, ...body }: WatchChange) =>
+      sendJson("POST", action === "add" ? "/api/admin/watch" : `/api/admin/watch/${action}`, body, action === "remove" ? null : watchSetting),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["watch"] }),
+  });
+}
+
+export type Listening = { listen: string; origins: string[]; trust_proxy: string[]; password: string };
+
+/** Where the server listens. Nothing is read again after it: the page leaves for the origin answered. */
+export function useChangeListening() {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: Listening) => sendJson("POST", "/api/admin/listen", body, moved),
   });
 }
 

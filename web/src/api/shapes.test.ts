@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backup, bool, list, mismatch, num, object, str } from "./shapes.ts";
+import { backup, bool, jobs, list, mismatch, num, object, orNull, serverState, str } from "./shapes.ts";
 import type { Infer } from "./shapes.ts";
 
 const thing = object({ id: str, "note?": str, tags: list(str), parts: list(object({ name: str, size: num })) });
@@ -59,5 +59,49 @@ describe("the backup shape", () => {
 
   it("refuses a field it does not know", () => {
     expect(mismatch(backup, { supported: true, settable: true, external_libraries: [], more: 1 })).toBe("more: unknown");
+  });
+});
+
+describe("a value that may be null", () => {
+  const folder = object({ problem: orNull(str), "seen?": orNull(bool) });
+
+  it("accepts null and a value of its shape", () => {
+    expect(mismatch(folder, { problem: null })).toBeNull();
+    expect(mismatch(folder, { problem: "gone", seen: false })).toBeNull();
+    expect(mismatch(folder, { problem: null, seen: null })).toBeNull();
+  });
+
+  it("is still required, and still of its shape", () => {
+    expect(mismatch(folder, {})).toBe("problem: missing");
+    expect(mismatch(folder, { problem: 3 })).toBe("problem: expected string, found number");
+  });
+
+  it("is not accepted where the shape does not allow it", () => {
+    expect(mismatch(object({ name: str }), { name: null })).toBe("name: expected string, found null");
+  });
+
+  it("gives the type with null", () => {
+    const value: Infer<typeof folder> = { problem: null };
+    expect(value.problem).toBeNull();
+  });
+});
+
+describe("the console's shapes", () => {
+  it("accept a server with no helper and a listening setting from a flag", () => {
+    const setting = { value: "127.0.0.1:8470", from: "flag", flag: "--port" };
+    const state = {
+      version: "0.0.1", data_dir: "/d", mode: "plain", lock: "flock", listen: setting, origins: { value: [], from: "default" },
+      trust_proxy: { value: [], from: "default" }, login: "accounts", helpers: { heif: null, raw: "fotela-raw (included)", video: null, backup: null },
+      empty_trash: false, recovery: [], libraries: [{ slug: "s", library_id: "L", name: "n", assets: 1, trashed: 0, blobs: 1, bytes: 9, albums: 0, journal_seq: 3 }],
+    };
+    expect(mismatch(serverState, state)).toBeNull();
+  });
+
+  it("hold each kind of job to its own findings", () => {
+    const end = { started: "t", finished: "t", ok: false, summary: "s" };
+    const scan = { ...end, library: "trips", findings: [{ path: "x:1:a.jpg", reason: "cannot be read" }] };
+    expect(mismatch(jobs, { running: { kind: "verify", started: "t", progress: { done: 1, total: 2 } }, last: { scan } })).toBeNull();
+    expect(mismatch(jobs, { last: { verify: scan } })).toBe("last.verify.findings[0].library: missing");
+    expect(mismatch(jobs, { last: { archive: end } })).toBe("last.archive: unknown");
   });
 });
