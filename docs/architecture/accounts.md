@@ -67,7 +67,7 @@ Every route, together with what it needs, is written in one table in `serve.rs` 
 | Read access to that library, or an album of it shown to the account ("reader or shown") | `GET /api/v1/albums/{album_id}`, `GET /api/v1/albums/{album_id}/assets`, `GET /api/v1/assets/{asset_id}`, `/t/{asset_id}/{edge}`, `/o/{asset_id}` |
 | Read access to that library | `GET /api/v1/libraries/{slug}/timeline`, `GET /api/v1/libraries/{slug}/trash`, `GET /api/v1/libraries/{slug}/changes`, `GET /api/libraries/{slug}/time-zone` |
 | Write access to that library | `POST /api/v1/libraries/{slug}/ops`, `POST /api/libraries/{slug}/time-zone`, `POST /api/v1/libraries/{slug}/uploads`, `POST /api/v1/libraries/{slug}/has`, `GET` / `PATCH` / `DELETE /api/v1/uploads/{id}` (only the upload's creator; anyone else gets 404, §30) |
-| Administrator | `GET /api/watch` (it gives paths on the host), `GET /api/backup`, `POST /api/backup/start`, `POST /api/backup/folder`, `GET /api/accounts`, `POST /api/accounts`, `POST /api/accounts/{account_id}` |
+| Administrator | `GET /api/watch` (it gives paths on the host), `GET /api/backup`, `POST /api/backup/start`, `POST /api/backup/folder`, `GET /api/accounts`, `POST /api/accounts`, `POST /api/accounts/{account_id}`, `GET /api/admin/jobs` (the console, [serve](serve.md)) |
 
 `what_each_route_needs_is_exactly_this` (`crates/fotela/tests/accounts.rs`) pins every entry: method, path, what it needs, who may send it a change, and its body kind.
 

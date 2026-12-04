@@ -8,6 +8,7 @@ mod archive;
 mod auth;
 mod backup;
 mod backup_cli;
+mod console;
 mod devices;
 mod embedded;
 mod interface;

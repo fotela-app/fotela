@@ -5,10 +5,12 @@
 //! beside the server. Nothing may be purged until a backup has ended, so it
 //! and the emptying of the trash take the same lock ([`BackupDesk::purging`]).
 //! Whatever goes wrong with a backup is kept here for the administrator to
-//! see; it never stops the writer. Restic is this process's child: it is
+//! see; it never stops the writer. A backup is a job of the server's one desk
+//! ([`Jobs`]): it does not start while another job runs. Restic is this process's child: it is
 //! killed when the writer stops, and does not outlive the process.
 
 use crate::auth::Identity;
+use crate::console::{Jobs, Kind, time_now};
 use crate::interim::Peer;
 use crate::login::{Attempt, attempt, bad_request, busy, client_addr, too_many};
 use crate::serve::{App, Failure, Libraries, Message, code, fail_stop, only_keys};
@@ -75,6 +77,8 @@ pub(crate) struct BackupDesk {
     /// For the tags of a backup.
     instance: InstanceId,
     stop: Arc<AtomicBool>,
+    /// The server's one desk of long jobs: a backup holds it while it runs.
+    jobs: Arc<Jobs>,
 }
 
 /// Held while a folder is being set; the flag goes when it is dropped, on
@@ -87,19 +91,12 @@ impl Drop for Setting {
     }
 }
 
-fn time_now() -> Timestamp {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    Timestamp::from_unix_seconds(seconds)
-}
-
 impl BackupDesk {
     /// Reads `backup.json` only; what the folder holds is looked at by [`look`].
     pub(crate) fn new(
         instance: &Instance,
         libraries: Libraries,
+        jobs: Arc<Jobs>,
         tool: Option<String>,
         tool_dir: Option<PathBuf>,
     ) -> (Arc<BackupDesk>, Option<Target>) {
@@ -127,6 +124,7 @@ impl BackupDesk {
             libraries,
             instance: instance.backup_instance(),
             stop: Arc::default(),
+            jobs,
         };
         (Arc::new(desk), target)
     }
@@ -272,11 +270,13 @@ pub(crate) enum Refused {
     NotSet,
     Running,
     Setting,
+    /// Another job holds the desk; what runs, in words.
+    Busy(String),
 }
 
 /// Start a backup; it goes on by itself.
 pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refused> {
-    {
+    let ticket = {
         let mut now = desk.now();
         if desk.tool.is_none() {
             return Err(Refused::NoTool);
@@ -290,12 +290,14 @@ pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refus
         if now.view.is_none() {
             return Err(Refused::NotSet);
         }
+        let ticket = desk.jobs.begin(Kind::Backup, None).map_err(Refused::Busy)?;
         now.running = Some(Running {
             started: time_now(),
             step: Step::Files,
             progress: Progress::default(),
         });
-    }
+        ticket
+    };
     let (desk, writer) = (desk.clone(), writer.clone());
     tokio::spawn(async move {
         // An emptying of the trash ends first, and none begins until this has ended.
@@ -305,24 +307,43 @@ pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refus
         let done = tokio::task::spawn_blocking(move || {
             // Quick, and refused rather than failed: it must not stop the writer.
             // A panic in the cut would end the writer thread for good.
-            let begun = w.run(|inst| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.backup_begin()))
-                    .unwrap_or_else(|_| Err(Error::Rejected("the backup could not be set up".into())))
-            })?;
-            begun.run(
-                &|step, progress| {
-                    if let Some(r) = d.now().running.as_mut() {
-                        (r.step, r.progress) = (step, progress);
-                    }
-                },
-                &d.stop,
-            )
+            let made = w
+                .run(|inst| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.backup_begin()))
+                        .unwrap_or_else(|_| Err(Error::Rejected("the backup could not be set up".into())))
+                })
+                .and_then(|begun| {
+                    begun.run(
+                        &|step, progress| {
+                            ticket.progress(progress.files_done, progress.files_total);
+                            if let Some(r) = d.now().running.as_mut() {
+                                (r.step, r.progress) = (step, progress);
+                            }
+                        },
+                        &d.stop,
+                    )
+                });
+            (ticket, made)
         })
         .await;
         watched.abort();
+        // The desk is free before the backup's own state says it ended, so
+        // that whoever sees it ended can start the next job.
         match done {
-            Ok(Ok(report)) => desk.made(report),
-            Ok(Err(e)) => desk.fail(e.to_string()),
+            Ok((ticket, Ok(report))) => {
+                let summary = format!(
+                    "{}; {} problems",
+                    if report.complete { "complete" } else { "incomplete" },
+                    report.problems.len()
+                );
+                ticket.end(report.complete, summary);
+                desk.made(report)
+            }
+            Ok((ticket, Err(e))) => {
+                ticket.end(false, e.to_string());
+                desk.fail(e.to_string())
+            }
+            // The ticket went with the task, and ended the job as abandoned.
             Err(_) => desk.fail("the backup was abandoned".into()),
         }
     });
@@ -362,6 +383,7 @@ pub(crate) async fn start_route(State(app): State<Arc<App>>) -> Response {
         Err(Refused::Running) => Failure(StatusCode::CONFLICT, "a backup is running".into()).into_response(),
         Err(Refused::Setting) => Failure(StatusCode::CONFLICT, "the backup folder is being set".into()).into_response(),
         Err(Refused::NotSet) => Failure(StatusCode::CONFLICT, "no backup folder is set".into()).into_response(),
+        Err(Refused::Busy(running)) => Failure(StatusCode::CONFLICT, running.into()).into_response(),
         Err(Refused::NoTool) => Failure(
             StatusCode::SERVICE_UNAVAILABLE,
             Message::coded(code::NO_BACKUP_TOOL, "this build came without restic"),

@@ -138,6 +138,8 @@ pub(crate) struct App {
     pub(crate) libraries: Libraries,
     /// The backup that is running, and the last one.
     pub(crate) backup: Arc<crate::backup::BackupDesk>,
+    /// The one long job that runs, and how the last of each kind ended.
+    pub(crate) jobs: Arc<crate::console::Jobs>,
     /// The uploads being received now.
     pub(crate) receiving: upload::Receiving,
     /// What each route needs: the first halves of [`table`].
@@ -1133,6 +1135,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("GET", "/api/backup", Administrator, get(crate::backup::status)),
         entry("POST", "/api/backup/start", Administrator, post(crate::backup::start_route)),
         entry("POST", "/api/backup/folder", Administrator, post(crate::backup::folder_route)),
+        entry("GET", "/api/admin/jobs", Administrator, get(crate::console::jobs)),
         entry("POST", "/api/setup", Nothing, post(login::setup)),
         entry("POST", "/api/account/password", Session, post(login::change_password)),
         entry("GET", "/api/accounts", Administrator, get(admin::list)),
@@ -1378,7 +1381,9 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     let viewer = Viewer::beside(&instance).map_err(std::io::Error::other)?;
     let uploads = instance.upload_desk();
     let lease = instance.lease();
-    let (backup, backup_target) = crate::backup::BackupDesk::new(&instance, libraries.clone(), backup_tool, backup_tool_dir);
+    let jobs = Arc::new(crate::console::Jobs::default());
+    let (backup, backup_target) =
+        crate::backup::BackupDesk::new(&instance, libraries.clone(), jobs.clone(), backup_tool, backup_tool_dir);
     if let Some(target) = backup_target {
         crate::backup::look(backup.clone(), target);
     }
@@ -1447,6 +1452,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             uploads: RwLock::new(uploads),
             libraries,
             backup,
+            jobs,
             receiving: upload::Receiving::new(),
             routes: routes(),
             feed_view: fotela_core::feed_view(),
@@ -1698,7 +1704,8 @@ pub(crate) mod tests {
             let first = |slug: &str| viewer.timeline(slug, false, None, 10).unwrap().items[0].id.clone();
             let (family, trips) = (first("family"), first("trips"));
             let uploads = inst.upload_desk();
-            let (backup, _) = crate::backup::BackupDesk::new(&inst, libraries.clone(), None, None);
+            let jobs = Arc::new(crate::console::Jobs::default());
+            let (backup, _) = crate::backup::BackupDesk::new(&inst, libraries.clone(), jobs.clone(), None, None);
             let writer = Writer::start(inst);
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_io()
@@ -1732,6 +1739,7 @@ pub(crate) mod tests {
                 uploads: RwLock::new(uploads),
                 libraries,
                 backup,
+                jobs,
                 receiving: upload::Receiving::new(),
                 routes: routes(),
                 feed_view: String::from("test"),
@@ -2368,7 +2376,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 69 * 4 + 69 * 3);
+        assert_eq!(cases, 70 * 4 + 70 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2581,6 +2589,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 69);
+        assert_eq!(listed.len(), 70);
     }
 }

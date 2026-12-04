@@ -29,6 +29,8 @@ A thumbnail embeds the RGB ICC profile of its picture byte for byte; pixel value
 
 `App::add_library` updates the viewer first, then the upload desk, and the list last, so that a request that finds the library in the list can read it and upload to it. The library itself is created on the writer thread through `Writer::run_mut` (§22), in the same job that takes the new upload desk. No route creates a library yet.
 
+**The administrator's console** (OpenSpec `admin-console`, `crates/fotela/src/console.rs`). Its routes are under `/api/admin/`, each an `Administrator` entry of `table()`, so a member's session or device token gets 403 and the handlers decide nothing about who asks. Long jobs (a backup today; scan, verify and emptying the trash are to join) share one desk, `console::Jobs`: one job runs at a time, server-wide; a start while one runs is 409 with a sentence naming it ("a backup is running"). A job holds a `Ticket` while it runs, reports its progress through it, and ends with `Ticket::end`; a ticket dropped without an end (a panic, an abandoned task) ends the job as abandoned, so the desk is never held by a job that is gone. `GET /api/admin/jobs` answers `{"running"?: {"kind", "library"?, "started", "progress": {"done", "total"}}, "last": {<kind>: {"library"?, "started", "finished", "ok", "summary"}}}`.
+
 ## 16. The timeline, thumbnails and originals (the first slice of P1)
 
 This section began as the first slice of P1, built on 2026-11-25: a read-only subset of the P1 rows in §10 that touches nothing in §11. Later changes made `serve` the writer (§22) and added accounts (§27), listening beyond this computer (§28), uploads (§30), the version 1 interface (§31) and the page (§32). What follows is the reading side as it is now.

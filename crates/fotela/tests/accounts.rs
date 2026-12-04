@@ -1120,6 +1120,7 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /api/backup administrator from page body empty",
         "POST /api/backup/start administrator from page body json",
         "POST /api/backup/folder administrator from page body json",
+        "GET /api/admin/jobs administrator from page body empty",
         "GET /api/accounts administrator from page body empty",
         "POST /api/accounts administrator from page body json",
         "POST /api/accounts/{account_id} administrator from page body json",
