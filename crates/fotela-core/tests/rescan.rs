@@ -497,6 +497,7 @@ fn a_swap_of_two_files_of_the_same_size_and_time_is_found_by_a_full_scan() {
             ScanOptions {
                 full: true,
                 accept_empty: false,
+                from_page: false,
             },
         )
         .unwrap();

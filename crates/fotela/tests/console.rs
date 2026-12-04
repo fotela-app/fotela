@@ -976,13 +976,58 @@ fn a_scan_is_refused_for_a_library_that_is_not_external_and_with_a_body_it_does_
         (scan(&server, &admin, "nowhere", false), "no library \"nowhere\""),
         (server.post(path, "{}", &[("Cookie", &admin)]), "\"full\" is missing"),
         (
-            server.post(path, r#"{"full": true, "accept_empty": true}"#, &[("Cookie", &admin)]),
-            "unknown key \"accept_empty\"",
+            server.post(path, r#"{"full": true, "accept_empty": 1}"#, &[("Cookie", &admin)]),
+            "\"accept_empty\" is not true or false",
+        ),
+        (
+            server.post(path, r#"{"full": true, "add": true}"#, &[("Cookie", &admin)]),
+            "unknown key \"add\"",
         ),
     ] {
         assert_eq!((reply.status, error_of(&reply).as_str()), (400, expected));
     }
     assert_eq!(get(&server, "/api/admin/jobs", &admin), json!({ "last": {} }), "nothing ran");
+}
+
+#[test]
+fn a_folder_found_empty_is_scanned_from_the_page_once_the_page_accepts_an_empty_folder() {
+    let cli = Cli::new();
+    let server = start(&cli, &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    let emptied = folder_of(&cli, "emptied");
+    std::fs::write(emptied.join("one.jpg"), picture(1)).unwrap();
+    external_trips(&server, &admin, &emptied);
+    assert_eq!(scan(&server, &admin, "trips", false).status, 202);
+    assert_eq!(scanned(&server, &admin)["ok"], true);
+    std::fs::remove_file(emptied.join("one.jpg")).unwrap();
+
+    assert_eq!(scan(&server, &admin, "trips", false).status, 202);
+    let last = scanned(&server, &admin);
+    assert_eq!(
+        (&last["ok"], &last["summary"]),
+        (
+            &json!(false),
+            &json!(format!(
+                "library trips is offline: its folder {} is missing or empty; nothing was changed \
+                 (if the folder really is empty now, scan it again and accept an empty folder)",
+                emptied.display()
+            ))
+        )
+    );
+    let body = json!({ "full": false, "accept_empty": true }).to_string();
+    let begun = server.post("/api/admin/libraries/trips/scan", &body, &[("Cookie", &admin)]);
+    assert_eq!(begun.status, 202, "{}", text(&begun));
+    let last = scanned(&server, &admin);
+    assert_eq!(
+        (&last["ok"], &last["summary"]),
+        (
+            &json!(true),
+            &json!(
+                "0 files scanned (0 read): 0 new assets, 0 already in the library; \
+                 1 assets lost their file and are now tagged \"original missing\""
+            )
+        )
+    );
 }
 
 /// The first sidecar of a scan waits on the writer thread: the scan runs for that long at least.

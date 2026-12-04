@@ -632,7 +632,14 @@ fn run(cli: Cli) -> Result<bool, Failure> {
         } => {
             let inst = Instance::open(&data()?, env()?)?;
             note_recovery(&inst);
-            let report = inst.scan(&library, ScanOptions { full, accept_empty })?;
+            let report = inst.scan(
+                &library,
+                ScanOptions {
+                    full,
+                    accept_empty,
+                    from_page: false,
+                },
+            )?;
             print(json, &report, || {
                 println!(
                     "{} files scanned ({} read): {} new assets, {} already in the library",

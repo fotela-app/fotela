@@ -154,12 +154,12 @@ pub(crate) async fn create(
     }
 }
 
-/// `POST /api/admin/libraries/{slug}/scan` `{"full"}`: scan an external
-/// library, as `fotela scan` does; `full` reads every file again. 202: the
-/// job has begun, and `GET /api/admin/jobs` follows it.
+/// `POST /api/admin/libraries/{slug}/scan` `{"full", "accept_empty"?}`: scan
+/// an external library, as `fotela scan` does; `full` reads every file
+/// again. 202: the job has begun, and `GET /api/admin/jobs` follows it.
 pub(crate) async fn scan(State(app): State<Arc<App>>, Path(slug): Path<String>, body: Bytes) -> Response {
-    let full = match parse_scan(&body) {
-        Ok(full) => full,
+    let options = match parse_scan(&body) {
+        Ok(options) => options,
         Err(message) => return bad_request(message),
     };
     let Some(library) = app.libraries.find(&slug) else {
@@ -178,10 +178,6 @@ pub(crate) async fn scan(State(app): State<Arc<App>>, Path(slug): Path<String>, 
         Err(running) => return Failure(StatusCode::CONFLICT, running.into()).into_response(),
     };
     // From here on, whatever the folder does is the job's, not the answer's.
-    let options = ScanOptions {
-        full,
-        accept_empty: false,
-    };
     tokio::spawn(run(app.writer.clone(), ticket, slug, options));
     (
         StatusCode::ACCEPTED,
@@ -191,15 +187,22 @@ pub(crate) async fn scan(State(app): State<Arc<App>>, Path(slug): Path<String>, 
         .into_response()
 }
 
-fn parse_scan(body: &[u8]) -> Result<bool, String> {
+/// `{"full", "accept_empty"?}`: `accept_empty` goes on although the folder
+/// holds no file at all, as `fotela scan --accept-empty` does.
+fn parse_scan(body: &[u8]) -> Result<ScanOptions, String> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
     let object = value.as_object().ok_or("the body is not a JSON object")?;
-    only_keys(object, &["full"])?;
-    match object.get("full") {
-        Some(serde_json::Value::Bool(full)) => Ok(*full),
-        Some(_) => Err("\"full\" is not true or false".into()),
-        None => Err("\"full\" is missing".into()),
-    }
+    only_keys(object, &["full", "accept_empty"])?;
+    let switch = |name: &str| match object.get(name) {
+        Some(serde_json::Value::Bool(on)) => Ok(Some(*on)),
+        Some(_) => Err(format!("\"{name}\" is not true or false")),
+        None => Ok(None),
+    };
+    Ok(ScanOptions {
+        full: switch("full")?.ok_or("\"full\" is missing")?,
+        accept_empty: switch("accept_empty")?.unwrap_or(false),
+        from_page: true,
+    })
 }
 
 /// The scan job: holds the desk until it ends, and says how.

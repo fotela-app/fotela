@@ -81,6 +81,7 @@ fn a_scan_leaves_every_file_in_the_folder_exactly_as_it_was() {
         ScanOptions {
             full: true,
             accept_empty: false,
+            from_page: false,
         },
     )
     .unwrap();
@@ -158,6 +159,7 @@ fn a_full_scan_hashes_every_file_again() {
             ScanOptions {
                 full: true,
                 accept_empty: false,
+                from_page: false,
             },
         )
         .unwrap();
@@ -239,6 +241,7 @@ fn a_missing_folder_stops_the_scan_and_changes_nothing() {
         ScanOptions {
             full: true,
             accept_empty: true,
+            from_page: false,
         },
     ] {
         match inst.scan("shared", options) {
@@ -280,6 +283,7 @@ fn an_emptied_folder_stops_the_scan_unless_accepted() {
             ScanOptions {
                 full: false,
                 accept_empty: true,
+                from_page: false,
             },
         )
         .unwrap();

@@ -65,6 +65,9 @@ pub struct ScanOptions {
     pub full: bool,
     /// Go on although the folder holds no file at all.
     pub accept_empty: bool,
+    /// Asked from the page: a folder found empty names the page's option
+    /// to go on, not the command's.
+    pub from_page: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -422,10 +425,15 @@ impl ScanRun {
     /// be scanned at all.
     fn walk(&mut self) -> Result<()> {
         let offline = || {
+            let remedy = if self.options.from_page {
+                "scan it again and accept an empty folder".to_owned()
+            } else {
+                format!("run `fotela scan --library {} --accept-empty`", self.slug)
+            };
             Error::Environment(format!(
                 "library {} is offline: its folder {} is missing or empty; nothing was changed \
-                 (if the folder really is empty now, run `fotela scan --library {} --accept-empty`)",
-                self.slug, self.root, self.slug
+                 (if the folder really is empty now, {remedy})",
+                self.slug, self.root
             ))
         };
         if !self.folder.online() {

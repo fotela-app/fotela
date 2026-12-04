@@ -108,6 +108,7 @@ fn a_purged_file_is_not_indexed_again_by_the_next_scan() {
         ScanOptions {
             full: true,
             accept_empty: false,
+            from_page: false,
         },
     ] {
         let again = inst.scan("shared", options).unwrap();
