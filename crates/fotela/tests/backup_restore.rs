@@ -446,6 +446,67 @@ fn a_restored_copy_has_its_watched_folders_set_aside_and_serving_it_imports_and_
 }
 
 #[test]
+fn a_restored_copy_listens_on_the_default_and_has_the_original_s_setting_set_aside() {
+    let Some(s) = Set::new(None) else { return };
+    let original = s.cli.data().join("config.toml");
+    let mine = "# Mine.\n\nlater = \"a key of a later version\"\n";
+    fs::write(&original, mine).unwrap();
+    s.cli
+        .run_with_input(&["account", "create", "anna", "--admin"], "the password\n")
+        .ok();
+    let saved = [
+        "listen",
+        "set",
+        "--listen",
+        "0.0.0.0:8471",
+        "--origin",
+        "http://nas.local:8471",
+        "--trust-proxy",
+        "10.0.0.2",
+    ];
+    s.cli.run(&saved).ok();
+    s.push();
+
+    let target = s.copy("copy");
+    let run = s.restore(&target, &["--json"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(run.json()["listening_set_aside"], true);
+    assert_eq!(
+        fs::read_to_string(target.join("config.toml")).unwrap(),
+        "# Mine.\n\nlater = \"a key of a later version\"\n",
+        "the rest of the file is the copy's"
+    );
+    assert_eq!(
+        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
+        "# Mine.\n\n[serve]\nlisten = \"0.0.0.0:8471\"\norigins = [\"http://nas.local:8471\"]\ntrust_proxy = [\"10.0.0.2\"]\n"
+    );
+    let show = on(&s.cli, &target, &["listen", "show", "--json"]).ok().json();
+    assert_eq!(
+        (show["listen"].as_str(), show["from"].as_str()),
+        (Some("127.0.0.1:8470"), Some("default"))
+    );
+    assert_eq!(
+        on(&s.cli, &s.cli.data(), &["listen", "show", "--json"]).ok().json()["from"],
+        "saved"
+    );
+
+    let human = s.restore(&s.copy("copy2"), &[]).ok();
+    assert!(human.stdout.contains("config.toml.restored"), "{}", human.stdout);
+
+    // With nothing saved, nothing is set aside.
+    let plain = Set::new(None).unwrap();
+    plain.push();
+    let target = plain.copy("copy");
+    let run = plain.restore(&target, &["--json"]);
+    assert_eq!(run.json()["listening_set_aside"], false);
+    assert!(!target.join("config.toml.restored").exists());
+    assert_eq!(
+        fs::read(target.join("config.toml")).unwrap(),
+        fs::read(plain.cli.data().join("config.toml")).unwrap()
+    );
+}
+
+#[test]
 fn the_right_password_restores_and_a_missing_or_wrong_one_creates_nothing_and_is_never_shown() {
     let Some(s) = Set::new(Some(PASSWORD)) else { return };
     s.push();

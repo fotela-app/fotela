@@ -130,7 +130,11 @@ fn render(head: &str, table: &toml::Table) -> Result<Vec<u8>> {
         first if first == FIRST_CONFIG.trim_end() => DEFAULT_CONFIG.trim_end(),
         head => head,
     };
-    Ok(format!("{head}\n\n{body}").into_bytes())
+    Ok(match body.as_str() {
+        "" => format!("{head}\n"),
+        body => format!("{head}\n\n{body}"),
+    }
+    .into_bytes())
 }
 
 /// A `config.toml` restored from a backup, with its `[serve]` table set
@@ -272,6 +276,8 @@ mod tests {
         assert_eq!(read(&kept).unwrap(), None);
         assert_eq!(read(&aside).unwrap(), Some(settings("0.0.0.0:8470", &[], &[])));
 
+        let (kept, _) = set_serve_aside(b"# only\n\n[serve]\nlisten = \"0.0.0.0:1\"\n").unwrap();
+        assert_eq!(kept, b"# only\n", "a file left with no key is its head comment");
         assert_eq!(set_serve_aside(FIRST_CONFIG.as_bytes()), None, "nothing to set aside");
         let broken = b"[serve\nlisten = 1\n";
         assert_eq!(
