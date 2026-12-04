@@ -27,6 +27,7 @@ mod upload;
 mod watched;
 
 use clap::{Args, Parser, Subcommand};
+use fotela_core::watch::config::Named;
 use fotela_core::{Env, Error, ExternalFolder, FsChecks, Instance, LockChoice, MergePair, Resolved, ScanOptions, VerifyOptions};
 use fotela_protocol::Op;
 use serde::Serialize;
@@ -660,9 +661,8 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             note_recovery(&inst);
             if let Some(dir) = external {
                 let folder = ExternalFolder::check(&dir)?;
-                let watched = inst.watch_folders()?;
-                let watched = Resolved::of(watched.iter().map(|f| f.dir.as_str()));
-                let doc = inst.create_external_library(&slug, name.as_deref(), &folder, &watched)?;
+                let around = Resolved::around(inst.libraries(), &inst.watch_folders()?);
+                let doc = inst.create_external_library(&slug, name.as_deref(), &folder, &around)?;
                 print(json, &doc, || {
                     println!(
                         "created external library {} ({}) on {}",
@@ -766,8 +766,8 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             } => {
                 let inst = Instance::open(&data()?, env()?)?;
                 note_recovery(&inst);
-                let roots = Resolved::external_roots(inst.libraries());
-                let folder = inst.watch_add(&dir, &library, delete_after_import, &roots)?;
+                let around = Resolved::around(inst.libraries(), &inst.watch_folders()?);
+                let folder = inst.watch_add(&Named::look(&dir), &library, delete_after_import, &around)?;
                 print(json, &folder, || {
                     println!("watching {} for library {}", folder.dir, library);
                     if folder.delete_after_import {

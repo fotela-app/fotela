@@ -19,6 +19,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::watch::WatchFolder;
+use fotela_core::watch::config::Named;
 use fotela_core::{Error, Instance, Resolved};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -135,8 +136,34 @@ async fn commit(
         }
         // Only a writer that had stopped before.
         Ok(Err(e)) => Err(fail_stop(&app, &e)),
-        Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
+        Err(_) => Err(abandoned()),
     }
+}
+
+fn abandoned() -> Failure {
+    Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())
+}
+
+/// The watched folders as recorded now, read on the writer (the watcher may
+/// not have read a folder just added yet); unreadable, `watch.json` is said
+/// by the change itself.
+pub(crate) async fn recorded(app: &Arc<App>) -> Result<Vec<WatchFolder>, Failure> {
+    let w = app.writer.clone();
+    match tokio::task::spawn_blocking(move || w.run(|inst| Ok(inst.watch_folders().unwrap_or_default()))).await {
+        Ok(Ok(folders)) => Ok(folders),
+        Ok(Err(e)) => Err(fail_stop(app, &e)),
+        Err(_) => Err(abandoned()),
+    }
+}
+
+/// What a watched folder or an external library must not overlap: the
+/// external libraries' folders and the watched folders as recorded now, to be
+/// resolved off the writer by calling what this answers. A folder recorded
+/// after this is compared as recorded.
+pub(crate) async fn around(app: &Arc<App>) -> Result<impl FnOnce() -> Resolved + Send + 'static, Failure> {
+    let watched = recorded(app).await?;
+    let libraries = app.libraries.now();
+    Ok(move || Resolved::around(&libraries, &watched))
 }
 
 fn answer(status: StatusCode, folder: &Folder) -> Response {
@@ -166,21 +193,21 @@ pub(crate) async fn add(
     if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
         return refusal;
     }
-    // Looked at off the writer first: a folder on a share that hangs holds
-    // up this request, not the writer. What is found there is said by
-    // `watch_add`, which looks again at the folder only; the external
-    // libraries' folders are resolved here alone.
-    let (look, libraries) = (dir.clone(), app.libraries.now());
-    let roots = match tokio::task::spawn_blocking(move || {
-        let _ = std::fs::canonicalize(look);
-        Resolved::external_roots(&libraries)
+    // Looked at off the writer: a folder on a share that hangs holds up this
+    // request, not the writer. `watch_add` says what was found.
+    let around = match around(&app).await {
+        Ok(around) => around,
+        Err(failure) => return failure.into_response(),
+    };
+    let looked = match tokio::task::spawn_blocking(move || (Named::look(&dir), around())).await {
+        Ok(looked) => looked,
+        Err(_) => return abandoned().into_response(),
+    };
+    match commit(app, move |inst| {
+        inst.watch_add(&looked.0, &library, delete_after_import, &looked.1)
     })
     .await
     {
-        Ok(roots) => roots,
-        Err(_) => return Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response(),
-    };
-    match commit(app, move |inst| inst.watch_add(&dir, &library, delete_after_import, &roots)).await {
         Ok(folder) => answer(StatusCode::CREATED, &folder),
         Err(refusal) => refusal.into_response(),
     }

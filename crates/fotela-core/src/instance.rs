@@ -31,6 +31,9 @@ pub(crate) struct JournalPos {
 /// An open data directory.
 pub struct Instance {
     pub(crate) root: PathBuf,
+    /// The data directory as found when it was opened: no watched folder or
+    /// external library may overlap it.
+    pub(crate) data_dir: Located,
     /// Where `db/` and `derived/` live; the data root when no cache is set.
     pub(crate) cache_dir: PathBuf,
     pub(crate) data_kind: FsKind,
@@ -58,13 +61,70 @@ pub struct Instance {
     _lock: DirLock,
 }
 
+/// A folder as it is on the disk now: the path it really has (symbolic links
+/// resolved) and, on Unix, the identity (device and inode) of it and of each
+/// folder above it. Two names for one folder that resolving links does not
+/// make one, a bind mount, a mount that ignores case on Linux, a macOS
+/// firmlink, have two paths but one identity. Looked at apart from the
+/// instance, so that a server does it off its writer thread: a folder on a
+/// share that hangs holds up the request, not every write.
+#[derive(Debug, Clone)]
+pub struct Located {
+    path: PathBuf,
+    /// The folder's identity, then each folder's above it.
+    ids: Vec<(u64, u64)>,
+}
+
+impl Located {
+    /// `None` when `dir` is not a folder that can be read.
+    pub fn find(dir: &Path) -> Option<Located> {
+        let path = fs::canonicalize(dir).ok()?;
+        path.is_dir().then(|| Located::at(path))
+    }
+
+    /// `path`, already resolved.
+    fn at(path: PathBuf) -> Located {
+        let ids = identities(&path);
+        Located { path, ids }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether one folder is, contains or lies inside the other, by path or
+    /// by identity.
+    pub(crate) fn overlaps(&self, other: &Located) -> bool {
+        let inside = |a: &Located, b: &Located| a.ids.iter().any(|id| b.ids.first() == Some(id));
+        overlaps(&self.path, &other.path) || inside(self, other) || inside(other, self)
+    }
+}
+
+/// The identity of `path` and of each folder above it, as far as each can be
+/// looked at.
+#[cfg(unix)]
+fn identities(path: &Path) -> Vec<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    (path.ancestors())
+        .map_while(|p| fs::metadata(p).ok().map(|m| (m.dev(), m.ino())))
+        .collect()
+}
+
+#[cfg(not(unix))]
+fn identities(_: &Path) -> Vec<(u64, u64)> {
+    Vec::new()
+}
+
 /// The folder of an external library, looked at before the library is
 /// created: a folder, by the path it really has (symbolic links resolved),
 /// which is what `external_root` records. Looked at apart from the instance,
 /// so that a server does it off its writer thread: a folder on a share that
 /// hangs holds up the request, not every write.
 #[derive(Debug, Clone)]
-pub struct ExternalFolder(String);
+pub struct ExternalFolder {
+    text: String,
+    found: Located,
+}
 
 impl ExternalFolder {
     pub fn check(dir: &Path) -> Result<ExternalFolder> {
@@ -72,8 +132,11 @@ impl ExternalFolder {
             return Err(Error::Rejected(format!("{} is not a folder", dir.display())));
         }
         let path = fs::canonicalize(dir).map_err(io_err(dir))?;
-        match path.into_os_string().into_string() {
-            Ok(text) => Ok(ExternalFolder(text)),
+        match path.clone().into_os_string().into_string() {
+            Ok(text) => Ok(ExternalFolder {
+                text,
+                found: Located::at(path),
+            }),
             Err(path) => Err(Error::Rejected(format!(
                 "{} cannot be recorded: its path is not valid Unicode",
                 Path::new(&path).display()
@@ -82,24 +145,25 @@ impl ExternalFolder {
     }
 
     pub fn path(&self) -> &Path {
-        Path::new(&self.0)
+        Path::new(&self.text)
     }
 }
 
 /// Where folders recorded by their path lead now: a part of a recorded path
-/// may have become a symbolic link since (a share mounted elsewhere). Looked
-/// up apart from the instance, so that a server does it off its writer
-/// thread: a share that hangs holds up the request, not every write. A path
-/// that cannot be resolved is left out and compared as recorded.
+/// may have become a symbolic link since (a share mounted elsewhere), or
+/// another name may lead to the same folder. Looked up apart from the
+/// instance, so that a server does it off its writer thread: a share that
+/// hangs holds up the request, not every write. A path that cannot be
+/// resolved is left out and compared as recorded.
 #[derive(Debug, Clone, Default)]
-pub struct Resolved(HashMap<String, PathBuf>);
+pub struct Resolved(HashMap<String, Located>);
 
 impl Resolved {
     /// Resolve each recorded path.
     pub fn of<'a>(recorded: impl IntoIterator<Item = &'a str>) -> Resolved {
         let found = recorded
             .into_iter()
-            .filter_map(|path| Some((path.to_owned(), fs::canonicalize(path).ok()?)));
+            .filter_map(|path| Some((path.to_owned(), Located::find(Path::new(path))?)));
         Resolved(found.collect())
     }
 
@@ -108,11 +172,10 @@ impl Resolved {
         Resolved::of(libraries.iter().filter_map(|l| l.external_root.as_deref()))
     }
 
-    /// Whether `dir` (a path with its links resolved) equals, contains or
-    /// lies inside the folder recorded as `recorded`, as recorded or where it
-    /// leads now.
-    pub(crate) fn overlaps(&self, dir: &Path, recorded: &str) -> bool {
-        overlaps(dir, Path::new(recorded)) || self.0.get(recorded).is_some_and(|now| overlaps(dir, now))
+    /// Whether `dir` equals, contains or lies inside the folder recorded as
+    /// `recorded`, as recorded or as it is now.
+    pub(crate) fn overlaps(&self, dir: &Located, recorded: &str) -> bool {
+        overlaps(dir.path(), Path::new(recorded)) || self.0.get(recorded).is_some_and(|now| dir.overlaps(now))
     }
 }
 
@@ -313,8 +376,10 @@ impl Instance {
         let store = open_store(root, &placement.cache_dir, &env, lock.fence())?;
         let libraries = store.libraries()?;
         let lease = lock.mode() == LockMode::Lease;
+        let data_dir = Located::at(fs::canonicalize(root).map_err(io_err(root))?);
         let mut this = Self {
             root: root.to_owned(),
+            data_dir,
             cache_dir: placement.cache_dir,
             data_kind: placement.data_kind,
             doc,
@@ -388,6 +453,7 @@ impl Instance {
         }
         let this = Self {
             root: root.to_owned(),
+            data_dir: Located::at(fs::canonicalize(root).map_err(io_err(root))?),
             cache_dir: placement.cache_dir,
             data_kind: placement.data_kind,
             doc,
@@ -564,46 +630,46 @@ impl Instance {
 
     /// Create a library whose originals stay in `folder`, a folder of the
     /// user's. Nothing is created or changed there, now or later; `scan`
-    /// indexes it. The folder itself is not looked at again here: only its
-    /// path, against the data directory, the other external libraries and
-    /// the watched folders, each of these as recorded and where `watched`
-    /// (the watched folders, resolved by the caller) says it leads now: a
-    /// watched folder with the delete switch inside it would remove its files.
+    /// indexes it. The folder itself is not looked at again here: it is
+    /// compared, as `ExternalFolder::check` found it, with the data directory,
+    /// the other external libraries and the watched folders, each of these as
+    /// recorded and as `around` (those folders, resolved by the caller) says
+    /// it is now: a watched folder with the delete switch inside it would
+    /// remove its files.
     pub fn create_external_library(
         &mut self,
         slug: &str,
         name: Option<&str>,
         folder: &ExternalFolder,
-        watched: &Resolved,
+        around: &Resolved,
     ) -> Result<LibraryDoc> {
         self.writable()?;
-        let dir = folder.path();
-        let data_dir = fs::canonicalize(&self.root).map_err(io_err(&self.root))?;
-        if overlaps(dir, &data_dir) {
+        let dir = &folder.found;
+        if dir.overlaps(&self.data_dir) {
             return Err(Error::Rejected(
                 "the external folder and the data directory must not contain one another".into(),
             ));
         }
         for other in &self.libraries {
             let Some(root) = &other.external_root else { continue };
-            if overlaps(dir, Path::new(root)) {
+            if around.overlaps(dir, root) {
                 return Err(Error::Rejected(format!(
                     "{} overlaps the folder of library {}",
-                    dir.display(),
+                    folder.path().display(),
                     other.slug
                 )));
             }
         }
         for other in self.watch_folders()? {
-            if watched.overlaps(dir, &other.dir) {
+            if around.overlaps(dir, &other.dir) {
                 return Err(Error::Rejected(format!(
                     "{} overlaps the watched folder {}",
-                    dir.display(),
+                    folder.path().display(),
                     other.dir
                 )));
             }
         }
-        self.new_library(slug, name, Some(folder.0.clone()))
+        self.new_library(slug, name, Some(folder.text.clone()))
     }
 
     fn new_library(&mut self, slug: &str, name: Option<&str>, external_root: Option<String>) -> Result<LibraryDoc> {
@@ -765,5 +831,37 @@ impl Instance {
             Some(ix) => Ok(index::dump(ix.conn())?),
             None => Err(Error::Environment("there is no usable index; run `fotela rebuild`".into())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(path: &str, ids: &[(u64, u64)]) -> Located {
+        Located {
+            path: path.into(),
+            ids: ids.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_folder_known_by_two_paths_is_inside_or_around_another_by_its_identity_as_well_as_by_its_path() {
+        // `/media/usb/Photos` is `/mnt/photos` mounted a second time.
+        let library = at("/mnt/photos", &[(1, 10), (1, 2), (1, 1)]);
+        let drop = at("/media/usb/Photos/drop", &[(1, 11), (1, 10), (2, 5), (2, 1)]);
+        let usb = at("/media/usb", &[(2, 5), (2, 1)]);
+        let apart = at("/media/usb/other", &[(1, 12), (2, 5), (2, 1)]);
+        assert!(drop.overlaps(&library) && library.overlaps(&drop), "inside");
+        assert!(
+            at("/media/usb/Photos", &[(1, 10), (2, 5), (2, 1)]).overlaps(&library),
+            "the same"
+        );
+        assert!(usb.overlaps(&drop) && drop.overlaps(&usb), "around, by path");
+        assert!(!apart.overlaps(&library) && !library.overlaps(&apart));
+        assert!(
+            at("/mnt/photos2", &[]).overlaps(&at("/mnt/photos2/x", &[])),
+            "without identities, by path"
+        );
     }
 }

@@ -29,7 +29,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::{Error, ExternalFolder, Resolved, ScanOptions, ScanReport, Writer};
+use fotela_core::{Error, ExternalFolder, ScanOptions, ScanReport, Writer};
 use std::sync::Arc;
 
 fn abandoned() -> Response {
@@ -96,21 +96,12 @@ pub(crate) async fn create(
             if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
                 return refusal;
             }
-            // The watched folders as recorded now, read on the writer (the
-            // watcher may not have read a folder just added yet) and resolved
-            // off it; one added after this is compared as recorded. Unreadable,
-            // `watch.json` is said by the creation.
-            let w = app.writer.clone();
-            let recorded = tokio::task::spawn_blocking(move || w.run(|inst| Ok(inst.watch_folders().unwrap_or_default())));
-            let watched: Vec<String> = match recorded.await {
-                Ok(Ok(folders)) => folders.into_iter().map(|f| f.dir).collect(),
-                Ok(Err(e)) => return fail_stop(&app, &e).into_response(),
-                Err(_) => return abandoned(),
+            // The folder and what it must not overlap, looked at off the writer.
+            let around = match crate::watched::around(&app).await {
+                Ok(around) => around,
+                Err(failure) => return failure.into_response(),
             };
-            let checked = tokio::task::spawn_blocking(move || {
-                let folder = ExternalFolder::check(&dir)?;
-                Ok((folder, Resolved::of(watched.iter().map(String::as_str))))
-            });
+            let checked = tokio::task::spawn_blocking(move || Ok((ExternalFolder::check(&dir)?, around())));
             match checked.await {
                 Ok(Ok(found)) => Some(found),
                 // About the folder the person named, whatever it is.

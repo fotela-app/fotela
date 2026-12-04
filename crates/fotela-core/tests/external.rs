@@ -4,6 +4,7 @@
 
 mod common;
 use common::*;
+use fotela_core::watch::config::Named;
 use fotela_core::{Error, ExternalFolder, Instance, Resolved, Viewer};
 use fotela_protocol::LibraryDoc;
 use std::fs;
@@ -131,7 +132,7 @@ fn a_folder_that_overlaps_a_watched_folder_is_refused() {
     let mut inst = sb.open();
     let watched = sb.external().join("2019");
     let roots = Resolved::external_roots(inst.libraries());
-    let recorded = inst.watch_add(&watched, "family", true, &roots).unwrap().dir;
+    let recorded = inst.watch_add(&Named::look(&watched), "family", true, &roots).unwrap().dir;
     for dir in [sb.external(), watched.clone(), watched.join("trip")] {
         let why = rejected(create(&mut inst, "shared", &dir));
         let dir = fs::canonicalize(&dir).unwrap();
@@ -152,7 +153,10 @@ fn a_watched_folder_reached_through_a_link_made_since_is_refused_as_an_external_
     fs::create_dir_all(disk.join("drop")).unwrap();
     let mut inst = sb.open();
     let roots = Resolved::external_roots(inst.libraries());
-    let recorded = inst.watch_add(&mnt.join("drop"), "family", true, &roots).unwrap().dir;
+    let recorded = inst
+        .watch_add(&Named::look(&mnt.join("drop")), "family", true, &roots)
+        .unwrap()
+        .dir;
     fs::rename(&mnt, base.join("old")).unwrap();
     std::os::unix::fs::symlink(&disk, &mnt).unwrap();
     let why = rejected(create(&mut inst, "shared", &disk));
@@ -162,6 +166,35 @@ fn a_watched_folder_reached_through_a_link_made_since_is_refused_as_an_external_
     let folder = ExternalFolder::check(&disk).unwrap();
     inst.create_external_library("shared", None, &folder, &Resolved::default())
         .unwrap();
+}
+
+/// A watched folder, and the data directory, by their second name on macOS:
+/// `/private/...` is also `/System/Volumes/Data/private/...`, a firmlink that
+/// resolving links leaves as it is.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_around_a_watched_folder_or_the_data_directory_by_another_name_is_refused() {
+    let sb = Sandbox::new();
+    photos(&sb);
+    let mut inst = sb.open();
+    let watched = sb.external().join("2019");
+    let roots = Resolved::around(inst.libraries(), &[]);
+    let recorded = inst.watch_add(&Named::look(&watched), "family", true, &roots).unwrap().dir;
+    let other = |path: &Path| {
+        let canonical = fs::canonicalize(path).unwrap();
+        Path::new("/System/Volumes/Data").join(canonical.strip_prefix("/").unwrap())
+    };
+    let around = Resolved::around(inst.libraries(), &inst.watch_folders().unwrap());
+    let folder = ExternalFolder::check(&other(&sb.external())).unwrap();
+    let why = rejected(inst.create_external_library("shared", None, &folder, &around));
+    assert_eq!(
+        why,
+        format!("{} overlaps the watched folder {recorded}", folder.path().display())
+    );
+    let folder = ExternalFolder::check(&other(&sb.data().join("originals"))).unwrap();
+    let why = rejected(inst.create_external_library("shared", None, &folder, &around));
+    assert_eq!(why, "the external folder and the data directory must not contain one another");
+    assert_eq!(inst.libraries().len(), 1, "only family");
 }
 
 #[test]

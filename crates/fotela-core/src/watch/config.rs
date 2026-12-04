@@ -1,11 +1,11 @@
 //! Which folders are watched, for which library (`watch.json`). Brief 03.
 
-use crate::instance::{Resolved, overlaps};
+use crate::instance::{Located, Resolved};
 use crate::watch::WatchFolder;
-use crate::{Error, Instance, Result, io_err};
+use crate::{Error, Instance, Result};
 use fotela_store::DocScope;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const WATCH: &str = "watch.json";
 const WATCH_VERSION: u32 = 1;
@@ -14,6 +14,35 @@ const WATCH_VERSION: u32 = 1;
 struct WatchDoc {
     v: u32,
     folders: Vec<WatchFolder>,
+}
+
+/// A folder as a person named it, and what it is on the disk now. Looked at
+/// apart from the instance, so that a server does it off its writer thread:
+/// a folder on a share that hangs holds up the request, not every write.
+#[derive(Debug, Clone)]
+pub struct Named {
+    asked: PathBuf,
+    found: Option<Located>,
+}
+
+impl Named {
+    /// `dir`, and the folder it leads to now, if any.
+    pub fn look(dir: &Path) -> Named {
+        Named {
+            asked: dir.to_owned(),
+            found: Located::find(dir),
+        }
+    }
+}
+
+impl Resolved {
+    /// The folders of the external libraries among `libraries` and the
+    /// watched folders `watched`: what a watched folder or an external
+    /// library must not overlap.
+    pub fn around(libraries: &[fotela_protocol::LibraryDoc], watched: &[WatchFolder]) -> Resolved {
+        let roots = libraries.iter().filter_map(|l| l.external_root.as_deref());
+        Resolved::of(roots.chain(watched.iter().map(|f| f.dir.as_str())))
+    }
 }
 
 /// Where `dir` is among `folders`: by the name recorded, which touches no
@@ -47,10 +76,12 @@ impl Instance {
     }
 
     /// Start watching `dir` for the library `slug`. Returns what was recorded.
-    /// `roots`: the folders of the external libraries, resolved by the caller
-    /// ([`Resolved::external_roots`]); `dir` may not overlap one, as recorded
-    /// or where it leads now.
-    pub fn watch_add(&self, dir: &Path, slug: &str, delete_after_import: bool, roots: &Resolved) -> Result<WatchFolder> {
+    /// `dir` was looked at by the caller, and `around` holds the folders of
+    /// the external libraries and the watched folders as the caller found
+    /// them ([`Resolved::around`]); `dir` may overlap none of them, as
+    /// recorded or as found, nor the data directory. Nothing is looked at
+    /// here, so a share that hangs does not hold up the writer.
+    pub fn watch_add(&self, dir: &Named, slug: &str, delete_after_import: bool, around: &Resolved) -> Result<WatchFolder> {
         self.writable()?;
         let lib = self.library(slug)?.clone();
         if !self.blobs().capabilities(&lib.library_id).writable {
@@ -58,25 +89,21 @@ impl Instance {
                 "library {slug} is an external library: a watched folder cannot import into it"
             )));
         }
-        let shown = dir.display();
-        let canonical = match std::fs::canonicalize(dir) {
-            Ok(path) if path.is_dir() => path,
-            _ => return Err(Error::Rejected(format!("{shown}: not a folder that can be read"))),
+        let shown = dir.asked.display();
+        let Some(found) = &dir.found else {
+            return Err(Error::Rejected(format!("{shown}: not a folder that can be read")));
         };
-        let Some(text) = canonical.to_str() else {
+        let Some(text) = found.path().to_str() else {
             return Err(Error::Rejected(format!("{shown}: the folder's path is not valid UTF-8")));
         };
-        let data_dir = std::fs::canonicalize(&self.root).map_err(io_err(&self.root))?;
-        if overlaps(&canonical, &data_dir) {
+        if found.overlaps(&self.data_dir) {
             return Err(Error::Rejected(
                 "the watched folder and the data directory must not contain one another".into(),
             ));
         }
-        // A library made after `roots` was resolved is compared as recorded:
-        // nothing is resolved here, so a share that hangs does not hold up the writer.
         for other in self.libraries() {
             let Some(root) = &other.external_root else { continue };
-            if roots.overlaps(&canonical, root) {
+            if around.overlaps(found, root) {
                 return Err(Error::Rejected(format!(
                     "{shown} overlaps the folder of the external library {}",
                     other.slug
@@ -85,11 +112,10 @@ impl Instance {
         }
         let mut folders = self.watch_folders()?;
         for other in &folders {
-            let other_path = Path::new(&other.dir);
-            if other_path == canonical {
+            if other.dir == text {
                 return Err(Error::Rejected(format!("{shown} is already watched")));
             }
-            if overlaps(&canonical, other_path) {
+            if around.overlaps(found, &other.dir) {
                 return Err(Error::Rejected(format!("{shown} overlaps the watched folder {}", other.dir)));
             }
         }
