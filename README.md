@@ -1,20 +1,29 @@
 # fotela
 
-A file-first personal photo library. Your originals sit in an ordinary date
-tree you can browse without this program; everything else is either a small
-JSON file next to them or a cache that can be rebuilt.
+A file-first personal photo library. Your originals sit in an ordinary date tree you can browse
+without this program; everything else is a small JSON file next to them or a cache that can be
+rebuilt. It is for one household: a family's photographs on a computer that household owns, an
+account for each person, no third party in between.
 
-Status: **early, not released yet.** There is the on-disk format, a command
-line, and a timeline in the browser (`fotela serve`) with accounts and
-per-library permissions, uploads from apps, watched folders, external
-libraries, a trash and backups. JPEG, PNG, GIF, WebP, HEIC, DNG and video have
-thumbnails, and videos play. There are no release downloads yet: build it from
-source as below. See `docs/README.md` for the index of how it works.
+## Where it stands
+
+fotela is early, with no release download yet: build it from source ([Try it](#try-it)).
+
+| Working now | Still to come |
+|---|---|
+| Photographs and videos from any phone or camera | Albums the whole family can add to |
+| One library, with an account for each person | A link to share with people who have no account |
+| A timeline, a full-screen viewer, and the original files | Faces, so you can find a person years later |
+| Folders that pick up new pictures on their own | Search, and a map of where pictures were taken |
+| A bin that keeps what you delete for thirty days | A phone app that uploads in the background |
+| Backups to a drive you choose | Encryption, so a stolen computer is no use to a thief |
+| | A download, instead of building it yourself |
 
 ## Try it
 
 ```sh
-(cd web && npm ci --ignore-scripts && npm run build)   # the web page; needs Node 24, only to build
+# the web page; needs Node 24, only to build
+(cd web && npm ci --ignore-scripts && npm run build)
 cargo build --release
 export FOTELA_DATA=~/fotela-data
 
@@ -23,15 +32,13 @@ target/release/fotela library create family
 target/release/fotela import ~/Pictures/some-folder --library family
 target/release/fotela verify --full
 target/release/fotela status
-target/release/fotela serve          # then open http://127.0.0.1:8470
+# then open http://127.0.0.1:8470
+target/release/fotela serve
 ```
 
-Without the first line everything still builds and works, except that the
-browser shows a page saying that the web page was not built. Node is needed to
-build fotela, never to run it.
-
-Importing copies files in; the source folder is never modified. Running the
-same import again changes nothing.
+Without the `npm` line everything still builds, but the browser says the web page was not built;
+Node is needed to build fotela, never to run it. Importing copies files in, so the source folder is
+never modified and a second import changes nothing.
 
 ## What is on disk
 
@@ -43,86 +50,55 @@ meta/family/assets/2019/06/20190612-083100-ab12cd34.heic.json   what is known ab
 meta/family/journal/seg-000000000001.jsonl               albums, tags, edits: one JSON line each
 db/index.db                                              a cache; delete it and it comes back
 derived/family/thumb256-v2-o0/…                          thumbnails; a cache too
-.fotela-lock/mode                                        how the directory is locked (flock on a local disk)
-.fotela-lock/index_epoch, db/index_epoch                 which index the last writer kept up to date
 ```
 
-The index and thumbnails must be on a local disk. If the data directory is on
-a network share, set `FOTELA_CACHE` to a local folder and they go under
-`$FOTELA_CACHE/<instance id>/` instead. A data directory on NFS or SMB is not
-supported yet: fotela refuses to open it unless you set `FOTELA_LOCK=flock`,
-and even then nothing stops a second fotela process on another machine
-(`docs/design.md` §29). If one data directory has used its index from more than one place
-(with and without `FOTELA_CACHE`, two caches, two computers), the next command
-that writes rebuilds the index rather than trusting an old one.
+`.fotela-lock/` and the `index_epoch` files say how it is locked and which index the last writer
+kept current. A directory on a network share needs `FOTELA_CACHE` on a local disk and works for one
+computer only ([running fotela](docs/guides/running-fotela.md),
+[locking](docs/architecture/locking.md)).
 
-## Commands
+## What you can do
+
+Every flag is in [running fotela](docs/guides/running-fotela.md), the page to keep open. Every
+command takes `--json`; exit codes 0 fine, 1 a problem found in the data, 2 usage or environment.
 
 | | |
 |---|---|
-| `init <dir>` | create a data directory |
-| `library create <slug> [--external <dir>]` / `library list` | with `--external`, a library whose photos stay in `<dir>`: fotela indexes them where they are and never creates, changes, renames or removes anything there |
-| `import <path> --library <slug>` | import a file or a directory tree |
-| `scan --library <slug> [--full] [--accept-empty]` | index the folder of an external library: new files become assets, a moved or renamed file stays the same asset, an asset whose file is gone is tagged `original missing` (and loses the tag when the file is back). Files that look unchanged (size and modification time) are not read again unless `--full` is given; an unreachable or suddenly empty folder stops the scan |
-| `verify [--full]` | check originals, sidecars, journal and index against each other; read-only |
-| `rebuild` | rebuild the index from `meta/` |
-| `repair [--adopt-orphans] [--pair-live-photos [--apply]]` | finish what an interrupted run left behind; with `--pair-live-photos`, find pictures and videos that are the two halves of a Live Photo (the same Apple content identifier) but were imported apart, and merge them |
-| `merge <kept> <absorbed> --library <slug> [--apply]` | make one asset out of a picture and the video that belongs to it; no file moves, tags and edits of both end up on the picture; cannot be undone |
-| `takeout <dir> --library <slug> [--apply]` | fill in capture time, description, place and favourite from Google Takeout's JSON sidecars, only where an asset has none |
-| `time-zone <zone> --library <slug> [--from D] [--to D] [--apply]` | turn capture times Takeout gave in UTC into local times of an IANA zone |
-| `reextract --library <slug> [--apply]` | re-read sidecars written by an older metadata extractor (picture sizes from JPEG, PNG, GIF and WebP headers; Apple's content identifier of Live Photos); anything else that would change is listed and left alone |
-| `status` | |
-| `serve [--port N] [--no-login]` | browse the libraries at `http://127.0.0.1:8470`, this computer only; once an account exists everyone logs in (`--no-login` lets anyone on this computer in as the administrator for that run) |
-| `account create <login> [--name N] [--admin]`, `account list` | accounts people log in with; the password is read from standard input; the rest is done on the page |
-| `debug dump`, `debug op` | development tools |
+| `import`, `library create` | bring pictures in, into one library or several |
+| `library create --external`, `scan` | index a folder where it is, and never write to it |
+| `watch add`, `watch run` | pick up what appears in a folder on its own |
+| `serve` | the timeline, the viewer and the accounts, at `http://127.0.0.1:8470` |
+| `verify`, `rebuild`, `repair` | check the files against each other, and recover |
+| `takeout`, `time-zone`, `merge`, `trash` | fill in metadata, fix capture times, join a Live Photo, delete for thirty days |
 
-`serve` listens on the loopback interface only. While
-it runs, commands that write (`import`, `scan`, `repair`, `rebuild`, `library create`, and the `--apply` runs)
-refuse to start; stop it with Ctrl-C first. `takeout`, `time-zone` and
-`reextract` only report what they would do unless `--apply` is given.
+`serve` listens on loopback only; `--listen` and `--origin` open it to other devices
+([listening and devices](docs/architecture/listening-and-devices.md)). While a server runs it alone
+may write: the writing commands refuse to start, and the page does that work.
 
-Every command takes `--json`. Exit codes: 0 fine, 1 a problem with the data,
-2 usage or environment.
+## Media and backups
 
-## HEIC
-
-fotela decodes HEIC with a small separate program that is meant to ship with
-it, in a folder named `fotela-heif` next to the executable; users install
-nothing. There are no release packages yet, so for now build that folder
-yourself (needs cmake and a C++ compiler; tested on Linux and macOS, arm64):
+JPEG, PNG, GIF and WebP go straight in. HEIC, DNG and video come from helpers, and backups from
+restic: four separate programs in folders next to the executable, so users install nothing. DNG is
+built with `cargo build`, which puts `fotela-raw` beside the binary. The other three are built here
+until there is a release package (cmake and a C++ compiler for the first; a C compiler, make and
+curl for the second):
 
 ```sh
 scripts/build-heif-bundle.sh target/release      # creates target/release/fotela-heif/
-```
-
-Without it fotela falls back to `heif-dec` or a recent `ffmpeg` on `PATH`,
-and failing that shows a placeholder. Whatever it finds has to decode a test
-picture correctly before it is used: ffmpeg 7.1, for one, returns only a
-corner of an iPhone photo and is refused.
-
-## Video
-
-The viewer plays a video straight from the original (`/o/<asset id>`, with
-byte ranges so the browser can seek); fotela does not convert video, so what
-the browser cannot play is offered as a download. Video thumbnails are one
-frame taken by a decode-only ffmpeg (LGPL-2.1-or-later) that is meant to ship
-in a folder named `fotela-video` next to the executable. Build it with (needs
-a C compiler, make and curl; about half a minute):
-
-```sh
 scripts/build-video-bundle.sh target/release     # creates target/release/fotela-video/
+scripts/fetch-restic.sh target/release           # creates target/release/fotela-backup/ (restic)
 ```
 
-Without it fotela falls back to an `ffmpeg` on `PATH`, and failing that shows
-a placeholder tile; the video still plays.
-
-## Backup
-
-Backups are made by [restic](https://restic.net), run as a separate program from
-a folder named `fotela-backup` next to the executable; `scripts/fetch-restic.sh
-target/release` puts the official release there. `fotela backup set <folder>`,
-`fotela backup push`, `fotela backup restore --from <folder> <new-data-dir>`;
-while the server runs, an administrator does it on the page.
+**HEIC** is decoded by `fotela-heif` (tested on Linux and macOS, arm64), **DNG** by `fotela-raw`.
+**Video** plays straight from the original with byte ranges, its thumbnail one frame from the
+decode-only LGPL ffmpeg in `fotela-video`. **Backup** is [restic](https://restic.net) in
+`fotela-backup`: `fotela backup set <folder>`, then `backup push` and `backup restore`, or a button
+on the page for the administrator. A helper is used only once it decodes a test picture correctly;
+before that, or with none installed, the page draws a placeholder cell and the file itself is still
+there. HEIC and video fall back to a program on `PATH`; `fotela-raw` and restic are never looked
+for there. Licences:
+[HEIC](docs/architecture/heic.md), [DNG](docs/architecture/dng.md),
+[video](docs/architecture/video.md), [backup](docs/architecture/backup.md).
 
 ## Development
 
@@ -133,14 +109,21 @@ cargo run --release -p fotela-core --example bench -- rebuild 100000 100000
 cargo deny check
 ```
 
-Building from source, the checks to pass before a pull request, and the rules on AI use and on
-the on-disk format are in [CONTRIBUTING.md](CONTRIBUTING.md). There is one maintainer: bug reports
-and small fixes are welcome, and a larger change is agreed in an issue first.
+The checks to pass before a pull request, and the rules on AI use and on the on-disk format, are in
+[CONTRIBUTING.md](CONTRIBUTING.md). There is one maintainer: small fixes are welcome, and a larger
+change is agreed in an issue first. Every document is indexed in [docs/README.md](docs/README.md).
 
 ## Licence
 
 Copyright (C) 2026 The fotela authors.
 
-fotela is licensed under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`), covering the server, the web page, the phone apps and the `fotela-protocol` library. If you run a modified fotela as a service, section 13 asks you to offer the source of your version to the people using it. One additional permission under section 7 ([APP-STORE-PERMISSION](APP-STORE-PERMISSION)) lets a work based on fotela be distributed through app stores, as long as its source is offered without the store's restrictions.
+fotela is licensed under the [GNU Affero General Public License, version 3](LICENSE)
+(`AGPL-3.0-only`), covering the server, the web page, the phone apps and the `fotela-protocol`
+library. If you run a modified fotela as a service, section 13 asks you to offer the source of
+your version to the people using it. One additional permission under section 7
+([APP-STORE-PERMISSION](APP-STORE-PERMISSION)) lets a work based on fotela be distributed
+through app stores, as long as its source is offered without the store's restrictions.
 
-`fotela-raw` links LGPL-2.1 code and carries its own licence (`crates/fotela-raw/LICENSE-LGPL-2.1`, `NOTICE`); the decoders that ship next to fotela bring their own licence files.
+`fotela-raw` links LGPL-2.1 code and carries its own licence
+(`crates/fotela-raw/LICENSE-LGPL-2.1`, `NOTICE`); the decoders that ship next to fotela bring
+their own licence files.

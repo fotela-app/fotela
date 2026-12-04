@@ -9,11 +9,11 @@ in its Scope section: a reporting channel, because there is no team to report to
 
 ## Reporting
 
-Report it privately to the maintainer at **TODO: the maintainer's private address goes here**.
+Report it privately to the maintainer at **security@fotela.app**.
 
-Until that address is filled in, use the [private security advisory
-form](https://github.com/fotela-app/fotela/security/advisories/new) and open with "not a
-vulnerability". It is private, it reaches the maintainer, and no one else sees it.
+If email is not workable for you, the [private security advisory
+form](https://github.com/fotela-app/fotela/security/advisories/new) reaches the same person; open
+with "not a vulnerability". It is private and no one else sees it.
 
 The maintainer reads every report alone. What you say stays between the two of you; the outcome may
 be described in public, without the reporter's name unless they agree otherwise.

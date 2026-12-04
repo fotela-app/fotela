@@ -54,7 +54,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 
 ## Guides: how to do a task
 
-- [running-fotela.md](guides/running-fotela.md): every command, the data-directory variables, building the helpers.
+- [running-fotela.md](guides/running-fotela.md): every command, the data-directory variables, network shares, building the helpers.
 - [testing.md](guides/testing.md): how fotela is tested (§12).
 - [ci-and-releases.md](guides/ci-and-releases.md): what CI runs where, and how a release is made and checked.
 

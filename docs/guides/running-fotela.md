@@ -1,7 +1,7 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-03
 applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs]
 ---
 
@@ -46,6 +46,14 @@ scripts/probe-nfs-target.sh <dir-on-the-mount> a|b   # phase 0: run at the same 
 scripts/test-nfs.sh [test-name]              # Linux, root, kernel NFS server running: exports a temp folder to localhost, mounts it twice, runs crates/fotela/tests/nfs.rs on it (FOTELA_TEST_NFS=works); without that variable those tests print NOT TESTED
 ```
 
+The index and the thumbnails must be on a local disk, and `FOTELA_CACHE` is how they get there; the
+originals, the sidecars and the journal always stay in the data directory. A directory on a network
+share (NFS, SMB) therefore opens only with `FOTELA_CACHE` set, and even then nothing stops a second
+fotela on another machine: [locking](../architecture/locking.md) has the rules and the reasons
+(design §29). When one data directory has used its index in two places (with and without
+`FOTELA_CACHE`, two caches, two computers), the next writing command rebuilds the index rather than
+trusting an old one.
+
 The helpers that ship beside the executable are built or fetched separately (the HEIC decoder needs cmake) and land under the git-ignored `target/`:
 
 ```sh
@@ -53,5 +61,18 @@ scripts/build-heif-bundle.sh target/release      # creates target/release/fotela
 scripts/build-video-bundle.sh target/release     # creates target/release/fotela-video/ (decode-only LGPL ffmpeg, ~30 s)
 scripts/fetch-restic.sh target/release           # creates target/release/fotela-backup/ (the official restic, pinned by SHA-256)
 ```
+
+A helper is used only after it decodes a test picture correctly: `ffmpeg` 7.1, for one, returns
+only a corner of an iPhone photo and is refused. Until then, or with no helper installed, the page
+draws a placeholder cell and the original is still there. `heif-dec`, `heif-convert` and `ffmpeg`
+are also looked for on `PATH`; restic and `fotela-raw` never are, only in `FOTELA_BACKUP_TOOL_DIR`
+or `FOTELA_RAW_DIR` and next to the executable. What each one reads is in
+[HEIC](../architecture/heic.md), [DNG](../architecture/dng.md), [video](../architecture/video.md)
+and [backup](../architecture/backup.md).
+
+`serve` listens on the loopback interface only. While it runs it holds the data directory alone, so
+every command that opens it for writing refuses to start, dry runs included; the page does that work
+instead. The commands above marked "only while no server runs" are the same rule, and they name the
+settings a running server reads once, at start.
 
 Packaging the archive that ships, and checking it, are in [CI and releases](ci-and-releases.md).

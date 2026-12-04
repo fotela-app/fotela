@@ -37,8 +37,9 @@ or file without changing this file in the same change.
 - **The contract of one module.** Put it in a `README.md` next to the code, as
   `crates/fotela-raw/README.md` does. `docs/` is for topics that cross modules.
 - **What one change will do.** That is its OpenSpec change (`openspec/changes/<name>/`): the
-  proposal, the design, the specs and the tasks. The docs describe the system once the change is
-  built; the specs describe behaviour change by change.
+  proposal, the design, the specs and the tasks. It is on the maintainer's machine, like `plans/`,
+  and not published. The docs describe the system once the change is built; the specs describe
+  behaviour change by change.
 - **Private things.** The repository is public. Never write a password, key or token, a host
   name, address or share name of a real network, or anything taken from the acceptance library
   except counts and measurements. Write the name of a secret and where it is kept, not its value.

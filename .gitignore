@@ -15,3 +15,9 @@
 # maintainer's machine, like HANDOFF.md and the briefs.
 /docs/plans/
 /docs/plan.md
+
+# The product page, deployed by hand to Cloudflare Pages, and the OpenSpec changes and specs.
+# Both stay on the maintainer's machine: the page is published at the host, and a change is
+# working material until it is built.
+/site/
+/openspec/

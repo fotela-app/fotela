@@ -12,8 +12,8 @@ Do **not** open a public issue. Report privately, through one channel, not both:
    tab](https://github.com/fotela-app/fotela/security/advisories/new) of this repository. This is the
    preferred way: the report, the fix and the advisory stay in one place, and it is private until
    the fix ships.
-2. **Email** — TODO: the maintainer's private address goes here. Until it does, use the Security
-   tab.
+2. **Email** — security@fotela.app. Use it if GitHub is not
+   workable for you; the Security tab above reaches the same person.
 
 ## What a report needs
 
