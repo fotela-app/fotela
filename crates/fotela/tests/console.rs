@@ -873,6 +873,17 @@ fn a_scan_from_the_page_makes_what_fotela_scan_makes_and_leaves_the_folder_as_it
         .unwrap()
         .clone();
     assert_eq!(trips["assets"], 13, "{trips}");
+    // The viewer reads the new library's folder without a restart.
+    let undated = get(&server, "/api/v1/libraries/trips/timeline?limit=500&undated=1", &admin);
+    let mut ids = ids_on(&server, "trips", "timeline", &admin);
+    ids.extend((undated["items"].as_array().unwrap().iter()).map(|i| i["id"].as_str().unwrap().to_owned()));
+    assert_eq!(ids.len(), 13);
+    let original = server.request(&format!("/o/{}", ids[0]), &[("Cookie", &admin)]);
+    assert_eq!(original.status, 200, "{}", text(&original));
+    assert!(
+        walk(&cli.src()).iter().any(|f| std::fs::read(f).unwrap() == original.body),
+        "the original is a file of the folder"
+    );
 
     assert_eq!(scan(&server, &admin, "trips", false).status, 202);
     assert_eq!(
