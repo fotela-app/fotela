@@ -7,7 +7,7 @@
 //! The desk keeps what runs, how far it has come, and how the last job of
 //! each kind ended. What a job does is its own module's; the desk only
 //! knows that it runs. A change to what `serve` built at startup (a watched
-//! folder today) holds the desk too, for its whole length ([`Jobs::hold`]):
+//! folder, a new library) holds the desk too, for its whole length ([`Jobs::hold`]):
 //! it is refused while a job runs, and no job starts while it is made.
 
 use crate::serve::{App, Failure, blocking};

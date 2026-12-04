@@ -528,3 +528,259 @@ fn a_change_while_a_job_runs_is_409_naming_the_job_and_writes_nothing() {
     });
     assert_eq!(add(&server, &admin, &camera, false, PASSWORD).status, 201);
 }
+
+// ---- Libraries from the page ----------------------------------------------------------------
+
+/// The trash is emptied from the start, every fifth of a second, of whatever is in it.
+const EMPTYING: &str =
+    "durable=0,password_memory_kib=64,password_passes=1,trash_empty_first_ms=0,trash_empty_every_ms=200,trash_retention_s=0";
+
+fn create(server: &Server, cookie: &str, body: Value) -> Reply {
+    server.post("/api/admin/libraries", &body.to_string(), &[("Cookie", cookie)])
+}
+
+fn slugs(server: &Server, cookie: &str) -> Vec<String> {
+    let listed = get(server, "/api/v1/libraries", cookie);
+    let list = listed.as_array().or_else(|| listed["libraries"].as_array()).unwrap();
+    list.iter().map(|l| l["slug"].as_str().unwrap().to_owned()).collect()
+}
+
+fn ids_on(server: &Server, slug: &str, what: &str, cookie: &str) -> Vec<String> {
+    let page = get(server, &format!("/api/v1/libraries/{slug}/{what}?limit=500"), cookie);
+    (page["items"].as_array().unwrap().iter())
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn op(name: &str, args: Value, n: u32) -> String {
+    json!({ "op_id": format!("01JDXM{n:020}"), "op": name, "args": args }).to_string()
+}
+
+#[test]
+fn a_library_created_from_the_page_is_at_once_listed_uploaded_to_and_emptied_of_expired_trash_and_granted_to_nobody() {
+    const MEMBER_PASSWORD: &str = "battery staple";
+    let cli = Cli::new();
+    let server = Server::start_plain_args(&cli, &["--empty-trash"], &[("FOTELA_DEBUG_TUNING", OsStr::new(EMPTYING))]).0;
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    let person = json!({ "login": "ben", "name": "Ben", "role": "member", "password": MEMBER_PASSWORD });
+    assert_eq!(
+        server
+            .post("/api/accounts", &person.to_string(), &[("Cookie", &admin)])
+            .status,
+        201
+    );
+    let member = server.login("ben", MEMBER_PASSWORD);
+
+    let made = create(&server, &admin, json!({ "slug": "trips", "name": "Trips" }));
+    assert_eq!(made.status, 201, "{}", text(&made));
+    assert_eq!(made.header("cache-control"), Some("no-store"));
+    let doc = made.json();
+    assert_eq!((doc["slug"].as_str(), doc["name"].as_str()), (Some("trips"), Some("Trips")));
+    assert!(doc.get("external_root").is_none(), "{doc}");
+    assert!(cli.data().join("meta/trips/library.json").is_file());
+    assert!(slugs(&server, &admin).contains(&"trips".to_owned()));
+    // Granted to nobody: a member does not see it until given it.
+    assert!(!slugs(&server, &member).contains(&"trips".to_owned()));
+    let timeline = "/api/v1/libraries/trips/timeline";
+    assert_eq!(server.request(timeline, &[("Cookie", &member)]).status, 404);
+
+    let photo = fotela_media::testkit::photo_jpeg(
+        &fotela_media::testkit::JpegSpec {
+            date_time_original: Some("2023:04:05 06:07:08"),
+            payload: b"sent to the new library",
+            ..Default::default()
+        },
+        64,
+        32,
+    );
+    let sent = server.post_bytes(
+        "/api/v1/libraries/trips/uploads",
+        &photo,
+        &[("Cookie", &admin), ("Fotela-Name", "beach.jpg")],
+    );
+    assert_eq!(sent.status, 201, "{}", text(&sent));
+    assert_eq!(sent.header("fotela-outcome"), Some("imported"));
+    let ids = ids_on(&server, "trips", "timeline", &admin);
+    assert_eq!(ids.len(), 1);
+
+    // The guard knows it: a grant made now is honoured at once.
+    let ben = get(&server, "/api/accounts", &admin)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["login"] == "ben")
+        .unwrap()["account_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let grant = json!({ "grants": [{ "library": "trips", "level": "reader" }] });
+    let granted = server.post(&format!("/api/accounts/{ben}"), &grant.to_string(), &[("Cookie", &admin)]);
+    assert_eq!(granted.status, 200, "{}", text(&granted));
+    assert_eq!(ids_on(&server, "trips", "timeline", &member), ids);
+
+    // The emptying that began before the library existed empties it too.
+    let trash = op("asset.trash", json!({ "assets": [ids[0]] }), 1);
+    let trashed = server.post("/api/v1/libraries/trips/ops", &trash, &[("Cookie", &admin)]);
+    assert_eq!(trashed.status, 200, "{}", text(&trashed));
+    until("the trash of the new library to be emptied", || {
+        ids_on(&server, "trips", "trash", &admin).is_empty() && cli.files("meta/trips/trash").len() == 1
+    });
+    let originals: Vec<String> = (cli.files("originals/trips").into_iter())
+        .filter(|f| !f.starts_with(".staging"))
+        .collect();
+    assert!(originals.is_empty(), "{originals:?}");
+}
+
+#[test]
+fn a_library_created_from_the_page_is_in_the_next_backup() {
+    let Some(_) = restic() else { return };
+    let cli = Cli::new();
+    let server = start(&cli, &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    let cookie = [("Cookie", admin.as_str())];
+    let repo = folder_of(&cli, "repo");
+    let body = json!({ "dir": repo, "external": false, "password": PASSWORD });
+    assert_eq!(server.post("/api/backup/folder", &body.to_string(), &cookie).status, 200);
+
+    assert_eq!(create(&server, &admin, json!({ "slug": "trips" })).status, 201);
+    let photo = picture(7);
+    let sent = server.post_bytes(
+        "/api/v1/libraries/trips/uploads",
+        &photo,
+        &[("Cookie", &admin), ("Fotela-Name", "IMG_7.jpg")],
+    );
+    assert_eq!(sent.status, 201, "{}", text(&sent));
+    assert_eq!(server.post("/api/backup/start", "{}", &cookie).status, 202);
+    until("the backup to end", || {
+        get(&server, "/api/admin/jobs", &admin)["last"].get("backup").is_some()
+    });
+    let jobs = get(&server, "/api/admin/jobs", &admin);
+    assert_eq!(jobs["last"]["backup"]["ok"], true, "{jobs}");
+    drop(server);
+
+    let copy = cli.dir.path().join("copy");
+    let restored = cli.run(&[
+        "backup",
+        "restore",
+        "--from",
+        repo.to_str().unwrap(),
+        copy.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(restored.code, 0, "{}\n{}", restored.stdout, restored.stderr);
+    assert!(copy.join("meta/trips/library.json").is_file());
+    let mut found = Vec::new();
+    for entry in walk(&copy.join("originals/trips")) {
+        if std::fs::read(&entry).unwrap() == photo {
+            found.push(entry);
+        }
+    }
+    assert_eq!(found.len(), 1, "the photo uploaded to the new library is in the copy");
+}
+
+/// Every file below `dir`.
+fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
+#[test]
+fn an_external_library_needs_the_password_and_a_folder_and_backup_knows_it_at_once() {
+    let cli = Cli::new();
+    let server = start(&cli, &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    let shoebox = folder_of(&cli, "shoebox");
+    let external = |password: Option<&str>, dir: &std::path::Path| {
+        let mut body = json!({ "slug": "shoebox", "external_root": dir });
+        if let Some(password) = password {
+            body["password"] = password.into();
+        }
+        create(&server, &admin, body)
+    };
+    let nowhere = cli.dir.path().join("nowhere");
+    for (reply, expected) in [
+        (external(None, &shoebox), (400, "\"password\" is missing".to_owned())),
+        (
+            external(Some("not her password"), &shoebox),
+            (403, "the password is wrong".to_owned()),
+        ),
+        (
+            external(Some(PASSWORD), &nowhere),
+            (400, format!("{} is not a folder", nowhere.display())),
+        ),
+        (
+            external(Some(PASSWORD), &cli.data()),
+            (
+                400,
+                "the external folder and the data directory must not contain one another".to_owned(),
+            ),
+        ),
+        (
+            create(
+                &server,
+                &admin,
+                json!({ "slug": "shoebox", "external_root": "shoebox", "password": PASSWORD }),
+            ),
+            (400, "\"external_root\" must be an absolute path".to_owned()),
+        ),
+        (
+            create(&server, &admin, json!({ "slug": "Shoe Box" })),
+            (
+                400,
+                "\"Shoe Box\" is not a valid library name: use 1 to 32 of a-z, 0-9 and -".to_owned(),
+            ),
+        ),
+        (
+            create(&server, &admin, json!({ "slug": "family" })),
+            (400, "library \"family\" already exists".to_owned()),
+        ),
+        (
+            create(&server, &admin, json!({ "slug": "shoebox", "owner": "anna" })),
+            (400, "unknown key \"owner\"".to_owned()),
+        ),
+    ] {
+        assert_eq!((reply.status, error_of(&reply)), expected);
+    }
+    assert!(!cli.data().join("meta/shoebox").exists(), "nothing was created");
+    assert_eq!(slugs(&server, &admin), ["family"]);
+
+    let made = external(Some(PASSWORD), &shoebox);
+    assert_eq!(made.status, 201, "{}", text(&made));
+    assert_eq!(made.json()["external_root"], text_of(&shoebox));
+    assert!(!cli.data().join("originals/shoebox").exists());
+    assert_eq!(
+        get(&server, "/api/backup", &admin)["external_libraries"],
+        json!(["shoebox"]),
+        "the backup desk reads the one list"
+    );
+}
+
+#[test]
+fn without_an_account_or_under_no_login_an_external_library_cannot_be_created_but_a_library_can() {
+    for args in [vec![], vec!["--no-login"]] {
+        let cli = Cli::new();
+        if !args.is_empty() {
+            cli.run_with_input(&["account", "create", "anna", "--admin"], &format!("{PASSWORD}\n"))
+                .ok();
+        }
+        let shoebox = folder_of(&cli, "shoebox");
+        let server = start(&cli, &args);
+        let body = json!({ "slug": "shoebox", "external_root": shoebox, "password": PASSWORD });
+        let refused = create(&server, "", body);
+        assert_eq!(
+            (refused.status, error_of(&refused).as_str()),
+            (403, "log in to create an external library"),
+            "{args:?}"
+        );
+        assert!(!cli.data().join("meta/shoebox").exists(), "{args:?}");
+        assert_eq!(create(&server, "", json!({ "slug": "trips" })).status, 201, "{args:?}");
+    }
+}

@@ -165,10 +165,6 @@ impl App {
     /// the list last, so that whoever finds it in the list can read it and
     /// upload to it. `uploads`: the desk taken from the instance once it had
     /// created the library (`Instance::upload_desk`, in the same writer job).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "POST /api/admin/libraries (admin-console, group 3) calls it")
-    )]
     pub(crate) fn add_library(&self, doc: LibraryDoc, uploads: fotela_core::upload::Desk) {
         self.viewer.add_library(&doc);
         *self.uploads.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = uploads;
@@ -1137,6 +1133,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("POST", "/api/admin/watch", Administrator, post(crate::watched::add)),
         entry("POST", "/api/admin/watch/change", Administrator, post(crate::watched::change)),
         entry("POST", "/api/admin/watch/remove", Administrator, post(crate::watched::remove)),
+        entry("POST", "/api/admin/libraries", Administrator, post(crate::libraries::create)),
         entry("POST", "/api/setup", Nothing, post(login::setup)),
         entry("POST", "/api/account/password", Session, post(login::change_password)),
         entry("GET", "/api/accounts", Administrator, get(admin::list)),
@@ -2429,7 +2426,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 74 * 4 + 74 * 3);
+        assert_eq!(cases, 75 * 4 + 75 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2515,7 +2512,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (19, 2));
+        assert_eq!((changes, for_devices), (20, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2642,6 +2639,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 74);
+        assert_eq!(listed.len(), 75);
     }
 }

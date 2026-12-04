@@ -395,6 +395,15 @@ impl Server {
         self.change("POST", path, body, extra)
     }
 
+    /// POST bytes the way the page sends a file: its own Origin, the
+    /// X-Fotela-Request header, no content type; `extra` besides.
+    pub fn post_bytes(&self, path: &str, body: &[u8], extra: &[(&str, &str)]) -> Reply {
+        let origin = format!("http://{}", self.addr);
+        let mut headers = vec![("Origin", origin.as_str()), ("X-Fotela-Request", "1")];
+        headers.extend_from_slice(extra);
+        self.send("POST", path, &headers, Some(body))
+    }
+
     /// Like [`Server::post`], with any method: for asking what the guard does
     /// with PUT, DELETE, OPTIONS and the like.
     pub fn change(&self, method: &str, path: &str, body: &str, extra: &[(&str, &str)]) -> Reply {

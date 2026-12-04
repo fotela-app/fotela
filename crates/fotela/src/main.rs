@@ -13,6 +13,7 @@ mod devices;
 mod embedded;
 mod interface;
 mod interim;
+mod libraries;
 mod login;
 mod origin;
 mod range;
