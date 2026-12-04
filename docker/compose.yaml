@@ -1,0 +1,35 @@
+# fotela with Docker Compose. Before the first start, once:
+#
+#   docker compose run --rm fotela init /data
+#   docker compose run --rm fotela library create photos
+#   docker compose run --rm -it fotela account create <login> --admin
+#
+# then `docker compose up -d`, and open one of the names in `command:`.
+# Commands that change the data directory need fotela stopped first
+# (`docker compose stop`). More in docs/guides/installing.md.
+services:
+  fotela:
+    image: ghcr.io/fotela-app/fotela:latest
+    restart: unless-stopped
+    ports:
+      - "8470:8470"
+    volumes:
+      # A named volume. On Linux a folder works too (`/srv/photos:/data`, owned
+      # by uid 1000); with Docker on macOS or Windows a folder of the host is
+      # a FUSE mount, which fotela refuses for a data directory.
+      - fotela-data:/data
+      # A folder a phone syncs into, to import from (`fotela watch add /watch/phone --library photos`):
+      # - /path/to/phone-sync:/watch/phone
+    # Every name a browser or the phone app reaches fotela by, with the port
+    # it sees: fotela answers no other.
+    command:
+      - serve
+      - --listen
+      - 0.0.0.0:8470
+      - --origin
+      - http://localhost:8470
+      # - --origin
+      # - http://nas.local:8470
+
+volumes:
+  fotela-data:

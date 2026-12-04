@@ -7,7 +7,13 @@ account for each person, no third party in between.
 
 ## Where it stands
 
-fotela is early, with no release download yet: build it from source ([Try it](#try-it)).
+fotela is early, with no release download yet: build it from source ([Try it](#try-it)). Once there
+is a release, one command installs it and runs it in the background on Linux or macOS, and there is
+a Docker image ([Installing fotela](docs/guides/installing.md)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/fotela-app/fotela/main/install.sh | sh
+```
 
 | Working now | Still to come |
 |---|---|

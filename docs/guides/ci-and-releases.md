@@ -1,8 +1,8 @@
 ---
 title: CI and releases
 status: current
-last_reviewed: 2026-12-01
-applies_to: [.github/workflows/ci.yml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/package-release.sh, scripts/check-release.py]
+last_reviewed: 2026-12-03
+applies_to: [.github/workflows/ci.yml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/package-release.sh, scripts/check-release.py, docker/Dockerfile]
 ---
 
 # CI and releases
@@ -15,7 +15,7 @@ Locally only macOS (arm64) and Linux (arm64, in a container) have ever been buil
 
 **What CI does not prove.** CI has no HEIC decoder, so the HEIC tests there prove nothing. `#[cfg(windows)]` tests (`crates/fotela/tests/windows.rs`) run only on the Windows leg, since Windows code cannot be compiled on the Mac (the C dependencies need Microsoft's assembler), and `crates/fotela/tests/case.rs` only on Linux; design §25 says what they found. The lock file is opened for reading as well as appending because Windows refuses to lock a file opened only for appending. The NFS tests (`crates/fotela/tests/nfs.rs`) are not run by CI; `scripts/test-nfs.sh` runs them by hand on Linux.
 
-Releases are made by `.github/workflows/release.yml`: a tag `v<version>` equal to the `Cargo.toml` version builds the three archives on hosted runners (Linux on Ubuntu 22.04 for its glibc, macOS for 13.0 and later), checks each as shipped, runs the workspace tests with the shipped helpers (`FOTELA_TEST_*=works`), and makes a **draft** release with `SHA256SUMS`; run by hand, or by a pull request touching the packaging, it is a rehearsal that uploads nothing. macOS archives are ad-hoc signed only (no Developer ID yet); there is no Windows or macOS x86_64 archive yet, and no list of the Rust crates' licences inside the archive (OpenSpec `release-packaging`).
+Releases are made by `.github/workflows/release.yml`: a tag `v<version>` equal to the `Cargo.toml` version builds the three archives on hosted runners (Linux on Ubuntu 22.04 for its glibc, macOS for 13.0 and later), checks each as shipped, runs the workspace tests with the shipped helpers (`FOTELA_TEST_*=works`), and makes a **draft** release with `SHA256SUMS`. `check-release.py` also starts the unpacked fotela through a symbolic link, as `install.sh` installs it, and requires every helper to be the included one. The `image` job unpacks the two Linux archives onto `debian:trixie-slim` (`docker/Dockerfile`; nothing is compiled), checks the amd64 image as a person would run it (the helpers are the included ones, the page answers, `docker stop` ends it without SIGKILL), builds both platforms, and on a tag pushes `ghcr.io/fotela-app/fotela:<version>` and, unless it is a prerelease, `:latest` ([Installing fotela](installing.md)). Run by hand, or by a pull request touching the packaging, it is a rehearsal that uploads nothing. macOS archives are ad-hoc signed only (no Developer ID yet); there is no Windows or macOS x86_64 archive yet, and no list of the Rust crates' licences inside the archive (OpenSpec `release-packaging`).
 
 Locally, after a release build and the three helper scripts in [Running fotela](running-fotela.md):
 
