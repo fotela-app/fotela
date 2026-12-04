@@ -196,6 +196,51 @@ fn removing_a_folder_that_is_not_watched_is_refused() {
 }
 
 #[test]
+fn turning_the_switch_changes_only_the_switch_and_keeps_what_was_seen() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let dir = phone(&sb, "phone");
+    let other = inst.watch_add(&phone(&sb, "other"), "family", false).unwrap();
+    let folder = inst.watch_add(&dir, "family", false).unwrap();
+    let seen = fotela_index::WatchSeen {
+        size: 1,
+        modified_ns: 1,
+        outcome: "imported".into(),
+        reason: None,
+        content_hash: None,
+    };
+    inst.watch_remember(&folder.dir, &[("a.jpg".into(), seen)]).unwrap();
+
+    let on = inst.watch_change(&dir, true).unwrap();
+    assert_eq!(
+        on,
+        fotela_core::watch::WatchFolder {
+            delete_after_import: true,
+            ..folder.clone()
+        }
+    );
+    assert_eq!(inst.watch_folders().unwrap(), vec![other.clone(), on]);
+    assert_eq!(inst.watch_seen(&folder.dir).unwrap().len(), 1, "what was seen stays");
+    // By the name recorded, as the page sends it.
+    let off = inst.watch_change(&PathBuf::from(&folder.dir), false).unwrap();
+    assert_eq!(off, folder);
+    assert_eq!(inst.watch_folders().unwrap(), vec![other, folder]);
+}
+
+#[test]
+fn changing_a_folder_that_is_not_watched_is_refused_and_writes_nothing() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let watched = inst.watch_add(&phone(&sb, "phone"), "family", false).unwrap();
+    let before = fs::read(sb.data().join("watch.json")).unwrap();
+    let other = phone(&sb, "other");
+    let why = rejected(inst.watch_change(&other, true));
+    assert_eq!(why, format!("{} is not a watched folder", other.display()));
+    assert_eq!(inst.watch_folders().unwrap(), vec![watched]);
+    assert_eq!(fs::read(sb.data().join("watch.json")).unwrap(), before);
+}
+
+#[test]
 fn a_read_only_instance_can_list_but_not_change() {
     let sb = Sandbox::new();
     let dir = phone(&sb, "phone");
@@ -204,6 +249,7 @@ fn a_read_only_instance_can_list_but_not_change() {
     assert_eq!(ro.watch_folders().unwrap(), vec![added.clone()]);
     assert!(ro.watch_add(&phone(&sb, "phone2"), "family", false).is_err());
     assert!(ro.watch_remove(&dir).is_err());
+    assert!(ro.watch_change(&dir, true).is_err());
     assert_eq!(ro.watch_folders().unwrap(), vec![added]);
 }
 

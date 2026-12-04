@@ -15,6 +15,20 @@ struct WatchDoc {
     folders: Vec<WatchFolder>,
 }
 
+/// Where `dir` is among `folders`: by the name recorded, which touches no
+/// disk (a folder on a share that hangs is removed all the same), or else by
+/// where it leads.
+fn position(folders: &[WatchFolder], dir: &Path) -> Result<usize> {
+    let recorded = |d: &str| folders.iter().position(|f| f.dir == d);
+    dir.to_str()
+        .and_then(recorded)
+        .or_else(|| {
+            let canonical = std::fs::canonicalize(dir).ok()?;
+            recorded(canonical.to_str()?)
+        })
+        .ok_or_else(|| Error::Rejected(format!("{} is not a watched folder", dir.display())))
+}
+
 /// Whether one path equals, contains or lies inside the other.
 fn overlaps(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
@@ -93,19 +107,26 @@ impl Instance {
     pub fn watch_remove(&self, dir: &Path) -> Result<WatchFolder> {
         self.writable()?;
         let mut folders = self.watch_folders()?;
-        let canonical = std::fs::canonicalize(dir).ok().and_then(|p| p.to_str().map(str::to_owned));
-        let position = canonical
-            .and_then(|c| folders.iter().position(|f| f.dir == c))
-            .or_else(|| dir.to_str().and_then(|d| folders.iter().position(|f| f.dir == d)));
-        let Some(position) = position else {
-            return Err(Error::Rejected(format!("{} is not a watched folder", dir.display())));
-        };
-        let folder = folders.remove(position);
+        let folder = folders.remove(position(&folders, dir)?);
         self.write_watch_folders(folders)?;
         self.index().tx(|conn| -> Result<()> {
             fotela_index::forget_watch_dir(conn, &folder.dir)?;
             Ok(())
         })?;
+        Ok(folder)
+    }
+
+    /// Turn the delete switch of the watched folder `dir` on or off. Returns
+    /// the folder as recorded now. What the index remembers of it stays: a
+    /// file already dealt with is not read again, so turning the switch on
+    /// removes only files dealt with from then on.
+    pub fn watch_change(&self, dir: &Path, delete_after_import: bool) -> Result<WatchFolder> {
+        self.writable()?;
+        let mut folders = self.watch_folders()?;
+        let at = position(&folders, dir)?;
+        folders[at].delete_after_import = delete_after_import;
+        let folder = folders[at].clone();
+        self.write_watch_folders(folders)?;
         Ok(folder)
     }
 
