@@ -34,12 +34,12 @@ use axum::routing::{MethodRouter, delete, get, options, patch, post};
 use axum::{Extension, Json, RequestExt, Router};
 use fotela_core::upload::UploadId;
 use fotela_core::{Error, Instance, Shown, ThumbSize, Viewer, Writer, time_zone};
-use fotela_protocol::{AccountsDoc, LibraryId, Op};
+use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, Op};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -73,6 +73,43 @@ const PAGE_PATHS: [&str; 21] = [
 /// so it never has to be asked for twice.
 const IMMUTABLE: &str = "private, max-age=31536000, immutable";
 
+/// The libraries the server has: one list, which the guard, backup and the
+/// emptying of the trash read at each use, and which a library created while
+/// the server runs joins ([`App::add_library`]). A reader takes the list as it
+/// is now; a change replaces it whole. Sorted by slug, as the instance keeps it.
+#[derive(Clone)]
+pub(crate) struct Libraries(Arc<RwLock<Arc<Vec<LibraryDoc>>>>);
+
+impl Libraries {
+    pub(crate) fn new(mut list: Vec<LibraryDoc>) -> Self {
+        list.sort_by(|a, b| a.slug.cmp(&b.slug));
+        Libraries(Arc::new(RwLock::new(Arc::new(list))))
+    }
+
+    /// The list as it is now.
+    pub(crate) fn now(&self) -> Arc<Vec<LibraryDoc>> {
+        // A holder that panicked leaves a whole list: it is replaced in one assignment.
+        self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    pub(crate) fn find(&self, slug: &str) -> Option<LibraryDoc> {
+        self.now().iter().find(|l| l.slug.as_str() == slug).cloned()
+    }
+}
+
+/// What `serve` built at startup from the library list, `watch.json` or the
+/// address it listens on, and how each piece follows a change (OpenSpec
+/// `admin-console`, task 1.1; `docs/architecture/serve.md`):
+///
+/// - the library list: [`App::libraries`], one cell that [`Auth`], the
+///   backup desk and the trash emptying read at each use; the viewer's own
+///   list and stores ([`Viewer::add_library`]); the upload desk
+///   ([`App::uploads`], replaced whole). [`App::add_library`] updates all of
+///   them, in that order.
+/// - `watch.json`: the watcher ([`App::watch`]).
+/// - the address: `hosts`, `origins`, `host_refusal`, `trusted_proxies`, the
+///   session cookie's name ([`Auth::cookie_name`]) and the listener. These do
+///   not change yet.
 pub(crate) struct App {
     pub(crate) viewer: Viewer,
     /// The one thread that records operations.
@@ -94,8 +131,11 @@ pub(crate) struct App {
     pub(crate) auth: Auth,
     /// Logging in: the throttle, the hashing permits.
     pub(crate) login: Login,
-    /// Uploads in progress: the guard finds who created one.
-    pub(crate) uploads: fotela_core::upload::Desk,
+    /// Uploads in progress: the guard finds who created one. Replaced whole
+    /// when a library is added; read through [`App::uploads`].
+    uploads: RwLock<fotela_core::upload::Desk>,
+    /// The libraries, for everything that reads the list.
+    pub(crate) libraries: Libraries,
     /// The backup that is running, and the last one.
     pub(crate) backup: Arc<crate::backup::BackupDesk>,
     /// The uploads being received now.
@@ -104,6 +144,34 @@ pub(crate) struct App {
     routes: Vec<Route>,
     /// The identity of what the thumbnails and the feed are made of; read once at start, as it may run decoders.
     pub(crate) feed_view: String,
+}
+
+impl App {
+    /// The upload desk as it is now.
+    pub(crate) fn uploads(&self) -> fotela_core::upload::Desk {
+        self.uploads.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Make a library the writer has just created known to everything that
+    /// reads the library list: the viewer first, then the upload desk, and
+    /// the list last, so that whoever finds it in the list can read it and
+    /// upload to it. `uploads`: the desk taken from the instance once it had
+    /// created the library (`Instance::upload_desk`, in the same writer job).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "POST /api/admin/libraries (admin-console, group 3) calls it")
+    )]
+    pub(crate) fn add_library(&self, doc: LibraryDoc, uploads: fotela_core::upload::Desk) {
+        self.viewer.add_library(&doc);
+        *self.uploads.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = uploads;
+        let mut list = self.libraries.0.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !list.iter().any(|l| l.library_id == doc.library_id) {
+            let mut next = (**list).clone();
+            next.push(doc);
+            next.sort_by(|a, b| a.slug.cmp(&b.slug));
+            *list = Arc::new(next);
+        }
+    }
 }
 
 /// A refused or failed request: `{"error": <sentence>, "code": <word>}`. Every error body the
@@ -863,7 +931,7 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>) -
         // Only its creator may touch an upload, so whoever asks is checked.
         let id = path_param(&mut request, "id").await.and_then(|id| UploadId::parse(&id));
         if let Some(id) = id {
-            let desk = app.uploads.clone();
+            let desk = app.uploads();
             let found = match tokio::task::spawn_blocking(move || desk.find(&id)).await {
                 Ok(found) => found?,
                 Err(_) => {
@@ -881,7 +949,7 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>) -
         library = match at {
             Where::Slug => path_param(&mut request, "slug")
                 .await
-                .and_then(|slug| app.auth.library(&slug).map(|l| l.library_id.clone())),
+                .and_then(|slug| app.auth.library(&slug).map(|l| l.library_id)),
             Where::Asset => match path_param(&mut request, "asset_id").await {
                 Some(asset_id) => blocking(app, move |v| v.library_of(&asset_id)).await?,
                 None => None,
@@ -1214,17 +1282,17 @@ pub struct Announcement {
 
 /// Empty the trash of every library after `first_ms`, then every `every_ms`,
 /// until the writer stops; a run that is refused is tried again next time. Each step is a writer job of its own, so requests
-/// and writes are answered in between.
+/// and writes are answered in between. The libraries are those of the list at the start of each round.
 fn empty_trash_every(
     writer: Writer,
     purging: Arc<tokio::sync::Mutex<()>>,
-    slugs: Vec<String>,
+    libraries: Libraries,
     (first_ms, every_ms, retention_s): (u64, u64, u64),
 ) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(first_ms)).await;
         loop {
-            for slug in &slugs {
+            for slug in libraries.now().iter().map(|l| l.slug.as_str()) {
                 // A backup that is running ends first: nothing may be purged under it.
                 let _purging = purging.lock().await;
                 match empty_one(&writer, slug, retention_s).await {
@@ -1298,8 +1366,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         backup_tool,
         backup_tool_dir,
     } = options;
-    let libraries = instance.libraries().to_vec();
-    let libraries_for_trash: Vec<String> = libraries.iter().map(|l| l.slug.to_string()).collect();
+    let libraries = Libraries::new(instance.libraries().to_vec());
     let session_idle_ms = instance.tuning().session_idle_ms;
     let sweep_every_ms = instance.tuning().upload_sweep_every_ms;
     let trash_timing = (
@@ -1311,7 +1378,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     let viewer = Viewer::beside(&instance).map_err(std::io::Error::other)?;
     let uploads = instance.upload_desk();
     let lease = instance.lease();
-    let (backup, backup_target) = crate::backup::BackupDesk::new(&instance, &libraries, backup_tool, backup_tool_dir);
+    let (backup, backup_target) = crate::backup::BackupDesk::new(&instance, libraries.clone(), backup_tool, backup_tool_dir);
     if let Some(target) = backup_target {
         crate::backup::look(backup.clone(), target);
     }
@@ -1375,9 +1442,10 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             origins: allowed,
             trusted_proxies,
             host_refusal,
-            auth: Auth::new(accounts, libraries, no_login, port, session_idle_ms),
+            auth: Auth::new(accounts, libraries.clone(), no_login, port, session_idle_ms),
             login,
-            uploads,
+            uploads: RwLock::new(uploads),
+            libraries,
             backup,
             receiving: upload::Receiving::new(),
             routes: routes(),
@@ -1388,7 +1456,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             empty_trash_every(
                 app.writer.clone(),
                 app.backup.purging.clone(),
-                libraries_for_trash,
+                app.libraries.clone(),
                 trash_timing,
             );
         }
@@ -1625,12 +1693,12 @@ pub(crate) mod tests {
                 .collect();
 
             let inst = Instance::open(&data, quick_env()).unwrap();
-            let libraries = inst.libraries().to_vec();
+            let libraries = Libraries::new(inst.libraries().to_vec());
             let viewer = Viewer::beside(&inst).unwrap();
             let first = |slug: &str| viewer.timeline(slug, false, None, 10).unwrap().items[0].id.clone();
             let (family, trips) = (first("family"), first("trips"));
             let uploads = inst.upload_desk();
-            let (backup, _) = crate::backup::BackupDesk::new(&inst, inst.libraries(), None, None);
+            let (backup, _) = crate::backup::BackupDesk::new(&inst, libraries.clone(), None, None);
             let writer = Writer::start(inst);
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_io()
@@ -1655,13 +1723,14 @@ pub(crate) mod tests {
                         accounts,
                         ..AccountsDoc::empty()
                     },
-                    libraries,
+                    libraries.clone(),
                     no_login,
                     port,
                     60_000,
                 ),
                 login: Login::new(&quick_env().tuning).unwrap(),
-                uploads,
+                uploads: RwLock::new(uploads),
+                libraries,
                 backup,
                 receiving: upload::Receiving::new(),
                 routes: routes(),
@@ -1834,6 +1903,93 @@ pub(crate) mod tests {
 
     fn not_found() -> serde_json::Value {
         serde_json::json!({ "error": "not found", "code": "not_found" })
+    }
+
+    #[test]
+    fn a_library_created_while_serving_is_read_listed_guarded_and_backed_up_once_added() {
+        let lib = Library::new(vec![
+            (1, Role::Administrator, vec![]),
+            member(2, &[("family", Level::Reader)]),
+        ]);
+        let pets_src = lib.dir.path().join("src-pets");
+        std::fs::create_dir_all(&pets_src).unwrap();
+        let spec = JpegSpec {
+            date_time_original: Some("2023:01:01 10:00:00"),
+            payload: b"pets",
+            ..Default::default()
+        };
+        std::fs::write(pets_src.join("cat.jpg"), photo_jpeg(&spec, 64, 32)).unwrap();
+        let shoebox = lib.dir.path().join("shoebox");
+        std::fs::create_dir_all(&shoebox).unwrap();
+        let (pets, external, uploads) = lib
+            .app
+            .writer
+            .run_mut(move |inst| {
+                let pets = inst.create_library("pets", None)?;
+                inst.import("pets", &pets_src)?;
+                let external = inst.create_external_library("shoebox", None, &shoebox)?;
+                Ok((pets, external, inst.upload_desk()))
+            })
+            .unwrap();
+        // The member is given the new library: the grant alone does not make it known.
+        let mut doc = (*lib.app.auth.accounts()).clone();
+        let account = doc
+            .accounts
+            .iter_mut()
+            .find(|a| a.account_id == AccountId::from_u128(2))
+            .unwrap();
+        account.grants.push(Grant {
+            library_id: pets.library_id.clone(),
+            level: Level::Writer,
+            extra: BTreeMap::new(),
+        });
+        lib.app.auth.replace(doc);
+        let (admin, member) = (lib.session(1), lib.session(2));
+        let slugs = |token: &str| -> Vec<String> {
+            let (status, list) = lib.get("/api/v1/libraries", token);
+            assert_eq!(status, 200);
+            let listed = list["libraries"].as_array().unwrap().iter();
+            listed.map(|l| l["slug"].as_str().unwrap().to_owned()).collect()
+        };
+
+        assert_eq!(lib.get("/api/v1/libraries/pets/timeline", &member), (404, not_found()));
+        assert_eq!(slugs(&member), ["family"]);
+        assert_eq!(lib.get("/api/backup", &admin).1["external_libraries"], serde_json::json!([]));
+
+        lib.app.add_library(pets, uploads.clone());
+        lib.app.add_library(external, uploads);
+
+        assert_eq!(slugs(&member), ["family", "pets"]);
+        assert_eq!(slugs(&admin), ["family", "pets", "shoebox", "trips"]);
+        let (status, page) = lib.get("/api/v1/libraries/pets/timeline", &member);
+        assert_eq!(status, 200, "{page}");
+        let id = page["items"][0]["id"].as_str().unwrap().to_owned();
+        let (status, thumb) = lib.send("GET", &format!("/t/{id}/256"), &member, None);
+        assert_eq!((status, &thumb[..2]), (200, &[0xFF, 0xD8][..]), "a JPEG thumbnail");
+        let (status, head, _) = lib.send_lines("GET", &format!("/o/{id}"), &[&lib.cookie(2)], None);
+        assert_eq!(status, 200);
+        let hash = head
+            .lines()
+            .find_map(|l| l.strip_prefix("etag: "))
+            .expect("an ETag")
+            .trim_matches('"')
+            .to_owned();
+        let body = serde_json::json!({ "hashes": [hash] }).to_string();
+        let (status, has) = lib.send("POST", "/api/v1/libraries/pets/has", &member, Some(&body));
+        let has: serde_json::Value = serde_json::from_slice(&has).unwrap();
+        assert_eq!((status, &has["missing"]), (200, &serde_json::json!([])), "{has}");
+        let (_, listed) = lib.get("/api/v1/libraries", &member);
+        let shown = listed["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["slug"] == "pets")
+            .unwrap();
+        assert_eq!(shown["uploads"], true, "the upload desk knows it: {shown}");
+        assert_eq!(
+            lib.get("/api/backup", &admin).1["external_libraries"],
+            serde_json::json!(["shoebox"])
+        );
     }
 
     #[test]

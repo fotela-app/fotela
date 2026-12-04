@@ -196,7 +196,7 @@ async fn sync_writer(writer: &mut Option<Box<dyn UploadWrite>>) -> Result<u64, S
 }
 
 async fn record(app: &App, id: &UploadId, lib: &LibraryId, state: &UploadState) -> Result<(), String> {
-    let desk = app.uploads.clone();
+    let desk = app.uploads();
     let (lib, id, state) = (lib.clone(), id.clone(), state.clone());
     match tokio::task::spawn_blocking(move || desk.put_state(&lib, &id, &state)).await {
         Ok(Ok(())) => {
@@ -734,7 +734,7 @@ async fn create_inner(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, Failure> {
-    let doc = match app.uploads.library(&slug) {
+    let doc = match app.uploads().library(&slug) {
         Ok(Some(doc)) => doc,
         Ok(None) => return Err(Failure(StatusCode::NOT_FOUND, "not found".into())),
         Err(Error::Rejected(message)) => return Err(bad(message)),
@@ -759,7 +759,7 @@ async fn create_inner(
             format!("an upload can be at most {UPLOAD_LIMIT} bytes").into(),
         ));
     }
-    if let Some(free) = app.uploads.free_space(&doc.library_id)?
+    if let Some(free) = app.uploads().free_space(&doc.library_id)?
         && whole.unwrap_or(length) > free
     {
         return Err(Failure(
@@ -821,7 +821,7 @@ async fn create_inner(
         complete: false,
         hash: None,
     };
-    let desk = app.uploads.clone();
+    let desk = app.uploads();
     let lib = doc.library_id.clone();
     let (made_lib, made_id, made_state) = (lib.clone(), id.clone(), state.clone());
     let writer = tokio::task::spawn_blocking(move || {
@@ -887,7 +887,7 @@ fn upload_id(raw: &str) -> Result<UploadId, Failure> {
 
 /// The upload and its library, once nothing is receiving into it.
 async fn find(app: &Arc<App>, id: &UploadId) -> Result<(LibraryId, UploadState), Failure> {
-    let desk = app.uploads.clone();
+    let desk = app.uploads();
     let id = id.clone();
     tokio::task::spawn_blocking(move || desk.find(&id))
         .await
@@ -979,7 +979,7 @@ async fn append_inner(
     if state.length.is_some_and(|whole| state.offset.saturating_add(length) > whole) {
         return Err(bad("the patch goes past the upload's length"));
     }
-    if let Some(free) = app.uploads.free_space(&lib)?
+    if let Some(free) = app.uploads().free_space(&lib)?
         && length > free
     {
         return Err(Failure(
@@ -987,7 +987,7 @@ async fn append_inner(
             "the server has not room for this file".into(),
         ));
     }
-    let desk = app.uploads.clone();
+    let desk = app.uploads();
     let (open_lib, open_id, start) = (lib.clone(), id.clone(), state.offset);
     let writer = tokio::task::spawn_blocking(move || desk.open_append(&open_lib, &open_id, start))
         .await
@@ -1025,7 +1025,7 @@ pub(crate) async fn cancel(State(app): State<Arc<App>>, Path(id): Path<String>) 
         let id = upload_id(&id)?;
         app.receiving.stop(&id).await;
         let (lib, _) = find(&app, &id).await?;
-        let desk = app.uploads.clone();
+        let desk = app.uploads();
         let removed = id.clone();
         tokio::task::spawn_blocking(move || desk.remove(&lib, &removed))
             .await

@@ -17,6 +17,18 @@ A thumbnail embeds the RGB ICC profile of its picture byte for byte; pixel value
 
 **Albums shown outside their library** (`share-albums`; rules in [accounts](accounts.md)). `Needs::Shown(Where)` is a route need printed as "reader or shown": it admits what `Reader` admits, and also a member with no level on the library when the album or asset the request names is shown to that account. `Where::Album` names the library of the album in the `album_id` path parameter (`Viewer::album_library`). `Decision::AllowShown` is what `auth::decide` answers in that one case; `decide` takes a `shown` flag, and the flag admits nothing on a `Reader` or `Writer` route. `admit` puts an `Access` (`Library` or `Shown`) in the request's extensions beside the identity. A handler may read it to shape its answer (the asset's detail through an album names that album only, and the favourites are false), and never to decide who may ask. **The guard queries the index for this (`Viewer::is_shown`) only for a member account with no grant on the library, on a `Shown` route**: administrators, accounts with a grant, and every other route cost no extra query. `/t/{asset_id}/{edge}`, `/o/{asset_id}`, `GET /api/v1/assets/{asset_id}`, `GET /api/v1/albums/{album_id}` and `GET /api/v1/albums/{album_id}/assets` are `Shown`; `GET /api/v1/shared` and `GET /api/v1/people` need a session. The page has three more addresses, `/shared`, `/shared/{album_id}` and `/shared/{album_id}/{asset_id}` (so 21 in all). The live write route refuses an `album.grant` that names no enabled account (400 `no such account`).
 
+**What `serve` builds at startup, and how each piece follows a change** (OpenSpec `admin-console`). `serve` opens the data directory once and builds the rest from it. The pieces that come from the library list, `watch.json` or the address are these (the doc comment of `App` in `serve.rs` keeps the same list):
+
+| Piece | Comes from | While `serve` runs |
+|---|---|---|
+| `App::libraries` (`serve::Libraries`): one list, read at each use by the guard (`Auth::library`, `Auth::libraries`), by `GET /api/backup` for `external_libraries`, and by the trash emptying at the start of each round | the library list | A library joins it through `App::add_library` |
+| The viewer's list and stores (`Viewer::add_library`, `Stores::open_library`) | the library list | `App::add_library` |
+| The upload desk (`App::uploads`, `fotela_core::upload::Desk`, with its staging folders) | the library list | Replaced whole by `App::add_library` with the desk the instance hands out after creating the library |
+| The watcher (`App::watch`) | `watch.json` | Read once |
+| `hosts`, `origins`, `host_refusal`, `trusted_proxies`, the session cookie's name (`fotela_session_<port>`), the listener | the address and `--origin`, `--trust-proxy` | Fixed |
+
+`App::add_library` updates the viewer first, then the upload desk, and the list last, so that a request that finds the library in the list can read it and upload to it. The library itself is created on the writer thread through `Writer::run_mut` (§22), in the same job that takes the new upload desk. No route creates a library yet.
+
 ## 16. The timeline, thumbnails and originals (the first slice of P1)
 
 This section began as the first slice of P1, built on 2026-11-25: a read-only subset of the P1 rows in §10 that touches nothing in §11. Later changes made `serve` the writer (§22) and added accounts (§27), listening beyond this computer (§28), uploads (§30), the version 1 interface (§31) and the page (§32). What follows is the reading side as it is now.

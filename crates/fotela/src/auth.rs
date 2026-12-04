@@ -9,6 +9,7 @@
 //! page, and a device token in `Authorization: Bearer` ([`Auth::carried`],
 //! [`Auth::device`]). A token is never [`Identity::Open`].
 
+use crate::serve::Libraries;
 use crate::session::Sessions;
 use axum::http::HeaderMap;
 use axum::http::header;
@@ -254,7 +255,8 @@ pub struct Auth {
     sessions: Sessions,
     no_login: bool,
     cookie_name: String,
-    libraries: Vec<LibraryDoc>,
+    /// The server's one list, shared with the rest of it: a library created while it runs is here.
+    libraries: Libraries,
     start: Instant,
     /// Unix seconds of each device's last use since the server started; in memory only.
     last_used: Mutex<HashMap<DeviceId, i64>>,
@@ -263,7 +265,7 @@ pub struct Auth {
 impl Auth {
     /// `port`: the port the server listens on; the cookie is named after it,
     /// so that two servers on one machine do not share sessions.
-    pub fn new(accounts: AccountsDoc, libraries: Vec<LibraryDoc>, no_login: bool, port: u16, session_idle_ms: u64) -> Self {
+    pub fn new(accounts: AccountsDoc, libraries: Libraries, no_login: bool, port: u16, session_idle_ms: u64) -> Self {
         Auth {
             accounts: RwLock::new(Arc::new(accounts)),
             sessions: Sessions::new(session_idle_ms),
@@ -302,12 +304,13 @@ impl Auth {
         &self.cookie_name
     }
 
-    pub fn libraries(&self) -> &[LibraryDoc] {
-        &self.libraries
+    /// The libraries as they are now.
+    pub fn libraries(&self) -> Arc<Vec<LibraryDoc>> {
+        self.libraries.now()
     }
 
-    pub fn library(&self, slug: &str) -> Option<&LibraryDoc> {
-        self.libraries().iter().find(|l| l.slug.as_str() == slug)
+    pub fn library(&self, slug: &str) -> Option<LibraryDoc> {
+        self.libraries.find(slug)
     }
 
     /// The session token a request carries: the value of the cookie named `cookie_name()`.
@@ -457,7 +460,7 @@ mod tests {
     fn auth(accounts: Vec<Account>, no_login: bool) -> Auth {
         Auth::new(
             doc(accounts),
-            vec![library(1, "family"), library(2, "trips")],
+            Libraries::new(vec![library(1, "family"), library(2, "trips")]),
             no_login,
             PORT,
             IDLE,
@@ -1066,7 +1069,7 @@ mod tests {
     #[test]
     fn a_library_is_found_by_its_slug() {
         let auth = auth(vec![], false);
-        assert_eq!(auth.library("trips").map(|l| l.library_id.clone()), Some(library_id(2)));
+        assert_eq!(auth.library("trips").map(|l| l.library_id), Some(library_id(2)));
         assert!(auth.library("nowhere").is_none());
     }
 }

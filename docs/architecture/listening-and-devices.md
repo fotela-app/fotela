@@ -1,7 +1,7 @@
 ---
 title: Listening beyond this computer, and device tokens
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-04
 applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/throttle.rs]
 ---
 

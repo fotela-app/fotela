@@ -11,7 +11,7 @@
 use crate::auth::Identity;
 use crate::interim::Peer;
 use crate::login::{Attempt, attempt, bad_request, busy, client_addr, too_many};
-use crate::serve::{App, Failure, Message, code, fail_stop, only_keys};
+use crate::serve::{App, Failure, Libraries, Message, code, fail_stop, only_keys};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::backup::{Progress, Report, Step, Target, View};
 use fotela_core::{Error, Instance, Writer};
-use fotela_protocol::{BackupDoc, InstanceId, LibraryDoc, Timestamp};
+use fotela_protocol::{BackupDoc, InstanceId, Timestamp};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -70,8 +70,8 @@ pub(crate) struct BackupDesk {
     tool: Option<String>,
     /// Where restic is looked for, when not beside the executable.
     pub(crate) tool_dir: Option<PathBuf>,
-    /// Slugs of the external libraries.
-    external: Vec<String>,
+    /// The server's libraries, for the slugs of the external ones.
+    libraries: Libraries,
     /// For the tags of a backup.
     instance: InstanceId,
     stop: Arc<AtomicBool>,
@@ -99,7 +99,7 @@ impl BackupDesk {
     /// Reads `backup.json` only; what the folder holds is looked at by [`look`].
     pub(crate) fn new(
         instance: &Instance,
-        libraries: &[LibraryDoc],
+        libraries: Libraries,
         tool: Option<String>,
         tool_dir: Option<PathBuf>,
     ) -> (Arc<BackupDesk>, Option<Target>) {
@@ -124,11 +124,7 @@ impl BackupDesk {
             purging: Arc::default(),
             tool,
             tool_dir,
-            external: libraries
-                .iter()
-                .filter(|l| l.external_root.is_some())
-                .map(|l| l.slug.to_string())
-                .collect(),
+            libraries,
             instance: instance.backup_instance(),
             stop: Arc::default(),
         };
@@ -141,11 +137,15 @@ impl BackupDesk {
 
     /// What `GET /api/backup` answers. `settable`: whether whoever asks could set the folder.
     pub(crate) fn answer(&self, settable: bool) -> serde_json::Value {
+        let external: Vec<String> = (self.libraries.now().iter())
+            .filter(|l| l.external_root.is_some())
+            .map(|l| l.slug.to_string())
+            .collect();
         let now = self.now();
         let mut out = serde_json::json!({
             "supported": self.tool.is_some(),
             "settable": settable && self.tool.is_some(),
-            "external_libraries": self.external,
+            "external_libraries": external,
         });
         if let Some(view) = &now.view {
             out["dir"] = view.dir.as_str().into();
