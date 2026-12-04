@@ -110,8 +110,10 @@ impl Libraries {
 ///   too and reads it again on [`WatchHandle::reload`](fotela_core::watch::run::WatchHandle::reload),
 ///   sent once a route of `watched.rs` has changed it.
 /// - the address: [`App::reach`] (the `Host` and `Origin` values answered,
-///   the proxies believed, the session cookie's name), replaced whole by a
-///   listening change, and the listener.
+///   the proxies believed, a change that waits to be kept), replaced whole
+///   by a listening change, its keeping and its going back; and the
+///   listeners ([`App::listeners`]). The session cookie's name is the port
+///   each request came to.
 pub(crate) struct App {
     pub(crate) viewer: Viewer,
     /// The one thread that records operations.

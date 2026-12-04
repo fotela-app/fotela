@@ -423,7 +423,8 @@ fn waiting(pending: &Pending) -> Failure {
 /// A setting given on the command line is not changed here (409), nor while
 /// another change waits (409). 200 `{"origin", "listen", "origins",
 /// "trust_proxy", "keep_within_s"}`: `origin` is where the page goes now. A
-/// session lasts unless the port changed: the cookie's name follows it.
+/// session lasts unless the port changed: the cookie's name follows the port
+/// each request came to.
 pub(crate) async fn change(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,

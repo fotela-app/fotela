@@ -24,7 +24,7 @@ OpenSpec change `serve-write-ops`. Everything a person decides (tags, albums, fa
 9. `watch.json` (§26.1), through `Instance::watch_add`, `watch_change` and `watch_remove` inside a `Writer::run` closure, from an administrator's routes under `/api/admin/watch` (OpenSpec `admin-console`, U1 (a)); the watcher then reads it again;
 10. a new library (§24): its `meta/<slug>/`, its `originals/<slug>/` with the staging folder unless it is external, and its index rows, through `Instance::create_library` or `create_external_library` inside a `Writer::run_mut` closure, from an administrator's `POST /api/admin/libraries` (U1 (b)); the same closure makes it known to the viewer, the upload desk and the library list (`App::add_library`);
 11. an external library's sidecars, index rows, `.importing` marker and the `tag.add`/`tag.remove` of "original missing" (§24.2), through the stepped scan, each step in a `Writer::run` closure of its own, from an administrator's `POST /api/admin/libraries/{slug}/scan` (U1 (c), §24.6); the folder itself is only read, off the writer thread;
-12. the `[serve]` table of `config.toml` (§28.9), written whole through `Instance::save_serve_settings` inside a `Writer::run` closure, from an administrator's `POST /api/admin/listen` with the password again (U1 (d)), holding the job desk, once the new address is bound.
+12. the `[serve]` table of `config.toml` (§28.9), written whole through `Instance::save_serve_settings` inside a `Writer::run` closure, from an administrator's `POST /api/admin/listen` with the password again (U1 (d)) once it is kept from the new address with `POST /api/admin/listen/confirm`; a change not kept writes nothing.
 
 No handler touches the index or the journal itself.
 
