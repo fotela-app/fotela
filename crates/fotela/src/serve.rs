@@ -106,7 +106,8 @@ impl Libraries {
 ///   list and stores ([`Viewer::add_library`]); the upload desk
 ///   ([`App::uploads`], replaced whole). [`App::add_library`] updates all of
 ///   them, in that order.
-/// - `watch.json`: the watcher ([`App::watch`]).
+/// - `watch.json`: the watcher ([`App::watch`]), which runs with no folder
+///   too and reads it again on [`WatchHandle::reload`](fotela_core::watch::run::WatchHandle::reload).
 /// - the address: `hosts`, `origins`, `host_refusal`, `trusted_proxies`, the
 ///   session cookie's name ([`Auth::cookie_name`]) and the listener. These do
 ///   not change yet.
@@ -114,8 +115,9 @@ pub(crate) struct App {
     pub(crate) viewer: Viewer,
     /// The one thread that records operations.
     pub(crate) writer: Writer,
-    /// Imports from the watched folders, if any are configured; it lives as long as the server.
-    watch: Option<fotela_core::watch::run::WatchHandle>,
+    /// Imports from the watched folders; it runs with none as well, lives as
+    /// long as the server, and reads `watch.json` again on `reload`.
+    pub(crate) watch: fotela_core::watch::run::WatchHandle,
     /// Decoding a photo takes a core and tens of megabytes; a grid asks for
     /// dozens at once.
     decoders: Semaphore,
@@ -387,7 +389,7 @@ async fn favicon() -> Response {
 }
 
 async fn watch(State(app): State<Arc<App>>) -> Response {
-    let folders = app.watch.as_ref().map(|w| w.status()).unwrap_or_default();
+    let folders = app.watch.status();
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({ "folders": folders })),
@@ -1751,10 +1753,11 @@ pub(crate) mod tests {
                 .block_on(tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
                 .unwrap();
             let port = listener.local_addr().unwrap().port();
+            let watch = fotela_core::watch::run::WatchHandle::start(writer.clone()).unwrap();
             let app = Arc::new(App {
                 viewer,
                 writer,
-                watch: None,
+                watch,
                 decoders: Semaphore::new(2),
                 hosts: vec![format!("127.0.0.1:{port}")],
                 origins: vec![format!("http://127.0.0.1:{port}")],

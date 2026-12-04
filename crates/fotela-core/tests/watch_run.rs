@@ -69,17 +69,115 @@ fn wait_for_quiet(handle: &WatchHandle) {
 fn start(sb: &Sandbox, n: u128) -> (Writer, WatchHandle, PathBuf) {
     let (inst, phone) = open(sb, n, true);
     let writer = Writer::start(inst);
-    let handle = WatchHandle::start(writer.clone()).unwrap().expect("a folder is watched");
+    let handle = WatchHandle::start(writer.clone()).unwrap();
+    assert_eq!(handle.folders(), 1);
     (writer, handle, phone)
 }
 
+/// The status of the folder `dir`, if it is watched.
+fn status_of(handle: &WatchHandle, dir: &Path) -> Option<FolderStatus> {
+    handle.status().into_iter().find(|s| Path::new(&s.dir) == dir)
+}
+
 #[test]
-fn starting_with_no_watched_folder_starts_nothing() {
+fn with_no_watched_folder_the_watcher_runs_and_takes_one_added_on_reload() {
     let sb = Sandbox::new();
-    let (inst, _) = open(&sb, 1, false);
+    let (inst, phone) = open(&sb, 1, false);
     let writer = Writer::start(inst);
-    assert!(WatchHandle::start(writer.clone()).unwrap().is_none());
-    assert!(run_once(&writer).unwrap().is_empty());
+    let handle = WatchHandle::start(writer.clone()).unwrap();
+    assert_eq!(handle.folders(), 0);
+    assert!(handle.status().is_empty());
+    put(&phone, "a.jpg", &photo(1));
+    put(&phone, "b.jpg", &photo(2));
+    let dir = phone.clone();
+    writer
+        .run(move |inst| inst.watch_add(&dir, "family", false).map(drop))
+        .unwrap();
+    assert!(handle.reload());
+    wait_for_assets(&sb, &handle, 2);
+    assert_eq!(handle.folders(), 1);
+    wait_until(
+        "the status to count them",
+        || status_of(&handle, &phone).is_some_and(|s| s.imported == 2 && s.notifications.is_some()),
+        || format!("{:?}", handle.status()),
+    );
+}
+
+#[test]
+fn a_folder_removed_and_reloaded_is_no_longer_imported_from_and_the_one_that_stays_keeps_what_it_knew() {
+    let sb = Sandbox::new();
+    let (inst, phone) = open(&sb, 50, true);
+    let camera = sb.dir.path().join("camera");
+    fs::create_dir_all(&camera).unwrap();
+    let camera = camera.canonicalize().unwrap();
+    inst.watch_add(&camera, "family", false).unwrap();
+    put(&phone, "a.jpg", &photo(1));
+    put(&camera, "b.jpg", &photo(2));
+    let writer = Writer::start(inst);
+    let handle = WatchHandle::start(writer.clone()).unwrap();
+    assert_eq!(handle.folders(), 2);
+    wait_for_assets(&sb, &handle, 2);
+    let counted = |dir: &Path| status_of(&handle, dir).is_some_and(|s| s.imported == 1 && s.waiting == 0);
+    wait_until(
+        "both folders gone through",
+        || counted(&phone) && counted(&camera),
+        || format!("{:?}", handle.status()),
+    );
+    let before = status_of(&handle, &phone).unwrap();
+
+    let dir = camera.clone();
+    writer.run(move |inst| inst.watch_remove(&dir).map(drop)).unwrap();
+    assert!(handle.reload());
+    wait_until(
+        "the camera to leave",
+        || handle.folders() == 1,
+        || format!("{:?}", handle.status()),
+    );
+    put(&camera, "c.jpg", &photo(3));
+    put(&phone, "d.jpg", &photo(4));
+    wait_for_assets(&sb, &handle, 3);
+    // A pass that found nothing waiting has listed the folders since c.jpg was written.
+    wait_for_quiet(&handle);
+    assert_eq!(sb.sidecars().len(), 3, "nothing is imported from the folder that left");
+    let after = status_of(&handle, &phone).unwrap();
+    assert_eq!((after.imported, after.duplicates), (2, 0), "{after:?}");
+    assert_eq!(after.notifications, before.notifications, "not asked again");
+    assert!(status_of(&handle, &camera).is_none());
+    assert!(!writer.stopped());
+}
+
+#[test]
+fn a_reload_that_cannot_read_watch_json_says_why_and_the_folders_and_the_writer_go_on() {
+    let sb = Sandbox::new();
+    let (writer, handle, phone) = start(&sb, 51);
+    wait_for_quiet(&handle);
+    let doc = sb.data().join("watch.json");
+    let kept = fs::read(&doc).unwrap();
+    fs::write(&doc, b"{ not json").unwrap();
+    assert!(handle.reload());
+    let said = |handle: &WatchHandle| {
+        handle.status()[0]
+            .problem
+            .as_deref()
+            .is_some_and(|p| p.starts_with("the watched folders could not be read again: watch.json cannot be read"))
+    };
+    wait_until(
+        "the reason in the status",
+        || said(&handle),
+        || format!("{:?}", handle.status()),
+    );
+    assert!(!writer.stopped(), "a damaged watch.json does not stop the writer");
+    put(&phone, "a.jpg", &photo(1));
+    wait_for_assets(&sb, &handle, 1);
+
+    fs::write(&doc, kept).unwrap();
+    assert!(handle.reload());
+    wait_until(
+        "the reason to go",
+        || handle.status()[0].problem.is_none(),
+        || format!("{:?}", handle.status()),
+    );
+    assert_eq!(handle.folders(), 1);
 }
 
 #[test]
@@ -90,7 +188,7 @@ fn files_already_in_the_folder_are_imported_after_start() {
         put(&phone, &format!("IMG_{n}.jpg"), &photo(n));
     }
     let writer = Writer::start(inst);
-    let handle = WatchHandle::start(writer.clone()).unwrap().unwrap();
+    let handle = WatchHandle::start(writer.clone()).unwrap();
     assert_eq!(handle.folders(), 1);
     wait_for_assets(&sb, &handle, 6);
     wait_until(
@@ -152,7 +250,7 @@ fn nothing_is_imported_twice_across_a_restart() {
 
     let (inst, _) = open(&sb, 6, false);
     let writer = Writer::start(inst);
-    let handle = WatchHandle::start(writer.clone()).unwrap().unwrap();
+    let handle = WatchHandle::start(writer.clone()).unwrap();
     wait_for_quiet(&handle);
     assert_eq!(sb.sidecars(), before);
     assert_eq!(handle.status()[0].imported, 2);

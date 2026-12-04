@@ -24,7 +24,7 @@ A thumbnail embeds the RGB ICC profile of its picture byte for byte; pixel value
 | `App::libraries` (`serve::Libraries`): one list, read at each use by the guard (`Auth::library`, `Auth::libraries`), by `GET /api/backup` for `external_libraries`, and by the trash emptying at the start of each round | the library list | A library joins it through `App::add_library` |
 | The viewer's list and stores (`Viewer::add_library`, `Stores::open_library`) | the library list | `App::add_library` |
 | The upload desk (`App::uploads`, `fotela_core::upload::Desk`, with its staging folders) | the library list | Replaced whole by `App::add_library` with the desk the instance hands out after creating the library |
-| The watcher (`App::watch`) | `watch.json` | Read once |
+| The watcher (`App::watch`) | `watch.json` | Runs with no folder as well; `WatchHandle::reload` reads `watch.json` again ([watched folders](watched-folders.md), §26.4). Nothing calls it yet |
 | `hosts`, `origins`, `host_refusal`, `trusted_proxies`, the session cookie's name (`fotela_session_<port>`), the listener | the address and `--origin`, `--trust-proxy` | Fixed |
 
 `App::add_library` updates the viewer first, then the upload desk, and the list last, so that a request that finds the library in the list can read it and upload to it. The library itself is created on the writer thread through `Writer::run_mut` (§22), in the same job that takes the new upload desk. No route creates a library yet.

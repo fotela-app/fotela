@@ -109,6 +109,14 @@ fn watch_run_once_with_no_folder_exits_2() {
 }
 
 #[test]
+fn watch_run_with_no_folder_exits_2_rather_than_waiting() {
+    let cli = Cli::new();
+    let run = watch_run(&cli, &["watch", "run"]);
+    assert_eq!(run.code, 2, "stdout:\n{}\nstderr:\n{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("no watched folders"), "{}", run.stderr);
+}
+
+#[test]
 fn watch_list_shows_a_skipped_file_with_its_reason() {
     let cli = Cli::new();
     cli.write("notes.txt", b"just some text, not a picture");

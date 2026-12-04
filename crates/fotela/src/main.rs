@@ -705,10 +705,11 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                         .iter()
                         .all(|f| f.reachable && f.problem.is_none() && f.failed.is_empty()));
                 }
-                let Some(handle) = fotela_core::watch::run::WatchHandle::start(writer.clone())? else {
-                    return Err(Failure::Usage(NO_WATCHED_FOLDERS.into()));
-                };
+                let handle = fotela_core::watch::run::WatchHandle::start(writer.clone())?;
                 let n = handle.folders();
+                if n == 0 {
+                    return Err(Failure::Usage(NO_WATCHED_FOLDERS.into()));
+                }
                 print(json, &serde_json::json!({ "watching": n }), || {
                     let noun = if n == 1 { "folder" } else { "folders" };
                     println!("watching {n} {noun}; Ctrl-C to stop")
