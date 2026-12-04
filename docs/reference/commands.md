@@ -32,7 +32,8 @@ in use.
 | `fotela rebuild` | Rebuilds the database from `meta/`, see §8.2 |
 | `fotela repair [--adopt-orphans] [--library <slug>] [--pair-live-photos [--apply]]` | Runs the start-up recovery once and reports it (§6.4); `--adopt-orphans` also adopts orphan originals; `--pair-live-photos` also merges the two halves of Live Photos imported apart (§23) |
 | `fotela status` | For each library: the number of assets, of assets in the trash, of files, the space used, the number of albums, the journal sequence number |
-| `fotela serve [--port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]] [--no-login] [--empty-trash]` | The web server and the page (§16, §28, §32); while it runs it is the only process using the data directory |
+| `fotela serve [--port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]] [--no-login] [--empty-trash]` | The web server and the page (§16, §28, §32); while it runs it is the only process using the data directory. Without a listening flag it listens where `config.toml` says, else on `127.0.0.1:8470` (§28.9) |
+| `fotela listen set --port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]`, `fotela listen show` | Saves where `serve` listens from its next start, in the `[serve]` table of `config.toml`, refused as `serve` would refuse it; `show` says what is saved, or the default, and the URL that reaches it from this computer (§28.9). The page changes it too, while `serve` runs |
 | `fotela debug dump` | Prints the canonical dump of the database (§8.2) |
 | `fotela debug routes` | Prints every route of `serve` and what it needs (§27.3) |
 | `fotela debug op --library <slug> <op> <args-json> [--op-id …]` | Submits one operation to the journal, with actor `user:local`, for development and tests. People change things through the page and `POST /api/v1/libraries/<slug>/ops` (§22), and through the commands above |
