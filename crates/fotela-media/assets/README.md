@@ -78,3 +78,9 @@ the colours of the HEIC and DNG pictures above.
 The HLG tag has to be set inside the filter graph (`setparams`): ffmpeg 9.1
 takes the colour description of the frames over `-color_trc` and friends on
 the command line, and the clip silently comes out untagged otherwise.
+
+`faces/` holds four public-domain NASA photographs the face helper
+`fotela-faces` has to get right before fotela uses a face model
+(`src/faces.rs`). They are real photographs, not synthetic: their sources,
+why each is in the public domain and how they were made smaller are in
+`faces/README.md`.
