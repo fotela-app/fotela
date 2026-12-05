@@ -27,6 +27,9 @@ import {
   ids,
   conversion,
   devices,
+  faceQueue,
+  facesState,
+  namedPeople,
   flagged,
   libraries,
   managedAccounts,
@@ -209,22 +212,24 @@ export function useTrash(slug: string, { enabled = true }: Options = {}) {
  * (`/api/v1/albums/{id}/assets`), never through a library route, and its query key starts `shared-collection`.
  * The slug given with it is ignored.
  */
-export type CollectionFilter = { album: string } | { tag: string } | { favorite: true } | { undated: true } | { shared: string };
+export type CollectionFilter = { album: string } | { tag: string } | { person: string } | { favorite: true } | { undated: true } | { shared: string };
 
-/** The query string of a filter: "album=…", "tag=…" (encodeURIComponent), "favorite=1", "undated=1". */
+/** The query string of a filter: "album=…", "tag=…", "person=…" (encodeURIComponent), "favorite=1", "undated=1". */
 export function filterQuery(filter: CollectionFilter): string {
   if ("shared" in filter) return "";
   if ("album" in filter) return `album=${enc(filter.album)}`;
   if ("tag" in filter) return `tag=${enc(filter.tag)}`;
+  if ("person" in filter) return `person=${enc(filter.person)}`;
   if ("favorite" in filter) return "favorite=1";
   return "undated=1";
 }
 
-/** A stable part of a query key for a filter: ["album", id] | ["tag", name] | ["favorite"] | ["undated"]. */
+/** A stable part of a query key for a filter: ["album", id] | ["tag", name] | ["person", id] | ["favorite"] | ["undated"]. */
 export function filterKey(filter: CollectionFilter): string[] {
   if ("shared" in filter) return ["shared", filter.shared];
   if ("album" in filter) return ["album", filter.album];
   if ("tag" in filter) return ["tag", filter.tag];
+  if ("person" in filter) return ["person", filter.person];
   if ("favorite" in filter) return ["favorite"];
   return ["undated"];
 }
@@ -331,6 +336,58 @@ export function useBackup({ enabled = true }: Options = {}) {
     enabled,
     queryFn: () => getJson("/api/backup", backup),
     refetchInterval: (query) => (query.state.data?.running !== undefined ? 2000 : false),
+  });
+}
+
+// ---- faces ---------------------------------------------------------------------
+// Everything about faces is under ["faces", slug]: one invalidation reads it all again. A 404 means faces are not for
+// this account (or this server has none): the page then shows nothing of them.
+
+/** Whether the library finds faces, how far it has got, and the counts. With `poll`, read again every 3 s while faces are found. */
+export function useFaces(slug: string, { enabled = true, poll = false }: Options & { poll?: boolean } = {}) {
+  return useQuery({
+    queryKey: ["faces", slug, "state"],
+    enabled,
+    queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/faces`, facesState),
+    refetchInterval: (query) => (poll && query.state.data?.progress.running === true ? 3000 : false),
+  });
+}
+
+/** Whether faces are shown for this library to this account: the state answered, with faces on. */
+export function useFacesOn(slug: string | undefined): boolean {
+  return useFaces(slug ?? "", { enabled: slug !== undefined && slug !== "" }).data?.enabled === true;
+}
+
+/** The named people of a library, most faces first. */
+export function usePersons(slug: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["faces", slug, "people"],
+    enabled,
+    queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/people`, namedPeople),
+    select: (answer) => answer.people,
+  });
+}
+
+/** What to ask next: suggestions, groups, and decisions that match no face any more. */
+export function useFaceQueue(slug: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["faces", slug, "queue"],
+    enabled,
+    queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/faces/queue?limit=50`, faceQueue),
+  });
+}
+
+export type FacesChange = { slug: string; enabled?: boolean; model?: string };
+
+/** An administrator turns faces on or off for a library, or chooses its model. */
+export function useSetFaces() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ slug, ...body }: FacesChange) => sendJson("POST", `/api/admin/libraries/${enc(slug)}/faces`, body, facesState),
+    onSuccess: (answer, { slug }) => {
+      if (answer !== null) client.setQueryData(["faces", slug, "state"], answer);
+      return client.invalidateQueries({ queryKey: ["faces", slug] });
+    },
   });
 }
 
@@ -694,10 +751,10 @@ export function useRestore(slug: string) {
 }
 
 /** After a change to `slug`: what a reload would show. Invalidates ["timeline", slug], ["collection", slug],
- *  ["albums", slug], ["tags", slug], ["trash", slug], ["libraries"] and every ["asset", …]. */
+ *  ["albums", slug], ["tags", slug], ["trash", slug], ["faces", slug], ["libraries"] and every ["asset", …]. */
 export async function refreshAfterChange(client: QueryClient, slug: string): Promise<void> {
   await Promise.all(
-    [["timeline", slug], ["collection", slug], ["albums", slug], ["tags", slug], ["trash", slug], ["libraries"], ["asset"]].map(
+    [["timeline", slug], ["collection", slug], ["albums", slug], ["tags", slug], ["trash", slug], ["faces", slug], ["libraries"], ["asset"]].map(
       (queryKey) => client.invalidateQueries({ queryKey }),
     ),
   );
