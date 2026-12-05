@@ -794,6 +794,8 @@ dependencies = [
  "image",
  "infer",
  "nom-exif",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

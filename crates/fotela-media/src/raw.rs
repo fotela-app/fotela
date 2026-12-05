@@ -201,10 +201,11 @@ impl RawHelper {
     }
 }
 
-/// The folder the helper is looked for in. `set` is the value of
-/// `FOTELA_RAW_DIR`, `exe` the current executable. A set, non-empty value is
-/// the only folder (no fallback: pointing it at an empty folder is how "no
-/// helper" is arranged). Otherwise the executable's folder.
+/// The folder a helper built beside fotela is looked for in: this one, and
+/// the face helper (`crate::faces`). `set` is the value of `FOTELA_RAW_DIR`
+/// (or `FOTELA_FACES_DIR`), `exe` the current executable. A set, non-empty
+/// value is the only folder (no fallback: pointing it at an empty folder is
+/// how "no helper" is arranged). Otherwise the executable's folder.
 pub fn helper_folder(set: Option<&OsStr>, exe: Option<&Path>) -> Option<PathBuf> {
     if let Some(dir) = set.filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));

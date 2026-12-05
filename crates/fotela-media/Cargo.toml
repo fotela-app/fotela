@@ -17,6 +17,8 @@ chrono.workspace = true
 image.workspace = true
 infer.workspace = true
 nom-exif.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 
