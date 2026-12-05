@@ -185,7 +185,7 @@ export type Face = Infer<typeof face>;
 export const facesState = object({
   enabled: bool,
   model: str,
-  models: list(object({ name: str, available: bool, "personal_use_only?": bool })),
+  models: list(object({ name: str, available: bool, "personal_use_only?": bool, "reason?": str })),
   progress: object({ done: num, total: num, running: bool }),
   counts: object({ people: num, suggestions: num, groups: num, unmatched: num }),
 });

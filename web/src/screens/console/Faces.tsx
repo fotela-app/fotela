@@ -44,7 +44,7 @@ export function FacesSetting({ slug, name }: { slug: string; name: string }) {
       <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
         <legend className="mb-1 font-semibold">{t("faces.consoleModel")}</legend>
         {state.models.map((model) => {
-          const hint = [model.personal_use_only === true ? t("faces.personalUseOnly") : null, model.available ? null : t("faces.unavailable")].filter(
+          const hint = [model.personal_use_only === true ? t("faces.personalUseOnly") : null, model.available ? null : (model.reason ?? t("faces.unavailable"))].filter(
             (line): line is string => line !== null,
           );
           const hintId = `${id}-${model.name}`;
