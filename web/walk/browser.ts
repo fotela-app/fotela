@@ -12,6 +12,17 @@ type Entry = { kind: string; text: string; path?: string; status?: number };
  */
 const ALWAYS: Allowed[] = [{ path: /^\/api\/v1\/libraries\/[^/]+\/faces$/, status: 404 }];
 
+/**
+ * What a screen of photos or settings reads again when its session has ended elsewhere and the window gets the focus
+ * back: each read is answered 401, which is how the page learns it. A new query the frame keeps on screen belongs here.
+ */
+export const LOGGED_OUT: Allowed[] = [
+  { path: /^\/api\/v1\/libraries$/, status: 401 },
+  { path: /^\/api\/v1\/shared$/, status: 401 },
+  { path: /^\/api\/v1\/libraries\/[^/]+\/(timeline|months(\/\d{4}-\d{2})?|faces)$/, status: 401 },
+  { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
+];
+
 export type Recorder = {
   console(type: string, text: string, url?: string): void;
   pageError(text: string): void;
