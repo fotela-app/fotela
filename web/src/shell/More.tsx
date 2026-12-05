@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
-import { useLibraries, useLogOut, useSession, useShared } from "../api/queries";
+import { useFacesOn, useLibraries, useLogOut, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
-import { AlbumIcon, Button, HeartIcon, NoDateIcon, TagIcon, TrashIcon } from "../ui";
+import { AlbumIcon, Button, HeartIcon, NoDateIcon, PeopleIcon, TagIcon, TrashIcon } from "../ui";
 import { LibraryList } from "./LibraryPicker";
 import { navActive, navInactive } from "./SideNav";
 import { NoticesLink, SettingsLinks } from "./SettingsFrame";
@@ -14,11 +14,24 @@ export function More() {
   const current = useCurrentLibrary();
   const logOut = useLogOut();
   const shared = (useShared().data?.length ?? 0) > 0;
+  const people = useFacesOn(current?.slug);
   return (
     <main className="mx-auto flex max-w-xl flex-col gap-4 p-4">
       <h1>{t("shell.more")}</h1>
       {account ? (
         <p className="min-w-0 break-words text-muted">{t("shell.loggedInAs", { name: account.name })}</p>
+      ) : null}
+      {current && people ? (
+        <Link
+          to="/people/$slug"
+          params={{ slug: current.slug }}
+          className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
+          activeProps={navActive}
+          inactiveProps={navInactive}
+        >
+          <PeopleIcon />
+          <span className="min-w-0 flex-1 break-words">{t("faces.people")}</span>
+        </Link>
       ) : null}
       {current ? (
         <Link

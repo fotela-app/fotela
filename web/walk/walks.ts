@@ -14,6 +14,7 @@ import { backup } from "./scenarios/backup.ts";
 import { app } from "./scenarios/app.ts";
 import { adminConsole } from "./scenarios/console.ts";
 import { devices } from "./scenarios/devices.ts";
+import { faces } from "./scenarios/faces.ts";
 import { language } from "./scenarios/language.ts";
 import { layout } from "./scenarios/layout.ts";
 import { login } from "./scenarios/login.ts";
@@ -340,6 +341,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["layout", layout],
   ["timeline", timeline],
   ["organise", organise],
+  ["faces", faces],
   ["console", adminConsole],
 ];
 

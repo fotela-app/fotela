@@ -1,0 +1,295 @@
+// Faces in a real browser, on the four public-domain photographs the face helper is checked on: the administrator's
+// switch, finding them to the end, a face named in the viewer, the other photo of that person answered from the
+// keyboard with one answer lost and resent, undone and answered again, what a reader sees, and the switch turned off.
+// It needs the face helper and SFace beside the binary (`scripts/fetch-face-models.sh <its folder>`), and fails when
+// they are not there rather than passing without them.
+import { copyFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import * as shapes from "../../src/api/shapes.ts";
+import { mismatch } from "../../src/api/shapes.ts";
+import { faces as facesWords } from "../../src/i18n/en/faces.ts";
+import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
+import type { Report } from "../report.ts";
+import { repoRoot } from "../server.ts";
+import {
+  addMember,
+  addressOf,
+  browse,
+  byDesign,
+  type Client,
+  type Ctx,
+  freshData,
+  fotela,
+  itemNamed,
+  logIn,
+  pageOf,
+  PASSWORD,
+  quiet,
+  say,
+  scenarios,
+  serve,
+  setUpAdministrator,
+  succeeded,
+  until,
+  waitForAccount,
+  withSessionOf,
+} from "../walks.ts";
+
+const SLUG = "family";
+const PHOTOS = ["williams-2004.jpg", "williams-2018.jpg", "whitson-2001.jpg", "apollo11.jpg"];
+const NAME = "Sunita";
+
+/** Throws, naming the field, when an answer is not exactly of the page's shape for it. */
+function expectShape(what: string, shape: shapes.Shape, value: unknown): void {
+  const found = mismatch(shape, value);
+  if (found !== null) throw new Error(`${what}: ${found}`);
+}
+
+async function facesOf(api: Client): Promise<shapes.FacesState> {
+  const answer = await api.get(`/api/v1/libraries/${SLUG}/faces`);
+  if (answer.status === 404) throw new Error("GET …/faces answered 404 to an administrator: this server has no faces");
+  const state = succeeded(answer, "faces") as shapes.FacesState;
+  expectShape("faces", shapes.facesState, state);
+  return state;
+}
+
+async function assetOf(api: Client, id: string): Promise<shapes.Asset> {
+  const asset = succeeded(await api.get(`/api/v1/assets/${encodeURIComponent(id)}`), "asset") as shapes.Asset;
+  expectShape("asset", shapes.asset, asset);
+  return asset;
+}
+
+async function peopleOf(api: Client): Promise<shapes.NamedPerson[]> {
+  const listed = succeeded(await api.get(`/api/v1/libraries/${SLUG}/people`), "people");
+  expectShape("people", shapes.namedPeople, listed);
+  return (listed as shapes.Infer<typeof shapes.namedPeople>).people;
+}
+
+export async function faces(report: Report, ctx: Ctx): Promise<void> {
+  const data = freshData(ctx);
+  const folder = join(ctx.dir, "known-faces");
+  mkdirSync(folder, { recursive: true });
+  for (const name of PHOTOS) copyFileSync(join(repoRoot, "crates", "fotela-media", "assets", "faces", name), join(folder, name));
+  fotela(ctx, data, ["import", folder, "--library", SLUG]);
+
+  const server = await serve(ctx, data);
+  const browser = await browse(ctx);
+  try {
+    const designed = await byDesign(ctx);
+    const anna = await setUpAdministrator(server.url);
+    const page = await pageOf(browser, server.url, "the administrator, faces");
+    await withSessionOf(page, server.url, anna);
+    const library = (succeeded(await anna.get("/api/v1/libraries"), "libraries") as { libraries: { slug: string; name: string }[] }).libraries.find(
+      (one) => one.slug === SLUG,
+    );
+    if (library === undefined) throw new Error(`no library ${SLUG}`);
+    const find = () => page.getByRole("checkbox", { name: say(facesWords.consoleFindNamed, { name: library.name }), exact: true });
+    const peopleLink = () => page.getByRole("navigation").getByRole("link", { name: facesWords.people, exact: true });
+    const williams = await itemNamed(anna, SLUG, "williams-2004.jpg");
+    const later = await itemNamed(anna, SLUG, "williams-2018.jpg");
+    const crew = await itemNamed(anna, SLUG, "apollo11.jpg");
+    let sunita = "";
+
+    await scenarios(report, [
+      [
+        "Faces are off at first, SFace is offered, and the navigation has no People",
+        async () => {
+          const state = await facesOf(anna);
+          if (state.enabled) throw new Error("faces are on in a new library");
+          const sface = state.models.find((one) => one.name === "sface");
+          if (sface?.available !== true) {
+            throw new Error(`SFace is not available (${JSON.stringify(state.models)}): build fotela-faces and run scripts/fetch-face-models.sh into the binary's folder`);
+          }
+          report.note(`models: ${state.models.map((one) => `${one.name} ${one.available ? "available" : "not available"}`).join(", ")}`);
+          await page.goto(`${server.url}/photos/${SLUG}`);
+          await page.locator("[data-asset]").first().waitFor();
+          await quiet(page);
+          if ((await peopleLink().count()) > 0) throw new Error("People is in the navigation while faces are off");
+        },
+      ],
+      [
+        "The administrator turns faces on in Settings → Libraries, finding them runs to the end, and People appears",
+        async () => {
+          await page.goto(`${server.url}/settings/libraries?library=${SLUG}`);
+          await find().click();
+          const done = await until(
+            "faces to be found in the four photographs",
+            async () => {
+              const state = await facesOf(anna);
+              return state.enabled && !state.progress.running && state.progress.total >= PHOTOS.length && state.progress.done === state.progress.total
+                ? state
+                : undefined;
+            },
+            120000,
+          );
+          report.exercised(`faces found in ${done.progress.done} photos with ${done.model}`);
+          // A model this server does not have is offered disabled.
+          for (const model of done.models.filter((one) => !one.available)) {
+            const radio = page.getByRole("radio", { name: model.name === "edgeface" ? facesWords.modelEdgeface : model.name, exact: true });
+            if (!(await radio.isDisabled())) throw new Error(`${model.name} is not available, but its choice is not disabled`);
+          }
+          await peopleLink().waitFor();
+        },
+      ],
+      [
+        "The face routes' answers fit the page's shapes, and the crew photo has three faces",
+        async () => {
+          await peopleOf(anna);
+          expectShape("queue", shapes.faceQueue, succeeded(await anna.get(`/api/v1/libraries/${SLUG}/faces/queue?limit=50`), "queue"));
+          const three = (await assetOf(anna, crew.item.id)).faces ?? [];
+          if (three.length !== 3) throw new Error(`the crew photo has ${three.length} face(s), not 3`);
+        },
+      ],
+      [
+        "Boxes are drawn over the faces where they are in the photo",
+        async () => {
+          await page.goto(`${server.url}${addressOf(SLUG, crew)}`);
+          const viewer = page.getByRole("dialog", { name: viewerWords.photo });
+          await viewer.waitFor();
+          await viewer.getByRole("button", { name: facesWords.showFaces, exact: true }).click();
+          await until("three boxes", async () => ((await page.locator("[data-face]").count()) === 3 ? true : undefined));
+          const placed = await page.evaluate(() => {
+            const img = document.querySelector<HTMLImageElement>('dialog[open] img[src*="/1440?"]');
+            if (img === null) return null;
+            const picture = img.getBoundingClientRect();
+            return Array.from(document.querySelectorAll<HTMLElement>("[data-face]")).map((one) => {
+              const at = one.getBoundingClientRect();
+              return [(at.left - picture.left) / picture.width, (at.top - picture.top) / picture.height, at.width / picture.width, at.height / picture.height];
+            });
+          });
+          if (placed === null) throw new Error("the viewer shows no picture");
+          const boxes = ((await assetOf(anna, crew.item.id)).faces ?? []).map((one) => one.box.map((n) => n / 10000));
+          for (const box of boxes) {
+            const near = placed.some((drawn) => drawn.every((n, i) => Math.abs(n - (box[i] ?? 0)) < 0.01));
+            if (!near) throw new Error(`no box is drawn at ${box.join(", ")} of the picture (drawn: ${JSON.stringify(placed)})`);
+          }
+        },
+      ],
+      [
+        "A face named in the viewer makes the person, whose photo is on their page after a reload",
+        async () => {
+          await page.goto(`${server.url}${addressOf(SLUG, williams)}`);
+          const row = page.getByRole("region", { name: facesWords.viewerPeople });
+          await row.getByRole("button", { name: facesWords.unknownFace }).click();
+          const asking = page.getByRole("dialog", { name: facesWords.whoIsThis });
+          await asking.getByLabel(facesWords.name, { exact: true }).fill(NAME);
+          await asking.getByLabel(facesWords.name, { exact: true }).press("Enter");
+          await row.getByRole("link", { name: NAME }).waitFor();
+          const named = await until("the person to be listed", async () => (await peopleOf(anna)).find((one) => one.name === NAME));
+          sunita = named.person_id;
+          const face = ((await assetOf(anna, williams.item.id)).faces ?? [])[0];
+          if (face?.state !== "assigned" || face.person_id !== sunita) throw new Error(`the face named is ${JSON.stringify(face)}`);
+          await page.goto(`${server.url}/people/${SLUG}`);
+          await page.getByRole("link", { name: new RegExp(NAME) }).click();
+          await page.locator(`[data-asset="${williams.item.id}"]`).waitFor();
+          await page.reload();
+          await page.locator(`[data-asset="${williams.item.id}"]`).waitFor();
+        },
+      ],
+      [
+        "The other photo of her is asked about, answered with Y (the answer lost once and resent), undone with Z and answered again",
+        async () => {
+          await until(
+            "the 2018 photo to be suggested as her",
+            async () => {
+              const queue = succeeded(await anna.get(`/api/v1/libraries/${SLUG}/faces/queue?limit=50`), "queue") as shapes.FaceQueue;
+              return queue.suggestions.some((one) => one.person_id === sunita && one.faces.some((face) => face.asset === later.item.id)) ? true : undefined;
+            },
+            60000,
+          );
+          const sent: { op_id: string; op: string }[] = [];
+          const answered: { op_id: string; duplicate: boolean }[] = [];
+          let lost = false;
+          await page.route(`**/api/v1/libraries/${SLUG}/ops`, async (route) => {
+            if (lost) return route.continue();
+            lost = true;
+            // The server records it; the page never hears so, and sends it again.
+            await route.fetch();
+            return route.abort("failed");
+          });
+          page.on("request", (request) => {
+            if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/ops")) sent.push(request.postDataJSON() as { op_id: string; op: string });
+          });
+          page.on("response", async (response) => {
+            if (response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/ops") && response.ok()) {
+              answered.push((await response.json()) as { op_id: string; duplicate: boolean });
+            }
+          });
+          const stateOfLater = async () => ((await assetOf(anna, later.item.id)).faces ?? [])[0];
+          await page.goto(`${server.url}/faces/${SLUG}`);
+          const question = page.getByText(say(facesWords.isThis, { name: NAME }), { exact: true });
+          await question.waitFor();
+          await page.keyboard.press("y");
+          await until("the face to be hers", async () => ((await stateOfLater())?.state === "assigned" ? true : undefined));
+          await until("the answer to be resent", () => (answered.length >= 1 ? true : undefined), 10000);
+          await page.keyboard.press("z");
+          await question.waitFor();
+          await until("the answer to be undone", async () => ((await stateOfLater())?.state === "assigned" ? undefined : true));
+          await page.keyboard.press("y");
+          await until("the face to be hers again", async () => ((await stateOfLater())?.state === "assigned" ? true : undefined));
+          await until("every answer to be answered", () => (answered.length >= 3 ? true : undefined), 10000);
+          const ops = sent.map((one) => `${one.op}:${one.op_id}`);
+          const [first, again, undo, last] = sent;
+          if (sent.length !== 4 || first?.op !== "face.assign" || again?.op_id !== first.op_id || undo?.op !== "face.clear" || last?.op !== "face.assign") {
+            throw new Error(`the page sent ${ops.join(", ")}`);
+          }
+          if (new Set([first.op_id, undo.op_id, last.op_id]).size !== 3) throw new Error(`answers share an op_id: ${ops.join(", ")}`);
+          if (answered[0]?.duplicate !== true) throw new Error(`the resent answer was not taken as one already recorded: ${JSON.stringify(answered)}`);
+          await page.unroute(`**/api/v1/libraries/${SLUG}/ops`);
+          // The lost answer, once as a failed request and once in the console, is the one thing that went wrong.
+          const expected = [`failed request: /api/v1/libraries/${SLUG}/ops: net::ERR_FAILED`, "console error: Failed to load resource: net::ERR_FAILED"];
+          const left = page.recorder.unexpected(designed).filter((line) => {
+            const at = expected.indexOf(line);
+            if (at < 0) return true;
+            expected[at] = "";
+            return false;
+          });
+          if (left.length > 0) throw new Error(`${left.length} thing(s) went wrong:\n  ${left.join("\n  ")}`);
+        },
+      ],
+      [
+        "A reader sees People and the person's page, with no review and nothing to change",
+        async () => {
+          await addMember(anna, "ben", "Ben", [SLUG]);
+          const reader = await pageOf(browser, server.url, "the reader, faces");
+          await reader.goto(`${server.url}/`);
+          await logIn(reader, "ben", PASSWORD);
+          await waitForAccount(reader, "Ben");
+          await reader.getByRole("navigation").getByRole("link", { name: facesWords.people, exact: true }).click();
+          const person = reader.getByRole("link", { name: new RegExp(NAME) });
+          await person.waitFor();
+          await quiet(reader);
+          if ((await reader.getByRole("link", { name: facesWords.review }).count()) > 0) throw new Error("a reader is offered the review of faces");
+          await person.click();
+          await reader.locator(`[data-asset="${williams.item.id}"]`).waitFor();
+          await quiet(reader);
+          for (const control of [facesWords.rename, facesWords.merge, facesWords.remove]) {
+            if ((await reader.getByRole("button", { name: control, exact: true }).count()) > 0) throw new Error(`a reader is offered ${control}`);
+          }
+          reader.expectClean(designed);
+          await reader.close();
+        },
+      ],
+      [
+        "Turned off, People leaves the navigation; turned on again, she is still named",
+        async () => {
+          await page.goto(`${server.url}/settings/libraries?library=${SLUG}`);
+          await find().uncheck();
+          await until("faces to be off", async () => ((await facesOf(anna)).enabled ? undefined : true));
+          await page.goto(`${server.url}/photos/${SLUG}`);
+          await page.locator("[data-asset]").first().waitFor();
+          await quiet(page);
+          if ((await peopleLink().count()) > 0) throw new Error("People is in the navigation after faces were turned off");
+          await page.goto(`${server.url}/settings/libraries?library=${SLUG}`);
+          await find().check();
+          await until("faces to be on", async () => ((await facesOf(anna)).enabled ? true : undefined));
+          if (!(await peopleOf(anna)).some((one) => one.person_id === sunita && one.name === NAME)) throw new Error("the name was lost when faces were turned off");
+          await peopleLink().waitFor();
+        },
+      ],
+    ]);
+  } finally {
+    await browser.close();
+    await server.stop();
+  }
+}
