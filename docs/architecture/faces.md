@@ -2,7 +2,7 @@
 title: Faces
 status: current
 last_reviewed: 2026-12-05
-applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/]
+applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
 ---
 
 # Faces
@@ -118,11 +118,43 @@ index.
 - **The work**: each round reads which libraries have faces on and with which model (a model this
   build does not know is not used), lists their photos again when the index changed (SQLite's
   `data_version`: a change, an upload or a watched folder's import as much as a decision, is
-  acted on within 2 s, at once when an operation was recorded through the routes), and looks at up to 4 photos of each library in turn. Each photo waits until nobody has
-  asked the server anything for 300 ms, for 2 s at most, so the page's requests come first and a
-  client that keeps asking cannot stop the work. It slows it: on the page's walk-through library
-  (614 small photos, debug build, 2026-12-05) finding ended in 3 s with the progress asked once a
-  second, and went at 4 photos every 8 s, the 2 s wait for each, with it asked every 50 ms.
+  acted on within 2 s, at once when an operation was recorded through the routes), and looks at
+  up to 4 photos of each library in turn.
+- **Requests first**: a photo is looked at once no request is being answered and none has been
+  for 20 ms, or after 2 s. The guard counts each request while it is answered
+  (`FaceDesk::asked`), so the page's requests come first, those it sends one after another as
+  well, and the time between the answers of a client that keeps asking goes to finding. A file
+  being received (`POST …/uploads`, `PATCH /api/v1/uploads/{id}`) is not counted: it lasts as long
+  as the network takes. Any other request that lasts holds each photo back 2 s, as any client
+  asking more often than every 300 ms did under the rule before (a photo waited until nobody had
+  asked anything for 300 ms, 2 s at most).
+
+  Measured on 2026-12-05 with `scripts/faces-under-load.py` on an Apple M5 Mac with another test
+  running on one core, five runs of each, alternated with the rule before. On the page's
+  walk-through library (612 photos, nearly all 64 × 48 pixels, and the four known ones; debug
+  build, release helper), finding ended as an answer first said, so to within the interval asked:
+
+  | `GET …/faces` asked every | Before | Now |
+  | --- | --- | --- |
+  | 50 ms | 28 of 612 looked at after 60 s | 2.6 s (2.55–2.66) |
+  | 300 ms | 44 to 52 of 612 after 60 s | 2.1 s |
+  | 1 s | 3.0 s | 2.0 s |
+
+  `fotela faces detect` takes 2.4 to 2.5 s on the same library, its check of the helper
+  included. At 50 ms the 20 ms after each answer is what limits it: these photos take a few
+  milliseconds each and are looked at in the 29 ms left of every 50 (with no wait after an
+  answer, 1.8 s in three runs), where a photo of real size spans several answers and waits once.
+  What the 20 ms buys, a page's requests sent one after another over a slow link kept together,
+  was not measured. On 240 photos of 4032 pixels (the four scaled up with
+  `sips`, 60 copies of each made distinct by bytes after their end; release build), with
+  `…/faces` asked every 50 ms and a thumbnail not made yet (`/t/{id}/256`) every 300 ms, 196
+  photos were looked at in the first 30 s in each run, and all 240 in 36 s in a longer one: 6.6 a
+  second, against 7.1 with nothing asked (below) and 12 in 30 s under the rule before. Meanwhile,
+  with two other cores kept busy so that the processor's clock did not depend on whether faces
+  were being found (medians of the five runs' medians), `…/faces` was answered in 0.39 ms against
+  0.23 with faces off, and the thumbnail in 40.5 ms against 39.1 (90th percentile 53.9 against
+  50.0). Without those two cores the answers were faster while faces were found (the thumbnail
+  in 37 ms against 68), the cores then running at full speed.
 - **The proposal** of a library is made again on that thread when its faces or decisions changed:
   300 ms after an operation or once every photo has been looked at, else every 5 s, and never
   sooner than twice (four times while photos are being looked at) as long as the last one took.
@@ -311,6 +343,9 @@ report NOT TESTED.
   looked at again from the original, and a photo stored turned (EXIF orientation 3, 6 and 8, the
   Apollo 11 crew and a small face near a corner of a large picture) giving the upright copy's
   boxes (within 20/10000), vectors (cosine at least 0.99) and cut-outs.
+- `crates/fotela/src/faces.rs`: a photo is looked at between the answers of a client asking every
+  50 ms, and waits for a request being answered, 2 s at most; `serve.rs`: not for an upload's body
+  being received, but for a change's.
 - `crates/fotela/tests/faces.rs`, on the real binary: an account an album is only shown to gets 404
   from every face route and no `faces`; a reader cannot change faces and only an administrator
   turns them on, the ops route refusing the two operations; no helper makes every model

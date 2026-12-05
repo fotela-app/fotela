@@ -116,8 +116,7 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
           await page.goto(`${server.url}/settings/libraries?library=${SLUG}`);
           await find().click();
           const began = Date.now();
-          // Asked once a second, as the page asks every 3 s: the server looks at a photo only once nobody has asked it
-          // anything for 300 ms, or after 2 s, so asking every 50 ms would hold each of the library's photos back 2 s.
+          // Asked once a second, as the page asks every 3 s.
           let last: shapes.FacesState | undefined;
           const done = await until(
             "faces to be found in the four photographs",

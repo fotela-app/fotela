@@ -1030,8 +1030,10 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
 /// a route for devices when the request has no `Origin` at all. Then the
 /// route's needs are checked against who asks ([`admit`]).
 async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    // Faces are looked for while nobody is asking anything.
-    app.faces.touched();
+    // Faces are looked for while no request is being answered. A file being
+    // received lasts as long as the network takes, and holds nothing back.
+    let receiving = route_of(&app, &request).is_some_and(|r| r.body == BodyKind::File);
+    let _asked = (!receiving).then(|| app.faces.asked());
     let headers = request.headers();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     // `OPTIONS` counts as a change: a browser's preflight from another site
@@ -1534,6 +1536,59 @@ pub(crate) mod tests {
             found.insert((method.to_owned(), path.to_owned()));
         }
         found
+    }
+
+    #[test]
+    fn a_file_being_received_does_not_hold_faces_back_and_a_change_being_read_does() {
+        let lib = Library::new(vec![member(2, &[("family", Level::Writer)])]);
+        let token = lib.session(2);
+        // The head and half of the body sent: the server is reading the rest.
+        let begin = |path: &str, kind: &str, body: &[u8]| {
+            let mut tcp = TcpStream::connect(&lib.addr).unwrap();
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nCookie: {}={token}\r\n\
+                 Origin: http://{addr}\r\nX-Fotela-Request: 1\r\nContent-Type: {kind}\r\nFotela-Name: received.jpg\r\n\
+                 Content-Length: {}\r\n\r\n",
+                lib.cookie,
+                body.len(),
+                addr = lib.addr
+            );
+            tcp.write_all(head.as_bytes()).unwrap();
+            tcp.write_all(&body[..body.len() / 2]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            tcp
+        };
+        // The rest sent; the final answer's status.
+        let finish = |mut tcp: TcpStream, body: &[u8]| -> u16 {
+            tcp.write_all(&body[body.len() / 2..]).unwrap();
+            let mut answer = Vec::new();
+            std::io::Read::read_to_end(&mut tcp, &mut answer).unwrap();
+            let answer = String::from_utf8_lossy(&answer);
+            let statuses = answer.split("HTTP/1.1 ").skip(1).filter_map(|a| a.get(..3)?.parse().ok());
+            statuses.filter(|s| *s >= 200).last().unwrap()
+        };
+        let waited = || {
+            let began = std::time::Instant::now();
+            lib.app.faces.wait_quiet();
+            began.elapsed()
+        };
+
+        let spec = JpegSpec {
+            payload: b"received",
+            ..Default::default()
+        };
+        let photo = photo_jpeg(&spec, 64, 32);
+        let upload = begin("/api/v1/libraries/family/uploads", "image/jpeg", &photo);
+        let took = waited();
+        assert!(took < std::time::Duration::from_secs(1), "an upload being received: {took:?}");
+        assert_eq!(finish(upload, &photo), 201);
+
+        let op = format!(r#"{{"op": "{}"}}"#, "x".repeat(200));
+        let change = begin("/api/v1/libraries/family/ops", "application/json", op.as_bytes());
+        let took = waited();
+        // Held back until it gives up, 2 s after.
+        assert!(took > std::time::Duration::from_millis(1500), "a change being read: {took:?}");
+        assert_eq!(finish(change, op.as_bytes()), 400);
     }
 
     #[test]
