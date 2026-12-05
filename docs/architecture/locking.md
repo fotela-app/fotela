@@ -1,7 +1,7 @@
 ---
 title: Opening a data directory, and file systems without reliable locks
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-04
 applies_to: [crates/fotela-core/src/dirlock.rs, crates/fotela-core/src/lease.rs, crates/fotela-store/src/fence.rs, crates/fotela-store/src/probe.rs, scripts/test-nfs.sh]
 ---
 

@@ -13,6 +13,7 @@
 pub mod accounts;
 pub mod backup;
 mod changes;
+mod config;
 mod detail;
 mod dirlock;
 mod env;
@@ -37,12 +38,13 @@ pub mod watch;
 pub mod writer;
 
 pub use changes::{AlbumEntry, ChangeEntry, Changes, ChangesPage, feed_view};
+pub use config::{PORT_ZERO, ServeSettings, set_serve_aside};
 pub use detail::{AlbumFile, AssetDetail};
 pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};
 pub use fotela_store::BlobRead;
 pub use fotela_store::{FsChecks, FsFamily, FsKind};
 pub use import::{FileOutcome, ImportReport, Skipped, UnitFile};
-pub use instance::{Instance, LibraryStatus, Status};
+pub use instance::{ExternalFolder, Instance, LibraryStatus, Located, Resolved, Status};
 pub use lease::LeaseHandle;
 pub use merge::{MergePair, MergeReport, Merged};
 pub use ops::{Batched, GroupItem, ItemResult, MAX_BATCH, Submitted};
@@ -50,11 +52,11 @@ pub use pair::{PairReport, PairSkipped};
 pub use rebuild::RebuildReport;
 pub use reextract::{Held, ReextractReport};
 pub use repair::AdoptReport;
-pub use scan::{ORIGINAL_MISSING, ScanOptions, ScanReport};
+pub use scan::{ORIGINAL_MISSING, ScanOptions, ScanReport, ScanRun};
 pub use verify::{Issue, VerifyOptions, VerifyReport};
 pub use view::{
-    AlbumSummary, Collection, HashReport, LibrarySummary, MAX_PAGE, Original, Shown, TagSummary, Thumb, ThumbSize, TimelineItem,
-    TimelinePage, Viewer, heif_decoder, raw_helper, video_decoder,
+    AlbumSummary, Collection, HashReport, LibraryCounts, LibrarySummary, MAX_PAGE, Original, Shown, TagSummary, Thumb, ThumbSize,
+    TimelineItem, TimelinePage, Viewer, heif_decoder, raw_helper, video_decoder,
 };
 pub use writer::Writer;
 

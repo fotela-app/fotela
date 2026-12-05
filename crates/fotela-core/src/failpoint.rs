@@ -37,6 +37,7 @@ pub const ALL: &[&str] = &[
     "merge.rebuilt",
     "scan.sidecar_one",
     "scan.sidecars",
+    "verify.part",
     "watch.before_delete",
     "upload.recorded",
     "upload.completed",

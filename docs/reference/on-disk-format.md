@@ -1,7 +1,7 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-04
 applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -14,7 +14,8 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
 ```
 <data>/
   instance.json                 truth: instance_id, mode, format_version, creation time
-  config.toml                   settings the user may change (none yet; the file holds only a comment)
+  config.toml                   settings the user may change: a head comment and `[serve]` (`listen`, `origins`, `trust_proxy`), where `serve` listens when started with no listening flag; written whole by `fotela listen set` and the page (`fotela-core/src/config.rs`)
+  config.toml.restored          only after `fotela backup restore`, when the original had a `[serve]` table: that table, set aside, see §34
   watch.json                    truth: the watched folders, their libraries and delete switches, see §26
   backup.json                   truth: where backups go (if set), may hold the password; never backed up, see §34
   watch.json.restored           only after `fotela backup restore`: the original's watched folders, set aside, see §34

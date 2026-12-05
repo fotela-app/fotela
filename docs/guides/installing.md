@@ -1,7 +1,7 @@
 ---
 title: Installing fotela
 status: current
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml]
 ---
 
@@ -20,7 +20,13 @@ OrbStack). The amd64 image and the push are checked only by CI. Also not tried: 
 `curl | sh` form itself (the script was run as `sh install.sh`), `--origin` and its account prompt
 on Linux, any x86_64 machine, a Linux host folder mounted as `/data`, and on macOS whether the
 launchd agent may read a watched folder under `~/Documents` or a backup folder on an external
-drive, which macOS privacy settings can deny to a program running in the background.
+drive, which macOS privacy settings can deny to a program running in the background. Saving where
+fotela listens in the data directory (2026-12-04) was run on macOS 27 (arm64) only, against
+stand-ins for `launchctl` and `systemctl` that start and stop the real binary from the plist or
+unit written: an install from before converted on both paths, a run again with no option, with
+`--port`, with `--origin`, with a trusted proxy saved meanwhile, a fresh install with and without
+`--port`, a port another program holds, and `--uninstall`. The real launchd and systemd were not
+used for it.
 
 ## The install script
 
@@ -44,25 +50,40 @@ the data directory owned by that person and needs no administrator rights. It:
 5. Makes the data directory (`--data`, else `$FOTELA_DATA`, else `~/fotela-data`) and its first
    library (`--library`, default `photos`) when there is none. It refuses a folder that is
    neither empty nor a data directory.
-6. Starts `fotela serve` as a service: a systemd user unit (`~/.config/systemd/user/fotela.service`)
-   on Linux, a launchd agent (`~/Library/LaunchAgents/app.fotela.serve.plist`, log in
-   `~/Library/Logs/fotela.log`) on macOS. On Linux it also enables lingering, so fotela keeps running
-   after the user logs out. If that needs root, it prints the `sudo` command instead.
-7. Waits until `http://127.0.0.1:8470` answers. The first account is made in the page.
+6. Saves where fotela listens in the data directory with `fotela listen set`, when `--port` or
+   `--origin` is given, or an install from before put them in the service (below).
+7. Starts `fotela serve`, with no option, as a service: a systemd user unit
+   (`~/.config/systemd/user/fotela.service`) on Linux, a launchd agent
+   (`~/Library/LaunchAgents/app.fotela.serve.plist`, log in `~/Library/Logs/fotela.log`) on macOS.
+   On Linux it also enables lingering, so fotela keeps running after the user logs out. If that
+   needs root, it prints the `sudo` command instead.
+8. Waits until fotela answers where it listens (`http://127.0.0.1:8470` unless told otherwise).
+   The first account is made in the page.
 
 | Option | Meaning |
 | --- | --- |
 | `--version <v>` | Install this release instead of the latest |
 | `--data <dir>` | The data directory |
 | `--library <slug>` | The library made in a new data directory. A slug never changes: it names the folder the originals go in |
-| `--origin <url>` | Reachable from other devices by this name (repeatable). Listens on every address, and asks for an administrator account in the terminal when there is none, because `serve` refuses to be reachable with no account |
+| `--origin <url>` | Reachable from other devices by these names (repeatable; they replace the names saved). Listens on every address, and asks for an administrator account in the terminal when there is none, because `serve` refuses to be reachable with no account |
 | `--port <n>` | The port, default 8470 |
 | `--archive <file>` | Install from a release archive already downloaded |
 | `--uninstall` | Stop and remove fotela. The data directory is kept, and its path is printed |
 
-Pass options after `sh -s --` when the script is piped. The choices are saved in
-`~/.config/fotela/install.conf`, so running the script again upgrades fotela with the same data
-directory, port and names. A run that stops part way starts the old service again.
+Pass options after `sh -s --` when the script is piped. The data directory is kept in
+`~/.config/fotela/install.conf`, and where fotela listens in the data directory itself (the
+`[serve]` table of `config.toml`, [listening](../architecture/listening-and-devices.md) §28.9),
+where the page changes it too (Settings, Server) and `fotela listen set` while the service is
+stopped. So running the script again upgrades fotela with the same data directory and leaves where
+it listens as it is; `--port` changes the port and keeps the names, `--origin` changes the names
+and keeps the port, and a trusted proxy saved is kept either way. A run that stops part way starts
+the old service again.
+
+An install by a script from before kept the port and names in `install.conf` and on the
+service's command line, where a flag wins over the saved setting and the page shows it as set on
+the command line, not to be changed there. The next run of this script saves them with
+`fotela listen set`, writes the service without them, and keeps only the data directory in
+`install.conf`; fotela listens where it did.
 
 While the service runs it holds the data directory, so commands that change the data directory
 (`account create`, `watch add`, `backup set`) need it stopped first: `systemctl --user stop fotela`
@@ -90,7 +111,9 @@ docker compose up -d
 ```
 
 - **Names.** Every name a browser or the phone app uses, with the port it sees, goes in an
-  `--origin` in `command:`. `localhost:<port inside>` is always accepted, so if you publish another
+  `--origin` in `command:`. The image keeps these flags, as a port inside a container means nothing
+  outside it, so the page shows where fotela listens as set on the command line and does not
+  change it there. `localhost:<port inside>` is always accepted, so if you publish another
   port (`9000:8470`), add `http://localhost:9000`. HTTPS is left to a reverse proxy
   ([listening](../architecture/listening-and-devices.md)).
 - **The data volume.** On Linux a folder works as well as a named volume (`/srv/photos:/data`,

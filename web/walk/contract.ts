@@ -3,7 +3,9 @@ import * as shapes from "../src/api/shapes.ts";
 import { mismatch, type Shape } from "../src/api/shapes.ts";
 import { opId } from "../src/api/opId.ts";
 import type { Report } from "./report.ts";
-import { makeData, start, type Running } from "./server.ts";
+import { copyFileSync, mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { freePort, makeData, savePort, start, type Running } from "./server.ts";
 
 /** Optional fields no answer here has, or always has, and why. Key: `<shape>.<path>`; a list's items add no `[]`. */
 export const NEVER_SEEN_HERE: Record<string, string> = {
@@ -27,6 +29,18 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "albums.albums.changed": "every album in the samples is changed by a signed-in account; only a server without accounts leaves it out",
   "albums.albums.cover.name": "every sample is imported from a file, which gives it a name",
   "timelinePage.items.name": "every sample is imported from a file, which gives it a name",
+  "jobs.running": "the contract's jobs are short, and the answer is read once each has ended",
+  "jobs.last.backup": "no backup is made in the contract",
+  "jobs.last.scan.library": "a scan is always of one library",
+  "jobs.last.scan.findings": "every file of the contract's external folder can be read (an unreadable file cannot be made alike on every platform)",
+  "jobs.last.verify.library": "a verify is of every library",
+  "jobs.last.verify.findings": "the samples verify clean",
+  "jobs.last.trash.library": "emptying the trash is of every library",
+  "jobs.last.trash.findings": "nothing has been in the trash long enough to be removed, so no file is left over",
+  "watchState.problem": "the watcher of the contract follows watch.json",
+  "trashPlan.refused": "no backup folder is set up in the contract",
+  "serverState.origins.flag": "the contract starts servers with --port alone, or with nothing, never with --origin",
+  "serverState.trust_proxy.flag": "the contract starts servers with --port alone, or with nothing, never with --trust-proxy",
 };
 
 // ---- which optional fields were met, present and absent ---------------------
@@ -35,7 +49,7 @@ type Seen = { present: number; absent: number };
 const met = new Map<string, Seen>();
 
 function walk(name: string, shape: Shape, value: unknown, at: string): void {
-  if (typeof shape === "string") return;
+  if (typeof shape === "string" || "orNull" in shape) return;
   if ("list" in shape) {
     if (Array.isArray(value)) for (const one of value) walk(name, shape.list, one, at);
     return;
@@ -278,6 +292,61 @@ async function libraryChecks(report: Report, api: Api): Promise<void> {
   });
 }
 
+/** Reads the jobs until the last of `kind` is a new one; that answer. */
+async function untilEnded(api: Api, kind: string, before: unknown): Promise<unknown> {
+  for (let i = 0; i < 300; i++) {
+    const answer = (await ok(api.get("/api/admin/jobs"), "jobs")) as { running?: unknown; last: Record<string, { finished: string } | undefined> };
+    const last = answer.last[kind];
+    if (answer.running === undefined && last !== undefined && JSON.stringify(last) !== JSON.stringify(before)) return answer;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`no ${kind} ended within 30 s`);
+}
+
+/** The administrator's console: the server, the jobs, the watched folders, a new library of each kind, the trash. */
+async function consoleChecks(report: Report, api: Api, dir: string, password: string): Promise<void> {
+  await report.check("the server's state and the idle jobs fit their shapes", async () => {
+    expectShape("server state", shapes.serverState, await ok(api.get("/api/admin/server"), "server"));
+    expectShape("jobs (idle)", shapes.jobs, await ok(api.get("/api/admin/jobs"), "jobs"));
+  });
+  await report.check("a library of each kind is made, and a scan, a verify and emptying the trash end as jobs that fit their shape", async () => {
+    expectShape("new library", shapes.createdLibrary, await ok(api.post("/api/admin/libraries", { slug: "contract-plain" }), "new library"));
+    const folder = mkdtempSync(join(dir, "contract-external-"));
+    copyFileSync(join(dir, "samples", "family", "big", "wide.jpg"), join(folder, "wide.jpg"));
+    const external = await ok(api.post("/api/admin/libraries", { slug: "contract-external", external_root: folder, password }), "new external library");
+    expectShape("new external library", shapes.createdLibrary, external);
+    for (const [kind, path, body] of [
+      ["scan", "/api/admin/libraries/contract-external/scan", { full: true, accept_empty: false }],
+      ["verify", "/api/admin/verify", { full: true }],
+      ["trash", "/api/admin/trash/empty", { password }],
+    ] as const) {
+      const before = ((await ok(api.get("/api/admin/jobs"), "jobs")) as { last: Record<string, unknown> }).last[kind];
+      expectShape(`${kind} begun`, shapes.begun, await ok(api.post(path, body), `${kind} begun`));
+      expectShape(`jobs after a ${kind}`, shapes.jobs, await untilEnded(api, kind, before));
+    }
+    expectShape("server state with four libraries", shapes.serverState, await ok(api.get("/api/admin/server"), "server"));
+    expectShape("trash plan", shapes.trashPlan, await ok(api.get("/api/admin/trash"), "trash plan"));
+  });
+  await report.check("a watched folder is added, changed and removed, and the watched folders fit their shape", async () => {
+    expectShape("no watched folder", shapes.watchState, await ok(api.get("/api/watch"), "watch"));
+    const folder = mkdtempSync(join(dir, "contract-watched-"));
+    const added = await ok(api.post("/api/admin/watch", { dir: folder, library: "family", delete_after_import: false, password }), "watch add");
+    expectShape("watched folder added", shapes.watchSetting, added);
+    expectShape("watched folder changed", shapes.watchSetting, await ok(api.post("/api/admin/watch/change", { dir: folder, delete_after_import: false }), "watch change"));
+    const recorded = (added as { dir: string }).dir;
+    // The watcher reads watch.json again after the answer, once the pass under way has ended (measured: about 0.1 s here).
+    let watched: unknown;
+    for (let i = 0; i < 100; i++) {
+      watched = await ok(api.get("/api/watch"), "watch");
+      if ((watched as shapes.WatchState).folders.some((one) => one.dir === recorded)) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expectShape("one watched folder", shapes.watchState, watched);
+    if (!(watched as shapes.WatchState).folders.some((one) => one.dir === recorded)) throw new Error(`the folder added, ${recorded}, is not listed after 10 s: ${JSON.stringify(watched)}`);
+    await ok(api.post("/api/admin/watch/remove", { dir: recorded }), "watch remove");
+  });
+}
+
 async function stoppedFrom(server: Running, fn: () => Promise<void>): Promise<void> {
   try {
     await fn();
@@ -382,6 +451,37 @@ export async function contract(report: Report, dir: string, bin: string): Promis
       await report.check("the backup state of an administrator fits its shape", () =>
         stoppedFrom(server, async () => {
           expectShape("backup", shapes.backup, await ok(api.get("/api/backup"), "backup"));
+        }),
+      );
+      await stoppedFrom(server, () => consoleChecks(report, api, dir, password));
+    } finally {
+      await server.stop();
+    }
+  }
+
+  // 2b. accounts, listening where config.toml says: the setting can be changed from the page
+  {
+    await savePort(data, bin);
+    const server = await start(data, bin, [], null);
+    try {
+      await report.check("the server's state of a saved setting, and moving it to another port, fit their shapes", () =>
+        stoppedFrom(server, async () => {
+          const api = client(server.url);
+          await ok(api.post("/api/v1/session", { login: "anna", password }), "login");
+          expectShape("server state (saved)", shapes.serverState, await ok(api.get("/api/admin/server"), "server"));
+          const listen = `127.0.0.1:${await freePort()}`;
+          const answer = await ok(api.post("/api/admin/listen", { listen, origins: [], trust_proxy: [], password }), "listen");
+          expectShape("moved", shapes.moved, answer);
+          if ((answer as shapes.Moved).listen !== listen) throw new Error(`the server says it listens on ${(answer as shapes.Moved).listen}, not ${listen}`);
+          // The change waits to be kept from the new address, where the session cookie has another name.
+          const there = client(`http://${listen}`);
+          await ok(there.post("/api/v1/session", { login: "anna", password }), "login at the new address");
+          const waiting = (await ok(there.get("/api/admin/server"), "server")) as shapes.ServerState;
+          expectShape("server state (a change waits)", shapes.serverState, waiting);
+          if (waiting.pending?.here !== true) throw new Error(`the new address cannot keep the change: ${JSON.stringify(waiting.pending)}`);
+          const kept = await there.post("/api/admin/listen/confirm", {});
+          if (kept.status !== 204) throw new Error(`keeping the change answered ${kept.status}: ${JSON.stringify(kept.body)}`);
+          expectShape("server state (kept)", shapes.serverState, await ok(there.get("/api/admin/server"), "server"));
         }),
       );
     } finally {

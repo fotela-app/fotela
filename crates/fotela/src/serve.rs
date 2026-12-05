@@ -4,8 +4,9 @@
 //! through the [`Writer`], one journal operation per request; the only other
 //! things it writes are the thumbnail cache and what it imports from the
 //! watched folders the data directory is configured with, which happens on the
-//! writer thread through `fotela_core::watch`, and the account document, also
-//! on the writer thread (`login.rs`, `admin.rs`). It listens where it is told
+//! writer thread through `fotela_core::watch`, and the account document and
+//! `watch.json`, also on the writer thread (`login.rs`, `admin.rs`,
+//! `watched.rs`; the full list is in `CLAUDE.md`). It listens where it is told
 //! to (the loopback interface unless `--listen` says otherwise), answers only
 //! requests addressed to it by a name it was given (the loopback names and
 //! each `--origin`). There are two ways in, never mixed: the session cookie of
@@ -20,12 +21,12 @@ use crate::devices;
 use crate::embedded;
 use crate::interface;
 use crate::interim::{InterimListener, Peer};
+use crate::listening::{Listeners, Listening, Reach, ReachCell, Sources};
 use crate::login::{self, Login};
-use crate::origin::Origin;
 use crate::range::{self, Range};
 use crate::upload;
 use axum::body::{Body, Bytes};
-use axum::extract::{MatchedPath, Request, State};
+use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -34,12 +35,11 @@ use axum::routing::{MethodRouter, delete, get, options, patch, post};
 use axum::{Extension, Json, RequestExt, Router};
 use fotela_core::upload::UploadId;
 use fotela_core::{Error, Instance, Shown, ThumbSize, Viewer, Writer, time_zone};
-use fotela_protocol::{AccountsDoc, LibraryId, Op};
+use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, Op};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -73,37 +73,113 @@ const PAGE_PATHS: [&str; 21] = [
 /// so it never has to be asked for twice.
 const IMMUTABLE: &str = "private, max-age=31536000, immutable";
 
+/// The libraries the server has: one list, which the guard, backup and the
+/// emptying of the trash read at each use, and which a library created while
+/// the server runs joins ([`App::add_library`]). A reader takes the list as it
+/// is now; a change replaces it whole. Sorted by slug, as the instance keeps it.
+#[derive(Clone)]
+pub(crate) struct Libraries(Arc<RwLock<Arc<Vec<LibraryDoc>>>>);
+
+impl Libraries {
+    pub(crate) fn new(mut list: Vec<LibraryDoc>) -> Self {
+        list.sort_by(|a, b| a.slug.cmp(&b.slug));
+        Libraries(Arc::new(RwLock::new(Arc::new(list))))
+    }
+
+    /// The list as it is now.
+    pub(crate) fn now(&self) -> Arc<Vec<LibraryDoc>> {
+        // A holder that panicked leaves a whole list: it is replaced in one assignment.
+        self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    pub(crate) fn find(&self, slug: &str) -> Option<LibraryDoc> {
+        self.now().iter().find(|l| l.slug.as_str() == slug).cloned()
+    }
+}
+
+/// What `serve` built at startup from the library list, `watch.json` or the
+/// address it listens on, and how each piece follows a change (OpenSpec
+/// `admin-console`, task 1.1; `docs/architecture/serve.md`):
+///
+/// - the library list: [`App::libraries`], one cell that [`Auth`], the
+///   backup desk and the trash emptying read at each use; the viewer's own
+///   list and stores ([`Viewer::add_library`]); the upload desk
+///   ([`App::uploads`], replaced whole). [`App::add_library`] updates all of
+///   them, in that order.
+/// - `watch.json`: the watcher ([`App::watch`]), which runs with no folder
+///   too and reads it again on [`WatchHandle::reload`](fotela_core::watch::run::WatchHandle::reload),
+///   sent once a route of `watched.rs` has changed it.
+/// - the address: [`App::reach`] (the `Host` and `Origin` values answered,
+///   the proxies believed, a change that waits to be kept), replaced whole
+///   by a listening change, its keeping and its going back; and the
+///   listeners ([`App::listeners`]). The session cookie's name is the port
+///   each request came to.
 pub(crate) struct App {
     pub(crate) viewer: Viewer,
     /// The one thread that records operations.
     pub(crate) writer: Writer,
-    /// Imports from the watched folders, if any are configured; it lives as long as the server.
-    watch: Option<fotela_core::watch::run::WatchHandle>,
+    /// Imports from the watched folders; it runs with none as well, lives as
+    /// long as the server, and reads `watch.json` again on `reload`.
+    pub(crate) watch: fotela_core::watch::run::WatchHandle,
     /// Decoding a photo takes a core and tens of megabytes; a grid asks for
     /// dozens at once.
     decoders: Semaphore,
-    /// The `Host` values this server answers to.
-    hosts: Vec<String>,
-    /// The `Origin` values a change is taken from: this server's own page.
-    pub(crate) origins: Vec<String>,
-    /// Reverse proxies whose forwarded client address is believed.
-    pub(crate) trusted_proxies: Vec<IpAddr>,
-    /// What a request for a `Host` this server does not answer to is told.
-    host_refusal: &'static str,
+    /// What the server answers to, read once per request through [`App::reach`].
+    pub(crate) reach: ReachCell,
+    /// The listeners being served, and one change of them at a time.
+    pub(crate) listeners: Listeners,
     /// Who may log in, who is logged in, and the libraries.
     pub(crate) auth: Auth,
     /// Logging in: the throttle, the hashing permits.
     pub(crate) login: Login,
-    /// Uploads in progress: the guard finds who created one.
-    pub(crate) uploads: fotela_core::upload::Desk,
+    /// Uploads in progress: the guard finds who created one. Replaced whole
+    /// when a library is added; read through [`App::uploads`].
+    uploads: RwLock<fotela_core::upload::Desk>,
+    /// The libraries, for everything that reads the list.
+    pub(crate) libraries: Libraries,
     /// The backup that is running, and the last one.
     pub(crate) backup: Arc<crate::backup::BackupDesk>,
+    /// The one long job that runs, and how the last of each kind ended.
+    pub(crate) jobs: Arc<crate::console::Jobs>,
+    /// What the server knew once it was listening, for `GET /api/admin/server`.
+    pub(crate) started: crate::console::Started,
     /// The uploads being received now.
     pub(crate) receiving: upload::Receiving,
     /// What each route needs: the first halves of [`table`].
     routes: Vec<Route>,
     /// The identity of what the thumbnails and the feed are made of; read once at start, as it may run decoders.
     pub(crate) feed_view: String,
+    /// What has been in the trash this long, or longer, is emptied: 30 days, unless tuned for tests.
+    pub(crate) trash_retention_s: u64,
+}
+
+impl App {
+    /// What the server answers to now.
+    pub(crate) fn reach(&self) -> Arc<Reach> {
+        self.reach.now()
+    }
+
+    /// The upload desk as it is now.
+    pub(crate) fn uploads(&self) -> fotela_core::upload::Desk {
+        self.uploads.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Make a library the writer has just created known to everything that
+    /// reads the library list: the viewer first, then the upload desk, and
+    /// the list last, so that whoever finds it in the list can read it and
+    /// upload to it. `uploads`: the desk taken from the instance once it had
+    /// created the library (`Instance::upload_desk`, in the same writer job).
+    pub(crate) fn add_library(&self, doc: LibraryDoc, uploads: fotela_core::upload::Desk) {
+        self.viewer.add_library(&doc);
+        *self.uploads.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = uploads;
+        let mut list = self.libraries.0.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !list.iter().any(|l| l.library_id == doc.library_id) {
+            let mut next = (**list).clone();
+            next.push(doc);
+            next.sort_by(|a, b| a.slug.cmp(&b.slug));
+            *list = Arc::new(next);
+        }
+    }
 }
 
 /// A refused or failed request: `{"error": <sentence>, "code": <word>}`. Every error body the
@@ -312,15 +388,6 @@ async fn favicon() -> Response {
             .into_response(),
         None => StatusCode::NO_CONTENT.into_response(),
     }
-}
-
-async fn watch(State(app): State<Arc<App>>) -> Response {
-    let folders = app.watch.as_ref().map(|w| w.status()).unwrap_or_default();
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "folders": folders })),
-    )
-        .into_response()
 }
 
 /// What a client that does not ship with the server may rely on.
@@ -781,9 +848,9 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 /// add the custom header.
 ///
 /// Each of these headers must be there exactly once.
-fn refuse_foreign_page(app: &App, headers: &HeaderMap) -> Option<Failure> {
+fn refuse_foreign_page(reach: &Reach, headers: &HeaderMap) -> Option<Failure> {
     let origin = single(headers, "origin");
-    let own_page = origin.is_some_and(|o| app.origins.iter().any(|allowed| allowed.eq_ignore_ascii_case(o)))
+    let own_page = origin.is_some_and(|o| reach.origins.iter().any(|allowed| allowed.eq_ignore_ascii_case(o)))
         && single(headers, "x-fotela-request") == Some("1");
     if !own_page {
         return Some(Failure(
@@ -845,13 +912,13 @@ fn route_of<'a>(app: &'a App, request: &Request) -> Option<&'a Route> {
 ///
 /// A request no route matches, or with a method its route does not have, is
 /// let through untouched: the router answers it as it always has.
-async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>) -> Result<Request, Failure> {
+async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, port: u16) -> Result<Request, Failure> {
     let Some(needs) = route_of(app, &request).map(|r| r.needs) else {
         return Ok(request);
     };
     let identity = match device {
         Some(device) => Some(device),
-        None => app.auth.identify(request.headers()),
+        None => app.auth.identify(request.headers(), port),
     };
 
     // Which library the request names matters only for a member: no one is
@@ -863,7 +930,7 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>) -
         // Only its creator may touch an upload, so whoever asks is checked.
         let id = path_param(&mut request, "id").await.and_then(|id| UploadId::parse(&id));
         if let Some(id) = id {
-            let desk = app.uploads.clone();
+            let desk = app.uploads();
             let found = match tokio::task::spawn_blocking(move || desk.find(&id)).await {
                 Ok(found) => found?,
                 Err(_) => {
@@ -881,7 +948,7 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>) -
         library = match at {
             Where::Slug => path_param(&mut request, "slug")
                 .await
-                .and_then(|slug| app.auth.library(&slug).map(|l| l.library_id.clone())),
+                .and_then(|slug| app.auth.library(&slug).map(|l| l.library_id)),
             Where::Asset => match path_param(&mut request, "asset_id").await {
                 Some(asset_id) => blocking(app, move |v| v.library_of(&asset_id)).await?,
                 None => None,
@@ -956,52 +1023,28 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
     // is refused as any change from it is. The upload preflight is a route
     // for devices, so Apple's, which has no `Origin`, gets through.
     let changes = request.method() != Method::GET && request.method() != Method::HEAD;
-    let (refusal, device) = if !host.is_some_and(|h| app.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(h))) {
-        (
-            Some(Failure(
-                StatusCode::FORBIDDEN,
-                Message::coded(code::WRONG_HOST, app.host_refusal),
-            )),
-            None,
-        )
-    } else {
-        match app.auth.carried(headers) {
-            auth::Carried::Several => (
-                Some(Failure(
-                    StatusCode::BAD_REQUEST,
-                    "one Authorization header, not several".into(),
-                )),
-                None,
-            ),
-            auth::Carried::Token(_) if app.auth.token(headers).is_some() => (
-                Some(Failure(
-                    StatusCode::BAD_REQUEST,
-                    "send a session cookie or a device token, not both".into(),
-                )),
-                None,
-            ),
-            auth::Carried::Token(token) => match app.auth.device(token) {
-                None => (Some(Failure(StatusCode::UNAUTHORIZED, "log in first".into())), None),
-                Some(device) => (changes.then(|| refuse_body(&app, &request)).flatten(), Some(device)),
-            },
-            auth::Carried::NoToken if !changes => (None, None),
-            auth::Carried::NoToken => {
-                let for_devices = route_of(&app, &request).is_some_and(|r| r.from == auth::From::PageOrDevice);
-                let refusal = if for_devices && !headers.contains_key(header::ORIGIN) {
-                    refuse_body(&app, &request)
-                } else {
-                    refuse_foreign_page(&app, headers).or_else(|| refuse_body(&app, &request))
-                };
-                (refusal, None)
-            }
-        }
+    let reach = app.reach();
+    // The port the request came to, which names the session cookie: while a
+    // listening change waits to be kept, the server listens on two.
+    // Every connection has one; a request without it is not served.
+    let port = request.extensions().get::<ConnectInfo<Peer>>().map(|c| c.0.local.port());
+    let admitted = match port {
+        None => Err(Failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the connection is not known".into(),
+        )),
+        Some(_) if !host.is_some_and(|h| reach.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(h))) => Err(Failure(
+            StatusCode::FORBIDDEN,
+            Message::coded(code::WRONG_HOST, reach.host_refusal),
+        )),
+        Some(port) => way_in(&app, &request, &reach, port, changes).map(|device| (device, port)),
     };
-    let mut response = match refusal {
-        Some(failure) => failure.into_response(),
-        None => match admit(&app, request, device).await {
+    let mut response = match admitted {
+        Ok((device, port)) => match admit(&app, request, device, port).await {
             Ok(request) => next.run(request).await,
             Err(failure) => failure.into_response(),
         },
+        Err(failure) => failure.into_response(),
     };
     let headers = response.headers_mut();
     for (name, value) in [
@@ -1017,6 +1060,40 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
         headers.insert(HeaderName::from_static(name), HeaderValue::from_static(value));
     }
     response
+}
+
+/// Past the `Host` check, the way a request that came to `port` is in: the
+/// device its token is for, or none (a session, or no one); `Err` when it is
+/// refused.
+fn way_in(app: &Arc<App>, request: &Request, reach: &Reach, port: u16, changes: bool) -> Result<Option<Identity>, Failure> {
+    let headers = request.headers();
+    match app.auth.carried(headers) {
+        auth::Carried::Several => Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "one Authorization header, not several".into(),
+        )),
+        auth::Carried::Token(_) if Auth::token(headers, port).is_some() => Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "send a session cookie or a device token, not both".into(),
+        )),
+        auth::Carried::Token(token) => match app.auth.device(token) {
+            None => Err(Failure(StatusCode::UNAUTHORIZED, "log in first".into())),
+            Some(device) => match changes.then(|| refuse_body(app, request)).flatten() {
+                Some(refusal) => Err(refusal),
+                None => Ok(Some(device)),
+            },
+        },
+        auth::Carried::NoToken if !changes => Ok(None),
+        auth::Carried::NoToken => {
+            let for_devices = route_of(app, request).is_some_and(|r| r.from == auth::From::PageOrDevice);
+            let refusal = if for_devices && !headers.contains_key(header::ORIGIN) {
+                refuse_body(app, request)
+            } else {
+                refuse_foreign_page(reach, headers).or_else(|| refuse_body(app, request))
+            };
+            refusal.map_or(Ok(None), Err)
+        }
+    }
 }
 
 /// Every route, what it needs, and what answers it. The router is built from
@@ -1051,7 +1128,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         // Browsers and other programs ask for one unprompted.
         entry("GET", "/favicon.ico", Nothing, get(favicon)),
         entry("GET", "/api/time-zones", Session, get(time_zones)),
-        entry("GET", "/api/watch", Administrator, get(watch)),
+        entry("GET", "/api/watch", Administrator, get(crate::watched::status)),
         entry("GET", "/t/{asset_id}/{edge}", Shown(Asset), get(thumbnail)),
         entry("GET", "/o/{asset_id}", Shown(Asset), get(original)),
         entry("GET", "/api/v1/assets/{asset_id}/jpeg", Shown(Asset), get(jpeg_copy)),
@@ -1065,6 +1142,33 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("GET", "/api/backup", Administrator, get(crate::backup::status)),
         entry("POST", "/api/backup/start", Administrator, post(crate::backup::start_route)),
         entry("POST", "/api/backup/folder", Administrator, post(crate::backup::folder_route)),
+        entry("GET", "/api/admin/server", Administrator, get(crate::console::server)),
+        entry("GET", "/api/admin/jobs", Administrator, get(crate::console::jobs)),
+        entry("POST", "/api/admin/watch", Administrator, post(crate::watched::add)),
+        entry("POST", "/api/admin/watch/change", Administrator, post(crate::watched::change)),
+        entry("POST", "/api/admin/watch/remove", Administrator, post(crate::watched::remove)),
+        entry("POST", "/api/admin/libraries", Administrator, post(crate::libraries::create)),
+        entry(
+            "POST",
+            "/api/admin/libraries/{slug}/scan",
+            Administrator,
+            post(crate::libraries::scan),
+        ),
+        entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
+        entry("POST", "/api/admin/listen", Administrator, post(crate::listening::change)),
+        entry(
+            "POST",
+            "/api/admin/listen/confirm",
+            Administrator,
+            post(crate::listening::keep),
+        ),
+        entry("GET", "/api/admin/trash", Administrator, get(crate::maintenance::trash_plan)),
+        entry(
+            "POST",
+            "/api/admin/trash/empty",
+            Administrator,
+            post(crate::maintenance::trash_empty),
+        ),
         entry("POST", "/api/setup", Nothing, post(login::setup)),
         entry("POST", "/api/account/password", Session, post(login::change_password)),
         entry("GET", "/api/accounts", Administrator, get(admin::list)),
@@ -1170,6 +1274,37 @@ pub fn routes() -> Vec<Route> {
     table().into_iter().map(|(route, _)| route).collect()
 }
 
+/// One listener being served. Stopped, or dropped, it takes no more
+/// connections and closes those it accepted once the exchange each is in has
+/// ended (axum's graceful shutdown): a connection kept alive would otherwise
+/// go on being served there for as long as the client keeps it.
+pub(crate) struct Serving {
+    stop: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Serving {
+    /// Serve `listener`; to be called within the server's runtime.
+    pub(crate) fn start(app: &Arc<App>, listener: tokio::net::TcpListener) -> Serving {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        // Handlers that throttle by address read it from the connection, and
+        // the upload handler sends its interim response through it.
+        let served = router(app.clone()).into_make_service_with_connect_info::<Peer>();
+        tokio::spawn(async move {
+            let stopped = async {
+                let _ = stopped.await;
+            };
+            let _ = axum::serve(InterimListener::new(listener), served)
+                .with_graceful_shutdown(stopped)
+                .await;
+        });
+        Serving { stop }
+    }
+
+    pub(crate) fn stop(self) {
+        let _ = self.stop.send(());
+    }
+}
+
 fn router(app: Arc<App>) -> Router {
     table()
         .into_iter()
@@ -1184,12 +1319,10 @@ fn router(app: Arc<App>) -> Router {
 
 /// How to serve.
 pub struct Options {
-    /// Address and port to listen on; port 0 picks a free one.
-    pub listen: SocketAddr,
-    /// The names the server is reached by, besides the loopback ones.
-    pub origins: Vec<Origin>,
-    /// Reverse proxies whose forwarded client address is believed.
-    pub trusted_proxies: Vec<IpAddr>,
+    /// Where to listen, and who may reach the server: checked.
+    pub listening: Listening,
+    /// Where each part of it came from.
+    pub from: Sources,
     /// A request without a session is the administrator.
     pub no_login: bool,
     /// The account document as read at start.
@@ -1212,95 +1345,22 @@ pub struct Announcement {
     pub origins: Vec<String>,
 }
 
-/// Empty the trash of every library after `first_ms`, then every `every_ms`,
-/// until the writer stops; a run that is refused is tried again next time. Each step is a writer job of its own, so requests
-/// and writes are answered in between.
-fn empty_trash_every(
-    writer: Writer,
-    purging: Arc<tokio::sync::Mutex<()>>,
-    slugs: Vec<String>,
-    (first_ms, every_ms, retention_s): (u64, u64, u64),
-) {
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(first_ms)).await;
-        loop {
-            for slug in &slugs {
-                // A backup that is running ends first: nothing may be purged under it.
-                let _purging = purging.lock().await;
-                match empty_one(&writer, slug, retention_s).await {
-                    Ok(Some(report)) => eprintln!(
-                        "trash {slug}: purged {}, kept {}, {} files could not be removed",
-                        report.purged,
-                        report.kept,
-                        report.leftovers.len()
-                    ),
-                    Ok(None) => {}
-                    Err(e) => {
-                        eprintln!("error: emptying the trash {slug}: {e}");
-                        if writer.stopped() {
-                            return;
-                        }
-                    }
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(every_ms.max(1))).await;
-        }
-    });
-}
-
-/// One library's emptying, in writer jobs of their own. `Ok(None)` when nothing was to do.
-async fn empty_one(writer: &Writer, slug: &str, retention_s: u64) -> Result<Option<fotela_core::trash::EmptyReport>, String> {
-    let blocking = |e: tokio::task::JoinError| e.to_string();
-    let (w, slug) = (writer.clone(), slug.to_owned());
-    let begun =
-        tokio::task::spawn_blocking(move || w.run(move |inst| fotela_core::trash::begin(inst, &slug, retention_s, "trash")))
-            .await
-            .map_err(blocking)?
-            .map_err(|e| e.to_string())?;
-    let Some(mut run) = begun else {
-        return Ok(None);
-    };
-    loop {
-        let w = writer.clone();
-        let (back, more) = tokio::task::spawn_blocking(move || {
-            w.run(move |inst| {
-                let more = run.step(inst)?;
-                Ok((run, more))
-            })
-        })
-        .await
-        .map_err(blocking)?
-        .map_err(|e| e.to_string())?;
-        run = back;
-        if !more {
-            break;
-        }
-    }
-    let w = writer.clone();
-    let report = tokio::task::spawn_blocking(move || w.run(move |inst| run.finish(inst)))
-        .await
-        .map_err(blocking)?
-        .map_err(|e| e.to_string())?;
-    Ok(Some(report))
-}
-
 /// Serve `instance` (opened with `Instance::open`) on `options.listen` until
 /// the process is stopped. `ready` is told where the server is once it is
 /// listening.
 pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcement)) -> std::io::Result<()> {
     let Options {
-        listen,
-        origins,
-        trusted_proxies,
+        listening,
+        from,
         no_login,
         accounts,
         empty_trash,
         backup_tool,
         backup_tool_dir,
     } = options;
-    let libraries = instance.libraries().to_vec();
-    let libraries_for_trash: Vec<String> = libraries.iter().map(|l| l.slug.to_string()).collect();
+    let libraries = Libraries::new(instance.libraries().to_vec());
     let session_idle_ms = instance.tuning().session_idle_ms;
+    let listen_keep_ms = instance.tuning().listen_keep_ms;
     let sweep_every_ms = instance.tuning().upload_sweep_every_ms;
     let trash_timing = (
         instance.tuning().trash_empty_first_ms,
@@ -1311,7 +1371,15 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     let viewer = Viewer::beside(&instance).map_err(std::io::Error::other)?;
     let uploads = instance.upload_desk();
     let lease = instance.lease();
-    let (backup, backup_target) = crate::backup::BackupDesk::new(&instance, &libraries, backup_tool, backup_tool_dir);
+    let (data_dir, mode, lock) = (
+        instance.data_dir().display().to_string(),
+        instance.mode(),
+        instance.lock_mode(),
+    );
+    let recovery = instance.recovery_notes().to_vec();
+    let jobs = Arc::new(crate::console::Jobs::default());
+    let (backup, backup_target) =
+        crate::backup::BackupDesk::new(&instance, libraries.clone(), jobs.clone(), backup_tool, backup_tool_dir);
     if let Some(target) = backup_target {
         crate::backup::look(backup.clone(), target);
     }
@@ -1335,35 +1403,20 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         .enable_time()
         .build()?;
     runtime.block_on(async move {
-        let listener = tokio::net::TcpListener::bind(listen).await?;
+        let listener = tokio::net::TcpListener::bind(listening.listen).await?;
         let bound = listener.local_addr()?;
-        let port = bound.port();
-        let host_refusal = if origins.is_empty() && listen.ip().is_loopback() {
-            "this server only answers on localhost"
-        } else {
-            "this server is not reached by that name"
-        };
-        let mut hosts = vec![
-            format!("127.0.0.1:{port}"),
-            format!("localhost:{port}"),
-            format!("[::1]:{port}"),
-        ];
-        hosts.extend(origins.iter().map(|o| o.host.clone()));
-        let mut allowed = vec![
-            format!("http://127.0.0.1:{port}"),
-            format!("http://localhost:{port}"),
-            format!("http://[::1]:{port}"),
-        ];
-        allowed.extend(origins.iter().map(|o| o.text.clone()));
-        let url = if bound.ip().is_loopback() || bound.ip().is_unspecified() {
-            format!("http://127.0.0.1:{port}")
-        } else {
-            format!("http://{bound}")
-        };
+        let reach = ReachCell::new(Reach::new(listening, bound, from));
         let announcement = Announcement {
-            url,
+            url: crate::listening::local_url(bound),
             listen: bound.to_string(),
-            origins: origins.iter().map(|o| o.text.clone()).collect(),
+            origins: reach.now().setting.origin_texts(),
+        };
+        let started = crate::console::Started {
+            data_dir,
+            mode,
+            lock,
+            empty_trash,
+            recovery,
         };
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
         let app = Arc::new(App {
@@ -1371,38 +1424,31 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             writer,
             watch,
             decoders: Semaphore::new(cores.min(8)),
-            hosts,
-            origins: allowed,
-            trusted_proxies,
-            host_refusal,
-            auth: Auth::new(accounts, libraries, no_login, port, session_idle_ms),
+            reach: reach.clone(),
+            listeners: Listeners::new(Duration::from_millis(listen_keep_ms)),
+            auth: Auth::new(accounts, libraries.clone(), no_login, session_idle_ms),
             login,
-            uploads,
+            uploads: RwLock::new(uploads),
+            libraries,
             backup,
+            jobs,
+            started,
             receiving: upload::Receiving::new(),
             routes: routes(),
             feed_view: fotela_core::feed_view(),
+            trash_retention_s: trash_timing.2,
         });
         upload::sweep_every(app.writer.clone(), sweep_every_ms);
         if empty_trash {
-            empty_trash_every(
-                app.writer.clone(),
-                app.backup.purging.clone(),
-                libraries_for_trash,
-                trash_timing,
-            );
+            crate::maintenance::empty_trash_every(app.clone(), trash_timing.0, trash_timing.1);
         }
         if let Some(lease) = lease {
             watch_lease(lease, app.writer.clone(), app.backup.clone());
         }
+        app.listeners.begin(Serving::start(&app, listener)).await;
         ready(&announcement);
-        // Handlers that throttle by address read it from the connection, and
-        // the upload handler sends its interim response through it.
-        axum::serve(
-            InterimListener(listener),
-            router(app).into_make_service_with_connect_info::<Peer>(),
-        )
-        .await
+        // Served until the process is stopped, on whichever listener it has then.
+        std::future::pending::<std::io::Result<()>>().await
     })
 }
 
@@ -1415,7 +1461,7 @@ pub(crate) mod tests {
     use fotela_protocol::{Account, AccountId, Device, DeviceId, Grant, Level, Role, Timestamp};
     use std::collections::{BTreeMap, BTreeSet};
     use std::io::Write as _;
-    use std::net::{Ipv4Addr, TcpStream};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
     use std::path::{Path as FsPath, PathBuf};
 
     /// The routes the app contract promises: `/api/v1`, and the pictures and originals.
@@ -1543,6 +1589,8 @@ pub(crate) mod tests {
         dir: tempfile::TempDir,
         pub(crate) app: Arc<App>,
         pub(crate) addr: String,
+        /// The session cookie's name, for the port it listens on.
+        cookie: String,
         /// The asset ids of the picture in `family` and in `trips`.
         family: String,
         trips: String,
@@ -1579,11 +1627,12 @@ pub(crate) mod tests {
 
     impl Library {
         pub(crate) fn new(accounts: Vec<Person>) -> Self {
-            Library::serving(accounts, false)
+            Library::serving(accounts, false, None)
         }
 
-        /// As [`Library::new`], with `no_login` as `serve --no-login` gives it.
-        fn serving(accounts: Vec<Person>, no_login: bool) -> Self {
+        /// As [`Library::new`], with `no_login` as `serve --no-login` gives
+        /// it, and restic looked for in `backup_tool`.
+        pub(crate) fn serving(accounts: Vec<Person>, no_login: bool, backup_tool: Option<PathBuf>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let data = dir.path().join("data");
             Instance::init(&data, &quick_env()).unwrap();
@@ -1625,12 +1674,14 @@ pub(crate) mod tests {
                 .collect();
 
             let inst = Instance::open(&data, quick_env()).unwrap();
-            let libraries = inst.libraries().to_vec();
+            let libraries = Libraries::new(inst.libraries().to_vec());
             let viewer = Viewer::beside(&inst).unwrap();
             let first = |slug: &str| viewer.timeline(slug, false, None, 10).unwrap().items[0].id.clone();
             let (family, trips) = (first("family"), first("trips"));
             let uploads = inst.upload_desk();
-            let (backup, _) = crate::backup::BackupDesk::new(&inst, inst.libraries(), None, None);
+            let jobs = Arc::new(crate::console::Jobs::default());
+            let tool = fotela_core::backup::included(backup_tool.as_deref());
+            let (backup, _) = crate::backup::BackupDesk::new(&inst, libraries.clone(), jobs.clone(), tool, backup_tool);
             let writer = Writer::start(inst);
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_io()
@@ -1640,45 +1691,53 @@ pub(crate) mod tests {
             let listener = runtime
                 .block_on(tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
                 .unwrap();
-            let port = listener.local_addr().unwrap().port();
+            let bound = listener.local_addr().unwrap();
+            let port = bound.port();
+            let reach = ReachCell::new(Reach::new(
+                Listening::default_setting(),
+                bound,
+                Sources::flags("--port", false, false),
+            ));
+            let watch = fotela_core::watch::run::WatchHandle::start(writer.clone()).unwrap();
             let app = Arc::new(App {
                 viewer,
                 writer,
-                watch: None,
+                watch,
                 decoders: Semaphore::new(2),
-                hosts: vec![format!("127.0.0.1:{port}")],
-                origins: vec![format!("http://127.0.0.1:{port}")],
-                trusted_proxies: Vec::new(),
-                host_refusal: "this server only answers on localhost",
+                reach: reach.clone(),
+                listeners: Listeners::new(Duration::from_secs(120)),
                 auth: Auth::new(
                     AccountsDoc {
                         accounts,
                         ..AccountsDoc::empty()
                     },
-                    libraries,
+                    libraries.clone(),
                     no_login,
-                    port,
                     60_000,
                 ),
                 login: Login::new(&quick_env().tuning).unwrap(),
-                uploads,
+                uploads: RwLock::new(uploads),
+                libraries,
                 backup,
+                jobs,
+                started: crate::console::Started {
+                    data_dir: data.display().to_string(),
+                    mode: fotela_protocol::Mode::Plain,
+                    lock: "flock",
+                    empty_trash: false,
+                    recovery: Vec::new(),
+                },
                 receiving: upload::Receiving::new(),
                 routes: routes(),
                 feed_view: String::from("test"),
+                trash_retention_s: 30 * 86_400,
             });
-            let served = router(app.clone());
-            runtime.spawn(async move {
-                axum::serve(
-                    InterimListener(listener),
-                    served.into_make_service_with_connect_info::<Peer>(),
-                )
-                .await
-            });
+            runtime.block_on(async { app.listeners.begin(Serving::start(&app, listener)).await });
             Library {
                 dir,
                 app,
                 addr: format!("127.0.0.1:{port}"),
+                cookie: auth::cookie_name(port),
                 family,
                 trips,
                 _runtime: runtime,
@@ -1686,17 +1745,16 @@ pub(crate) mod tests {
         }
 
         /// The token of a new session of account `n`.
-        fn session(&self, n: u128) -> String {
+        pub(crate) fn session(&self, n: u128) -> String {
             let auth = &self.app.auth;
             auth.sessions().create(&AccountId::from_u128(n), auth.now_ms())
         }
 
         /// Status and body; a `body` is sent the way the page sends a change.
-        fn send(&self, method: &str, path: &str, token: &str, body: Option<&str>) -> (u16, Vec<u8>) {
+        pub(crate) fn send(&self, method: &str, path: &str, token: &str, body: Option<&str>) -> (u16, Vec<u8>) {
             let mut text = format!(
                 "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nCookie: theme=dark; {}={token}\r\n",
-                self.addr,
-                self.app.auth.cookie_name()
+                self.addr, self.cookie
             );
             if let Some(body) = body {
                 text.push_str(&format!(
@@ -1761,7 +1819,7 @@ pub(crate) mod tests {
 
         /// The cookie line of a session of account `n`.
         fn cookie(&self, n: u128) -> String {
-            format!("Cookie: {}={}", self.app.auth.cookie_name(), self.session(n))
+            format!("Cookie: {}={}", self.cookie, self.session(n))
         }
 
         /// Every journal file of both libraries and its bytes.
@@ -1834,6 +1892,98 @@ pub(crate) mod tests {
 
     fn not_found() -> serde_json::Value {
         serde_json::json!({ "error": "not found", "code": "not_found" })
+    }
+
+    #[test]
+    fn a_library_created_while_serving_is_read_listed_guarded_and_backed_up_once_added() {
+        let lib = Library::new(vec![
+            (1, Role::Administrator, vec![]),
+            member(2, &[("family", Level::Reader)]),
+        ]);
+        let pets_src = lib.dir.path().join("src-pets");
+        std::fs::create_dir_all(&pets_src).unwrap();
+        let spec = JpegSpec {
+            date_time_original: Some("2023:01:01 10:00:00"),
+            payload: b"pets",
+            ..Default::default()
+        };
+        std::fs::write(pets_src.join("cat.jpg"), photo_jpeg(&spec, 64, 32)).unwrap();
+        let shoebox = lib.dir.path().join("shoebox");
+        std::fs::create_dir_all(&shoebox).unwrap();
+        let (pets, external, uploads) = lib
+            .app
+            .writer
+            .run_mut(move |inst| {
+                let pets = inst.create_library("pets", None)?;
+                inst.import("pets", &pets_src)?;
+                let external = inst.create_external_library(
+                    "shoebox",
+                    None,
+                    &fotela_core::ExternalFolder::check(&shoebox)?,
+                    &fotela_core::Resolved::default(),
+                )?;
+                Ok((pets, external, inst.upload_desk()))
+            })
+            .unwrap();
+        // The member is given the new library: the grant alone does not make it known.
+        let mut doc = (*lib.app.auth.accounts()).clone();
+        let account = doc
+            .accounts
+            .iter_mut()
+            .find(|a| a.account_id == AccountId::from_u128(2))
+            .unwrap();
+        account.grants.push(Grant {
+            library_id: pets.library_id.clone(),
+            level: Level::Writer,
+            extra: BTreeMap::new(),
+        });
+        lib.app.auth.replace(doc);
+        let (admin, member) = (lib.session(1), lib.session(2));
+        let slugs = |token: &str| -> Vec<String> {
+            let (status, list) = lib.get("/api/v1/libraries", token);
+            assert_eq!(status, 200);
+            let listed = list["libraries"].as_array().unwrap().iter();
+            listed.map(|l| l["slug"].as_str().unwrap().to_owned()).collect()
+        };
+
+        assert_eq!(lib.get("/api/v1/libraries/pets/timeline", &member), (404, not_found()));
+        assert_eq!(slugs(&member), ["family"]);
+        assert_eq!(lib.get("/api/backup", &admin).1["external_libraries"], serde_json::json!([]));
+
+        lib.app.add_library(pets, uploads.clone());
+        lib.app.add_library(external, uploads);
+
+        assert_eq!(slugs(&member), ["family", "pets"]);
+        assert_eq!(slugs(&admin), ["family", "pets", "shoebox", "trips"]);
+        let (status, page) = lib.get("/api/v1/libraries/pets/timeline", &member);
+        assert_eq!(status, 200, "{page}");
+        let id = page["items"][0]["id"].as_str().unwrap().to_owned();
+        let (status, thumb) = lib.send("GET", &format!("/t/{id}/256"), &member, None);
+        assert_eq!((status, &thumb[..2]), (200, &[0xFF, 0xD8][..]), "a JPEG thumbnail");
+        let (status, head, _) = lib.send_lines("GET", &format!("/o/{id}"), &[&lib.cookie(2)], None);
+        assert_eq!(status, 200);
+        let hash = head
+            .lines()
+            .find_map(|l| l.strip_prefix("etag: "))
+            .expect("an ETag")
+            .trim_matches('"')
+            .to_owned();
+        let body = serde_json::json!({ "hashes": [hash] }).to_string();
+        let (status, has) = lib.send("POST", "/api/v1/libraries/pets/has", &member, Some(&body));
+        let has: serde_json::Value = serde_json::from_slice(&has).unwrap();
+        assert_eq!((status, &has["missing"]), (200, &serde_json::json!([])), "{has}");
+        let (_, listed) = lib.get("/api/v1/libraries", &member);
+        let shown = listed["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["slug"] == "pets")
+            .unwrap();
+        assert_eq!(shown["uploads"], true, "the upload desk knows it: {shown}");
+        assert_eq!(
+            lib.get("/api/backup", &admin).1["external_libraries"],
+            serde_json::json!(["shoebox"])
+        );
     }
 
     #[test]
@@ -2045,7 +2195,7 @@ pub(crate) mod tests {
             400,
             serde_json::json!({ "error": "send a session cookie or a device token, not both", "code": "bad_request" }),
         );
-        let name = lib.app.auth.cookie_name().to_owned();
+        let name = lib.cookie.clone();
         let body = format!(
             r#"{{"op_id":"01JDXM00000000000000000001","op":"favorite.set","args":{{"assets":["{}"],"value":true}}}}"#,
             lib.family
@@ -2212,7 +2362,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 69 * 4 + 69 * 3);
+        assert_eq!(cases, 81 * 4 + 81 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2298,7 +2448,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (16, 2));
+        assert_eq!((changes, for_devices), (25, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2347,6 +2497,7 @@ pub(crate) mod tests {
         let lib = Library::serving(
             vec![(1, Role::Administrator, vec![]), member(2, &[("family", Level::Writer)])],
             true,
+            None,
         );
         let token = bearer(&lib.device(20, 2));
         // The control: without a token, --no-login makes anyone the administrator.
@@ -2394,7 +2545,7 @@ pub(crate) mod tests {
         // No account: without a token everything is open.
         let lib = Library::new(vec![]);
         assert_eq!(lib.send_lines("GET", "/api/v1/libraries", &[], None).0, 200, "the control");
-        let made_up = format!("Cookie: {}=", lib.app.auth.cookie_name());
+        let made_up = format!("Cookie: {}=", lib.cookie);
         let both = (
             400,
             serde_json::json!({ "error": "send a session cookie or a device token, not both", "code": "bad_request" }),
@@ -2425,6 +2576,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 69);
+        assert_eq!(listed.len(), 81);
     }
 }

@@ -1,7 +1,7 @@
 ---
 title: Commands (P0)
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-04
 applies_to: [crates/fotela/src/main.rs]
 ---
 
@@ -16,9 +16,9 @@ in use.
 | Command | What it does |
 |---|---|
 | `fotela init <data-dir>` | Creates the data directory and writes `instance.json`. An `--encrypted` option is planned for P5 and not built |
-| `fotela library create <slug> [--name …] [--external <dir>]`, `fotela library list` | Creates a library; with `--external`, one whose originals stay in `<dir>` and are never written to (§24). Lists the libraries |
+| `fotela library create <slug> [--name …] [--external <dir>]`, `fotela library list` | Creates a library; with `--external`, one whose originals stay in `<dir>` and are never written to (§24). Lists the libraries. While `serve` runs, an administrator creates one from the page (§24.6) |
 | `fotela import <path> --library <slug>` | Imports a folder recursively, or a single file. It only copies and never changes the source folder; it does not follow symbolic links; it skips hidden files. Refuses an external library |
-| `fotela scan --library <slug> [--full] [--accept-empty]` | Indexes the folder of an external library (§24) |
+| `fotela scan --library <slug> [--full] [--accept-empty]` | Indexes the folder of an external library (§24). While `serve` runs, an administrator scans from the page, as a job (§24.6) |
 | `fotela watch add <dir> --library <slug> [--delete-after-import]`, `watch list`, `watch remove <dir>`, `watch run [--once]` | Watched folders (§26) |
 | `fotela account create <login> [--name …] [--admin]`, `account list` | Accounts (§27); the password is read from the first line of standard input |
 | `fotela device list [--login …]`, `device revoke <device_id>` | The devices logged in to accounts (§28) |
@@ -32,7 +32,8 @@ in use.
 | `fotela rebuild` | Rebuilds the database from `meta/`, see §8.2 |
 | `fotela repair [--adopt-orphans] [--library <slug>] [--pair-live-photos [--apply]]` | Runs the start-up recovery once and reports it (§6.4); `--adopt-orphans` also adopts orphan originals; `--pair-live-photos` also merges the two halves of Live Photos imported apart (§23) |
 | `fotela status` | For each library: the number of assets, of assets in the trash, of files, the space used, the number of albums, the journal sequence number |
-| `fotela serve [--port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]] [--no-login] [--empty-trash]` | The web server and the page (§16, §28, §32); while it runs it is the only process using the data directory |
+| `fotela serve [--port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]] [--no-login] [--empty-trash]` | The web server and the page (§16, §28, §32); while it runs it is the only process using the data directory. Without a listening flag it listens where `config.toml` says, else on `127.0.0.1:8470` (§28.9) |
+| `fotela listen set --port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]`, `fotela listen show` | Saves where `serve` listens from its next start, in the `[serve]` table of `config.toml`, refused as `serve` would refuse it; `show` says what is saved, or the default, and the URL that reaches it from this computer (§28.9). The page changes it too, while `serve` runs |
 | `fotela debug dump` | Prints the canonical dump of the database (§8.2) |
 | `fotela debug routes` | Prints every route of `serve` and what it needs (§27.3) |
 | `fotela debug op --library <slug> <op> <args-json> [--op-id …]` | Submits one operation to the journal, with actor `user:local`, for development and tests. People change things through the page and `POST /api/v1/libraries/<slug>/ops` (§22), and through the commands above |
@@ -78,6 +79,8 @@ The output lists each problem and the locators it affects. `verify` is read-only
 When `index-behind`, `index-stale`, `interrupted-import`, `interrupted-merge` or `no-index` is present, `--full` skips the "compare with a rebuild" check, because the results are bound to differ. It also skips it when `--library` names one library.
 
 How the sample works: each original falls, by its hash, on a fixed day out of 100 days. So running the default `verify` once a day covers the whole library once every 100 days.
+
+**In steps** (`fotela-core/src/verify.rs`, OpenSpec `admin-console` D7). A verify is a `VerifyRun`, so that `serve` runs it as a job beside its writes (`POST /api/admin/verify`, [serve](../architecture/serve.md)); `fotela verify` runs the same steps in one thread, so the two find the same things. `Instance::verify_begin` reads the account document; one `step` per library checks, in one go, what must be consistent: the journal, the sidecars, a plain library's originals by size, the orphans and the index counts. `read` then looks at originals apart from the instance, a part at a time: an external library's folder (whether it can be reached, then each file's size) and every original to hash (originals never change once written, so reading them while others write is safe). `finish` reports what `read` found only for an original its sidecar still lists, so an original purged in the meantime is not a finding, and then compares the index with a rebuild. In `serve` the steps and `finish` are writer jobs and `read` is not, so a hash of a large library, or a share that hangs, holds up the job and not the writes.
 
 ### 8.2 The rebuild algorithm
 

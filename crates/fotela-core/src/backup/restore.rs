@@ -7,7 +7,11 @@
 //! Until that file is there no command opens the folder. `watch.json` never
 //! gets to the root: a copy that began importing from, and deleting out of,
 //! the original's watched folders would do harm; it is set aside as
-//! `watch.json.restored` and listed.
+//! `watch.json.restored` and listed. Nor does the `[serve]` table of
+//! `config.toml`: a copy restored on another computer would listen where the
+//! original did, perhaps for every device on the network, or not start at
+//! all. It is set aside as `config.toml.restored`, and the copy listens on
+//! the default until told otherwise (OpenSpec `admin-console`, U4).
 //!
 //! The target is a folder this command makes (or an empty one it is given), so
 //! it is not yet a data directory and is handled here with plain file calls.
@@ -26,6 +30,8 @@ use std::sync::atomic::AtomicBool;
 const RESTORING: &str = ".restoring";
 const WATCH: &str = "watch.json";
 const WATCH_ASIDE: &str = "watch.json.restored";
+const CONFIG: &str = "config.toml";
+const CONFIG_ASIDE: &str = "config.toml.restored";
 const INSTANCE: &str = "instance.json";
 
 /// What `restore` is asked for.
@@ -64,6 +70,10 @@ pub struct RestoreReport {
     pub newest_complete: Option<String>,
     /// Watched folders of the original: not active in the copy.
     pub watched: Vec<Watched>,
+    /// Whether the original's listening setting (the `[serve]` table of
+    /// `config.toml`) was set aside in `config.toml.restored`; the copy
+    /// listens on the default.
+    pub listening_set_aside: bool,
     /// Slugs of the external libraries whose files were restored.
     pub external: Vec<String>,
     /// Slugs of external libraries whose files are in the backup and were not asked for.
@@ -284,6 +294,18 @@ pub fn restore(env: crate::Env, options: RestoreOptions) -> Result<RestoreReport
         }
         fs::rename(&watch_doc, &watch_aside).map_err(io_err(&watch_doc))?;
     }
+    let config_doc = restoring.join(CONFIG);
+    let mut listening_set_aside = false;
+    if config_doc.is_file() {
+        let bytes = fs::read(&config_doc).map_err(io_err(&config_doc))?;
+        if let Some((kept, aside)) = crate::config::set_serve_aside(&bytes) {
+            // Aside first: until `config.toml` is rewritten the setting is in both.
+            let config_aside = restoring.join(CONFIG_ASIDE);
+            fs::write(&config_aside, aside).map_err(io_err(&config_aside))?;
+            fs::write(&config_doc, kept).map_err(io_err(&config_doc))?;
+            listening_set_aside = true;
+        }
+    }
     failpoint::hit("backup.restored_cut");
 
     // `instance.json` last: it is what makes the folder a data directory.
@@ -320,6 +342,7 @@ pub fn restore(env: crate::Env, options: RestoreOptions) -> Result<RestoreReport
             .find(|b| !chosen.complete && b.complete && b.instance == chosen.instance)
             .map(|b| b.backup_id.clone()),
         watched,
+        listening_set_aside,
         external,
         external_not_restored,
         verify,

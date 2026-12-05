@@ -6,7 +6,7 @@
 //! milliseconds, and a flood of attempts must queue rather than exhaust the
 //! machine. Guessing is slowed by the [`Throttle`], per address and login name.
 
-use crate::auth::Identity;
+use crate::auth::{Auth, Identity};
 use crate::interim::Peer;
 use crate::serve::{App, Failure, Message, code, fail_stop, only_keys};
 use crate::throttle::{Limits, Throttle, Verdict};
@@ -69,7 +69,7 @@ fn abandoned() -> Failure {
 /// trusted proxy that says who it forwards for.
 pub(crate) fn client_addr(app: &App, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
     let peer_ip = peer.ip().to_canonical();
-    if !app.trusted_proxies.iter().any(|p| p.to_canonical() == peer_ip) {
+    if !(app.reach().proxies.iter()).any(|p| p.to_canonical() == peer_ip) {
         return peer_ip;
     }
     // The last entry of the last header is the one the trusted proxy itself appended;
@@ -277,10 +277,45 @@ pub(crate) async fn attempt(
     Ok(found.map_or(Attempt::Wrong, Attempt::Right))
 }
 
+/// The password of the account a request is from, asked again in the same
+/// request before a change that reaches outside the data directory or
+/// destroys (OpenSpec `admin-console`, D2): checked and throttled as a login.
+/// The answer that refuses the request, or `None` when the password is right:
+/// 403 saying `refused` when there is no account to ask (no account exists,
+/// or `--no-login`, where there is no password), 403 for a wrong password,
+/// 429 or 503 as for a login.
+pub(crate) async fn password_again(
+    app: &Arc<App>,
+    identity: &Identity,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    password: String,
+    refused: &str,
+) -> Option<Response> {
+    let Identity::Account(account) = identity else {
+        return Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response());
+    };
+    if app.auth.no_login() {
+        return Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response());
+    }
+    let addr = client_addr(app, peer, headers);
+    let login = account.login.clone();
+    match attempt(app, addr, login, password, Some(account.account_id.clone())).await {
+        Ok(Attempt::Right(_)) => {
+            app.login.throttle.succeeded(addr, &account.login);
+            None
+        }
+        Ok(Attempt::Wrong) => Some(Failure(StatusCode::FORBIDDEN, "the password is wrong".into()).into_response()),
+        Ok(Attempt::Wait { ms }) => Some(too_many(ms)),
+        Ok(Attempt::Busy) => Some(busy()),
+        Err(failure) => Some(failure.into_response()),
+    }
+}
+
 /// A new session for `account`, answered as a successful login.
-fn logged_in(app: &App, account: &Account, secure: bool) -> Response {
+fn logged_in(app: &App, account: &Account, secure: bool, port: u16) -> Response {
     let token = app.auth.sessions().create(&account.account_id, app.auth.now_ms());
-    session_opened(app, account, &token, secure)
+    session_opened(app, account, &token, secure, port)
 }
 
 /// Whether the request came from an https page: its one `Origin` header starts with `https://`.
@@ -294,11 +329,11 @@ fn from_https(headers: &HeaderMap) -> bool {
     }
 }
 
-/// The answer to a successful login whose session is `token`.
-fn session_opened(app: &App, account: &Account, token: &str, secure: bool) -> Response {
+/// The answer to a successful login whose session is `token`, asked of `port`.
+fn session_opened(app: &App, account: &Account, token: &str, secure: bool, port: u16) -> Response {
     let cookie = format!(
         "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
-        app.auth.cookie_name(),
+        crate::auth::cookie_name(port),
         app.login.max_age_s,
         if secure { "; Secure" } else { "" }
     );
@@ -332,7 +367,7 @@ pub(crate) fn no_content(extra: Option<HeaderValue>) -> Response {
 /// `POST /api/v1/session` `{"login", "password"}`: log in.
 pub(crate) async fn log_in(
     State(app): State<Arc<App>>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(Peer { addr: peer, local, .. }): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -354,7 +389,7 @@ pub(crate) async fn log_in(
                 return wrong_login();
             }
             app.login.throttle.succeeded(addr, &login);
-            session_opened(&app, &account, &token, from_https(&headers))
+            session_opened(&app, &account, &token, from_https(&headers), local.port())
         }
         // One answer for a wrong password, an unknown login and a disabled account.
         Ok(Attempt::Wrong) => wrong_login(),
@@ -365,20 +400,29 @@ pub(crate) async fn log_in(
 }
 
 /// `DELETE /api/v1/session`: end the session the cookie names and clear the cookie.
-pub(crate) async fn log_out(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if let Some(token) = app.auth.token(&headers) {
+pub(crate) async fn log_out(
+    State(app): State<Arc<App>>,
+    ConnectInfo(Peer { local, .. }): ConnectInfo<Peer>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(token) = Auth::token(&headers, local.port()) {
         app.auth.sessions().end(token);
     }
     let cookie = format!(
         "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
-        app.auth.cookie_name(),
+        crate::auth::cookie_name(local.port()),
         if from_https(&headers) { "; Secure" } else { "" }
     );
     no_content(Some(HeaderValue::from_str(&cookie).expect("a cookie is ASCII")))
 }
 
 /// `POST /api/setup` `{"login", "name", "password"}`: the first administrator, while no account exists.
-pub(crate) async fn setup(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+pub(crate) async fn setup(
+    State(app): State<Arc<App>>,
+    ConnectInfo(Peer { local, .. }): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if !app.auth.accounts().accounts.is_empty() {
         return refusal(&Refusal::AccountsExist).into_response();
     }
@@ -421,7 +465,7 @@ pub(crate) async fn setup(State(app): State<Arc<App>>, headers: HeaderMap, body:
     })
     .await;
     match result {
-        Ok(Ok(Ok(Some(account)))) => logged_in(&app, &account, from_https(&headers)),
+        Ok(Ok(Ok(Some(account)))) => logged_in(&app, &account, from_https(&headers), local.port()),
         Ok(Ok(Ok(None))) => abandoned().into_response(),
         Ok(Ok(Err(r))) => refusal(&r).into_response(),
         Ok(Err(Error::Rejected(message))) => bad_request(message),
@@ -435,7 +479,7 @@ pub(crate) async fn setup(State(app): State<Arc<App>>, headers: HeaderMap, body:
 pub(crate) async fn change_password(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(Peer { addr: peer, local, .. }): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -472,7 +516,7 @@ pub(crate) async fn change_password(
     };
     let writer = app.writer.clone();
     let shared = app.clone();
-    let keep = app.auth.token(&headers).map(str::to_owned);
+    let keep = Auth::token(&headers, local.port()).map(str::to_owned);
     // As in `setup`: the new document and the end of the other sessions take
     // effect on the writer thread, in order, whether or not the client waits.
     let result = tokio::task::spawn_blocking(move || {

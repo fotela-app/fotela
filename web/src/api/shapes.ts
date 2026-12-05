@@ -3,15 +3,17 @@
 
 export const str = "string", num = "number", bool = "boolean";
 
-export type Shape =
-  | typeof str
-  | typeof num
-  | typeof bool
-  | { list: Shape }
-  | { fields: { [key: string]: Shape } };
+type Scalar = typeof str | typeof num | typeof bool;
+
+export type Shape = Scalar | { list: Shape } | { fields: { [key: string]: Shape } } | { orNull: Scalar };
 
 export function list<S extends Shape>(item: S): { list: S } {
   return { list: item };
+}
+
+/** The value is there, and is either a `shape` or null. Only a string, number or boolean may be null: none of the answers needs more. */
+export function orNull<S extends Scalar>(shape: S): { orNull: S } {
+  return { orNull: shape };
 }
 
 export function object<F extends Record<string, Shape>>(fields: F): { fields: F } {
@@ -36,7 +38,9 @@ export type Infer<S> = S extends typeof str
         ? Infer<I>[]
         : S extends { fields: infer F }
           ? Fields<F>
-          : never;
+          : S extends { orNull: infer I }
+            ? Infer<I> | null
+            : never;
 
 function kindOf(value: unknown): string {
   if (value === null) return "null";
@@ -50,6 +54,7 @@ export function mismatch(shape: Shape, value: unknown, at = ""): string | null {
   if (typeof shape === "string") {
     return typeof value === shape ? null : `${where}: expected ${shape}, found ${kindOf(value)}`;
   }
+  if ("orNull" in shape) return value === null ? null : mismatch(shape.orNull, value, at);
   if ("list" in shape) {
     if (!Array.isArray(value)) return `${where}: expected list, found ${kindOf(value)}`;
     for (let i = 0; i < value.length; i++) {
@@ -256,3 +261,116 @@ export const backup = object({
   "failed?": object({ time: str, message: str }),
 });
 export type Backup = Infer<typeof backup>;
+
+// ---- the administrator's console (`/api/admin/…`, `/api/watch`) --------------
+
+/** A listening value and where it came from: `from` is "flag", "saved" or "default"; `flag` names the flag. */
+const setting = <S extends Shape>(value: S) => object({ value, from: str, "flag?": str });
+
+export const libraryCounts = object({
+  slug: str,
+  library_id: str,
+  name: str,
+  assets: num,
+  trashed: num,
+  blobs: num,
+  bytes: num,
+  albums: num,
+  journal_seq: num,
+});
+export type LibraryCounts = Infer<typeof libraryCounts>;
+
+/**
+ * A change of where the server listens that waits to be kept: the server listens there as well as where it did, until
+ * a page at the new address keeps it (`here`: this page can) or `seconds_left` run out and it goes back.
+ */
+export const pendingListening = object({ listen: str, origins: list(str), trust_proxy: list(str), seconds_left: num, here: bool });
+export type PendingListening = Infer<typeof pendingListening>;
+
+/**
+ * `GET /api/admin/server`. A helper is the program found, or null when there is none. `listen`, `origins` and
+ * `trust_proxy` are the setting in force at the next start; `pending` a change that waits to be kept.
+ */
+export const serverState = object({
+  version: str,
+  data_dir: str,
+  mode: str,
+  lock: str,
+  listen: setting(str),
+  origins: setting(list(str)),
+  trust_proxy: setting(list(str)),
+  login: str,
+  helpers: object({ heif: orNull(str), raw: orNull(str), video: orNull(str), backup: orNull(str) }),
+  empty_trash: bool,
+  recovery: list(str),
+  libraries: list(libraryCounts),
+  "pending?": pendingListening,
+});
+export type ServerState = Infer<typeof serverState>;
+
+const verifyFinding = object({ library: str, kind: str, subject: str, detail: str, level: str });
+export type VerifyFinding = Infer<typeof verifyFinding>;
+const scanFinding = object({ path: str, reason: str });
+export type ScanFinding = Infer<typeof scanFinding>;
+const trashFinding = object({ library: str, locator: str, content_hash: str });
+export type TrashFinding = Infer<typeof trashFinding>;
+
+const ended = { "library?": str, started: str, finished: str, ok: bool, summary: str } as const;
+
+/** `GET /api/admin/jobs`: the job that runs, and how the last of each kind ended; each kind finds its own things. */
+export const jobs = object({
+  "running?": object({ kind: str, "library?": str, started: str, progress: object({ done: num, total: num }) }),
+  last: object({
+    "backup?": object(ended),
+    "scan?": object({ ...ended, "findings?": list(scanFinding) }),
+    "verify?": object({ ...ended, "findings?": list(verifyFinding) }),
+    "trash?": object({ ...ended, "findings?": list(trashFinding) }),
+  }),
+});
+export type Jobs = Infer<typeof jobs>;
+export type JobKind = keyof Jobs["last"];
+export type Ended = Infer<{ fields: typeof ended }>;
+
+const skipped = object({ path: str, reason: str });
+export type Skipped = Infer<typeof skipped>;
+
+export const watchedFolder = object({
+  dir: str,
+  library: str,
+  delete_after_import: bool,
+  reachable: bool,
+  problem: orNull(str),
+  imported: num,
+  duplicates: num,
+  skipped: list(skipped),
+  failed: list(skipped),
+  waiting: num,
+  notifications: orNull(bool),
+  last_scan: orNull(str),
+});
+export type WatchedFolder = Infer<typeof watchedFolder>;
+
+/** `GET /api/watch`; `problem` is what keeps the watcher from following `watch.json`. */
+export const watchState = object({ folders: list(watchedFolder), "problem?": str });
+export type WatchState = Infer<typeof watchState>;
+
+/** What adding a watched folder or changing its switch answers. */
+export const watchSetting = object({ dir: str, library: str, delete_after_import: bool });
+
+/** A library as `POST /api/admin/libraries` recorded it. */
+export const createdLibrary = object({ v: num, library_id: str, slug: str, name: str, created_at: str, "external_root?": str });
+
+/** `GET /api/admin/trash`: what emptying would remove now; `refused` is why it would remove nothing. */
+export const trashPlan = object({
+  older_than_s: num,
+  libraries: list(object({ slug: str, assets: num, bytes: num, leftovers: num })),
+  "refused?": str,
+});
+export type TrashPlan = Infer<typeof trashPlan>;
+
+/** `POST /api/admin/listen`: `origin` is where the page goes now, to keep the change within `keep_within_s`. */
+export const moved = object({ origin: str, listen: str, origins: list(str), trust_proxy: list(str), keep_within_s: num });
+export type Moved = Infer<typeof moved>;
+
+/** The answer of a job that has begun (202). */
+export const begun = object({});

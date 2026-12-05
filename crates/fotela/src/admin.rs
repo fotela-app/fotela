@@ -30,7 +30,7 @@ fn answer(status: StatusCode, body: serde_json::Value) -> Response {
 
 fn view_of(app: &App, id: &AccountId) -> Option<AccountView> {
     let id = id.to_string();
-    accounts::views(&app.auth.accounts(), app.auth.libraries())
+    accounts::views(&app.auth.accounts(), &app.auth.libraries())
         .into_iter()
         .find(|v| v.account_id == id)
 }
@@ -81,7 +81,7 @@ fn grants_of(value: &serde_json::Value) -> Result<Vec<(String, Level)>, String> 
 
 /// `GET /api/accounts`: every account, never a hash.
 pub(crate) async fn list(State(app): State<Arc<App>>) -> Response {
-    let views = accounts::views(&app.auth.accounts(), app.auth.libraries());
+    let views = accounts::views(&app.auth.accounts(), &app.auth.libraries());
     answer(StatusCode::OK, serde_json::json!({ "accounts": views }))
 }
 

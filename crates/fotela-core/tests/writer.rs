@@ -322,6 +322,60 @@ fn a_closure_queued_between_submissions_runs_after_the_first_and_before_the_seco
 }
 
 #[test]
+fn a_library_created_through_run_mut_takes_operations_queued_after_it_and_none_before() {
+    let (sb, _) = library();
+    let writer = roomy_writer(&sb);
+    let album = |album_id: &str| Op::AlbumCreate {
+        album_id: album_id.to_owned(),
+        title: "Trip".to_owned(),
+    };
+
+    let (_, release, holder) = hold(&writer, Ok(()));
+    let early = queue(&writer, "work", album("01JW0000000000000000000001"));
+    let created = {
+        let writer = writer.clone();
+        let (ready_tx, ready) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            writer.run_mut(|inst| inst.create_library("work", Some("Work")))
+        });
+        ready.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        handle
+    };
+    let late = queue(&writer, "work", album("01JW0000000000000000000002"));
+    release.send(()).unwrap();
+    answer(holder).unwrap();
+
+    assert!(matches!(answer(early), Err(Error::Rejected(m)) if m.contains("no library")));
+    assert_eq!(answer(created).unwrap().slug.as_str(), "work");
+    assert_eq!(answer(late).unwrap().seq, 1, "the first record of the new library");
+
+    // Creating it again is refused, and refusing it stops nothing.
+    let again = writer.run_mut(|inst| inst.create_library("work", None));
+    assert!(
+        matches!(&again, Err(Error::Rejected(m)) if m.contains("already exists")),
+        "{again:?}"
+    );
+    assert!(!writer.stopped());
+    drop(writer);
+    assert_directory_free(&sb);
+    let reopened = sb.open();
+    assert!(reopened.library("work").is_ok(), "the library is on disk");
+}
+
+#[test]
+fn a_failure_inside_run_mut_stops_the_writer_as_one_inside_run_does() {
+    let (sb, id) = library();
+    let writer = Writer::start(sb.open());
+    let failed = writer.run_mut(|_| Err::<(), _>(Error::Damaged("simulated".into())));
+    assert!(matches!(&failed, Err(Error::Damaged(m)) if m == "simulated"), "{failed:?}");
+    assert_stopped(writer.submit("family", tag(&id, "late"), None, ACTOR), "simulated");
+    assert_stopped(writer.run_mut(|_| Ok(())), "simulated");
+    assert_directory_free(&sb);
+}
+
+#[test]
 fn a_panic_on_the_writer_thread_stops_the_writer() {
     let (sb, id) = library();
     let writer = Writer::start(sb.open());

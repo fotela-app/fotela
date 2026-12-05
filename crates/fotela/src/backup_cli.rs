@@ -56,7 +56,8 @@ pub enum BackupCommand {
     },
     /// Restore a backup into a new data directory (one that does not exist or is empty) and verify it.
     /// Needs neither the data directory nor a stopped server. The copy has no watched folders: the
-    /// original's are listed and set aside as `watch.json.restored`.
+    /// original's are listed and set aside as `watch.json.restored`. It listens on the default: where
+    /// the original listened is set aside as `config.toml.restored`.
     Restore {
         /// The backup folder.
         #[arg(long, value_name = "DIR")]
@@ -362,6 +363,11 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
             } else {
                 ""
             }
+        );
+    }
+    if restored.listening_set_aside {
+        println!(
+            "where the original listened is not used by the copy, which listens on 127.0.0.1:8470; the setting is in config.toml.restored, and `fotela listen set` changes it"
         );
     }
     for slug in &restored.external {

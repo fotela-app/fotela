@@ -81,6 +81,7 @@ fn a_scan_leaves_every_file_in_the_folder_exactly_as_it_was() {
         ScanOptions {
             full: true,
             accept_empty: false,
+            from_page: false,
         },
     )
     .unwrap();
@@ -158,6 +159,7 @@ fn a_full_scan_hashes_every_file_again() {
             ScanOptions {
                 full: true,
                 accept_empty: false,
+                from_page: false,
             },
         )
         .unwrap();
@@ -239,6 +241,7 @@ fn a_missing_folder_stops_the_scan_and_changes_nothing() {
         ScanOptions {
             full: true,
             accept_empty: true,
+            from_page: false,
         },
     ] {
         match inst.scan("shared", options) {
@@ -280,6 +283,7 @@ fn an_emptied_folder_stops_the_scan_unless_accepted() {
             ScanOptions {
                 full: false,
                 accept_empty: true,
+                from_page: false,
             },
         )
         .unwrap();
@@ -327,4 +331,54 @@ fn an_external_asset_has_a_thumbnail_and_serves_its_original() {
         sb.data().join("derived").exists(),
         "the thumbnail is cached in the data directory"
     );
+}
+
+/// The steps a server takes one at a time (OpenSpec `admin-console`, D5):
+/// reading touches nothing of fotela's, a step writes one part at most
+/// (`batch_files` is 4 here), and a folder that goes away between two parts
+/// ends the scan with a message naming it, keeping what was done.
+#[test]
+fn a_scan_in_steps_reads_without_writing_records_a_part_at_a_time_and_ends_when_the_folder_goes_away() {
+    let sb = folder();
+    let mut inst = sb.open();
+    let meta = || list(&sb.data().join("meta"));
+    let mut run = inst.scan_begin("shared", ScanOptions::default()).unwrap();
+    let untouched = meta();
+    run.read().unwrap();
+    assert_eq!(meta(), untouched, "listing the folder writes nothing");
+    assert_eq!(run.progress(), (0, FILES));
+    assert!(run.step(&inst).unwrap(), "the first part is planned");
+    run.read().unwrap();
+    assert_eq!(meta(), untouched, "reading the files writes nothing");
+    assert!(run.step(&inst).unwrap());
+    // The walk's first four: 2019/clip.mov, 2019/d.jpg, 2019/trip/b.jpg and c.jpg.
+    assert_eq!(sidecars(&sb).len(), 4, "one part, and one part only, is recorded");
+    assert_eq!(run.progress(), (4, FILES));
+
+    // As recorded: on Windows the temporary folder's short name is expanded.
+    let named = sb.external().canonicalize().unwrap();
+    let away = sb.dir.path().join("unmounted");
+    fs::rename(sb.external(), &away).unwrap();
+    let why = match run.read() {
+        Err(Error::Environment(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    assert!(why.contains("went offline"), "{why}");
+    assert!(why.contains(named.to_str().unwrap()), "the folder is named: {why}");
+    let report = run.finish(&inst).unwrap();
+    assert_eq!(report.assets, 4, "{report:?}");
+    assert!(
+        !sb.data().join("meta/shared/.importing").exists(),
+        "what was written is in the index"
+    );
+    assert_eq!(assets(&inst), 4);
+    let dump = inst.dump().unwrap();
+    inst.rebuild_index().unwrap();
+    assert_eq!(inst.dump().unwrap(), dump, "the live index is the rebuilt one");
+
+    fs::rename(&away, sb.external()).unwrap();
+    // The rebuild forgot what was read: the four made before are read again, and are known.
+    let rest = scan(&inst);
+    assert_eq!((rest.assets, rest.duplicates), (MEDIA - 4, 4), "{rest:?}");
+    assert_eq!(assets(&inst), MEDIA);
 }

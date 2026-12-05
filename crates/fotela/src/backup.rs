@@ -3,15 +3,20 @@
 //!
 //! The cut is taken by one job of the writer thread; everything after it runs
 //! beside the server. Nothing may be purged until a backup has ended, so it
-//! and the emptying of the trash take the same lock ([`BackupDesk::purging`]).
+//! and the emptying of the trash take the same lock ([`BackupDesk::purging`]);
+//! and while a backup folder is set up, nothing is purged until its newest
+//! backup is known to be complete ([`BackupDesk::purge_refusal`]).
 //! Whatever goes wrong with a backup is kept here for the administrator to
-//! see; it never stops the writer. Restic is this process's child: it is
-//! killed when the writer stops, and does not outlive the process.
+//! see; it never stops the writer. A backup is a job of the server's one desk
+//! ([`Jobs`]): it does not start while another job runs. Restic is this
+//! process's child: it is killed when the writer stops, and does not outlive
+//! the process.
 
 use crate::auth::Identity;
+use crate::console::{Jobs, Kind, time_now};
 use crate::interim::Peer;
-use crate::login::{Attempt, attempt, bad_request, busy, client_addr, too_many};
-use crate::serve::{App, Failure, Message, code, fail_stop, only_keys};
+use crate::login::{bad_request, password_again};
+use crate::serve::{App, Failure, Libraries, Message, code, fail_stop, only_keys};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -19,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::backup::{Progress, Report, Step, Target, View};
 use fotela_core::{Error, Instance, Writer};
-use fotela_protocol::{BackupDoc, InstanceId, LibraryDoc, Timestamp};
+use fotela_protocol::{BackupDoc, InstanceId, Timestamp};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -59,6 +64,41 @@ struct Now {
     last: Option<Last>,
     /// Why the latest attempt made no backup; gone once one is made.
     failed: Option<Failed>,
+    /// The folder set up has been looked at ([`look`]): `last` is what it holds.
+    looked: bool,
+}
+
+impl Now {
+    /// Why nothing may be purged now (OpenSpec `admin-console`, U6): a
+    /// backup folder is set up and its newest backup is not known to be
+    /// complete. `None` with no folder set up, or a complete newest backup.
+    /// `tool`: whether restic came with this build.
+    fn purge_refusal(&self, tool: bool) -> Option<String> {
+        let why = match &self.view {
+            // `backup.json` could not be read at the start: what is set up is not known.
+            None => format!("the backup set-up cannot be read: {}", self.failed.as_ref()?.message),
+            Some(view) => self.refusal_with_folder(&view.dir, tool)?,
+        };
+        Some(format!("{why}; nothing is deleted for good until a backup is complete"))
+    }
+
+    /// [`Now::purge_refusal`] once a folder is set up: `at`. A failed attempt
+    /// counts before an older complete backup: what has changed since that
+    /// backup is in no backup.
+    fn refusal_with_folder(&self, at: &str, tool: bool) -> Option<String> {
+        Some(match (&self.last, &self.failed) {
+            _ if !tool => format!(
+                "a backup folder is set up ({at}) but this build came without restic, so no backup can be known to be complete"
+            ),
+            (Some(_), Some(failed)) => format!("the latest backup in {at} failed: {}", failed.message),
+            (Some(last), None) if last.complete => return None,
+            (Some(last), None) => format!("the newest backup in {at}, of {}, is incomplete", last.time),
+            (None, _) if self.running.is_some() => format!("no backup has been made in {at} yet: the first is running"),
+            (None, Some(failed)) => format!("no complete backup is known in {at}: {}", failed.message),
+            (None, None) if !self.looked => format!("the backup folder {at} has not been looked at yet"),
+            (None, None) => format!("no backup has been made in {at} yet"),
+        })
+    }
 }
 
 /// One backup at a time, and what is known of the last.
@@ -67,14 +107,16 @@ pub(crate) struct BackupDesk {
     /// Held by whoever purges for a whole run, and by a backup for all of it.
     pub(crate) purging: Arc<tokio::sync::Mutex<()>>,
     /// What restic is, for a person; `None` when this build came without.
-    tool: Option<String>,
+    pub(crate) tool: Option<String>,
     /// Where restic is looked for, when not beside the executable.
     pub(crate) tool_dir: Option<PathBuf>,
-    /// Slugs of the external libraries.
-    external: Vec<String>,
+    /// The server's libraries, for the slugs of the external ones.
+    libraries: Libraries,
     /// For the tags of a backup.
     instance: InstanceId,
     stop: Arc<AtomicBool>,
+    /// The server's one desk of long jobs: a backup holds it while it runs.
+    jobs: Arc<Jobs>,
 }
 
 /// Held while a folder is being set; the flag goes when it is dropped, on
@@ -87,19 +129,12 @@ impl Drop for Setting {
     }
 }
 
-fn time_now() -> Timestamp {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    Timestamp::from_unix_seconds(seconds)
-}
-
 impl BackupDesk {
     /// Reads `backup.json` only; what the folder holds is looked at by [`look`].
     pub(crate) fn new(
         instance: &Instance,
-        libraries: &[LibraryDoc],
+        libraries: Libraries,
+        jobs: Arc<Jobs>,
         tool: Option<String>,
         tool_dir: Option<PathBuf>,
     ) -> (Arc<BackupDesk>, Option<Target>) {
@@ -124,13 +159,10 @@ impl BackupDesk {
             purging: Arc::default(),
             tool,
             tool_dir,
-            external: libraries
-                .iter()
-                .filter(|l| l.external_root.is_some())
-                .map(|l| l.slug.to_string())
-                .collect(),
+            libraries,
             instance: instance.backup_instance(),
             stop: Arc::default(),
+            jobs,
         };
         (Arc::new(desk), target)
     }
@@ -139,13 +171,24 @@ impl BackupDesk {
         self.now.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Why the trash may not be emptied now, when it may not (OpenSpec
+    /// `admin-console`, U6): a backup folder is set up and its newest backup
+    /// is not known to be complete. Asked by each emptying before each library.
+    pub(crate) fn purge_refusal(&self) -> Option<String> {
+        self.now().purge_refusal(self.tool.is_some())
+    }
+
     /// What `GET /api/backup` answers. `settable`: whether whoever asks could set the folder.
     pub(crate) fn answer(&self, settable: bool) -> serde_json::Value {
+        let external: Vec<String> = (self.libraries.now().iter())
+            .filter(|l| l.external_root.is_some())
+            .map(|l| l.slug.to_string())
+            .collect();
         let now = self.now();
         let mut out = serde_json::json!({
             "supported": self.tool.is_some(),
             "settable": settable && self.tool.is_some(),
-            "external_libraries": self.external,
+            "external_libraries": external,
         });
         if let Some(view) = &now.view {
             out["dir"] = view.dir.as_str().into();
@@ -193,6 +236,7 @@ impl BackupDesk {
         now.view = Some(view);
         now.last = None;
         now.failed = None;
+        now.looked = false;
         now.generation += 1;
     }
 
@@ -241,6 +285,7 @@ pub(crate) fn look(desk: Arc<BackupDesk>, target: Target) {
         if now.generation != generation {
             return;
         }
+        now.looked = true;
         // A backup was made, tried, or set up elsewhere in the meantime.
         if now.running.is_some() || now.last.is_some() || now.failed.is_some() {
             return;
@@ -272,11 +317,13 @@ pub(crate) enum Refused {
     NotSet,
     Running,
     Setting,
+    /// Another job holds the desk; what runs, in words.
+    Busy(String),
 }
 
 /// Start a backup; it goes on by itself.
 pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refused> {
-    {
+    let ticket = {
         let mut now = desk.now();
         if desk.tool.is_none() {
             return Err(Refused::NoTool);
@@ -290,12 +337,14 @@ pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refus
         if now.view.is_none() {
             return Err(Refused::NotSet);
         }
+        let ticket = desk.jobs.begin(Kind::Backup, None).map_err(Refused::Busy)?;
         now.running = Some(Running {
             started: time_now(),
             step: Step::Files,
             progress: Progress::default(),
         });
-    }
+        ticket
+    };
     let (desk, writer) = (desk.clone(), writer.clone());
     tokio::spawn(async move {
         // An emptying of the trash ends first, and none begins until this has ended.
@@ -305,24 +354,43 @@ pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refus
         let done = tokio::task::spawn_blocking(move || {
             // Quick, and refused rather than failed: it must not stop the writer.
             // A panic in the cut would end the writer thread for good.
-            let begun = w.run(|inst| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.backup_begin()))
-                    .unwrap_or_else(|_| Err(Error::Rejected("the backup could not be set up".into())))
-            })?;
-            begun.run(
-                &|step, progress| {
-                    if let Some(r) = d.now().running.as_mut() {
-                        (r.step, r.progress) = (step, progress);
-                    }
-                },
-                &d.stop,
-            )
+            let made = w
+                .run(|inst| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.backup_begin()))
+                        .unwrap_or_else(|_| Err(Error::Rejected("the backup could not be set up".into())))
+                })
+                .and_then(|begun| {
+                    begun.run(
+                        &|step, progress| {
+                            ticket.progress(progress.files_done, progress.files_total);
+                            if let Some(r) = d.now().running.as_mut() {
+                                (r.step, r.progress) = (step, progress);
+                            }
+                        },
+                        &d.stop,
+                    )
+                });
+            (ticket, made)
         })
         .await;
         watched.abort();
+        // The desk is free before the backup's own state says it ended, so
+        // that whoever sees it ended can start the next job.
         match done {
-            Ok(Ok(report)) => desk.made(report),
-            Ok(Err(e)) => desk.fail(e.to_string()),
+            Ok((ticket, Ok(report))) => {
+                let summary = format!(
+                    "{}; {} problems",
+                    if report.complete { "complete" } else { "incomplete" },
+                    report.problems.len()
+                );
+                ticket.end(report.complete, summary);
+                desk.made(report)
+            }
+            Ok((ticket, Err(e))) => {
+                ticket.end(false, e.to_string());
+                desk.fail(e.to_string())
+            }
+            // The ticket went with the task, and ended the job as abandoned.
             Err(_) => desk.fail("the backup was abandoned".into()),
         }
     });
@@ -362,6 +430,7 @@ pub(crate) async fn start_route(State(app): State<Arc<App>>) -> Response {
         Err(Refused::Running) => Failure(StatusCode::CONFLICT, "a backup is running".into()).into_response(),
         Err(Refused::Setting) => Failure(StatusCode::CONFLICT, "the backup folder is being set".into()).into_response(),
         Err(Refused::NotSet) => Failure(StatusCode::CONFLICT, "no backup folder is set".into()).into_response(),
+        Err(Refused::Busy(running)) => Failure(StatusCode::CONFLICT, running.into()).into_response(),
         Err(Refused::NoTool) => Failure(
             StatusCode::SERVICE_UNAVAILABLE,
             Message::coded(code::NO_BACKUP_TOOL, "this build came without restic"),
@@ -439,27 +508,9 @@ pub(crate) async fn folder_route(
         Err(message) => return bad_request(message),
     };
     // Only a person who proved who they are just now may point the server at a folder.
-    let Identity::Account(account) = identity else {
-        return Failure(StatusCode::FORBIDDEN, "log in to set the backup folder".into()).into_response();
-    };
-    if app.auth.no_login() {
-        return Failure(StatusCode::FORBIDDEN, "log in to set the backup folder".into()).into_response();
-    }
-    let addr = client_addr(&app, peer, &headers);
-    match attempt(
-        &app,
-        addr,
-        account.login.clone(),
-        asked.password.clone(),
-        Some(account.account_id.clone()),
-    )
-    .await
-    {
-        Ok(Attempt::Right(_)) => app.login.throttle.succeeded(addr, &account.login),
-        Ok(Attempt::Wrong) => return Failure(StatusCode::FORBIDDEN, "the password is wrong".into()).into_response(),
-        Ok(Attempt::Wait { ms }) => return too_many(ms),
-        Ok(Attempt::Busy) => return busy(),
-        Err(failure) => return failure.into_response(),
+    let refused = "log in to set the backup folder";
+    if let Some(refusal) = password_again(&app, &identity, peer, &headers, asked.password.clone(), refused).await {
+        return refusal;
     }
     if app.backup.tool.is_none() {
         return Failure(
@@ -531,8 +582,13 @@ async fn set_folder(app: Arc<App>, _setting: Setting, asked: Folder) -> Response
         password: doc.password.is_some(),
         external: doc.external,
     };
+    // A library whose trash is being emptied was let through under the folder
+    // set up now: the new one is recorded once it is done, so the next library
+    // is asked about the new one.
+    let purging = app.backup.purging.clone().lock_owned().await;
     let (writer, desk) = (app.writer.clone(), app.backup.clone());
     let recording = tokio::task::spawn_blocking(move || {
+        let _purging = purging;
         writer.run(move |inst| {
             inst.backup_record(&doc)?;
             let target = inst.backup_target().ok().flatten();
@@ -550,5 +606,175 @@ async fn set_folder(app: Arc<App>, _setting: Setting, asked: Folder) -> Response
         }
         Ok(Err(e)) => refused(&app, &e),
         Err(_) => abandoned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set_up() -> Now {
+        Now {
+            view: Some(View {
+                dir: "/backups/photos".into(),
+                password: false,
+                external: false,
+            }),
+            ..Now::default()
+        }
+    }
+
+    fn last(complete: bool) -> Option<Last> {
+        Some(Last {
+            backup_id: "b1".into(),
+            time: "2026-12-04T08:00:00Z".into(),
+            complete,
+            report: None,
+        })
+    }
+
+    fn failed(message: &str) -> Option<Failed> {
+        Some(Failed {
+            time: time_now(),
+            message: message.into(),
+        })
+    }
+
+    #[test]
+    fn the_trash_is_emptied_with_no_backup_folder_or_a_complete_newest_backup_and_otherwise_not_with_the_reason() {
+        let after = "; nothing is deleted for good until a backup is complete";
+        let looked = |now: Now| Now { looked: true, ..now };
+        for (now, tool, expected) in [
+            (Now::default(), true, None),
+            (Now::default(), false, None),
+            (
+                looked(Now {
+                    last: last(true),
+                    ..set_up()
+                }),
+                true,
+                None,
+            ),
+            (
+                looked(Now {
+                    last: last(true),
+                    failed: failed("the folder went away"),
+                    ..set_up()
+                }),
+                true,
+                Some("the latest backup in /backups/photos failed: the folder went away"),
+            ),
+            (
+                looked(Now {
+                    last: last(false),
+                    failed: failed("the folder went away"),
+                    ..set_up()
+                }),
+                true,
+                Some("the latest backup in /backups/photos failed: the folder went away"),
+            ),
+            (
+                looked(Now {
+                    last: last(false),
+                    ..set_up()
+                }),
+                true,
+                Some("the newest backup in /backups/photos, of 2026-12-04T08:00:00Z, is incomplete"),
+            ),
+            (looked(set_up()), true, Some("no backup has been made in /backups/photos yet")),
+            (
+                set_up(),
+                true,
+                Some("the backup folder /backups/photos has not been looked at yet"),
+            ),
+            (
+                looked(Now {
+                    last: last(true),
+                    ..set_up()
+                }),
+                false,
+                Some(
+                    "a backup folder is set up (/backups/photos) but this build came without restic, \
+                     so no backup can be known to be complete",
+                ),
+            ),
+            (
+                looked(Now {
+                    failed: failed("restic: the repository cannot be read"),
+                    ..set_up()
+                }),
+                true,
+                Some("no complete backup is known in /backups/photos: restic: the repository cannot be read"),
+            ),
+        ] {
+            let expected = expected.map(|why| format!("{why}{after}"));
+            assert_eq!(now.purge_refusal(tool), expected);
+        }
+        let unreadable = Now {
+            failed: failed("backup.json cannot be read"),
+            ..Now::default()
+        };
+        assert_eq!(
+            unreadable.purge_refusal(true),
+            Some(format!("the backup set-up cannot be read: backup.json cannot be read{after}"))
+        );
+    }
+
+    /// The folder restic is in, when this run has it; `NOT TESTED` otherwise,
+    /// which fails under `FOTELA_TEST_BACKUP=works`.
+    fn restic_dir() -> Option<PathBuf> {
+        let dir = std::env::var_os("FOTELA_BACKUP_TOOL_DIR").map(PathBuf::from);
+        let found = dir.filter(|d| d.join(format!("restic{}", std::env::consts::EXE_SUFFIX)).is_file());
+        if found.is_none() {
+            eprintln!("no restic found: NOT TESTED");
+            assert!(
+                std::env::var("FOTELA_TEST_BACKUP").as_deref() != Ok("works"),
+                "no restic was found"
+            );
+        }
+        found
+    }
+
+    /// A library's trash being emptied holds `purging` and was let through
+    /// under the folder set up then; a folder set meanwhile must wait, or the
+    /// next library would be emptied with nothing known of the new folder.
+    #[test]
+    fn a_backup_folder_is_not_recorded_while_a_library_s_trash_is_being_emptied() {
+        use crate::serve::tests::Library;
+        use fotela_protocol::{AccountId, Role};
+        let Some(tool) = restic_dir() else { return };
+        let lib = Library::serving(vec![(1, Role::Administrator, vec![])], false, Some(tool));
+        let mut doc = (*lib.app.auth.accounts()).clone();
+        let cost = fotela_core::accounts::PasswordCost {
+            memory_kib: 64,
+            passes: 1,
+        };
+        doc.accounts[0].password = fotela_core::accounts::hash_password("correct horse", cost).unwrap();
+        lib.app.auth.replace(doc);
+        assert_eq!(lib.app.auth.accounts().accounts[0].account_id, AccountId::from_u128(1));
+        let token = lib.session(1);
+        let repo = tempfile::tempdir().unwrap();
+        let repo = repo.path().canonicalize().unwrap();
+        let body = serde_json::json!({ "dir": repo, "external": false, "password": "correct horse" }).to_string();
+
+        let emptying = lib.app.backup.purging.blocking_lock();
+        std::thread::scope(|s| {
+            let asked = s.spawn(|| lib.send("POST", "/api/backup/folder", &token, Some(&body)));
+            let end = std::time::Instant::now() + Duration::from_secs(60);
+            while !repo.join("config").is_file() {
+                assert!(std::time::Instant::now() < end, "restic made no repository");
+                assert!(!asked.is_finished(), "answered before the repository was made");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // The rest of restic's set-up took 0.8 s here, and recording is a
+            // writer job of a few milliseconds.
+            std::thread::sleep(Duration::from_secs(3));
+            assert!(!asked.is_finished(), "the folder was set while the trash was being emptied");
+            assert!(lib.app.backup.answer(true).get("dir").is_none());
+            drop(emptying);
+            let (status, answer) = asked.join().unwrap();
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&answer));
+        });
+        assert_eq!(lib.app.backup.answer(true)["dir"], repo.to_str().unwrap());
     }
 }

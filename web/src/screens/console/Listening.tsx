@@ -1,0 +1,254 @@
+// Where the server listens, in Settings → Server: the address and port, the names it answers to and the
+// trusted proxies, each with where it came from; and a change that waits to be kept.
+import { useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { leaveFor } from "../../api/client";
+import { useChangeListening, useKeepListening } from "../../api/queries";
+import type { PendingListening, ServerState } from "../../api/shapes";
+import { t } from "../../i18n";
+import { ErrorText } from "../../shell/ErrorText";
+import { Button, Dialog, Field, inputClass } from "../../ui";
+import { NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
+
+type Setting = ServerState["listen"] | ServerState["origins"];
+
+function fromText(setting: Setting): ReactNode {
+  if (setting.from === "flag") return t("server.fromFlag", { flag: setting.flag ?? "" });
+  if (setting.from === "saved") return t("server.fromSaved");
+  return t("server.fromDefault");
+}
+
+function Values({ values }: { values: string[] }) {
+  if (values.length === 0) return <p>{t("server.noneSet")}</p>;
+  return (
+    <ul className="flex flex-col">
+      {values.map((value) => (
+        <li key={value} className="break-all">
+          <Said>{value}</Said>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Entry({ term, setting, children }: { term: string; setting: Setting; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <dt className="text-sm text-muted">{term}</dt>
+      <dd className="min-w-0">
+        {children}
+        <p className="text-sm text-muted">{fromText(setting)}</p>
+      </dd>
+    </div>
+  );
+}
+
+/** The flags the server was started with that set where it listens, in the order of the form. */
+export function flagsOf(state: ServerState): string[] {
+  const flags = [state.listen, state.origins, state.trust_proxy].flatMap((setting) => (setting.from === "flag" && setting.flag !== undefined ? [setting.flag] : []));
+  return [...new Set(flags)];
+}
+
+const lines = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+
+const portOf = (listen: string) => /:(\d+)$/.exec(listen.trim())?.[1];
+
+/** A textarea that takes one value per line. */
+function Lines({ label, hint, value, onChange }: { label: string; hint: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <Field label={label} hint={hint}>
+      {(props) => (
+        <textarea
+          {...props}
+          translate="no"
+          rows={2}
+          className={inputClass}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          autoCapitalize="none"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      )}
+    </Field>
+  );
+}
+
+/**
+ * The change: on 200 the page goes at once to where the server now answers, there to keep it, and sends nothing
+ * more to where it was (`leaveFor`): the old address is let go once the change is kept.
+ */
+function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => void }) {
+  const change = useChangeListening();
+  const [listen, setListen] = useState(state.listen.value);
+  const [origins, setOrigins] = useState(state.origins.value.join("\n"));
+  const [proxies, setProxies] = useState(state.trust_proxy.value.join("\n"));
+  const [own, setOwn] = useState("");
+  const [problem, setProblem] = useState<{ field: "listen" | "own"; text: string } | null>(null);
+  const ownField = useRef<HTMLInputElement>(null);
+  const portMoves = portOf(listen) !== portOf(state.listen.value);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const found =
+      listen.trim() === "" ? { field: "listen" as const, text: t("server.listenEmpty") } : own === "" ? { field: "own" as const, text: t("jobs.yourPasswordEmpty") } : null;
+    setProblem(found);
+    if (found !== null) return;
+    change.mutate(
+      { listen: listen.trim(), origins: lines(origins), trust_proxy: lines(proxies), password: own },
+      {
+        onSuccess: (answer) => leaveFor(new URL("/settings/server", answer?.origin ?? window.location.origin).href),
+        onError: (error) => {
+          if (!wrongPassword(error)) return;
+          setOwn("");
+          ownField.current?.focus();
+        },
+      },
+    );
+  };
+  return (
+    <Dialog title={t("server.dialogTitle")} onClose={onClose}>
+      <form onSubmit={submit} noValidate className="mt-4 flex flex-col gap-4">
+        <Field label={t("server.listen")} hint={t("server.listenHint")} error={problem?.field === "listen" ? problem.text : null}>
+          {(props) => (
+            <input
+              {...props}
+              translate="no"
+              className={inputClass}
+              value={listen}
+              onChange={(event) => setListen(event.target.value)}
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          )}
+        </Field>
+        <Lines label={t("server.originsLabel")} hint={t("server.originsHint")} value={origins} onChange={setOrigins} />
+        <Lines label={t("server.proxiesLabel")} hint={t("server.proxiesHint")} value={proxies} onChange={setProxies} />
+        <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problem?.field === "own" ? problem.text : null} />
+        <div className="flex flex-col gap-2 rounded bg-warn px-3.5 py-3 text-warn-ink">
+          <p>{t("server.keepNote")}</p>
+          {portMoves ? <p>{t("server.portNote")}</p> : null}
+          <p>{t("server.undoNote")}</p>
+        </div>
+        <ErrorText error={change.error} />
+        <div className="flex flex-wrap justify-end gap-3">
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button type="submit" variant="go" disabled={change.isPending || change.isSuccess}>
+            {t("server.save")}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+/** Seconds until `seconds` from the first render have gone by, counted down each second. */
+function useSecondsLeft(seconds: number): number {
+  const [ends] = useState(() => Date.now() + seconds * 1000);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, []);
+  return Math.max(0, Math.ceil((ends - now) / 1000));
+}
+
+/**
+ * A change that waits to be kept. From the new address it is kept here; from anywhere else the page says where it
+ * is tried. When the time is up the server has gone back on its own, and its state is read again.
+ */
+function Waiting({ pending }: { pending: PendingListening }) {
+  const keep = useKeepListening();
+  const client = useQueryClient();
+  const left = useSecondsLeft(pending.seconds_left);
+  useEffect(() => {
+    if (left > 0) return;
+    // A moment after the server's own end of it.
+    const later = window.setTimeout(() => void client.invalidateQueries({ queryKey: ["admin", "server"] }), 1500);
+    return () => window.clearTimeout(later);
+  }, [left, client]);
+  return (
+    <section aria-labelledby="keep-listening" className="flex min-w-0 flex-col gap-3 rounded bg-warn px-3.5 py-3 text-warn-ink">
+      <h3 id="keep-listening" className="font-semibold">
+        {t("server.keepTitle")}
+      </h3>
+      <dl className="flex flex-col gap-2">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <dt className="text-sm">{t("server.listen")}</dt>
+          <dd className="break-all">
+            <Said>{pending.listen}</Said>
+          </dd>
+        </div>
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <dt className="text-sm">{t("server.origins")}</dt>
+          <dd>
+            <Values values={pending.origins} />
+          </dd>
+        </div>
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <dt className="text-sm">{t("server.trustProxy")}</dt>
+          <dd>
+            <Values values={pending.trust_proxy} />
+          </dd>
+        </div>
+      </dl>
+      {left === 0 ? (
+        <p>{t("server.keepGone")}</p>
+      ) : pending.here ? (
+        <p>{t("server.keepHere", { seconds: left })}</p>
+      ) : (
+        <p>{t("server.keepThere", { listen: pending.listen, seconds: left })}</p>
+      )}
+      <ErrorText error={keep.error} />
+      {pending.here && left > 0 ? (
+        <div>
+          <Button variant="go" onClick={() => keep.mutate()} disabled={keep.isPending}>
+            {t("server.keep")}
+          </Button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export function Listening({ state }: { state: ServerState }) {
+  const flags = flagsOf(state);
+  const loginOff = useLoginOff();
+  const [changing, setChanging] = useState(false);
+  return (
+    <section className="flex min-w-0 flex-col gap-3">
+      <h2 className="text-lg font-semibold">{t("server.listening")}</h2>
+      <dl className="flex flex-col gap-3">
+        <Entry term={t("server.listen")} setting={state.listen}>
+          <p className="break-all">
+            <Said>{state.listen.value}</Said>
+          </p>
+        </Entry>
+        <Entry term={t("server.origins")} setting={state.origins}>
+          <Values values={state.origins.value} />
+        </Entry>
+        <Entry term={t("server.trustProxy")} setting={state.trust_proxy}>
+          <Values values={state.trust_proxy.value} />
+        </Entry>
+      </dl>
+      {state.pending !== undefined ? (
+        <Waiting key={`${state.pending.listen} ${state.pending.origins.join(" ")} ${state.pending.trust_proxy.join(" ")}`} pending={state.pending} />
+      ) : flags.length > 0 ? (
+        <p className="rounded bg-warn px-3.5 py-3 text-warn-ink">
+          {t("server.flagNote", { flags: flags.join(", ") })}
+        </p>
+      ) : loginOff ? (
+        <NeedsLogin />
+      ) : (
+        <div>
+          <Button onClick={() => setChanging(true)}>{t("server.change")}</Button>
+        </div>
+      )}
+      {changing ? <ChangeDialog state={state} onClose={() => setChanging(false)} /> : null}
+    </section>
+  );
+}

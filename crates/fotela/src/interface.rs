@@ -69,7 +69,7 @@ pub(crate) async fn libraries(
             continue;
         };
         // An external library takes no upload from anyone.
-        let takes_uploads = matches!(app.uploads.library(&summary.slug), Ok(Some(_)));
+        let takes_uploads = matches!(app.uploads().library(&summary.slug), Ok(Some(_)));
         libraries.push(serde_json::json!({
             "library_id": doc.library_id.to_string(),
             "slug": summary.slug,

@@ -73,6 +73,17 @@ impl Stores {
         Ok(())
     }
 
+    /// Opens the stores of a library that another `Stores` on this data
+    /// directory created (a server's reading side learning of what its
+    /// writer made): nothing is read or written.
+    pub fn open_library(&mut self, doc: &LibraryDoc) {
+        self.plain.open_library(doc);
+        if let Some(folder) = &doc.external_root {
+            self.external
+                .insert(doc.library_id.clone(), ExternalStore::new(doc.library_id.clone(), folder));
+        }
+    }
+
     pub(crate) fn plain(&self) -> &PlainStore {
         &self.plain
     }

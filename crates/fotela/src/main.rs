@@ -8,11 +8,15 @@ mod archive;
 mod auth;
 mod backup;
 mod backup_cli;
+mod console;
 mod devices;
 mod embedded;
 mod interface;
 mod interim;
+mod libraries;
+mod listening;
 mod login;
+mod maintenance;
 mod origin;
 mod range;
 mod serve;
@@ -20,9 +24,11 @@ mod session;
 mod signals;
 mod throttle;
 mod upload;
+mod watched;
 
 use clap::{Args, Parser, Subcommand};
-use fotela_core::{Env, Error, FsChecks, Instance, LockChoice, MergePair, ScanOptions, VerifyOptions};
+use fotela_core::watch::config::Named;
+use fotela_core::{Env, Error, ExternalFolder, FsChecks, Instance, LockChoice, MergePair, Resolved, ScanOptions, VerifyOptions};
 use fotela_protocol::Op;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -188,33 +194,120 @@ enum Command {
     /// with Ctrl-C first. It writes the journal (what a person decides in the
     /// page), thumbnails under derived/, what it imports from watched folders
     /// and from uploads, the accounts and devices, and lock state; with
-    /// --empty-trash, what emptying the trash removes; and, where a backup is
-    /// set up, the backup folder (through restic) and backup.json.
+    /// --empty-trash, or when an administrator asks on the page, what emptying
+    /// the trash removes; and, where a backup is set up, the backup folder
+    /// (through restic) and backup.json.
     Serve {
-        /// Port to listen on, on this computer only; 0 picks a free one. Default 8470.
-        #[arg(long, conflicts_with = "listen")]
-        port: Option<u16>,
-        /// Address and port to listen on, e.g. 0.0.0.0:8470, so that other devices can reach the server. Needs an account, and --origin unless the address is this computer's own.
-        #[arg(long)]
-        listen: Option<std::net::SocketAddr>,
-        /// A name the server is reached by, e.g. https://photos.example or http://nas.local:8470. May be given several times.
-        #[arg(long, requires = "listen")]
-        origin: Vec<String>,
-        /// The address of a reverse proxy in front of the server. May be given several times.
-        #[arg(long, requires = "listen")]
-        trust_proxy: Vec<std::net::IpAddr>,
+        /// Where to listen, for this run. Without any of these, where `fotela listen set` (or an
+        /// administrator on the page) saved, else 127.0.0.1:8470.
+        #[command(flatten)]
+        listening: ListenArgs,
         /// Let anyone using this computer in as the administrator, for this run. The way back in after a lost administrator password.
         #[arg(long)]
         no_login: bool,
-        /// Empty what has been in the trash for 30 days, every day while the server runs. Destroys originals for good.
+        /// Empty what has been in the trash for 30 days, every day while the server runs, unless a backup folder is set up and its newest backup is not complete. Destroys originals for good.
         #[arg(long)]
         empty_trash: bool,
+    },
+    /// Where `fotela serve` listens when it is started with none of --port,
+    /// --listen, --origin or --trust-proxy: saved in config.toml.
+    Listen {
+        #[command(subcommand)]
+        command: ListenCommand,
     },
     /// Tools for development and testing.
     Debug {
         #[command(subcommand)]
         command: DebugCommand,
     },
+}
+
+/// Where `serve` listens: the flags of `fotela serve` and `fotela listen set`.
+#[derive(Args)]
+struct ListenArgs {
+    /// Port to listen on, on this computer only; 0 picks a free one (not saved).
+    #[arg(long, conflicts_with = "listen")]
+    port: Option<u16>,
+    /// Address and port to listen on, e.g. 0.0.0.0:8470, so that other devices can reach the server. Needs an account, and --origin unless the address is this computer's own.
+    #[arg(long)]
+    listen: Option<std::net::SocketAddr>,
+    /// A name the server is reached by, e.g. https://photos.example or http://nas.local:8470. May be given several times.
+    #[arg(long, requires = "listen")]
+    origin: Vec<String>,
+    /// The address of a reverse proxy in front of the server. May be given several times.
+    #[arg(long, requires = "listen")]
+    trust_proxy: Vec<std::net::IpAddr>,
+}
+
+impl ListenArgs {
+    /// The address asked for, and the flag that asked; `None` when neither `--port` nor `--listen` was given.
+    fn address(&self) -> Option<(std::net::SocketAddr, &'static str)> {
+        match (self.listen, self.port) {
+            (Some(listen), _) => Some((listen, "--listen")),
+            (None, Some(port)) => Some((std::net::SocketAddr::from(([127, 0, 0, 1], port)), "--port")),
+            (None, None) => None,
+        }
+    }
+
+    /// The setting asked for, checked; `None` when no flag was given.
+    fn check(&self, accounts: bool, no_login: bool) -> Result<Option<(listening::Listening, listening::Sources)>, Failure> {
+        let Some((listen, flag)) = self.address() else {
+            return Ok(None);
+        };
+        let checked = listening::Listening::check(listen, &self.origin, self.trust_proxy.clone(), accounts, no_login)
+            .map_err(Failure::Usage)?;
+        let from = listening::Sources::flags(flag, !self.origin.is_empty(), !self.trust_proxy.is_empty());
+        Ok(Some((checked, from)))
+    }
+}
+
+#[derive(Subcommand)]
+enum ListenCommand {
+    /// Save where `fotela serve` listens, from its next start: --port, or --listen with
+    /// --origin and --trust-proxy, checked as `serve` checks them. Only while no server
+    /// runs; while it runs, an administrator changes it on the page.
+    Set(ListenArgs),
+    /// Say where `fotela serve` listens when started with none of its listening flags.
+    Show,
+}
+
+/// What `fotela listen set` and `show` say.
+#[derive(Serialize)]
+struct ListenReport {
+    listen: String,
+    origins: Vec<String>,
+    trust_proxy: Vec<String>,
+    /// `saved` or `default`.
+    from: &'static str,
+    /// Where it is reached from this computer.
+    url: String,
+}
+
+impl ListenReport {
+    fn of(setting: &listening::Listening, from: &'static str) -> Self {
+        ListenReport {
+            listen: setting.listen.to_string(),
+            origins: setting.origin_texts(),
+            trust_proxy: setting.trust_proxy.iter().map(ToString::to_string).collect(),
+            from,
+            url: listening::local_url(setting.listen),
+        }
+    }
+
+    fn say(&self) {
+        let whence = if self.from == "saved" {
+            "saved in config.toml"
+        } else {
+            "the default: nothing is saved"
+        };
+        println!("fotela serve listens on {} ({whence})", self.listen);
+        for origin in &self.origins {
+            println!("  reached as {origin}");
+        }
+        for proxy in &self.trust_proxy {
+            println!("  trusting the reverse proxy at {proxy}");
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -408,6 +501,7 @@ fn env() -> Result<Env, Failure> {
                 "login_lock_after" => t.login_lock_after = number as u32,
                 "login_lock_ms" => t.login_lock_ms = number,
                 "session_idle_ms" => t.session_idle_ms = number,
+                "listen_keep_ms" => t.listen_keep_ms = number,
                 "login_queue" => t.login_queue = number as usize,
                 "lease_ttl_ms" => t.lease_ttl_ms = number,
                 _ => return Err(bad()),
@@ -567,7 +661,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let mut inst = Instance::open(&data()?, env()?)?;
             note_recovery(&inst);
             if let Some(dir) = external {
-                let doc = inst.create_external_library(&slug, name.as_deref(), &dir)?;
+                let folder = ExternalFolder::check(&dir)?;
+                let around = Resolved::around(inst.libraries(), &inst.watch_folders()?);
+                let doc = inst.create_external_library(&slug, name.as_deref(), &folder, &around)?;
                 print(json, &doc, || {
                     println!(
                         "created external library {} ({}) on {}",
@@ -626,7 +722,14 @@ fn run(cli: Cli) -> Result<bool, Failure> {
         } => {
             let inst = Instance::open(&data()?, env()?)?;
             note_recovery(&inst);
-            let report = inst.scan(&library, ScanOptions { full, accept_empty })?;
+            let report = inst.scan(
+                &library,
+                ScanOptions {
+                    full,
+                    accept_empty,
+                    from_page: false,
+                },
+            )?;
             print(json, &report, || {
                 println!(
                     "{} files scanned ({} read): {} new assets, {} already in the library",
@@ -664,7 +767,8 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             } => {
                 let inst = Instance::open(&data()?, env()?)?;
                 note_recovery(&inst);
-                let folder = inst.watch_add(&dir, &library, delete_after_import)?;
+                let around = Resolved::around(inst.libraries(), &inst.watch_folders()?);
+                let folder = inst.watch_add(&Named::look(&dir), &library, delete_after_import, &around)?;
                 print(json, &folder, || {
                     println!("watching {} for library {}", folder.dir, library);
                     if folder.delete_after_import {
@@ -680,7 +784,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             WatchCommand::Remove { dir } => {
                 let inst = Instance::open(&data()?, env()?)?;
                 note_recovery(&inst);
-                let folder = inst.watch_remove(&dir)?;
+                let folder = inst.watch_remove(&Named::among(&dir, &inst.watch_folders()?))?;
                 print(json, &folder, || {
                     println!("no longer watching {}; what was imported from it stays", folder.dir)
                 });
@@ -704,10 +808,11 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                         .iter()
                         .all(|f| f.reachable && f.problem.is_none() && f.failed.is_empty()));
                 }
-                let Some(handle) = fotela_core::watch::run::WatchHandle::start(writer.clone())? else {
-                    return Err(Failure::Usage(NO_WATCHED_FOLDERS.into()));
-                };
+                let handle = fotela_core::watch::run::WatchHandle::start(writer.clone())?;
                 let n = handle.folders();
+                if n == 0 {
+                    return Err(Failure::Usage(NO_WATCHED_FOLDERS.into()));
+                }
                 print(json, &serde_json::json!({ "watching": n }), || {
                     let noun = if n == 1 { "folder" } else { "folders" };
                     println!("watching {n} {noun}; Ctrl-C to stop")
@@ -1120,15 +1225,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                         issue.library, issue.kind, issue.subject, issue.detail
                     );
                 }
-                println!(
-                    "{} sidecars, {} originals ({} hashed), {} journal records: {} errors, {} warnings",
-                    report.sidecars,
-                    report.blobs,
-                    report.blobs_hashed,
-                    report.journal_records,
-                    report.errors.len(),
-                    report.warnings.len()
-                );
+                println!("{}", report.summary());
             });
             return Ok(report.ok());
         }
@@ -1226,44 +1323,45 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             });
         }
         Command::Serve {
-            port,
-            listen,
-            origin,
-            trust_proxy,
+            listening,
             no_login,
             empty_trash,
         } => {
             let instance = Instance::open(&data()?, env()?)?;
             // Never served without it: a document that cannot be read says nothing about who may see what.
             let accounts = instance.accounts()?;
-            let listen_given = listen.is_some();
-            let listen = listen.unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], port.unwrap_or(8470))));
-            let origins = origin
-                .iter()
-                .map(|o| origin::Origin::parse(o))
-                .collect::<Result<Vec<_>, String>>()
-                .map_err(Failure::Usage)?;
-            let reachable = !listen.ip().is_loopback() || origins.iter().any(|o| !o.loopback);
-            if !listen.ip().is_loopback() && origins.is_empty() {
-                return Err(Failure::Usage(
-                    "--listen on an address other than this computer's needs --origin: the name people will type to reach the server, e.g. --origin http://nas.local:8470".into(),
-                ));
-            }
-            if reachable && accounts.accounts.is_empty() {
-                return Err(Failure::Usage(
-                    "other devices could reach this server and there is no account yet; create the first administrator with: fotela account create <login> --admin".into(),
-                ));
-            }
-            if reachable && no_login {
-                return Err(Failure::Usage(
-                    "--no-login lets anyone in as the administrator and cannot be used when other devices can reach the server"
-                        .into(),
-                ));
-            }
+            let has_accounts = !accounts.accounts.is_empty();
+            // A flag wins, and with one config.toml is not read: it is the way past a saved setting.
+            let (setting, from) = match listening.check(has_accounts, no_login)? {
+                Some(given) => given,
+                None => match instance.serve_settings()? {
+                    Some(saved) => {
+                        let checked = listening::Listening::check(
+                            saved.listen,
+                            &saved.origins,
+                            saved.trust_proxy,
+                            has_accounts,
+                            no_login,
+                        )
+                        .map_err(|why| {
+                            Failure::Usage(format!(
+                                "{why}; this is the listening setting saved in config.toml: start with --port <n> (this computer only) or --listen to use another for this run"
+                            ))
+                        })?;
+                        (checked, listening::Sources::all(listening::Source::Saved))
+                    }
+                    None => (
+                        listening::Listening::default_setting(),
+                        listening::Sources::all(listening::Source::Default),
+                    ),
+                },
+            };
+            let listen = setting.listen;
+            let local_only = setting.listen.ip().is_loopback() && setting.origins.is_empty();
             let backup_tool_dir = env()?.storage.backup_tool;
             let backup_tool = fotela_core::backup::included(backup_tool_dir.as_deref());
             if !json {
-                for o in origins.iter().filter(|o| !o.https && !o.loopback) {
+                for o in setting.origins.iter().filter(|o| !o.https && !o.loopback) {
                     println!("{} is plain http: passwords and photos cross the network unencrypted", o.text);
                 }
                 for note in instance.recovery_notes() {
@@ -1300,9 +1398,8 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 }
             }
             let options = serve::Options {
-                listen,
-                origins,
-                trusted_proxies: trust_proxy,
+                listening: setting,
+                from,
                 no_login,
                 accounts,
                 empty_trash,
@@ -1319,7 +1416,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     "origins": said.origins,
                 });
                 print(json, &value, || {
-                    if !listen_given {
+                    if local_only {
                         println!("serving at {url} (this computer only); Ctrl-C to stop")
                     } else if said.origins.is_empty() {
                         println!("serving at {url} (listening on {}); Ctrl-C to stop", said.listen)
@@ -1335,6 +1432,40 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 let _ = std::io::stdout().flush();
             })
             .map_err(|e| Failure::Usage(format!("cannot serve on {listen}: {e}")))?;
+        }
+        Command::Listen {
+            command: ListenCommand::Set(asked),
+        } => {
+            if asked.address().is_none() {
+                return Err(Failure::Usage(
+                    "say where to listen: --port <n>, or --listen <address:port> with --origin".into(),
+                ));
+            }
+            let inst = Instance::open(&data()?, env()?)?;
+            let accounts = !inst.accounts()?.accounts.is_empty();
+            let (setting, _) = asked.check(accounts, false)?.expect("an address was given");
+            inst.save_serve_settings(&setting.saved())?;
+            let report = ListenReport::of(&setting, "saved");
+            print(json, &report, || {
+                report.say();
+                println!("fotela serve listens there from its next start");
+            });
+        }
+        Command::Listen {
+            command: ListenCommand::Show,
+        } => {
+            let inst = Instance::open_read_only(&data()?, env()?)?;
+            let report = match inst.serve_settings()? {
+                Some(saved) => ListenReport {
+                    listen: saved.listen.to_string(),
+                    origins: saved.origins,
+                    trust_proxy: saved.trust_proxy.iter().map(ToString::to_string).collect(),
+                    from: "saved",
+                    url: listening::local_url(saved.listen),
+                },
+                None => ListenReport::of(&listening::Listening::default_setting(), "default"),
+            };
+            print(json, &report, || report.say());
         }
         Command::Debug {
             command: DebugCommand::Routes,

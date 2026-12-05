@@ -1,0 +1,245 @@
+// The administrators' console, reached through the settings: a library created, a folder watched and no longer watched, a
+// verify followed until it ends, and the server moved to another port with the page following it there to keep it.
+import { mkdtempSync, realpathSync } from "node:fs";
+import { connect } from "node:net";
+import { join } from "node:path";
+import type { Jobs } from "../../src/api/shapes.ts";
+import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
+import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
+import { login as loginWords } from "../../src/i18n/en/login.ts";
+import { maintenance as maintenanceWords } from "../../src/i18n/en/maintenance.ts";
+import { server as serverWords } from "../../src/i18n/en/server.ts";
+import { shell as shellWords } from "../../src/i18n/en/shell.ts";
+import { watched as watchedWords } from "../../src/i18n/en/watched.ts";
+import type { RecordingPage } from "../browser.ts";
+import type { Report } from "../report.ts";
+import { freePort } from "../server.ts";
+import {
+  browse,
+  byDesign,
+  type Client,
+  type Ctx,
+  freshData,
+  logIn,
+  pageOf,
+  PASSWORD,
+  quiet,
+  say,
+  scenarios,
+  serve,
+  serveSaved,
+  setUpAdministrator,
+  succeeded,
+  until,
+  waitForAccount,
+  withSessionOf,
+} from "../walks.ts";
+
+const WHO = "Anna";
+
+/** From the front page, through the account's settings, to one of the administrators' sections. */
+async function reach(page: RecordingPage, origin: string, section: string): Promise<void> {
+  await page.goto(`${origin}/`);
+  await waitForAccount(page, WHO);
+  await page.getByRole("link", { name: say(shellWords.accountOf, { name: WHO }) }).click();
+  await page.getByRole("link", { name: section, exact: true }).click();
+  await page.getByRole("heading", { name: section, level: 1, exact: true }).waitFor();
+}
+
+/** Counts the page's reads of one path of the server. */
+function countReads(page: RecordingPage, path: string): () => number {
+  let count = 0;
+  page.on("request", (request) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === path) count += 1;
+  });
+  return () => count;
+}
+
+/** Whether a new connection to the port is refused: nothing listens there any more. */
+function refused(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect(port, "127.0.0.1");
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once("error", () => resolve(true));
+  });
+}
+
+/** Waits until no job runs and the last of `kind` has ended; its answer. */
+export async function jobEnded(api: Client, kind: keyof Jobs["last"]): Promise<Jobs> {
+  return until(
+    `the ${kind} to end`,
+    async () => {
+      const jobs = succeeded(await api.get("/api/admin/jobs"), "jobs") as Jobs;
+      return jobs.running === undefined && jobs.last[kind] !== undefined ? jobs : undefined;
+    },
+    60000,
+  );
+}
+
+export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
+  const browser = await browse(ctx);
+  try {
+    const designed = await byDesign(ctx);
+    await scenarios(report, [
+      [
+        "An administrator creates a library in Settings → Libraries",
+        async () => {
+          const server = await serve(ctx, freshData(ctx));
+          try {
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            const page = await pageOf(browser, server.url, "the administrator, libraries");
+            await withSessionOf(page, server.url, anna);
+            await reach(page, server.url, shellWords.libraries);
+            await quiet(page);
+            await page.getByRole("button", { name: librariesWords.create, exact: true }).click();
+            const dialog = page.getByRole("dialog", { name: librariesWords.dialogTitle, exact: true });
+            await dialog.getByLabel(librariesWords.slug, { exact: true }).fill("pets");
+            await dialog.getByLabel(librariesWords.name, { exact: true }).fill("Pets");
+            await dialog.getByRole("button", { name: librariesWords.save, exact: true }).click();
+            await dialog.waitFor({ state: "detached" });
+            await page.getByText(say(librariesWords.created, { name: "Pets" }), { exact: true }).waitFor();
+            await page.getByRole("main").getByText("Pets", { exact: true }).waitFor();
+            const listed = succeeded(await anna.get("/api/v1/libraries"), "libraries") as { libraries: { slug: string; name: string }[] };
+            if (!listed.libraries.some((one) => one.slug === "pets" && one.name === "Pets")) throw new Error("the library created on the page is not listed by the server");
+            report.exercised("a library was created through the page and the server lists it");
+            page.expectClean(designed);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "An administrator watches a folder and then stops watching it, in Settings → Watched folders",
+        async () => {
+          const server = await serve(ctx, freshData(ctx));
+          try {
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            const page = await pageOf(browser, server.url, "the administrator, watched folders");
+            await withSessionOf(page, server.url, anna);
+            await reach(page, server.url, shellWords.watchedFolders);
+            await page.getByText(watchedWords.none, { exact: true }).waitFor();
+            const folder = realpathSync(mkdtempSync(join(ctx.dir, "drop-")));
+            await page.getByRole("button", { name: watchedWords.add, exact: true }).click();
+            const dialog = page.getByRole("dialog", { name: watchedWords.dialogTitle, exact: true });
+            await dialog.getByLabel(watchedWords.dir, { exact: true }).fill(folder);
+            await dialog.getByLabel(jobsWords.yourPassword, { exact: true }).fill(PASSWORD);
+            await dialog.getByRole("button", { name: watchedWords.save, exact: true }).click();
+            await dialog.waitFor({ state: "detached" });
+            // The watcher reads watch.json after the answer: the page reads the list again until it shows the folder.
+            await page.getByRole("main").getByText(folder, { exact: true }).waitFor({ timeout: 15000 });
+            await page.getByText(watchedWords.keeps, { exact: true }).waitFor();
+            await page.getByRole("button", { name: watchedWords.remove, exact: true }).click();
+            const asked = page.getByRole("dialog", { name: watchedWords.removeTitle, exact: true });
+            await asked.getByRole("button", { name: watchedWords.remove, exact: true }).click();
+            await asked.waitFor({ state: "detached" });
+            await page.getByText(watchedWords.none, { exact: true }).waitFor({ timeout: 15000 });
+            const left = succeeded(await anna.get("/api/watch"), "watch") as { folders: unknown[] };
+            if (left.folders.length !== 0) throw new Error("the server still watches a folder the page stopped watching");
+            report.exercised("a folder was watched through the page, shown once the watcher had it, and no longer watched");
+            page.expectClean(designed);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "An administrator verifies the libraries, and the page stops asking once the verify has ended",
+        async () => {
+          const server = await serve(ctx, freshData(ctx));
+          try {
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            const page = await pageOf(browser, server.url, "the administrator, maintenance");
+            await withSessionOf(page, server.url, anna);
+            const reads = countReads(page, "/api/admin/jobs");
+            await reach(page, server.url, shellWords.maintenance);
+            await quiet(page);
+            await page.getByLabel(maintenanceWords.full, { exact: true }).check();
+            const before = reads();
+            await page.getByRole("button", { name: maintenanceWords.start, exact: true }).click();
+            const last = page.getByRole("heading", { name: maintenanceWords.lastVerify, exact: true }).locator("..");
+            await last.getByText(jobsWords.completed, { exact: true }).waitFor({ timeout: 60000 });
+            const jobs = await jobEnded(anna, "verify");
+            if (jobs.last.verify?.ok !== true) throw new Error(`the verify did not complete cleanly: ${jobs.last.verify?.summary ?? "no summary"}`);
+            await last.getByText(jobs.last.verify.summary, { exact: true }).waitFor();
+            if (reads() <= before) throw new Error("the page did not read the jobs again after starting the verify");
+            const ended = reads();
+            await page.waitForTimeout(5000);
+            if (reads() !== ended) throw new Error(`the page read the jobs ${reads() - ended} more time(s) after the verify had ended`);
+            report.exercised(`a full verify was started on the page and shown as complete; the jobs were read ${ended - before} time(s) while it ran, none in the 5 s after`);
+            page.expectClean(designed);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "An administrator moves the server to another port and the page follows it there",
+        async () => {
+          const server = await serveSaved(ctx, freshData(ctx));
+          try {
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            const page = await pageOf(browser, server.url, "the administrator, moving");
+            await withSessionOf(page, server.url, anna);
+            await reach(page, server.url, shellWords.server);
+            await quiet(page);
+            const listening = page.getByRole("heading", { name: serverWords.listening, exact: true }).locator("..");
+            await listening.getByText(serverWords.fromSaved, { exact: true }).first().waitFor();
+            const old = new URL(server.url);
+            const port = await freePort();
+            const there = `http://127.0.0.1:${port}`;
+            await page.getByRole("button", { name: serverWords.change, exact: true }).click();
+            const dialog = page.getByRole("dialog", { name: serverWords.dialogTitle, exact: true });
+            await dialog.getByText(serverWords.undoNote, { exact: true }).waitFor();
+            await dialog.getByLabel(serverWords.listen, { exact: true }).fill(`127.0.0.1:${port}`);
+            await dialog.getByText(serverWords.portNote, { exact: true }).waitFor();
+            await dialog.getByLabel(jobsWords.yourPassword, { exact: true }).fill(PASSWORD);
+            // The page's records are bound to where it is; past the move, what goes where is checked here instead.
+            page.expectClean(designed);
+            let answered = false;
+            const late: string[] = [];
+            page.on("response", (response) => {
+              if (response.request().method() === "POST" && new URL(response.url()).pathname === "/api/admin/listen" && response.status() === 200) answered = true;
+            });
+            page.on("request", (request) => {
+              if (answered && new URL(request.url()).origin === old.origin) late.push(`${request.method()} ${request.url()}`);
+            });
+            await dialog.getByRole("button", { name: serverWords.save, exact: true }).click();
+            await page.waitForURL(`${there}/settings/server`, { timeout: 15000 });
+            // The session cookie is named for the port: at the new one, the person logs in again.
+            await page.getByRole("button", { name: loginWords.logIn, exact: true }).waitFor();
+            if (!answered) throw new Error("the page moved without an answer of 200 to the change");
+            if (await refused(Number(old.port))) throw new Error(`port ${old.port} was let go before the change was kept`);
+            const loggingIn = Date.now();
+            await logIn(page, "anna", PASSWORD);
+            await waitForAccount(page, WHO);
+            await quiet(page);
+            if (page.url() !== `${there}/settings/server`) throw new Error(`after logging in again the page is at ${page.url()}, not at ${there}/settings/server`);
+            // There, the change waits to be kept; once it is, the old port is let go.
+            const waiting = page.getByRole("region", { name: serverWords.keepTitle, exact: true });
+            await waiting.getByText(`127.0.0.1:${port}`, { exact: true }).waitFor();
+            await waiting.getByRole("button", { name: serverWords.keep, exact: true }).click();
+            await waiting.waitFor({ state: "detached" });
+            const keptAfter = Math.round((Date.now() - loggingIn) / 100) / 10;
+            if (!(await refused(Number(old.port)))) throw new Error(`port ${old.port} still takes new connections after the change was kept`);
+            if (late.length > 0) throw new Error(`the page sent ${late.length} request(s) to where the server was, after the answer:\n  ${late.join("\n  ")}`);
+            await listening.getByText(`127.0.0.1:${port}`, { exact: true }).waitFor();
+            await listening.getByText(serverWords.fromSaved, { exact: true }).first().waitFor();
+            const left = page.recorder.unexpected(designed).filter((line) => !line.startsWith(`request elsewhere: ${there}/`));
+            if (left.length > 0) throw new Error(`${left.length} thing(s) went wrong after the move:\n  ${left.join("\n  ")}`);
+            report.exercised(
+              `the server was moved from port ${old.port} to ${port} on the page; the page went there at once and sent nothing more to the old port, which still served until the change was kept there after logging in again (${keptAfter} s from the login form, by the walk) and refuses since; the page shows the new address as saved`,
+            );
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+    ]);
+  } finally {
+    await browser.close();
+  }
+}
+
