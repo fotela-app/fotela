@@ -117,8 +117,8 @@ index.
   no helper at all is not.
 - **The work**: each round reads which libraries have faces on and with which model (a model this
   build does not know is not used), lists their photos again when the index changed (SQLite's
-  `data_version`, looked at every 2 s, or at once when an operation was recorded through the
-  routes), and looks at up to 4 photos of each library in turn. Each photo waits until nobody has
+  `data_version`: a change, an upload or a watched folder's import as much as a decision, is
+  acted on within 2 s, at once when an operation was recorded through the routes), and looks at up to 4 photos of each library in turn. Each photo waits until nobody has
   asked the server anything for 300 ms, for 2 s at most, so the page's requests come first and a
   client that keeps asking cannot stop the work.
 - **The proposal** of a library is made again on that thread when its faces or decisions changed:
