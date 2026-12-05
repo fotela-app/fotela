@@ -149,7 +149,7 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
           await viewer.getByRole("button", { name: facesWords.showFaces, exact: true }).click();
           await until("three boxes", async () => ((await page.locator("[data-face]").count()) === 3 ? true : undefined));
           const placed = await page.evaluate(() => {
-            const img = document.querySelector<HTMLImageElement>('[role="dialog"] img[src^="/t/"]');
+            const img = document.querySelector<HTMLImageElement>('dialog[open] img[src*="/1440?"]');
             if (img === null) return null;
             const picture = img.getBoundingClientRect();
             return Array.from(document.querySelectorAll<HTMLElement>("[data-face]")).map((one) => {

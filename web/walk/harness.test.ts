@@ -109,6 +109,15 @@ describe("what a page records", () => {
     ]);
   });
 
+  it("lets through, on every page, the 404 that says a library has no faces for this account, and its console line", () => {
+    const recorder = makeRecorder(origin);
+    recorder.response(`${origin}/api/v1/libraries/family/faces`, 404);
+    recorder.console("error", "Failed to load resource: the server responded with a status of 404 (Not Found)", `${origin}/api/v1/libraries/family/faces`);
+    recorder.response(`${origin}/api/v1/libraries/family/faces`, 500);
+    recorder.response(`${origin}/api/v1/libraries/family/faces/queue`, 404);
+    expect(recorder.unexpected()).toEqual(["bad answer: 500 /api/v1/libraries/family/faces", "bad answer: 404 /api/v1/libraries/family/faces/queue"]);
+  });
+
   it("does not let a path through with another status", () => {
     const recorder = makeRecorder(origin);
     recorder.response(`${origin}/t/abc/256`, 500);

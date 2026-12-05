@@ -60,8 +60,10 @@ function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
     // Kept within its box with its proportions, the picture is exactly the element's box.
     const measure = () => setFrame({ left: img.offsetLeft, top: img.offsetTop, width: img.offsetWidth, height: img.offsetHeight });
     measure();
+    // The stage too: when it widens around a picture held by its height, the picture moves without changing size.
     const observer = new ResizeObserver(measure);
     observer.observe(img);
+    if (img.parentElement !== null) observer.observe(img.parentElement);
     img.addEventListener("load", measure);
     return () => {
       observer.disconnect();

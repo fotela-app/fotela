@@ -6,6 +6,12 @@ export type Allowed = { path: RegExp; status: number | "aborted" };
 
 type Entry = { kind: string; text: string; path?: string; status?: number };
 
+/**
+ * Allowed on every page: the page asks whether a library has faces on every screen, and 404 is how the server says
+ * that faces are not for this account (or that it has none).
+ */
+const ALWAYS: Allowed[] = [{ path: /^\/api\/v1\/libraries\/[^/]+\/faces$/, status: 404 }];
+
 export type Recorder = {
   console(type: string, text: string, url?: string): void;
   pageError(text: string): void;
@@ -52,7 +58,7 @@ export function makeRecorder(origin: string): Recorder {
     failed: (url, why) => add({ kind: "failed request", text: `${pathOf(url)}: ${why}`, path: pathOf(url) }),
     unexpected(allow = []) {
       const left = entries.filter((entry) => {
-        for (const one of allow) {
+        for (const one of [...ALWAYS, ...allow]) {
           if (entry.kind === "bad answer" && entry.status === one.status && one.path.test(entry.path ?? "")) return false;
           if (entry.kind === "failed request" && one.status === "aborted" && entry.text.includes("ERR_ABORTED") && one.path.test(entry.path ?? "")) return false;
           // Chromium also reports an allowed answer as a console error.
