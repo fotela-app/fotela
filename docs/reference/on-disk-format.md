@@ -286,7 +286,8 @@ Other details:
   orientation), from the top left corner. `w` and `h` are at least 1, and `x + w` and `y + h`
   are at most 10000. An operation names 1 to 1000 faces. A `person_id` is limited to
   `[A-Za-z0-9_-]{1,64}`, like an `album_id`. A name is 1 to 200 characters once leading and
-  trailing white space is removed, and it is kept trimmed. A record of these nine operations
+  trailing white space is removed. The record keeps the name as written, and the index shows it
+  without that white space. A record of these nine operations
   that breaks one of these rules is skipped on replay, and `verify` reports it as a warning.
 - `person.create` with a `person_id` that exists has no effect (the person created first wins).
   Neither has one with the old id of a merged person: that id stands for the person it was
