@@ -1,7 +1,7 @@
 ---
 title: What is inside the bundled restic (licences)
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-05
 applies_to: [scripts/fetch-restic.sh, deny.toml]
 ---
 

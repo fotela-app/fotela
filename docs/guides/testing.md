@@ -1,7 +1,7 @@
 ---
 title: Testing
 status: current
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 applies_to: [crates/fotela-core/tests/, crates/fotela/tests/, crates/fotela-store/tests/, crates/fotela-media/tests/, crates/fotela-protocol/src/, web/walk/]
 ---
 
@@ -48,18 +48,19 @@ The golden tests of `fotela-protocol` (sidecar bytes, journal lines, the account
 
 ### The tests that need an external program
 
-HEIC, DNG, video, backup, NFS and the page depend on something that is not always there. Without a variable the tests report what they found and pass; with it, they fail when the environment is not as stated, so a pass cannot be vacuous.
+HEIC, DNG, video, faces, backup, NFS and the page depend on something that is not always there. Without a variable the tests report what they found and pass; with it, they fail when the environment is not as stated, so a pass cannot be vacuous.
 
 | Variable | Makes fail |
 |---|---|
 | `FOTELA_TEST_HEIF="included=works,ffmpeg=works"` (`name=works` or `name=refused`) | a named HEIC decoder that is not a working candidate (`FOTELA_HEIF_DIR` names the bundle's folder, absolute) |
 | `FOTELA_TEST_VIDEO=included=works` | the video tests when the bundled ffmpeg is missing or does not take the right frame (`FOTELA_VIDEO_DIR`, absolute) |
 | `FOTELA_TEST_RAW=works` | the DNG tests when `fotela-raw` is missing |
+| `FOTELA_TEST_FACES=included=works` (`included`, `sface` or `edgeface`; `works` or `refused`) | the face tests when `fotela-faces` or a named model is missing or fails its check on the known photographs; `included` is the helper with both SFace and EdgeFace (`FOTELA_FACES_DIR`, absolute, names the folder holding `fotela-faces` and `fotela-face-models/`) |
 | `FOTELA_TEST_BACKUP=works` | the backup tests when restic is missing (`FOTELA_BACKUP_TOOL_DIR`, absolute) |
 | `FOTELA_TEST_WEB=works` | `crates/fotela/tests/page.rs` when the stand-in page is embedded instead of the built one |
 | `FOTELA_TEST_NFS=works` (with `FOTELA_TEST_NFS_DIR`, optionally `FOTELA_TEST_NFS_DIR_B`) | the NFS tests in `crates/fotela/tests/nfs.rs`; without it they print `NOT TESTED`. `scripts/test-nfs.sh` sets this up on Linux as root |
 
-Test binaries run from their crate's folder, so a path in these variables must be absolute. CI sets `FOTELA_TEST_RAW`, and `FOTELA_TEST_BACKUP` with restic fetched by `scripts/fetch-restic.sh`; it has no HEIC decoder, so the HEIC tests there prove nothing. The release workflow runs the workspace tests again with the shipped helpers (`FOTELA_TEST_*=works`).
+Test binaries run from their crate's folder, so a path in these variables must be absolute. CI sets `FOTELA_TEST_RAW`, and `FOTELA_TEST_BACKUP` with restic fetched by `scripts/fetch-restic.sh`; it has no HEIC decoder, so the HEIC tests there prove nothing. The release workflow runs the workspace tests again with the shipped helpers (`FOTELA_TEST_*=works`). Neither fetches the face models yet, so the face tests there print NOT TESTED (see [faces](../architecture/faces.md)).
 
 ### The server, the routes and the page
 

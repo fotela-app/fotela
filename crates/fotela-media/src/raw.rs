@@ -13,14 +13,13 @@
 //! standard output, so no copy of the original is written to disk.
 
 use crate::ThumbError;
+use crate::child::{self, Failure};
 use crate::thumb::Picture;
 use image::{ImageFormat, Limits, Rgb};
 use std::ffi::{OsStr, OsString};
-use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Names the folder to look for the helper in (for packagers and tests).
@@ -147,97 +146,26 @@ impl RawHelper {
             .read_to_end(&mut input)
             .map_err(|e| fail(format!("fotela-raw: cannot read the file: {e}")))?;
 
-        let mut child = Command::new(&self.program)
-            .args(&self.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| fail(format!("fotela-raw cannot be started: {e}")))?;
-        let stdin = child.stdin.take();
-        let stderr = child.stderr.take();
-        let stdout = child.stdout.take();
-        let child = Arc::new(Mutex::new(child));
-        let killed = Arc::new(AtomicBool::new(false));
-
-        // A write error (the helper exited early) is not what decides the
-        // outcome: the exit status and the output are.
-        let writer = std::thread::spawn(move || {
-            if let Some(mut stdin) = stdin {
-                let _ = stdin.write_all(&input);
-            }
-        });
-        // Read as it comes, so that a chatty helper cannot block on a full pipe.
-        let complaints = std::thread::spawn(move || {
-            let mut said = Vec::new();
-            if let Some(mut stderr) = stderr {
-                let _ = stderr.read_to_end(&mut said);
-            }
-            said
-        });
-        let (stop, stopped) = mpsc::channel::<()>();
-        let watchdog = {
-            let child = Arc::clone(&child);
-            let killed = Arc::clone(&killed);
-            let timeout = self.timeout;
-            std::thread::spawn(move || {
-                if let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(timeout)
-                    && let Ok(mut child) = child.lock()
-                    // One that has already finished is not "given up on",
-                    // however close to the limit it came.
-                    && matches!(child.try_wait(), Ok(None))
-                {
-                    killed.store(true, Ordering::SeqCst);
-                    let _ = child.kill();
-                }
-            })
-        };
-
         let limit = crate::thumb::MAX_DECODE_BYTES + 64;
-        let mut output = Vec::new();
-        if let Some(stdout) = stdout {
-            let _ = stdout.take(limit).read_to_end(&mut output);
-        }
-        if output.len() as u64 >= limit {
-            // Nobody reads the rest, so a helper that is still writing would
-            // never exit.
-            if let Ok(mut child) = child.lock() {
-                let _ = child.kill();
-            }
-        }
-
-        // Wait for the exit with the watchdog still running: a helper that
-        // closed its output but neither exits nor reads its input would
-        // otherwise block the writer thread for ever. Polling (not `wait()`
-        // under the lock) leaves the lock free for the watchdog's kill; the
-        // pipes are all being drained, so the helper cannot be stuck on them.
-        let status = loop {
-            let polled = child
-                .lock()
-                .map_err(|_| fail("fotela-raw: internal error".into()))?
-                .try_wait()
-                .map_err(|e| fail(format!("fotela-raw cannot be waited for: {e}")))?;
-            match polled {
-                Some(status) => break status,
-                None => std::thread::sleep(Duration::from_millis(2)),
+        let exited = match child::run(&self.program, &self.args, input, self.timeout, limit) {
+            Ok(exited) => exited,
+            Err(Failure::NotStarted(e)) => return Err(fail(format!("fotela-raw cannot be started: {e}"))),
+            Err(Failure::Lost(e)) => return Err(fail(format!("fotela-raw cannot be waited for: {e}"))),
+            Err(Failure::GaveUp) => {
+                return Err(fail(format!(
+                    "fotela-raw: gave up: no result after {} s",
+                    self.timeout.as_secs()
+                )));
             }
         };
-        drop(stop);
-        let _ = watchdog.join();
-        let _ = writer.join();
-        let said = complaints.join().unwrap_or_default();
-
-        if killed.load(Ordering::SeqCst) {
+        if !exited.status.success() {
             return Err(fail(format!(
-                "fotela-raw: gave up: no result after {} s",
-                self.timeout.as_secs()
+                "fotela-raw failed ({}): {}",
+                exited.status,
+                exited.last_complaint()
             )));
         }
-        if !status.success() {
-            let said = String::from_utf8_lossy(&said);
-            let line = said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-            return Err(fail(format!("fotela-raw failed ({status}): {line}")));
-        }
+        let output = exited.stdout;
         let mut limits = Limits::default();
         limits.max_alloc = Some(crate::thumb::MAX_DECODE_BYTES);
         limits.max_image_width = Some(crate::thumb::MAX_DIMENSION);
@@ -273,10 +201,11 @@ impl RawHelper {
     }
 }
 
-/// The folder the helper is looked for in. `set` is the value of
-/// `FOTELA_RAW_DIR`, `exe` the current executable. A set, non-empty value is
-/// the only folder (no fallback: pointing it at an empty folder is how "no
-/// helper" is arranged). Otherwise the executable's folder.
+/// The folder a helper built beside fotela is looked for in: this one, and
+/// the face helper (`crate::faces`). `set` is the value of `FOTELA_RAW_DIR`
+/// (or `FOTELA_FACES_DIR`), `exe` the current executable. A set, non-empty
+/// value is the only folder (no fallback: pointing it at an empty folder is
+/// how "no helper" is arranged). Otherwise the executable's folder.
 pub fn helper_folder(set: Option<&OsStr>, exe: Option<&Path>) -> Option<PathBuf> {
     if let Some(dir) = set.filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));

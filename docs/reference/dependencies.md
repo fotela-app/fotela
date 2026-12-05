@@ -1,7 +1,7 @@
 ---
 title: Dependencies
 status: current
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 applies_to: [Cargo.toml, deny.toml]
 ---
 
@@ -18,9 +18,9 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 
 | Purpose | crate | Used by | Licence |
 |---|---|---|---|
-| Hashing | `blake3` | store, core, `fotela` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
+| Hashing | `blake3` | store, core, `fotela`, `fotela-faces` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
 | SQLite | `rusqlite` (`bundled`, which compiles SQLite in) | index, core | MIT |
-| Serialisation | `serde`, `serde_json` | protocol, index, core, `fotela`; `serde_json` also store | MIT OR Apache-2.0 |
+| Serialisation | `serde`, `serde_json` | protocol, index, media, core, `fotela`, `fotela-faces`; `serde_json` also store | MIT OR Apache-2.0 |
 | IDs | `ulid` | core | MIT |
 | Command line | `clap` | `fotela` | MIT OR Apache-2.0 |
 | EXIF and video container metadata | `nom-exif` | media | MIT |
@@ -38,6 +38,7 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | File-system notifications for watched folders, kept below 9, see §26 | `notify` | core | CC0-1.0 |
 | The kind of file system (`statfs`), lock errors, the host name; Unix only, see §29 | `rustix` | store | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | DNG development, see §18 | `rawler` | `fotela-raw` only | LGPL-2.1 |
+| Running the face models (pure Rust, CPU only, one thread; pinned to 0.23.11), see [faces](../architecture/faces.md) | `tract-onnx` | `fotela-faces` only | MIT OR Apache-2.0 |
 
 With the indirect dependencies, everything falls within the allow-list (MIT, Apache-2.0
 including the LLVM exception, CC0-1.0, Unlicense, Zlib, Unicode-3.0), except these, which
@@ -49,10 +50,16 @@ including the LLVM exception, CC0-1.0, Unlicense, Zlib, Unicode-3.0), except the
 - `rawler`: LGPL-2.1. A ban rule in `deny.toml` lets only `fotela-raw` depend on it, so no LGPL
   code is linked into the `fotela` executable (plan D16).
 
+A second ban rule lets only `fotela-faces` depend on `tract-onnx`. Its licences need no exception,
+but a model that crashes or takes too much memory must end the helper, never `serve`.
+
 The programs that ship beside the executable are not Rust dependencies and are not checked by
 `cargo deny`: the HEIC decoder (libheif and libde265, LGPL-3.0, §17), the decode-only ffmpeg
 (LGPL-2.1 or later, §19) and restic (BSD-2-Clause, with one MPL-2.0 module inside, see
 [restic-licences.md](restic-licences.md)). Each is a separate program, never linked into fotela.
+Nor are the face models in `fotela-face-models/`: YuNet (MIT), SFace (Apache-2.0) and
+EdgeFace-base (CC BY-NC-SA 4.0, personal and non-commercial use only), data files that
+`fotela-faces` reads (see [faces](../architecture/faces.md)).
 
 The Docker image (`docker/Dockerfile`) adds what it is built on: `debian:trixie-slim`, whose
 programs carry Debian's licences (GPL and LGPL among them), and Debian's `tini` package (MIT) as
@@ -77,7 +84,7 @@ Differences from the v0.1 candidates:
 
 | Phase | Purpose | Candidate | Licence | State |
 |---|---|---|---|---|
-| P4 | Inference | Rust bindings of ONNX Runtime | MIT | To be checked again; its telemetry switch must also be confirmed (pain point #7) |
+| P4 | Inference | Rust bindings of ONNX Runtime | MIT | Not used: `tract` (above) runs the face models and matched onnxruntime on every output, 2026-12-04 |
 | P5 | AEAD | `chacha20poly1305` | MIT OR Apache-2.0 | To be checked again |
 | P5 | Key derivation from a passphrase | `argon2` | MIT OR Apache-2.0 | Already in use for login passwords (above); its use for the encrypted mode is to be checked |
 | P5 | Zeroing memory | `zeroize` | MIT OR Apache-2.0 | To be checked again |
@@ -87,11 +94,13 @@ This document cites no function signature of any third-party library; when one i
 library's documentation at the time is what counts.
 
 Toolchain: Rust stable (1.100 during development), the 2024 edition, at least 1.89 (it uses the
-standard library's file locks). The CI configuration is in `.github/workflows/ci.yml`: a matrix
-of three platforms (Linux x86_64, macOS, Windows) runs the format check, clippy and all tests, and
-another job runs `cargo deny check`. It runs on every pull request and on every push to `main`;
-`scripts/ci-changes.sh` decides from the files touched what runs, and a weekly run and runs by
-hand test everything (see [CI and releases](../guides/ci-and-releases.md)). The tests use
+standard library's file locks); the face helper `fotela-faces` needs 1.91, because `tract` 0.23
+does (0.22.1 builds on 1.89 but ran the recognition models 3.3 times slower, and gave wrong
+EdgeFace vectors with a symbolic batch). The CI configuration is in `.github/workflows/ci.yml`: a
+matrix of three platforms (Linux x86_64, macOS, Windows) runs the format check, clippy and all
+tests, and another job runs `cargo deny check`. It runs on every pull request and on every push to
+`main`; `scripts/ci-changes.sh` decides from the files touched what runs, and a weekly run and runs
+by hand test everything (see [CI and releases](../guides/ci-and-releases.md)). The tests use
 `--no-fail-fast`, so when one test program fails the others still run to the end.
 
 ---
