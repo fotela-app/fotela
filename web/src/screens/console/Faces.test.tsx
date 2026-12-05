@@ -45,13 +45,24 @@ describe("faces in the libraries section", () => {
 
   it("offers EdgeFace disabled, with why, when this server does not have it, and says it is for personal use only", async () => {
     openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn() } });
-    const edgeface = await within(await cardOnceRead("Name family")).findByRole("radio", { name: "More accurate (EdgeFace)" });
-    expect((edgeface as HTMLInputElement).disabled).toBe(true);
-    const why = document.getElementById(edgeface.getAttribute("aria-describedby")!)!.textContent;
-    expect(why).toBe("For personal, non-commercial use only. Not available on this server: its model file is missing or failed its check.");
-    const standard = within(card("Name family")).getByRole("radio", { name: "Standard (SFace)" }) as HTMLInputElement;
-    expect(standard.checked).toBe(true);
+    const model = (await within(await cardOnceRead("Name family")).findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
+    const edgeface = within(model).getByRole("option", { name: "More accurate (EdgeFace)" }) as HTMLOptionElement;
+    expect(edgeface.disabled).toBe(true);
+    const why = model
+      .getAttribute("aria-describedby")!
+      .split(" ")
+      .map((id) => document.getElementById(id)!.textContent);
+    expect(why).toEqual(["More accurate (EdgeFace): For personal, non-commercial use only. Not available on this server: its model file is missing or failed its check."]);
+    const standard = within(model).getByRole("option", { name: "Standard (SFace)" }) as HTMLOptionElement;
+    expect(model.value).toBe("sface");
     expect(standard.disabled).toBe(false);
+  });
+
+  it("shows a model the library records and this server does not offer as itself, not as another", async () => {
+    openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn({ model: "arcface", models: both }) } });
+    const model = (await within(await cardOnceRead("Name family")).findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
+    expect(model.value).toBe("arcface");
+    expect((within(model).getByRole("option", { name: "arcface" }) as HTMLOptionElement).disabled).toBe(true);
   });
 
   it("says before changing the model that faces are found again and names are kept, and sends the model", async () => {
@@ -60,7 +71,7 @@ describe("faces in the libraries section", () => {
       "GET /api/v1/libraries/family/faces": { body: facesOn({ models: both }) },
       "POST /api/admin/libraries/family/faces": (body) => ({ body: facesOn({ models: both, ...(body as object) }) }),
     });
-    fireEvent.click(await within(await cardOnceRead("Name family")).findByRole("radio", { name: "More accurate (EdgeFace)" }));
+    fireEvent.change(await within(await cardOnceRead("Name family")).findByRole("combobox", { name: "Model" }), { target: { value: "edgeface" } });
     const dialog = await screen.findByRole("dialog", { name: "Change the face model", hidden: true });
     expect(within(dialog).getByText("Faces are found again with More accurate (EdgeFace). Names and answers are kept.")).toBeTruthy();
     expect(sent).toEqual([]);

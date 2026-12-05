@@ -80,6 +80,7 @@ export const faces = {
   modelEdgeface: "More accurate (EdgeFace)",
   personalUseOnly: "For personal, non-commercial use only.",
   unavailable: "Not available on this server: its model file is missing or failed its check.",
+  modelNote: "{model}: {note}",
   modelChangeTitle: "Change the face model",
   modelChangeAsk: "Faces are found again with {model}. Names and answers are kept.",
   modelChange: "Change model",
