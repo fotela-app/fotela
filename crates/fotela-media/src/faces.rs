@@ -242,9 +242,12 @@ impl FaceHelper {
         FaceSession::new(self.clone()).check(model)
     }
 
-    /// Checks every model, through the helper the engine then keeps. Ok when
-    /// SFace, the default, passes, with every model that passed; a model whose
-    /// file is missing or that fails is left out.
+    /// Checks every model. Ok when SFace, the default, passes, with every
+    /// model that passed; a model whose file is missing or that fails is left
+    /// out. The helper that ran the check is ended: it holds every model's
+    /// plans, and the engine's first request starts one that builds only what
+    /// it is asked for (about 0.1 s; with both models checked, the kept
+    /// helper was 598 MB against 355 MB for SFace alone, 2026-12-05).
     pub fn works(&self) -> Result<FaceEngine, String> {
         let mut session = FaceSession::new(self.clone());
         let mut models = vec![(FaceModel::SFace, session.check(FaceModel::SFace)?.version)];
@@ -253,6 +256,7 @@ impl FaceHelper {
                 models.push((model, checked.version));
             }
         }
+        session.running = None;
         Ok(FaceEngine {
             models,
             session: Mutex::new(session),

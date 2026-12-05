@@ -248,9 +248,10 @@ passes when:
 Measured on 2026-12-05: SFace 0.625 for the same person against 0.250 at most for different
 people; EdgeFace 0.685 against 0.146.
 
-`FaceHelper::works` checks every model, through the one helper the `FaceEngine` it returns then
-keeps, with the models that passed, SFace first; or an error when SFace fails. It takes about 0.8
-seconds with both models. `face_engine()` does this once per process for the tests and the
+`FaceHelper::works` checks every model, through one helper, and returns a `FaceEngine` with the
+models that passed, SFace first; or an error when SFace fails. It takes about 0.8 seconds with
+both models. It then ends that helper, which holds every model's plans: the engine's first request
+starts one that builds only what it is asked for. `face_engine()` does this once per process for the tests and the
 command line; `serve` runs the check in the background after it starts instead (see below).
 
 The answer is also checked at the boundary on every call: each vector must have the model's
@@ -281,6 +282,15 @@ A kept helper's memory grows with the plans it holds and then stays: after pictu
 different sizes, 290 MB with SFace alone and 364 MB with both models (8 detector plans are kept).
 A single run took 200 MB (SFace) and 360 MB (EdgeFace) for a 640-pixel picture, 285 MB and 460 MB
 at 1440 pixels.
+
+**A library**: 1,000 photographs of 4032 pixels on the long edge (the four known ones scaled up
+with `sips`, each made distinct by bytes after its end; 1,500 faces), `fotela faces detect` with a
+release build on the same Mac, 2026-12-05: 141 s, 141 ms a photo or 7.1 photos a second, on one
+core at a time: each photo is decoded at full size and scaled to the preview in `fotela`, then the
+helper looks at it, one after the other. `fotela` stayed at 84 MB and the helper at 355 MB (SFace
+only: after its check, which builds both models' plans and reached 598 MB, the helper is ended and
+started again for the first photo). A second run, every photo already kept, took 0.6 s. Decoding
+the next photo while the helper looks at this one was not tried.
 
 Linux and Windows have not been tried. The CI does not fetch the models, so there the face tests
 report NOT TESTED.
