@@ -160,7 +160,7 @@ three times changes nothing" both depend on it):
 | Facts extracted from the file (the `exif` section) | Albums and their members |
 | Records of where the import came from | The user's changes to title, description, capture time, location |
 | | Trash, purge, hiding |
-| | Naming people, must/cannot-link (P4) |
+| | People and what a person decided about faces: who a face is, who it is not, which faces to leave unnamed, and the library's face switch (`face-clustering`) |
 
 Rules:
 
@@ -233,7 +233,7 @@ meta/<slug>/journal/
 | `op_id` | An idempotency id (a ULID) made by the client. An `op_id` is appended at most once |
 | `op` / `args` | See the table below |
 
-**Operations** (from P0, apart from the three album-sharing operations added in `share-albums`, 2026-12)
+**Operations** (from P0, apart from the three album-sharing operations added in `share-albums` and the nine people and faces operations added in `face-clustering`, both 2026-12)
 
 | op | args | Meaning |
 |---|---|---|
@@ -248,6 +248,15 @@ meta/<slug>/journal/
 | `field.set` / `field.clear` | `asset`, `name`, `value` | The user overrides a field; `clear` falls back to the EXIF value. The fields are in the table below |
 | `asset.trash` / `asset.restore` | `assets[]` | Into and out of the trash |
 | `asset.purge` | `asset`, `content_hashes[]` | Permanent deletion, see §6.5 |
+| `person.create` | `person_id`, `name` | Name a new person of the library (added in `face-clustering`, as the eight below) |
+| `person.rename` | `person_id`, `name` | |
+| `person.merge` | `person_id`, `into` | Move every decision about `person_id` to `into`. From then on `person_id` stands for `into` |
+| `person.delete` | `person_id` | Forget the person and every decision about them |
+| `face.assign` | `person_id`, `faces[]` | These faces are this person. A face is one person's at most, so this takes the face from anyone else |
+| `face.reject` | `person_id`, `faces[]` | These faces are not this person. Replaces an assignment of the face to this person |
+| `face.clear` | `person_id`, `faces[]` | Take back this person's assignment or rejection of these faces |
+| `face.ignore` | `faces[]`, `value` | Leave these faces unnamed: not a face, or a stranger. `value` false takes that back |
+| `faces.enable` | `value` | The library's face switch. The later one wins |
 
 The fields `field.set` can change, and the shape of each value:
 
@@ -271,10 +280,30 @@ Other details:
   nothing. A grant names an account by its id; a live submission is refused unless an enabled
   account has that id, while replay keeps a grant whatever became of the account (a disabled
   account cannot log in, so it sees nothing).
+- A face is `{"asset": <asset id>, "box": [x, y, w, h]}`: its asset and where it is in it,
+  never a model's identifier, so that a decision can outlive the model that found the face. The
+  box is four integers in units of 1/10000 of the asset's width and height as displayed (after
+  orientation), from the top left corner. `w` and `h` are at least 1, and `x + w` and `y + h`
+  are at most 10000. An operation names 1 to 1000 faces. A `person_id` is limited to
+  `[A-Za-z0-9_-]{1,64}`, like an `album_id`. A name is 1 to 200 characters once leading and
+  trailing white space is removed, and it is kept trimmed. A record of these nine operations
+  that breaks one of these rules is skipped on replay, and `verify` reports it as a warning.
+- `person.create` with a `person_id` that exists has no effect (the person created first wins).
+  Neither has one with the old id of a merged person: that id stands for the person it was
+  merged into. `person.delete` frees the ids merged into the person, and a person created later
+  with one of them starts with no decisions.
+- A record that names a person by the old id of a merged person applies to the person it was
+  merged into, after any number of merges. Merging a person into themselves changes nothing.
+  When a merge meets a face that one of the two assigned and the other rejected, the assignment
+  is kept.
+- Ignoring a face does not remove the decisions about it. A purged asset's faces go with it.
+- A build older than `face-clustering` skips the nine people and faces operations.
 - The time an asset entered the trash, which `asset.trash` records, is the record's `ts`. A
   `trash` of an asset that is already in the trash does not change that time.
-- A live submission is checked first: if it refers to an asset or album that does not exist, or a
-  value has the wrong shape, it is refused and nothing is written to the journal. Replay is
+- A live submission is checked first: if it refers to an asset, album or person that does not
+  exist, or a value has the wrong shape, it is refused and nothing is written to the journal. A
+  `person.create` of an id taken in any library, and a `person.merge` of a person into themselves,
+  are refused too. Replay is
   lenient: see below.
 
 Operations added later are only added; existing ones never change. On an `op` it does not know,
@@ -292,7 +321,8 @@ and `verify` reports it as an error.
 also a deterministic function of the journal.
 
 **A reference to an asset that does not exist** (it was purged, or its sidecar is lost): replay
-skips that asset in that record, counts it and reports the count, and does not stop.
+skips that asset in that record, counts it and reports the count, and does not stop. A record
+that names an album or a person that does not exist is skipped whole and counted the same way.
 
 **Checkpoints (not built; measured, and then decided against)**
 

@@ -2,7 +2,8 @@ CREATE TABLE library (
   library_id   TEXT PRIMARY KEY,
   slug         TEXT NOT NULL UNIQUE,
   name         TEXT NOT NULL,
-  applied_seq  INTEGER NOT NULL DEFAULT 0      -- journal applied up to here
+  applied_seq  INTEGER NOT NULL DEFAULT 0,     -- journal applied up to here
+  faces        INTEGER NOT NULL DEFAULT 0      -- faces.enable: the library's face switch, 0 or 1
 ) STRICT;
 
 CREATE TABLE asset (
@@ -102,6 +103,39 @@ CREATE TABLE album_grant (
   PRIMARY KEY (album_id, account_id)
 ) STRICT;
 CREATE INDEX album_grant_account ON album_grant (account_id, album_id);
+
+-- the people of a library (person.create, .rename, .merge, .delete)
+CREATE TABLE person (
+  person_id  TEXT PRIMARY KEY,
+  library_id TEXT NOT NULL,
+  name       TEXT NOT NULL,                    -- trimmed
+  changed_at TEXT NOT NULL,                    -- ts of the last record that changed the person
+  changed_by TEXT NOT NULL                     -- its actor
+) STRICT;
+-- a person merged into another (person.merge): the old id stands for to_id,
+-- always a person, so an alias is never a chain; deleting to_id removes it
+CREATE TABLE person_alias (
+  from_id TEXT PRIMARY KEY,
+  to_id   TEXT NOT NULL REFERENCES person ON DELETE CASCADE
+) STRICT;
+CREATE INDEX person_alias_to ON person_alias (to_id);
+-- what a person decided about a face, the face being its asset and its box
+-- (face.assign, face.reject, face.clear); a face is assigned to one person at most
+CREATE TABLE face_decision (
+  asset_id  TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
+  x INTEGER NOT NULL, y INTEGER NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL,
+  person_id TEXT NOT NULL REFERENCES person ON DELETE CASCADE,
+  verdict   TEXT NOT NULL CHECK (verdict IN ('assign', 'reject')),
+  PRIMARY KEY (asset_id, x, y, w, h, person_id)
+) STRICT;
+CREATE UNIQUE INDEX face_assigned ON face_decision (asset_id, x, y, w, h) WHERE verdict = 'assign';
+CREATE INDEX face_decision_person ON face_decision (person_id, verdict);
+-- faces not to be named: not a face, or a stranger (face.ignore)
+CREATE TABLE face_ignored (
+  asset_id TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
+  x INTEGER NOT NULL, y INTEGER NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL,
+  PRIMARY KEY (asset_id, x, y, w, h)
+) STRICT;
 
 CREATE TABLE purged (                          -- content hashes purged for good
   library_id TEXT NOT NULL, content_hash TEXT NOT NULL,

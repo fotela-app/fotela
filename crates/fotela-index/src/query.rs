@@ -1,6 +1,7 @@
 //! Read-only queries for showing a library. Nothing here writes.
 
 use crate::{IndexError, Result};
+use fotela_protocol::journal::{FaceBox, FaceRef};
 use fotela_protocol::{ContentHash, LibraryId, Locator, sidecar::role};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -955,6 +956,157 @@ pub fn tags(conn: &Connection, lib: &LibraryId) -> Result<Vec<TagCount>> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonRow {
+    pub person_id: String,
+    pub name: String,
+    /// Faces assigned to the person on assets not in the trash.
+    pub faces: u64,
+}
+
+/// The library's people, by name case-folded (Rust `to_lowercase`), then person_id.
+pub fn persons(conn: &Connection, lib: &LibraryId) -> Result<Vec<PersonRow>> {
+    let mut found = conn
+        .prepare_cached(
+            "SELECT p.person_id, p.name,
+                    (SELECT count(*) FROM face_decision d JOIN asset a USING (asset_id)
+                     WHERE d.person_id = p.person_id AND d.verdict = 'assign' AND a.trashed_at IS NULL)
+             FROM person p WHERE p.library_id = ?1",
+        )?
+        .query_map([lib.as_str()], |r| {
+            Ok(PersonRow {
+                person_id: r.get(0)?,
+                name: r.get(1)?,
+                faces: r.get::<_, i64>(2)? as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    found.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.person_id.cmp(&b.person_id))
+    });
+    Ok(found)
+}
+
+/// What a person decided about a face (`face.assign`, `face.reject`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// The face is this person.
+    Assign,
+    /// The face is not this person.
+    Reject,
+}
+
+impl Verdict {
+    /// As `face_decision.verdict` holds it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Verdict::Assign => "assign",
+            Verdict::Reject => "reject",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceDecision {
+    pub face: FaceRef,
+    pub person_id: String,
+    pub verdict: Verdict,
+}
+
+/// The decisions about faces and the faces not to be named, each in (asset,
+/// box, person) order: what clustering must keep to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FaceDecisions {
+    pub decisions: Vec<FaceDecision>,
+    /// `face.ignore`: not a face, or a stranger.
+    pub ignored: Vec<FaceRef>,
+}
+
+fn face_ref(asset: String, [x, y, w, h]: [i64; 4]) -> Result<FaceRef> {
+    let part = |v: i64| u16::try_from(v).ok();
+    let face_box = match (part(x), part(y), part(w), part(h)) {
+        (Some(x), Some(y), Some(w), Some(h)) => FaceBox::new(x, y, w, h),
+        _ => None,
+    };
+    let face_box = face_box.ok_or_else(|| IndexError::Other(format!("a face of {asset} has the box [{x}, {y}, {w}, {h}]")))?;
+    Ok(FaceRef { asset, face_box })
+}
+
+/// The rows of `face_decision` and `face_ignored` that `filter`, a condition on
+/// `asset_id` with the parameters `args`, lets through.
+fn face_rows(conn: &Connection, filter: &str, args: &[&dyn rusqlite::ToSql], into: &mut FaceDecisions) -> Result<()> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT asset_id, x, y, w, h, person_id, verdict FROM face_decision WHERE {filter}
+         ORDER BY asset_id, x, y, w, h, person_id"
+    ))?;
+    let mut rows = stmt.query(args)?;
+    while let Some(r) = rows.next()? {
+        let text: String = r.get(6)?;
+        let Some(verdict) = [Verdict::Assign, Verdict::Reject].into_iter().find(|v| v.as_str() == text) else {
+            return Err(IndexError::Other(format!("a face decision has the verdict {text:?}")));
+        };
+        into.decisions.push(FaceDecision {
+            face: face_ref(r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])?,
+            person_id: r.get(5)?,
+            verdict,
+        });
+    }
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT asset_id, x, y, w, h FROM face_ignored WHERE {filter} ORDER BY asset_id, x, y, w, h"
+    ))?;
+    let mut rows = stmt.query(args)?;
+    while let Some(r) = rows.next()? {
+        into.ignored
+            .push(face_ref(r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])?);
+    }
+    Ok(())
+}
+
+/// Every decision about a face and every ignored face of the library, on
+/// assets in the trash too.
+pub fn face_decisions(conn: &Connection, lib: &LibraryId) -> Result<FaceDecisions> {
+    let mut out = FaceDecisions::default();
+    face_rows(
+        conn,
+        "asset_id IN (SELECT asset_id FROM asset WHERE library_id = ?1)",
+        &[&lib.as_str()],
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+/// The decisions about faces and the ignored faces of the given assets of the
+/// library, by asset id. A merged asset's old id answers for the asset it was
+/// merged into; an id that is no asset of the library adds nothing.
+pub fn face_decisions_on(conn: &Connection, lib: &LibraryId, asset_ids: &[String]) -> Result<FaceDecisions> {
+    let mut ids = std::collections::BTreeSet::new();
+    for id in asset_ids {
+        ids.insert(crate::resolve_alias(conn, lib, id)?);
+    }
+    let mut out = FaceDecisions::default();
+    for id in &ids {
+        face_rows(
+            conn,
+            "asset_id = ?1 AND asset_id IN (SELECT asset_id FROM asset WHERE library_id = ?2)",
+            &[id, &lib.as_str()],
+            &mut out,
+        )?;
+    }
+    Ok(out)
+}
+
+/// Whether the library's face switch is on (`faces.enable`).
+pub fn faces_enabled(conn: &Connection, lib: &LibraryId) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT faces FROM library WHERE library_id = ?1")?
+        .query_row([lib.as_str()], |r| r.get::<_, i64>(0))
+        .optional()?
+        == Some(1))
 }
 
 #[cfg(test)]

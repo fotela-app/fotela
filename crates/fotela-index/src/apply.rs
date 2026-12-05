@@ -1,8 +1,8 @@
 //! The single place where a journal record changes the index.
 
 use crate::feed::{ChangeKind, stamp};
-use crate::{IndexError, Result, resolve_alias, resolve_asset, source};
-use fotela_protocol::journal::field;
+use crate::{IndexError, Result, Verdict, resolve_alias, resolve_asset, source};
+use fotela_protocol::journal::{FaceRef, field, valid_id};
 use fotela_protocol::{AccountId, LibraryId, LocalDateTime, Op, Record};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ pub struct Applied {
     pub unknown_op: bool,
     /// The arguments did not have the shape the operation requires.
     pub invalid: bool,
-    /// References to assets or albums that do not exist (any more).
+    /// References to assets, albums or people that do not exist (any more).
     pub skipped_refs: u32,
 }
 
@@ -60,10 +60,6 @@ fn fold_tag(tag: &str) -> Option<(String, String)> {
     }
 }
 
-fn valid_album_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-}
-
 /// The id of an existing asset of this library that `id` denotes, following
 /// merge aliases.
 fn existing_asset(conn: &Connection, lib: &LibraryId, id: &str) -> Result<Option<String>> {
@@ -90,6 +86,74 @@ fn album_exists(conn: &Connection, lib: &LibraryId, id: &str) -> Result<bool> {
         .exists(params![id, lib.as_str()])?)
 }
 
+/// The person of this library that `id` stands for, following a merge.
+/// An alias always names a person (never another alias), so one step is all.
+fn existing_person(conn: &Connection, lib: &LibraryId, id: &str) -> Result<Option<String>> {
+    let id: String = conn
+        .prepare_cached("SELECT to_id FROM person_alias WHERE from_id = ?1")?
+        .query_row([id], |r| r.get(0))
+        .optional()?
+        .unwrap_or_else(|| id.to_owned());
+    let found = conn
+        .prepare_cached("SELECT 1 FROM person WHERE person_id = ?1 AND library_id = ?2")?
+        .exists(params![id, lib.as_str()])?;
+    Ok(found.then_some(id))
+}
+
+/// Whether `id` is taken in any library: a person, or a person merged into another.
+fn person_id_taken(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM person WHERE person_id = ?1 UNION ALL SELECT 1 FROM person_alias WHERE from_id = ?1")?
+        .exists([id])?)
+}
+
+/// Record who changed a person, and when: the record's actor and time.
+fn person_changed(conn: &Connection, person_id: &str, record: &Record) -> Result<()> {
+    conn.prepare_cached("UPDATE person SET changed_at = ?2, changed_by = ?3 WHERE person_id = ?1")?
+        .execute(params![person_id, record.ts.to_string(), record.actor])?;
+    Ok(())
+}
+
+/// Record one person's verdict on one face, replacing their earlier one.
+fn decide(conn: &Connection, asset_id: &str, [x, y, w, h]: [u16; 4], person_id: &str, verdict: Verdict) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO face_decision (asset_id, x, y, w, h, person_id, verdict) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (asset_id, x, y, w, h, person_id) DO UPDATE SET verdict = excluded.verdict",
+    )?
+    .execute(params![asset_id, x, y, w, h, person_id, verdict.as_str()])?;
+    Ok(())
+}
+
+/// Move every decision of `from` to `into`, then remove `from`, whose id
+/// stands for `into` from then on. Where the two decided differently about one
+/// face, the assignment wins; where they decided the same, one row is left.
+fn merge_person(conn: &Connection, from: &str, into: &str) -> Result<()> {
+    // Old ids that stood for `from` now stand for `into`, before deleting
+    // `from` would take them with it: an alias never names an alias.
+    conn.prepare_cached("UPDATE person_alias SET to_id = ?2 WHERE to_id = ?1")?
+        .execute([from, into])?;
+    conn.prepare_cached("INSERT INTO person_alias (from_id, to_id) VALUES (?1, ?2)")?
+        .execute([from, into])?;
+    // `into` rejected a face `from` assigned: the assignment wins.
+    conn.prepare_cached(
+        "DELETE FROM face_decision WHERE person_id = ?2 AND verdict = 'reject' AND (asset_id, x, y, w, h) IN
+           (SELECT asset_id, x, y, w, h FROM face_decision WHERE person_id = ?1 AND verdict = 'assign')",
+    )?
+    .execute([from, into])?;
+    // `from` rejected a face `into` assigned (the assignment wins) or also rejected.
+    conn.prepare_cached(
+        "DELETE FROM face_decision WHERE person_id = ?1 AND verdict = 'reject' AND (asset_id, x, y, w, h) IN
+           (SELECT asset_id, x, y, w, h FROM face_decision WHERE person_id = ?2)",
+    )?
+    .execute([from, into])?;
+    // No face has a row for both now, and a face `from` assigned was nobody else's.
+    conn.prepare_cached("UPDATE face_decision SET person_id = ?2 WHERE person_id = ?1")?
+        .execute([from, into])?;
+    conn.prepare_cached("DELETE FROM person WHERE person_id = ?1")?
+        .execute([from])?;
+    Ok(())
+}
+
 /// The ids among `ids` that denote no asset of this library, in the order
 /// given. An id merged into another (an alias) denotes that one: it is present.
 pub fn missing_assets(conn: &Connection, lib: &LibraryId, ids: &[String]) -> Result<Vec<String>> {
@@ -106,6 +170,9 @@ pub fn missing_assets(conn: &Connection, lib: &LibraryId, ids: &[String]) -> Res
 /// (it skips what it cannot apply); the live path refuses up front so that
 /// the journal does not collect operations that never did anything.
 pub fn validate_op(conn: &Connection, lib: &LibraryId, op: &Op) -> Result<std::result::Result<(), String>> {
+    if let Some(why) = op.malformed() {
+        return Ok(Err(why));
+    }
     for asset in op.assets() {
         if existing_asset(conn, lib, asset)?.is_none() {
             return Ok(Err(format!("no asset {asset} in this library")));
@@ -118,6 +185,10 @@ pub fn validate_op(conn: &Connection, lib: &LibraryId, op: &Op) -> Result<std::r
             Err(format!("no album {id} in this library"))
         })
     };
+    // The old id of a merged person stands for the one it was merged into.
+    let need_person = |id: &str| -> Result<std::result::Result<String, String>> {
+        Ok(existing_person(conn, lib, id)?.ok_or_else(|| format!("no person {id} in this library")))
+    };
     Ok(match op {
         Op::TagAdd { tag, assets } | Op::TagRemove { tag, assets } => {
             if fold_tag(tag).is_none() {
@@ -129,7 +200,7 @@ pub fn validate_op(conn: &Connection, lib: &LibraryId, op: &Op) -> Result<std::r
             }
         }
         Op::AlbumCreate { album_id, title } => {
-            if !valid_album_id(album_id) {
+            if !valid_id(album_id) {
                 Err("album_id must be 1 to 64 characters of [A-Za-z0-9_-]".into())
             } else if title.trim().is_empty() {
                 Err("an album needs a title".into())
@@ -187,7 +258,29 @@ pub fn validate_op(conn: &Connection, lib: &LibraryId, op: &Op) -> Result<std::r
                 Err(format!("unknown field {name:?}"))
             }
         }
-        Op::FavoriteSet { .. } | Op::AssetTrash { .. } | Op::AssetRestore { .. } | Op::AssetPurge { .. } => Ok(()),
+        Op::PersonCreate { person_id, .. } => {
+            if person_id_taken(conn, person_id)? {
+                Err(format!("person {person_id} already exists"))
+            } else {
+                Ok(())
+            }
+        }
+        Op::PersonRename { person_id, .. }
+        | Op::PersonDelete { person_id }
+        | Op::FaceAssign { person_id, .. }
+        | Op::FaceReject { person_id, .. }
+        | Op::FaceClear { person_id, .. } => need_person(person_id)?.map(drop),
+        Op::PersonMerge { person_id, into } => match (need_person(person_id)?, need_person(into)?) {
+            (Ok(from), Ok(to)) if from == to => Err("a person cannot be merged into themselves".into()),
+            (Ok(_), Ok(_)) => Ok(()),
+            (Err(why), _) | (_, Err(why)) => Err(why),
+        },
+        Op::FavoriteSet { .. }
+        | Op::AssetTrash { .. }
+        | Op::AssetRestore { .. }
+        | Op::AssetPurge { .. }
+        | Op::FaceIgnore { .. }
+        | Op::FacesEnable { .. } => Ok(()),
     })
 }
 
@@ -240,6 +333,23 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
         }
         Ok(())
     };
+    // The same for the faces an operation names, without stamping the
+    // changes feed: people are not in it yet.
+    let each_face = |faces: &[FaceRef], out: &mut Applied, f: &mut dyn FnMut(&str, [u16; 4]) -> Result<()>| -> Result<()> {
+        for face in faces {
+            match existing_asset(conn, lib, &face.asset)? {
+                Some(id) => f(&id, face.face_box.into())?,
+                None => out.skipped_refs += 1,
+            }
+        }
+        Ok(())
+    };
+    // The person a record names; a missing one is a skipped reference.
+    let person = |id: &str, out: &mut Applied| -> Result<Option<String>> {
+        let found = existing_person(conn, lib, id)?;
+        out.skipped_refs += u32::from(found.is_none());
+        Ok(found)
+    };
 
     match op {
         Op::TagAdd { assets, tag } => {
@@ -284,7 +394,7 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
             Ok(())
         })?,
         Op::AlbumCreate { album_id, title } => {
-            if !valid_album_id(album_id) {
+            if !valid_id(album_id) {
                 out.invalid = true;
                 return Ok(());
             }
@@ -446,6 +556,90 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
                 Ok(())
             })?;
         }
+        Op::PersonCreate { person_id, name } => {
+            // First creation wins, in any library, and the old id of a merged
+            // person is taken: it stands for the person it was merged into.
+            if !person_id_taken(conn, person_id)? {
+                conn.prepare_cached(
+                    "INSERT INTO person (person_id, library_id, name, changed_at, changed_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?
+                .execute(params![
+                    person_id,
+                    lib.as_str(),
+                    name.trim(),
+                    record.ts.to_string(),
+                    record.actor
+                ])?;
+            }
+        }
+        Op::PersonRename { person_id, name } => {
+            if let Some(p) = person(person_id, out)? {
+                conn.prepare_cached("UPDATE person SET name = ?2 WHERE person_id = ?1")?
+                    .execute([p.as_str(), name.trim()])?;
+                person_changed(conn, &p, record)?;
+            }
+        }
+        Op::PersonMerge { person_id, into } => {
+            let (from, to) = (person(person_id, out)?, person(into, out)?);
+            if let (Some(from), Some(to)) = (from, to)
+                && from != to
+            {
+                merge_person(conn, &from, &to)?;
+                person_changed(conn, &to, record)?;
+            }
+        }
+        Op::PersonDelete { person_id } => {
+            // Their decisions and the ids merged into them go with them (cascade).
+            if let Some(p) = person(person_id, out)? {
+                conn.prepare_cached("DELETE FROM person WHERE person_id = ?1")?.execute([p])?;
+            }
+        }
+        Op::FaceAssign { person_id, faces } => {
+            if let Some(p) = person(person_id, out)? {
+                person_changed(conn, &p, record)?;
+                each_face(faces, out, &mut |id, [x, y, w, h]| {
+                    // A face is one person's at most: whoever had it has it no more.
+                    conn.prepare_cached(
+                        "DELETE FROM face_decision
+                         WHERE asset_id = ?1 AND x = ?2 AND y = ?3 AND w = ?4 AND h = ?5 AND verdict = 'assign' AND person_id <> ?6",
+                    )?
+                    .execute(params![id, x, y, w, h, p])?;
+                    decide(conn, id, [x, y, w, h], &p, Verdict::Assign)
+                })?;
+            }
+        }
+        Op::FaceReject { person_id, faces } => {
+            if let Some(p) = person(person_id, out)? {
+                person_changed(conn, &p, record)?;
+                each_face(faces, out, &mut |id, face| decide(conn, id, face, &p, Verdict::Reject))?;
+            }
+        }
+        Op::FaceClear { person_id, faces } => {
+            if let Some(p) = person(person_id, out)? {
+                person_changed(conn, &p, record)?;
+                each_face(faces, out, &mut |id, [x, y, w, h]| {
+                    conn.prepare_cached(
+                        "DELETE FROM face_decision WHERE asset_id = ?1 AND x = ?2 AND y = ?3 AND w = ?4 AND h = ?5 AND person_id = ?6",
+                    )?
+                    .execute(params![id, x, y, w, h, p])?;
+                    Ok(())
+                })?;
+            }
+        }
+        // Decisions about an ignored face stay; ignoring is not deciding who it is.
+        Op::FaceIgnore { faces, value } => each_face(faces, out, &mut |id, [x, y, w, h]| {
+            let sql = if *value {
+                "INSERT OR IGNORE INTO face_ignored (asset_id, x, y, w, h) VALUES (?1, ?2, ?3, ?4, ?5)"
+            } else {
+                "DELETE FROM face_ignored WHERE asset_id = ?1 AND x = ?2 AND y = ?3 AND w = ?4 AND h = ?5"
+            };
+            conn.prepare_cached(sql)?.execute(params![id, x, y, w, h])?;
+            Ok(())
+        })?,
+        Op::FacesEnable { value } => {
+            conn.prepare_cached("UPDATE library SET faces = ?2 WHERE library_id = ?1")?
+                .execute(params![lib.as_str(), *value as i64])?;
+        }
     }
     Ok(())
 }
@@ -453,8 +647,12 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Index, album_by_id, album_shown, albums, albums_shown_holding, asset_shown, shown_albums};
+    use crate::{
+        FaceDecisions, Index, Verdict, album_by_id, album_shown, albums, albums_shown_holding, asset_shown, face_decisions,
+        face_decisions_on, faces_enabled, persons, shown_albums,
+    };
     use fotela_protocol::Timestamp;
+    use fotela_protocol::journal::FaceBox;
 
     const EVE: &str = "01JDXP00000000000000000005";
     const GUS: &str = "01JDXP00000000000000000007";
@@ -772,5 +970,643 @@ mod tests {
             },
         );
         assert_eq!(row(&ix).changed_by.as_deref(), Some("user:d"));
+    }
+
+    // ---- people and faces ------------------------------------------------
+
+    /// The index's tables without what every record changes: the library's
+    /// `applied_seq` and the idempotency keys.
+    fn state(ix: &Index) -> Vec<String> {
+        let dump = crate::dump(ix.conn()).unwrap();
+        let tables = dump.split("# applied_op").next().unwrap();
+        tables.lines().skip(2).map(str::to_owned).collect()
+    }
+
+    /// Face `n` of an asset: the n-th tenth of the picture's width, at the top.
+    fn face(asset: &str, n: u16) -> FaceRef {
+        FaceRef {
+            asset: asset.into(),
+            face_box: FaceBox::new(n * 1000, 0, 1000, 1000).unwrap(),
+        }
+    }
+
+    /// `(asset, face number, person, verdict)` of every decision of the library.
+    fn decided(ix: &Index) -> Vec<(String, u16, String, Verdict)> {
+        face_decisions(ix.conn(), &lib())
+            .unwrap()
+            .decisions
+            .into_iter()
+            .map(|d| (d.face.asset, number(d.face.face_box), d.person_id, d.verdict))
+            .collect()
+    }
+
+    fn number(face_box: FaceBox) -> u16 {
+        <[u16; 4]>::from(face_box)[0] / 1000
+    }
+
+    fn ignored(ix: &Index) -> Vec<(String, u16)> {
+        face_decisions(ix.conn(), &lib())
+            .unwrap()
+            .ignored
+            .into_iter()
+            .map(|f| (f.asset, number(f.face_box)))
+            .collect()
+    }
+
+    fn d(asset: &str, n: u16, person: &str, verdict: Verdict) -> (String, u16, String, Verdict) {
+        (asset.into(), n, person.into(), verdict)
+    }
+
+    fn names(ix: &Index) -> Vec<(String, String, u64)> {
+        persons(ix.conn(), &lib())
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.person_id, p.name, p.faces))
+            .collect()
+    }
+
+    impl Journal<'_> {
+        fn person(&mut self, id: &str, name: &str) -> Applied {
+            self.send(
+                "user:a",
+                Op::PersonCreate {
+                    person_id: id.into(),
+                    name: name.into(),
+                },
+            )
+        }
+        fn assign(&mut self, person: &str, faces: Vec<FaceRef>) -> Applied {
+            self.send(
+                "user:a",
+                Op::FaceAssign {
+                    person_id: person.into(),
+                    faces,
+                },
+            )
+        }
+        fn reject(&mut self, person: &str, faces: Vec<FaceRef>) -> Applied {
+            self.send(
+                "user:a",
+                Op::FaceReject {
+                    person_id: person.into(),
+                    faces,
+                },
+            )
+        }
+        fn clear(&mut self, person: &str, faces: Vec<FaceRef>) -> Applied {
+            self.send(
+                "user:a",
+                Op::FaceClear {
+                    person_id: person.into(),
+                    faces,
+                },
+            )
+        }
+        fn merge(&mut self, person: &str, into: &str) -> Applied {
+            self.send(
+                "user:a",
+                Op::PersonMerge {
+                    person_id: person.into(),
+                    into: into.into(),
+                },
+            )
+        }
+        fn delete(&mut self, person: &str) -> Applied {
+            self.send(
+                "user:a",
+                Op::PersonDelete {
+                    person_id: person.into(),
+                },
+            )
+        }
+    }
+
+    use Verdict::{Assign, Reject};
+
+    #[test]
+    fn a_person_created_twice_keeps_the_first_name_and_names_are_kept_trimmed() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        assert_eq!(j.person("anna", "  Anna \t"), Applied::default());
+        assert_eq!(j.person("anna", "Someone else"), Applied::default());
+        assert_eq!(names(&ix), [("anna".into(), "Anna".into(), 0)]);
+        j.send(
+            "user:a",
+            Op::PersonRename {
+                person_id: "anna".into(),
+                name: " Anna B ".into(),
+            },
+        );
+        assert_eq!(names(&ix), [("anna".into(), "Anna B".into(), 0)]);
+    }
+
+    #[test]
+    fn naming_a_person_who_does_not_exist_is_a_skipped_reference_and_changes_nothing() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        let before = state(&ix);
+        let rename = Op::PersonRename {
+            person_id: "ghost".into(),
+            name: "Ghost".into(),
+        };
+        assert_eq!(j.send("user:a", rename).skipped_refs, 1);
+        assert_eq!(j.delete("ghost").skipped_refs, 1);
+        assert_eq!(j.merge("ghost", "anna").skipped_refs, 1);
+        assert_eq!(j.merge("anna", "ghost").skipped_refs, 1);
+        assert_eq!(j.merge("ghost", "nobody").skipped_refs, 2);
+        assert_eq!(j.assign("ghost", vec![face("P1", 1)]).skipped_refs, 1);
+        assert_eq!(j.reject("ghost", vec![face("P1", 1)]).skipped_refs, 1);
+        assert_eq!(j.clear("ghost", vec![face("P1", 1)]).skipped_refs, 1);
+        assert_eq!(state(&ix), before);
+    }
+
+    #[test]
+    fn assigning_a_face_takes_it_from_whoever_had_it_and_replaces_the_persons_own_rejection() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        j.person("bob", "Bob");
+        j.reject("anna", vec![face("P1", 1)]);
+        j.assign("bob", vec![face("P1", 1)]);
+        assert_eq!(decided(&ix), [d("P1", 1, "anna", Reject), d("P1", 1, "bob", Assign)]);
+        assert_eq!(j.assign("anna", vec![face("P1", 1)]), Applied::default());
+        assert_eq!(decided(&ix), [d("P1", 1, "anna", Assign)]);
+    }
+
+    #[test]
+    fn rejecting_a_face_takes_back_its_assignment_to_that_person_and_to_no_other() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        j.person("bob", "Bob");
+        j.assign("anna", vec![face("P1", 1)]);
+        j.reject("bob", vec![face("P1", 1)]);
+        assert_eq!(decided(&ix), [d("P1", 1, "anna", Assign), d("P1", 1, "bob", Reject)]);
+        j.reject("anna", vec![face("P1", 1)]);
+        assert_eq!(decided(&ix), [d("P1", 1, "anna", Reject), d("P1", 1, "bob", Reject)]);
+    }
+
+    #[test]
+    fn clearing_takes_back_one_persons_decision_about_a_face_and_leaves_the_rest() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        j.person("bob", "Bob");
+        j.assign("anna", vec![face("P1", 1)]);
+        j.reject("bob", vec![face("P1", 1)]);
+        j.reject("anna", vec![face("P1", 2)]);
+        assert_eq!(j.clear("anna", vec![face("P1", 1), face("P1", 3)]), Applied::default());
+        assert_eq!(decided(&ix), [d("P1", 1, "bob", Reject), d("P1", 2, "anna", Reject)]);
+        j.clear("bob", vec![face("P1", 1)]);
+        assert_eq!(decided(&ix), [d("P1", 2, "anna", Reject)]);
+    }
+
+    #[test]
+    fn ignoring_a_face_keeps_the_decisions_about_it_and_false_takes_it_back() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        j.assign("anna", vec![face("P1", 1)]);
+        let ignore = |j: &mut Journal<'_>, faces: Vec<FaceRef>, value: bool| j.send("user:a", Op::FaceIgnore { faces, value });
+        ignore(&mut j, vec![face("P1", 1), face("P2", 2)], true);
+        ignore(&mut j, vec![face("P1", 1)], true);
+        assert_eq!(ignored(&ix), [("P1".into(), 1), ("P2".into(), 2)]);
+        assert_eq!(decided(&ix), [d("P1", 1, "anna", Assign)]);
+        ignore(&mut j, vec![face("P1", 1)], false);
+        assert_eq!(ignored(&ix), [("P2".into(), 2)]);
+        assert_eq!(decided(&ix), [d("P1", 1, "anna", Assign)]);
+    }
+
+    #[test]
+    fn a_merged_persons_decisions_move_to_the_survivor_whom_the_old_id_names_from_then_on() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        j.person("bob", "Bob");
+        j.assign("bob", vec![face("P1", 1)]);
+        j.reject("bob", vec![face("P1", 2)]);
+        assert_eq!(j.merge("bob", "anna"), Applied::default());
+        assert_eq!(names(&ix), [("anna".into(), "Anna".into(), 1)]);
+        assert_eq!(decided(&ix), [d("P1", 1, "anna", Assign), d("P1", 2, "anna", Reject)]);
+        // Later records naming bob are about anna.
+        assert_eq!(j.assign("bob", vec![face("P1", 3)]), Applied::default());
+        j.send(
+            "user:b",
+            Op::PersonRename {
+                person_id: "bob".into(),
+                name: "Annie".into(),
+            },
+        );
+        assert_eq!(names(&ix), [("anna".into(), "Annie".into(), 2)]);
+    }
+
+    #[test]
+    fn when_a_merge_meets_an_assignment_and_a_rejection_of_one_face_the_assignment_wins() {
+        for (from, into) in [("bob", "anna"), ("anna", "bob")] {
+            let ix = fixture();
+            let mut j = Journal { ix: &ix, seq: 0 };
+            j.person("anna", "Anna");
+            j.person("bob", "Bob");
+            j.assign("anna", vec![face("P1", 1)]);
+            j.reject("bob", vec![face("P1", 1)]);
+            j.reject("anna", vec![face("P1", 2)]);
+            j.assign("bob", vec![face("P1", 2)]);
+            j.reject("anna", vec![face("P1", 3)]);
+            j.reject("bob", vec![face("P1", 3)]);
+            j.merge(from, into);
+            assert_eq!(
+                decided(&ix),
+                [d("P1", 1, into, Assign), d("P1", 2, into, Assign), d("P1", 3, into, Reject)],
+                "{from} into {into}"
+            );
+        }
+    }
+
+    #[test]
+    fn merges_follow_a_chain_to_its_last_person_and_merging_into_oneself_changes_nothing() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        for id in ["anna", "bob", "cleo"] {
+            j.person(id, id);
+        }
+        j.merge("anna", "bob");
+        j.merge("bob", "cleo");
+        assert_eq!(j.assign("anna", vec![face("P1", 1)]), Applied::default());
+        assert_eq!(decided(&ix), [d("P1", 1, "cleo", Assign)]);
+        let before = state(&ix);
+        assert_eq!(j.merge("cleo", "anna"), Applied::default());
+        assert_eq!(j.merge("anna", "bob"), Applied::default());
+        assert_eq!(j.person("anna", "Anna again"), Applied::default(), "the id is taken");
+        assert_eq!(state(&ix), before);
+        assert_eq!(names(&ix), [("cleo".into(), "cleo".into(), 1)]);
+    }
+
+    #[test]
+    fn deleting_a_person_removes_their_decisions_and_frees_the_ids_merged_into_them() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        j.person("bob", "Bob");
+        j.assign("bob", vec![face("P1", 1)]);
+        j.merge("bob", "anna");
+        j.reject("anna", vec![face("P1", 2)]);
+        // bob stands for anna: this deletes anna.
+        assert_eq!(j.delete("bob"), Applied::default());
+        assert!(names(&ix).is_empty());
+        assert!(decided(&ix).is_empty());
+        assert_eq!(j.assign("bob", vec![face("P1", 1)]).skipped_refs, 1);
+        j.person("bob", "Another Bob");
+        j.person("anna", "Another Anna");
+        assert_eq!(
+            names(&ix),
+            [
+                ("anna".into(), "Another Anna".into(), 0),
+                ("bob".into(), "Another Bob".into(), 0)
+            ]
+        );
+        assert!(decided(&ix).is_empty());
+    }
+
+    #[test]
+    fn a_purged_asset_takes_its_faces_with_it() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        j.assign("anna", vec![face("P1", 1), face("P2", 1)]);
+        j.send(
+            "user:a",
+            Op::FaceIgnore {
+                faces: vec![face("P1", 2)],
+                value: true,
+            },
+        );
+        j.send(
+            "cli",
+            Op::AssetPurge {
+                asset: "P1".into(),
+                content_hashes: Vec::new(),
+            },
+        );
+        assert_eq!(decided(&ix), [d("P2", 1, "anna", Assign)]);
+        assert!(ignored(&ix).is_empty());
+        assert_eq!(j.assign("anna", vec![face("P1", 1), face("P2", 2)]).skipped_refs, 1);
+        assert_eq!(decided(&ix), [d("P2", 1, "anna", Assign), d("P2", 2, "anna", Assign)]);
+    }
+
+    #[test]
+    fn a_face_named_by_a_merged_assets_old_id_lands_on_the_asset_it_was_merged_into() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        ix.conn()
+            .execute(
+                "INSERT INTO asset_alias (alias_id, library_id, asset_id, sidecar_key) VALUES ('OLD', ?1, 'P1', 'old.json')",
+                [lib().as_str()],
+            )
+            .unwrap();
+        j.person("anna", "Anna");
+        assert_eq!(j.assign("anna", vec![face("OLD", 1)]), Applied::default());
+        assert_eq!(decided(&ix), [d("P1", 1, "anna", Assign)]);
+        let on = face_decisions_on(ix.conn(), &lib(), &["OLD".into()]).unwrap();
+        assert_eq!(on.decisions.len(), 1);
+        assert_eq!(on.decisions[0].face.asset, "P1");
+    }
+
+    #[test]
+    fn the_face_switch_is_what_the_last_record_said() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        let on = |ix: &Index| faces_enabled(ix.conn(), &lib()).unwrap();
+        assert!(!on(&ix), "off until switched on");
+        for value in [true, true, false, true] {
+            j.send("user:admin", Op::FacesEnable { value });
+            assert_eq!(on(&ix), value);
+        }
+        assert!(
+            !faces_enabled(ix.conn(), &LibraryId::from_u128(8)).unwrap(),
+            "no such library"
+        );
+    }
+
+    #[test]
+    fn people_and_faces_records_stamp_nothing_in_the_changes_feed() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        let head = crate::feed_head(ix.conn(), &lib()).unwrap();
+        j.person("anna", "Anna");
+        j.person("bob", "Bob");
+        j.assign("anna", vec![face("P1", 1)]);
+        j.reject("bob", vec![face("P1", 1)]);
+        j.clear("bob", vec![face("P1", 1)]);
+        j.send(
+            "user:a",
+            Op::FaceIgnore {
+                faces: vec![face("P2", 1)],
+                value: true,
+            },
+        );
+        j.merge("bob", "anna");
+        j.delete("anna");
+        j.send("user:a", Op::FacesEnable { value: true });
+        assert_eq!(crate::feed_head(ix.conn(), &lib()).unwrap(), head);
+    }
+
+    #[test]
+    fn a_person_names_who_changed_them_last_and_when() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        j.person("bob", "Bob");
+        let changed = |ix: &Index, id: &str| -> (String, String) {
+            ix.conn()
+                .query_row("SELECT changed_at, changed_by FROM person WHERE person_id = ?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap()
+        };
+        let at = |seq: u64| Timestamp::from_unix_seconds(1_800_000_000 + seq as i64).to_string();
+        assert_eq!(changed(&ix, "anna"), (at(1), "user:a".into()));
+        j.send(
+            "user:b",
+            Op::FaceAssign {
+                person_id: "anna".into(),
+                faces: vec![face("gone", 1)],
+            },
+        );
+        assert_eq!(
+            changed(&ix, "anna"),
+            (at(j.seq), "user:b".into()),
+            "even when every face is gone"
+        );
+        j.send(
+            "user:c",
+            Op::PersonMerge {
+                person_id: "bob".into(),
+                into: "anna".into(),
+            },
+        );
+        assert_eq!(changed(&ix, "anna"), (at(j.seq), "user:c".into()));
+    }
+
+    #[test]
+    fn a_person_of_another_library_is_no_person_of_this_one() {
+        let ix = fixture();
+        let other = LibraryId::from_u128(8);
+        ix.conn()
+            .execute(
+                "INSERT INTO library (library_id, slug, name) VALUES (?1, 'other', 'Other')",
+                [other.as_str()],
+            )
+            .unwrap();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        let record = Record {
+            v: 1,
+            seq: 1,
+            ts: Timestamp::from_unix_seconds(1_800_000_000),
+            actor: "cli".into(),
+            op_id: "01JDXN00000000000000000099".into(),
+            op: "person.rename".into(),
+            args: json!({"person_id": "anna", "name": "Taken"}),
+        };
+        assert_eq!(apply_record(ix.conn(), &other, &record).unwrap().skipped_refs, 1);
+        let create = Op::PersonCreate {
+            person_id: "anna".into(),
+            name: "Other Anna".into(),
+        };
+        assert!(
+            validate_op(ix.conn(), &other, &create).unwrap().is_err(),
+            "ids are taken across libraries"
+        );
+        assert_eq!(names(&ix), [("anna".into(), "Anna".into(), 0)]);
+        assert!(persons(ix.conn(), &other).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_live_submission_naming_no_person_a_taken_id_or_a_merge_into_oneself_is_refused() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        j.person("bob", "Bob");
+        j.merge("bob", "anna");
+        let c = ix.conn();
+        let live = |op: Op| validate_op(c, &lib(), &op).unwrap();
+        let create = |id: &str| Op::PersonCreate {
+            person_id: id.into(),
+            name: "X".into(),
+        };
+        assert!(live(create("cleo")).is_ok());
+        assert!(live(create("anna")).is_err(), "a person");
+        assert!(live(create("bob")).is_err(), "merged into anna");
+        let merge = |a: &str, b: &str| Op::PersonMerge {
+            person_id: a.into(),
+            into: b.into(),
+        };
+        assert!(live(merge("bob", "anna")).is_err(), "bob is anna");
+        assert!(live(merge("anna", "ghost")).is_err());
+        assert!(live(merge("ghost", "anna")).is_err());
+        let assign = |p: &str, asset: &str| Op::FaceAssign {
+            person_id: p.into(),
+            faces: vec![face(asset, 1)],
+        };
+        assert!(
+            live(assign("bob", "P1")).is_ok(),
+            "the old id of a merged person names the survivor"
+        );
+        assert!(live(assign("ghost", "P1")).is_err());
+        assert!(live(assign("anna", "gone")).is_err());
+        assert!(
+            live(Op::PersonDelete {
+                person_id: "ghost".into()
+            })
+            .is_err()
+        );
+        assert!(
+            live(Op::FaceIgnore {
+                faces: Vec::new(),
+                value: true
+            })
+            .is_err(),
+            "malformed"
+        );
+        assert!(
+            live(Op::PersonRename {
+                person_id: "anna".into(),
+                name: "  ".into()
+            })
+            .is_err(),
+            "malformed"
+        );
+        assert!(live(Op::FacesEnable { value: true }).is_ok());
+    }
+
+    #[test]
+    fn a_malformed_people_or_faces_record_is_invalid_on_replay_and_changes_nothing() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        let before = state(&ix);
+        let face = json!({"asset": "P1", "box": [0, 0, 10, 10]});
+        for (op, args) in [
+            ("person.create", json!({"person_id": "has space", "name": "X"})),
+            ("person.create", json!({"person_id": "cleo", "name": " "})),
+            ("person.rename", json!({"person_id": "anna", "name": ""})),
+            ("face.assign", json!({"person_id": "anna", "faces": []})),
+            (
+                "face.assign",
+                json!({"person_id": "anna", "faces": [{"asset": "P1", "box": [9_999, 0, 2, 10]}]}),
+            ),
+            ("face.ignore", json!({"faces": [face], "value": "yes"})),
+            ("person.merge", json!({"person_id": "anna"})),
+        ] {
+            assert!(j.raw(op, args.clone()).invalid, "{op} {args}");
+        }
+        assert_eq!(state(&ix), before);
+    }
+
+    #[test]
+    fn every_people_and_faces_record_applied_twice_leaves_the_same_rows() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        let ops = [
+            Op::PersonCreate {
+                person_id: "anna".into(),
+                name: "Anna".into(),
+            },
+            Op::PersonCreate {
+                person_id: "bob".into(),
+                name: "Bob".into(),
+            },
+            Op::FaceAssign {
+                person_id: "bob".into(),
+                faces: vec![face("P1", 1)],
+            },
+            Op::FaceReject {
+                person_id: "anna".into(),
+                faces: vec![face("P1", 1), face("P2", 1)],
+            },
+            Op::PersonMerge {
+                person_id: "bob".into(),
+                into: "anna".into(),
+            },
+            Op::FaceClear {
+                person_id: "anna".into(),
+                faces: vec![face("P2", 1)],
+            },
+            Op::FaceIgnore {
+                faces: vec![face("P1", 2)],
+                value: true,
+            },
+            Op::PersonRename {
+                person_id: "bob".into(),
+                name: "Anna B".into(),
+            },
+            Op::FacesEnable { value: true },
+            Op::PersonDelete {
+                person_id: "anna".into(),
+            },
+        ];
+        for op in ops {
+            j.seq += 1;
+            let record = Record {
+                v: 1,
+                seq: j.seq,
+                ts: Timestamp::from_unix_seconds(1_800_000_000 + j.seq as i64),
+                actor: "user:a".into(),
+                op_id: format!("01JDXN{:020}", j.seq),
+                op: op.name().into(),
+                args: op.args(),
+            };
+            apply_record(ix.conn(), &lib(), &record).unwrap();
+            let once = crate::dump(ix.conn()).unwrap();
+            apply_record(ix.conn(), &lib(), &record).unwrap();
+            assert_eq!(crate::dump(ix.conn()).unwrap(), once, "{}", op.name());
+        }
+    }
+
+    #[test]
+    fn people_are_listed_by_name_with_their_assigned_faces_outside_the_trash() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("c", "Cleo");
+        j.person("a", "anna");
+        j.person("b", "Bob");
+        // P2 is in the trash; a rejection is no face of the person.
+        j.assign("a", vec![face("P1", 1), face("P1", 2), face("P2", 1)]);
+        j.reject("a", vec![face("P1", 3)]);
+        j.assign("b", vec![face("P2", 2)]);
+        assert_eq!(
+            names(&ix),
+            [
+                ("a".into(), "anna".into(), 2),
+                ("b".into(), "Bob".into(), 0),
+                ("c".into(), "Cleo".into(), 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_decisions_on_some_assets_are_those_of_the_library_on_those_assets_in_the_trash_too() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        j.assign("anna", vec![face("P1", 1), face("P2", 1)]);
+        j.send(
+            "user:a",
+            Op::FaceIgnore {
+                faces: vec![face("P2", 3)],
+                value: true,
+            },
+        );
+        let c = ix.conn();
+        let on = face_decisions_on(c, &lib(), &["P2".into(), "nope".into(), "P2".into()]).unwrap();
+        assert_eq!(on.decisions.len(), 1);
+        assert_eq!((on.decisions[0].face.asset.as_str(), on.decisions[0].verdict), ("P2", Assign));
+        assert_eq!(on.ignored, [face("P2", 3)]);
+        assert_eq!(face_decisions(c, &lib()).unwrap().decisions.len(), 2);
+        assert_eq!(
+            face_decisions_on(c, &LibraryId::from_u128(8), &["P1".into()]).unwrap(),
+            FaceDecisions::default()
+        );
     }
 }

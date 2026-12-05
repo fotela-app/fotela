@@ -16,6 +16,21 @@ use serde_json::json;
 
 /// How many merges the runs of this process made.
 static MERGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// How many people and faces operations they recorded, and how many of those
+/// merged two people.
+static FACE_OPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PERSON_MERGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Count an operation the journal took.
+fn recorded(op: &str) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if op.starts_with("person.") || op.starts_with("face") {
+        FACE_OPS.fetch_add(1, Relaxed);
+    }
+    if op == "person.merge" {
+        PERSON_MERGES.fetch_add(1, Relaxed);
+    }
+}
 
 struct Rng(u64);
 
@@ -45,6 +60,10 @@ const TAGS: [&str; 6] = ["Beach", "beach", "BEACH", "家", "trip ", "Zürich"];
 const ALBUMS: [&str; 3] = ["A1", "A2", "A3"];
 /// Account ids albums are shown to.
 const PEOPLE: [&str; 2] = ["01JDXP00000000000000000005", "01JDXP00000000000000000007"];
+/// Few person ids and few boxes, so that decisions about one face by one or
+/// several people meet, and merges find both verdicts on a face.
+const PERSONS: [&str; 4] = ["anna", "bob", "cleo", "dan"];
+const BOXES: [[u16; 4]; 3] = [[0, 0, 5000, 5000], [5000, 5000, 5000, 5000], [1200, 800, 950, 1300]];
 
 fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
     // Mostly live assets, sometimes one that was purged: the live path must
@@ -58,7 +77,12 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
     let one = rng.pick(&pool).cloned()?;
     let album = ALBUMS[rng.below(3)];
     let tag = TAGS[rng.below(TAGS.len())];
-    let (name, args) = match rng.below(18) {
+    let person = PERSONS[rng.below(PERSONS.len())];
+    let faces: Vec<_> = some
+        .iter()
+        .map(|asset| json!({"asset": asset, "box": BOXES[rng.below(BOXES.len())]}))
+        .collect();
+    let (name, args) = match rng.below(32) {
         0 | 1 => ("tag.add", json!({"assets": some, "tag": tag})),
         2 => ("tag.remove", json!({"assets": some, "tag": tag})),
         3 => ("favorite.set", json!({"assets": some, "value": rng.below(2) == 0})),
@@ -103,6 +127,24 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
             "album.revoke",
             json!({"album_id": album, "account_id": PEOPLE[rng.below(PEOPLE.len())]}),
         ),
+        17..=19 => (
+            "person.create",
+            json!({"person_id": person, "name": format!(" Person {} ", rng.below(100))}),
+        ),
+        20 => (
+            "person.rename",
+            json!({"person_id": person, "name": format!("Renamed {}", rng.below(100))}),
+        ),
+        21 | 22 => (
+            "person.merge",
+            json!({"person_id": person, "into": PERSONS[rng.below(PERSONS.len())]}),
+        ),
+        23 => ("person.delete", json!({"person_id": person})),
+        24 | 25 => ("face.assign", json!({"person_id": person, "faces": faces})),
+        26 => ("face.reject", json!({"person_id": person, "faces": faces})),
+        27 => ("face.clear", json!({"person_id": person, "faces": faces})),
+        28 => ("face.ignore", json!({"faces": faces, "value": rng.below(3) != 0})),
+        29 => ("faces.enable", json!({"value": rng.below(2) == 0})),
         _ => ("asset.purge", json!({"asset": one})),
     };
     Some(Op::parse(name, &args).unwrap().unwrap())
@@ -182,10 +224,12 @@ fn run(seed: u64, steps: usize) {
             7..=9 => {
                 let mut items = Vec::new();
                 let mut purging = Vec::new();
+                let mut names = Vec::new();
                 for _ in 0..1 + rng.below(12) {
                     let Some(op) = random_op(&mut rng, &live, &gone) else {
                         continue;
                     };
+                    names.push(op.name());
                     purging.push(match &op {
                         Op::AssetPurge { asset, .. } => Some(asset.clone()),
                         _ => None,
@@ -200,9 +244,10 @@ fn run(seed: u64, steps: usize) {
                     Ok(results) => results,
                     Err(e) => panic!("{context}: {e}"),
                 };
-                for (result, purged) in results.into_iter().zip(purging) {
+                for ((result, purged), name) in results.into_iter().zip(purging).zip(names) {
                     if result.is_ok() {
                         gone.extend(purged);
+                        recorded(name);
                     }
                 }
             }
@@ -214,8 +259,12 @@ fn run(seed: u64, steps: usize) {
                     Op::AssetPurge { asset, .. } => Some(asset.clone()),
                     _ => None,
                 };
+                let name = op.name();
                 match inst.as_ref().unwrap().submit("family", op, None, "user:test") {
-                    Ok(_) => gone.extend(purged),
+                    Ok(_) => {
+                        gone.extend(purged);
+                        recorded(name);
+                    }
                     Err(Error::Rejected(_)) => {}
                     Err(e) => panic!("{context}: {e}"),
                 }
@@ -236,6 +285,10 @@ fn run(seed: u64, steps: usize) {
     assert_eq!(live, first, "seed {seed}: the live index equals the rebuilt one");
 }
 
+/// Floors well below what the 24 seeds recorded when this was written.
+const FACE_OPS_AT_LEAST: usize = 200;
+const PERSON_MERGES_AT_LEAST: usize = 10;
+
 #[test]
 fn live_index_equals_rebuilt_index() {
     for seed in 1..=24 {
@@ -244,6 +297,19 @@ fn live_index_equals_rebuilt_index() {
     let merges = MERGES.load(std::sync::atomic::Ordering::Relaxed);
     eprintln!("the 24 seeds made {merges} merges");
     assert!(merges >= 10, "only {merges} merges: the runs no longer exercise merging");
+    let (faces, people) = (
+        FACE_OPS.load(std::sync::atomic::Ordering::Relaxed),
+        PERSON_MERGES.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    eprintln!("they recorded {faces} people and faces operations, {people} of them merges of two people");
+    assert!(
+        faces >= FACE_OPS_AT_LEAST,
+        "only {faces}: the runs no longer exercise people and faces"
+    );
+    assert!(
+        people >= PERSON_MERGES_AT_LEAST,
+        "only {people}: the runs no longer merge people"
+    );
 }
 
 /// More seeds, longer runs: `cargo test -- --ignored`.
@@ -254,7 +320,9 @@ fn live_index_equals_rebuilt_index_long() {
         run(seed, 250);
     }
     eprintln!(
-        "the long run made {} merges",
-        MERGES.load(std::sync::atomic::Ordering::Relaxed)
+        "the long run made {} merges, and recorded {} people and faces operations, {} of them merges of two people",
+        MERGES.load(std::sync::atomic::Ordering::Relaxed),
+        FACE_OPS.load(std::sync::atomic::Ordering::Relaxed),
+        PERSON_MERGES.load(std::sync::atomic::Ordering::Relaxed),
     );
 }

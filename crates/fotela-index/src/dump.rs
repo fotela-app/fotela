@@ -14,7 +14,7 @@ use std::fmt::Write;
 const TABLES: &[(&str, &str)] = &[
     (
         "library",
-        "SELECT library_id, slug, name, applied_seq FROM library ORDER BY library_id",
+        "SELECT library_id, slug, name, applied_seq, faces FROM library ORDER BY library_id",
     ),
     (
         "asset",
@@ -52,6 +52,19 @@ const TABLES: &[(&str, &str)] = &[
     (
         "album_grant",
         "SELECT album_id, account_id, level FROM album_grant ORDER BY album_id, account_id",
+    ),
+    (
+        "person",
+        "SELECT person_id, library_id, name, changed_at, changed_by FROM person ORDER BY person_id",
+    ),
+    ("person_alias", "SELECT from_id, to_id FROM person_alias ORDER BY from_id"),
+    (
+        "face_decision",
+        "SELECT asset_id, x, y, w, h, person_id, verdict FROM face_decision ORDER BY asset_id, x, y, w, h, person_id",
+    ),
+    (
+        "face_ignored",
+        "SELECT asset_id, x, y, w, h FROM face_ignored ORDER BY asset_id, x, y, w, h",
     ),
     (
         "purged",
