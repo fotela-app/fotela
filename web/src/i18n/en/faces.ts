@@ -72,6 +72,7 @@ export const faces = {
   nameFace: "Name this face",
   consoleTitle: "Faces",
   consoleFind: "Find faces in this library",
+  consoleFindNamed: "Find faces in {name}",
   consoleFindHint: "Faces are found on this server and nothing leaves it. Names are given by the people who use the library, by answering questions.",
   consoleOffNote: "Turning this off hides People. Names and answers are kept.",
   consoleModel: "Model",
