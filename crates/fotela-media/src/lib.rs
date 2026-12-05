@@ -14,6 +14,7 @@
 //! external program is ever run for a sidecar, so the facts are the same on
 //! every machine.
 
+mod child;
 mod heif;
 mod icc;
 mod isobmff;
