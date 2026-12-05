@@ -203,8 +203,8 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
   const [unticked, setUnticked] = useState<{ key: string; faces: ReadonlySet<string> }>({ key: "", faces: new Set() });
   const [problem, setProblem] = useState<string | null>(null);
 
-  const suggestions = suggestionsOf(queue.data, review.hidden);
-  const groups = groupsOf(queue.data, review.hidden);
+  const suggestions = suggestionsOf(queue.data, review.hidden, review.back);
+  const groups = groupsOf(queue.data, review.hidden, review.back);
   const unmatched = unmatchedOf(queue.data, review.hidden);
   const mode: Mode = review.mode ?? (suggestions.length > 0 ? "suggestions" : groups.length > 0 ? "groups" : unmatched.length > 0 ? "unmatched" : "suggestions");
   const list: readonly Question[] = mode === "groups" ? groups : suggestions;

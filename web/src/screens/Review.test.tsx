@@ -85,6 +85,22 @@ describe("the review of faces, by keyboard", () => {
     ]);
   });
 
+  it("asks again a face taken back with Z after the server had the answer and the queue, read again, no longer lists it", async () => {
+    await openSuggestions();
+    const queueReads = () => world.reads.filter((one) => one.startsWith("/api/v1/libraries/family/faces/queue")).length;
+    const before = queueReads();
+    press("y");
+    await waitFor(() => expect(queueReads()).toBeGreaterThan(before));
+    expect(world.queue.suggestions[0]!.faces.map((one) => one.asset)).toEqual(["A2", "A3"]);
+    press("z");
+    await waitFor(() => expect(asked()).toBe("A1"));
+    await waitFor(() => expect(world.ops.map((one) => one.op)).toEqual(["face.assign", "face.clear"]));
+    expect(asked()).toBe("A1");
+    press("n");
+    expect(asked()).toBe("A2");
+    await waitFor(() => expect(world.ops.map((one) => one.op)).toEqual(["face.assign", "face.clear", "face.reject"]));
+  });
+
   it("ignores keys held down, with a modifier, or typed into a field", async () => {
     await openSuggestions();
     fireEvent.keyDown(document.body, { key: "y", repeat: true });

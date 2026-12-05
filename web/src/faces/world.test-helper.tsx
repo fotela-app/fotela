@@ -91,6 +91,16 @@ function served(world: World) {
             return body.op === "face.ignore" && args.value ? [] : [was];
           });
         }
+        // A decided face is no longer asked about; a cleared one is not asked again until the next proposal.
+        if (body.op === "face.assign" || body.op === "face.reject" || (body.op === "face.ignore" && args.value)) {
+          const decided = new Set(args.faces.map((one) => `${one.asset}:${one.box.join(",")}`));
+          const open = (one: { asset: string; box: number[] }) => !decided.has(`${one.asset}:${one.box.join(",")}`);
+          world.queue = {
+            ...world.queue,
+            suggestions: world.queue.suggestions.map((person) => ({ ...person, faces: person.faces.filter(open) })).filter((person) => person.faces.length > 0),
+            groups: world.queue.groups.map((group) => ({ ...group, faces: group.faces.filter(open) })).filter((group) => group.faces.length > 0),
+          };
+        }
         if (body.op === "person.create") world.people.push({ person_id: args.person_id, name: args.name, faces: 0 });
         if (body.op === "person.rename") world.people = world.people.map((one) => (one.person_id === args.person_id ? { ...one, name: args.name } : one));
         if (body.op === "person.merge" || body.op === "person.delete") world.people = world.people.filter((one) => one.person_id !== args.person_id);

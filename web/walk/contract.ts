@@ -14,6 +14,7 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "asset.title": "no sample has a title",
   "asset.description": "the Takeout sidecars of the samples have an empty description, which is not stored",
   "asset.name": "every sample is imported from a file, which gives it a name",
+  "asset.faces": "faces are not turned on in the contract's libraries; the faces walk checks them",
   "asset.files.name": "every sample file was imported with a name",
   "backup.dir": "no backup folder is set in the samples, and the contract sets none",
   "backup.password": "no backup folder is set in the samples",

@@ -1,6 +1,6 @@
-// The review queue as this visit sees it: the server's questions less what was answered or skipped here, a cursor per
-// kind of question pinned to a face (never to a position, which a reread would move), and the answers given, newest
-// last, for undo.
+// The review queue as this visit sees it: the server's questions less what was answered or skipped here, plus what was
+// taken back with undo, a cursor per kind of question pinned to a face (never to a position, which a reread would
+// move), and the answers given, newest last, for undo.
 import type { FaceQueue } from "../api/shapes";
 import { faceKey, type Answer, type Face } from "./answers";
 
@@ -28,11 +28,27 @@ export type Review = {
   at: { readonly suggestions?: string; readonly groups?: string };
   /** null: the first kind that has questions. */
   mode: Mode | null;
+  /**
+   * Questions taken back with undo, asked again as they were: a reread made after the answer reached the server no
+   * longer lists them, and the server may not ask them again until it next proposes.
+   */
+  back: readonly Question[];
 };
 
-export const startReview: Review = { hidden: new Set(), done: [], at: {}, mode: null };
+export const startReview: Review = { hidden: new Set(), done: [], at: {}, mode: null, back: [] };
 
-export function suggestionsOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>): Suggestion[] {
+/** The questions taken back first, as they were asked, then those listed that are not among them. */
+function withBack<Q extends Question>(again: Q[], listed: Q[]): Q[] {
+  const keys = new Set(again.map((one) => one.key));
+  return [...again, ...listed.filter((one) => !keys.has(one.key))];
+}
+
+export function suggestionsOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>, back: readonly Question[] = []): Suggestion[] {
+  const again = back.filter((one): one is Suggestion => one.kind === "suggestion" && !hidden.has(one.key));
+  return withBack(again, listedSuggestions(queue, hidden));
+}
+
+function listedSuggestions(queue: FaceQueue | undefined, hidden: ReadonlySet<string>): Suggestion[] {
   return (queue?.suggestions ?? []).flatMap((person) =>
     person.faces.flatMap((one) => {
       const face = { asset: one.asset, box: one.box };
@@ -43,12 +59,14 @@ export function suggestionsOf(queue: FaceQueue | undefined, hidden: ReadonlySet<
 }
 
 /** A group keeps the faces of it not answered here; a group with none left, or skipped, is gone. */
-export function groupsOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>): Group[] {
-  return (queue?.groups ?? []).flatMap((group) => {
+export function groupsOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>, back: readonly Question[] = []): Group[] {
+  const open = (group: { group_id: string; faces: readonly Face[]; size: number }): Group[] => {
     const key = groupMark(group.group_id);
     const faces = group.faces.filter((face) => !hidden.has(faceMark(face)));
     return hidden.has(key) || faces.length === 0 ? [] : [{ kind: "group" as const, key, group_id: group.group_id, faces, size: group.size }];
-  });
+  };
+  const again = back.flatMap((one) => (one.kind === "group" ? open(one) : []));
+  return withBack(again, (queue?.groups ?? []).flatMap(open));
 }
 
 export function unmatchedOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>): Unmatched[] {
@@ -92,7 +110,8 @@ export function undone(review: Review): Review {
   const hidden = new Set(review.hidden);
   for (const mark of last.hides) hidden.delete(mark);
   const mode = modeOf(last.question);
-  return { hidden, done: review.done.slice(0, -1), at: { ...review.at, [mode]: last.question.key }, mode };
+  const back = [...review.back.filter((one) => one.key !== last.question.key), last.question];
+  return { hidden, done: review.done.slice(0, -1), at: { ...review.at, [mode]: last.question.key }, mode, back };
 }
 
 /** The cursor moved by one question (J, K), staying at the ends. */
