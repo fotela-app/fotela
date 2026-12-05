@@ -39,6 +39,7 @@ FOTELA_HEIF_DIR=$PWD/target/release/fotela-heif FOTELA_TEST_HEIF="included=works
 FOTELA_BACKUP_TOOL_DIR=$PWD/target/release/fotela-backup FOTELA_TEST_BACKUP=works cargo test --workspace   # the backup tests (about 3 min more); without restic they print NOT TESTED
 FOTELA_TEST_RAW=works cargo test --workspace   # fails if the RAW helper is not exercised
 FOTELA_VIDEO_DIR=$PWD/target/release/fotela-video FOTELA_TEST_VIDEO=included=works cargo test --workspace   # absolute path: test binaries run from their crate's folder
+FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test --workspace   # the face helper and both models (scripts/fetch-face-models.sh, scripts/convert-edgeface.sh); without them the face tests print NOT TESTED
 ```
 
 The front end (`web/`, design §32; from that folder):
@@ -79,6 +80,7 @@ Layers: `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `
 | `/api/v1`, the changes feed | `docs/architecture/app-interface.md` |
 | The page (`web/`) | `docs/architecture/web-page.md` |
 | HEIC, DNG, video thumbnails | `docs/architecture/heic.md`, `docs/architecture/dng.md`, `docs/architecture/video.md` |
+| Faces: the `fotela-faces` helper, its models and licences, detection in `serve`, the face routes | `docs/architecture/faces.md` |
 | External libraries, `scan` | `docs/architecture/external-libraries.md` |
 | Watched folders | `docs/architecture/watched-folders.md` |
 | Merge, Live Photos | `docs/architecture/merge-and-live-photos.md` |
