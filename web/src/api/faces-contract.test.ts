@@ -1,12 +1,12 @@
 // The examples of the face routes' contract (openspec/changes/face-clustering/api.md, 2026-12-05), with each "…"
-// filled in, held to the page's shapes: the screens' mocked answers are made of these.
+// filled in, held to the page's shapes, by which the screens' mocked answers (faces/world.test-helper.tsx) are typed.
 import { describe, expect, it } from "vitest";
 import { asset, facesState, faceQueue, mismatch, namedPeople } from "./shapes.ts";
 
 const ID = "01JDXK3M8Q4T7W2N5R9B6C0FHZ";
 const PERSON = "01JDXR00000000000000000001";
 
-export const contractExamples = {
+const contractExamples = {
   facesState: {
     enabled: true,
     model: "sface",

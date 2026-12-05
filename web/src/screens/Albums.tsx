@@ -15,7 +15,7 @@ export function checkTitle(title: string): { title: string } | { invalid: string
   return { title: trimmed };
 }
 
-/** A dialog with a title field: what `submit` does with the trimmed title, then `onDone`. */
+/** A dialog with a title field (an album's, unless `label` and `check` say otherwise): what `submit` does with the trimmed title. */
 export function TitleDialog({
   heading,
   initial,
@@ -24,6 +24,8 @@ export function TitleDialog({
   error,
   submit,
   onClose,
+  label = t("collections.albumTitle"),
+  check = checkTitle,
 }: {
   heading: string;
   initial: string;
@@ -32,12 +34,14 @@ export function TitleDialog({
   error: unknown;
   submit(title: string): Promise<unknown>;
   onClose(): void;
+  label?: string;
+  check?: (title: string) => { title: string } | { invalid: string };
 }) {
   const [title, setTitle] = useState(initial);
   const [invalid, setInvalid] = useState<string | null>(null);
   async function send(event: React.FormEvent) {
     event.preventDefault();
-    const checked = checkTitle(title);
+    const checked = check(title);
     if ("invalid" in checked) return setInvalid(checked.invalid);
     setInvalid(null);
     try {
@@ -49,7 +53,7 @@ export function TitleDialog({
   return (
     <Dialog title={heading} onClose={onClose}>
       <form onSubmit={(event) => void send(event)} className="mt-4 flex flex-col gap-3" noValidate>
-        <Field label={t("collections.albumTitle")} error={invalid}>
+        <Field label={label} error={invalid}>
           {(props) => <input {...props} className={inputClass} value={title} onChange={(event) => setTitle(event.target.value)} />}
         </Field>
         <div className="flex flex-wrap justify-end gap-2">

@@ -179,3 +179,22 @@ export function AddIcon({ size = 20 }: { size?: number }) {
     </Icon>
   );
 }
+
+export function PeopleIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <circle cx="10" cy="7" r="3.25" />
+      <path d="M3.75 17c.6-3.2 3.1-5.25 6.25-5.25s5.65 2.05 6.25 5.25" />
+    </Icon>
+  );
+}
+
+export function FaceBoxIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M3 7V4.5A1.5 1.5 0 0 1 4.5 3H7M13 3h2.5A1.5 1.5 0 0 1 17 4.5V7M17 13v2.5a1.5 1.5 0 0 1-1.5 1.5H13M7 17H4.5A1.5 1.5 0 0 1 3 15.5V13" />
+      <circle cx="10" cy="8.5" r="2.25" />
+      <path d="M6.5 14c.6-1.7 1.9-2.6 3.5-2.6s2.9.9 3.5 2.6" />
+    </Icon>
+  );
+}

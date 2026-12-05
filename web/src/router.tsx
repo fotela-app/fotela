@@ -19,6 +19,9 @@ import { Server } from "./screens/console/Server";
 import { Watched } from "./screens/console/Watched";
 import { Album } from "./screens/Album";
 import { Albums } from "./screens/Albums";
+import { People } from "./screens/People";
+import { Person } from "./screens/Person";
+import { Review } from "./screens/Review";
 import { Shared } from "./screens/Shared";
 import { SharedAlbum } from "./screens/SharedAlbum";
 import { Favourites } from "./screens/Favourites";
@@ -153,6 +156,41 @@ const albumAssetRoute = createRoute({
   },
 });
 
+const peopleRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/people/$slug",
+  component: function PeoplePage() {
+    const { slug } = peopleRoute.useParams();
+    return <LibraryGate slug={slug}>{(library) => <People slug={slug} writer={library.level !== "reader"} />}</LibraryGate>;
+  },
+});
+const personRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/people/$slug/$personId",
+  component: function PersonPage() {
+    const { slug, personId } = personRoute.useParams();
+    return <LibraryGate slug={slug}>{(library) => <Person slug={slug} personId={personId} writer={library.level !== "reader"} />}</LibraryGate>;
+  },
+});
+const personAssetRoute = createRoute({
+  getParentRoute: () => personRoute,
+  path: "$assetId",
+  component: function PersonAssetPage() {
+    const { slug, personId, assetId } = personAssetRoute.useParams();
+    const back = { to: "/people/$slug/$personId", params: { slug, personId } };
+    return <Viewer slug={slug} source={{ kind: "collection", filter: { person: personId }, back }} assetId={assetId} />;
+  },
+});
+// The questions about faces: an address that shares no place with a person's, whichever router reads it.
+const reviewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/faces/$slug",
+  component: function ReviewPage() {
+    const { slug } = reviewRoute.useParams();
+    return <LibraryGate slug={slug}>{(library) => <Review slug={slug} writer={library.level !== "reader"} />}</LibraryGate>;
+  },
+});
+
 // Addressed by album id alone: an account shown an album may hold no grant on its library.
 const sharedRoute = createRoute({ getParentRoute: () => rootRoute, path: "/shared", component: Shared });
 const sharedAlbumRoute = createRoute({
@@ -264,6 +302,9 @@ const routeTree = rootRoute.addChildren([
   favouritesRoute.addChildren([favouriteRoute]),
   albumsRoute,
   albumRoute.addChildren([albumAssetRoute]),
+  peopleRoute,
+  personRoute.addChildren([personAssetRoute]),
+  reviewRoute,
   sharedRoute,
   sharedAlbumRoute.addChildren([sharedAssetRoute]),
   tagsRoute,

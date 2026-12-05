@@ -72,6 +72,9 @@ export function undoOf(answer: Answer): FaceRecord[] {
   }
 }
 
+/** A decision that matches no face any more, let go of: the face is neither this person nor not. */
+export const forgetOf = (person_id: string, face: Face): FaceRecord[] => [record({ op: "face.clear", args: { person_id, faces: [face] } })];
+
 /** A person's name as typed: trimmed, 1 to 200 characters (as the journal takes it), else null. */
 export function checkName(name: string): string | null {
   const trimmed = name.trim();

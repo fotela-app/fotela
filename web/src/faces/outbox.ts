@@ -1,7 +1,7 @@
 // The answers about faces on their way to the server: one queue for the page, sent one record at a time in the
 // order they were given, so that an undo always lands after what it takes back. The screen never waits for it.
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { ApiError, onLoggedOut, sendJson } from "../api/client";
 import { submitted } from "../api/shapes";
 import type { FaceRecord } from "./answers";
@@ -150,7 +150,10 @@ onLoggedOut(() => outbox.clear());
 
 /** The page's one queue of face answers. */
 export function useOutbox() {
-  client = useQueryClient();
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    client = queryClient;
+  }, [queryClient]);
   const state = useSyncExternalStore(outbox.subscribe, outbox.state);
   return {
     state,
