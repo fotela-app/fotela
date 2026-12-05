@@ -120,7 +120,9 @@ index.
   `data_version`: a change, an upload or a watched folder's import as much as a decision, is
   acted on within 2 s, at once when an operation was recorded through the routes), and looks at up to 4 photos of each library in turn. Each photo waits until nobody has
   asked the server anything for 300 ms, for 2 s at most, so the page's requests come first and a
-  client that keeps asking cannot stop the work.
+  client that keeps asking cannot stop the work. It slows it: on the page's walk-through library
+  (614 small photos, debug build, 2026-12-05) finding ended in 3 s with the progress asked once a
+  second, and went at 4 photos every 8 s, the 2 s wait for each, with it asked every 50 ms.
 - **The proposal** of a library is made again on that thread when its faces or decisions changed:
   300 ms after an operation or once every photo has been looked at, else every 5 s, and never
   sooner than twice (four times while photos are being looked at) as long as the last one took.

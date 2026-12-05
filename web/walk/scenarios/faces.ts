@@ -110,23 +110,35 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
       [
         "The administrator turns faces on in Settings → Libraries, finding them runs to the end, and People appears",
         async () => {
+          // Each screen is left once it has loaded what it asked for: a picture still on its way would be given up, and the
+          // last scenario that looks at the page's records would count it.
+          await quiet(page);
           await page.goto(`${server.url}/settings/libraries?library=${SLUG}`);
           await find().click();
+          const began = Date.now();
+          // Asked once a second, as the page asks every 3 s: the server looks at a photo only once nobody has asked it
+          // anything for 300 ms, or after 2 s, so asking every 50 ms would hold each of the library's photos back 2 s.
+          let last: shapes.FacesState | undefined;
           const done = await until(
             "faces to be found in the four photographs",
             async () => {
-              const state = await facesOf(anna);
+              const state = (last = await facesOf(anna));
               return state.enabled && !state.progress.running && state.progress.total >= PHOTOS.length && state.progress.done === state.progress.total
                 ? state
                 : undefined;
             },
             120000,
-          );
-          report.exercised(`faces found in ${done.progress.done} photos with ${done.model}`);
-          // A model this server does not have is offered disabled.
+            1000,
+          ).catch((error: unknown) => {
+            // How far it got tells a server that is slow from one that is stuck.
+            throw new Error(`${error instanceof Error ? error.message : String(error)}: ${JSON.stringify(last?.progress)}`);
+          });
+          report.exercised(`faces found in ${done.progress.done} photos with ${done.model} in ${((Date.now() - began) / 1000).toFixed(1)} s`);
+          // A model this server does not have is offered disabled, in this library's list (each library has one).
+          const card = page.getByRole("listitem").filter({ has: find() });
           for (const model of done.models.filter((one) => !one.available)) {
-            const radio = page.getByRole("radio", { name: model.name === "edgeface" ? facesWords.modelEdgeface : model.name, exact: true });
-            if (!(await radio.isDisabled())) throw new Error(`${model.name} is not available, but its choice is not disabled`);
+            const option = card.getByRole("option", { name: model.name === "edgeface" ? facesWords.modelEdgeface : model.name, exact: true });
+            if (!(await option.isDisabled())) throw new Error(`${model.name} is not available, but its choice is not disabled`);
           }
           await peopleLink().waitFor();
         },
@@ -143,31 +155,41 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
       [
         "Boxes are drawn over the faces where they are in the photo",
         async () => {
+          await quiet(page);
           await page.goto(`${server.url}${addressOf(SLUG, crew)}`);
           const viewer = page.getByRole("dialog", { name: viewerWords.photo });
           await viewer.waitFor();
           await viewer.getByRole("button", { name: facesWords.showFaces, exact: true }).click();
           await until("three boxes", async () => ((await page.locator("[data-face]").count()) === 3 ? true : undefined));
-          const placed = await page.evaluate(() => {
-            const img = document.querySelector<HTMLImageElement>('dialog[open] img[src*="/1440?"]');
-            if (img === null) return null;
-            const picture = img.getBoundingClientRect();
-            return Array.from(document.querySelectorAll<HTMLElement>("[data-face]")).map((one) => {
-              const at = one.getBoundingClientRect();
-              return [(at.left - picture.left) / picture.width, (at.top - picture.top) / picture.height, at.width / picture.width, at.height / picture.height];
-            });
-          });
-          if (placed === null) throw new Error("the viewer shows no picture");
           const boxes = ((await assetOf(anna, crew.item.id)).faces ?? []).map((one) => one.box.map((n) => n / 10000));
-          for (const box of boxes) {
-            const near = placed.some((drawn) => drawn.every((n, i) => Math.abs(n - (box[i] ?? 0)) < 0.01));
-            if (!near) throw new Error(`no box is drawn at ${box.join(", ")} of the picture (drawn: ${JSON.stringify(placed)})`);
+          const missing = (placed: number[][]) => boxes.filter((box) => !placed.some((drawn) => drawn.every((n, i) => Math.abs(n - (box[i] ?? 0)) < 0.01)));
+          // Measured once the picture is drawn and the boxes are placed over it: before it has loaded it has no size, and
+          // the boxes none either.
+          let placed: number[][] | undefined;
+          try {
+            await until("the boxes to be over the faces", async () => {
+              placed = await page.evaluate(() => {
+                const img = document.querySelector<HTMLImageElement>('dialog[open] img[src*="/1440?"]');
+                if (img === null || !img.complete || img.naturalWidth === 0) return undefined;
+                const picture = img.getBoundingClientRect();
+                if (picture.width === 0 || picture.height === 0) return undefined;
+                return Array.from(document.querySelectorAll<HTMLElement>("[data-face]")).map((one) => {
+                  const at = one.getBoundingClientRect();
+                  return [(at.left - picture.left) / picture.width, (at.top - picture.top) / picture.height, at.width / picture.width, at.height / picture.height];
+                });
+              });
+              return placed !== undefined && missing(placed).length === 0;
+            });
+          } catch {
+            const box = placed === undefined ? undefined : missing(placed)[0];
+            throw new Error(box === undefined ? "the viewer shows no picture" : `no box is drawn at ${box.join(", ")} of the picture (drawn: ${JSON.stringify(placed)})`);
           }
         },
       ],
       [
         "A face named in the viewer makes the person, whose photo is on their page after a reload",
         async () => {
+          await quiet(page);
           await page.goto(`${server.url}${addressOf(SLUG, williams)}`);
           const row = page.getByRole("region", { name: facesWords.viewerPeople });
           await row.getByRole("button", { name: facesWords.unknownFace }).click();
@@ -177,11 +199,18 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
           await row.getByRole("link", { name: NAME }).waitFor();
           const named = await until("the person to be listed", async () => (await peopleOf(anna)).find((one) => one.name === NAME));
           sunita = named.person_id;
-          const face = ((await assetOf(anna, williams.item.id)).faces ?? [])[0];
-          if (face?.state !== "assigned" || face.person_id !== sunita) throw new Error(`the face named is ${JSON.stringify(face)}`);
+          // The person is made first and the face given to them by the next request.
+          let face: shapes.AssetFace | undefined;
+          try {
+            await until("the face to be hers", async () => ((face = ((await assetOf(anna, williams.item.id)).faces ?? [])[0]), face?.state === "assigned" && face.person_id === sunita));
+          } catch (error) {
+            throw new Error(`${error instanceof Error ? error.message : String(error)}: the face named is ${JSON.stringify(face)}`);
+          }
+          await quiet(page);
           await page.goto(`${server.url}/people/${SLUG}`);
           await page.getByRole("link", { name: new RegExp(NAME) }).click();
           await page.locator(`[data-asset="${williams.item.id}"]`).waitFor();
+          await quiet(page);
           await page.reload();
           await page.locator(`[data-asset="${williams.item.id}"]`).waitFor();
         },
@@ -216,6 +245,7 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
             }
           });
           const stateOfLater = async () => ((await assetOf(anna, later.item.id)).faces ?? [])[0];
+          await quiet(page);
           await page.goto(`${server.url}/faces/${SLUG}`);
           const question = page.getByText(say(facesWords.isThis, { name: NAME }), { exact: true });
           await question.waitFor();
@@ -273,15 +303,19 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
       [
         "Turned off, People leaves the navigation; turned on again, she is still named",
         async () => {
+          await quiet(page);
           await page.goto(`${server.url}/settings/libraries?library=${SLUG}`);
-          await find().uncheck();
+          // Clicked, not unchecked: the switch shows what the server holds, so it changes once the server has answered.
+          await find().click();
           await until("faces to be off", async () => ((await facesOf(anna)).enabled ? undefined : true));
+          await until("the switch to be off", async () => ((await find().isChecked()) ? undefined : true));
+          await quiet(page);
           await page.goto(`${server.url}/photos/${SLUG}`);
           await page.locator("[data-asset]").first().waitFor();
           await quiet(page);
           if ((await peopleLink().count()) > 0) throw new Error("People is in the navigation after faces were turned off");
           await page.goto(`${server.url}/settings/libraries?library=${SLUG}`);
-          await find().check();
+          await find().click();
           await until("faces to be on", async () => ((await facesOf(anna)).enabled ? true : undefined));
           if (!(await peopleOf(anna)).some((one) => one.person_id === sunita && one.name === NAME)) throw new Error("the name was lost when faces were turned off");
           await peopleLink().waitFor();
