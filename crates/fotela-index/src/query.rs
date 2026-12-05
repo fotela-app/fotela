@@ -1125,6 +1125,49 @@ pub fn face_settings(conn: &Connection, lib: &LibraryId) -> Result<FaceSettings>
         .unwrap_or_default())
 }
 
+/// A photo faces are looked for on: an asset of the library that is not in
+/// the trash whose primary file is an image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceCandidate {
+    pub asset_id: String,
+    pub content_hash: ContentHash,
+    /// The EXIF orientation the photo is turned by.
+    pub orientation: Option<u32>,
+    /// When it was taken (UTC milliseconds); `None` when that is not known.
+    pub captured: Option<i64>,
+}
+
+/// The library's photos faces are looked for on, the newest first.
+pub fn face_candidates(conn: &Connection, lib: &LibraryId) -> Result<Vec<FaceCandidate>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.asset_id, b.content_hash, a.orientation,
+                CASE WHEN a.captured_local IS NULL THEN NULL ELSE a.sort_ts END
+         FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND b.mime LIKE 'image/%'
+         ORDER BY a.sort_ts DESC, a.asset_id",
+    )?;
+    let rows = stmt
+        .query_map(params![lib.as_str(), role::PRIMARY], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(asset_id, hash, orientation, captured)| {
+            Ok(FaceCandidate {
+                content_hash: ContentHash::parse(&hash).map_err(|e| IndexError::Other(e.to_string()))?,
+                asset_id,
+                orientation: orientation.and_then(|o| u32::try_from(o).ok()),
+                captured,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

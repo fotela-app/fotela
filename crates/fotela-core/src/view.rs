@@ -27,6 +27,8 @@ pub struct Viewer {
     pub(crate) index: Mutex<Index>,
     /// Sorted by slug, as the instance keeps them; written only by [`Viewer::add_library`].
     libraries: RwLock<Vec<LibraryDoc>>,
+    /// For [`Viewer::reader`].
+    index_path: std::path::PathBuf,
     /// `None` for a viewer beside a writer in the same process.
     _lock: Option<crate::dirlock::DirLock>,
 }
@@ -362,11 +364,13 @@ impl Viewer {
                 "the index is not up to date ({why}); run `fotela repair` first"
             )));
         }
+        let index_path = instance.index_path();
         let (store, index, libraries, lock) = instance.into_parts();
         Ok(Self {
             store: RwLock::new(store),
             index: Mutex::new(index.expect("checked by index_lag")),
             libraries: RwLock::new(libraries),
+            index_path,
             _lock: Some(lock),
         })
     }
@@ -387,6 +391,7 @@ impl Viewer {
             store: RwLock::new(store),
             index: Mutex::new(index),
             libraries: RwLock::new(instance.libraries.clone()),
+            index_path: instance.index_path(),
             _lock: None,
         })
     }
@@ -405,8 +410,15 @@ impl Viewer {
     }
 
     /// The stores, for one call: never held across another call to this.
-    fn stores(&self) -> RwLockReadGuard<'_, Stores> {
+    pub(crate) fn stores(&self) -> RwLockReadGuard<'_, Stores> {
         self.store.read().unwrap()
+    }
+
+    /// A read-only connection to the index of its own, for work that runs
+    /// beside the requests (finding faces) and must not hold up theirs.
+    pub fn reader(&self) -> Result<Index> {
+        Index::open_read_only(&self.index_path)?
+            .ok_or_else(|| Error::Environment("the index is missing or from another version".into()))
     }
 
     /// The assets of `slug` carrying the tag whose folded form is `fold`, not counting the trash.
@@ -660,7 +672,7 @@ impl Viewer {
     /// file at any time, and until the next scan the index still names it;
     /// showing it under the old content hash would show the wrong picture.
     /// A change that keeps the size is only found by a scan.
-    fn no_longer_that_file(&self, blob: &index::PrimaryBlob) -> Result<bool> {
+    pub(crate) fn no_longer_that_file(&self, blob: &index::PrimaryBlob) -> Result<bool> {
         if self.stores().capabilities(&blob.library_id).writable {
             return Ok(false);
         }
@@ -671,7 +683,7 @@ impl Viewer {
     /// Whether `e` says a file of a library that cannot be written to (an
     /// external one) is not there: an unmounted folder, or a file removed
     /// since the last scan. In an internal library that is damage.
-    fn folder_is_gone(&self, lib: &LibraryId, e: &fotela_store::StoreError) -> bool {
+    pub(crate) fn folder_is_gone(&self, lib: &LibraryId, e: &fotela_store::StoreError) -> bool {
         matches!(e, fotela_store::StoreError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
             && !self.stores().capabilities(lib).writable
     }

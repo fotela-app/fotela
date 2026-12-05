@@ -30,7 +30,7 @@ pub use faces::{Described, DetectedFace, FaceEngine, FaceHelper, FaceModel, Face
 pub use heif::{HeifDecoder, heif_decoder};
 pub use raw::{RawHelper, raw_helper};
 pub use sniff::{Class, Kind, Sniff, sniff};
-pub use thumb::{Stored, THUMB_VERSION, ThumbError, Thumbnail, can_copy, can_thumbnail, shown_aspect, thumbnail};
+pub use thumb::{Stored, THUMB_VERSION, ThumbError, Thumbnail, can_copy, can_thumbnail, shown_aspect, thumbnail, upright};
 pub use video::{VideoDecoder, video_decoder};
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDateTime, Timelike};

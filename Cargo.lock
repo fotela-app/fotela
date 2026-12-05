@@ -750,6 +750,7 @@ dependencies = [
  "fotela-protocol",
  "fotela-store",
  "getrandom",
+ "image",
  "jiff",
  "notify",
  "rusqlite",

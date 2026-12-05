@@ -13,11 +13,15 @@
 
 mod attach;
 mod cluster;
+mod found;
+mod library;
 mod propose;
 mod suggest;
 mod vectors;
 
 pub use attach::{Attached, attach};
+pub use found::{Found, PhotoFaces, found_in, kind};
+pub use library::{DESCRIBE_SIDE, LibraryFaces, Looked};
 pub use propose::propose;
 
 use fotela_index::FaceDecisions;
