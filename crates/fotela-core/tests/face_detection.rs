@@ -9,14 +9,17 @@
 
 mod common;
 use common::*;
-use fotela_core::faces::{LibraryFaces, Looked, PhotoFaces, kind};
-use fotela_core::{IndexReader, Instance, Viewer, trash};
+use fotela_core::faces::{LibraryFaces, Looked, PhotoFaces, face_jpeg, kind};
+use fotela_core::{IndexReader, Instance, ThumbSize, Viewer, trash};
 use fotela_index::FaceCandidate;
 use fotela_media::faces::{DIR_ENV, FaceEngine, FaceModel, KNOWN_FACES, helper_in};
+use fotela_media::testkit::{JpegSpec, picture_jpeg};
 use fotela_protocol::Op;
 use fotela_store::{DerivedStore, PlainStore};
+use image::imageops;
 use image::{Rgb, RgbImage};
 use serde_json::json;
+use std::io::Cursor;
 
 const ACTOR: &str = "user:test";
 
@@ -219,4 +222,141 @@ fn a_face_small_in_the_preview_is_described_again_from_the_original() {
         face.short_side_px
     );
     assert!(again > 0.95 && again > from_preview + 0.02, "{again} {from_preview}");
+}
+
+/// The pixels a camera stores for a picture that EXIF `orientation` turns
+/// back upright.
+fn stored_as(upright: &RgbImage, orientation: u16) -> RgbImage {
+    match orientation {
+        1 => upright.clone(),
+        3 => imageops::rotate180(upright),
+        6 => imageops::rotate270(upright),
+        8 => imageops::rotate90(upright),
+        _ => unreachable!("{orientation}"),
+    }
+}
+
+/// The mean absolute difference of two pictures of one size, 0 to 255.
+fn difference(a: &RgbImage, b: &RgbImage) -> f64 {
+    assert_eq!(a.dimensions(), b.dimensions());
+    let sum: u64 = a
+        .as_raw()
+        .iter()
+        .zip(b.as_raw())
+        .map(|(x, y)| u64::from(x.abs_diff(*y)))
+        .sum();
+    sum as f64 / a.as_raw().len() as f64
+}
+
+#[test]
+fn a_photo_stored_turned_gives_the_faces_of_the_photo_as_shown() {
+    let Some(engine) = engine() else { return };
+    let version = engine.version(FaceModel::SFace).unwrap().to_owned();
+    // The Apollo 11 crew, wider than tall with three faces off the middle;
+    // and Sunita Williams near the bottom left corner of a large canvas,
+    // small in the preview, so that she is looked at again in a cut of the
+    // original that runs past its edges.
+    let crew = image::load_from_memory(KNOWN_FACES[3].jpeg).unwrap().into_rgb8();
+    let alone = image::load_from_memory(KNOWN_FACES[0].jpeg).unwrap().into_rgb8();
+    let mut corner = RgbImage::from_pixel(2400, 1800, Rgb([128, 128, 128]));
+    imageops::replace(&mut corner, &alone, -116, 1441);
+
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let mut ids = Vec::new();
+    for (name, shown) in [("crew", &crew), ("corner", &corner)] {
+        for orientation in [1, 3, 6, 8] {
+            let spec = JpegSpec {
+                orientation: Some(orientation),
+                ..Default::default()
+            };
+            // At quality 100 the pixels shown differ from the upright copy's
+            // by rounding alone. At 95 the noise of the turned file did on its
+            // own what a fault would: Aldrin's 51-pixel face came out at a
+            // cosine of 0.963, the same with the detector run on the decoded
+            // pixels directly (2026-12-05).
+            let jpeg = picture_jpeg(&spec, &stored_as(shown, orientation), 100);
+            // The file shows the picture upright, as a phone's does.
+            let stored = fotela_media::Stored {
+                orientation: Some(u32::from(orientation)),
+                ..Default::default()
+            };
+            let seen = fotela_media::upright(Cursor::new(&jpeg), "image/jpeg", stored, u32::MAX).unwrap();
+            assert!(difference(&seen, shown) < 3.0, "{name} turned by {orientation}");
+            ids.push((
+                name,
+                orientation,
+                import_one(&sb, &inst, &format!("{name}-{orientation}.jpg"), &jpeg),
+            ));
+        }
+    }
+    let lib = inst.libraries()[0].library_id.clone();
+    let viewer = Viewer::beside(&inst).unwrap();
+    let reader = viewer.reader().unwrap();
+    let mut faces = LibraryFaces::new(lib, FaceModel::SFace, &version);
+    faces.refresh(&viewer, &reader).unwrap();
+    assert_eq!(look_at_all(&mut faces, &viewer, &reader, &engine), 8);
+
+    // A face cut out as `/t/{asset}/face` cuts it, from the preview.
+    let crop = |id: &str, face_box| {
+        let preview = viewer.thumbnail(id, ThumbSize::Preview).unwrap().unwrap().bytes;
+        let jpeg = face_jpeg(&preview, face_box, 160).unwrap();
+        image::load_from_memory(&jpeg).unwrap().into_rgb8()
+    };
+    let cosine = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+    for name in ["crew", "corner"] {
+        let id_of = |orientation| &ids.iter().find(|(n, o, _)| *n == name && *o == orientation).unwrap().2;
+        let upright = faces.faces_of(id_of(1)).unwrap();
+        assert_eq!(upright.faces.len(), if name == "crew" { 3 } else { 1 }, "{name}: {upright:?}");
+        for orientation in [3, 6, 8] {
+            let turned = faces.faces_of(id_of(orientation)).unwrap();
+            assert_eq!(turned.faces.len(), upright.faces.len(), "{name} turned by {orientation}");
+            for want in &upright.faces {
+                let at = <[u16; 4]>::from(want.face_box).map(i32::from);
+                let distance = |f: &&fotela_core::faces::Found| {
+                    let got = <[u16; 4]>::from(f.face_box).map(i32::from);
+                    got.iter().zip(at).map(|(g, w)| (g - w).abs()).max().unwrap()
+                };
+                let got = turned.faces.iter().min_by_key(distance).unwrap();
+                let off = distance(&got);
+                let alike = cosine(&got.vector, &want.vector);
+                let upright_crop = crop(id_of(1), want.face_box);
+                let turned_crop = crop(id_of(orientation), got.face_box);
+                // Compared at 16 x 16: boxes a tenth of a pixel apart can start
+                // the cut a pixel lower, which the photograph's grain makes
+                // look large at full size.
+                let coarse = |p: &RgbImage| imageops::resize(p, 16, 16, imageops::FilterType::Triangle);
+                let apart = difference(&coarse(&turned_crop), &coarse(&upright_crop));
+                // What a face cut out of a picture turned the wrong way would be.
+                let sideways = difference(&coarse(&imageops::rotate90(&upright_crop)), &coarse(&upright_crop));
+                eprintln!(
+                    "{name} turned by {orientation}: box off by {off}/10000, cosine {alike:.4}, crop {apart:.1} apart \
+                     ({sideways:.1} turned), {} pixels described ({} upright)",
+                    got.short_side_px, want.short_side_px
+                );
+                assert!(
+                    off <= 20,
+                    "{name} turned by {orientation}: {:?} for {:?}",
+                    got.face_box,
+                    want.face_box
+                );
+                assert!(alike >= 0.99, "{name} turned by {orientation}: cosine {alike}");
+                assert!(
+                    apart < 8.0 && apart * 4.0 < sideways,
+                    "{name} turned by {orientation}: {apart} ({sideways})"
+                );
+                if name == "corner" {
+                    // Described from the original: about 1.67 times what the
+                    // 1440-pixel preview shows of it.
+                    let [_, _, w, h] = <[u16; 4]>::from(got.face_box).map(f64::from);
+                    let in_preview = (w * 1440.0).min(h * 1080.0) / 10_000.0;
+                    assert!(
+                        f64::from(got.short_side_px) > 1.5 * in_preview,
+                        "{orientation}: {} for {in_preview:.0}",
+                        got.short_side_px
+                    );
+                }
+            }
+        }
+    }
 }

@@ -307,8 +307,10 @@ report NOT TESTED.
   boxes to 1/10000 clipped to the picture, the detail's faces (assigned, suggested, unknown;
   ignored and weak ones left out), the face cut-out; `tests/face_detection.rs`: a purge removes
   every model's entry of a photo, and, with the real helper, the known photographs looked at once
-  and read back, one assignment suggesting the same person's other photograph, and a small face
-  looked at again from the original.
+  and read back, one assignment suggesting the same person's other photograph, a small face
+  looked at again from the original, and a photo stored turned (EXIF orientation 3, 6 and 8, the
+  Apollo 11 crew and a small face near a corner of a large picture) giving the upright copy's
+  boxes (within 20/10000), vectors (cosine at least 0.99) and cut-outs.
 - `crates/fotela/tests/faces.rs`, on the real binary: an account an album is only shown to gets 404
   from every face route and no `faces`; a reader cannot change faces and only an administrator
   turns them on, the ops route refusing the two operations; no helper makes every model

@@ -396,9 +396,15 @@ fn two_halves(width: u32, height: u32) -> image::RgbImage {
 /// A JPEG that decodes: the metadata of `spec`, then a `width` x `height`
 /// picture whose left half is red and whose right half is blue.
 pub fn photo_jpeg(spec: &JpegSpec, width: u32, height: u32) -> Vec<u8> {
+    picture_jpeg(spec, &two_halves(width, height), 75)
+}
+
+/// A JPEG that decodes: the metadata of `spec`, then `picture` at `quality`
+/// (1 to 100).
+pub fn picture_jpeg(spec: &JpegSpec, picture: &image::RgbImage, quality: u8) -> Vec<u8> {
     let mut encoded = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new(&mut encoded)
-        .encode_image(&two_halves(width, height))
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality)
+        .encode_image(picture)
         .expect("encoding to memory");
     // Everything but the closing marker of the metadata-only file, then
     // everything but the opening marker of the encoded one.
