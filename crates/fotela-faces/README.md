@@ -18,6 +18,9 @@ known photographs (`crates/fotela-media/src/faces.rs`). See
 - `fotela-faces detect --models <dir> --model sface|edgeface [--min-score <s>]`:
   reads one binary PPM (P6, 8 bits per channel, RGB, at most 4096 pixels on
   each side) from stdin and writes one JSON object, one line, to stdout.
+- `fotela-faces serve --models <dir>`: answers requests on stdin, one after
+  the other, until stdin ends (then it exits 0). This is how fotela runs it:
+  the models are read and their plans built once, not once per picture.
 - `fotela-faces --version`: prints `fotela-faces <version>` and exits 0.
 - Anything else prints a usage line to stderr and exits 2.
 
@@ -52,9 +55,38 @@ Model files, looked up in `--models` by these names only:
 A missing file fails only a request that needs it: without
 `edgeface_base.onnx`, `--model sface` still works.
 
-Exit codes: 0 success, 1 the picture could not be read, a model file is
-missing or broken, or the answer could not be written (one line starting
-`fotela-faces: ` on stderr, nothing on stdout), 2 usage error.
+### `serve`
+
+Each request is one line of JSON followed by exactly `bytes` bytes of PPM:
+
+```json
+{"detect": "sface", "bytes": 1234567}
+{"detect": "sface", "min_score": 0.8, "bytes": 1234567}
+{"describe": "edgeface", "landmarks": [[[x, y], [x, y], [x, y], [x, y], [x, y]]], "bytes": 1234567}
+```
+
+Each answer is one line of JSON, in the order of the requests:
+
+- to `detect`, the object `detect` writes;
+- to `describe`, `{"model": "<name>-<8 hex>", "vectors": [[...], ...]}`: one
+  vector per entry of `landmarks`, in its order, the face cut out from those
+  five points exactly as `detect` cuts out a face it found there. fotela uses
+  it for a face found small in a preview, described again from a larger copy;
+- to a request that failed (a picture that is not a PPM, a missing model file,
+  landmarks that cannot be aligned), `{"error": "<one sentence>"}`. The
+  program goes on with the next request.
+
+A line that is not a request, one longer than 1 MiB, or a picture cut short
+leaves no way to find the next request: the program writes one line on
+stderr and exits 1.
+
+The detector needs a plan for each picture size (a plan for any size runs about
+three times slower). `serve` keeps the plans of the 8 sizes used last, so a
+library's previews, which come in a few shapes, reuse them.
+
+Exit codes of `detect`: 0 success, 1 the picture could not be read, a model
+file is missing or broken, or the answer could not be written (one line
+starting `fotela-faces: ` on stderr, nothing on stdout), 2 usage error.
 
 The program reads stdin and the model files and nothing else, and opens no
 network connection. It runs single-threaded.

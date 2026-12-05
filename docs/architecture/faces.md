@@ -2,7 +2,7 @@
 title: Faces
 status: current
 last_reviewed: 2026-12-05
-applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/]
+applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/]
 ---
 
 # Faces
@@ -26,8 +26,24 @@ people, the journal operations, `serve` and the page are not built yet.
 The program's contract (arguments, the JSON it writes, exit codes) is in
 `crates/fotela-faces/README.md`. In short: a binary PPM goes in on standard input, and one JSON
 object comes out on standard output with the model's version and, for each face, its box, five
-landmarks, the detector's score and a unit vector. `fotela-media` pipes the picture through
-`child::run`, the same code that runs `fotela-raw`, so nothing touches the disk.
+landmarks, the detector's score and a unit vector. Nothing touches the disk.
+
+fotela keeps one helper running, `fotela-faces serve`, and sends it picture after picture: a line
+of JSON saying what to do (`detect`, or `describe` the faces at given landmarks), then the PPM; one
+line of JSON comes back for each. The helper reads each model file and builds its plans once, and
+keeps a detector plan for each of the 8 picture sizes used last. In `fotela-media`, a
+`FaceSession` owns the process and three threads, one writing requests, one reading answers and
+one draining stderr, so that every wait has a time limit and no pipe fills up. A helper that
+crashes, says nothing for `TIMEOUT` (60 s) or answers something unreadable is ended, and that
+request fails; the next request starts a new one. One that answers `{"error": ...}` (a picture it
+cannot read) is kept. A `FaceEngine` (the checked models and one session behind a mutex) is shared
+between threads and answers one request at a time.
+
+`describe` is for a face that is small in the preview: fotela cuts the face out of a larger copy
+of the photo, with the landmarks moved and scaled to match, and the helper describes it at those
+landmarks exactly as it would a face it found there. On the four known photographs, a face
+described at its own landmarks, also from a cut-out three times its size, gets the vector it was
+found with to a cosine of 1.000000 with both models.
 
 The pipeline is OpenCV's, rewritten in Rust:
 
@@ -130,32 +146,39 @@ passes when:
 Measured on 2026-12-05: SFace 0.625 for the same person against 0.250 at most for different
 people; EdgeFace 0.685 against 0.146.
 
-`FaceHelper::works` checks every model and returns a `FaceEngine` with the ones that passed, SFace
-first, or an error when SFace fails. `face_engine()` does this once per process; it takes about
-1.3 seconds with both models (eight runs of the helper). Nothing calls it yet outside the tests.
+`FaceHelper::works` checks every model, through the one helper the `FaceEngine` it returns then
+keeps, with the models that passed, SFace first; or an error when SFace fails. It takes about 0.8
+seconds with both models. `face_engine()` does this once per process for the tests and the
+command line; `serve` runs the check in the background after it starts instead (see below).
 
 The answer is also checked at the boundary on every call: each vector must have the model's
 length, unit length within 0.001 and finite numbers, and each score must be between 0 and 1.
 
 ## Time and memory
 
-Measured on 2026-12-05 on an Apple M5 Mac, release build, one helper run per picture (the start,
-reading and hashing the model files, building the plans, and the run):
+Measured on 2026-12-05 on an Apple M5 Mac, release build, with nothing else running, by
+`cargo run --release -p fotela-media --example face_timing` (20 runs of each; the median, and the
+least and most): milliseconds per picture with a helper started for each picture, as fotela ran it
+before `serve` existed, and with one helper kept, after one run that built its plans.
 
-| Picture | Faces | SFace | EdgeFace |
-| --- | --- | --- | --- |
-| `williams-2004.jpg`, 512 × 640 | 1 | 110 ms | 143 ms |
-| `williams-2018.jpg`, 480 × 640 | 1 | 106 ms | 142 ms |
-| `whitson-2001.jpg`, 640 × 640 | 1 | 112 ms | 145 ms |
-| `apollo11.jpg`, 640 × 503 | 3 | 127 ms | 159 ms |
-| `apollo11.jpg` scaled to 1440 × 1132 | 3 | 170 ms | 240 ms |
+| Picture | Faces | SFace, a helper each | SFace, kept | EdgeFace, a helper each | EdgeFace, kept |
+| --- | --- | --- | --- | --- | --- |
+| `williams-2004.jpg`, 512 × 640 | 1 | 116 (113–203) | 19.9 (19.6–20.9) | 151 (144–162) | 20.1 (20.0–20.4) |
+| `williams-2018.jpg`, 480 × 640 | 1 | 109 (109–142) | 20.3 (18.8–20.8) | 149 (145–183) | 20.7 (18.6–21.0) |
+| `whitson-2001.jpg`, 640 × 640 | 1 | 113 (112–114) | 23.8 (21.9–24.2) | 149 (147–151) | 24.1 (22.5–24.5) |
+| `apollo11.jpg`, 640 × 503 | 3 | 131 (127–135) | 37.3 (37.2–38.0) | 173 (164–186) | 37.3 (36.5–39.3) |
+| `apollo11.jpg` scaled to 1440 × 1132 | 3 | 183 (179–220) | 86.7 (84.8–87.8) | 225 (219–236) | 79.9 (78.3–88.0) |
 
-Much of it is paid once per run: a 32 × 32 picture with no face takes 44 ms with SFace and 62 ms
-with EdgeFace (reading and hashing both files for the version, and building and running the
-detector; the recognition model is not built when there is no face), and starting the program
-alone takes 3 ms. Peak memory is 200 MB (SFace) and 360 MB (EdgeFace) for a 640-pixel picture,
-285 MB and 460 MB at 1440 pixels. The helper takes one picture per run. If a whole library turns
-out too slow, a helper that takes many pictures per run would pay that cost once.
+The difference, about 90 ms with SFace and 130 to 145 ms with EdgeFace, is what each run paid
+once: reading and hashing the model files for the version, and building the detector's and the
+recogniser's plans. What is left is the detector's run on the whole picture, which grows with its
+area (about 20 ms at 640 pixels, 60 ms at 1440), and about 8 ms per face for cutting it out and
+describing it. Starting the program alone takes 3 ms.
+
+A kept helper's memory grows with the plans it holds and then stays: after pictures of 12
+different sizes, 290 MB with SFace alone and 364 MB with both models (8 detector plans are kept).
+A single run took 200 MB (SFace) and 360 MB (EdgeFace) for a 640-pixel picture, 285 MB and 460 MB
+at 1440 pixels.
 
 Linux and Windows have not been tried. The CI does not fetch the models, so there the face tests
 report NOT TESTED.
@@ -165,11 +188,13 @@ report NOT TESTED.
 - `crates/fotela-faces`: unit tests of the PPM reader, YuNet's decoding and overlap removal, the
   similarity fit (against a numpy Umeyama reference) and the warp, all on synthetic input; and
   `tests/cli.rs`, which runs the program on usage errors, a missing detector, a missing EdgeFace
-  file (only `--model edgeface` fails) and bad input.
+  file (only `--model edgeface` fails) and bad input; `serve` is exercised by `fotela-media`'s.
 - `crates/fotela-media/src/faces.rs`: reading and refusing answers, a missing helper, a picture
-  too large, and stand-in helpers that fail, hang or answer for another version (Unix); and, with
-  the real helper, the check, every known photograph, and SFace still offered when EdgeFace's file
-  is missing.
+  too large, and stand-in helpers (Unix) that check the request they are sent, fail, hang, answer
+  for another version, refuse one picture and answer the next (one start), or crash and hang and
+  are started again (three starts); and, with the real helper, the check, every known photograph,
+  a face described at its landmarks (also from a cut-out) getting its vector, and SFace still
+  offered when EdgeFace's file is missing.
 
 `FOTELA_TEST_FACES` says what the environment has, as `FOTELA_TEST_VIDEO` does: a list of
 `name=state`, where the name is `included` (the helper with both of its models), `sface` or

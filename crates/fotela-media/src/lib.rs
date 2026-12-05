@@ -26,7 +26,7 @@ pub mod testkit;
 mod thumb;
 pub mod video;
 
-pub use faces::{DetectedFace, FaceEngine, FaceHelper, FaceModel, Faces, face_engine};
+pub use faces::{Described, DetectedFace, FaceEngine, FaceHelper, FaceModel, FaceSession, Faces, face_engine};
 pub use heif::{HeifDecoder, heif_decoder};
 pub use raw::{RawHelper, raw_helper};
 pub use sniff::{Class, Kind, Sniff, sniff};

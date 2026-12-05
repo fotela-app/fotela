@@ -6,8 +6,14 @@
 //! [`MODELS_DIR`] beside it; a crash or a memory spike in a model ends that
 //! process only. Like the RAW helper, it is looked for only next to the
 //! executable (or in the folder `FOTELA_FACES_DIR` names), never on `PATH`.
-//! The picture goes in on its standard input as a PPM, and the faces come back
-//! on its standard output as JSON.
+//!
+//! One helper process is kept running and answers picture after picture
+//! (`fotela-faces serve`), so the models are read and their plans built once,
+//! not once per picture. Each picture goes in on its standard input as a PPM
+//! after a line saying what to do with it, and the answer comes back as one
+//! line of JSON. A helper that crashes, stops answering within [`TIMEOUT`] or
+//! answers something unreadable is ended; that request fails, and the next
+//! one starts a new helper.
 //!
 //! A model is used only after it has passed [`FaceHelper::check`] on the
 //! photographs in [`KNOWN_FACES`]: every face found where it should be, and
@@ -16,13 +22,14 @@
 //! offered at all; EdgeFace is offered only when its file is there and it
 //! passes too.
 
-use crate::child::{self, Failure};
 use image::{ImageFormat, RgbImage};
 use serde::Deserialize;
 use std::ffi::{OsStr, OsString};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 /// Names the folder holding the helper and [`MODELS_DIR`] (for packagers and
 /// tests). When set and not empty, it is the only place looked in.
@@ -31,7 +38,8 @@ pub const DIR_ENV: &str = "FOTELA_FACES_DIR";
 /// (`scripts/fetch-face-models.sh`).
 pub const MODELS_DIR: &str = "fotela-face-models";
 /// For a helper that hangs, not for a slow picture: a picture takes well
-/// under a second.
+/// under a second, and starting the helper and building its plans less
+/// than one more.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
 /// Larger pictures are refused before the helper is started; the helper
 /// refuses them too. Faces are found on the 1440-pixel preview.
@@ -166,6 +174,7 @@ fn executable(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
+/// Where the helper and its models are, and how long it may take to answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaceHelper {
     program: PathBuf,
@@ -218,36 +227,11 @@ impl FaceHelper {
         [DETECTOR_FILE, model.file()].iter().all(|f| self.models.join(f).is_file())
     }
 
-    /// The faces in `picture`, described by `model`. Not checked: use
-    /// [`FaceEngine::detect`], which only runs a model that passed.
+    /// The faces in `picture`, described by `model`, by a helper started for
+    /// this picture alone. Not checked: use [`FaceEngine::detect`], which
+    /// keeps its helper and only runs a model that passed.
     pub fn detect(&self, picture: &RgbImage, model: FaceModel) -> Result<Faces, String> {
-        let (width, height) = picture.dimensions();
-        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
-            return Err(format!(
-                "fotela-faces: a {width} x {height} picture is refused; each side must be 1 to {MAX_SIDE}"
-            ));
-        }
-        let mut input = format!("P6\n{width} {height}\n255\n").into_bytes();
-        input.extend_from_slice(picture.as_raw());
-        let mut args = self.prefix.clone();
-        args.extend(["detect".into(), "--models".into(), self.models.clone().into_os_string()]);
-        args.extend(["--model".into(), model.name().into()]);
-        let exited = match child::run(&self.program, &args, input, self.timeout, MAX_ANSWER) {
-            Ok(exited) => exited,
-            Err(Failure::NotStarted(e)) => return Err(format!("fotela-faces cannot be started: {e}")),
-            Err(Failure::Lost(e)) => return Err(format!("fotela-faces cannot be waited for: {e}")),
-            Err(Failure::GaveUp) => {
-                return Err(format!("fotela-faces: gave up: no answer after {} s", self.timeout.as_secs()));
-            }
-        };
-        if !exited.status.success() {
-            return Err(format!(
-                "fotela-faces failed ({}): {}",
-                exited.status,
-                exited.last_complaint()
-            ));
-        }
-        parse_answer(&exited.stdout, model)
+        FaceSession::new(self.clone()).detect(picture, model)
     }
 
     /// Whether `model` finds every face of [`KNOWN_FACES`] where it is, and
@@ -255,11 +239,98 @@ impl FaceHelper {
     /// different people by [`KNOWN_MARGIN`]. Two faces in one photograph
     /// count as different people. Returns the version that passed.
     pub fn check(&self, model: FaceModel) -> Result<Checked, String> {
-        if !self.has(model) {
+        FaceSession::new(self.clone()).check(model)
+    }
+
+    /// Checks every model, through the helper the engine then keeps. Ok when
+    /// SFace, the default, passes, with every model that passed; a model whose
+    /// file is missing or that fails is left out.
+    pub fn works(&self) -> Result<FaceEngine, String> {
+        let mut session = FaceSession::new(self.clone());
+        let mut models = vec![(FaceModel::SFace, session.check(FaceModel::SFace)?.version)];
+        for model in FaceModel::ALL.into_iter().filter(|m| *m != FaceModel::SFace) {
+            if let Ok(checked) = session.check(model) {
+                models.push((model, checked.version));
+            }
+        }
+        Ok(FaceEngine {
+            models,
+            session: Mutex::new(session),
+        })
+    }
+}
+
+/// A helper process kept running between requests, started when the first
+/// one comes. Requests are answered one at a time, in order.
+pub struct FaceSession {
+    helper: FaceHelper,
+    running: Option<Running>,
+}
+
+impl std::fmt::Debug for FaceSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FaceSession")
+            .field("helper", &self.helper)
+            .field("running", &self.running.is_some())
+            .finish()
+    }
+}
+
+/// A started `fotela-faces serve` and the threads that feed and read it, so
+/// that no pipe is ever left full and every wait has a time limit.
+struct Running {
+    child: Child,
+    /// Whole requests, written by a thread of their own.
+    requests: mpsc::Sender<Vec<u8>>,
+    /// Answer lines as they come, or why no more will.
+    answers: mpsc::Receiver<Result<Vec<u8>, String>>,
+    /// The last line written on stderr that was not blank.
+    complaint: Arc<Mutex<String>>,
+    /// Disconnected once stderr has been read to its end.
+    complained: mpsc::Receiver<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // An idle helper is ended, not asked: it holds nothing to save.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl FaceSession {
+    pub fn new(helper: FaceHelper) -> FaceSession {
+        FaceSession { helper, running: None }
+    }
+
+    pub fn helper(&self) -> &FaceHelper {
+        &self.helper
+    }
+
+    /// The faces in `picture`, described by `model`.
+    pub fn detect(&mut self, picture: &RgbImage, model: FaceModel) -> Result<Faces, String> {
+        let header = serde_json::json!({ "detect": model.name() });
+        let line = self.ask(header, picture)?;
+        parse_answer(&line, model)
+    }
+
+    /// The vectors `model` gives the faces whose five landmarks (in the
+    /// helper's order, in `picture`'s pixels) are `landmarks`: what
+    /// [`FaceSession::detect`] gives a face found there. For a face found in a
+    /// smaller copy of the picture. The version comes with them.
+    pub fn describe(&mut self, picture: &RgbImage, model: FaceModel, landmarks: &[[[f32; 2]; 5]]) -> Result<Described, String> {
+        let header = serde_json::json!({ "describe": model.name(), "landmarks": landmarks });
+        let line = self.ask(header, picture)?;
+        parse_described(&line, model, landmarks.len())
+    }
+
+    /// See [`FaceHelper::check`].
+    pub fn check(&mut self, model: FaceModel) -> Result<Checked, String> {
+        if !self.helper.has(model) {
             return Err(format!(
                 "{} or {DETECTOR_FILE} is not in {}",
                 model.file(),
-                self.models.display()
+                self.helper.models.display()
             ));
         }
         let mut version: Option<String> = None;
@@ -317,20 +388,145 @@ impl FaceHelper {
         })
     }
 
-    /// Checks every model. Ok when SFace, the default, passes, with every
-    /// model that passed; a model whose file is missing or that fails is
-    /// left out.
-    pub fn works(&self) -> Result<FaceEngine, String> {
-        let mut models = vec![(FaceModel::SFace, self.check(FaceModel::SFace)?.version)];
-        for model in FaceModel::ALL.into_iter().filter(|m| *m != FaceModel::SFace) {
-            if let Ok(checked) = self.check(model) {
-                models.push((model, checked.version));
-            }
+    /// Sends `header` and `picture` as a PPM, and returns the answer line. A
+    /// helper that fails to answer is ended, so the next request starts
+    /// another; one that answers `{"error": ...}` is kept.
+    fn ask(&mut self, mut header: serde_json::Value, picture: &RgbImage) -> Result<Vec<u8>, String> {
+        let (width, height) = picture.dimensions();
+        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+            return Err(format!(
+                "fotela-faces: a {width} x {height} picture is refused; each side must be 1 to {MAX_SIDE}"
+            ));
         }
-        Ok(FaceEngine {
-            helper: self.clone(),
-            models,
+        let ppm = format!("P6\n{width} {height}\n255\n");
+        header["bytes"] = (ppm.len() + picture.as_raw().len()).into();
+        let mut request = serde_json::to_vec(&header).expect("a request serialises");
+        request.push(b'\n');
+        request.reserve(ppm.len() + picture.as_raw().len());
+        request.extend_from_slice(ppm.as_bytes());
+        request.extend_from_slice(picture.as_raw());
+
+        if self.running.is_none() {
+            self.running = Some(self.start()?);
+        }
+        let running = self.running.as_mut().expect("started above");
+        let answered = match running.requests.send(request) {
+            Ok(()) => running.answers.recv_timeout(self.helper.timeout),
+            Err(_) => Err(mpsc::RecvTimeoutError::Disconnected),
+        };
+        let line = match answered {
+            Ok(Ok(line)) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.running = None;
+                return Err(format!(
+                    "fotela-faces: gave up: no answer after {} s",
+                    self.helper.timeout.as_secs()
+                ));
+            }
+            Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let mut gone = self.running.take().expect("running");
+                return Err(gone.ended());
+            }
+        };
+        #[derive(Deserialize)]
+        struct Refused {
+            error: String,
+        }
+        if let Ok(refused) = serde_json::from_slice::<Refused>(&line) {
+            return Err(format!("fotela-faces: {}", refused.error));
+        }
+        Ok(line)
+    }
+
+    fn start(&self) -> Result<Running, String> {
+        let mut child = Command::new(&self.helper.program)
+            .args(&self.helper.prefix)
+            .args(["serve".as_ref(), "--models".as_ref(), self.helper.models.as_os_str()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("fotela-faces cannot be started: {e}"))?;
+        let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let (Some(stdin), Some(stdout), Some(stderr)) = (stdin, stdout, stderr) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("fotela-faces cannot be started: its pipes are missing".into());
+        };
+        let (requests, to_write) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || feed(stdin, &to_write));
+        let (answer, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = Vec::new();
+                let read = (&mut reader).take(MAX_ANSWER).read_until(b'\n', &mut line);
+                let next = match read {
+                    Ok(_) if line.last() == Some(&b'\n') => Ok(line),
+                    Ok(0) => Err("it ended".to_owned()),
+                    Ok(_) => Err("its answer was cut short or too long".to_owned()),
+                    Err(e) => Err(e.to_string()),
+                };
+                let last = next.is_err();
+                if answer.send(next).is_err() || last {
+                    return;
+                }
+            }
+        });
+        let complaint = Arc::new(Mutex::new(String::new()));
+        let said = Arc::clone(&complaint);
+        let (complaining, complained) = mpsc::channel::<()>();
+        // Read as it comes, so that a chatty helper cannot block on a full pipe.
+        std::thread::spawn(move || {
+            let _complaining = complaining;
+            for line in BufReader::new(stderr).lines() {
+                let Ok(line) = line else { return };
+                if !line.trim().is_empty()
+                    && let Ok(mut last) = said.lock()
+                {
+                    *last = line.trim().chars().take(1000).collect();
+                }
+            }
+        });
+        Ok(Running {
+            child,
+            requests,
+            answers,
+            complaint,
+            complained,
         })
+    }
+}
+
+/// Writes each request whole, until the helper stops reading or the session
+/// lets go of it.
+fn feed(mut stdin: ChildStdin, requests: &mpsc::Receiver<Vec<u8>>) {
+    for request in requests {
+        if stdin.write_all(&request).and_then(|()| stdin.flush()).is_err() {
+            return;
+        }
+    }
+}
+
+impl Running {
+    /// Why a helper that stopped answering did: its exit status and its last
+    /// complaint. It is given a moment to exit, then ended.
+    fn ended(&mut self) -> String {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                _ => break None,
+            }
+        };
+        // Its last words may still be on their way through the pipe.
+        let _ = self.complained.recv_timeout(Duration::from_millis(500));
+        let said = self.complaint.lock().map(|s| s.clone()).unwrap_or_default();
+        match status {
+            Some(status) => format!("fotela-faces failed ({status}): {said}"),
+            None => format!("fotela-faces stopped answering: {said}"),
+        }
     }
 }
 
@@ -362,25 +558,13 @@ struct AnswerFace {
 /// of the model's length and of unit length.
 fn parse_answer(bytes: &[u8], model: FaceModel) -> Result<Faces, String> {
     let answer: Answer = serde_json::from_slice(bytes).map_err(|e| format!("fotela-faces wrote something unreadable: {e}"))?;
-    let hash = answer.model.strip_prefix(model.name()).and_then(|r| r.strip_prefix('-'));
-    if !hash.is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
-        return Err(format!(
-            "fotela-faces answered for {:?}, not for {}",
-            answer.model,
-            model.name()
-        ));
-    }
+    check_version(&answer.model, model)?;
     let mut faces = Vec::with_capacity(answer.faces.len());
     for face in answer.faces {
-        let numbers = face.bbox.iter().chain(face.landmarks.as_flattened()).chain(&face.vector);
-        let length = face.vector.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt();
-        if face.vector.len() != model.dimensions()
-            || !(0.0..=1.0).contains(&face.score)
-            || !numbers.clone().all(|v| v.is_finite())
-            || (length - 1.0).abs() > 1e-3
-        {
+        let numbers = face.bbox.iter().chain(face.landmarks.as_flattened());
+        if !(0.0..=1.0).contains(&face.score) || !numbers.clone().all(|v| v.is_finite()) || !is_vector(&face.vector, model) {
             return Err(format!(
-                "fotela-faces gave a face that is not one {} describes: {} numbers of length {length:.4}, score {}",
+                "fotela-faces gave a face that is not one {} describes: {} numbers, score {}",
                 model.name(),
                 face.vector.len(),
                 face.score
@@ -399,16 +583,64 @@ fn parse_answer(bytes: &[u8], model: FaceModel) -> Result<Faces, String> {
     })
 }
 
-/// A helper that passed its check, with the models that passed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The vectors of the faces a `describe` request named, in its order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Described {
+    /// As in [`Faces::version`].
+    pub version: String,
+    pub vectors: Vec<Vec<f32>>,
+}
+
+/// The helper's answer to a `describe` request for `count` faces, refused
+/// unless it is exactly that.
+fn parse_described(bytes: &[u8], model: FaceModel, count: usize) -> Result<Described, String> {
+    #[derive(Deserialize)]
+    struct Answer {
+        model: String,
+        vectors: Vec<Vec<f32>>,
+    }
+    let answer: Answer = serde_json::from_slice(bytes).map_err(|e| format!("fotela-faces wrote something unreadable: {e}"))?;
+    check_version(&answer.model, model)?;
+    if answer.vectors.len() != count || !answer.vectors.iter().all(|v| is_vector(v, model)) {
+        return Err(format!(
+            "fotela-faces gave {} vectors that are not what {} gives {count} faces",
+            answer.vectors.len(),
+            model.name()
+        ));
+    }
+    Ok(Described {
+        version: answer.model,
+        vectors: answer.vectors,
+    })
+}
+
+/// Whether `version` is `model`'s name and eight lowercase hex digits.
+fn check_version(version: &str, model: FaceModel) -> Result<(), String> {
+    let hash = version.strip_prefix(model.name()).and_then(|r| r.strip_prefix('-'));
+    if hash.is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+        Ok(())
+    } else {
+        Err(format!("fotela-faces answered for {version:?}, not for {}", model.name()))
+    }
+}
+
+/// Whether `vector` is one of `model`'s: its length, finite, of unit length.
+fn is_vector(vector: &[f32], model: FaceModel) -> bool {
+    let length = vector.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt();
+    vector.len() == model.dimensions() && vector.iter().all(|v| v.is_finite()) && (length - 1.0).abs() <= 1e-3
+}
+
+/// A helper that passed its check, with the models that passed, kept running
+/// for the next picture. Shared between threads, it answers one at a time.
+#[derive(Debug)]
 pub struct FaceEngine {
-    helper: FaceHelper,
     models: Vec<(FaceModel, String)>,
+    session: Mutex<FaceSession>,
 }
 
 impl FaceEngine {
-    pub fn helper(&self) -> &FaceHelper {
-        &self.helper
+    pub fn helper(&self) -> FaceHelper {
+        self.session().helper.clone()
     }
 
     /// The models that passed and their versions; SFace is always first.
@@ -425,18 +657,41 @@ impl FaceEngine {
     /// The faces in `picture`, by a model that passed. An answer of another
     /// version than the one checked (its files were changed since) is refused.
     pub fn detect(&self, picture: &RgbImage, model: FaceModel) -> Result<Faces, String> {
-        let checked = self
-            .version(model)
-            .ok_or_else(|| format!("{} is not offered: it is missing or did not pass its check", model.name()))?;
-        let faces = self.helper.detect(picture, model)?;
-        if faces.version != checked {
-            return Err(format!(
-                "{}'s files changed after they were checked: {checked} is now {}",
-                model.name(),
-                faces.version
-            ));
-        }
+        let checked = self.offered(model)?;
+        let faces = self.session().detect(picture, model)?;
+        same_version(model, checked, &faces.version)?;
         Ok(faces)
+    }
+
+    /// The vectors of the faces at `landmarks` in `picture`, by a model that
+    /// passed: see [`FaceSession::describe`].
+    pub fn describe(&self, picture: &RgbImage, model: FaceModel, landmarks: &[[[f32; 2]; 5]]) -> Result<Vec<Vec<f32>>, String> {
+        let checked = self.offered(model)?;
+        let described = self.session().describe(picture, model, landmarks)?;
+        same_version(model, checked, &described.version)?;
+        Ok(described.vectors)
+    }
+
+    fn offered(&self, model: FaceModel) -> Result<&str, String> {
+        self.version(model)
+            .ok_or_else(|| format!("{} is not offered: it is missing or did not pass its check", model.name()))
+    }
+
+    fn session(&self) -> std::sync::MutexGuard<'_, FaceSession> {
+        // A panic while the session was held leaves nothing half done that
+        // matters: at worst its helper is ended and started again.
+        self.session.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+fn same_version(model: FaceModel, checked: &str, answered: &str) -> Result<(), String> {
+    if answered == checked {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}'s files changed after they were checked: {checked} is now {answered}",
+            model.name()
+        ))
     }
 }
 
@@ -710,15 +965,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_helper_is_asked_for_the_model_by_name_and_given_the_picture_as_a_ppm() {
-        // Answers only when its arguments and the first bytes of its input are
-        // as fotela-faces expects them.
-        let script = r#"[ "$*" = "detect --models /nonexistent --model edgeface" ] || exit 3
+    fn the_kept_helper_is_asked_for_the_model_by_name_and_given_the_picture_as_a_ppm() {
+        // Answers only when its arguments, the request line and the first
+        // bytes of the picture are as fotela-faces expects them.
+        let script = r#"[ "$*" = "serve --models /nonexistent" ] || exit 3
+            IFS= read -r request
+            [ "$request" = '{"bytes":29,"detect":"edgeface"}' ] || exit 4
             [ "$(head -c 11)" = "P6
 3 2
-255" ] || exit 4
-            cat >/dev/null
-            echo '{"model":"edgeface-00000000","faces":[]}'"#;
+255" ] || exit 5
+            echo '{"model":"edgeface-00000000","faces":[]}'
+            cat >/dev/null"#;
         let helper = stand_in(script, Duration::from_secs(30));
         let faces = helper.detect(&RgbImage::new(3, 2), FaceModel::EdgeFace).unwrap();
         assert_eq!(faces.version, "edgeface-00000000");
@@ -726,9 +983,43 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_describe_request_carries_the_landmarks_and_gets_one_vector_per_face() {
+        let v = (1.0f32 / 128.0).sqrt();
+        let vector = vec![v.to_string(); 128].join(",");
+        let script = format!(
+            r#"IFS= read -r request
+            [ "$request" = '{{"bytes":29,"describe":"sface","landmarks":[[[1.0,2.0],[3.0,4.0],[5.0,6.0],[7.0,8.0],[9.0,10.0]]]}}' ] || exit 4
+            echo '{{"model":"sface-00000000","vectors":[[{vector}]]}}'
+            cat >/dev/null"#
+        );
+        let mut session = FaceSession::new(stand_in(&script, Duration::from_secs(30)));
+        let landmarks = [[[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0], [9.0, 10.0]]];
+        let described = session.describe(&RgbImage::new(3, 2), FaceModel::SFace, &landmarks).unwrap();
+        assert_eq!((described.version.as_str(), described.vectors.len()), ("sface-00000000", 1));
+    }
+
+    #[test]
+    fn a_describe_answer_with_another_count_or_length_is_refused() {
+        let v = (1.0f32 / 128.0).sqrt();
+        let one = format!(
+            r#"{{"model":"sface-00000000","vectors":[[{}]]}}"#,
+            vec![v.to_string(); 128].join(",")
+        );
+        assert!(parse_described(one.as_bytes(), FaceModel::SFace, 1).is_ok());
+        assert!(parse_described(one.as_bytes(), FaceModel::SFace, 2).is_err());
+        assert!(parse_described(one.as_bytes(), FaceModel::EdgeFace, 1).is_err());
+        let short = format!(
+            r#"{{"model":"sface-00000000","vectors":[[{}]]}}"#,
+            vec![v.to_string(); 127].join(",")
+        );
+        assert!(parse_described(short.as_bytes(), FaceModel::SFace, 1).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_helper_that_fails_or_hangs_gives_an_error_and_no_faces() {
         let failing = stand_in(
-            "cat >/dev/null; echo 'fotela-faces: cannot read the model' >&2; exit 1",
+            "read -r request; echo 'fotela-faces: cannot read the model' >&2; exit 1",
             TIMEOUT,
         );
         let why = failing.detect(&RgbImage::new(4, 4), FaceModel::SFace).unwrap_err();
@@ -740,16 +1031,102 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
     }
 
+    /// A stand-in that counts its starts in `dir/starts` and answers each
+    /// request with the next line of `dir/answers`; at `crash` it exits 1.
+    #[cfg(unix)]
+    fn scripted(dir: &Path) -> FaceSession {
+        let script = format!(
+            r#"echo start >> {dir}/starts
+            while IFS= read -r request; do
+                line=$(head -n 1 {dir}/answers); sed -i.old 1d {dir}/answers
+                [ "$line" = crash ] && {{ echo 'fotela-faces: broke' >&2; exit 1; }}
+                [ "$line" = hang ] && exec sleep 30
+                echo "$line"
+            done"#,
+            dir = dir.display()
+        );
+        FaceSession::new(stand_in(&script, Duration::from_secs(2)))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_helper_answers_picture_after_picture_and_a_refusal_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = r#"{"model":"sface-00000000","faces":[]}"#;
+        std::fs::write(
+            dir.path().join("answers"),
+            format!("{ok}\n{{\"error\":\"not a picture\"}}\n{ok}\n"),
+        )
+        .unwrap();
+        let mut session = scripted(dir.path());
+        // The body is not read by the stand-in: a one-pixel picture fits in the pipe.
+        let picture = RgbImage::new(1, 1);
+        assert!(session.detect(&picture, FaceModel::SFace).is_ok());
+        let why = session.detect(&picture, FaceModel::SFace).unwrap_err();
+        assert!(why.contains("not a picture"), "{why}");
+        assert!(session.detect(&picture, FaceModel::SFace).is_ok());
+        let starts = std::fs::read_to_string(dir.path().join("starts")).unwrap();
+        assert_eq!(starts.lines().count(), 1, "{starts}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_crashes_or_hangs_is_started_again_for_the_next_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = r#"{"model":"sface-00000000","faces":[]}"#;
+        std::fs::write(dir.path().join("answers"), format!("crash\n{ok}\nhang\n{ok}\n")).unwrap();
+        let mut session = scripted(dir.path());
+        let picture = RgbImage::new(1, 1);
+        let why = session.detect(&picture, FaceModel::SFace).unwrap_err();
+        assert!(why.contains("broke"), "{why}");
+        assert!(session.detect(&picture, FaceModel::SFace).is_ok());
+        let why = session.detect(&picture, FaceModel::SFace).unwrap_err();
+        assert!(why.contains("gave up"), "{why}");
+        assert!(session.detect(&picture, FaceModel::SFace).is_ok());
+        let starts = std::fs::read_to_string(dir.path().join("starts")).unwrap();
+        assert_eq!(starts.lines().count(), 3, "{starts}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_engine_refuses_an_answer_of_another_version_than_it_checked() {
-        let helper = stand_in(r#"cat >/dev/null; echo '{"model":"sface-11111111","faces":[]}'"#, TIMEOUT);
+        let helper = stand_in(
+            r#"read -r request; echo '{"model":"sface-11111111","faces":[]}'; cat >/dev/null"#,
+            TIMEOUT,
+        );
         let engine = FaceEngine {
-            helper,
             models: vec![(FaceModel::SFace, "sface-00000000".into())],
+            session: Mutex::new(FaceSession::new(helper)),
         };
         let why = engine.detect(&RgbImage::new(4, 4), FaceModel::SFace).unwrap_err();
         assert!(why.contains("changed after they were checked"), "{why}");
+    }
+
+    #[test]
+    fn a_face_described_at_its_landmarks_gets_the_vector_it_was_found_with_also_in_a_cut_out() {
+        for (model, helper) in passing() {
+            let mut session = FaceSession::new(helper);
+            let known = &KNOWN_FACES[3];
+            let picture = image::load_from_memory(known.jpeg).unwrap().into_rgb8();
+            let found = session.detect(&picture, model).unwrap();
+            let landmarks: Vec<[[f32; 2]; 5]> = found.faces.iter().map(|f| f.landmarks).collect();
+            let described = session.describe(&picture, model, &landmarks).unwrap();
+            assert_eq!(described.version, found.version);
+            for (face, vector) in found.faces.iter().zip(&described.vectors) {
+                let cosine: f32 = face.vector.iter().zip(vector).map(|(a, b)| a * b).sum();
+                assert!(cosine > 0.9999, "{cosine}");
+            }
+            // The first face alone, cut out with its own size around it.
+            let face = &found.faces[0];
+            let [x, y, w, h] = face.bbox.map(|v| v.round() as u32);
+            let (left, top) = (x.saturating_sub(w), y.saturating_sub(h));
+            let cut = image::imageops::crop_imm(&picture, left, top, 3 * w, 3 * h).to_image();
+            let moved = face.landmarks.map(|[lx, ly]| [lx - left as f32, ly - top as f32]);
+            let alone = session.describe(&cut, model, &[moved]).unwrap();
+            let cosine: f32 = face.vector.iter().zip(&alone.vectors[0]).map(|(a, b)| a * b).sum();
+            eprintln!("{}: cut out, cosine {cosine:.6}", found.version);
+            assert!(cosine > 0.9999, "{cosine}");
+        }
     }
 
     #[test]

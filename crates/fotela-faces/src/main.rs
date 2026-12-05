@@ -5,23 +5,34 @@
 //! neural-network runtime is never linked into fotela itself, and a crash or
 //! a memory spike while a model runs cannot take fotela down.
 //!
-//! Contract: `fotela-faces detect --models <dir> --model sface|edgeface
-//! [--min-score <0..1>]` reads one binary PPM (P6, 8-bit RGB) from stdin and
-//! writes one JSON object to stdout:
-//! `{"model": "<name>-<8 hex>", "faces": [{"box": [x, y, w, h],
-//! "landmarks": [[x, y] x 5], "score": s, "vector": [...]}]}`, in the
-//! picture's pixels, best score first, each vector of unit length.
-//! Exit 0 on success, 1 on failure (one line on stderr, nothing on stdout),
-//! 2 on a usage error. `fotela-faces --version` prints the version.
+//! Contract (`README.md` has it in full):
+//!
+//! - `fotela-faces detect --models <dir> --model sface|edgeface
+//!   [--min-score <0..1>]` reads one binary PPM (P6, 8-bit RGB) from stdin and
+//!   writes one JSON object to stdout:
+//!   `{"model": "<name>-<8 hex>", "faces": [{"box": [x, y, w, h],
+//!   "landmarks": [[x, y] x 5], "score": s, "vector": [...]}]}`, in the
+//!   picture's pixels, best score first, each vector of unit length.
+//!   Exit 0 on success, 1 on failure (one line on stderr, nothing on stdout),
+//!   2 on a usage error.
+//! - `fotela-faces serve --models <dir>` answers requests on stdin until it
+//!   ends: each is one line of JSON, `{"detect": "<model>", "bytes": n}` or
+//!   `{"describe": "<model>", "landmarks": [[[x, y] x 5], ...], "bytes": n}`,
+//!   followed by a PPM of exactly `n` bytes; each answer is one line of JSON,
+//!   the object `detect` writes, `{"model": ..., "vectors": [...]}`, or
+//!   `{"error": "..."}` for a request that failed. The models are read once
+//!   and their plans kept, so a picture costs only its own work.
+//! - `fotela-faces --version` prints the version.
 
 mod align;
 mod models;
 mod ppm;
 mod yunet;
 
-use models::{Files, Recogniser};
-use serde::Serialize;
-use std::io::{Read, Write};
+use models::{Detector, Recogniser, Recognition};
+use ppm::Picture;
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -29,13 +40,23 @@ use std::process::ExitCode;
 /// fotela drops weak faces itself, later, with more to go on.
 const MIN_SCORE: f32 = 0.6;
 
-const USAGE: &str =
-    "usage: fotela-faces detect --models <dir> --model sface|edgeface [--min-score <0..1>] < picture.ppm > faces.json";
+/// The longest request line `serve` reads: landmarks for a few thousand faces.
+const MAX_REQUEST_LINE: u64 = 1 << 20;
 
-struct Request {
-    models: PathBuf,
-    model: Recogniser,
-    min_score: f32,
+const USAGE: &str =
+    "usage: fotela-faces detect --models <dir> --model sface|edgeface [--min-score <0..1>] < picture.ppm > faces.json
+       fotela-faces serve --models <dir>";
+
+#[derive(Debug, PartialEq)]
+enum Command {
+    Detect {
+        models: PathBuf,
+        model: Recogniser,
+        min_score: f32,
+    },
+    Serve {
+        models: PathBuf,
+    },
 }
 
 #[derive(Serialize)]
@@ -53,17 +74,42 @@ struct Face {
     vector: Vec<f32>,
 }
 
+#[derive(Serialize)]
+struct Described {
+    model: String,
+    vectors: Vec<Vec<f32>>,
+}
+
+/// One request to `serve`; exactly one of `detect` and `describe` names the model.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    detect: Option<String>,
+    describe: Option<String>,
+    min_score: Option<f32>,
+    landmarks: Option<Vec<[[f32; 2]; 5]>>,
+    bytes: usize,
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--version"] {
         println!("fotela-faces {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    let Some(request) = parse_args(&args) else {
+    let Some(command) = parse_args(&args) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    match run(&request) {
+    let done = match command {
+        Command::Detect {
+            models,
+            model,
+            min_score,
+        } => detect_once(Models::new(models), model, min_score),
+        Command::Serve { models } => serve(Models::new(models)),
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("fotela-faces: {message}");
@@ -72,17 +118,14 @@ fn main() -> ExitCode {
     }
 }
 
-fn parse_args(args: &[String]) -> Option<Request> {
+fn parse_args(args: &[String]) -> Option<Command> {
     let (command, mut rest) = args.split_first()?;
-    if command != "detect" {
-        return None;
-    }
-    let (mut models, mut model, mut min_score) = (None, None, MIN_SCORE);
+    let (mut models, mut model, mut min_score) = (None, None, None);
     while let [flag, value, tail @ ..] = rest {
         match flag.as_str() {
             "--models" => models = Some(PathBuf::from(value)),
             "--model" => model = Some(Recogniser::ALL.into_iter().find(|r| r.name() == value)?),
-            "--min-score" => min_score = value.parse().ok().filter(|s: &f32| *s > 0.0 && *s <= 1.0)?,
+            "--min-score" => min_score = Some(value.parse().ok().filter(|s: &f32| *s > 0.0 && *s <= 1.0)?),
             _ => return None,
         }
         rest = tail;
@@ -90,39 +133,61 @@ fn parse_args(args: &[String]) -> Option<Request> {
     if !rest.is_empty() {
         return None;
     }
-    Some(Request {
-        models: models?,
-        model: model?,
-        min_score,
-    })
+    match command.as_str() {
+        "detect" => Some(Command::Detect {
+            models: models?,
+            model: model?,
+            min_score: min_score.unwrap_or(MIN_SCORE),
+        }),
+        "serve" if model.is_none() && min_score.is_none() => Some(Command::Serve { models: models? }),
+        _ => None,
+    }
 }
 
-fn run(request: &Request) -> Result<(), String> {
-    let mut input = Vec::new();
-    std::io::stdin()
-        .lock()
-        .read_to_end(&mut input)
-        .map_err(|e| format!("cannot read stdin: {e}"))?;
-    let picture = ppm::parse(&input)?;
-    drop(input);
-    let files = Files::read(&request.models, request.model)?;
-    let found = files
-        .detect(&picture, request.min_score)
-        .map_err(|e| format!("the face detector failed: {e:#}"))?;
-    let mut faces = Vec::with_capacity(found.len());
-    if !found.is_empty() {
-        let recognise = files
-            .recogniser()
-            .map_err(|e| format!("cannot load {}: {e:#}", request.model.file()))?;
+/// The model files of one folder, each read the first time it is needed and
+/// kept, with its plans, for as long as the program runs.
+struct Models {
+    dir: PathBuf,
+    detector: Option<Detector>,
+    recognisers: Vec<Recognition>,
+}
+
+impl Models {
+    fn new(dir: PathBuf) -> Models {
+        Models {
+            dir,
+            detector: None,
+            recognisers: Vec::new(),
+        }
+    }
+
+    /// The detector and `which`, read now if they were not yet. A missing
+    /// file fails only a request that needs it.
+    fn load(&mut self, which: Recogniser) -> Result<(&mut Detector, &mut Recognition), String> {
+        if self.detector.is_none() {
+            self.detector = Some(Detector::read(&self.dir)?);
+        }
+        if !self.recognisers.iter().any(|r| r.which() == which) {
+            self.recognisers.push(Recognition::read(&self.dir, which)?);
+        }
+        let recognition = self.recognisers.iter_mut().find(|r| r.which() == which).expect("read above");
+        Ok((self.detector.as_mut().expect("read above"), recognition))
+    }
+
+    fn detect(&mut self, picture: &Picture, which: Recogniser, min_score: f32) -> Result<Answer, String> {
+        let (detector, recognition) = self.load(which)?;
+        let found = detector
+            .detect(picture, min_score)
+            .map_err(|e| format!("the face detector failed: {e:#}"))?;
+        let mut faces = Vec::with_capacity(found.len());
         for detection in found {
             // Landmarks that all coincide cannot be aligned; such a detection
             // is not a face anyone could name.
             let Some(to_square) = align::fit(&detection.landmarks, &align::TEMPLATE) else {
                 continue;
             };
-            let crop = align::warp(&picture, &to_square);
-            let vector = recognise
-                .vector(&crop)
+            let vector = recognition
+                .vector(&align::warp(picture, &to_square))
                 .map_err(|e| format!("the face recogniser failed: {e:#}"))?;
             faces.push(Face {
                 bbox: detection.bbox,
@@ -131,29 +196,138 @@ fn run(request: &Request) -> Result<(), String> {
                 vector,
             });
         }
+        let answer = Answer {
+            model: recognition.version(detector),
+            faces,
+        };
+        // NaN and infinity are not JSON: such a number would be a broken model.
+        let finite = answer.faces.iter().all(|f| {
+            f.bbox
+                .iter()
+                .chain(f.landmarks.as_flattened())
+                .chain(&f.vector)
+                .chain([&f.score])
+                .all(|v| v.is_finite())
+        });
+        if !finite {
+            return Err("a model gave a number that is not finite".into());
+        }
+        Ok(answer)
     }
-    let answer = Answer {
-        model: files.version(),
-        faces,
-    };
-    // NaN and infinity are not JSON: such a number would be a broken model.
-    let finite = answer.faces.iter().all(|f| {
-        f.bbox
-            .iter()
-            .chain(f.landmarks.as_flattened())
-            .chain(&f.vector)
-            .chain([&f.score])
-            .all(|v| v.is_finite())
-    });
-    if !finite {
-        return Err("a model gave a number that is not finite".into());
+
+    /// The vectors of the faces at `landmarks`, in their order: what
+    /// [`Models::detect`] gives a face found there, for a face found in a
+    /// smaller copy of the picture.
+    fn describe(&mut self, picture: &Picture, which: Recogniser, landmarks: &[[[f32; 2]; 5]]) -> Result<Described, String> {
+        let (detector, recognition) = self.load(which)?;
+        let mut vectors = Vec::with_capacity(landmarks.len());
+        for (i, points) in landmarks.iter().enumerate() {
+            let to_square = (points.as_flattened().iter().all(|v| v.is_finite()))
+                .then(|| align::fit(points, &align::TEMPLATE))
+                .flatten()
+                .ok_or_else(|| format!("the landmarks of face {i} cannot be aligned"))?;
+            let vector = recognition
+                .vector(&align::warp(picture, &to_square))
+                .map_err(|e| format!("the face recogniser failed: {e:#}"))?;
+            if !vector.iter().all(|v| v.is_finite()) {
+                return Err("a model gave a number that is not finite".into());
+            }
+            vectors.push(vector);
+        }
+        Ok(Described {
+            model: recognition.version(detector),
+            vectors,
+        })
     }
-    let json = serde_json::to_vec(&answer).map_err(|e| format!("cannot write the answer: {e}"))?;
-    let mut out = std::io::stdout().lock();
+}
+
+fn detect_once(mut models: Models, which: Recogniser, min_score: f32) -> Result<(), String> {
+    let mut input = Vec::new();
+    std::io::stdin()
+        .lock()
+        .read_to_end(&mut input)
+        .map_err(|e| format!("cannot read stdin: {e}"))?;
+    let picture = ppm::parse(&input)?;
+    drop(input);
+    // Both files are read before the picture is looked at, so that a missing
+    // one is said whatever the picture holds.
+    models.load(which)?;
+    let answer = models.detect(&picture, which, min_score)?;
+    write_line(&mut std::io::stdout().lock(), &answer)
+}
+
+fn write_line(out: &mut impl Write, answer: &impl Serialize) -> Result<(), String> {
+    let json = serde_json::to_vec(answer).map_err(|e| format!("cannot write the answer: {e}"))?;
     out.write_all(&json)
         .and_then(|()| out.write_all(b"\n"))
         .and_then(|()| out.flush())
         .map_err(|e| format!("cannot write the answer: {e}"))
+}
+
+/// Answers requests until stdin ends. A request that fails is answered with
+/// `{"error": ...}` and the next one is read; input that cannot be split into
+/// requests any more ends the program with an error.
+fn serve(mut models: Models) -> Result<(), String> {
+    let mut input = std::io::stdin().lock();
+    let mut out = std::io::stdout().lock();
+    loop {
+        let mut line = Vec::new();
+        let read = (&mut input)
+            .take(MAX_REQUEST_LINE)
+            .read_until(b'\n', &mut line)
+            .map_err(|e| format!("cannot read stdin: {e}"))?;
+        if read == 0 {
+            return Ok(());
+        }
+        if line.last() != Some(&b'\n') {
+            return Err("a request line is cut short or too long".into());
+        }
+        let request: Request =
+            serde_json::from_slice(&line).map_err(|e| format!("a request is not one this program reads: {e}"))?;
+        // Width and height at most MAX_SIDE, and a header.
+        if request.bytes > 3 * ppm::MAX_SIDE * ppm::MAX_SIDE + 64 {
+            return Err(format!(
+                "a request announces {} bytes, more than any picture it takes",
+                request.bytes
+            ));
+        }
+        let mut body = vec![0u8; request.bytes];
+        input
+            .read_exact(&mut body)
+            .map_err(|e| format!("cannot read a picture of {} bytes: {e}", request.bytes))?;
+        let answered = answer(&mut models, &request, &body);
+        drop(body);
+        match answered {
+            Ok(Ok(json)) => write_line(&mut out, &json)?,
+            Ok(Err(json)) => write_line(&mut out, &json)?,
+            Err(message) => write_line(&mut out, &serde_json::json!({ "error": message }))?,
+        }
+    }
+}
+
+/// One request's answer: faces (`Ok(Ok)`), vectors (`Ok(Err)`), or why it failed.
+fn answer(models: &mut Models, request: &Request, body: &[u8]) -> Result<Result<Answer, Described>, String> {
+    let model = |name: &str| {
+        Recogniser::ALL
+            .into_iter()
+            .find(|r| r.name() == name)
+            .ok_or_else(|| format!("{name:?} is not sface or edgeface"))
+    };
+    match (&request.detect, &request.describe, &request.landmarks) {
+        (Some(name), None, None) => {
+            let min_score = request.min_score.unwrap_or(MIN_SCORE);
+            if !(min_score > 0.0 && min_score <= 1.0) {
+                return Err(format!("min_score {min_score} is not above 0 and at most 1"));
+            }
+            let which = model(name)?;
+            Ok(Ok(models.detect(&ppm::parse(body)?, which, min_score)?))
+        }
+        (None, Some(name), Some(landmarks)) if request.min_score.is_none() => {
+            let which = model(name)?;
+            Ok(Err(models.describe(&ppm::parse(body)?, which, landmarks)?))
+        }
+        _ => Err("a request has either \"detect\" or \"describe\" with \"landmarks\"".into()),
+    }
 }
 
 #[cfg(test)]
@@ -168,11 +342,29 @@ mod tests {
     fn a_request_names_the_models_folder_and_one_of_the_two_models() {
         let r = parse_args(&args("detect --models /m --model edgeface --min-score 0.75")).unwrap();
         assert_eq!(
-            (r.models, r.model, r.min_score),
-            (PathBuf::from("/m"), Recogniser::EdgeFace, 0.75)
+            r,
+            Command::Detect {
+                models: PathBuf::from("/m"),
+                model: Recogniser::EdgeFace,
+                min_score: 0.75
+            }
         );
         let r = parse_args(&args("detect --model sface --models /m")).unwrap();
-        assert_eq!((r.model, r.min_score), (Recogniser::SFace, MIN_SCORE));
+        assert_eq!(
+            r,
+            Command::Detect {
+                models: PathBuf::from("/m"),
+                model: Recogniser::SFace,
+                min_score: MIN_SCORE
+            }
+        );
+        let r = parse_args(&args("serve --models /m")).unwrap();
+        assert_eq!(
+            r,
+            Command::Serve {
+                models: PathBuf::from("/m")
+            }
+        );
     }
 
     #[test]
@@ -188,6 +380,9 @@ mod tests {
             "detect --models /m --model sface --min-score",
             "detect --models /m --model sface --threads 4",
             "find --models /m --model sface",
+            "serve",
+            "serve --models /m --model sface",
+            "serve --models /m --min-score 0.5",
         ] {
             assert!(parse_args(&args(line)).is_none(), "{line}");
         }
