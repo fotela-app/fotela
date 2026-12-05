@@ -45,7 +45,7 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
     index_epoch                 the session that last brought this index up to date (§29.3)
     lease_epoch                 lease mode only (§29.9)
     backup-cut-*/               a temporary copy while a backup is made (§34)
-  derived/<slug>/               cache: thumbnails (P4: vectors)
+  derived/<slug>/               cache: thumbnails, and the faces found on each photo (faces-<version>/)
 ```
 
 **Truth** cannot be derived from anything else (plan §3.2.1); a backup copies all of it except

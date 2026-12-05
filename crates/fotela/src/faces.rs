@@ -617,6 +617,12 @@ pub(crate) async fn queue(
             Verdict::Reject => rejected.insert((&d.face, d.person_id.as_str())),
         };
     }
+    // Nor is a decision that was cleared since shown as unmatched.
+    let standing: HashSet<(&FaceRef, &str, bool)> = recorded
+        .decisions
+        .iter()
+        .map(|d| (&d.face, d.person_id.as_str(), d.verdict == Verdict::Assign))
+        .collect();
     let open = |face: &FaceRef| !settled.contains(face);
 
     let mut by_best: Vec<(&str, Vec<&Scored>)> = proposal
@@ -672,6 +678,7 @@ pub(crate) async fn queue(
         .unmatched
         .decisions
         .iter()
+        .filter(|d| standing.contains(&(&d.face, d.person_id.as_str(), d.verdict == Verdict::Assign)))
         .map(|d| {
             let verdict = match d.verdict {
                 Verdict::Assign => "assign",
