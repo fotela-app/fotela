@@ -168,18 +168,6 @@ impl FaceDesk {
         }
     }
 
-    /// The helper and the versions of its models that passed, for people;
-    /// `None` while it is checked and when there is none that works.
-    pub(crate) fn describe(&self) -> Option<String> {
-        match self.engine() {
-            Engine::Ready(engine) => {
-                let versions: Vec<&str> = engine.models().iter().map(|(_, v)| v.as_str()).collect();
-                Some(format!("{}: {}", engine.helper().describe(), versions.join(", ")))
-            }
-            Engine::Checking | Engine::Off(_) => None,
-        }
-    }
-
     fn published(&self, lib: &LibraryId) -> Option<Arc<Published>> {
         self.published.read().unwrap_or_else(|p| p.into_inner()).get(lib).cloned()
     }
@@ -262,6 +250,9 @@ struct Worker {
     reader: Option<IndexReader>,
     libraries: HashMap<LibraryId, Library>,
     refreshed: Option<Instant>,
+    /// The index changed since the libraries were last listed: kept until
+    /// they are, however soon after the last listing the change came.
+    stale: bool,
     /// Photos in a row the helper failed on.
     failures: u32,
     /// When faces were turned off for failing, to check the helper again.
@@ -336,9 +327,9 @@ impl Worker {
             self.refreshed = None;
         }
         let reader = self.reader.as_mut().expect("opened above");
-        let changed = reader.changed()?;
+        self.stale |= reader.changed()?;
         let due = self.refreshed.is_none_or(|t| t.elapsed() >= REFRESH);
-        let refresh = due && (changed || self.refreshed.is_none());
+        let refresh = due && (self.stale || self.refreshed.is_none());
         let reader = self.reader.as_ref().expect("opened above");
 
         // Which libraries have faces on, with which model.
@@ -422,6 +413,7 @@ impl Worker {
         }
         if refresh {
             self.refreshed = Some(Instant::now());
+            self.stale = false;
         }
         Ok((!more).then_some(wait))
     }
@@ -765,9 +757,26 @@ pub(crate) async fn crop(
         blocking(&app, move |v| v.thumbnail(&asset_id, ThumbSize::Preview)).await?
     };
     let thumb = thumb.ok_or_else(missing)?;
+    let cut = |bytes: Vec<u8>| async move {
+        tokio::task::spawn_blocking(move || face_jpeg(&bytes, face_box, size))
+            .await
+            .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()))?
+            .ok_or_else(missing)
+    };
+    // Cut from a thumbnail made without the colour profile: as `/t/` does
+    // with it, shown but never kept or revalidated.
+    if thumb.provisional {
+        let jpeg = cut(thumb.bytes).await?;
+        return Ok((
+            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+            [(header::CONTENT_TYPE, "image/jpeg")],
+            jpeg,
+        )
+            .into_response());
+    }
     let [x, y, w, h] = <[u16; 4]>::from(face_box);
     let etag = format!("\"{}-face-{x}-{y}-{w}-{h}-{size}\"", thumb.version);
-    let cache = if q.v.as_deref() == Some(&thumb.version) && !thumb.provisional {
+    let cache = if q.v.as_deref() == Some(&thumb.version) {
         crate::serve::IMMUTABLE
     } else {
         "no-cache"
@@ -779,10 +788,7 @@ pub(crate) async fn crop(
     if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(&etag) {
         return Ok((StatusCode::NOT_MODIFIED, common).into_response());
     }
-    let jpeg = tokio::task::spawn_blocking(move || face_jpeg(&thumb.bytes, face_box, size))
-        .await
-        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()))?
-        .ok_or_else(missing)?;
+    let jpeg = cut(thumb.bytes).await?;
     Ok((common, [(header::CONTENT_TYPE, "image/jpeg")], jpeg).into_response())
 }
 

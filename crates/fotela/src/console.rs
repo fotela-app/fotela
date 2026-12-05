@@ -296,7 +296,7 @@ pub(crate) async fn server(
         "origins": reach.from.origins.answer(reach.setting.origin_texts().into()),
         "trust_proxy": reach.from.trust_proxy.answer(proxies.into()),
         "login": login,
-        "helpers": { "heif": heif, "raw": raw, "video": video, "backup": app.backup.tool, "faces": app.faces.describe() },
+        "helpers": { "heif": heif, "raw": raw, "video": video, "backup": app.backup.tool },
         "empty_trash": s.empty_trash,
         "recovery": s.recovery,
         "libraries": libraries,

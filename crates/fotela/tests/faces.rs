@@ -509,7 +509,34 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
         let queue = wait_for_queue(&server, &who.owner, |q| q["unmatched"] == json!([]));
         assert_eq!(queue["suggestions"], json!([]), "{queue}");
     } else {
+        let said = std::env::var("FOTELA_TEST_FACES").unwrap_or_default();
+        assert!(
+            !said
+                .split(',')
+                .any(|pair| matches!(pair, "included=works" | "edgeface=works")),
+            "FOTELA_TEST_FACES says EdgeFace works, but the helper does not offer it"
+        );
         eprintln!("EdgeFace: NOT TESTED (it is not offered by this helper)");
+    }
+
+    // A photo that comes by upload, which tells the faces nothing, is looked at all the same.
+    let mut again = KNOWN_FACES[1].jpeg.to_vec();
+    again.extend_from_slice(b"sent again");
+    let mut headers = with(&who.owner);
+    headers.push(("Fotela-Name", "again.jpg"));
+    let sent = server.post_bytes("/api/v1/libraries/family/uploads", &again, &headers);
+    assert_eq!(sent.status, 201, "{}", text(&sent));
+    let started = Instant::now();
+    loop {
+        let progress = get_ok(&server, "/api/v1/libraries/family/faces", &who.owner)["progress"].clone();
+        if progress == json!({"done": 17, "total": 17, "running": false}) {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the upload is not looked at: {progress}"
+        );
+        std::thread::sleep(Duration::from_millis(250));
     }
 
     // Off: the detail has no faces, and the names stay.
