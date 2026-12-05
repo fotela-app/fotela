@@ -1,7 +1,7 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -160,7 +160,7 @@ three times changes nothing" both depend on it):
 | Facts extracted from the file (the `exif` section) | Albums and their members |
 | Records of where the import came from | The user's changes to title, description, capture time, location |
 | | Trash, purge, hiding |
-| | People and what a person decided about faces: who a face is, who it is not, which faces to leave unnamed, and the library's face switch (`face-clustering`) |
+| | People and what a person decided about faces: who a face is, who it is not, which faces to leave unnamed, and the library's face switch and face model (`face-clustering`) |
 
 Rules:
 
@@ -233,7 +233,7 @@ meta/<slug>/journal/
 | `op_id` | An idempotency id (a ULID) made by the client. An `op_id` is appended at most once |
 | `op` / `args` | See the table below |
 
-**Operations** (from P0, apart from the three album-sharing operations added in `share-albums` and the nine people and faces operations added in `face-clustering`, both 2026-12)
+**Operations** (from P0, apart from the three album-sharing operations added in `share-albums` and the ten people and faces operations added in `face-clustering`, both 2026-12)
 
 | op | args | Meaning |
 |---|---|---|
@@ -248,7 +248,7 @@ meta/<slug>/journal/
 | `field.set` / `field.clear` | `asset`, `name`, `value` | The user overrides a field; `clear` falls back to the EXIF value. The fields are in the table below |
 | `asset.trash` / `asset.restore` | `assets[]` | Into and out of the trash |
 | `asset.purge` | `asset`, `content_hashes[]` | Permanent deletion, see §6.5 |
-| `person.create` | `person_id`, `name` | Name a new person of the library (added in `face-clustering`, as the eight below) |
+| `person.create` | `person_id`, `name` | Name a new person of the library (added in `face-clustering`, as the nine below) |
 | `person.rename` | `person_id`, `name` | |
 | `person.merge` | `person_id`, `into` | Move every decision about `person_id` to `into`. From then on `person_id` stands for `into` |
 | `person.delete` | `person_id` | Forget the person and every decision about them |
@@ -257,6 +257,7 @@ meta/<slug>/journal/
 | `face.clear` | `person_id`, `faces[]` | Take back this person's assignment or rejection of these faces |
 | `face.ignore` | `faces[]`, `value` | Leave these faces unnamed: not a face, or a stranger. `value` false takes that back |
 | `faces.enable` | `value` | The library's face switch. The later one wins |
+| `faces.model` | `model` | The library's face model: `sface` (the default) or `edgeface`. The later one wins |
 
 The fields `field.set` can change, and the shape of each value:
 
@@ -287,8 +288,11 @@ Other details:
   are at most 10000. An operation names 1 to 1000 faces. A `person_id` is limited to
   `[A-Za-z0-9_-]{1,64}`, like an `album_id`. A name is 1 to 200 characters once leading and
   trailing white space is removed. The record keeps the name as written, and the index shows it
-  without that white space. A record of these nine operations
-  that breaks one of these rules is skipped on replay, and `verify` reports it as a warning.
+  without that white space. A `model` is 1 to 32 characters of `[a-z0-9-]`. The record and the
+  index keep any such value as written, a model this build does not know included, since a
+  later build may know more models; what a value means is decided where it is used. A record of
+  these ten operations that breaks one of these rules is skipped on replay, and `verify` reports
+  it as a warning.
 - `person.create` with a `person_id` that exists has no effect (the person created first wins).
   Neither has one with the old id of a merged person: that id stands for the person it was
   merged into. `person.delete` frees the ids merged into the person, and a person created later
@@ -298,7 +302,7 @@ Other details:
   When a merge meets a face that one of the two assigned and the other rejected, the assignment
   is kept.
 - Ignoring a face does not remove the decisions about it. A purged asset's faces go with it.
-- A build older than `face-clustering` skips the nine people and faces operations.
+- A build older than `face-clustering` skips the ten people and faces operations.
 - The time an asset entered the trash, which `asset.trash` records, is the record's `ts`. A
   `trash` of an asset that is already in the trash does not change that time.
 - A live submission is checked first: if it refers to an asset, album or person that does not

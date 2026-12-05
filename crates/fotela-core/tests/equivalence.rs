@@ -64,6 +64,8 @@ const PEOPLE: [&str; 2] = ["01JDXP00000000000000000005", "01JDXP0000000000000000
 /// several people meet, and merges find both verdicts on a face.
 const PERSONS: [&str; 4] = ["anna", "bob", "cleo", "dan"];
 const BOXES: [[u16; 4]; 3] = [[0, 0, 5000, 5000], [5000, 5000, 5000, 5000], [1200, 800, 950, 1300]];
+/// The two models this build knows and one it does not, which is kept all the same.
+const FACE_MODELS: [&str; 3] = ["sface", "edgeface", "arcface-r100"];
 
 fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
     // Mostly live assets, sometimes one that was purged: the live path must
@@ -82,7 +84,7 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
         .iter()
         .map(|asset| json!({"asset": asset, "box": BOXES[rng.below(BOXES.len())]}))
         .collect();
-    let (name, args) = match rng.below(32) {
+    let (name, args) = match rng.below(33) {
         0 | 1 => ("tag.add", json!({"assets": some, "tag": tag})),
         2 => ("tag.remove", json!({"assets": some, "tag": tag})),
         3 => ("favorite.set", json!({"assets": some, "value": rng.below(2) == 0})),
@@ -145,6 +147,7 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
         27 => ("face.clear", json!({"person_id": person, "faces": faces})),
         28 => ("face.ignore", json!({"faces": faces, "value": rng.below(3) != 0})),
         29 => ("faces.enable", json!({"value": rng.below(2) == 0})),
+        30 => ("faces.model", json!({"model": FACE_MODELS[rng.below(FACE_MODELS.len())]})),
         _ => ("asset.purge", json!({"asset": one})),
     };
     Some(Op::parse(name, &args).unwrap().unwrap())

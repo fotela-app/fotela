@@ -3,7 +3,8 @@ CREATE TABLE library (
   slug         TEXT NOT NULL UNIQUE,
   name         TEXT NOT NULL,
   applied_seq  INTEGER NOT NULL DEFAULT 0,     -- journal applied up to here
-  faces        INTEGER NOT NULL DEFAULT 0      -- faces.enable: the library's face switch, 0 or 1
+  faces        INTEGER NOT NULL DEFAULT 0,     -- faces.enable: the library's face switch, 0 or 1
+  face_model   TEXT                            -- faces.model as written; NULL until a record names one
 ) STRICT;
 
 CREATE TABLE asset (

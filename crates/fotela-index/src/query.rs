@@ -1100,13 +1100,29 @@ pub fn face_decisions_on(conn: &Connection, lib: &LibraryId, asset_ids: &[String
     Ok(out)
 }
 
-/// Whether the library's face switch is on (`faces.enable`).
-pub fn faces_enabled(conn: &Connection, lib: &LibraryId) -> Result<bool> {
+/// A library's face settings, as its last records left them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FaceSettings {
+    /// The face switch (`faces.enable`): off until a record switches it on.
+    pub enabled: bool,
+    /// The face model (`faces.model`) as the record wrote it, which may be
+    /// one this build does not know; `None` until a record names one, which
+    /// means the default model.
+    pub model: Option<String>,
+}
+
+/// The library's face settings; a library that does not exist has the defaults.
+pub fn face_settings(conn: &Connection, lib: &LibraryId) -> Result<FaceSettings> {
     Ok(conn
-        .prepare_cached("SELECT faces FROM library WHERE library_id = ?1")?
-        .query_row([lib.as_str()], |r| r.get::<_, i64>(0))
+        .prepare_cached("SELECT faces, face_model FROM library WHERE library_id = ?1")?
+        .query_row([lib.as_str()], |r| {
+            Ok(FaceSettings {
+                enabled: r.get::<_, i64>(0)? == 1,
+                model: r.get(1)?,
+            })
+        })
         .optional()?
-        == Some(1))
+        .unwrap_or_default())
 }
 
 #[cfg(test)]

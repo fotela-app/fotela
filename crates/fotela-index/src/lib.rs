@@ -20,10 +20,10 @@ pub use detail::{DetailFile, DetailRow, asset_detail};
 pub use dump::dump;
 pub use feed::{Change, ChangeKind, album, can_continue, changes_after, feed_head, newest_open, open_feed};
 pub use query::{
-    AlbumRow, AssetValues, Collection, CollectionCursor, Expired, FaceDecision, FaceDecisions, MonthCount, MonthCursor,
-    NamedBlob, PersonRow, PrimaryBlob, TagCount, TaggedAsset, TimelineCursor, TimelineRow, TrashCursor, TrashRow, Verdict,
-    album_by_id, album_library, album_shown, albums, albums_shown_holding, asset_has_tag, asset_library, asset_shown,
-    asset_values, assets_tagged, blob_at, collection, collection_ids, expired, face_decisions, face_decisions_on, faces_enabled,
+    AlbumRow, AssetValues, Collection, CollectionCursor, Expired, FaceDecision, FaceDecisions, FaceSettings, MonthCount,
+    MonthCursor, NamedBlob, PersonRow, PrimaryBlob, TagCount, TaggedAsset, TimelineCursor, TimelineRow, TrashCursor, TrashRow,
+    Verdict, album_by_id, album_library, album_shown, albums, albums_shown_holding, asset_has_tag, asset_library, asset_shown,
+    asset_values, assets_tagged, blob_at, collection, collection_ids, expired, face_decisions, face_decisions_on, face_settings,
     has_album, month, months, persons, primary_blob, primary_blobs_named, purged_hashes, shown_albums, tags, timeline,
     timeline_counts, trash, trash_count, trashed_among, trashed_with,
 };
@@ -33,7 +33,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
 /// Bump on any schema change. A mismatch means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 10;
+pub const SCHEMA_VERSION: i32 = 11;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {

@@ -280,7 +280,8 @@ pub fn validate_op(conn: &Connection, lib: &LibraryId, op: &Op) -> Result<std::r
         | Op::AssetRestore { .. }
         | Op::AssetPurge { .. }
         | Op::FaceIgnore { .. }
-        | Op::FacesEnable { .. } => Ok(()),
+        | Op::FacesEnable { .. }
+        | Op::FacesModel { .. } => Ok(()),
     })
 }
 
@@ -640,6 +641,10 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
             conn.prepare_cached("UPDATE library SET faces = ?2 WHERE library_id = ?1")?
                 .execute(params![lib.as_str(), *value as i64])?;
         }
+        Op::FacesModel { model } => {
+            conn.prepare_cached("UPDATE library SET face_model = ?2 WHERE library_id = ?1")?
+                .execute(params![lib.as_str(), model])?;
+        }
     }
     Ok(())
 }
@@ -648,8 +653,8 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
 mod tests {
     use super::*;
     use crate::{
-        FaceDecisions, Index, Verdict, album_by_id, album_shown, albums, albums_shown_holding, asset_shown, face_decisions,
-        face_decisions_on, faces_enabled, persons, shown_albums,
+        FaceDecisions, FaceSettings, Index, Verdict, album_by_id, album_shown, albums, albums_shown_holding, asset_shown,
+        face_decisions, face_decisions_on, face_settings, persons, shown_albums,
     };
     use fotela_protocol::Timestamp;
     use fotela_protocol::journal::FaceBox;
@@ -1316,16 +1321,41 @@ mod tests {
     fn the_face_switch_is_what_the_last_record_said() {
         let ix = fixture();
         let mut j = Journal { ix: &ix, seq: 0 };
-        let on = |ix: &Index| faces_enabled(ix.conn(), &lib()).unwrap();
+        let on = |ix: &Index| face_settings(ix.conn(), &lib()).unwrap().enabled;
         assert!(!on(&ix), "off until switched on");
         for value in [true, true, false, true] {
             j.send("user:admin", Op::FacesEnable { value });
             assert_eq!(on(&ix), value);
         }
-        assert!(
-            !faces_enabled(ix.conn(), &LibraryId::from_u128(8)).unwrap(),
+        assert_eq!(
+            face_settings(ix.conn(), &LibraryId::from_u128(8)).unwrap(),
+            FaceSettings::default(),
             "no such library"
         );
+    }
+
+    #[test]
+    fn the_face_model_is_the_one_the_last_record_named_as_written_and_none_before_any() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        let model = |ix: &Index| face_settings(ix.conn(), &lib()).unwrap().model;
+        assert_eq!(model(&ix), None, "the default until a record names one");
+        // A model this build does not know is kept: a later build may know it.
+        for name in ["edgeface", "sface", "arcface-r100", "edgeface"] {
+            j.send("user:admin", Op::FacesModel { model: name.into() });
+            assert_eq!(model(&ix).as_deref(), Some(name));
+        }
+        j.send("user:admin", Op::FacesEnable { value: true });
+        assert_eq!(
+            face_settings(ix.conn(), &lib()).unwrap(),
+            FaceSettings {
+                enabled: true,
+                model: Some("edgeface".into())
+            },
+            "the switch and the model are kept apart"
+        );
+        assert!(j.raw("faces.model", json!({"model": "SFace"})).invalid);
+        assert_eq!(model(&ix).as_deref(), Some("edgeface"), "a malformed record changes nothing");
     }
 
     #[test]
@@ -1348,6 +1378,12 @@ mod tests {
         j.merge("bob", "anna");
         j.delete("anna");
         j.send("user:a", Op::FacesEnable { value: true });
+        j.send(
+            "user:a",
+            Op::FacesModel {
+                model: "edgeface".into(),
+            },
+        );
         assert_eq!(crate::feed_head(ix.conn(), &lib()).unwrap(), head);
     }
 
@@ -1478,6 +1514,14 @@ mod tests {
             "malformed"
         );
         assert!(live(Op::FacesEnable { value: true }).is_ok());
+        assert!(
+            live(Op::FacesModel {
+                model: "arcface-r100".into()
+            })
+            .is_ok(),
+            "unknown but well formed"
+        );
+        assert!(live(Op::FacesModel { model: "SFace".into() }).is_err(), "malformed");
     }
 
     #[test]
@@ -1498,6 +1542,8 @@ mod tests {
             ),
             ("face.ignore", json!({"faces": [face], "value": "yes"})),
             ("person.merge", json!({"person_id": "anna"})),
+            ("faces.model", json!({"model": "Edge Face"})),
+            ("faces.model", json!({"model": ""})),
         ] {
             assert!(j.raw(op, args.clone()).invalid, "{op} {args}");
         }
@@ -1542,6 +1588,9 @@ mod tests {
                 name: "Anna B".into(),
             },
             Op::FacesEnable { value: true },
+            Op::FacesModel {
+                model: "edgeface".into(),
+            },
             Op::PersonDelete {
                 person_id: "anna".into(),
             },

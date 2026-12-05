@@ -1,7 +1,7 @@
 ---
 title: The index (SQLite)
 status: current
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 applies_to: [crates/fotela-index/src/, crates/fotela-core/tests/equivalence.rs]
 ---
 
@@ -20,7 +20,7 @@ So it is a single `db/index.db` (under the cache folder when `FOTELA_CACHE` is s
 
 ### 7.2 Schema
 
-Below is the text of `crates/fotela-index/src/schema.sql` as it is; `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 10, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
+Below is the text of `crates/fotela-index/src/schema.sql` as it is; `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 11, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
 
 ```sql
 CREATE TABLE library (
@@ -28,7 +28,8 @@ CREATE TABLE library (
   slug         TEXT NOT NULL UNIQUE,
   name         TEXT NOT NULL,
   applied_seq  INTEGER NOT NULL DEFAULT 0,     -- journal applied up to here
-  faces        INTEGER NOT NULL DEFAULT 0      -- faces.enable: the library's face switch, 0 or 1
+  faces        INTEGER NOT NULL DEFAULT 0,     -- faces.enable: the library's face switch, 0 or 1
+  face_model   TEXT                            -- faces.model as written; NULL until a record names one
 ) STRICT;
 
 CREATE TABLE asset (
@@ -244,17 +245,18 @@ For the fields a user can override (`title`, `description`, `captured`, `gps`), 
 
 **Album sharing** (`apply.rs`, `query.rs`, version 9, OpenSpec `share-albums`; rules in [accounts](accounts.md)). The `album` table gained `shared` (`album.share`; 0 or 1), `changed_at` and `changed_by`; `album_grant` holds the accounts an album is shown to (`album.grant` inserts or replaces the level, `album.revoke` deletes the row). The grants are in the index and not in the account document, and `ON DELETE CASCADE` removes them with the album, so an album id used again starts with none. Switching sharing off keeps the rows. `changed_at` and `changed_by` are the `ts` and `actor` of the last record that created, renamed, added to, removed from, shared, granted on or revoked on the album, and only of a record that took effect (a missing album changes nothing). `album.grant` and `album.revoke` are `invalid` on replay when the account id is not an account id, and `album.grant` when the level is not `reader`; they do not check that the account exists, because replay keeps any grant. Each of the three stamps the album in the changes feed. The queries are `album_by_id`, `album_library`, `album_shown`, `shown_albums` (the albums shown to an account, across libraries), `asset_shown` (the asset is not in the trash and is in a shown album; the id of a merged asset counts as the asset it was merged into) and `albums_shown_holding`. Going from 8 to 9 rebuilds an existing index the first time it is opened.
 
-**People and faces** (`apply.rs`, `query.rs`, version 10, OpenSpec `face-clustering`; the operations in [the on-disk format](../reference/on-disk-format.md) §5.4). These tables hold only what a person decided, never what a model computed about a face. A face is its asset and its box (`x`, `y`, `w`, `h`, in 1/10000 of the displayed picture), never a model's identifier, so that a decision can outlive the model that found the face.
+**People and faces** (`apply.rs`, `query.rs`, versions 10 and 11, OpenSpec `face-clustering`; the operations in [the on-disk format](../reference/on-disk-format.md) §5.4). These tables hold only what a person decided, never what a model computed about a face. A face is its asset and its box (`x`, `y`, `w`, `h`, in 1/10000 of the displayed picture), never a model's identifier, so that a decision can outlive the model that found the face.
 
 - `person` holds a library's people. `name` is the record's name trimmed (the record keeps it as written). `changed_at` and `changed_by` are the `ts` and `actor` of the last record that created, renamed, merged into, assigned to, rejected for or cleared for the person, including one whose faces were all gone. `person_id` is the primary key across libraries, as `album_id` is: the first `person.create` of an id wins, and a live `person.create` is refused when the id is taken in any library.
 - `person_alias` maps the id of a merged person to the person it was merged into. `to_id` is always a person, never another alias: a merge first points the aliases of the merged person at the survivor. So one lookup resolves an id (`existing_person`), and a chain of merges cannot loop. Merging a person into themselves, also through an alias, changes nothing. A `person.create` of an alias id is ignored, because the id stands for the survivor. Deleting a person removes the aliases that point to them (`ON DELETE CASCADE`), so those ids can be created again.
 - `face_decision` holds one row per face and person, with the verdict `assign` or `reject`. The partial unique index `face_assigned` allows at most one `assign` per face. `face.assign` to P removes the face's assignment to anyone else and replaces P's rejection. `face.reject` replaces P's assignment, and `face.clear` removes P's row. `person.merge` moves every row of the merged person to the survivor. Where one of the two assigned a face and the other rejected it, the assignment is kept. Where both rejected it, one rejection is kept.
 - `face_ignored` holds the faces not to be named (`face.ignore` with `value` true inserts, false deletes). Ignoring a face leaves its decisions as they are.
 - `library.faces` is the face switch (`faces.enable`). The last record wins, and it is 0 until a record switches it on.
+- `library.face_model` is the face model (`faces.model`, version 11). The last record wins, and it is NULL, the default model, until a record names one. It holds the value as written, a model this build does not know included: what a value means is decided where it is used, not in the index.
 - The rows go with what they belong to through `ON DELETE CASCADE`: with the person (`person.delete`) and with the asset (`asset.purge`). That is why the live index equals a rebuilt one, where the purged asset is no longer there to name. Asset ids are resolved through `asset_alias`, as for every other operation. A record that names a person or asset that does not exist counts as a skipped reference.
-- **People are not in the changes feed yet.** None of these nine operations stamps `feed_change`, so a client that follows the feed sees no change of a person or a face. Adding them is left to the change that gives clients people.
+- **People are not in the changes feed yet.** None of these ten operations stamps `feed_change`, so a client that follows the feed sees no change of a person or a face. Adding them is left to the change that gives clients people.
 
-The queries are `persons` (by name case-folded, with the number of faces assigned on assets not in the trash), `face_decisions` (every decision and ignored face of a library, assets in the trash included: what clustering must keep to), `face_decisions_on` (the same for some assets; a merged asset's old id answers for the asset it was merged into) and `faces_enabled`. Going from 9 to 10 rebuilds an existing index the first time it is opened.
+The queries are `persons` (by name case-folded, with the number of faces assigned on assets not in the trash), `face_decisions` (every decision and ignored face of a library, assets in the trash included: what clustering must keep to), `face_decisions_on` (the same for some assets; a merged asset's old id answers for the asset it was merged into) and `face_settings` (the face switch and the face model, the defaults for a library that does not exist). Going from 9 to 10, and from 10 to 11, rebuilds an existing index the first time it is opened.
 
 There is no full-text search table yet. The plan is an FTS5 table filled from the tables above; it would not be a new truth.
 

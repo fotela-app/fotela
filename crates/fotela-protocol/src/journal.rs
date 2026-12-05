@@ -139,6 +139,18 @@ pub const MAX_FACES: usize = 1000;
 /// The longest name a person may have, in characters, once trimmed.
 pub const MAX_PERSON_NAME: usize = 200;
 
+/// The longest name of a face model, in characters.
+pub const MAX_FACE_MODEL: usize = 32;
+
+/// Whether `model` may name a face model: 1 to [`MAX_FACE_MODEL`] of `[a-z0-9-]`.
+pub fn valid_face_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= MAX_FACE_MODEL
+        && model
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
 /// Whether `id` may name an album or a person: 1 to 64 of `[A-Za-z0-9_-]`.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
@@ -266,7 +278,7 @@ pub enum Op {
         content_hashes: Vec<ContentHash>,
     },
     /// Names a new person of the library. Added in face-clustering (2026-12),
-    /// with the eight below.
+    /// with the nine below.
     PersonCreate {
         person_id: String,
         name: String,
@@ -309,6 +321,12 @@ pub enum Op {
     /// The library's face switch.
     FacesEnable {
         value: bool,
+    },
+    /// The library's face model, kept as written: a later build may know
+    /// more models than `sface` and `edgeface`, so what a value means is
+    /// decided where it is used.
+    FacesModel {
+        model: String,
     },
 }
 
@@ -400,6 +418,10 @@ struct FacesValue {
 #[derive(Deserialize)]
 struct ValueOnly {
     value: bool,
+}
+#[derive(Deserialize)]
+struct ModelOnly {
+    model: String,
 }
 
 impl Op {
@@ -566,6 +588,9 @@ impl Op {
             "faces.enable" => Op::FacesEnable {
                 value: de::<ValueOnly>(args)?.value,
             },
+            "faces.model" => Op::FacesModel {
+                model: de::<ModelOnly>(args)?.model,
+            },
             _ => return Ok(None),
         };
         match parsed.malformed() {
@@ -577,8 +602,9 @@ impl Op {
     /// Why the operation can be neither recorded nor applied, for the people
     /// and faces operations, whose arguments are checked when they are read:
     /// an id that is not 1 to 64 of `[A-Za-z0-9_-]`, a name that is blank or
-    /// longer than [`MAX_PERSON_NAME`] characters once trimmed, or no faces or
-    /// more than [`MAX_FACES`]. (A face's box is checked by its type.) `None`
+    /// longer than [`MAX_PERSON_NAME`] characters once trimmed, no faces or
+    /// more than [`MAX_FACES`], or a face model that is not 1 to
+    /// [`MAX_FACE_MODEL`] of `[a-z0-9-]`. (A face's box is checked by its type.) `None`
     /// for the operations of P0 and `share-albums`, which are checked where
     /// they are applied, as they always were.
     pub fn malformed(&self) -> Option<String> {
@@ -601,6 +627,9 @@ impl Op {
             | Op::FaceReject { person_id, faces: f }
             | Op::FaceClear { person_id, faces: f } => id(person_id).or_else(|| faces(f)),
             Op::FaceIgnore { faces: f, .. } => faces(f),
+            Op::FacesModel { model } => {
+                (!valid_face_model(model)).then(|| format!("{model:?} is not 1 to {MAX_FACE_MODEL} characters of [a-z0-9-]"))
+            }
             Op::FacesEnable { .. }
             | Op::TagAdd { .. }
             | Op::TagRemove { .. }
@@ -648,6 +677,7 @@ impl Op {
             Op::FaceClear { .. } => "face.clear",
             Op::FaceIgnore { .. } => "face.ignore",
             Op::FacesEnable { .. } => "faces.enable",
+            Op::FacesModel { .. } => "faces.model",
         }
     }
 
@@ -683,6 +713,7 @@ impl Op {
             }
             Op::FaceIgnore { faces, value } => json!({"faces": faces, "value": value}),
             Op::FacesEnable { value } => json!({"value": value}),
+            Op::FacesModel { model } => json!({"model": model}),
         }
     }
 
@@ -713,7 +744,8 @@ impl Op {
             | Op::PersonRename { .. }
             | Op::PersonMerge { .. }
             | Op::PersonDelete { .. }
-            | Op::FacesEnable { .. } => Vec::new(),
+            | Op::FacesEnable { .. }
+            | Op::FacesModel { .. } => Vec::new(),
         }
     }
 }
@@ -862,6 +894,9 @@ mod tests {
                 value: true,
             },
             Op::FacesEnable { value: true },
+            Op::FacesModel {
+                model: "edgeface".into(),
+            },
         ];
         for op in ops {
             assert_eq!(Op::parse(op.name(), &op.args()).unwrap(), Some(op));
@@ -875,7 +910,7 @@ mod tests {
         }]
     }
 
-    /// The nine operations as they are on disk. Changing a byte of these means
+    /// The ten operations as they are on disk. Changing a byte of these means
     /// journals written since face-clustering no longer read back the same.
     #[test]
     fn the_people_and_faces_operations_are_written_byte_for_byte_as_pinned() {
@@ -946,6 +981,10 @@ mod tests {
             (
                 Op::FacesEnable { value: true },
                 r#"{"v":1,"seq":9,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"faces.enable","args":{"value":true}}"#,
+            ),
+            (
+                Op::FacesModel { model: "sface".into() },
+                r#"{"v":1,"seq":10,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"faces.model","args":{"model":"sface"}}"#,
             ),
         ];
         for (n, (op, line)) in pinned.into_iter().enumerate() {
@@ -1067,6 +1106,32 @@ mod tests {
         assert!(Op::parse("face.ignore", &json!({"faces": faces})).is_err());
         assert!(Op::parse("faces.enable", &json!({})).is_err());
         assert!(Op::parse("faces.enable", &json!({"value": "yes"})).is_err());
+        assert!(Op::parse("faces.model", &json!({})).is_err());
+        assert!(Op::parse("faces.model", &json!({"model": 3})).is_err());
+        assert!(Op::parse("faces.model", &json!({"model": null})).is_err());
+    }
+
+    #[test]
+    fn a_face_model_is_kept_as_written_when_it_is_one_to_thirty_two_of_lowercase_letters_digits_and_hyphens() {
+        let model = |m: &str| Op::parse("faces.model", &json!({"model": m}));
+        let longest = "a".repeat(MAX_FACE_MODEL);
+        for good in ["sface", "edgeface", "arcface-r100", "9", "-", longest.as_str()] {
+            assert_eq!(model(good).unwrap(), Some(Op::FacesModel { model: good.into() }), "{good}");
+        }
+        let too_long = "a".repeat(MAX_FACE_MODEL + 1);
+        for bad in [
+            "",
+            "SFace",
+            "edge_face",
+            "edge face",
+            " sface",
+            "sface\n",
+            "édgeface",
+            "ｓface",
+            too_long.as_str(),
+        ] {
+            assert!(model(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

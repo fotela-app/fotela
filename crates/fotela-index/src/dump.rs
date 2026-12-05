@@ -14,7 +14,7 @@ use std::fmt::Write;
 const TABLES: &[(&str, &str)] = &[
     (
         "library",
-        "SELECT library_id, slug, name, applied_seq, faces FROM library ORDER BY library_id",
+        "SELECT library_id, slug, name, applied_seq, faces, face_model FROM library ORDER BY library_id",
     ),
     (
         "asset",
