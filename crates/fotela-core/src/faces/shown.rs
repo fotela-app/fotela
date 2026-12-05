@@ -1,0 +1,301 @@
+//! What the face routes show: a library's people, its face settings, and the
+//! faces of one asset with who each one is.
+
+use super::{Detected, attach};
+use crate::{Result, Viewer};
+use fotela_index::{self as index, FaceDecisions, FaceSettings, Verdict};
+use fotela_protocol::LibraryId;
+use fotela_protocol::journal::{FaceBox, FaceRef};
+use std::collections::{HashMap, HashSet};
+
+/// A person of a library, as the people list shows them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Person {
+    pub person_id: String,
+    pub name: String,
+    /// Faces assigned to them on assets not in the trash.
+    pub faces: u64,
+    /// Their largest such face; absent when they have none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<FaceRef>,
+}
+
+/// How a face of an asset stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FaceState {
+    /// A person said who it is.
+    Assigned,
+    /// The latest proposal asks whether it is this person.
+    Suggested,
+    /// Nobody knows yet.
+    Unknown,
+}
+
+/// One face of an asset, as its detail shows it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ShownFace {
+    #[serde(rename = "box")]
+    pub face_box: FaceBox,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub state: FaceState,
+}
+
+impl Viewer {
+    /// The face switch and model of `slug`.
+    pub fn face_settings(&self, slug: &str) -> Result<FaceSettings> {
+        let lib = self.library(slug)?;
+        Ok(index::face_settings(self.index.lock().unwrap().conn(), &lib)?)
+    }
+
+    /// The people of `slug`, the most faces first, then by name.
+    pub fn people(&self, slug: &str) -> Result<Vec<Person>> {
+        let lib = self.library(slug)?;
+        let (persons, covers) = {
+            let ix = self.index.lock().unwrap();
+            (index::persons(ix.conn(), &lib)?, index::person_covers(ix.conn(), &lib)?)
+        };
+        let mut covers: HashMap<String, FaceRef> = covers.into_iter().collect();
+        // Stable: people with as many faces stay in the index's order, by name.
+        let mut people: Vec<Person> = persons
+            .into_iter()
+            .map(|p| Person {
+                cover: covers.remove(&p.person_id),
+                person_id: p.person_id,
+                name: p.name,
+                faces: p.faces,
+            })
+            .collect();
+        people.sort_by_key(|p| std::cmp::Reverse(p.faces));
+        Ok(people)
+    }
+
+    /// What the faces of an asset's detail are made of, when its library has
+    /// faces on; `None` when it does not, or there is no such asset.
+    pub fn asset_faces(&self, asset_id: &str) -> Result<Option<AssetFaces>> {
+        let ix = self.index.lock().unwrap();
+        let conn = ix.conn();
+        let Some(library) = index::asset_library(conn, asset_id)? else {
+            return Ok(None);
+        };
+        let settings = index::face_settings(conn, &library)?;
+        if !settings.enabled {
+            return Ok(None);
+        }
+        let recorded = index::face_decisions_on(conn, &library, &[asset_id.to_owned()])?;
+        let names = index::persons(conn, &library)?
+            .into_iter()
+            .map(|p| (p.person_id, p.name))
+            .collect();
+        Ok(Some(AssetFaces {
+            library,
+            model: settings.model,
+            recorded,
+            names,
+        }))
+    }
+
+    /// Every decision about the faces of `slug`'s assets, those in the trash too.
+    pub fn face_decisions(&self, slug: &str) -> Result<FaceDecisions> {
+        let lib = self.library(slug)?;
+        Ok(index::face_decisions(self.index.lock().unwrap().conn(), &lib)?)
+    }
+}
+
+/// What [`Viewer::asset_faces`] reads.
+#[derive(Debug, Clone)]
+pub struct AssetFaces {
+    pub library: LibraryId,
+    /// The library's `faces.model`, as recorded.
+    pub model: Option<String>,
+    /// The decisions about this asset's faces.
+    pub recorded: FaceDecisions,
+    /// The names of the library's people, by id.
+    pub names: HashMap<String, String>,
+}
+
+/// The faces of `asset` to show: each face found on it (`found`, with its
+/// detector score; `None` when it has not been looked at), with the person
+/// it was assigned to, or else the person the latest proposal suggests for it
+/// (`suggested`), or else as unknown. An ignored face is left out, and so is a
+/// face nobody decided about that the detector is less sure of than
+/// `min_score` (the proposal's own bar). An assignment that lands on no face
+/// found is shown at its recorded box: it still says who is in the photo.
+pub fn shown_faces(
+    asset: &str,
+    found: Option<&[(FaceBox, f32)]>,
+    recorded: &FaceDecisions,
+    suggested: impl Fn(&FaceBox) -> Option<String>,
+    names: &HashMap<String, String>,
+    min_score: f32,
+) -> Vec<ShownFace> {
+    let detected: Vec<Detected> = found
+        .unwrap_or_default()
+        .iter()
+        .map(|(face_box, score)| Detected {
+            face: FaceRef {
+                asset: asset.to_owned(),
+                face_box: *face_box,
+            },
+            vector: Vec::new(),
+            score: *score,
+            short_side_px: 0,
+            captured: None,
+        })
+        .collect();
+    let attached = attach(&detected, recorded);
+    let ignored: HashSet<FaceBox> = attached.ignored.iter().map(|(f, _)| f.face_box).collect();
+    let assigned: HashMap<FaceBox, &str> = attached
+        .decisions
+        .iter()
+        .filter(|(_, d)| d.verdict == Verdict::Assign)
+        .map(|(f, d)| (f.face_box, d.person_id.as_str()))
+        .collect();
+    let named = |person: &str, face_box: FaceBox, state: FaceState| ShownFace {
+        face_box,
+        person_id: Some(person.to_owned()),
+        name: names.get(person).cloned(),
+        state,
+    };
+    let mut out = Vec::new();
+    for d in &detected {
+        let b = d.face.face_box;
+        if ignored.contains(&b) {
+            continue;
+        }
+        if let Some(person) = assigned.get(&b) {
+            out.push(named(person, b, FaceState::Assigned));
+        } else if let Some(person) = suggested(&b) {
+            out.push(named(&person, b, FaceState::Suggested));
+        } else if d.score >= min_score {
+            out.push(ShownFace {
+                face_box: b,
+                person_id: None,
+                name: None,
+                state: FaceState::Unknown,
+            });
+        }
+    }
+    for d in &attached.unmatched.decisions {
+        if d.verdict == Verdict::Assign {
+            out.push(named(&d.person_id, d.face.face_box, FaceState::Assigned));
+        }
+    }
+    out.sort_by_key(|f| f.face_box);
+    out
+}
+
+/// The face at `face_box` in the preview `jpeg`, in a square half as large
+/// again as its longer side, moved inside the picture where it can be, as a
+/// `size` x `size` JPEG; `None` when the preview does not decode.
+pub fn face_jpeg(jpeg: &[u8], face_box: FaceBox, size: u32) -> Option<Vec<u8>> {
+    let picture = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+        .ok()?
+        .into_rgb8();
+    let (pw, ph) = (f64::from(picture.width()), f64::from(picture.height()));
+    let [x, y, w, h] = <[u16; 4]>::from(face_box).map(|v| f64::from(v) / f64::from(FaceBox::FULL));
+    let (x, y, w, h) = (x * pw, y * ph, w * pw, h * ph);
+    let side = (1.5 * w.max(h)).min(pw).min(ph).max(1.0);
+    let left = (x + w / 2.0 - side / 2.0).clamp(0.0, pw - side);
+    let top = (y + h / 2.0 - side / 2.0).clamp(0.0, ph - side);
+    let cut = image::imageops::crop_imm(&picture, left as u32, top as u32, side as u32, side as u32).to_image();
+    let square = image::imageops::resize(&cut, size, size, image::imageops::FilterType::CatmullRom);
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+        .encode_image(&square)
+        .ok()?;
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fotela_index::FaceDecision;
+
+    fn bx(x: u16) -> FaceBox {
+        FaceBox::new(x, 1000, 1000, 1000).unwrap()
+    }
+
+    fn decision(b: FaceBox, person: &str, verdict: Verdict) -> FaceDecision {
+        FaceDecision {
+            face: FaceRef {
+                asset: "a".into(),
+                face_box: b,
+            },
+            person_id: person.into(),
+            verdict,
+        }
+    }
+
+    #[test]
+    fn each_face_shows_who_it_is_who_it_may_be_or_nobody_and_ignored_and_weak_ones_are_left_out() {
+        let found = [
+            (bx(0), 0.95),
+            (bx(2000), 0.95),
+            (bx(4000), 0.95),
+            (bx(6000), 0.95),
+            (bx(8000), 0.7),
+        ];
+        let recorded = FaceDecisions {
+            decisions: vec![
+                decision(bx(0), "mum", Verdict::Assign),
+                decision(bx(2000), "dad", Verdict::Reject),
+                // Recorded under another model, a little off: it still lands.
+                decision(FaceBox::new(4050, 1000, 1000, 1000).unwrap(), "dad", Verdict::Assign),
+            ],
+            ignored: vec![FaceRef {
+                asset: "a".into(),
+                face_box: bx(6000),
+            }],
+        };
+        let names = HashMap::from([("mum".to_owned(), "Mum".to_owned()), ("dad".to_owned(), "Dad".to_owned())]);
+        let suggested = |b: &FaceBox| (*b == bx(2000)).then(|| "mum".to_owned());
+        let shown = shown_faces("a", Some(&found), &recorded, suggested, &names, 0.9);
+        let states: Vec<(u16, Option<&str>, FaceState)> = shown
+            .iter()
+            .map(|f| (<[u16; 4]>::from(f.face_box)[0], f.name.as_deref(), f.state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (0, Some("Mum"), FaceState::Assigned),
+                (2000, Some("Mum"), FaceState::Suggested),
+                (4000, Some("Dad"), FaceState::Assigned),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_face_is_cut_square_from_the_preview_at_the_size_asked_and_kept_inside_it() {
+        // Red grows to the right: a cut moved inside keeps the right edge.
+        let picture = image::RgbImage::from_fn(400, 300, |x, _| image::Rgb([(x * 255 / 399) as u8, 0, 0]));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&picture)
+            .unwrap();
+        let face_box = FaceBox::new(9000, 4000, 1000, 2000).unwrap();
+        let cut = face_jpeg(&jpeg, face_box, 128).unwrap();
+        let square = image::load_from_memory(&cut).unwrap().into_rgb8();
+        assert_eq!(square.dimensions(), (128, 128));
+        assert!(square.get_pixel(127, 64)[0] > 240, "{:?}", square.get_pixel(127, 64));
+        assert!(face_jpeg(b"not a jpeg", face_box, 128).is_none());
+    }
+
+    #[test]
+    fn before_an_asset_is_looked_at_its_assignments_show_at_their_recorded_boxes() {
+        let recorded = FaceDecisions {
+            decisions: vec![
+                decision(bx(0), "mum", Verdict::Assign),
+                decision(bx(2000), "dad", Verdict::Reject),
+            ],
+            ignored: Vec::new(),
+        };
+        let shown = shown_faces("a", None, &recorded, |_| None, &HashMap::new(), 0.9);
+        assert_eq!(shown.len(), 1);
+        assert_eq!((shown[0].face_box, shown[0].state), (bx(0), FaceState::Assigned));
+        assert_eq!(shown[0].person_id.as_deref(), Some("mum"));
+    }
+}

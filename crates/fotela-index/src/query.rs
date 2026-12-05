@@ -604,6 +604,9 @@ pub enum Collection {
     Tag(String),
     Favorite,
     Undated,
+    /// A `person_id`: the photos with a face assigned to that person. A
+    /// merged person's id stands for the person it was merged into.
+    Person(String),
 }
 
 /// Position of one asset in a collection; the next page starts after it.
@@ -657,6 +660,11 @@ fn filter_of(which: &Collection) -> (&'static str, String) {
         ),
         Collection::Favorite => ("a.favorite = 1", String::new()),
         Collection::Undated => ("1", String::new()),
+        Collection::Person(id) => (
+            "a.asset_id IN (SELECT asset_id FROM face_decision WHERE verdict = 'assign'
+                            AND person_id = coalesce((SELECT to_id FROM person_alias WHERE from_id = ?4), ?4))",
+            id.clone(),
+        ),
     }
 }
 
@@ -749,6 +757,38 @@ pub fn collection_ids(conn: &Connection, lib: &LibraryId, which: &Collection) ->
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         out.extend(ids);
+    }
+    Ok(out)
+}
+
+/// Whether the library has this person, or had one by that id that was merged into one it has.
+pub fn has_person(conn: &Connection, lib: &LibraryId, person_id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM person WHERE library_id = ?2
+               AND person_id = coalesce((SELECT to_id FROM person_alias WHERE from_id = ?1), ?1)",
+        )?
+        .exists(params![person_id, lib.as_str()])?)
+}
+
+/// Each person's largest assigned face on an asset not in the trash, by
+/// person id; a person with no such face is not listed.
+pub fn person_covers(conn: &Connection, lib: &LibraryId) -> Result<Vec<(String, FaceRef)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT d.person_id, d.asset_id, d.x, d.y, d.w, d.h
+         FROM face_decision d JOIN asset a ON a.asset_id = d.asset_id
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND d.verdict = 'assign'
+         ORDER BY d.person_id, d.w * d.h DESC, d.asset_id, d.x, d.y",
+    )?;
+    let mut rows = stmt.query([lib.as_str()])?;
+    let mut out: Vec<(String, FaceRef)> = Vec::new();
+    while let Some(r) = rows.next()? {
+        let person: String = r.get(0)?;
+        if out.last().is_some_and(|(p, _)| *p == person) {
+            continue;
+        }
+        let face = face_ref(r.get(1)?, [r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?])?;
+        out.push((person, face));
     }
     Ok(out)
 }
@@ -1319,6 +1359,52 @@ mod tests {
                 assert_eq!(collection_walk(&ix, &which, page), expected, "{which:?} page size {page}");
             }
         }
+    }
+
+    #[test]
+    fn a_person_lists_the_assets_with_a_face_assigned_to_them_and_a_merged_id_lists_the_survivors() {
+        let ix = fixture();
+        let c = ix.conn();
+        for person in ["MUM", "OLD"] {
+            c.execute(
+                "INSERT INTO person (person_id, library_id, name, changed_at, changed_by) VALUES (?1, ?2, ?1, 't', 'a')",
+                params![person, lib().as_str()],
+            )
+            .unwrap();
+        }
+        let face = |asset: &str, x: i64, w: i64, person: &str, verdict: &str| {
+            c.execute(
+                "INSERT INTO face_decision (asset_id, x, y, w, h, person_id, verdict) VALUES (?1, ?2, 0, ?3, ?3, ?4, ?5)",
+                params![asset, x, w, person, verdict],
+            )
+            .unwrap();
+        };
+        face("D1", 0, 1000, "MUM", "assign");
+        face("U2", 0, 3000, "MUM", "assign");
+        face("T3", 0, 1000, "MUM", "reject");
+        // In the trash: not listed, and not the cover though it is the largest.
+        face("GONE", 0, 5000, "MUM", "assign");
+        face("T4", 0, 2000, "OLD", "assign");
+        let mum = Collection::Person("MUM".into());
+        assert_eq!(collection_ids(c, &lib(), &mum).unwrap(), ["D1", "U2"]);
+        let covers = person_covers(c, &lib()).unwrap();
+        let shown: Vec<(&str, &str)> = covers.iter().map(|(p, f)| (p.as_str(), f.asset.as_str())).collect();
+        assert_eq!(shown, [("MUM", "U2"), ("OLD", "T4")]);
+
+        // OLD is merged into MUM: its id now stands for MUM.
+        c.execute("DELETE FROM face_decision WHERE person_id = 'OLD'", []).unwrap();
+        c.execute("DELETE FROM person WHERE person_id = 'OLD'", []).unwrap();
+        c.execute("INSERT INTO person_alias (from_id, to_id) VALUES ('OLD', 'MUM')", [])
+            .unwrap();
+        let old = Collection::Person("OLD".into());
+        assert!(has_person(c, &lib(), "OLD").unwrap());
+        assert_eq!(collection_ids(c, &lib(), &old).unwrap(), ["D1", "U2"]);
+        assert!(!has_person(c, &lib(), "NOBODY").unwrap());
+        assert!(
+            collection_ids(c, &lib(), &Collection::Person("NOBODY".into()))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

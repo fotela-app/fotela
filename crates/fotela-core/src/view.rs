@@ -33,6 +33,35 @@ pub struct Viewer {
     _lock: Option<crate::dirlock::DirLock>,
 }
 
+/// A read-only connection to the index beside a [`Viewer`]'s ([`Viewer::reader`]).
+pub struct IndexReader {
+    index: Index,
+    /// SQLite's `data_version` when [`IndexReader::changed`] last looked.
+    seen: Option<i64>,
+}
+
+impl IndexReader {
+    pub fn conn(&self) -> &rusqlite::Connection {
+        self.index.conn()
+    }
+
+    /// Whether anything was committed to the index since this was last
+    /// asked; true the first time.
+    pub fn changed(&mut self) -> Result<bool> {
+        let now: i64 = self
+            .index
+            .conn()
+            .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .map_err(index::IndexError::from)?;
+        Ok(self.seen.replace(now) != Some(now))
+    }
+
+    /// A library's face switch and model.
+    pub fn face_settings(&self, lib: &LibraryId) -> Result<index::FaceSettings> {
+        Ok(index::face_settings(self.index.conn(), lib)?)
+    }
+}
+
 /// The answer to "which of these does the library lack" ([`Viewer::hashes`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct HashReport {
@@ -416,9 +445,10 @@ impl Viewer {
 
     /// A read-only connection to the index of its own, for work that runs
     /// beside the requests (finding faces) and must not hold up theirs.
-    pub fn reader(&self) -> Result<Index> {
-        Index::open_read_only(&self.index_path)?
-            .ok_or_else(|| Error::Environment("the index is missing or from another version".into()))
+    pub fn reader(&self) -> Result<IndexReader> {
+        let index = Index::open_read_only(&self.index_path)?
+            .ok_or_else(|| Error::Environment("the index is missing or from another version".into()))?;
+        Ok(IndexReader { index, seen: None })
     }
 
     /// The assets of `slug` carrying the tag whose folded form is `fold`, not counting the trash.
@@ -520,16 +550,20 @@ impl Viewer {
         Ok(TimelinePage { items, next })
     }
 
-    /// Whether `which` can be asked about: an album the library lacks, or whose id cannot be one, cannot.
+    /// Whether `which` can be asked about: an album or a person the library lacks, or whose id
+    /// cannot be one, cannot.
     fn has_collection(&self, lib: &LibraryId, which: &Collection) -> Result<bool> {
-        let Collection::Album(id) = which else {
+        let (Collection::Album(id) | Collection::Person(id)) = which else {
             return Ok(true);
         };
-        let valid = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        if !valid {
+        if !fotela_protocol::journal::valid_id(id) {
             return Ok(false);
         }
-        Ok(index::has_album(self.index.lock().unwrap().conn(), lib, id)?)
+        let ix = self.index.lock().unwrap();
+        Ok(match which {
+            Collection::Person(_) => index::has_person(ix.conn(), lib, id)?,
+            _ => index::has_album(ix.conn(), lib, id)?,
+        })
     }
 
     /// One page of a collection of `slug`: dated before undated, newest first.

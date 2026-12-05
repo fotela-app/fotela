@@ -1,0 +1,891 @@
+//! Faces in `serve` (the face-clustering change): one background worker
+//! finds faces on the photos of the libraries that have them on and keeps a
+//! proposal of who is who, and the routes answer from what it published.
+//!
+//! The worker is a thread of its own, neither the writer thread nor a job of
+//! the administrator's desk: it writes nothing but face data under
+//! `derived/` (through [`LibraryFaces`]) and reads the index through a
+//! connection of its own. It checks the helper after the server answers,
+//! looks at a few photos of one library at a time, each once nobody has
+//! asked the server anything for [`QUIET`], and recomputes a library's
+//! proposal after new faces or a change to the index, no more often than
+//! the last one took to make allows. A helper that keeps failing turns faces
+//! off until it passes its check again, [`RECHECK`] later; one photo that
+//! makes it fail twice is passed over until the server starts again.
+//!
+//! What the routes read is published whole, per library ([`Published`]):
+//! nothing the worker holds is shared.
+
+use crate::auth::Identity;
+use crate::serve::{App, Failure, Path, Query, blocking, fail_stop, only_keys};
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use fotela_core::faces::{
+    AssetFaces, DIR_ENV, FaceEngine, FaceHelper, FaceModel, LibraryFaces, Looked, Params, Proposal, Scored, Verdict, face_jpeg,
+    helper_in, shown_faces,
+};
+use fotela_core::{Error, IndexReader, ThumbSize, Viewer};
+use fotela_protocol::journal::{FaceBox, FaceRef};
+use fotela_protocol::{LibraryId, Op};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+/// A photo is looked at only once nobody has asked the server anything for this long.
+const QUIET: Duration = Duration::from_millis(300);
+/// ...but no longer than this for each photo.
+const PATIENCE: Duration = Duration::from_secs(2);
+/// Photos of one library looked at before the next library's turn.
+const TURN: usize = 4;
+/// How often the index is looked at for new photos and decisions while it changes.
+const REFRESH: Duration = Duration::from_secs(2);
+/// After this many photos in a row the helper failed on, faces are off until it passes again...
+const FAILURES: u32 = 5;
+/// ...which it is asked to do this long after.
+const RECHECK: Duration = Duration::from_secs(600);
+/// A proposal is not remade sooner than this after an operation, so a burst of answers makes one.
+const SOON: Duration = Duration::from_millis(300);
+/// Nor sooner than this after photos were looked at.
+const LATER: Duration = Duration::from_secs(5);
+/// The helper is ended after this long with nothing to do, to give its memory back.
+const REST: Duration = Duration::from_secs(60);
+/// A group in the queue lists this many of its faces at most.
+const GROUP_FACES: usize = 24;
+
+/// Where the face model stands for the whole server.
+#[derive(Clone)]
+enum Engine {
+    /// The check runs (it starts once the server answers).
+    Checking,
+    /// The helper passed with these models.
+    Ready(Arc<FaceEngine>),
+    /// No helper, SFace failed its check, or the helper kept failing.
+    Off(Off),
+}
+
+/// Why faces are off for the whole server.
+#[derive(Clone, Copy)]
+enum Off {
+    /// No folder to look for the helper in.
+    NoHelper,
+    /// SFace, which every other model needs beside it, failed its check.
+    Check,
+    /// The helper failed on photo after photo.
+    Failing,
+}
+
+/// A library's faces as the routes see them, replaced whole.
+pub(crate) struct Published {
+    model: FaceModel,
+    done: u64,
+    total: u64,
+    running: bool,
+    proposal: Arc<Proposal>,
+    /// The boxes found and their detector scores, by asset.
+    found: Arc<HashMap<String, Vec<(FaceBox, f32)>>>,
+    /// The person each face is suggested for.
+    suggested: Arc<HashMap<FaceRef, String>>,
+}
+
+/// The faces of every library, between the worker and the routes.
+pub(crate) struct FaceDesk {
+    helper: Option<FaceHelper>,
+    engine: RwLock<Engine>,
+    published: RwLock<HashMap<LibraryId, Arc<Published>>>,
+    /// Set by [`FaceDesk::changed`]; the worker takes it.
+    woken: Mutex<bool>,
+    wake: Condvar,
+    start: Instant,
+    /// Milliseconds after `start` of the last request.
+    last_request: AtomicU64,
+}
+
+impl FaceDesk {
+    /// The helper beside the executable (or in `FOTELA_FACES_DIR`); it is
+    /// checked by [`start`], not here.
+    pub(crate) fn new() -> FaceDesk {
+        FaceDesk {
+            helper: helper_in(std::env::var_os(DIR_ENV).as_deref(), std::env::current_exe().ok().as_deref()),
+            engine: RwLock::new(Engine::Checking),
+            published: RwLock::new(HashMap::new()),
+            woken: Mutex::new(false),
+            wake: Condvar::new(),
+            start: Instant::now(),
+            last_request: AtomicU64::new(0),
+        }
+    }
+
+    /// A request came in: the worker waits for a quiet moment.
+    pub(crate) fn touched(&self) {
+        self.last_request
+            .store(self.start.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Something a person did may change what to ask them: look soon.
+    pub(crate) fn changed(&self) {
+        *self.woken.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.wake.notify_all();
+    }
+
+    fn engine(&self) -> Engine {
+        self.engine.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn set_engine(&self, engine: Engine) {
+        *self.engine.write().unwrap_or_else(|p| p.into_inner()) = engine;
+    }
+
+    /// Whether `model` can be used: it passed its check, or, while the check
+    /// runs, its files are there.
+    pub(crate) fn available(&self, model: FaceModel) -> bool {
+        self.unavailable(model).is_none()
+    }
+
+    /// Why `model` cannot be used, for people; `None` when it can.
+    pub(crate) fn unavailable(&self, model: FaceModel) -> Option<&'static str> {
+        let missing = || !self.helper.as_ref().is_some_and(|h| h.has(model));
+        let no_helper = !self.helper.as_ref().is_some_and(|h| h.program().is_file());
+        match self.engine() {
+            Engine::Ready(engine) if engine.version(model).is_some() => None,
+            Engine::Off(Off::NoHelper) => Some("The face helper that comes with fotela is not beside it."),
+            _ if no_helper => Some("The face helper that comes with fotela is not beside it."),
+            _ if missing() => Some("Its model file is not beside the face helper."),
+            Engine::Checking => None,
+            Engine::Off(Off::Check) if model != FaceModel::SFace => {
+                Some("Faces are off: sface, which every model needs, did not pass its check at start-up.")
+            }
+            Engine::Ready(_) | Engine::Off(Off::Check) => {
+                Some("It did not find the known faces correctly when it was checked at start-up.")
+            }
+            Engine::Off(Off::Failing) => {
+                Some("The face helper failed on photo after photo; it is checked again within ten minutes.")
+            }
+        }
+    }
+
+    /// The helper and the versions of its models that passed, for people;
+    /// `None` while it is checked and when there is none that works.
+    pub(crate) fn describe(&self) -> Option<String> {
+        match self.engine() {
+            Engine::Ready(engine) => {
+                let versions: Vec<&str> = engine.models().iter().map(|(_, v)| v.as_str()).collect();
+                Some(format!("{}: {}", engine.helper().describe(), versions.join(", ")))
+            }
+            Engine::Checking | Engine::Off(_) => None,
+        }
+    }
+
+    fn published(&self, lib: &LibraryId) -> Option<Arc<Published>> {
+        self.published.read().unwrap_or_else(|p| p.into_inner()).get(lib).cloned()
+    }
+
+    fn publish(&self, lib: &LibraryId, published: Option<Published>) {
+        let mut all = self.published.write().unwrap_or_else(|p| p.into_inner());
+        match published {
+            Some(p) => all.insert(lib.clone(), Arc::new(p)),
+            None => all.remove(lib),
+        };
+    }
+
+    /// Waits until nobody has asked anything for [`QUIET`], or [`PATIENCE`]
+    /// at most, so that a client that keeps asking does not stop the work.
+    fn wait_quiet(&self) {
+        let began = Instant::now();
+        loop {
+            let last = Duration::from_millis(self.last_request.load(Ordering::Relaxed));
+            let quiet = self.start.elapsed().saturating_sub(last);
+            let waited = began.elapsed();
+            if quiet >= QUIET || waited >= PATIENCE {
+                return;
+            }
+            std::thread::sleep((QUIET - quiet).min(PATIENCE - waited));
+        }
+    }
+
+    /// Waits for [`FaceDesk::changed`] or `at_most`, and says whether it came.
+    fn wait_wake(&self, at_most: Duration) -> bool {
+        let woken = self.woken.lock().unwrap_or_else(|p| p.into_inner());
+        let (mut woken, _) = self
+            .wake
+            .wait_timeout_while(woken, at_most, |w| !*w)
+            .unwrap_or_else(|p| p.into_inner());
+        std::mem::take(&mut *woken)
+    }
+}
+
+/// The model a library's record names; `sface` when none does, `None` for
+/// one this build does not know.
+fn model_of(recorded: Option<&str>) -> Option<FaceModel> {
+    let name = recorded.unwrap_or(FaceModel::SFace.name());
+    FaceModel::ALL.into_iter().find(|m| m.name() == name)
+}
+
+/// Starts the worker: the helper's check first, then the libraries.
+pub(crate) fn start(app: Arc<App>) {
+    let spawned = std::thread::Builder::new().name("faces".into()).spawn(move || {
+        let mut worker = Worker::default();
+        loop {
+            worker.turn(&app);
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("faces: off: the worker cannot be started: {e}");
+    }
+}
+
+/// What the worker keeps of one library.
+struct Library {
+    faces: LibraryFaces,
+    version: String,
+    /// What the proposal is made of changed since it was last made.
+    dirty: bool,
+    /// A person did something: remake it soon.
+    soon: bool,
+    /// When it was last made, and how long that took.
+    made: Option<(Instant, Duration)>,
+    proposal: Arc<Proposal>,
+    found: Arc<HashMap<String, Vec<(FaceBox, f32)>>>,
+    suggested: Arc<HashMap<FaceRef, String>>,
+    /// Times the helper failed on the photo that is next.
+    failed: u32,
+    /// Its photos have been listed once.
+    listed: bool,
+}
+
+#[derive(Default)]
+struct Worker {
+    reader: Option<IndexReader>,
+    libraries: HashMap<LibraryId, Library>,
+    refreshed: Option<Instant>,
+    /// Photos in a row the helper failed on.
+    failures: u32,
+    /// When faces were turned off for failing, to check the helper again.
+    off_since: Option<Instant>,
+    /// When the helper was last asked something.
+    worked: Option<Instant>,
+}
+
+impl Worker {
+    fn turn(&mut self, app: &App) {
+        let desk = &app.faces;
+        let engine = match desk.engine() {
+            Engine::Off(Off::Check | Off::Failing) if self.off_since.is_some_and(|t| t.elapsed() >= RECHECK) => {
+                self.off_since = None;
+                self.check(desk);
+                return;
+            }
+            Engine::Checking => {
+                self.check(desk);
+                return;
+            }
+            Engine::Ready(engine) => Some(engine),
+            Engine::Off(_) => None,
+        };
+        match self.step(app, engine.as_deref()) {
+            Ok(None) => {}
+            Ok(Some(wait)) => {
+                if let Some(engine) = &engine
+                    && engine.awake()
+                    && self.worked.is_none_or(|t| t.elapsed() >= REST)
+                {
+                    engine.rest();
+                }
+                if desk.wait_wake(wait) {
+                    self.wake_all();
+                }
+            }
+            Err(e) => {
+                // A cache that cannot be read or written now may be later; nothing
+                // here is the truth, and nothing stops the server.
+                eprintln!("faces: {e}; trying again in a minute");
+                self.reader = None;
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+    }
+
+    fn wake_all(&mut self) {
+        // The index is read again at once, and the proposals remade soon.
+        self.refreshed = None;
+        for library in self.libraries.values_mut() {
+            library.soon = true;
+        }
+    }
+
+    /// Runs the helper's check, and, when it fails, checks again [`RECHECK`] later.
+    fn check(&mut self, desk: &FaceDesk) {
+        check(desk);
+        if matches!(desk.engine(), Engine::Off(Off::Check)) {
+            self.off_since = Some(Instant::now());
+        }
+    }
+
+    /// One round: the libraries' settings, new photos, a few looked at, the
+    /// proposals that are due. `None` when there is more to do at once, or
+    /// how long to wait for something to do.
+    fn step(&mut self, app: &App, engine: Option<&FaceEngine>) -> fotela_core::Result<Option<Duration>> {
+        let desk = &app.faces;
+        let viewer = &app.viewer;
+        if self.reader.is_none() {
+            self.reader = Some(viewer.reader()?);
+            self.refreshed = None;
+        }
+        let reader = self.reader.as_mut().expect("opened above");
+        let changed = reader.changed()?;
+        let due = self.refreshed.is_none_or(|t| t.elapsed() >= REFRESH);
+        let refresh = due && (changed || self.refreshed.is_none());
+        let reader = self.reader.as_ref().expect("opened above");
+
+        // Which libraries have faces on, with which model.
+        let mut on: Vec<LibraryId> = Vec::new();
+        for doc in app.libraries.now().iter() {
+            let lib = &doc.library_id;
+            let settings = reader.face_settings(lib)?;
+            let model = model_of(settings.model.as_deref());
+            let version = model.and_then(|m| engine.and_then(|e| e.version(m)));
+            let (Some(model), Some(version), true) = (model, version, settings.enabled) else {
+                self.libraries.remove(lib);
+                desk.publish(lib, None);
+                continue;
+            };
+            let same = self
+                .libraries
+                .get(lib)
+                .is_some_and(|l| l.faces.model() == model && l.version == version);
+            if !same {
+                // A new switch or another model: detection starts again under
+                // this version, and decisions land on what it finds (`attach`).
+                self.libraries.insert(lib.clone(), Library::new(lib, model, version));
+            }
+            on.push(lib.clone());
+        }
+        let Some(engine) = engine else {
+            return Ok(Some(REFRESH));
+        };
+
+        let mut more = false;
+        let mut wait = REFRESH;
+        for lib in &on {
+            let library = self.libraries.get_mut(lib).expect("kept above");
+            if refresh || !library.listed {
+                library.faces.refresh(viewer, reader)?;
+                library.listed = true;
+                // Decisions may have changed with anything else.
+                library.dirty = true;
+            }
+            for _ in 0..TURN {
+                if !library.faces.has_next() {
+                    break;
+                }
+                desk.wait_quiet();
+                self.worked = Some(Instant::now());
+                match library.faces.look(viewer, reader, engine)? {
+                    Looked::Stored(_) | Looked::Unreadable(_) | Looked::Gone => {
+                        library.failed = 0;
+                        self.failures = 0;
+                        library.dirty = true;
+                    }
+                    Looked::Helper(why) => {
+                        eprintln!("faces: {why}");
+                        library.failed += 1;
+                        self.failures += 1;
+                        if library.failed >= 2 {
+                            library.faces.skip();
+                            library.failed = 0;
+                        }
+                        if self.failures >= FAILURES {
+                            eprintln!(
+                                "faces: off: the helper failed on {FAILURES} photos in a row; checking it again in {} minutes",
+                                RECHECK.as_secs() / 60
+                            );
+                            desk.set_engine(Engine::Off(Off::Failing));
+                            self.failures = 0;
+                            self.off_since = Some(Instant::now());
+                            return Ok(Some(REFRESH));
+                        }
+                    }
+                    Looked::Nothing => break,
+                }
+            }
+            more |= library.faces.has_next();
+            match library.due() {
+                Some(later) if !later.is_zero() => wait = wait.min(later),
+                Some(_) => library.remake(reader)?,
+                None => {}
+            }
+            desk.publish(lib, Some(library.published()));
+        }
+        if refresh {
+            self.refreshed = Some(Instant::now());
+        }
+        Ok((!more).then_some(wait))
+    }
+}
+
+impl Library {
+    fn new(lib: &LibraryId, model: FaceModel, version: &str) -> Library {
+        Library {
+            faces: LibraryFaces::new(lib.clone(), model, version),
+            version: version.to_owned(),
+            dirty: false,
+            soon: false,
+            made: None,
+            proposal: Arc::new(Proposal::default()),
+            found: Arc::new(HashMap::new()),
+            suggested: Arc::new(HashMap::new()),
+            failed: 0,
+            listed: false,
+        }
+    }
+
+    /// When to remake the proposal: `None` when nothing changed, else how
+    /// long from now (zero: now). Not sooner than [`SOON`] after the last one
+    /// when a person did something or every photo has been looked at, else
+    /// [`LATER`]; and never sooner than twice, while photos are being looked
+    /// at four times, as long as the last one took, so that most of the
+    /// worker's time goes to finding faces.
+    fn due(&self) -> Option<Duration> {
+        if !self.dirty {
+            return None;
+        }
+        let Some((at, took)) = self.made else {
+            return Some(Duration::ZERO);
+        };
+        let looking = self.faces.has_next();
+        let wait = if self.soon || !looking {
+            SOON.max(2 * took)
+        } else {
+            LATER.max(4 * took)
+        };
+        Some(wait.saturating_sub(at.elapsed()))
+    }
+
+    fn remake(&mut self, reader: &IndexReader) -> fotela_core::Result<()> {
+        let started = Instant::now();
+        let proposal = self.faces.proposal(reader)?;
+        let mut suggested = HashMap::new();
+        for s in &proposal.suggestions {
+            for f in &s.faces {
+                suggested.insert(f.face.clone(), s.person_id.clone());
+            }
+        }
+        self.proposal = Arc::new(proposal);
+        self.suggested = Arc::new(suggested);
+        self.found = Arc::new(self.faces.boxes());
+        self.made = Some((Instant::now(), started.elapsed()));
+        self.dirty = false;
+        self.soon = false;
+        Ok(())
+    }
+
+    fn published(&self) -> Published {
+        let (done, total) = self.faces.progress();
+        Published {
+            model: self.faces.model(),
+            done,
+            total,
+            running: self.faces.has_next(),
+            proposal: self.proposal.clone(),
+            found: self.found.clone(),
+            suggested: self.suggested.clone(),
+        }
+    }
+}
+
+/// Runs the helper's check, and says what it found.
+fn check(desk: &FaceDesk) {
+    let checked = match &desk.helper {
+        None => Err((Off::NoHelper, "there is no folder to look for fotela-faces in".to_owned())),
+        Some(helper) => helper.works().map_err(|why| (Off::Check, why)),
+    };
+    match checked {
+        Ok(engine) => {
+            let models: Vec<&str> = engine.models().iter().map(|(_, v)| v.as_str()).collect();
+            eprintln!("faces: {}", models.join(", "));
+            desk.set_engine(Engine::Ready(Arc::new(engine)));
+        }
+        Err((off, why)) => {
+            eprintln!("faces: off: {why}");
+            desk.set_engine(Engine::Off(off));
+        }
+    }
+    desk.changed();
+}
+
+// --- The routes.
+
+/// `GET /api/v1/libraries/{slug}/faces` and the answer of the administrator's route.
+fn state(app: &App, lib: &LibraryId, enabled: bool, recorded: Option<&str>, people: usize) -> serde_json::Value {
+    let model = recorded.unwrap_or(FaceModel::SFace.name());
+    let models: Vec<serde_json::Value> = FaceModel::ALL
+        .into_iter()
+        .map(|m| {
+            let why = app.faces.unavailable(m);
+            let mut entry = serde_json::json!({ "name": m.name(), "available": why.is_none() });
+            if m == FaceModel::EdgeFace {
+                entry["personal_use_only"] = true.into();
+            }
+            if let Some(why) = why {
+                entry["reason"] = why.into();
+            }
+            entry
+        })
+        .collect();
+    let usable = enabled && model_of(recorded).is_some_and(|m| app.faces.available(m));
+    // What the worker published under another model is not this one's progress.
+    let published = app
+        .faces
+        .published(lib)
+        .filter(|p| enabled && Some(p.model) == model_of(recorded));
+    let (done, total, running) = published
+        .as_ref()
+        .map_or((0, 0, usable), |p| (p.done, p.total, p.running && usable));
+    let (suggestions, groups, unmatched) = published.as_ref().map_or((0, 0, 0), |p| {
+        let proposal = &p.proposal;
+        (
+            proposal.suggestions.iter().map(|s| s.faces.len()).sum::<usize>(),
+            proposal.groups.len(),
+            proposal.unmatched.decisions.len(),
+        )
+    });
+    serde_json::json!({
+        "enabled": enabled,
+        "model": model,
+        "models": models,
+        "progress": { "done": done, "total": total, "running": running },
+        "counts": { "people": people, "suggestions": suggestions, "groups": groups, "unmatched": unmatched },
+    })
+}
+
+fn library_of(app: &App, slug: &str) -> Result<LibraryId, Failure> {
+    app.auth
+        .library(slug)
+        .map(|l| l.library_id)
+        .ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such library".into()))
+}
+
+fn no_store(body: serde_json::Value) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
+pub(crate) async fn faces(State(app): State<Arc<App>>, Path(slug): Path<String>) -> Result<Response, Failure> {
+    let lib = library_of(&app, &slug)?;
+    let (settings, people) = blocking(&app, move |v| Ok((v.face_settings(&slug)?, v.people(&slug)?.len()))).await?;
+    Ok(no_store(state(
+        &app,
+        &lib,
+        settings.enabled,
+        settings.model.as_deref(),
+        people,
+    )))
+}
+
+/// `GET /api/v1/libraries/{slug}/people`: every person, the most faces first.
+pub(crate) async fn people(State(app): State<Arc<App>>, Path(slug): Path<String>) -> Result<Response, Failure> {
+    library_of(&app, &slug)?;
+    let people = blocking(&app, move |v| v.people(&slug)).await?;
+    Ok(no_store(serde_json::json!({ "people": people, "more": false })))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct QueueQuery {
+    limit: Option<usize>,
+}
+
+/// `GET /api/v1/libraries/{slug}/faces/queue?limit=`: what to ask next, from the latest proposal.
+pub(crate) async fn queue(
+    State(app): State<Arc<App>>,
+    Path(slug): Path<String>,
+    Query(q): Query<QueueQuery>,
+) -> Result<Response, Failure> {
+    let lib = library_of(&app, &slug)?;
+    let limit = q.limit.unwrap_or(50).clamp(1, 500);
+    let (settings, names, recorded) = blocking(&app, move |v| {
+        let names: HashMap<String, String> = v.people(&slug)?.into_iter().map(|p| (p.person_id, p.name)).collect();
+        Ok((v.face_settings(&slug)?, names, v.face_decisions(&slug)?))
+    })
+    .await?;
+    let published = app.faces.published(&lib).filter(|_| settings.enabled);
+    let empty = Proposal::default();
+    let proposal = published.as_ref().map_or(&empty, |p| &p.proposal);
+
+    // The proposal may be a moment older than the last answers: a face
+    // decided since is not asked about again, nor suggested for a person it
+    // was said not to be.
+    let mut settled: HashSet<&FaceRef> = recorded.ignored.iter().collect();
+    let mut rejected: HashSet<(&FaceRef, &str)> = HashSet::new();
+    for d in &recorded.decisions {
+        match d.verdict {
+            Verdict::Assign => settled.insert(&d.face),
+            Verdict::Reject => rejected.insert((&d.face, d.person_id.as_str())),
+        };
+    }
+    let open = |face: &FaceRef| !settled.contains(face);
+
+    let mut by_best: Vec<(&str, Vec<&Scored>)> = proposal
+        .suggestions
+        .iter()
+        .filter(|s| names.contains_key(&s.person_id))
+        .map(|s| {
+            let faces = s
+                .faces
+                .iter()
+                .filter(|f| open(&f.face) && !rejected.contains(&(&f.face, s.person_id.as_str())))
+                .collect();
+            (s.person_id.as_str(), faces)
+        })
+        .filter(|(_, faces): &(&str, Vec<&Scored>)| !faces.is_empty())
+        .collect();
+    by_best.sort_by(|a, b| b.1[0].similarity.total_cmp(&a.1[0].similarity).then_with(|| a.0.cmp(b.0)));
+    let (mut suggestions, mut left, mut more) = (Vec::new(), limit, false);
+    for (person, faces) in by_best {
+        if left == 0 {
+            more = true;
+            break;
+        }
+        let shown: Vec<serde_json::Value> = faces
+            .iter()
+            .take(left)
+            .map(|f| serde_json::json!({ "asset": f.face.asset, "box": f.face.face_box, "similarity": f.similarity }))
+            .collect();
+        more |= shown.len() < faces.len();
+        left -= shown.len();
+        suggestions.push(serde_json::json!({ "person_id": person, "name": names[person], "faces": shown }));
+    }
+    let open_groups: Vec<(&FaceRef, Vec<&FaceRef>)> = proposal
+        .groups
+        .iter()
+        .map(|g| (g.id(), g.faces.iter().filter(|f| open(f)).collect::<Vec<_>>()))
+        .filter(|(_, faces)| !faces.is_empty())
+        .collect();
+    more |= open_groups.len() > limit;
+    let groups: Vec<serde_json::Value> = open_groups
+        .iter()
+        .take(limit)
+        .map(|(id, faces)| {
+            let [x, y, w, h] = <[u16; 4]>::from(id.face_box);
+            serde_json::json!({
+                "group_id": format!("{}:{x},{y},{w},{h}", id.asset),
+                "faces": faces.iter().take(GROUP_FACES).collect::<Vec<_>>(),
+                "size": faces.len(),
+            })
+        })
+        .collect();
+    let unmatched: Vec<serde_json::Value> = proposal
+        .unmatched
+        .decisions
+        .iter()
+        .map(|d| {
+            let verdict = match d.verdict {
+                Verdict::Assign => "assign",
+                Verdict::Reject => "reject",
+            };
+            serde_json::json!({ "person_id": d.person_id, "verdict": verdict, "asset": d.face.asset, "box": d.face.face_box })
+        })
+        .collect();
+    Ok(no_store(serde_json::json!({
+        "suggestions": suggestions,
+        "groups": groups,
+        "unmatched": unmatched,
+        "more": more,
+    })))
+}
+
+/// The `faces` of an asset's detail (`asset_id` as the detail names it), for
+/// a caller who may see faces (never one the asset is only shown to); `None`
+/// when its library has faces off.
+pub(crate) fn of_asset(app: &App, viewer: &Viewer, asset_id: &str) -> fotela_core::Result<Option<serde_json::Value>> {
+    let Some(AssetFaces {
+        library,
+        model,
+        recorded,
+        names,
+    }) = viewer.asset_faces(asset_id)?
+    else {
+        return Ok(None);
+    };
+    let published = app.faces.published(&library);
+    let found = published.as_ref().and_then(|p| p.found.get(asset_id)).map(Vec::as_slice);
+    let model = published
+        .as_ref()
+        .map(|p| p.model)
+        .or_else(|| model_of(model.as_deref()))
+        .unwrap_or(FaceModel::SFace);
+    let min_score = Params::for_model(model.name()).map_or(0.9, |p| p.min_score);
+    let suggested = |b: &FaceBox| {
+        let face = FaceRef {
+            asset: asset_id.to_owned(),
+            face_box: *b,
+        };
+        published.as_ref().and_then(|p| p.suggested.get(&face).cloned())
+    };
+    let shown = shown_faces(asset_id, found, &recorded, suggested, &names, min_score);
+    Ok(Some(serde_json::to_value(shown).expect("faces serialise")))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FaceQuery {
+    #[serde(rename = "box")]
+    face_box: String,
+    size: Option<u32>,
+    v: Option<String>,
+}
+
+/// `GET /t/{asset_id}/face?box=x,y,w,h&size=`: a square JPEG of one face, cut from the preview
+/// with a margin. As `/t/`: 404 for what has no preview, immutable only at an address naming it.
+pub(crate) async fn crop(
+    State(app): State<Arc<App>>,
+    Path(asset_id): Path<String>,
+    Query(q): Query<FaceQuery>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let bad = |m: &str| Failure(StatusCode::BAD_REQUEST, m.to_owned().into());
+    let numbers: Vec<u16> = q
+        .face_box
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|_| bad("box is x,y,w,h in whole numbers"))?;
+    let face_box = <[u16; 4]>::try_from(numbers.as_slice())
+        .ok()
+        .and_then(|b| FaceBox::try_from(b).ok())
+        .ok_or_else(|| bad("box is x,y,w,h, each from 0 to 10000, inside the picture"))?;
+    let size = q.size.unwrap_or(160);
+    if !(96..=320).contains(&size) {
+        return Err(bad("size is 96 to 320"));
+    }
+    let missing = || Failure(StatusCode::NOT_FOUND, "no thumbnail".into());
+    let thumb = {
+        let _permit = app.decoders.acquire().await.map_err(|_| missing())?;
+        blocking(&app, move |v| v.thumbnail(&asset_id, ThumbSize::Preview)).await?
+    };
+    let thumb = thumb.ok_or_else(missing)?;
+    let [x, y, w, h] = <[u16; 4]>::from(face_box);
+    let etag = format!("\"{}-face-{x}-{y}-{w}-{h}-{size}\"", thumb.version);
+    let cache = if q.v.as_deref() == Some(&thumb.version) && !thumb.provisional {
+        crate::serve::IMMUTABLE
+    } else {
+        "no-cache"
+    };
+    let common = [
+        (header::ETAG, HeaderValue::from_str(&etag).expect("an etag is ASCII")),
+        (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
+    ];
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(&etag) {
+        return Ok((StatusCode::NOT_MODIFIED, common).into_response());
+    }
+    let jpeg = tokio::task::spawn_blocking(move || face_jpeg(&thumb.bytes, face_box, size))
+        .await
+        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()))?
+        .ok_or_else(missing)?;
+    Ok((common, [(header::CONTENT_TYPE, "image/jpeg")], jpeg).into_response())
+}
+
+/// `POST /api/admin/libraries/{slug}/faces` `{"enabled"?, "model"?}`: turn faces on or off and
+/// choose the model, by recording `faces.enable` and `faces.model` where they change. A model this
+/// server cannot use is refused, and so is turning faces on with one.
+pub(crate) async fn set(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    Path(slug): Path<String>,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    let bad = |m: String| Failure(StatusCode::BAD_REQUEST, m.into());
+    let value: serde_json::Value = serde_json::from_slice(&body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
+    let object = value.as_object().ok_or_else(|| bad("the body is not a JSON object".into()))?;
+    only_keys(object, &["enabled", "model"]).map_err(bad)?;
+    let enabled = match object.get("enabled") {
+        None => None,
+        Some(serde_json::Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(bad("\"enabled\" is not true or false".into())),
+    };
+    let model = match object.get("model") {
+        None => None,
+        Some(serde_json::Value::String(name)) => Some(
+            FaceModel::ALL
+                .into_iter()
+                .find(|m| m.name() == name)
+                .ok_or_else(|| bad(format!("{name:?} is not a face model: sface or edgeface")))?,
+        ),
+        Some(_) => return Err(bad("\"model\" is not a string".into())),
+    };
+    let lib = library_of(&app, &slug)?;
+    let s = slug.clone();
+    let settings = blocking(&app, move |v| v.face_settings(&s)).await?;
+    let will_be_on = enabled.unwrap_or(settings.enabled);
+    let will_use = model.or_else(|| model_of(settings.model.as_deref()));
+    if let Some(m) = model
+        && let Some(why) = app.faces.unavailable(m)
+    {
+        return Err(bad(format!("{} cannot be used on this server: {}", m.name(), clause(why))));
+    }
+    if will_be_on {
+        let why = match will_use {
+            None => Some("This server does not know the library's face model."),
+            Some(m) => app.faces.unavailable(m),
+        };
+        if let Some(why) = why {
+            return Err(bad(format!("faces cannot be turned on: {}", clause(why))));
+        }
+    }
+    let mut ops = Vec::new();
+    if let Some(m) = model.filter(|m| settings.model.as_deref().unwrap_or(FaceModel::SFace.name()) != m.name()) {
+        ops.push(Op::FacesModel { model: m.name().into() });
+    }
+    if enabled.is_some_and(|e| e != settings.enabled) {
+        ops.push(Op::FacesEnable { value: will_be_on });
+    }
+    let actor = identity.actor();
+    for op in ops {
+        let writer = app.writer.clone();
+        let (slug, actor) = (slug.clone(), actor.clone());
+        match tokio::task::spawn_blocking(move || writer.submit(&slug, op, None, &actor)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(Error::Rejected(message))) => return Err(bad(message)),
+            Ok(Err(e)) => return Err(fail_stop(&app, &e)),
+            Err(_) => return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
+        }
+    }
+    app.faces.changed();
+    let s = slug.clone();
+    let (settings, people) = blocking(&app, move |v| Ok((v.face_settings(&s)?, v.people(&s)?.len()))).await?;
+    Ok(no_store(state(
+        &app,
+        &lib,
+        settings.enabled,
+        settings.model.as_deref(),
+        people,
+    )))
+}
+
+/// A sentence as the end of an error message: lower case first, no full stop.
+fn clause(sentence: &str) -> String {
+    let mut chars = sentence.trim_end_matches('.').chars();
+    chars
+        .next()
+        .map(|first| first.to_lowercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reason_ends_an_error_message_in_lower_case_without_a_full_stop() {
+        assert_eq!(clause("The helper is not there."), "the helper is not there");
+        assert_eq!(clause(""), "");
+    }
+
+    #[test]
+    fn a_library_without_a_model_record_uses_sface_and_an_unknown_model_none() {
+        assert_eq!(model_of(None), Some(FaceModel::SFace));
+        assert_eq!(model_of(Some("edgeface")), Some(FaceModel::EdgeFace));
+        assert_eq!(model_of(Some("arcface")), None);
+    }
+}

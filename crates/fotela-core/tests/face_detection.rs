@@ -10,7 +10,7 @@
 mod common;
 use common::*;
 use fotela_core::faces::{LibraryFaces, Looked, PhotoFaces, kind};
-use fotela_core::{Instance, Viewer, trash};
+use fotela_core::{IndexReader, Instance, Viewer, trash};
 use fotela_index::FaceCandidate;
 use fotela_media::faces::{DIR_ENV, FaceEngine, FaceModel, KNOWN_FACES, helper_in};
 use fotela_protocol::Op;
@@ -56,10 +56,10 @@ fn engine() -> Option<FaceEngine> {
 }
 
 /// Looks at every photo, and says how many were stored.
-fn look_at_all(faces: &mut LibraryFaces, viewer: &Viewer, conn: &rusqlite::Connection, engine: &FaceEngine) -> usize {
+fn look_at_all(faces: &mut LibraryFaces, viewer: &Viewer, reader: &IndexReader, engine: &FaceEngine) -> usize {
     let mut stored = 0;
     loop {
-        match faces.look(viewer, conn, engine).unwrap() {
+        match faces.look(viewer, reader, engine).unwrap() {
             Looked::Stored(_) => stored += 1,
             Looked::Nothing => return stored,
             other => panic!("{other:?}"),
@@ -110,9 +110,9 @@ fn the_known_photographs_are_looked_at_once_and_one_assignment_suggests_the_same
     let reader = viewer.reader().unwrap();
 
     let mut faces = LibraryFaces::new(lib.clone(), FaceModel::SFace, &version);
-    faces.refresh(&viewer, reader.conn()).unwrap();
+    faces.refresh(&viewer, &reader).unwrap();
     assert_eq!(faces.progress(), (0, 4));
-    assert_eq!(look_at_all(&mut faces, &viewer, reader.conn(), &engine), 4);
+    assert_eq!(look_at_all(&mut faces, &viewer, &reader, &engine), 4);
     assert_eq!(faces.progress(), (4, 4));
     for (known, id) in KNOWN_FACES.iter().zip(&ids) {
         let found = faces.faces_of(id).unwrap();
@@ -136,12 +136,12 @@ fn the_known_photographs_are_looked_at_once_and_one_assignment_suggests_the_same
 
     // Kept: another value reads every photo back without looking again.
     let mut again = LibraryFaces::new(lib.clone(), FaceModel::SFace, &version);
-    again.refresh(&viewer, reader.conn()).unwrap();
+    again.refresh(&viewer, &reader).unwrap();
     assert_eq!(again.progress(), (4, 4));
     assert!(!again.has_next());
 
     // No decision yet: nothing to suggest, and two faces of one person make no group of three.
-    let proposal = faces.proposal(reader.conn()).unwrap();
+    let proposal = faces.proposal(&reader).unwrap();
     assert!(proposal.suggestions.is_empty() && proposal.groups.is_empty(), "{proposal:?}");
 
     // Sunita Williams in 2004 is named; her 2018 photograph is suggested.
@@ -156,7 +156,7 @@ fn the_known_photographs_are_looked_at_once_and_one_assignment_suggests_the_same
     .unwrap();
     let assign = json!({"person_id": person, "faces": [{"asset": ids[0], "box": first}]});
     inst.submit("family", op("face.assign", assign), None, ACTOR).unwrap();
-    let proposal = faces.proposal(reader.conn()).unwrap();
+    let proposal = faces.proposal(&reader).unwrap();
     assert_eq!(proposal.suggestions.len(), 1, "{proposal:?}");
     let suggestion = &proposal.suggestions[0];
     assert_eq!(suggestion.person_id, person);
@@ -188,8 +188,8 @@ fn a_face_small_in_the_preview_is_described_again_from_the_original() {
     let viewer = Viewer::beside(&inst).unwrap();
     let reader = viewer.reader().unwrap();
     let mut faces = LibraryFaces::new(lib, FaceModel::SFace, &version);
-    faces.refresh(&viewer, reader.conn()).unwrap();
-    assert_eq!(look_at_all(&mut faces, &viewer, reader.conn(), &engine), 1);
+    faces.refresh(&viewer, &reader).unwrap();
+    assert_eq!(look_at_all(&mut faces, &viewer, &reader, &engine), 1);
     let found = faces.faces_of(&id).unwrap();
     assert_eq!(found.faces.len(), 1, "{found:?}");
     let face = &found.faces[0];

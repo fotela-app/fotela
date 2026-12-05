@@ -11,15 +11,14 @@
 use super::found::{Found, PhotoFaces, found_in, kind};
 use super::{Detected, Params, Proposal, attach, propose};
 use crate::scan::ORIGINAL_MISSING;
-use crate::{Result, ThumbSize, Viewer};
+use crate::{IndexReader, Result, ThumbSize, Viewer};
 use fotela_index::{self as index, FaceCandidate};
 use fotela_media::faces::{FaceEngine, FaceModel};
-use fotela_protocol::journal::FaceRef;
+use fotela_protocol::journal::{FaceBox, FaceRef};
 use fotela_protocol::{ContentHash, LibraryId};
 use fotela_store::{BlobStore, DerivedStore};
 use image::RgbImage;
 use image::imageops::{self, FilterType};
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::BufReader;
 
@@ -87,8 +86,8 @@ impl LibraryFaces {
 
     /// Reads the list of photos again, and the stored faces of any photo not
     /// known yet. Says whether what a proposal is made of changed.
-    pub fn refresh(&mut self, viewer: &Viewer, conn: &Connection) -> Result<bool> {
-        let fresh = index::face_candidates(conn, &self.library_id)?;
+    pub fn refresh(&mut self, viewer: &Viewer, reader: &IndexReader) -> Result<bool> {
+        let fresh = index::face_candidates(reader.conn(), &self.library_id)?;
         let mut changed = fresh != self.candidates;
         let wanted: HashMap<&ContentHash, u8> = fresh.iter().map(|c| (&c.content_hash, orientation(c))).collect();
         // An entry of a photo that went, or that is now turned otherwise, is let go.
@@ -136,11 +135,11 @@ impl LibraryFaces {
     }
 
     /// Looks for faces on the next photo and keeps them.
-    pub fn look(&mut self, viewer: &Viewer, conn: &Connection, engine: &FaceEngine) -> Result<Looked> {
+    pub fn look(&mut self, viewer: &Viewer, reader: &IndexReader, engine: &FaceEngine) -> Result<Looked> {
         let Some(c) = self.todo.front().cloned() else {
             return Ok(Looked::Nothing);
         };
-        let looked = self.look_at(viewer, conn, engine, &c)?;
+        let looked = self.look_at(viewer, reader, engine, &c)?;
         match &looked {
             Looked::Stored(_) | Looked::Gone => {
                 self.todo.pop_front();
@@ -151,7 +150,8 @@ impl LibraryFaces {
         Ok(looked)
     }
 
-    fn look_at(&mut self, viewer: &Viewer, conn: &Connection, engine: &FaceEngine, c: &FaceCandidate) -> Result<Looked> {
+    fn look_at(&mut self, viewer: &Viewer, reader: &IndexReader, engine: &FaceEngine, c: &FaceCandidate) -> Result<Looked> {
+        let conn = reader.conn();
         let Some(blob) = index::primary_blob(conn, &c.asset_id)? else {
             return Ok(Looked::Gone);
         };
@@ -205,6 +205,20 @@ impl LibraryFaces {
         self.found.get(&c.content_hash)
     }
 
+    /// The boxes found on each photo looked at, and their detector scores, by asset.
+    pub fn boxes(&self) -> HashMap<String, Vec<(FaceBox, f32)>> {
+        self.candidates
+            .iter()
+            .filter_map(|c| {
+                let entry = self.found.get(&c.content_hash)?;
+                Some((
+                    c.asset_id.clone(),
+                    entry.faces.iter().map(|f| (f.face_box, f.score)).collect(),
+                ))
+            })
+            .collect()
+    }
+
     /// Every face found, as the proposal takes them.
     pub fn detected(&self) -> Vec<Detected> {
         let mut out = Vec::new();
@@ -230,7 +244,7 @@ impl LibraryFaces {
     /// photos that have been looked at take part: a photo in the trash or not
     /// looked at yet has no face for its decisions to land on, and they are
     /// not "unmatched" for that.
-    pub fn proposal(&self, conn: &Connection) -> Result<Proposal> {
+    pub fn proposal(&self, reader: &IndexReader) -> Result<Proposal> {
         let p = Params::for_model(self.model.name()).expect("every FaceModel has parameters");
         let detected = self.detected();
         let looked: HashSet<&str> = self
@@ -239,7 +253,7 @@ impl LibraryFaces {
             .filter(|c| self.found.contains_key(&c.content_hash))
             .map(|c| c.asset_id.as_str())
             .collect();
-        let mut decisions = index::face_decisions(conn, &self.library_id)?;
+        let mut decisions = index::face_decisions(reader.conn(), &self.library_id)?;
         decisions.decisions.retain(|d| looked.contains(d.face.asset.as_str()));
         decisions.ignored.retain(|f| looked.contains(f.asset.as_str()));
         let attached = attach(&detected, &decisions);
@@ -357,4 +371,23 @@ fn overlap(a: [f32; 4], b: [f32; 4]) -> f32 {
     let h = ((a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1])).max(0.0);
     let inter = w * h;
     inter / (a[2] * a[3] + b[2] * b[3] - inter)
+}
+
+/// How many photos of `lib` faces are looked for on: its images not in the trash.
+pub fn candidates(reader: &IndexReader, lib: &LibraryId) -> Result<u64> {
+    Ok(index::face_candidates(reader.conn(), lib)?.len() as u64)
+}
+
+impl Viewer {
+    /// The id of the library called `slug`.
+    pub fn library_id(&self, slug: &str) -> Result<LibraryId> {
+        self.library(slug)
+    }
+
+    /// Removes what was found on the photos of `slug` under every model
+    /// version (each is found again), and says how many entries were removed.
+    pub fn clear_faces(&self, slug: &str) -> Result<u32> {
+        let lib = self.library(slug)?;
+        Ok(self.stores().remove_derived_kinds(&lib, &kind(""))?)
+    }
 }

@@ -2,7 +2,7 @@
 title: Faces
 status: current
 last_reviewed: 2026-12-05
-applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/]
+applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/]
 ---
 
 # Faces
@@ -18,8 +18,13 @@ public-domain photographs. SFace, the default, must pass for faces to be offered
 is offered as well when its file is there and it passes. `FOTELA_TEST_FACES=included=works` makes
 the face tests fail when the helper or either model is missing.
 
-What is built so far is the helper and the call into it. Storing faces, grouping them into
-people, the journal operations, `serve` and the page are not built yet.
+Recognition proposes and a person decides (OpenSpec `face-clustering`). What a person decides
+(who a face is, that a face is not one, a person's name) is in the journal; what the detector found
+is a cache under `derived/`, made again when it is gone; the proposal of who may be who is in
+memory only. Below: the helper, the faces kept for each photo, the worker in `serve`, the routes
+and `fotela faces`. Grouping faces and the decisions' rules are in `fotela-core/src/faces/`
+(`attach`, `propose`); the index's tables in [the index](index.md); the page in
+[the web page](web-page.md) §32.10.
 
 ## The helper
 
@@ -60,10 +65,107 @@ It was checked against OpenCV and onnxruntime on 2026-12-05, on seven photograph
 faces each: the same faces, boxes and landmarks within 0.0001 pixels, scores within 1e-7, and every
 vector's cosine to the reference's at least 0.999999, for both recognition models.
 
-`tract-onnx` is pinned to 0.23.11, which needs Rust 1.91, so `fotela-faces` declares
-`rust-version = "1.91"` while the rest of the workspace stays at 1.89. Version 0.22.1, which
-builds on 1.89, ran the recognition models 3.3 times slower and gave wrong EdgeFace vectors
-(cosine 0.70 to the reference) when the batch size was left symbolic.
+`tract-onnx` is pinned to 0.23.11, which needs Rust 1.91, the workspace's `rust-version` since
+faces. Version 0.22.1, which builds on 1.89, ran the recognition models 3.3 times slower and gave
+wrong EdgeFace vectors (cosine 0.70 to the reference) when the batch size was left symbolic.
+
+## The faces of a photo
+
+`LibraryFaces` (`fotela-core/src/faces/library.rs`) looks for faces on one library's photos under
+one model version, one photo at a time, and keeps what it found in memory for the proposal.
+
+- **Which photos**: the assets not in the trash whose primary file is an image
+  (`fotela_index::face_candidates`), newest first. A video's frames are not looked at.
+- **The picture**: the original decoded upright at full size by `fotela_media::upright`, the same
+  decoding a thumbnail is made by (one decoder path; a type with no thumbnail has no faces), then
+  scaled down in memory to the 1440 preview's size, which the detector runs on. Nothing of it is
+  written. Boxes and landmarks are kept in the journal's units, 1/10000 of the picture as shown
+  upright, so a box the page draws and a box a decision names are the same numbers.
+- **A small face**: one whose shorter side is under 112 pixels in the preview, when the original
+  is larger, is looked at again in a square three times its size cut from the original and scaled
+  to 384 pixels: the detector runs on that cut, and the face found there that overlaps it best
+  (at least 0.3) gives the vector and the shorter side; failing that, it is described at the
+  preview's landmarks scaled up (`describe`). On one synthetic sample (Sunita Williams in 2004 on a
+  2400-pixel canvas, 47 pixels across in the preview) the vector's cosine to that of the
+  photograph alone was 0.986 looked at again, 0.925 from the preview, and 0.937 described at the
+  scaled landmarks: the landmarks found at the larger size are what helps.
+- **Kept**: one entry per photo and model version through `DerivedStore`, kind
+  `faces-<version>` (`faces-sface-d7911c85`), keyed by the content hash of the primary file. Its
+  layout (`found.rs`) is `ffc1`, the orientation (u8), the vector's length (u16) and the number
+  of faces (u16), then for each face its box (4 × u16), five landmarks (10 × i16), score (f32),
+  shorter side in pixels (u32) and vector (f32 each), little-endian: 4.4 KB for a photo of eight
+  SFace faces. A photo with no face has an entry too, so it is not looked at again. An entry made
+  under another orientation, or one that does not read, is made again. Nothing of it is in
+  `index.db`. A purge removes the entries of every kind of the purged file (`remove_derived`);
+  an entry written while its photo was being purged is removed at once, as a thumbnail is.
+- **Not kept**: a photo no picture can be made of (a missing original, a file that does not
+  decode) is passed over in memory and tried again the next time the server starts.
+
+The proposal (`LibraryFaces::proposal`) takes the faces found and the decisions about the photos
+looked at so far: a decision about a photo in the trash or not reached yet is not "unmatched".
+
+## In `serve`
+
+`crates/fotela/src/faces.rs`. One thread, `faces`, neither the writer thread nor a job of the
+administrator's desk, with a read-only connection to the index of its own
+(`Viewer::reader`): it writes nothing but entries under `derived/`, and never the journal or the
+index.
+
+- **The check** runs on that thread once the server answers (about 0.8 s; a second after start
+  with a release build). Until it ends, a model counts as available when its files are there.
+  SFace failing it turns faces off for the server and is tried again 10 minutes later; there being
+  no helper at all is not.
+- **The work**: each round reads which libraries have faces on and with which model (a model this
+  build does not know is not used), lists their photos again when the index changed (SQLite's
+  `data_version`, looked at every 2 s, or at once when an operation was recorded through the
+  routes), and looks at up to 4 photos of each library in turn. Each photo waits until nobody has
+  asked the server anything for 300 ms, for 2 s at most, so the page's requests come first and a
+  client that keeps asking cannot stop the work.
+- **The proposal** of a library is made again on that thread when its faces or decisions changed:
+  300 ms after an operation or once every photo has been looked at, else every 5 s, and never
+  sooner than twice (four times while photos are being looked at) as long as the last one took.
+  What the routes read is published whole per library (`Published`: progress, the proposal, the
+  boxes found and the suggestion of each face), so a request never waits for the worker.
+- **Failures**: a photo the helper fails on twice is passed over until the server starts again;
+  five photos in a row turn faces off for the server ("faces: off: …" on the standard error) and
+  the helper is checked again 10 minutes later. Nothing of this reaches the writer. An error
+  reading the index or `derived/` is printed and the round tried again a minute later.
+- **Memory**: the helper is ended after a minute with nothing to ask it, and started again when
+  there is (about 0.1 s).
+- **Another model** (`faces.model`): the library's photos are looked at again under the new
+  version, and the decisions land on what it finds (`attach`: the box that overlaps a recorded one
+  enough, else "unmatched"); the entries of the old version stay until `fotela faces clear`.
+
+## The routes
+
+The contract the page was built from is `openspec/changes/face-clustering/api.md`; the app
+contract ([app contract](../reference/app-contract.md)) lists them for other clients.
+
+| Route | Needs | What |
+| --- | --- | --- |
+| `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, `running`) and `counts` of the latest proposal |
+| `GET /api/v1/libraries/{slug}/people` | reader | The named people, the most faces first, then by name; `cover` is their largest assigned face on a photo not in the trash; `more: false` |
+| `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions by person (the most similar first, `limit` faces in all), groups (largest first, 24 faces each at most, with `size`, at most `limit` groups) and the unmatched decisions. A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once |
+| `GET /api/v1/libraries/{slug}/assets?person=` and `…/assets/ids?person=` | reader | A person's photos, as `?album=` |
+| `GET /api/v1/assets/{asset_id}` | reader or shown | `faces` when the library has them on and the caller is not answered through an album grant: each face found, assigned (a decision), suggested (the latest proposal) or unknown; ignored faces and faces under the proposal's score are left out; an assignment that lands on no face found is shown at its recorded box |
+| `GET /t/{asset_id}/face?box=x,y,w,h&size=160` | reader | A square JPEG of the face cut from the 1440 thumbnail, half again as large as the box, `size` 96 to 320; cached as `/t/` is |
+| `POST /api/admin/libraries/{slug}/faces` | administrator | `{"enabled"?, "model"?}`: records `faces.model` and `faces.enable` where they change, through the writer; a model that cannot be used, or turning faces on with one, is 400 with a sentence; answers as `GET …/faces` |
+
+An account an album is only shown to gets 404 from every face route, as `Reader` routes answer
+it, and no `faces` in the detail. The ops route refuses `faces.enable` and `faces.model` (400) as
+it refuses `asset.purge`. Person and face decisions are ordinary operations through `/ops`; a new
+person and their first face are two requests, `person.create` then `face.assign`.
+
+## `fotela faces`
+
+`fotela faces status|detect|clear --library <slug> [--json]` (`crates/fotela/src/faces_cli.rs`),
+only while no server runs. `status` checks the helper and says whether faces are on, the model,
+its version, and how many photos are kept under it (`looked_at` of `total`; a photo no picture can
+be made of is not counted). `detect` looks at every photo not looked at yet under the library's
+model, whether or not faces are on, with the count on the terminal, and reports `looked_at`,
+`faces`, `unreadable`, `failed`, `done` and `total`; exit 2 when the helper or the model cannot be
+used. `clear` removes the entries of every model version of the library
+(`DerivedStore::remove_derived_kinds`); names and answers are in the journal and stay.
 
 ## Where the files are
 
@@ -189,6 +291,21 @@ report NOT TESTED.
   similarity fit (against a numpy Umeyama reference) and the warp, all on synthetic input; and
   `tests/cli.rs`, which runs the program on usage errors, a missing detector, a missing EdgeFace
   file (only `--model edgeface` fails) and bad input; `serve` is exercised by `fotela-media`'s.
+- `crates/fotela-core/src/faces/`: the entry layout read back and anything else read as missing,
+  boxes to 1/10000 clipped to the picture, the detail's faces (assigned, suggested, unknown;
+  ignored and weak ones left out), the face cut-out; `tests/face_detection.rs`: a purge removes
+  every model's entry of a photo, and, with the real helper, the known photographs looked at once
+  and read back, one assignment suggesting the same person's other photograph, and a small face
+  looked at again from the original.
+- `crates/fotela/tests/faces.rs`, on the real binary: an account an album is only shown to gets 404
+  from every face route and no `faces`; a reader cannot change faces and only an administrator
+  turns them on, the ops route refusing the two operations; no helper makes every model
+  unavailable with a reason, and turning faces on is refused; with the real helper, faces found in
+  the background after the administrator turns them on, one answer suggesting the same person on
+  another photo, the answer leaving the queue at once, `?person=`, the people list and a cover's
+  crop, the trash, another model (EdgeFace) with the answers landing on its faces, and faces
+  turned off; and `fotela faces` status, detect (twice: kept) and clear. `accounts.rs` holds the
+  routes to the table.
 - `crates/fotela-media/src/faces.rs`: reading and refusing answers, a missing helper, a picture
   too large, and stand-in helpers (Unix) that check the request they are sent, fail, hang, answer
   for another version, refuse one picture and answer the next (one start), or crash and hang and
@@ -204,7 +321,9 @@ tests; without the variable a model that does not pass prints NOT TESTED.
 ```sh
 cargo build --release
 scripts/fetch-face-models.sh target/release        # or scripts/convert-edgeface.sh target/release
-FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test -p fotela-media faces
+FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test --workspace
 ```
 
+Without `FOTELA_FACES_DIR` the tests use the debug build's helper beside the test programs when
+its models are there, about ten times slower (the real-binary tests take about a minute).
 `FOTELA_FACES_DIR` must be an absolute path, because test programs run from their crate's folder.

@@ -196,7 +196,7 @@ impl From<FaceBox> for [u16; 4] {
 /// One face: its asset and where it is in it, `{"asset": ..., "box": [x, y, w, h]}`.
 /// A face is named this way, never by a model's identifier, so that decisions
 /// outlive the model that found the face.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FaceRef {
     pub asset: String,
     #[serde(rename = "box")]

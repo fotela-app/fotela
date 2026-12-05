@@ -11,6 +11,8 @@ mod backup_cli;
 mod console;
 mod devices;
 mod embedded;
+mod faces;
+mod faces_cli;
 mod interface;
 mod interim;
 mod libraries;
@@ -132,6 +134,12 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
+    /// The faces found on a library's photos: how far finding them has come, finding the rest,
+    /// and removing what was found. Only while no server runs; the server finds them by itself.
+    Faces {
+        #[command(subcommand)]
+        command: faces_cli::FacesCommand,
+    },
     /// Put assets in a library's trash, or list and empty it. Nothing is
     /// removed from disk until `trash empty --apply`.
     Trash {
@@ -192,7 +200,7 @@ enum Command {
     /// it runs: it repairs at start what any writing command would, and every
     /// other command, verify and status included, refuses to start; stop it
     /// with Ctrl-C first. It writes the journal (what a person decides in the
-    /// page), thumbnails under derived/, what it imports from watched folders
+    /// page), thumbnails and face data under derived/, what it imports from watched folders
     /// and from uploads, the accounts and devices, and lock state; with
     /// --empty-trash, or when an administrator asks on the page, what emptying
     /// the trash removes; and, where a backup is set up, the backup folder
@@ -1078,6 +1086,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             });
         }
         Command::Backup { command } => return backup_cli::run(command, json, cli.data.clone()),
+        Command::Faces { command } => return faces_cli::run(command, json, cli.data.clone()),
         Command::Trash { command } => match command {
             TrashCommand::Add { assets, library } => {
                 let inst = Instance::open(&data()?, env()?)?;

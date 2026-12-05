@@ -1063,6 +1063,49 @@ impl DerivedStore for PlainStore {
         }
         failed.map_or(Ok(removed), Err)
     }
+
+    fn remove_derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<u32> {
+        let root = self.derived_root.join(self.slug(lib)?.as_str());
+        // The folders of `dir` that are folders themselves: a symbolic link is
+        // never followed, and anything else is left where it is.
+        let folders = |dir: &Path| -> Result<Vec<PathBuf>> {
+            let entries = match fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(e) => return Err(io_err(dir)(e)),
+            };
+            let mut out = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(io_err(dir))?;
+                if entry.file_type().map_err(io_err(dir))?.is_dir() {
+                    out.push(entry.path());
+                }
+            }
+            Ok(out)
+        };
+        let mut removed = 0;
+        for kind in folders(&root)? {
+            if !kind
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(prefix))
+            {
+                continue;
+            }
+            for shard in folders(&kind)? {
+                for entry in fs::read_dir(&shard).map_err(io_err(&shard))? {
+                    let entry = entry.map_err(io_err(&shard))?;
+                    if entry.file_type().map_err(io_err(&shard))?.is_file() && remove_optional(&entry.path())? {
+                        removed += 1;
+                    }
+                }
+                // Left when something other than an entry is in it.
+                let _ = fs::remove_dir(&shard);
+            }
+            let _ = fs::remove_dir(&kind);
+        }
+        Ok(removed)
+    }
 }
 
 #[cfg(test)]
@@ -1139,6 +1182,54 @@ mod tests {
         assert_eq!(store.remove_derived(&empty, &hash).unwrap(), 0, "no derived folder gives 0");
     }
 
+    #[test]
+    fn removing_the_kinds_of_a_prefix_takes_their_entries_and_leaves_other_kinds_and_libraries() {
+        use crate::DerivedStore;
+        let dir = tempfile::tempdir().unwrap();
+        let store = PlainStore::open(dir.path()).unwrap();
+        let mut libs = Vec::new();
+        for (n, slug) in [(1, "one"), (2, "two")] {
+            let doc = LibraryDoc {
+                v: 1,
+                library_id: LibraryId::from_u128(n),
+                slug: Slug::parse(slug).unwrap(),
+                name: slug.into(),
+                created_at: Timestamp::from_unix_seconds(0),
+                external_root: None,
+            };
+            store.create_library(&doc).unwrap();
+            libs.push(doc.library_id);
+        }
+        let hashes: Vec<ContentHash> = [b"a", b"b"]
+            .iter()
+            .map(|b| ContentHash::from_bytes(blake3::hash(*b).as_bytes()))
+            .collect();
+        for lib in &libs {
+            for hash in &hashes {
+                for kind in ["faces-sface-00000000", "faces-edgeface-00000000", "thumb256-v1"] {
+                    store.put_derived(lib, kind, hash, b"x").unwrap();
+                }
+            }
+        }
+        assert_eq!(store.remove_derived_kinds(&libs[0], "faces-").unwrap(), 4);
+        assert!(!dir.path().join("derived/one/faces-sface-00000000").exists());
+        for hash in &hashes {
+            assert_eq!(store.get_derived(&libs[0], "faces-sface-00000000", hash).unwrap(), None);
+            assert!(store.get_derived(&libs[0], "thumb256-v1", hash).unwrap().is_some());
+            assert!(
+                store
+                    .get_derived(&libs[1], "faces-edgeface-00000000", hash)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert_eq!(
+            store.remove_derived_kinds(&libs[0], "faces-").unwrap(),
+            0,
+            "nothing left to remove"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn removing_derived_entries_never_goes_through_a_symbolic_link() {
@@ -1162,6 +1253,9 @@ mod tests {
         fs::create_dir_all(&kind).unwrap();
         std::os::unix::fs::symlink(&outside, kind.join(&hash.as_str()[..2])).unwrap();
         assert_eq!(store.remove_derived(&doc.library_id, &hash).unwrap(), 0);
+        assert!(outside.join(hash.as_str()).exists());
+        std::os::unix::fs::symlink(&outside, dir.path().join("derived/one/faces-linked")).unwrap();
+        assert_eq!(store.remove_derived_kinds(&doc.library_id, "").unwrap(), 0);
         assert!(outside.join(hash.as_str()).exists());
     }
 

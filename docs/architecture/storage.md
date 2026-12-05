@@ -1,7 +1,7 @@
 ---
 title: The storage layer
 status: current
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 applies_to: [crates/fotela-store/src/]
 ---
 
@@ -138,7 +138,7 @@ The storage layer writes segment headers itself (the format is in §5.4 and defi
 
 **The sidecars of an external library go under fotela's own `meta/`. Nothing is written into the user's folder.**
 
-**DerivedStore.** Thumbnails go through a third trait, `DerivedStore`: `put_derived`, `get_derived` and `remove_derived`, addressed by a library, a `kind` and the content hash of the blob they come from. It is a cache: nothing in it is flushed, and everything can be deleted and is made again on demand. `PlainStore` keeps it under `derived/` in the cache folder (§29.3).
+**DerivedStore.** Thumbnails and the faces found on a photo go through a third trait, `DerivedStore`: `put_derived`, `get_derived` and `remove_derived` (every kind of one hash, for a purge), addressed by a library, a `kind` and the content hash of the blob they come from, and `remove_derived_kinds` (every entry of the kinds whose name starts with a prefix, `faces-` for `fotela faces clear`; a symbolic link is never followed). It is a cache: nothing in it is flushed, and everything can be deleted and is made again on demand. `PlainStore` keeps it under `derived/` in the cache folder (§29.3).
 
 ---
 

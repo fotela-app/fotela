@@ -253,4 +253,8 @@ pub trait DerivedStore: Send + Sync {
     /// Remove the entry of `of` under every kind of `lib`, and say how many
     /// were removed. Entries already gone are not an error.
     fn remove_derived(&self, lib: &LibraryId, of: &ContentHash) -> Result<u32>;
+    /// Remove every entry of `lib` under each kind whose name starts with
+    /// `prefix` (`faces-` takes the faces of every model version), and the
+    /// kinds' folders, and say how many entries were removed.
+    fn remove_derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<u32>;
 }

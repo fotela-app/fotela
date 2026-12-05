@@ -363,6 +363,7 @@ fn walk(cli: &Cli, server: &Server, people: &People) -> Vec<Seen> {
             .replace("{month}", "2020-01")
             .replace("{asset_id}", &asset)
             .replace("{album_id}", WALK_ALBUM)
+            .replace("{person_id}", GHOST)
             .replace("{edge}", "256")
             .replace("{account_id}", &people.ben.id)
             .replace("{device_id}", GHOST)
@@ -1092,6 +1093,10 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /albums/{slug} nothing from page body empty",
         "GET /albums/{slug}/{album_id} nothing from page body empty",
         "GET /albums/{slug}/{album_id}/{asset_id} nothing from page body empty",
+        "GET /people/{slug} nothing from page body empty",
+        "GET /people/{slug}/{person_id} nothing from page body empty",
+        "GET /people/{slug}/{person_id}/{asset_id} nothing from page body empty",
+        "GET /faces/{slug} nothing from page body empty",
         "GET /no-date/{slug} nothing from page body empty",
         "GET /no-date/{slug}/{asset_id} nothing from page body empty",
         "GET /trash/{slug} nothing from page body empty",
@@ -1110,6 +1115,7 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /api/v1/libraries session from page body empty",
         "GET /api/time-zones session from page body empty",
         "GET /t/{asset_id}/{edge} reader or shown from page body empty",
+        "GET /t/{asset_id}/face reader from page body empty",
         "GET /o/{asset_id} reader or shown from page body empty",
         "GET /api/v1/assets/{asset_id}/jpeg reader or shown from page body empty",
         "GET /api/libraries/{slug}/time-zone reader from page body empty",
@@ -1127,6 +1133,7 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/admin/watch/remove administrator from page body json",
         "POST /api/admin/libraries administrator from page body json",
         "POST /api/admin/libraries/{slug}/scan administrator from page body json",
+        "POST /api/admin/libraries/{slug}/faces administrator from page body json",
         "POST /api/admin/verify administrator from page body json",
         "POST /api/admin/listen administrator from page body json",
         "POST /api/admin/listen/confirm administrator from page body json",
@@ -1153,6 +1160,9 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /api/v1/libraries/{slug}/assets/ids reader from page body empty",
         "GET /api/v1/libraries/{slug}/albums reader from page body empty",
         "GET /api/v1/libraries/{slug}/tags reader from page body empty",
+        "GET /api/v1/libraries/{slug}/faces reader from page body empty",
+        "GET /api/v1/libraries/{slug}/faces/queue reader from page body empty",
+        "GET /api/v1/libraries/{slug}/people reader from page body empty",
         "GET /api/v1/assets/{asset_id} reader or shown from page body empty",
         "GET /api/v1/shared session from page body empty",
         "GET /api/v1/people session from page body empty",
@@ -1271,6 +1281,7 @@ fn route_paths(cli: &Cli, asset: &str, account_id: &str) -> Vec<(String, String,
                 .replace("{month}", "2020-01")
                 .replace("{asset_id}", asset)
                 .replace("{album_id}", WALK_ALBUM)
+                .replace("{person_id}", GHOST)
                 .replace("{edge}", "256")
                 .replace("{account_id}", account_id)
                 .replace("{device_id}", GHOST)

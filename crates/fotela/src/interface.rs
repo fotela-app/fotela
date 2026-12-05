@@ -154,6 +154,7 @@ pub(crate) async fn month(
 pub(crate) struct CollectionQuery {
     album: Option<String>,
     tag: Option<String>,
+    person: Option<String>,
     favorite: Option<String>,
     undated: Option<String>,
     after: Option<String>,
@@ -170,14 +171,22 @@ impl CollectionQuery {
         };
         let favorite = flag("favorite", &self.favorite)?;
         let undated = flag("undated", &self.undated)?;
-        let given = [self.album.is_some(), self.tag.is_some(), favorite, undated];
+        let given = [
+            self.album.is_some(),
+            self.tag.is_some(),
+            self.person.is_some(),
+            favorite,
+            undated,
+        ];
         if given.iter().filter(|g| **g).count() != 1 {
-            return Err(bad("give exactly one of album, tag, favorite=1, undated=1"));
+            return Err(bad("give exactly one of album, tag, person, favorite=1, undated=1"));
         }
         Ok(if let Some(album) = &self.album {
             Collection::Album(album.clone())
         } else if let Some(tag) = &self.tag {
             Collection::Tag(tag.clone())
+        } else if let Some(person) = &self.person {
+            Collection::Person(person.clone())
         } else if favorite {
             Collection::Favorite
         } else {
@@ -186,7 +195,7 @@ impl CollectionQuery {
     }
 }
 
-/// `GET /api/v1/libraries/{slug}/assets?album=&tag=&favorite=&undated=&after=&limit=`: a page of one collection.
+/// `GET /api/v1/libraries/{slug}/assets?album=&tag=&person=&favorite=&undated=&after=&limit=`: a page of one collection.
 pub(crate) async fn collection(
     State(app): State<Arc<App>>,
     Path(slug): Path<String>,
@@ -197,7 +206,7 @@ pub(crate) async fn collection(
         v.collection(&slug, &which, q.after.as_deref(), q.limit.unwrap_or(200))
     })
     .await?;
-    let page = page.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album".into()))?;
+    let page = page.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album or person".into()))?;
     let mut body = serde_json::json!({ "items": page.items, "more": page.next.is_some() });
     if let Some(next) = page.next {
         body["next"] = next.into();
@@ -213,7 +222,7 @@ pub(crate) async fn collection_ids(
 ) -> Result<Response, Failure> {
     let which = q.which()?;
     let ids = blocking(&app, move |v| v.collection_ids(&slug, &which)).await?;
-    let ids = ids.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album".into()))?;
+    let ids = ids.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album or person".into()))?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({ "ids": ids }))).into_response())
 }
 
@@ -405,6 +414,7 @@ pub(crate) async fn asset(
     access: Option<Extension<Access>>,
     identity: Option<Extension<Identity>>,
 ) -> Result<Response, Failure> {
+    let through_album = matches!(access, Some(Extension(Access::Shown)));
     let detail = match (access, identity) {
         (Some(Extension(Access::Shown)), Some(Extension(Identity::Account(account)))) => {
             let account_id = account.account_id.to_string();
@@ -413,7 +423,16 @@ pub(crate) async fn asset(
         _ => blocking(&app, move |v| v.asset(&asset_id)).await?,
     };
     let detail = detail.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such asset".into()))?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(detail)).into_response())
+    let mut body = serde_json::to_value(&detail).expect("a detail serialises");
+    // Faces are the library's: never for an account the asset is only shown to.
+    if !through_album {
+        let asset_id = detail.id.clone();
+        let faces_of = app.clone();
+        if let Some(faces) = blocking(&app, move |v| crate::faces::of_asset(&faces_of, v, &asset_id)).await? {
+            body["faces"] = faces;
+        }
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }
 
 #[derive(Deserialize)]

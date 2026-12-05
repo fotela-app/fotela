@@ -1,8 +1,8 @@
 ---
 title: The app contract
 status: current
-last_reviewed: 2026-12-04
-applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
+last_reviewed: 2026-12-05
+applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 
 # The app contract
@@ -44,7 +44,7 @@ A client follows four rules:
 
 ```json
 { "versions": [1], "limits": { "timeline": 500, "changes": 500 },
-  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg"] }
+  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces"] }
 ```
 
 It does not give the software version, the libraries or the accounts. A feature word appears
@@ -52,7 +52,8 @@ when its routes exist, and words are only added. `months` is the month routes; `
 the albums, tags, favourites, collections and `/batch`; `sharing` the albums shown outside their
 library (`/api/v1/shared`, `/api/v1/people`, `/api/v1/albums/…`, and the operations
 `album.share`, `album.grant`, `album.revoke`); `archive` an album as a ZIP; `jpeg` the JPEG
-copy.
+copy; `faces` people and faces (the face routes below, `person=`, the asset's `faces`, and
+`/t/{asset_id}/face`).
 
 **TLS.** `serve` does no TLS. A reverse proxy in front of it does. Use Caddy or Tailscale serve
 for phones; both forward the upload `104`. nginx turns the `104` into a final answer, so Apple's
@@ -230,10 +231,13 @@ How: [uploads](../architecture/uploads.md).
 | `GET /api/v1/libraries/{slug}/timeline?undated=1&after=&limit=` | reader | A page of items, newest first. Dated and undated assets are two separate timelines |
 | `GET /api/v1/libraries/{slug}/months` | reader | `{"months": [{"month": "YYYY-MM", "count"}]}`, newest first; the counts add up to `dated` |
 | `GET /api/v1/libraries/{slug}/months/{month}?after=&limit=` | reader | A page of one month, `{month}` written `YYYY-MM`. A bad month is 400; an empty month is an empty page |
-| `GET /api/v1/libraries/{slug}/assets?<filter>&after=&limit=` | reader | A page of one collection. The filter is exactly one of `album=<id>`, `tag=<name>`, `favorite=1`, `undated=1`. Order: dated by capture time, newest first, then undated |
+| `GET /api/v1/libraries/{slug}/assets?<filter>&after=&limit=` | reader | A page of one collection. The filter is exactly one of `album=<id>`, `tag=<name>`, `person=<person_id>`, `favorite=1`, `undated=1`. `person` lists the assets with a face assigned to that person; a merged person's id lists the person it was merged into. Order: dated by capture time, newest first, then undated |
 | `GET /api/v1/libraries/{slug}/assets/ids?<filter>` | reader | `{"ids": [...]}`, every id of the collection, for "select all" |
 | `GET /api/v1/libraries/{slug}/albums` | reader | `{"albums": [{"album_id", "title", "count", "cover"?, "shared", "people", "changed"?}]}` |
 | `GET /api/v1/libraries/{slug}/tags` | reader | `{"tags": [{"name", "count"}]}` |
+| `GET /api/v1/libraries/{slug}/faces` | reader | `{"enabled", "model", "models": [{"name", "available", "personal_use_only"?, "reason"?}], "progress": {"done", "total", "running"}, "counts": {"people", "suggestions", "groups", "unmatched"}}`: whether faces are on, the model chosen, and how far finding them has come |
+| `GET /api/v1/libraries/{slug}/people` | reader | `{"people": [{"person_id", "name", "faces", "cover"?}], "more": false}`, the most faces first; `cover` is a face, `{"asset", "box"}` |
+| `GET /api/v1/libraries/{slug}/faces/queue?limit=` | reader | `{"suggestions": [{"person_id", "name", "faces": [{"asset", "box", "similarity"}]}], "groups": [{"group_id", "faces", "size"}], "unmatched": [{"person_id", "verdict", "asset", "box"}], "more"}`: the questions to ask a person next |
 | `GET /api/v1/libraries/{slug}/trash?after=&limit=` | reader | A page of items, each with `trashed_at` and `kept_until` |
 | `GET /api/v1/assets/{asset_id}` | reader or shown | One asset in full (below) |
 | `GET /api/v1/shared` | session | `{"albums": [{"album_id", "title", "count", "cover"?}]}`: the albums of any library that are shown to this account. Empty for an administrator, and when the server has no accounts |
@@ -255,7 +259,13 @@ and `favorite`. `thumb: false` means no thumbnail can be made of this type: do n
 `content_hash`, `name`), and when known `captured_offset_min`, `width`, `height`,
 `orientation`, `gps` (`lat`, `lon`), `camera_make`, `camera_model`, `title`, `description`,
 `trashed_at` and `copy` (a full-size JPEG copy can be made, see below). An asset that was merged
-into another answers as the one it was merged into.
+into another answers as the one it was merged into. When its library has faces on, and the
+account is not one the asset is only shown to, it has `faces`: `[{"box", "person_id"?, "name"?,
+"state"}]`, `state` being `assigned`, `suggested` or `unknown`.
+
+**A face** is `{"asset", "box": [x, y, w, h]}`, the box in whole units of 1/10000 of the picture
+as shown upright, as in the journal. A face route answers 404 to an account the library's
+albums are only shown to.
 
 **Pictures and bytes.**
 
@@ -264,6 +274,7 @@ into another answers as the one it was merged into.
 | `GET /t/{asset_id}/{edge}?v=<version>` | reader or shown | A JPEG thumbnail; `{edge}` is the long edge in pixels, 256 or 1440 (any other number is 404). With `v` equal to the item's `version` it is cached as immutable; without it, `no-cache` with an `ETag`. `?trash=1` asks for an asset in the trash, and only such an asset |
 | `GET /o/{asset_id}[?role=live_video]` | reader or shown | The original bytes, as stored. One byte range (`bytes=a-b`, `a-`, `-n`); `ETag` is the content hash; `private, no-cache` |
 | `GET /api/v1/assets/{asset_id}/jpeg` | reader or shown | A full-size upright JPEG copy of a HEIC or DNG, made on request and never stored. 404 when `copy` is absent |
+| `GET /t/{asset_id}/face?box=x,y,w,h&size=&v=` | reader | A square JPEG of one face, cut from the 1440 thumbnail with a margin; `size` 96 to 320 (160 when left out). Cached as `/t/` is |
 
 `version` changes when the original, its orientation or the way thumbnails are made changes,
 and never otherwise. An address with the current `version` can be kept forever.
@@ -302,7 +313,10 @@ How: [the version 1 interface](../architecture/app-interface.md) §31.1 to §31.
   100,000 records; an `op_id` older than that would be recorded again.
 - The operations and their `args` are in the journal table of
   [the on-disk format](on-disk-format.md). `/ops` takes every one of them except `asset.purge`,
-  which is refused (400): purging is done only on the server.
+  which is refused (400): purging is done only on the server; and `faces.enable` and
+  `faces.model`, also refused (400): an administrator turns faces on and chooses the model, with
+  `POST /api/admin/libraries/{slug}/faces`. A new person and their first face are two requests,
+  `person.create` then `face.assign`.
 - `/ops` refuses an operation that names an asset the library does not have. `/batch` takes one
   list operation (`tag.add`, `tag.remove`, `favorite.set`, `album.add`, `album.remove`,
   `asset.trash`, `asset.restore`) on up to 1,000 assets, leaves out the missing ones, and names

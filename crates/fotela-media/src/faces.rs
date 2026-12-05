@@ -672,6 +672,17 @@ impl FaceEngine {
         Ok(described.vectors)
     }
 
+    /// Ends the helper while there is nothing to ask it, to give its memory
+    /// back; the next request starts it again.
+    pub fn rest(&self) {
+        self.session().running = None;
+    }
+
+    /// Whether the helper is running.
+    pub fn awake(&self) -> bool {
+        self.session().running.is_some()
+    }
+
     fn offered(&self, model: FaceModel) -> Result<&str, String> {
         self.version(model)
             .ok_or_else(|| format!("{} is not offered: it is missing or did not pass its check", model.name()))

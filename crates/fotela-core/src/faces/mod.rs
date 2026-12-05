@@ -16,15 +16,20 @@ mod cluster;
 mod found;
 mod library;
 mod propose;
+mod shown;
 mod suggest;
 mod vectors;
 
 pub use attach::{Attached, attach};
 pub use found::{Found, PhotoFaces, found_in, kind};
-pub use library::{DESCRIBE_SIDE, LibraryFaces, Looked};
+pub use library::{DESCRIBE_SIDE, LibraryFaces, Looked, candidates};
 pub use propose::propose;
+pub use shown::{AssetFaces, FaceState, Person, ShownFace, face_jpeg, shown_faces};
 
-use fotela_index::FaceDecisions;
+/// The helper and its models, for those above this crate.
+pub use fotela_index::{FaceDecision, FaceDecisions, FaceSettings, Verdict};
+pub use fotela_media::faces::{DIR_ENV, FaceEngine, FaceHelper, FaceModel, helper_in};
+
 use fotela_protocol::journal::FaceRef;
 
 /// One face a detector found, and its vector from the recognition model.
