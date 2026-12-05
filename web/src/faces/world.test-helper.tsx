@@ -80,7 +80,17 @@ function served(world: World) {
       const duplicate = world.ops.some((one) => one.op_id === body.op_id);
       if (!duplicate) {
         world.ops.push(body);
-        const args = body.args as { person_id: string; name: string; into: string };
+        const args = body.args as { person_id: string; name: string; into: string; faces: { asset: string; box: number[] }[]; value: boolean };
+        // What the asset's faces say after a decision.
+        for (const one of body.op.startsWith("face.") ? args.faces : []) {
+          const named = world.people.find((person) => person.person_id === args.person_id)?.name ?? "";
+          world.assetFaces[one.asset] = (world.assetFaces[one.asset] ?? []).flatMap((was) => {
+            if (was.box.join(",") !== one.box.join(",")) return [was];
+            if (body.op === "face.assign") return [{ box: was.box, state: "assigned", person_id: args.person_id, name: named }];
+            if (body.op === "face.reject" || body.op === "face.clear") return [{ box: was.box, state: "unknown" }];
+            return body.op === "face.ignore" && args.value ? [] : [was];
+          });
+        }
         if (body.op === "person.create") world.people.push({ person_id: args.person_id, name: args.name, faces: 0 });
         if (body.op === "person.rename") world.people = world.people.map((one) => (one.person_id === args.person_id ? { ...one, name: args.name } : one));
         if (body.op === "person.merge" || body.op === "person.delete") world.people = world.people.filter((one) => one.person_id !== args.person_id);
