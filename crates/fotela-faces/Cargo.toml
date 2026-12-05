@@ -3,10 +3,10 @@ name = "fotela-faces"
 description = "Finds faces in a picture and describes each one as a vector, for fotela. Runs as its own process."
 version.workspace = true
 edition.workspace = true
-# Above the workspace's 1.89: tract 0.23 needs 1.91. tract 0.22.1 builds on
-# 1.89 but ran SFace and EdgeFace 3.3 times slower, and its EdgeFace plan with
-# a symbolic batch gave wrong vectors (cosine 0.70 to onnxruntime), 2026-12-05.
-rust-version = "1.91"
+# The workspace's 1.91 is tract 0.23's. tract 0.22.1 builds on 1.89 but ran
+# SFace and EdgeFace 3.3 times slower, and its EdgeFace plan with a symbolic
+# batch gave wrong vectors (cosine 0.70 to onnxruntime), 2026-12-05.
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

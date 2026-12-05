@@ -93,9 +93,9 @@ Differences from the v0.1 candidates:
 This document cites no function signature of any third-party library; when one is used, that
 library's documentation at the time is what counts.
 
-Toolchain: Rust stable (1.100 during development), the 2024 edition, at least 1.89 (it uses the
-standard library's file locks); the face helper `fotela-faces` needs 1.91, because `tract` 0.23
-does (0.22.1 builds on 1.89 but ran the recognition models 3.3 times slower, and gave wrong
+Toolchain: Rust stable (1.100 during development), the 2024 edition, at least 1.91: the
+standard library's file locks need 1.89, and the face helper `fotela-faces` 1.91, because `tract`
+0.23 does (0.22.1 builds on 1.89 but ran the recognition models 3.3 times slower, and gave wrong
 EdgeFace vectors with a symbolic batch). The CI configuration is in `.github/workflows/ci.yml`: a
 matrix of three platforms (Linux x86_64, macOS, Windows) runs the format check, clippy and all
 tests, and another job runs `cargo deny check`. It runs on every pull request and on every push to
