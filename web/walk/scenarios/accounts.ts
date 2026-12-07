@@ -3,6 +3,7 @@ import { common } from "../../src/i18n/en/common.ts";
 import { accounts as words } from "../../src/i18n/en/accounts.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
+import { LOGGED_OUT } from "../browser.ts";
 import type { Report } from "../report.ts";
 import {
   browse,
@@ -103,13 +104,7 @@ export async function accounts(report: Report, ctx: Ctx): Promise<void> {
             if ((await ben.get("/api/v1/libraries")).status !== 401) throw new Error("Ben's other session is still good after his account was disabled");
 
             admin.expectClean(designed);
-            member.expectClean([
-              ...designed,
-              { path: /^\/api\/v1\/libraries$/, status: 401 },
-              { path: /^\/api\/v1\/shared$/, status: 401 },
-              { path: /^\/api\/v1\/libraries\/[^/]+\/timeline$/, status: 401 },
-              { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
-            ]);
+            member.expectClean([...designed, ...LOGGED_OUT]);
           } finally {
             await server.stop();
           }

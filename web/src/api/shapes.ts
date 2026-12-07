@@ -175,8 +175,68 @@ export const ids = object({ ids: list(str) });
 export const batched = object({ op_id: str, "seq?": num, duplicate: bool, left_out: list(str) });
 export type Batched = Infer<typeof batched>;
 
+// ---- faces (OpenSpec `face-clustering`) ----------------------------------------
+
+/** A face: its photo, and its box [x, y, w, h] in 1/10000 of the photo as shown upright. */
+export const face = object({ asset: str, box: list(num) });
+export type Face = Infer<typeof face>;
+
+/**
+ * How many people are named, and how many questions each list holds, whole (the queue cuts its lists at `limit`): the
+ * same in `GET …/faces` and in the queue, made from the latest proposal less what was decided since. `skipped` counts
+ * the questions about skipped faces, suggestions and groups together.
+ */
+export const faceCounts = object({ people: num, suggestions: num, groups: num, few: num, skipped: num, unmatched: num });
+export type FaceCounts = Infer<typeof faceCounts>;
+
+/** `GET …/faces`: whether the library finds faces, with which model, how far it has got, and what waits for an answer. */
+export const facesState = object({
+  enabled: bool,
+  model: str,
+  models: list(object({ name: str, available: bool, "personal_use_only?": bool, "reason?": str })),
+  progress: object({ done: num, total: num, running: bool }),
+  counts: faceCounts,
+});
+export type FacesState = Infer<typeof facesState>;
+
+/** A named person of a library; `cover` is missing when no face is left. */
+export const namedPerson = object({ person_id: str, name: str, faces: num, "cover?": face });
+export type NamedPerson = Infer<typeof namedPerson>;
+export const namedPeople = object({ people: list(namedPerson), more: bool });
+
+const faceGroup = object({ group_id: str, faces: list(face), size: num });
+
+/** A face suggested for a person, and the faces near-identical to it that the same answer answers. */
+const suggestedFace = object({ asset: str, box: list(num), similarity: num, alike: list(face) });
+
+/** One person's suggested faces, the most similar first. */
+const personSuggested = object({ person_id: str, name: str, faces: list(suggestedFace) });
+
+/**
+ * `GET …/faces/queue`: what to ask next. A group lists at most 24 of its `size` faces; `few` are the groups of a few
+ * photos; `skipped` the questions about faces skipped (`face.skip`), asked apart. `counts` are of the whole lists,
+ * `more` says one was cut. `current` is false while the server has not yet made its questions again from every answer
+ * recorded.
+ */
+export const faceQueue = object({
+  suggestions: list(personSuggested),
+  groups: list(faceGroup),
+  few: list(faceGroup),
+  skipped: object({ suggestions: list(personSuggested), groups: list(faceGroup) }),
+  unmatched: list(object({ person_id: str, verdict: str, asset: str, box: list(num) })),
+  counts: faceCounts,
+  more: bool,
+  current: bool,
+});
+export type FaceQueue = Infer<typeof faceQueue>;
+
+/** A face on the asset detail: `state` is "assigned", "suggested" or "unknown"; an unknown face names nobody. */
+export const assetFace = object({ box: list(num), state: str, "person_id?": str, "name?": str });
+export type AssetFace = Infer<typeof assetFace>;
+
 export const asset = object({
   ...assetItemFields,
+  "faces?": list(assetFace),
   sort_ts: num,
   imported_at: str,
   favorite: bool,

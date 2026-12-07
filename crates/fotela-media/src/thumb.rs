@@ -81,7 +81,26 @@ pub struct Stored {
 /// frame taken by the video decoder, already upright: neither the sidecar's
 /// orientation nor anything else turns it again.
 pub fn thumbnail<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_edge: u32) -> Result<Thumbnail, ThumbError> {
-    let (picture, orientation, provisional) = if mime.starts_with("video/") {
+    let (picture, orientation, provisional) = decode_any(reader, mime, stored)?;
+    Ok(Thumbnail {
+        jpeg: finish(picture, orientation, max_edge)?,
+        provisional,
+    })
+}
+
+/// The pixels [`thumbnail`] encodes, before they are encoded: the picture
+/// decoded the same way, upright, its longer edge at most `max_edge`, on
+/// white where it was transparent. For looking for faces.
+pub fn upright<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_edge: u32) -> Result<RgbImage, ThumbError> {
+    let (picture, orientation, _) = decode_any(reader, mime, stored)?;
+    Ok(shown(picture.image, orientation, max_edge))
+}
+
+/// Decode with the decoder for `mime`, and say which EXIF orientation is
+/// still to be applied (see [`thumbnail`]) and whether the result is
+/// provisional.
+fn decode_any<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored) -> Result<(Picture, Option<u32>, bool), ThumbError> {
+    Ok(if mime.starts_with("video/") {
         (crate::video::frame(reader, stored.duration_ms)?, None, false)
     } else if mime == HEIC {
         let (picture, provisional) = crate::heif::decode(reader, stored.size)?;
@@ -92,10 +111,6 @@ pub fn thumbnail<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_e
         (crate::raw::develop(reader)?, stored.orientation, false)
     } else {
         (decode_built_in(reader, mime)?, stored.orientation, false)
-    };
-    Ok(Thumbnail {
-        jpeg: finish(picture, orientation, max_edge)?,
-        provisional,
     })
 }
 
@@ -145,6 +160,20 @@ pub(crate) struct Picture {
 /// Scale, turn, flatten and encode: everything after decoding.
 pub(crate) fn finish(picture: Picture, orientation: Option<u32>, max_edge: u32) -> Result<Vec<u8>, ThumbError> {
     let Picture { image, profile } = picture;
+    let rgb = shown(image, orientation, max_edge);
+    let mut out = Vec::new();
+    let quality = if max_edge.max(1) <= 512 { 78 } else { 85 };
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+    if let Some(profile) = profile {
+        // A profile that cannot be attached is left out; the thumbnail is still made.
+        let _ = encoder.set_icc_profile(profile);
+    }
+    encoder.encode_image(&rgb).map_err(|e| ThumbError::Decode(e.to_string()))?;
+    Ok(out)
+}
+
+/// Scale to `max_edge`, turn by `orientation`, flatten: the picture as shown.
+fn shown(image: DynamicImage, orientation: Option<u32>, max_edge: u32) -> RgbImage {
     let max_edge = max_edge.max(1);
     let mut small = if image.width().max(image.height()) > max_edge {
         image.thumbnail(max_edge, max_edge)
@@ -157,17 +186,7 @@ pub(crate) fn finish(picture: Picture, orientation: Option<u32>, max_edge: u32) 
     {
         small.apply_orientation(o);
     }
-
-    let rgb = flatten(small);
-    let mut out = Vec::new();
-    let quality = if max_edge <= 512 { 78 } else { 85 };
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
-    if let Some(profile) = profile {
-        // A profile that cannot be attached is left out; the thumbnail is still made.
-        let _ = encoder.set_icc_profile(profile);
-    }
-    encoder.encode_image(&rgb).map_err(|e| ThumbError::Decode(e.to_string()))?;
-    Ok(out)
+    flatten(small)
 }
 
 /// Decode `reader` as `format` within `limits`, keeping the profile.
@@ -269,6 +288,29 @@ mod tests {
             let thumb = decode(&thumbnail(Cursor::new(bytes), mime, Stored::default(), 100).unwrap().jpeg);
             assert_eq!((thumb.width(), thumb.height()), (100, 50), "{mime}");
             assert!(is_red(thumb.get_pixel(10, 25)) && is_blue(thumb.get_pixel(90, 25)), "{mime}");
+        }
+    }
+
+    #[test]
+    fn upright_gives_the_pixels_a_thumbnail_is_made_of_turned_the_same_way() {
+        let bytes = encode(&two_halves(), ImageFormat::Png);
+        for orientation in [1, 3, 6, 8] {
+            let pixels = upright(Cursor::new(bytes.clone()), "image/png", turned(orientation), 100).unwrap();
+            let thumb = decode(
+                &thumbnail(Cursor::new(bytes.clone()), "image/png", turned(orientation), 100)
+                    .unwrap()
+                    .jpeg,
+            );
+            assert_eq!(pixels.dimensions(), thumb.dimensions(), "{orientation}");
+            // Orientation 6 turns the picture clockwise: the left half, red, ends on top.
+            let (top_left, far) = (
+                pixels.get_pixel(5, 5),
+                pixels.get_pixel(pixels.width() - 5, pixels.height() - 5),
+            );
+            let expected_red_first = matches!(orientation, 1 | 6);
+            assert_eq!(is_red(top_left), expected_red_first, "{orientation}");
+            assert_eq!(is_blue(far), expected_red_first, "{orientation}");
+            assert_eq!(is_red(thumb.get_pixel(5, 5)), expected_red_first, "{orientation}");
         }
     }
 

@@ -69,8 +69,13 @@ allow = ["ISC"]
 multiple-versions = "warn"
 # LGPL code never goes into the fotela executable (plan D16): rawler may be a
 # direct dependency of fotela-raw and of nothing else. fotela-raw has no
-# library target, so nothing can link it in turn.
-deny = [{ crate = "rawler", wrappers = ["fotela-raw"] }]
+# library target, so nothing can link it in turn. Likewise the neural-network
+# runtime runs only in the face helper, so that a crash or a memory spike in a
+# model cannot take `serve` down (crates/fotela-faces).
+deny = [
+    { crate = "rawler", wrappers = ["fotela-raw"] },
+    { crate = "tract-onnx", wrappers = ["fotela-faces"] },
+]
 
 [sources]
 unknown-registry = "deny"

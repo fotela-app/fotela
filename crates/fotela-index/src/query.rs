@@ -1,6 +1,7 @@
 //! Read-only queries for showing a library. Nothing here writes.
 
 use crate::{IndexError, Result};
+use fotela_protocol::journal::{FaceBox, FaceRef};
 use fotela_protocol::{ContentHash, LibraryId, Locator, sidecar::role};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -603,6 +604,9 @@ pub enum Collection {
     Tag(String),
     Favorite,
     Undated,
+    /// A `person_id`: the photos with a face assigned to that person. A
+    /// merged person's id stands for the person it was merged into.
+    Person(String),
 }
 
 /// Position of one asset in a collection; the next page starts after it.
@@ -656,6 +660,11 @@ fn filter_of(which: &Collection) -> (&'static str, String) {
         ),
         Collection::Favorite => ("a.favorite = 1", String::new()),
         Collection::Undated => ("1", String::new()),
+        Collection::Person(id) => (
+            "a.asset_id IN (SELECT asset_id FROM face_decision WHERE verdict = 'assign'
+                            AND person_id = coalesce((SELECT to_id FROM person_alias WHERE from_id = ?4), ?4))",
+            id.clone(),
+        ),
     }
 }
 
@@ -748,6 +757,38 @@ pub fn collection_ids(conn: &Connection, lib: &LibraryId, which: &Collection) ->
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         out.extend(ids);
+    }
+    Ok(out)
+}
+
+/// Whether the library has this person, or had one by that id that was merged into one it has.
+pub fn has_person(conn: &Connection, lib: &LibraryId, person_id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM person WHERE library_id = ?2
+               AND person_id = coalesce((SELECT to_id FROM person_alias WHERE from_id = ?1), ?1)",
+        )?
+        .exists(params![person_id, lib.as_str()])?)
+}
+
+/// Each person's largest assigned face on an asset not in the trash, by
+/// person id; a person with no such face is not listed.
+pub fn person_covers(conn: &Connection, lib: &LibraryId) -> Result<Vec<(String, FaceRef)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT d.person_id, d.asset_id, d.x, d.y, d.w, d.h
+         FROM face_decision d JOIN asset a ON a.asset_id = d.asset_id
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND d.verdict = 'assign'
+         ORDER BY d.person_id, d.w * d.h DESC, d.asset_id, d.x, d.y",
+    )?;
+    let mut rows = stmt.query([lib.as_str()])?;
+    let mut out: Vec<(String, FaceRef)> = Vec::new();
+    while let Some(r) = rows.next()? {
+        let person: String = r.get(0)?;
+        if out.last().is_some_and(|(p, _)| *p == person) {
+            continue;
+        }
+        let face = face_ref(r.get(1)?, [r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?])?;
+        out.push((person, face));
     }
     Ok(out)
 }
@@ -957,6 +998,226 @@ pub fn tags(conn: &Connection, lib: &LibraryId) -> Result<Vec<TagCount>> {
     Ok(rows)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonRow {
+    pub person_id: String,
+    pub name: String,
+    /// Faces assigned to the person on assets not in the trash.
+    pub faces: u64,
+}
+
+/// The library's people, by name case-folded (Rust `to_lowercase`), then person_id.
+pub fn persons(conn: &Connection, lib: &LibraryId) -> Result<Vec<PersonRow>> {
+    let mut found = conn
+        .prepare_cached(
+            "SELECT p.person_id, p.name,
+                    (SELECT count(*) FROM face_decision d JOIN asset a USING (asset_id)
+                     WHERE d.person_id = p.person_id AND d.verdict = 'assign' AND a.trashed_at IS NULL)
+             FROM person p WHERE p.library_id = ?1",
+        )?
+        .query_map([lib.as_str()], |r| {
+            Ok(PersonRow {
+                person_id: r.get(0)?,
+                name: r.get(1)?,
+                faces: r.get::<_, i64>(2)? as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    found.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.person_id.cmp(&b.person_id))
+    });
+    Ok(found)
+}
+
+/// What a person decided about a face (`face.assign`, `face.reject`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// The face is this person.
+    Assign,
+    /// The face is not this person.
+    Reject,
+}
+
+impl Verdict {
+    /// As `face_decision.verdict` holds it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Verdict::Assign => "assign",
+            Verdict::Reject => "reject",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceDecision {
+    pub face: FaceRef,
+    pub person_id: String,
+    pub verdict: Verdict,
+}
+
+/// The decisions about faces and the faces not to be named, each in (asset,
+/// box, person) order: what clustering must keep to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FaceDecisions {
+    pub decisions: Vec<FaceDecision>,
+    /// `face.ignore`: not a face, or a stranger.
+    pub ignored: Vec<FaceRef>,
+    /// `face.skip`: asked about, and left for later.
+    pub skipped: Vec<FaceRef>,
+}
+
+fn face_ref(asset: String, [x, y, w, h]: [i64; 4]) -> Result<FaceRef> {
+    let part = |v: i64| u16::try_from(v).ok();
+    let face_box = match (part(x), part(y), part(w), part(h)) {
+        (Some(x), Some(y), Some(w), Some(h)) => FaceBox::new(x, y, w, h),
+        _ => None,
+    };
+    let face_box = face_box.ok_or_else(|| IndexError::Other(format!("a face of {asset} has the box [{x}, {y}, {w}, {h}]")))?;
+    Ok(FaceRef { asset, face_box })
+}
+
+/// The rows of `face_decision`, `face_ignored` and `face_skipped` that `filter`, a condition on
+/// `asset_id` with the parameters `args`, lets through.
+fn face_rows(conn: &Connection, filter: &str, args: &[&dyn rusqlite::ToSql], into: &mut FaceDecisions) -> Result<()> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT asset_id, x, y, w, h, person_id, verdict FROM face_decision WHERE {filter}
+         ORDER BY asset_id, x, y, w, h, person_id"
+    ))?;
+    let mut rows = stmt.query(args)?;
+    while let Some(r) = rows.next()? {
+        let text: String = r.get(6)?;
+        let Some(verdict) = [Verdict::Assign, Verdict::Reject].into_iter().find(|v| v.as_str() == text) else {
+            return Err(IndexError::Other(format!("a face decision has the verdict {text:?}")));
+        };
+        into.decisions.push(FaceDecision {
+            face: face_ref(r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])?,
+            person_id: r.get(5)?,
+            verdict,
+        });
+    }
+    for (table, into) in [("face_ignored", &mut into.ignored), ("face_skipped", &mut into.skipped)] {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT asset_id, x, y, w, h FROM {table} WHERE {filter} ORDER BY asset_id, x, y, w, h"
+        ))?;
+        let mut rows = stmt.query(args)?;
+        while let Some(r) = rows.next()? {
+            into.push(face_ref(r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])?);
+        }
+    }
+    Ok(())
+}
+
+/// Every decision about a face, every ignored face and every skipped face of the library, on
+/// assets in the trash too.
+pub fn face_decisions(conn: &Connection, lib: &LibraryId) -> Result<FaceDecisions> {
+    let mut out = FaceDecisions::default();
+    face_rows(
+        conn,
+        "asset_id IN (SELECT asset_id FROM asset WHERE library_id = ?1)",
+        &[&lib.as_str()],
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+/// The decisions about faces and the ignored faces of the given assets of the
+/// library, by asset id. A merged asset's old id answers for the asset it was
+/// merged into; an id that is no asset of the library adds nothing.
+pub fn face_decisions_on(conn: &Connection, lib: &LibraryId, asset_ids: &[String]) -> Result<FaceDecisions> {
+    let mut ids = std::collections::BTreeSet::new();
+    for id in asset_ids {
+        ids.insert(crate::resolve_alias(conn, lib, id)?);
+    }
+    let mut out = FaceDecisions::default();
+    for id in &ids {
+        face_rows(
+            conn,
+            "asset_id = ?1 AND asset_id IN (SELECT asset_id FROM asset WHERE library_id = ?2)",
+            &[id, &lib.as_str()],
+            &mut out,
+        )?;
+    }
+    Ok(out)
+}
+
+/// A library's face settings, as its last records left them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FaceSettings {
+    /// The face switch (`faces.enable`): off until a record switches it on.
+    pub enabled: bool,
+    /// The face model (`faces.model`) as the record wrote it, which may be
+    /// one this build does not know; `None` until a record names one, which
+    /// means the default model.
+    pub model: Option<String>,
+}
+
+/// The library's face settings; a library that does not exist has the defaults.
+pub fn face_settings(conn: &Connection, lib: &LibraryId) -> Result<FaceSettings> {
+    Ok(conn
+        .prepare_cached("SELECT faces, face_model FROM library WHERE library_id = ?1")?
+        .query_row([lib.as_str()], |r| {
+            Ok(FaceSettings {
+                enabled: r.get::<_, i64>(0)? == 1,
+                model: r.get(1)?,
+            })
+        })
+        .optional()?
+        .unwrap_or_default())
+}
+
+/// A photo faces are looked for on: an asset of the library that is not in
+/// the trash whose primary file is an image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceCandidate {
+    pub asset_id: String,
+    pub content_hash: ContentHash,
+    /// The EXIF orientation the photo is turned by.
+    pub orientation: Option<u32>,
+    /// Its width and height in pixels as stored, before `orientation` turns it; `None` when either
+    /// is not known.
+    pub size: Option<(u32, u32)>,
+    /// When it was taken (UTC milliseconds); `None` when that is not known.
+    pub captured: Option<i64>,
+}
+
+/// The library's photos faces are looked for on, the newest first.
+pub fn face_candidates(conn: &Connection, lib: &LibraryId) -> Result<Vec<FaceCandidate>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.asset_id, b.content_hash, a.orientation,
+                CASE WHEN a.captured_local IS NULL THEN NULL ELSE a.sort_ts END, a.width, a.height
+         FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND b.mime LIKE 'image/%'
+         ORDER BY a.sort_ts DESC, a.asset_id",
+    )?;
+    let rows = stmt
+        .query_map(params![lib.as_str(), role::PRIMARY], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let side = |v: Option<i64>| v.and_then(|v| u32::try_from(v).ok()).filter(|&v| v > 0);
+    rows.into_iter()
+        .map(|(asset_id, hash, orientation, captured, width, height)| {
+            Ok(FaceCandidate {
+                content_hash: ContentHash::parse(&hash).map_err(|e| IndexError::Other(e.to_string()))?,
+                asset_id,
+                orientation: orientation.and_then(|o| u32::try_from(o).ok()),
+                size: side(width).zip(side(height)),
+                captured,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1108,6 +1369,52 @@ mod tests {
                 assert_eq!(collection_walk(&ix, &which, page), expected, "{which:?} page size {page}");
             }
         }
+    }
+
+    #[test]
+    fn a_person_lists_the_assets_with_a_face_assigned_to_them_and_a_merged_id_lists_the_survivors() {
+        let ix = fixture();
+        let c = ix.conn();
+        for person in ["MUM", "OLD"] {
+            c.execute(
+                "INSERT INTO person (person_id, library_id, name, changed_at, changed_by) VALUES (?1, ?2, ?1, 't', 'a')",
+                params![person, lib().as_str()],
+            )
+            .unwrap();
+        }
+        let face = |asset: &str, x: i64, w: i64, person: &str, verdict: &str| {
+            c.execute(
+                "INSERT INTO face_decision (asset_id, x, y, w, h, person_id, verdict) VALUES (?1, ?2, 0, ?3, ?3, ?4, ?5)",
+                params![asset, x, w, person, verdict],
+            )
+            .unwrap();
+        };
+        face("D1", 0, 1000, "MUM", "assign");
+        face("U2", 0, 3000, "MUM", "assign");
+        face("T3", 0, 1000, "MUM", "reject");
+        // In the trash: not listed, and not the cover though it is the largest.
+        face("GONE", 0, 5000, "MUM", "assign");
+        face("T4", 0, 2000, "OLD", "assign");
+        let mum = Collection::Person("MUM".into());
+        assert_eq!(collection_ids(c, &lib(), &mum).unwrap(), ["D1", "U2"]);
+        let covers = person_covers(c, &lib()).unwrap();
+        let shown: Vec<(&str, &str)> = covers.iter().map(|(p, f)| (p.as_str(), f.asset.as_str())).collect();
+        assert_eq!(shown, [("MUM", "U2"), ("OLD", "T4")]);
+
+        // OLD is merged into MUM: its id now stands for MUM.
+        c.execute("DELETE FROM face_decision WHERE person_id = 'OLD'", []).unwrap();
+        c.execute("DELETE FROM person WHERE person_id = 'OLD'", []).unwrap();
+        c.execute("INSERT INTO person_alias (from_id, to_id) VALUES ('OLD', 'MUM')", [])
+            .unwrap();
+        let old = Collection::Person("OLD".into());
+        assert!(has_person(c, &lib(), "OLD").unwrap());
+        assert_eq!(collection_ids(c, &lib(), &old).unwrap(), ["D1", "U2"]);
+        assert!(!has_person(c, &lib(), "NOBODY").unwrap());
+        assert!(
+            collection_ids(c, &lib(), &Collection::Person("NOBODY".into()))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

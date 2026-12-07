@@ -1,7 +1,7 @@
 ---
 title: Three walkthroughs
 status: current
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 applies_to: [crates/fotela-core/src/]
 ---
 

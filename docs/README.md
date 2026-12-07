@@ -1,7 +1,7 @@
 ---
 title: The docs index
 status: current
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-05
 applies_to: [docs/]
 ---
 
@@ -32,6 +32,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [heic.md](architecture/heic.md): HEIC decoding by a bundled separate program, and colour profiles (§17).
 - [dng.md](architecture/dng.md): DNG thumbnails by `fotela-raw`, and its tone curve (§18).
 - [video.md](architecture/video.md): video thumbnails by a decode-only ffmpeg (§19).
+- [faces.md](architecture/faces.md): finding and describing faces with `fotela-faces`, its models and their licences, the check before a model is used, the faces kept under `derived/`, the background worker in `serve`, the face routes and `fotela faces`.
 - [takeout-and-time-zones.md](architecture/takeout-and-time-zones.md): filling metadata from Google Takeout, and fixing time zones (§20).
 - [reextract.md](architecture/reextract.md): rewriting sidecars from an older extractor, and picture sizes (§21).
 - [merge-and-live-photos.md](architecture/merge-and-live-photos.md): merging a picture and its video into one asset (§23).

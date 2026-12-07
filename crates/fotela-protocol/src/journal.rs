@@ -133,8 +133,79 @@ impl Record {
     }
 }
 
-/// The operations implemented in P0. Asset and album ids are kept as plain
-/// strings: replay must tolerate references to things that no longer exist.
+/// The most faces one record may name: as many as the assets of one batch.
+pub const MAX_FACES: usize = 1000;
+
+/// The longest name a person may have, in characters, once trimmed.
+pub const MAX_PERSON_NAME: usize = 200;
+
+/// The longest name of a face model, in characters.
+pub const MAX_FACE_MODEL: usize = 32;
+
+/// Whether `model` may name a face model: 1 to [`MAX_FACE_MODEL`] of `[a-z0-9-]`.
+pub fn valid_face_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= MAX_FACE_MODEL
+        && model
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+/// Whether `id` may name an album or a person: 1 to 64 of `[A-Za-z0-9_-]`.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+/// Where a face is in its asset: a rectangle from the top left corner, in
+/// units of 1/10000 of the asset's displayed width and height (after
+/// orientation). Written `[x, y, w, h]`. Every value of this type has at
+/// least one unit of width and height and lies inside the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "[u16; 4]", into = "[u16; 4]")]
+pub struct FaceBox {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+}
+
+impl FaceBox {
+    /// The picture's width and height in a box's units.
+    pub const FULL: u16 = 10_000;
+
+    /// `None` unless the box has some width and height and lies inside the picture.
+    pub fn new(x: u16, y: u16, w: u16, h: u16) -> Option<Self> {
+        let inside = |at: u16, len: u16| len >= 1 && u32::from(at) + u32::from(len) <= u32::from(Self::FULL);
+        (inside(x, w) && inside(y, h)).then_some(Self { x, y, w, h })
+    }
+}
+
+impl TryFrom<[u16; 4]> for FaceBox {
+    type Error = String;
+    fn try_from([x, y, w, h]: [u16; 4]) -> Result<Self, String> {
+        Self::new(x, y, w, h).ok_or_else(|| format!("the face box [{x}, {y}, {w}, {h}] has no size or is not inside the picture"))
+    }
+}
+
+impl From<FaceBox> for [u16; 4] {
+    fn from(b: FaceBox) -> Self {
+        [b.x, b.y, b.w, b.h]
+    }
+}
+
+/// One face: its asset and where it is in it, `{"asset": ..., "box": [x, y, w, h]}`.
+/// A face is named this way, never by a model's identifier, so that decisions
+/// outlive the model that found the face.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FaceRef {
+    pub asset: String,
+    #[serde(rename = "box")]
+    pub face_box: FaceBox,
+}
+
+/// The journal's operations: those of P0 and the ones marked as added
+/// later. Asset, album and person ids are kept as plain strings: replay must
+/// tolerate references to things that no longer exist.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
     TagAdd {
@@ -206,6 +277,65 @@ pub enum Op {
         asset: String,
         content_hashes: Vec<ContentHash>,
     },
+    /// Names a new person of the library. Added in face-clustering (2026-12),
+    /// with the nine below.
+    PersonCreate {
+        person_id: String,
+        name: String,
+    },
+    PersonRename {
+        person_id: String,
+        name: String,
+    },
+    /// Moves every decision about `person_id` to `into`. The old id then
+    /// stands for `into`.
+    PersonMerge {
+        person_id: String,
+        into: String,
+    },
+    /// Forgets a person and every decision about them.
+    PersonDelete {
+        person_id: String,
+    },
+    /// These faces are this person. A face is one person's at most.
+    FaceAssign {
+        person_id: String,
+        faces: Vec<FaceRef>,
+    },
+    /// These faces are not this person.
+    FaceReject {
+        person_id: String,
+        faces: Vec<FaceRef>,
+    },
+    /// Takes back an assignment or a rejection of these faces for this person.
+    FaceClear {
+        person_id: String,
+        faces: Vec<FaceRef>,
+    },
+    /// These faces are not to be named (not a face, or a stranger); `value`
+    /// false takes that back.
+    FaceIgnore {
+        faces: Vec<FaceRef>,
+        value: bool,
+    },
+    /// These faces were asked about, and the person chose to come back to
+    /// them later; `value` false takes that back. A later assignment,
+    /// rejection or ignoring of a face ends its skip. Added in face-clustering
+    /// (2026-12-07), after the ten above.
+    FaceSkip {
+        faces: Vec<FaceRef>,
+        value: bool,
+    },
+    /// The library's face switch.
+    FacesEnable {
+        value: bool,
+    },
+    /// The library's face model, kept as written: a later build may know
+    /// more models than `sface` and `edgeface`, so what a value means is
+    /// decided where it is used.
+    FacesModel {
+        model: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -269,13 +399,45 @@ struct Purge {
     #[serde(default)]
     content_hashes: Vec<ContentHash>,
 }
+#[derive(Deserialize)]
+struct PersonName {
+    person_id: String,
+    name: String,
+}
+#[derive(Deserialize)]
+struct PersonOnly {
+    person_id: String,
+}
+#[derive(Deserialize)]
+struct PersonInto {
+    person_id: String,
+    into: String,
+}
+#[derive(Deserialize)]
+struct PersonFaces {
+    person_id: String,
+    faces: Vec<FaceRef>,
+}
+#[derive(Deserialize)]
+struct FacesValue {
+    faces: Vec<FaceRef>,
+    value: bool,
+}
+#[derive(Deserialize)]
+struct ValueOnly {
+    value: bool,
+}
+#[derive(Deserialize)]
+struct ModelOnly {
+    model: String,
+}
 
 impl Op {
     pub fn parse(op: &str, args: &Value) -> Result<Option<Self>, FormatError> {
         fn de<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, FormatError> {
             Ok(T::deserialize(args)?)
         }
-        Ok(Some(match op {
+        let parsed = match op {
             "tag.add" => {
                 let a: AssetsTag = de(args)?;
                 Op::TagAdd {
@@ -379,8 +541,128 @@ impl Op {
                     content_hashes: a.content_hashes,
                 }
             }
+            "person.create" => {
+                let a: PersonName = de(args)?;
+                Op::PersonCreate {
+                    person_id: a.person_id,
+                    name: a.name,
+                }
+            }
+            "person.rename" => {
+                let a: PersonName = de(args)?;
+                Op::PersonRename {
+                    person_id: a.person_id,
+                    name: a.name,
+                }
+            }
+            "person.merge" => {
+                let a: PersonInto = de(args)?;
+                Op::PersonMerge {
+                    person_id: a.person_id,
+                    into: a.into,
+                }
+            }
+            "person.delete" => Op::PersonDelete {
+                person_id: de::<PersonOnly>(args)?.person_id,
+            },
+            "face.assign" => {
+                let a: PersonFaces = de(args)?;
+                Op::FaceAssign {
+                    person_id: a.person_id,
+                    faces: a.faces,
+                }
+            }
+            "face.reject" => {
+                let a: PersonFaces = de(args)?;
+                Op::FaceReject {
+                    person_id: a.person_id,
+                    faces: a.faces,
+                }
+            }
+            "face.clear" => {
+                let a: PersonFaces = de(args)?;
+                Op::FaceClear {
+                    person_id: a.person_id,
+                    faces: a.faces,
+                }
+            }
+            "face.ignore" => {
+                let a: FacesValue = de(args)?;
+                Op::FaceIgnore {
+                    faces: a.faces,
+                    value: a.value,
+                }
+            }
+            "face.skip" => {
+                let a: FacesValue = de(args)?;
+                Op::FaceSkip {
+                    faces: a.faces,
+                    value: a.value,
+                }
+            }
+            "faces.enable" => Op::FacesEnable {
+                value: de::<ValueOnly>(args)?.value,
+            },
+            "faces.model" => Op::FacesModel {
+                model: de::<ModelOnly>(args)?.model,
+            },
             _ => return Ok(None),
-        }))
+        };
+        match parsed.malformed() {
+            Some(why) => Err(FormatError::Invalid(why)),
+            None => Ok(Some(parsed)),
+        }
+    }
+
+    /// Why the operation can be neither recorded nor applied, for the people
+    /// and faces operations, whose arguments are checked when they are read:
+    /// an id that is not 1 to 64 of `[A-Za-z0-9_-]`, a name that is blank or
+    /// longer than [`MAX_PERSON_NAME`] characters once trimmed, no faces or
+    /// more than [`MAX_FACES`], or a face model that is not 1 to
+    /// [`MAX_FACE_MODEL`] of `[a-z0-9-]`. (A face's box is checked by its type.) `None`
+    /// for the operations of P0 and `share-albums`, which are checked where
+    /// they are applied, as they always were.
+    pub fn malformed(&self) -> Option<String> {
+        let id = |id: &str| (!valid_id(id)).then(|| format!("{id:?} is not 1 to 64 characters of [A-Za-z0-9_-]"));
+        let name = |name: &str| {
+            let n = name.trim().chars().count();
+            (n == 0 || n > MAX_PERSON_NAME).then(|| format!("a person's name must be 1 to {MAX_PERSON_NAME} characters"))
+        };
+        let faces = |faces: &[FaceRef]| {
+            (faces.is_empty() || faces.len() > MAX_FACES)
+                .then(|| format!("{} faces; an operation names 1 to {MAX_FACES}", faces.len()))
+        };
+        match self {
+            Op::PersonCreate { person_id, name: n } | Op::PersonRename { person_id, name: n } => {
+                id(person_id).or_else(|| name(n))
+            }
+            Op::PersonMerge { person_id, into } => id(person_id).or_else(|| id(into)),
+            Op::PersonDelete { person_id } => id(person_id),
+            Op::FaceAssign { person_id, faces: f }
+            | Op::FaceReject { person_id, faces: f }
+            | Op::FaceClear { person_id, faces: f } => id(person_id).or_else(|| faces(f)),
+            Op::FaceIgnore { faces: f, .. } | Op::FaceSkip { faces: f, .. } => faces(f),
+            Op::FacesModel { model } => {
+                (!valid_face_model(model)).then(|| format!("{model:?} is not 1 to {MAX_FACE_MODEL} characters of [a-z0-9-]"))
+            }
+            Op::FacesEnable { .. }
+            | Op::TagAdd { .. }
+            | Op::TagRemove { .. }
+            | Op::FavoriteSet { .. }
+            | Op::AlbumCreate { .. }
+            | Op::AlbumRename { .. }
+            | Op::AlbumDelete { .. }
+            | Op::AlbumAdd { .. }
+            | Op::AlbumRemove { .. }
+            | Op::AlbumShare { .. }
+            | Op::AlbumGrant { .. }
+            | Op::AlbumRevoke { .. }
+            | Op::FieldSet { .. }
+            | Op::FieldClear { .. }
+            | Op::AssetTrash { .. }
+            | Op::AssetRestore { .. }
+            | Op::AssetPurge { .. } => None,
+        }
     }
 
     pub fn name(&self) -> &'static str {
@@ -401,6 +683,17 @@ impl Op {
             Op::AssetTrash { .. } => "asset.trash",
             Op::AssetRestore { .. } => "asset.restore",
             Op::AssetPurge { .. } => "asset.purge",
+            Op::PersonCreate { .. } => "person.create",
+            Op::PersonRename { .. } => "person.rename",
+            Op::PersonMerge { .. } => "person.merge",
+            Op::PersonDelete { .. } => "person.delete",
+            Op::FaceAssign { .. } => "face.assign",
+            Op::FaceReject { .. } => "face.reject",
+            Op::FaceClear { .. } => "face.clear",
+            Op::FaceIgnore { .. } => "face.ignore",
+            Op::FaceSkip { .. } => "face.skip",
+            Op::FacesEnable { .. } => "faces.enable",
+            Op::FacesModel { .. } => "faces.model",
         }
     }
 
@@ -426,6 +719,17 @@ impl Op {
             Op::FieldClear { asset, name } => json!({"asset": asset, "name": name}),
             Op::AssetTrash { assets } | Op::AssetRestore { assets } => json!({"assets": assets}),
             Op::AssetPurge { asset, content_hashes } => json!({"asset": asset, "content_hashes": content_hashes}),
+            Op::PersonCreate { person_id, name } | Op::PersonRename { person_id, name } => {
+                json!({"person_id": person_id, "name": name})
+            }
+            Op::PersonMerge { person_id, into } => json!({"person_id": person_id, "into": into}),
+            Op::PersonDelete { person_id } => json!({"person_id": person_id}),
+            Op::FaceAssign { person_id, faces } | Op::FaceReject { person_id, faces } | Op::FaceClear { person_id, faces } => {
+                json!({"person_id": person_id, "faces": faces})
+            }
+            Op::FaceIgnore { faces, value } | Op::FaceSkip { faces, value } => json!({"faces": faces, "value": value}),
+            Op::FacesEnable { value } => json!({"value": value}),
+            Op::FacesModel { model } => json!({"model": model}),
         }
     }
 
@@ -442,12 +746,23 @@ impl Op {
             Op::FieldSet { asset, .. } | Op::FieldClear { asset, .. } | Op::AssetPurge { asset, .. } => {
                 vec![asset.as_str()]
             }
+            Op::FaceAssign { faces, .. }
+            | Op::FaceReject { faces, .. }
+            | Op::FaceClear { faces, .. }
+            | Op::FaceIgnore { faces, .. }
+            | Op::FaceSkip { faces, .. } => faces.iter().map(|f| f.asset.as_str()).collect(),
             Op::AlbumCreate { .. }
             | Op::AlbumRename { .. }
             | Op::AlbumDelete { .. }
             | Op::AlbumShare { .. }
             | Op::AlbumGrant { .. }
-            | Op::AlbumRevoke { .. } => Vec::new(),
+            | Op::AlbumRevoke { .. }
+            | Op::PersonCreate { .. }
+            | Op::PersonRename { .. }
+            | Op::PersonMerge { .. }
+            | Op::PersonDelete { .. }
+            | Op::FacesEnable { .. }
+            | Op::FacesModel { .. } => Vec::new(),
         }
     }
 }
@@ -566,8 +881,334 @@ mod tests {
                 asset: a().remove(0),
                 content_hashes: vec![ContentHash::from_bytes(&[1; 32])],
             },
+            Op::PersonCreate {
+                person_id: "P".into(),
+                name: "Anna".into(),
+            },
+            Op::PersonRename {
+                person_id: "P".into(),
+                name: "Anna B".into(),
+            },
+            Op::PersonMerge {
+                person_id: "P".into(),
+                into: "Q".into(),
+            },
+            Op::PersonDelete { person_id: "P".into() },
+            Op::FaceAssign {
+                person_id: "P".into(),
+                faces: face(),
+            },
+            Op::FaceReject {
+                person_id: "P".into(),
+                faces: face(),
+            },
+            Op::FaceClear {
+                person_id: "P".into(),
+                faces: face(),
+            },
+            Op::FaceIgnore {
+                faces: face(),
+                value: true,
+            },
+            Op::FaceSkip {
+                faces: face(),
+                value: false,
+            },
+            Op::FacesEnable { value: true },
+            Op::FacesModel {
+                model: "edgeface".into(),
+            },
         ];
         for op in ops {
+            assert_eq!(Op::parse(op.name(), &op.args()).unwrap(), Some(op));
+        }
+    }
+
+    fn face() -> Vec<FaceRef> {
+        vec![FaceRef {
+            asset: "01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+            face_box: FaceBox::new(1200, 800, 950, 1300).unwrap(),
+        }]
+    }
+
+    /// The ten operations as they are on disk. Changing a byte of these means
+    /// journals written since face-clustering no longer read back the same.
+    #[test]
+    fn the_people_and_faces_operations_are_written_byte_for_byte_as_pinned() {
+        let record = |seq: u64, op: &Op| Record {
+            v: 1,
+            seq,
+            ts: Timestamp::parse("2026-12-04T10:00:00Z").unwrap(),
+            actor: "user:01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+            op_id: "01JDXM00000000000000000000".into(),
+            op: op.name().into(),
+            args: op.args(),
+        };
+        let anna = || "01JDXR00000000000000000001".to_string();
+        let pinned = [
+            (
+                Op::PersonCreate {
+                    person_id: anna(),
+                    name: "Anna".into(),
+                },
+                r#"{"v":1,"seq":1,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"person.create","args":{"name":"Anna","person_id":"01JDXR00000000000000000001"}}"#,
+            ),
+            (
+                Op::PersonRename {
+                    person_id: anna(),
+                    name: "Zoë".into(),
+                },
+                r#"{"v":1,"seq":2,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"person.rename","args":{"name":"Zoë","person_id":"01JDXR00000000000000000001"}}"#,
+            ),
+            (
+                Op::PersonMerge {
+                    person_id: "01JDXR00000000000000000002".into(),
+                    into: anna(),
+                },
+                r#"{"v":1,"seq":3,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"person.merge","args":{"into":"01JDXR00000000000000000001","person_id":"01JDXR00000000000000000002"}}"#,
+            ),
+            (
+                Op::PersonDelete { person_id: anna() },
+                r#"{"v":1,"seq":4,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"person.delete","args":{"person_id":"01JDXR00000000000000000001"}}"#,
+            ),
+            (
+                Op::FaceAssign {
+                    person_id: anna(),
+                    faces: face(),
+                },
+                r#"{"v":1,"seq":5,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"face.assign","args":{"faces":[{"asset":"01JDXK3M8Q4T7W2N5R9B6C0FHZ","box":[1200,800,950,1300]}],"person_id":"01JDXR00000000000000000001"}}"#,
+            ),
+            (
+                Op::FaceReject {
+                    person_id: anna(),
+                    faces: face(),
+                },
+                r#"{"v":1,"seq":6,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"face.reject","args":{"faces":[{"asset":"01JDXK3M8Q4T7W2N5R9B6C0FHZ","box":[1200,800,950,1300]}],"person_id":"01JDXR00000000000000000001"}}"#,
+            ),
+            (
+                Op::FaceClear {
+                    person_id: anna(),
+                    faces: face(),
+                },
+                r#"{"v":1,"seq":7,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"face.clear","args":{"faces":[{"asset":"01JDXK3M8Q4T7W2N5R9B6C0FHZ","box":[1200,800,950,1300]}],"person_id":"01JDXR00000000000000000001"}}"#,
+            ),
+            (
+                Op::FaceIgnore {
+                    faces: face(),
+                    value: true,
+                },
+                r#"{"v":1,"seq":8,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"face.ignore","args":{"faces":[{"asset":"01JDXK3M8Q4T7W2N5R9B6C0FHZ","box":[1200,800,950,1300]}],"value":true}}"#,
+            ),
+            (
+                Op::FacesEnable { value: true },
+                r#"{"v":1,"seq":9,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"faces.enable","args":{"value":true}}"#,
+            ),
+            (
+                Op::FacesModel { model: "sface".into() },
+                r#"{"v":1,"seq":10,"ts":"2026-12-04T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"faces.model","args":{"model":"sface"}}"#,
+            ),
+        ];
+        for (n, (op, line)) in pinned.into_iter().enumerate() {
+            let r = record(n as u64 + 1, &op);
+            assert_eq!(String::from_utf8(r.to_line()).unwrap(), line);
+            assert_eq!(Record::parse(line.as_bytes()).unwrap().parsed_op().unwrap(), Some(op));
+        }
+    }
+
+    /// `face.skip` as it is on disk, added after the ten: changing a byte of
+    /// these means journals written since no longer read back the same.
+    #[test]
+    fn the_skip_operation_is_written_byte_for_byte_as_pinned() {
+        let record = |seq: u64, op: &Op| Record {
+            v: 1,
+            seq,
+            ts: Timestamp::parse("2026-12-07T10:00:00Z").unwrap(),
+            actor: "user:01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+            op_id: "01JDXM00000000000000000000".into(),
+            op: op.name().into(),
+            args: op.args(),
+        };
+        let pinned = [
+            (
+                Op::FaceSkip {
+                    faces: face(),
+                    value: true,
+                },
+                r#"{"v":1,"seq":11,"ts":"2026-12-07T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"face.skip","args":{"faces":[{"asset":"01JDXK3M8Q4T7W2N5R9B6C0FHZ","box":[1200,800,950,1300]}],"value":true}}"#,
+            ),
+            (
+                Op::FaceSkip {
+                    faces: face(),
+                    value: false,
+                },
+                r#"{"v":1,"seq":12,"ts":"2026-12-07T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"face.skip","args":{"faces":[{"asset":"01JDXK3M8Q4T7W2N5R9B6C0FHZ","box":[1200,800,950,1300]}],"value":false}}"#,
+            ),
+        ];
+        for (n, (op, line)) in pinned.into_iter().enumerate() {
+            let r = record(n as u64 + 11, &op);
+            assert_eq!(String::from_utf8(r.to_line()).unwrap(), line);
+            assert_eq!(Record::parse(line.as_bytes()).unwrap().parsed_op().unwrap(), Some(op));
+        }
+        // Like every faces operation, it names 1 to 1000 faces.
+        let none = json!({"faces": [], "value": true});
+        assert!(matches!(Op::parse("face.skip", &none), Err(FormatError::Invalid(_))));
+    }
+
+    #[test]
+    fn a_face_box_without_size_or_reaching_outside_the_picture_cannot_be_made() {
+        assert!(FaceBox::new(0, 0, 10_000, 10_000).is_some());
+        assert!(FaceBox::new(9_999, 9_999, 1, 1).is_some());
+        assert!(FaceBox::new(0, 0, 0, 10).is_none(), "no width");
+        assert!(FaceBox::new(0, 0, 10, 0).is_none(), "no height");
+        assert!(FaceBox::new(9_000, 0, 1_001, 10).is_none(), "past the right edge");
+        assert!(FaceBox::new(0, 9_999, 10, 2).is_none(), "past the bottom edge");
+        // 60000 + 15536 is 10000 in 16 bits.
+        assert!(FaceBox::new(60_000, 0, 15_536, 10).is_none());
+        assert!(FaceBox::new(0, 60_000, 10, 15_536).is_none());
+    }
+
+    #[test]
+    fn a_face_whose_box_is_not_four_whole_numbers_inside_the_picture_is_an_error() {
+        let assign = |face: Value| Op::parse("face.assign", &json!({"person_id": "P", "faces": [face]}));
+        let asset = "01JDXK3M8Q4T7W2N5R9B6C0FHZ";
+        assert!(assign(json!({"asset": asset, "box": [0, 0, 10, 10]})).unwrap().is_some());
+        for bad in [
+            json!([0, 0, 10]),
+            json!([0, 0, 10, 10, 10]),
+            json!([-1, 0, 10, 10]),
+            json!([0.5, 0, 10, 10]),
+            json!([0, 0, 0, 10]),
+            json!([9_000, 0, 2_000, 10]),
+            json!([60_000, 0, 15_536, 10]),
+            json!([0, 0, 70_000, 10]),
+            json!({"x": 0, "y": 0, "w": 10, "h": 10}),
+            json!(null),
+        ] {
+            assert!(assign(json!({"asset": asset, "box": bad})).is_err(), "{bad}");
+        }
+        assert!(assign(json!({"asset": asset})).is_err(), "no box");
+        assert!(assign(json!({"box": [0, 0, 10, 10]})).is_err(), "no asset");
+    }
+
+    #[test]
+    fn an_operation_naming_no_faces_or_more_than_a_thousand_is_an_error() {
+        let faces = |n: usize| {
+            json!(
+                (0..n)
+                    .map(|i| json!({"asset": format!("A{i}"), "box": [0, 0, 10, 10]}))
+                    .collect::<Vec<_>>()
+            )
+        };
+        for (name, args) in [
+            ("face.assign", json!({"person_id": "P"})),
+            ("face.reject", json!({"person_id": "P"})),
+            ("face.clear", json!({"person_id": "P"})),
+            ("face.ignore", json!({"value": true})),
+        ] {
+            let with = |n: usize| {
+                let mut args = args.clone();
+                args["faces"] = faces(n);
+                Op::parse(name, &args)
+            };
+            assert!(with(1).unwrap().is_some(), "{name}");
+            assert!(with(MAX_FACES).unwrap().is_some(), "{name}");
+            assert!(with(0).is_err(), "{name} with none");
+            assert!(with(MAX_FACES + 1).is_err(), "{name} with too many");
+        }
+    }
+
+    #[test]
+    fn a_person_name_that_is_blank_or_longer_than_two_hundred_characters_once_trimmed_is_an_error() {
+        for name in ["person.create", "person.rename"] {
+            let named = |n: &str| Op::parse(name, &json!({"person_id": "P", "name": n}));
+            assert!(named("Anna").unwrap().is_some());
+            assert!(named(&format!("  {}  ", "a".repeat(MAX_PERSON_NAME))).unwrap().is_some());
+            // Characters, not bytes: each of these is three bytes.
+            assert!(named(&"妈".repeat(MAX_PERSON_NAME)).unwrap().is_some());
+            assert!(named("").is_err(), "{name}");
+            assert!(named(" \t ").is_err(), "{name}");
+            assert!(named(&"a".repeat(MAX_PERSON_NAME + 1)).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_person_id_that_an_album_could_not_have_is_an_error() {
+        let face = json!([{"asset": "A", "box": [0, 0, 10, 10]}]);
+        let long = "a".repeat(65);
+        for bad in ["", "has space", "ä", long.as_str()] {
+            assert!(Op::parse("person.create", &json!({"person_id": bad, "name": "Anna"})).is_err());
+            assert!(Op::parse("person.rename", &json!({"person_id": bad, "name": "Anna"})).is_err());
+            assert!(Op::parse("person.delete", &json!({"person_id": bad})).is_err());
+            assert!(Op::parse("person.merge", &json!({"person_id": bad, "into": "Q"})).is_err());
+            assert!(Op::parse("person.merge", &json!({"person_id": "P", "into": bad})).is_err());
+            for name in ["face.assign", "face.reject", "face.clear"] {
+                assert!(Op::parse(name, &json!({"person_id": bad, "faces": face})).is_err());
+            }
+        }
+        assert!(
+            Op::parse("person.create", &json!({"person_id": "a".repeat(64), "name": "Anna"}))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_people_or_faces_operation_without_one_of_its_arguments_is_an_error() {
+        let faces = json!([{"asset": "A", "box": [0, 0, 10, 10]}]);
+        assert!(Op::parse("person.create", &json!({"person_id": "P"})).is_err());
+        assert!(Op::parse("person.create", &json!({"name": "Anna"})).is_err());
+        assert!(Op::parse("person.rename", &json!({"person_id": "P"})).is_err());
+        assert!(Op::parse("person.merge", &json!({"person_id": "P"})).is_err());
+        assert!(Op::parse("person.delete", &json!({})).is_err());
+        assert!(Op::parse("face.assign", &json!({"faces": faces})).is_err());
+        assert!(Op::parse("face.reject", &json!({"person_id": "P"})).is_err());
+        assert!(Op::parse("face.clear", &json!({"faces": faces})).is_err());
+        assert!(Op::parse("face.ignore", &json!({"faces": faces})).is_err());
+        assert!(Op::parse("faces.enable", &json!({})).is_err());
+        assert!(Op::parse("faces.enable", &json!({"value": "yes"})).is_err());
+        assert!(Op::parse("faces.model", &json!({})).is_err());
+        assert!(Op::parse("faces.model", &json!({"model": 3})).is_err());
+        assert!(Op::parse("faces.model", &json!({"model": null})).is_err());
+    }
+
+    #[test]
+    fn a_face_model_is_kept_as_written_when_it_is_one_to_thirty_two_of_lowercase_letters_digits_and_hyphens() {
+        let model = |m: &str| Op::parse("faces.model", &json!({"model": m}));
+        let longest = "a".repeat(MAX_FACE_MODEL);
+        for good in ["sface", "edgeface", "arcface-r100", "9", "-", longest.as_str()] {
+            assert_eq!(model(good).unwrap(), Some(Op::FacesModel { model: good.into() }), "{good}");
+        }
+        let too_long = "a".repeat(MAX_FACE_MODEL + 1);
+        for bad in [
+            "",
+            "SFace",
+            "edge_face",
+            "edge face",
+            " sface",
+            "sface\n",
+            "édgeface",
+            "ｓface",
+            too_long.as_str(),
+        ] {
+            assert!(model(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_operations_of_p0_and_share_albums_are_never_malformed_whatever_their_arguments() {
+        // They are checked where they are applied, as before face-clustering.
+        let odd = [
+            Op::AlbumCreate {
+                album_id: "has space".into(),
+                title: String::new(),
+            },
+            Op::TagAdd {
+                assets: Vec::new(),
+                tag: String::new(),
+            },
+        ];
+        for op in odd {
+            assert_eq!(op.malformed(), None);
             assert_eq!(Op::parse(op.name(), &op.args()).unwrap(), Some(op));
         }
     }

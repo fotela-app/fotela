@@ -1,18 +1,19 @@
 import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { monthQuery, useAsset, useCollection, type CollectionFilter, useLibraries, useMonth, useMonths, useMoveToTrash, useOp, useRestore, useTimeline } from "../api/queries";
+import { monthQuery, useAsset, useCollection, type CollectionFilter, useFacesOn, useLibraries, useMonth, useMonths, useMoveToTrash, useOp, useRestore, useTimeline } from "../api/queries";
 import { ApiError } from "../api/client";
-import type { Item, TimelinePage } from "../api/shapes";
+import type { AssetFace, Item, TimelinePage } from "../api/shapes";
 import { formatDay, formatDuration, formatTime, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { AlbumDialog } from "../organise/AlbumDialog";
-import { AlbumIcon, Button, CloseIcon, DetailsIcon, HeartIcon, IconButton, NextIcon, BackIcon, TrashIcon } from "../ui";
+import { AlbumIcon, Button, CloseIcon, DetailsIcon, FaceBoxIcon, HeartIcon, IconButton, NextIcon, BackIcon, TrashIcon } from "../ui";
 import { typeLabel } from "./timeline/groups";
 import type { Address } from "./timeline/Tile";
 import { Details } from "./viewer/Details";
 import { acrossMonths, neighbours } from "./viewer/neighbours";
 import { Download } from "./viewer/Download";
+import { FaceBoxes, FaceQuestion, FacesRow, shownFaces } from "./viewer/Faces";
 import { Stage } from "./viewer/Stage";
 
 /** The icon rail's width: below it the actions leave the top bar for the row of the arrows. */
@@ -29,8 +30,9 @@ function useRail(): boolean {
   return useSyncExternalStore(subscribeRail, () => typeof window.matchMedia !== "function" || window.matchMedia(RAIL).matches);
 }
 
-// Whether the details are open is remembered for the session.
+// Whether the details are open, and the faces' boxes drawn, is remembered for the session.
 let detailsOpen = false;
+let boxesShown = false;
 
 const AHEAD = 12;
 
@@ -247,7 +249,16 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
   const leaving = useRef<string | null>(null);
   // One photo: a favourite, or in an album.
   const change = useOp(slug);
-  const asset = useAsset(assetId, { enabled: mayWrite });
+  // Faces are on the asset's detail, for a reader too; never asked for through a shared album.
+  const facesOn = useFacesOn(shared ? undefined : slug);
+  const asset = useAsset(assetId, { enabled: mayWrite || facesOn });
+  const faces = shared || !facesOn ? [] : shownFaces(asset.data?.id === assetId ? asset.data.faces : undefined, mayWrite);
+  const [boxes, setBoxes] = useState(boxesShown);
+  const toggleBoxes = () => {
+    boxesShown = !boxes;
+    setBoxes(boxesShown);
+  };
+  const [asking, setAsking] = useState<AssetFace | null>(null);
   const favourite = asset.data?.favorite ?? item?.favorite ?? false;
   // The photo the album dialog was opened for.
   const [choosing, setChoosing] = useState<string | null>(null);
@@ -392,6 +403,12 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
           <h1 className="m-0 flex min-w-0 flex-1 flex-col text-base font-normal rail:flex-row rail:flex-wrap rail:items-baseline rail:gap-x-3">
             <When captured={item?.captured} />
           </h1>
+          {faces.length > 0 ? (
+            <button type="button" aria-pressed={boxes} title={t("faces.showFaces")} onClick={toggleBoxes} className={`${action} aria-pressed:bg-icon-hover`}>
+              <FaceBoxIcon size={26} />
+              <span className={label}>{t("faces.showFaces")}</span>
+            </button>
+          ) : null}
           {shared ? null : <button type="button" aria-pressed={details} title={t("viewer.details")} onClick={toggleDetails} className={`${action} aria-pressed:bg-icon-hover`}>
             <DetailsIcon size={26} />
             <span className={label}>{t("viewer.details")}</span>
@@ -420,8 +437,13 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
           <div className="min-w-0 flex-1 p-4">{body}</div>
         ) : (
           <>
-            <Stage key={item.id} item={item} />
+            <Stage
+              key={item.id}
+              item={item}
+              {...(boxes && faces.length > 0 ? { overlay: <FaceBoxes faces={faces} writer={mayWrite} onAsk={setAsking} /> } : {})}
+            />
             <Caption item={item} />
+            {faces.length > 0 ? <FacesRow slug={slug} asset={assetId} faces={faces} writer={mayWrite} onAsk={setAsking} /> : null}
           </>
         )}
         <div className="flex items-center justify-between px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] rail:pointer-events-none rail:absolute rail:inset-x-2 rail:top-1/2 rail:-translate-y-1/2 rail:pt-0 rail:pr-[env(safe-area-inset-right)] rail:pb-0 rail:pl-[env(safe-area-inset-left)]">
@@ -439,6 +461,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
           <Details assetId={assetId} slug={slug} writer={mayWrite} />
         </aside>
       ) : null}
+      {asking !== null ? <FaceQuestion slug={slug} asset={assetId} face={asking} onClose={() => setAsking(null)} /> : null}
       {choosing !== null ? (
         <AlbumDialog
           slug={slug}

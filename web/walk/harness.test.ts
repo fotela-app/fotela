@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { makeRecorder } from "./browser.ts";
+import { LOGGED_OUT, makeRecorder } from "./browser.ts";
 import { makeReport, NotTested } from "./report.ts";
 import { announcementReader } from "./server.ts";
 
@@ -107,6 +107,27 @@ describe("what a page records", () => {
       "failed request: /t/abc/256: net::ERR_ABORTED",
       "failed request: /o/def: net::ERR_FAILED",
     ]);
+  });
+
+  it("lets through, on every page, the 404 that says a library has no faces for this account, and its console line", () => {
+    const recorder = makeRecorder(origin);
+    recorder.response(`${origin}/api/v1/libraries/family/faces`, 404);
+    recorder.console("error", "Failed to load resource: the server responded with a status of 404 (Not Found)", `${origin}/api/v1/libraries/family/faces`);
+    recorder.response(`${origin}/api/v1/libraries/family/faces`, 500);
+    recorder.response(`${origin}/api/v1/libraries/family/faces/queue`, 404);
+    expect(recorder.unexpected()).toEqual(["bad answer: 500 /api/v1/libraries/family/faces", "bad answer: 404 /api/v1/libraries/family/faces/queue"]);
+  });
+
+  it("lets the 401s of a screen whose session ended through only with the list for it, the faces of a library among them", () => {
+    const recorder = makeRecorder(origin);
+    for (const path of ["/api/v1/libraries", "/api/v1/shared", "/api/v1/libraries/family/months/2025-07", "/api/libraries/family/time-zone", "/api/v1/libraries/family/faces"]) {
+      recorder.response(`${origin}${path}`, 401);
+      recorder.console("error", "Failed to load resource: the server responded with a status of 401 (Unauthorized)", `${origin}${path}`);
+    }
+    expect(recorder.unexpected()).toContain("bad answer: 401 /api/v1/libraries/family/faces");
+    expect(recorder.unexpected(LOGGED_OUT)).toEqual([]);
+    recorder.response(`${origin}/api/v1/libraries/family/faces/queue`, 401);
+    expect(recorder.unexpected(LOGGED_OUT)).toEqual(["bad answer: 401 /api/v1/libraries/family/faces/queue"]);
   });
 
   it("does not let a path through with another status", () => {

@@ -1,7 +1,7 @@
 ---
 title: Overview
 status: current
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-07
 applies_to: [crates/, web/]
 ---
 
@@ -11,9 +11,9 @@ Two things are the truth: the originals (`originals/<slug>/YYYY/MM/<time>-<hash8
 
 - **Sidecar**: facts read from the file, written only by the importer (`import`, and `scan` for an external library). An asset exists once its sidecar is renamed into place; that rename is the commit point. `repair --adopt-orphans` also writes new sidecars; the only thing that rewrites an existing one is `fotela reextract` (`fotela-core/src/reextract.rs`, design §21), which rewrites the `exif` section of sidecars from an older `EXTRACTOR_VERSION` and is allowed to change only the fields `may_change` names for that bump; anything else is held and listed. A merge (`fotela-core/src/merge.rs`, design §23) rewrites two: the kept asset's sidecar gains the absorbed asset's blob as `live_video`, and the absorbed asset's sidecar becomes the stub `{v, asset_id, merged_into}`. It writes no journal record and rebuilds the index instead of patching it. `scan` rewrites the sidecar of an asset whose file moved inside an external library, changing only that blob's `locator` and `original_name`.
 - **Journal**: everything a person decides (tags, albums, favourites, field edits, trash, purge), append-only, in sealed segments chained by hash.
-- **Index**: SQLite, a deterministic function of sidecars + journal. There are no migrations; a schema change bumps `SCHEMA_VERSION` (now 8) and the index is rebuilt. Caches outside the canonical dump: `external_seen`, `watch_seen`, `watch_baseline`, and the changes feed's `feed_head`/`feed_change`/`feed_open` (`feed.rs`, design §31): `put_sidecar` and `apply_record` stamp each asset and album they touch, and nothing else stamps.
+- **Index**: SQLite, a deterministic function of sidecars + journal. There are no migrations; a schema change bumps `SCHEMA_VERSION` (now 12) and the index is rebuilt. Caches outside the canonical dump: `external_seen`, `watch_seen`, `watch_baseline`, and the changes feed's `feed_head`/`feed_change`/`feed_open` (`feed.rs`, design §31): `put_sidecar` and `apply_record` stamp each asset and album they touch, and nothing else stamps.
 
-`fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `fotela-index` ← `fotela-core` ← `fotela` (CLI and HTTP). `fotela-raw` is a separate program that depends on `rawler` (LGPL-2.1); nothing else may depend on `rawler`, and `deny.toml` enforces it.
+`fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `fotela-index` ← `fotela-core` ← `fotela` (CLI and HTTP). `fotela-raw` is a separate program that depends on `rawler` (LGPL-2.1); nothing else may depend on `rawler`, and `deny.toml` enforces it. `fotela-faces` is another, the only crate that may depend on the neural-network runtime `tract-onnx` (see [faces](faces.md)).
 
 - Code above `fotela-store` never sees a path inside the data directory. It gets opaque `Locator`s and `SidecarKey`s from `BlobStore` / `MetaStore` and hands them back unparsed. This is what will let an encrypted store and read-only external libraries reuse the upper layers. Thumbnails go through `DerivedStore`.
 - A sidecar becomes rows only through `fotela_index::put_sidecar`; a journal record changes rows only through `fotela_index::apply_record`. Live import, live operations, startup replay and full rebuild all call these two. Bypass them and "live index == rebuilt index" stops holding; the `equivalence` test catches it.
@@ -138,11 +138,12 @@ tokens, the upload routes and the version 1 interface (§28, §30, §31) exist f
 |---|---|---|
 | `fotela-protocol` | Every on-disk format and outward data structure: IDs, sidecars, journal records, version numbers. Does no IO | No internal dependency. Published on its own, as D7 says |
 | `fotela-store` | The `BlobStore` / `MetaStore` interfaces, the plaintext implementation, the read-only external library implementation, the backup tool's wrapper; the encrypted implementation (P5) is not built | protocol |
-| `fotela-media` | Type sniffing, EXIF and video metadata extraction; decoding and scaling for thumbnails, with HEIC, DNG and video frames done by separate programs | protocol |
+| `fotela-media` | Type sniffing, EXIF and video metadata extraction; decoding and scaling for thumbnails, with HEIC, DNG and video frames done by separate programs; calling the face helper | protocol |
 | `fotela-index` | SQLite schema, queries, and the two functions that turn a sidecar or a journal record into rows. There are no migrations: a schema change bumps `SCHEMA_VERSION` and the index is rebuilt | protocol |
 | `fotela-core` | The import pipeline, journal append and replay, rebuild, verification, GC | all of the above |
 | `fotela` | The executable: CLI and the HTTP server | core |
 | `fotela-raw` | The DNG developing helper process (D16), a program with no library, depends on `rawler` and `image`, not on `protocol` (§18) | none (depends on no crate of this project) |
+| `fotela-faces` | The face helper process: finds faces and describes each as a vector, a program with no library, depends on `tract-onnx`; needs Rust 1.91 ([faces](faces.md)) | none (depends on no crate of this project) |
 
 The executable is called `fotela`, and the crate prefix is `fotela-` (plan D18).
 

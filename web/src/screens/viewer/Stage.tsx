@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Item } from "../../api/shapes";
 import { t } from "../../i18n";
 import { LivePhotoIcon } from "../../ui";
@@ -42,19 +42,51 @@ function Blank({ item }: { item: Item }) {
   );
 }
 
-/** The 1440 thumbnail, or the placeholder when there is none or it fails. Never the original, a GIF apart. */
-function Picture({ item }: { item: Item }) {
+type Frame = { left: number; top: number; width: number; height: number };
+
+/**
+ * The 1440 thumbnail, or the placeholder when there is none or it fails. Never the original, a GIF apart. `overlay`
+ * is drawn over the picture itself (not the stage around it), in a box that follows its size.
+ */
+function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
   // The version that failed: another version is another try.
   const [failed, setFailed] = useState<string | null>(null);
+  const image = useRef<HTMLImageElement>(null);
+  const [frame, setFrame] = useState<Frame | null>(null);
+  const over = overlay !== undefined;
+  useLayoutEffect(() => {
+    const img = image.current;
+    if (!over || img === null) return;
+    // Kept within its box with its proportions, the picture is exactly the element's box.
+    const measure = () => setFrame({ left: img.offsetLeft, top: img.offsetTop, width: img.offsetWidth, height: img.offsetHeight });
+    measure();
+    // The stage too: when it widens around a picture held by its height, the picture moves without changing size.
+    const observer = new ResizeObserver(measure);
+    observer.observe(img);
+    if (img.parentElement !== null) observer.observe(img.parentElement);
+    img.addEventListener("load", measure);
+    return () => {
+      observer.disconnect();
+      img.removeEventListener("load", measure);
+    };
+  }, [over, failed]);
   if (!item.thumb || failed === item.version) return <Blank item={item} />;
   return (
-    <img
-      alt={item.name ?? ""}
-      translate={item.name === undefined ? undefined : "no"}
-      src={still(item)}
-      onError={() => setFailed(item.version)}
-      className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
-    />
+    <>
+      <img
+        ref={image}
+        alt={item.name ?? ""}
+        translate={item.name === undefined ? undefined : "no"}
+        src={still(item)}
+        onError={() => setFailed(item.version)}
+        className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
+      />
+      {over && frame !== null ? (
+        <div className="absolute" style={frame}>
+          {overlay}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -151,7 +183,7 @@ function Gif({ item }: { item: Item }) {
   );
 }
 
-function PictureStage({ item }: { item: Item }) {
+function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
   // "idle": the picture and the button; "playing": the clip; "gone": the clip failed, no button.
   const [live, setLive] = useState<"idle" | "playing" | "gone">("idle");
   const hasLive = item.live_video === true && item.thumb;
@@ -172,7 +204,7 @@ function PictureStage({ item }: { item: Item }) {
       ) : item.mime === "image/gif" ? (
         <Gif item={item} />
       ) : (
-        <Picture item={item} />
+        <Picture item={item} {...(overlay === undefined ? {} : { overlay })} />
       )}
       {hasLive && live === "idle" ? (
         <button
@@ -188,11 +220,11 @@ function PictureStage({ item }: { item: Item }) {
   );
 }
 
-/** What the window shows of one asset. Keyed by the asset's id by its owner. */
-export function Stage({ item }: { item: Item }) {
+/** What the window shows of one asset, with `overlay` over a still picture. Keyed by the asset's id by its owner. */
+export function Stage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center">
-      {isVideo(item) ? <VideoStage item={item} /> : <PictureStage item={item} />}
+      {isVideo(item) ? <VideoStage item={item} /> : <PictureStage item={item} {...(overlay === undefined ? {} : { overlay })} />}
     </div>
   );
 }

@@ -6,6 +6,23 @@ export type Allowed = { path: RegExp; status: number | "aborted" };
 
 type Entry = { kind: string; text: string; path?: string; status?: number };
 
+/**
+ * Allowed on every page: the page asks whether a library has faces on every screen, and 404 is how the server says
+ * that faces are not for this account (or that it has none).
+ */
+const ALWAYS: Allowed[] = [{ path: /^\/api\/v1\/libraries\/[^/]+\/faces$/, status: 404 }];
+
+/**
+ * What a screen of photos or settings reads again when its session has ended elsewhere and the window gets the focus
+ * back: each read is answered 401, which is how the page learns it. A new query the frame keeps on screen belongs here.
+ */
+export const LOGGED_OUT: Allowed[] = [
+  { path: /^\/api\/v1\/libraries$/, status: 401 },
+  { path: /^\/api\/v1\/shared$/, status: 401 },
+  { path: /^\/api\/v1\/libraries\/[^/]+\/(timeline|months(\/\d{4}-\d{2})?|faces)$/, status: 401 },
+  { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
+];
+
 export type Recorder = {
   console(type: string, text: string, url?: string): void;
   pageError(text: string): void;
@@ -52,7 +69,7 @@ export function makeRecorder(origin: string): Recorder {
     failed: (url, why) => add({ kind: "failed request", text: `${pathOf(url)}: ${why}`, path: pathOf(url) }),
     unexpected(allow = []) {
       const left = entries.filter((entry) => {
-        for (const one of allow) {
+        for (const one of [...ALWAYS, ...allow]) {
           if (entry.kind === "bad answer" && entry.status === one.status && one.path.test(entry.path ?? "")) return false;
           if (entry.kind === "failed request" && one.status === "aborted" && entry.text.includes("ERR_ABORTED") && one.path.test(entry.path ?? "")) return false;
           // Chromium also reports an allowed answer as a console error.

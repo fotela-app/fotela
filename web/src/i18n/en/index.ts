@@ -16,6 +16,7 @@ import { server } from "./server";
 import { libraries } from "./libraries";
 import { watched } from "./watched";
 import { maintenance } from "./maintenance";
+import { faces } from "./faces";
 
-export const catalogue = { language: "en-GB", messages: { common, shell, login, account, devices, accounts, zones, timeline, viewer, trash, backup, organise, collections, jobs, server, libraries, watched, maintenance } } as const;
+export const catalogue = { language: "en-GB", messages: { common, shell, login, account, devices, accounts, zones, timeline, viewer, trash, backup, organise, collections, jobs, server, libraries, watched, maintenance, faces } } as const;
 export type Messages = typeof catalogue.messages;

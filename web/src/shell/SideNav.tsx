@@ -1,7 +1,7 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { useLibraries, useSession, useShared } from "../api/queries";
+import { useFacesOn, useLibraries, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
-import { AlbumIcon, HeartIcon, MoreIcon, NoDateIcon, TagIcon, PhotosIcon, TrashIcon } from "../ui";
+import { AlbumIcon, HeartIcon, MoreIcon, NoDateIcon, PeopleIcon, TagIcon, PhotosIcon, TrashIcon } from "../ui";
 import { LibraryList, LibraryPicker } from "./LibraryPicker";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
@@ -17,6 +17,10 @@ export function SideNav() {
   const shared = (useShared().data?.length ?? 0) > 0;
   // The address of one tag is not under the tags' own, which the link's own match does not cover.
   const onTag = useRouterState({ select: (state) => state.location.pathname.startsWith("/tag/") });
+  // Shown only where the library finds faces and the account may see them (a 404 says it may not).
+  const people = useFacesOn(current?.slug);
+  // The review of faces is under People, at an address of its own.
+  const onReview = useRouterState({ select: (state) => state.location.pathname.startsWith("/faces/") });
   return (
     <nav aria-label={t("shell.views")} className="flex flex-col gap-1 p-2 wide:p-3">
       {current ? (
@@ -48,6 +52,21 @@ export function SideNav() {
             <AlbumIcon />
             <span className="hidden min-w-0 flex-1 break-words wide:block">{t("shell.albums")}</span>
           </Link>
+          {people ? (
+            <Link
+              to="/people/$slug"
+              params={{ slug: current.slug }}
+              aria-label={t("faces.people")}
+              title={t("faces.people")}
+              className={onReview ? `${navLink} ${navActive.className}` : navLink}
+              aria-current={onReview ? "page" : undefined}
+              activeProps={navActive}
+              inactiveProps={navInactive}
+            >
+              <PeopleIcon />
+              <span className="hidden min-w-0 flex-1 break-words wide:block">{t("faces.people")}</span>
+            </Link>
+          ) : null}
           <Link
             to="/favorites/$slug"
             params={{ slug: current.slug }}

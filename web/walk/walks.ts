@@ -14,6 +14,7 @@ import { backup } from "./scenarios/backup.ts";
 import { app } from "./scenarios/app.ts";
 import { adminConsole } from "./scenarios/console.ts";
 import { devices } from "./scenarios/devices.ts";
+import { faces } from "./scenarios/faces.ts";
 import { language } from "./scenarios/language.ts";
 import { layout } from "./scenarios/layout.ts";
 import { login } from "./scenarios/login.ts";
@@ -53,14 +54,14 @@ export function say(message: Message, values: Record<string, string | number> = 
 
 // ---- waiting ----------------------------------------------------------------
 
-/** Calls `test` until it gives something other than `undefined`/`false`, for at most `ms`. */
-export async function until<T>(what: string, test: () => Promise<T | undefined | false> | T | undefined | false, ms = 15000): Promise<T> {
+/** Calls `test` every `every` ms until it gives something other than `undefined`/`false`, for at most `ms`. */
+export async function until<T>(what: string, test: () => Promise<T | undefined | false> | T | undefined | false, ms = 15000, every = 50): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
     const found = await test();
     if (found !== undefined && found !== false) return found;
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, every));
   }
 }
 
@@ -340,6 +341,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["layout", layout],
   ["timeline", timeline],
   ["organise", organise],
+  ["faces", faces],
   ["console", adminConsole],
 ];
 

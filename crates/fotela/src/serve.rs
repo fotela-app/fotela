@@ -45,7 +45,7 @@ use tokio::sync::Semaphore;
 
 /// The page's own addresses: its router decides in the browser what each of
 /// them shows, so all are answered with the one document.
-const PAGE_PATHS: [&str; 21] = [
+const PAGE_PATHS: [&str; 25] = [
     "/",
     "/login",
     "/more",
@@ -59,6 +59,10 @@ const PAGE_PATHS: [&str; 21] = [
     "/albums/{slug}",
     "/albums/{slug}/{album_id}",
     "/albums/{slug}/{album_id}/{asset_id}",
+    "/people/{slug}",
+    "/people/{slug}/{person_id}",
+    "/people/{slug}/{person_id}/{asset_id}",
+    "/faces/{slug}",
     "/no-date/{slug}",
     "/no-date/{slug}/{asset_id}",
     "/trash/{slug}",
@@ -71,7 +75,7 @@ const PAGE_PATHS: [&str; 21] = [
 
 /// The address of a thumbnail or of one of the page's assets names its content,
 /// so it never has to be asked for twice.
-const IMMUTABLE: &str = "private, max-age=31536000, immutable";
+pub(crate) const IMMUTABLE: &str = "private, max-age=31536000, immutable";
 
 /// The libraries the server has: one list, which the guard, backup and the
 /// emptying of the trash read at each use, and which a library created while
@@ -123,7 +127,7 @@ pub(crate) struct App {
     pub(crate) watch: fotela_core::watch::run::WatchHandle,
     /// Decoding a photo takes a core and tens of megabytes; a grid asks for
     /// dozens at once.
-    decoders: Semaphore,
+    pub(crate) decoders: Semaphore,
     /// What the server answers to, read once per request through [`App::reach`].
     pub(crate) reach: ReachCell,
     /// The listeners being served, and one change of them at a time.
@@ -151,6 +155,8 @@ pub(crate) struct App {
     pub(crate) feed_view: String,
     /// What has been in the trash this long, or longer, is emptied: 30 days, unless tuned for tests.
     pub(crate) trash_retention_s: u64,
+    /// The faces found in the background, and the latest proposal of each library.
+    pub(crate) faces: crate::faces::FaceDesk,
 }
 
 impl App {
@@ -401,7 +407,9 @@ async fn supported() -> Response {
             // A word per set of routes a client may look for; only ever added. `sharing`: the albums
             // shown outside their library (`/api/v1/shared`, `/api/v1/people`, `/api/v1/albums/…`,
             // `album.share|grant|revoke`); `archive`: an album as a ZIP; `jpeg`: the JPEG copy.
-            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg"],
+            // `faces`: people and faces (`/api/v1/libraries/{slug}/faces`, `…/people`, `…/faces/queue`,
+            // `?person=`, the detail's `faces`, `/t/{asset_id}/face`).
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces"],
         })),
     )
         .into_response()
@@ -675,6 +683,9 @@ fn parse_op(body: &[u8]) -> Result<(String, Op), String> {
         Ok(None) => Err(format!("unknown operation {name:?}")),
         Err(e) => Err(e.to_string()),
         Ok(Some(Op::AssetPurge { .. })) => Err("asset.purge is not accepted here; purge from the command line".into()),
+        Ok(Some(Op::FacesEnable { .. } | Op::FacesModel { .. })) => Err(format!(
+            "{name} is not accepted here; an administrator turns faces on and chooses the model"
+        )),
         Ok(Some(op)) => Ok((op_id, op)),
     }
 }
@@ -707,6 +718,7 @@ async fn submit_op(
     let writer = app.writer.clone();
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.submit(&slug, op, Some(&op_id), &actor)).await;
+    app.faces.changed();
     match result {
         Ok(Ok(submitted)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(submitted)).into_response()),
         Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message.into())),
@@ -726,6 +738,7 @@ async fn submit_batch(
     let writer = app.writer.clone();
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.run(move |inst| inst.submit_batch(&slug, op, &op_id, &actor))).await;
+    app.faces.changed();
     match result {
         Ok(Ok(batched)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(batched)).into_response()),
         Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message.into())),
@@ -1017,6 +1030,10 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
 /// a route for devices when the request has no `Origin` at all. Then the
 /// route's needs are checked against who asks ([`admit`]).
 async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    // Faces are looked for while no request is being answered. A file being
+    // received lasts as long as the network takes, and holds nothing back.
+    let receiving = route_of(&app, &request).is_some_and(|r| r.body == BodyKind::File);
+    let _asked = (!receiving).then(|| app.faces.asked());
     let headers = request.headers();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     // `OPTIONS` counts as a change: a browser's preflight from another site
@@ -1130,6 +1147,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("GET", "/api/time-zones", Session, get(time_zones)),
         entry("GET", "/api/watch", Administrator, get(crate::watched::status)),
         entry("GET", "/t/{asset_id}/{edge}", Shown(Asset), get(thumbnail)),
+        entry("GET", "/t/{asset_id}/face", Reader(Asset), get(crate::faces::crop)),
         entry("GET", "/o/{asset_id}", Shown(Asset), get(original)),
         entry("GET", "/api/v1/assets/{asset_id}/jpeg", Shown(Asset), get(jpeg_copy)),
         entry("GET", "/api/libraries/{slug}/time-zone", Reader(Slug), get(flagged_months)),
@@ -1153,6 +1171,12 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             "/api/admin/libraries/{slug}/scan",
             Administrator,
             post(crate::libraries::scan),
+        ),
+        entry(
+            "POST",
+            "/api/admin/libraries/{slug}/faces",
+            Administrator,
+            post(crate::faces::set),
         ),
         entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
         entry("POST", "/api/admin/listen", Administrator, post(crate::listening::change)),
@@ -1212,6 +1236,24 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         ),
         entry("GET", "/api/v1/libraries/{slug}/albums", Reader(Slug), get(interface::albums)),
         entry("GET", "/api/v1/libraries/{slug}/tags", Reader(Slug), get(interface::tags)),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/faces",
+            Reader(Slug),
+            get(crate::faces::faces),
+        ),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/faces/queue",
+            Reader(Slug),
+            get(crate::faces::queue),
+        ),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/people",
+            Reader(Slug),
+            get(crate::faces::people),
+        ),
         entry("GET", "/api/v1/assets/{asset_id}", Shown(Asset), get(interface::asset)),
         entry("GET", "/api/v1/shared", Session, get(interface::shared)),
         entry("GET", "/api/v1/people", Session, get(interface::people)),
@@ -1437,6 +1479,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             routes: routes(),
             feed_view: fotela_core::feed_view(),
             trash_retention_s: trash_timing.2,
+            faces: crate::faces::FaceDesk::new(),
         });
         upload::sweep_every(app.writer.clone(), sweep_every_ms);
         if empty_trash {
@@ -1447,6 +1490,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         }
         app.listeners.begin(Serving::start(&app, listener)).await;
         ready(&announcement);
+        // After the server answers: the helper's check takes about a second.
+        crate::faces::start(app.clone());
         // Served until the process is stopped, on whichever listener it has then.
         std::future::pending::<std::io::Result<()>>().await
     })
@@ -1491,6 +1536,59 @@ pub(crate) mod tests {
             found.insert((method.to_owned(), path.to_owned()));
         }
         found
+    }
+
+    #[test]
+    fn a_file_being_received_does_not_hold_faces_back_and_a_change_being_read_does() {
+        let lib = Library::new(vec![member(2, &[("family", Level::Writer)])]);
+        let token = lib.session(2);
+        // The head and half of the body sent: the server is reading the rest.
+        let begin = |path: &str, kind: &str, body: &[u8]| {
+            let mut tcp = TcpStream::connect(&lib.addr).unwrap();
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nCookie: {}={token}\r\n\
+                 Origin: http://{addr}\r\nX-Fotela-Request: 1\r\nContent-Type: {kind}\r\nFotela-Name: received.jpg\r\n\
+                 Content-Length: {}\r\n\r\n",
+                lib.cookie,
+                body.len(),
+                addr = lib.addr
+            );
+            tcp.write_all(head.as_bytes()).unwrap();
+            tcp.write_all(&body[..body.len() / 2]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            tcp
+        };
+        // The rest sent; the final answer's status.
+        let finish = |mut tcp: TcpStream, body: &[u8]| -> u16 {
+            tcp.write_all(&body[body.len() / 2..]).unwrap();
+            let mut answer = Vec::new();
+            std::io::Read::read_to_end(&mut tcp, &mut answer).unwrap();
+            let answer = String::from_utf8_lossy(&answer);
+            let statuses = answer.split("HTTP/1.1 ").skip(1).filter_map(|a| a.get(..3)?.parse().ok());
+            statuses.filter(|s| *s >= 200).last().unwrap()
+        };
+        let waited = || {
+            let began = std::time::Instant::now();
+            lib.app.faces.wait_quiet();
+            began.elapsed()
+        };
+
+        let spec = JpegSpec {
+            payload: b"received",
+            ..Default::default()
+        };
+        let photo = photo_jpeg(&spec, 64, 32);
+        let upload = begin("/api/v1/libraries/family/uploads", "image/jpeg", &photo);
+        let took = waited();
+        assert!(took < std::time::Duration::from_secs(1), "an upload being received: {took:?}");
+        assert_eq!(finish(upload, &photo), 201);
+
+        let op = format!(r#"{{"op": "{}"}}"#, "x".repeat(200));
+        let change = begin("/api/v1/libraries/family/ops", "application/json", op.as_bytes());
+        let took = waited();
+        // Held back until it gives up, 2 s after.
+        assert!(took > std::time::Duration::from_millis(1500), "a change being read: {took:?}");
+        assert_eq!(finish(change, op.as_bytes()), 400);
     }
 
     #[test]
@@ -1731,6 +1829,7 @@ pub(crate) mod tests {
                 routes: routes(),
                 feed_view: String::from("test"),
                 trash_retention_s: 30 * 86_400,
+                faces: crate::faces::FaceDesk::new(),
             });
             runtime.block_on(async { app.listeners.begin(Serving::start(&app, listener)).await });
             Library {
@@ -2362,7 +2461,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 81 * 4 + 81 * 3);
+        assert_eq!(cases, 90 * 4 + 90 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2448,7 +2547,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (25, 2));
+        assert_eq!((changes, for_devices), (26, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2576,6 +2675,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 81);
+        assert_eq!(listed.len(), 90);
     }
 }

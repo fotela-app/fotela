@@ -27,8 +27,44 @@ pub struct Viewer {
     pub(crate) index: Mutex<Index>,
     /// Sorted by slug, as the instance keeps them; written only by [`Viewer::add_library`].
     libraries: RwLock<Vec<LibraryDoc>>,
+    /// For [`Viewer::reader`].
+    index_path: std::path::PathBuf,
     /// `None` for a viewer beside a writer in the same process.
     _lock: Option<crate::dirlock::DirLock>,
+}
+
+/// A read-only connection to the index beside a [`Viewer`]'s ([`Viewer::reader`]).
+pub struct IndexReader {
+    index: Index,
+    /// SQLite's `data_version` when [`IndexReader::changed`] last looked.
+    seen: Option<i64>,
+}
+
+impl IndexReader {
+    pub fn conn(&self) -> &rusqlite::Connection {
+        self.index.conn()
+    }
+
+    /// Whether anything was committed to the index since this was last
+    /// asked; true the first time.
+    pub fn changed(&mut self) -> Result<bool> {
+        let now: i64 = self
+            .index
+            .conn()
+            .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .map_err(index::IndexError::from)?;
+        Ok(self.seen.replace(now) != Some(now))
+    }
+
+    /// A library's face switch and model.
+    pub fn face_settings(&self, lib: &LibraryId) -> Result<index::FaceSettings> {
+        Ok(index::face_settings(self.index.conn(), lib)?)
+    }
+
+    /// Every decision about the faces of a library's assets, those in the trash too.
+    pub fn face_decisions(&self, lib: &LibraryId) -> Result<index::FaceDecisions> {
+        Ok(index::face_decisions(self.index.conn(), lib)?)
+    }
 }
 
 /// The answer to "which of these does the library lack" ([`Viewer::hashes`]).
@@ -362,11 +398,13 @@ impl Viewer {
                 "the index is not up to date ({why}); run `fotela repair` first"
             )));
         }
+        let index_path = instance.index_path();
         let (store, index, libraries, lock) = instance.into_parts();
         Ok(Self {
             store: RwLock::new(store),
             index: Mutex::new(index.expect("checked by index_lag")),
             libraries: RwLock::new(libraries),
+            index_path,
             _lock: Some(lock),
         })
     }
@@ -387,6 +425,7 @@ impl Viewer {
             store: RwLock::new(store),
             index: Mutex::new(index),
             libraries: RwLock::new(instance.libraries.clone()),
+            index_path: instance.index_path(),
             _lock: None,
         })
     }
@@ -405,8 +444,16 @@ impl Viewer {
     }
 
     /// The stores, for one call: never held across another call to this.
-    fn stores(&self) -> RwLockReadGuard<'_, Stores> {
+    pub(crate) fn stores(&self) -> RwLockReadGuard<'_, Stores> {
         self.store.read().unwrap()
+    }
+
+    /// A read-only connection to the index of its own, for work that runs
+    /// beside the requests (finding faces) and must not hold up theirs.
+    pub fn reader(&self) -> Result<IndexReader> {
+        let index = Index::open_read_only(&self.index_path)?
+            .ok_or_else(|| Error::Environment("the index is missing or from another version".into()))?;
+        Ok(IndexReader { index, seen: None })
     }
 
     /// The assets of `slug` carrying the tag whose folded form is `fold`, not counting the trash.
@@ -508,16 +555,20 @@ impl Viewer {
         Ok(TimelinePage { items, next })
     }
 
-    /// Whether `which` can be asked about: an album the library lacks, or whose id cannot be one, cannot.
+    /// Whether `which` can be asked about: an album or a person the library lacks, or whose id
+    /// cannot be one, cannot.
     fn has_collection(&self, lib: &LibraryId, which: &Collection) -> Result<bool> {
-        let Collection::Album(id) = which else {
+        let (Collection::Album(id) | Collection::Person(id)) = which else {
             return Ok(true);
         };
-        let valid = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        if !valid {
+        if !fotela_protocol::journal::valid_id(id) {
             return Ok(false);
         }
-        Ok(index::has_album(self.index.lock().unwrap().conn(), lib, id)?)
+        let ix = self.index.lock().unwrap();
+        Ok(match which {
+            Collection::Person(_) => index::has_person(ix.conn(), lib, id)?,
+            _ => index::has_album(ix.conn(), lib, id)?,
+        })
     }
 
     /// One page of a collection of `slug`: dated before undated, newest first.
@@ -660,7 +711,7 @@ impl Viewer {
     /// file at any time, and until the next scan the index still names it;
     /// showing it under the old content hash would show the wrong picture.
     /// A change that keeps the size is only found by a scan.
-    fn no_longer_that_file(&self, blob: &index::PrimaryBlob) -> Result<bool> {
+    pub(crate) fn no_longer_that_file(&self, blob: &index::PrimaryBlob) -> Result<bool> {
         if self.stores().capabilities(&blob.library_id).writable {
             return Ok(false);
         }
@@ -671,7 +722,7 @@ impl Viewer {
     /// Whether `e` says a file of a library that cannot be written to (an
     /// external one) is not there: an unmounted folder, or a file removed
     /// since the last scan. In an internal library that is damage.
-    fn folder_is_gone(&self, lib: &LibraryId, e: &fotela_store::StoreError) -> bool {
+    pub(crate) fn folder_is_gone(&self, lib: &LibraryId, e: &fotela_store::StoreError) -> bool {
         matches!(e, fotela_store::StoreError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
             && !self.stores().capabilities(lib).writable
     }

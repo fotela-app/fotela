@@ -17,6 +17,7 @@ mod config;
 mod detail;
 mod dirlock;
 mod env;
+pub mod faces;
 pub mod failpoint;
 mod import;
 mod instance;
@@ -55,8 +56,8 @@ pub use repair::AdoptReport;
 pub use scan::{ORIGINAL_MISSING, ScanOptions, ScanReport, ScanRun};
 pub use verify::{Issue, VerifyOptions, VerifyReport};
 pub use view::{
-    AlbumSummary, Collection, HashReport, LibraryCounts, LibrarySummary, MAX_PAGE, Original, Shown, TagSummary, Thumb, ThumbSize,
-    TimelineItem, TimelinePage, Viewer, heif_decoder, raw_helper, video_decoder,
+    AlbumSummary, Collection, HashReport, IndexReader, LibraryCounts, LibrarySummary, MAX_PAGE, Original, Shown, TagSummary,
+    Thumb, ThumbSize, TimelineItem, TimelinePage, Viewer, heif_decoder, raw_helper, video_decoder,
 };
 pub use writer::Writer;
 

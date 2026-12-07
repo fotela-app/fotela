@@ -3,7 +3,7 @@ import { account as accountWords } from "../../src/i18n/en/account.ts";
 import { accounts as accountsWords } from "../../src/i18n/en/accounts.ts";
 import { login as words } from "../../src/i18n/en/login.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
-import type { RecordingPage } from "../browser.ts";
+import { LOGGED_OUT, type RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
 import {
   addMember,
@@ -124,12 +124,9 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             }
             page.expectClean([
               ...designed,
-              { path: /^\/api\/v1\/libraries$/, status: 401 },
-              { path: /^\/api\/v1\/shared$/, status: 401 },
-              { path: /^\/api\/v1\/libraries\/[^/]+\/(timeline|months(\/\d{4}-\d{2})?)$/, status: 401 },
+              ...LOGGED_OUT,
               { path: /^\/api\/v1\/assets\/[^/]+$/, status: 401 },
               { path: /^\/t\/[^/]+\/(256|1440)$/, status: 401 },
-              { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
             ]);
           } finally {
             await server.stop();
@@ -215,13 +212,7 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             const body = (await stillMine.json()) as { account?: unknown };
             if (body.account === undefined) throw new Error("the browser that changed the password was logged out");
             here.expectClean(designed);
-            there.expectClean([
-              ...designed,
-              { path: /^\/api\/v1\/libraries$/, status: 401 },
-              { path: /^\/api\/v1\/shared$/, status: 401 },
-              { path: /^\/api\/v1\/libraries\/[^/]+\/(timeline|months(\/\d{4}-\d{2})?)$/, status: 401 },
-              { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
-            ]);
+            there.expectClean([...designed, ...LOGGED_OUT]);
           } finally {
             await server.stop();
           }
@@ -259,12 +250,9 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             if ((await page.getByRole("heading", { name: accountsWords.title }).count()) !== 0) throw new Error("the second person is shown the accounts");
             page.expectClean([
               ...designed,
+              ...LOGGED_OUT,
               { path: /^\/api\/accounts$/, status: 401 },
               { path: /^\/api\/accounts$/, status: 403 },
-              { path: /^\/api\/v1\/libraries$/, status: 401 },
-              { path: /^\/api\/v1\/shared$/, status: 401 },
-              { path: /^\/api\/v1\/libraries\/[^/]+\/(timeline|months(\/\d{4}-\d{2})?)$/, status: 401 },
-              { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
             ]);
           } finally {
             await server.stop();

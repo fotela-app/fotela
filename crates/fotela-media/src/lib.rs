@@ -14,6 +14,8 @@
 //! external program is ever run for a sidecar, so the facts are the same on
 //! every machine.
 
+mod child;
+pub mod faces;
 mod heif;
 mod icc;
 mod isobmff;
@@ -24,10 +26,11 @@ pub mod testkit;
 mod thumb;
 pub mod video;
 
+pub use faces::{Described, DetectedFace, FaceEngine, FaceHelper, FaceModel, FaceSession, Faces, face_engine};
 pub use heif::{HeifDecoder, heif_decoder};
 pub use raw::{RawHelper, raw_helper};
 pub use sniff::{Class, Kind, Sniff, sniff};
-pub use thumb::{Stored, THUMB_VERSION, ThumbError, Thumbnail, can_copy, can_thumbnail, shown_aspect, thumbnail};
+pub use thumb::{Stored, THUMB_VERSION, ThumbError, Thumbnail, can_copy, can_thumbnail, shown_aspect, thumbnail, upright};
 pub use video::{VideoDecoder, video_decoder};
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDateTime, Timelike};

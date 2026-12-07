@@ -229,4 +229,7 @@ impl DerivedStore for Stores {
     fn remove_derived(&self, lib: &LibraryId, of: &ContentHash) -> Result<u32> {
         self.plain.remove_derived(lib, of)
     }
+    fn remove_derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<u32> {
+        self.plain.remove_derived_kinds(lib, prefix)
+    }
 }

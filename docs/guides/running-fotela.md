@@ -1,8 +1,8 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-04
-applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs]
+last_reviewed: 2026-12-05
+applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs]
 ---
 
 # Running fotela
@@ -35,6 +35,7 @@ target/release/fotela reextract --library family [--apply]   # rewrite sidecars 
 target/release/fotela trash add <asset-id>... --library family   # also `trash list`, `trash empty [--older-than 30d] [--apply]`; `fotela restore <asset-id>... --library family` takes assets out of the trash; `serve --empty-trash` empties daily what is 30 days old (never without the flag), and an administrator can have it emptied on the page (POST /api/admin/trash/empty); neither while a backup folder is set up and its newest backup is not complete
 target/release/fotela merge <picture-id> <video-id> --library family [--apply]   # one asset out of a picture and its video
 target/release/fotela repair --pair-live-photos [--apply]    # merge Live Photo halves imported apart, by Apple's content identifier
+target/release/fotela faces status --library family   # whether faces are on, the model, and how many photos have been looked at; also `faces detect` (look at the rest now, as `serve` does in the background) and `faces clear` (remove what was found, under every model; names and answers stay); only while no server runs. An administrator turns faces on and chooses the model on the page (POST /api/admin/libraries/family/faces)
 ```
 
 Where the data directory lives (design §29; read by every command):
@@ -61,17 +62,30 @@ The helpers that ship beside the executable are built or fetched separately (the
 scripts/build-heif-bundle.sh target/release      # creates target/release/fotela-heif/
 scripts/build-video-bundle.sh target/release     # creates target/release/fotela-video/ (decode-only LGPL ffmpeg, ~30 s)
 scripts/fetch-restic.sh target/release           # creates target/release/fotela-backup/ (the official restic, pinned by SHA-256)
+scripts/fetch-face-models.sh target/release      # creates target/release/fotela-face-models/ (YuNet, SFace and, once published, EdgeFace; pinned by SHA-256)
+scripts/convert-edgeface.sh target/release       # makes EdgeFace's file from Idiap's checkpoint instead (needs uv), then runs the fetch
 ```
 
 A helper is used only after it decodes a test picture correctly: `ffmpeg` 7.1, for one, returns
 only a corner of an iPhone photo and is refused. Until then, or with no helper installed, the page
 draws a placeholder cell and the original is still there. `heif-dec`, `heif-convert` and `ffmpeg`
-are also looked for on `PATH`; restic and `fotela-raw` never are, only in `FOTELA_BACKUP_TOOL_DIR`
-or `FOTELA_RAW_DIR` and next to the executable. "Next to the executable" is after symbolic links,
-so a `fotela` linked into a folder on `PATH` finds the helpers beside the real file (macOS reports
-the link itself as the executable). What each one reads is in
-[HEIC](../architecture/heic.md), [DNG](../architecture/dng.md), [video](../architecture/video.md)
-and [backup](../architecture/backup.md).
+are also looked for on `PATH`; restic, `fotela-raw` and `fotela-faces` never are, only in
+`FOTELA_BACKUP_TOOL_DIR`, `FOTELA_RAW_DIR` or `FOTELA_FACES_DIR` and next to the executable.
+"Next to the executable" is after symbolic links, so a `fotela` linked into a folder on `PATH`
+finds the helpers beside the real file (macOS reports the link itself as the executable). What
+each one reads is in [HEIC](../architecture/heic.md), [DNG](../architecture/dng.md),
+[video](../architecture/video.md), [faces](../architecture/faces.md) and
+[backup](../architecture/backup.md).
+
+`fotela-faces`, the face helper, is built by `cargo build` beside `fotela` and reads its models
+from `fotela-face-models/` beside itself; `FOTELA_FACES_DIR` names one folder holding both. A model
+is used only after it finds the faces in four known photographs and tells their people apart;
+`serve` checks it in the background after it starts, and finds faces only in the libraries an
+administrator turned them on for. The tests that run it:
+
+```sh
+FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test --workspace   # or -p fotela-media faces, -p fotela-core --test face_detection, -p fotela --test faces
+```
 
 `serve` listens on the loopback interface unless told otherwise. While it runs it holds the data directory alone, so
 every command that opens it for writing refuses to start, dry runs included; the page does that work

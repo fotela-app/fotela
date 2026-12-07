@@ -6,6 +6,7 @@ import { formatBytes, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { Button, Dialog, Field, inputClass } from "../../ui";
+import { FacesSetting } from "./Faces";
 import { Busy, ConsolePage, JobEnded, JobRunning, LibraryName, NeedsLogin, OwnPassword, PathAndReason, useLoginOff, wrongPassword } from "./parts";
 
 type Problem = { field: "slug" | "own"; text: string };
@@ -180,6 +181,7 @@ export function Libraries() {
                     <Scan library={library} jobs={jobs} scan={scan} />
                   </>
                 ) : null}
+                <FacesSetting slug={library.slug} name={library.name} />
               </li>
             ))}
           </ul>

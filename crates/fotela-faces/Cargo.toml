@@ -1,0 +1,28 @@
+[package]
+name = "fotela-faces"
+description = "Finds faces in a picture and describes each one as a vector, for fotela. Runs as its own process."
+version.workspace = true
+edition.workspace = true
+# The workspace's 1.91 is tract 0.23's. tract 0.22.1 builds on 1.89 but ran
+# SFace and EdgeFace 3.3 times slower, and its EdgeFace plan with a symbolic
+# batch gave wrong vectors (cosine 0.70 to onnxruntime), 2026-12-05.
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A program only: there is no library target, so no other crate can link it,
+# and the neural-network runtime stays out of every executable but this one
+# (deny.toml bans tract-onnx anywhere else). A crash or a memory spike while
+# running a model takes down this process, never fotela.
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Pinned to the version the models were checked against (2026-12-04): every
+# output of YuNet, SFace and EdgeFace-base matched onnxruntime. Single-threaded
+# (no multithread feature): fotela runs the helper in the background.
+tract-onnx = "=0.23.11"
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,27 @@
+EdgeFace is for personal, non-commercial use.
+
+edgeface_base.onnx is the EdgeFace-base face recognition model, made by
+Anjith George, Christophe Ecabert, Hatef Otroshi Shahreza, Ketan Kotwal and
+Sébastien Marcel at the Idiap Research Institute, Martigny, Switzerland.
+
+  Source:  https://github.com/otroshi/edgeface
+           (checkpoints/edgeface_base.pt at commit
+           ba955538e06a03249ce4f6a3217a1031b44b631f)
+  Paper:   A. George, C. Ecabert, H. Otroshi Shahreza, K. Kotwal, S. Marcel,
+           "EdgeFace: Efficient Face Recognition Model for Edge Devices",
+           IEEE Transactions on Biometrics, Behavior, and Identity Science,
+           2024. https://arxiv.org/abs/2307.01838
+
+The model's weights are licensed under the Creative Commons
+Attribution-NonCommercial-ShareAlike 4.0 International licence
+(CC BY-NC-SA 4.0): https://creativecommons.org/licenses/by-nc-sa/4.0/
+The file is distributed under the same licence. You may not use it for
+commercial purposes.
+
+Changes: the PyTorch checkpoint was converted to ONNX (opset 17) by
+fotela's scripts/convert-edgeface.sh. The weights are not changed. No
+endorsement by the authors or by the Idiap Research Institute is implied.
+
+EdgeFace's code is under the BSD 3-Clause licence; fotela contains none of
+it. fotela itself does not need this file: without it, fotela recognises
+faces with SFace (Apache-2.0).
