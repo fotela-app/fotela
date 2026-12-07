@@ -19,11 +19,18 @@ const contractExamples = {
   },
   people: { people: [{ person_id: PERSON, name: "Mum", faces: 412, cover: { asset: ID, box: [1200, 800, 900, 1100] } }], more: false },
   queue: {
-    suggestions: [{ person_id: PERSON, name: "Mum", faces: [{ asset: ID, box: [1200, 800, 900, 1100], similarity: 0.71 }] }],
+    suggestions: [
+      {
+        person_id: PERSON,
+        name: "Mum",
+        faces: [{ asset: ID, box: [1200, 800, 900, 1100], similarity: 0.71, alike: [{ asset: ID, box: [3000, 800, 900, 1100] }] }],
+      },
+    ],
     groups: [{ group_id: `${ID}:1200,800,900,1100`, faces: [{ asset: ID, box: [1200, 800, 900, 1100] }], size: 14 }],
     few: [{ group_id: `${ID}:5000,800,900,1100`, faces: [{ asset: ID, box: [5000, 800, 900, 1100] }], size: 3 }],
     unmatched: [{ person_id: PERSON, verdict: "assign", asset: ID, box: [1200, 800, 900, 1100] }],
     more: false,
+    current: true,
   },
   assetFaces: [
     { box: [1200, 800, 900, 1100], person_id: PERSON, name: "Mum", state: "assigned" },

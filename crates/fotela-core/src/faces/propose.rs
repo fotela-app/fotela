@@ -3,8 +3,8 @@
 
 use super::cluster::cluster;
 use super::suggest::{Person, suggest};
-use super::vectors::{Matrix, by_similarity, in_blocks};
-use super::{Attached, Detected, Group, Params, Proposal, Reason, Scored, SetAside, Suggestion};
+use super::vectors::{Matrix, by_similarity, in_blocks, nearest};
+use super::{ALIKE_AT_MOST, Asked, Attached, Detected, Group, Params, Proposal, Reason, Scored, SetAside, Suggestion};
 use fotela_index::Verdict;
 use fotela_protocol::journal::{FaceBox, FaceRef};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,8 +33,13 @@ struct Row<'a> {
 ///   is nobody's. The filter sets aside the faces nobody decided about that
 ///   fail it.
 /// - A face is suggested for at most one person, never one it was rejected
-///   for or who has another face of its asset, and a person is suggested at
-///   most one face per asset, the most similar.
+///   for or who has another face of its asset, nor one whose rejected faces
+///   it is more like than their references; and a person is suggested at
+///   most one face per asset, the most similar. A face rejected for a person
+///   counts against them only if it takes part (passes the filter, is not
+///   ignored).
+/// - A person's suggested faces near-identical to a more similar one
+///   ([`Params::alike`]) are asked about with it, in one question.
 /// - The faces left are grouped; a group never holds two faces of one asset.
 /// - A person's suggestions, or a group, whose vectors barely differ, and a
 ///   group holding too large a share of the faces taking part, are set aside
@@ -63,6 +68,7 @@ pub fn propose(detected: &[Detected], attached: &Attached, p: &Params) -> Propos
     let mut m = Matrix::new(p.dimension);
     let mut rows: Vec<Row> = Vec::new();
     let mut references: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    let mut rejected: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     let mut candidates: Vec<(u32, &[&str])> = Vec::new();
     let mut set_aside: Vec<SetAside> = Vec::new();
     let (mut asset, mut last) = (0u32, None);
@@ -93,6 +99,9 @@ pub fn propose(detected: &[Detected], attached: &Attached, p: &Params) -> Propos
                     asset,
                     captured: d.captured,
                 });
+                for &person in &decision.rejected {
+                    rejected.entry(person).or_default().push(row);
+                }
                 match assigned {
                     [] => candidates.push((row, &decision.rejected)),
                     [one] => references.entry(one).or_default().push(row),
@@ -109,7 +118,10 @@ pub fn propose(detected: &[Detected], attached: &Attached, p: &Params) -> Propos
 
     let persons: Vec<Person> = references
         .iter()
-        .map(|(id, refs)| Person::new(id, refs.iter().map(|&r| (r, rows[r as usize].captured))))
+        .map(|(id, refs)| {
+            let against = rejected.get(id).cloned().unwrap_or_default();
+            Person::new(id, refs.iter().map(|&r| (r, rows[r as usize].captured)), against)
+        })
         .collect();
     let picks: Vec<Option<(usize, f32)>> = in_blocks(candidates.len(), 64, |range| {
         range
@@ -145,13 +157,7 @@ pub fn propose(detected: &[Detected], attached: &Attached, p: &Params) -> Propos
         faces.sort_by(|&a, &b| by_similarity(a, b));
         suggestions.push(Suggestion {
             person_id: persons[same[0].0].id.to_owned(),
-            faces: faces
-                .into_iter()
-                .map(|(similarity, row)| Scored {
-                    face: rows[row as usize].face.clone(),
-                    similarity,
-                })
-                .collect(),
+            faces: bundled(&m, &rows, &faces, p),
         });
     }
 
@@ -190,6 +196,44 @@ pub fn propose(detected: &[Detected], attached: &Attached, p: &Params) -> Propos
         set_aside,
         unmatched: attached.unmatched.clone(),
     }
+}
+
+/// One person's suggested faces (similarity, row), the most similar first,
+/// as questions: each face not yet in one asks about itself and the faces
+/// after it alike at [`Params::alike`] or more, the most alike first, at most
+/// [`ALIKE_AT_MOST`].
+fn bundled(m: &Matrix, rows: &[Row], faces: &[(f32, u32)], p: &Params) -> Vec<Asked> {
+    let order: Vec<u32> = faces.iter().map(|&(_, row)| row).collect();
+    // Twice as many as kept: the nearest may be in an earlier question.
+    let near = nearest(m, &order, 2 * ALIKE_AT_MOST, p.alike);
+    let mut taken = vec![false; faces.len()];
+    let mut out = Vec::new();
+    for (i, &(similarity, row)) in faces.iter().enumerate() {
+        if taken[i] {
+            continue;
+        }
+        taken[i] = true;
+        let mut alike = Vec::new();
+        for &(_, j) in &near[i] {
+            let j = j as usize;
+            if alike.len() == ALIKE_AT_MOST {
+                break;
+            }
+            if !taken[j] {
+                taken[j] = true;
+                alike.push(Scored {
+                    face: rows[faces[j].1 as usize].face.clone(),
+                    similarity: faces[j].0,
+                });
+            }
+        }
+        out.push(Asked {
+            face: rows[row as usize].face.clone(),
+            similarity,
+            alike,
+        });
+    }
+    out
 }
 
 fn key(face: &FaceRef) -> (&str, FaceBox) {

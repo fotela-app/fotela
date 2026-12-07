@@ -90,6 +90,10 @@ pub struct Detected {
 ///   1,342 others the detector is sure of; see `docs/architecture/faces.md`.
 ///   At 48 pixels Michael Collins, 48 pixels across in the Apollo 11
 ///   photograph the helper is checked on, would sit on the bar.
+/// - Two faces of one person at 0.9 or more are near-identical (a burst, the
+///   same moment twice): asked about once, which on one real library
+///   (2026-12-07) asked about the same faces in fewer questions; see
+///   `docs/architecture/faces.md`.
 /// - Three faces make a group, as in the measured Immich library
 ///   (`minFaces` = 3).
 /// - The collapse guard follows Immich issues #12450 (about 200 unrelated
@@ -116,6 +120,10 @@ pub struct Params {
     pub suggest: f32,
     /// ...and at least this much better than it matches anyone else.
     pub suggest_margin: f32,
+    /// A face suggested for a person that matches another face suggested for
+    /// them at or above this is asked about with it, in one question (the
+    /// frames of a burst, say).
+    pub alike: f32,
     /// A smaller group is not offered.
     pub min_group: usize,
     /// A set of faces whose mean pairwise similarity is above this has
@@ -149,6 +157,7 @@ impl Params {
             merge,
             suggest,
             suggest_margin: 0.05,
+            alike: 0.9,
             min_group: 3,
             collapse_cohesion: 0.95,
             collapse_cohesion_from: 10,
@@ -173,8 +182,8 @@ impl Params {
 }
 
 /// What to ask a person about a library's faces. A face is in at most one
-/// of `suggestions`, `groups` and `set_aside`; a face a person assigned or
-/// ignored is in none. Every list is sorted, so the same input always gives
+/// of `suggestions` (asked about or alike), `groups` and `set_aside`; a face
+/// a person assigned or ignored is in none. Every list is sorted, so the same input always gives
 /// the same proposal.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Proposal {
@@ -193,8 +202,9 @@ pub struct Proposal {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Suggestion {
     pub person_id: String,
-    /// The most similar first. At most one face per asset.
-    pub faces: Vec<Scored>,
+    /// One question each, the most similar first. At most one face per asset,
+    /// counting those alike.
+    pub faces: Vec<Asked>,
 }
 
 impl Suggestion {
@@ -202,7 +212,35 @@ impl Suggestion {
     pub fn best(&self) -> f32 {
         self.faces[0].similarity
     }
+
+    /// Every face suggested, each asked about or alike.
+    pub fn every_face(&self) -> impl Iterator<Item = &FaceRef> {
+        self.faces.iter().flat_map(Asked::every_face)
+    }
 }
+
+/// "Is this Mum?" about one face, and the faces near-identical to it
+/// ([`Params::alike`]) that the same answer answers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asked {
+    pub face: FaceRef,
+    /// How closely the face matches the person's nearest references.
+    pub similarity: f32,
+    /// Faces of other assets, the most like `face` first: at most
+    /// [`ALIKE_AT_MOST`].
+    pub alike: Vec<Scored>,
+}
+
+impl Asked {
+    /// The face asked about, then those alike.
+    pub fn every_face(&self) -> impl Iterator<Item = &FaceRef> {
+        std::iter::once(&self.face).chain(self.alike.iter().map(|a| &a.face))
+    }
+}
+
+/// A question about a face lists this many faces alike at most; more make
+/// another question.
+pub const ALIKE_AT_MOST: usize = 8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scored {

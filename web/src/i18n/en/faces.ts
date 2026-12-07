@@ -23,6 +23,8 @@ export const faces = {
   emptyPerson: "No photos of this person.",
   pickerNew: "New person: {name}",
   isThis: "Is this {name}?",
+  alike: { one: "And 1 more like it.", other: "And {count} more like it." },
+  alikeHow: "Your answer goes for each one ticked.",
   whoIsThis: "Who is this?",
   tabSuggestions: "Is this…?",
   tabGroups: "Who is this?",

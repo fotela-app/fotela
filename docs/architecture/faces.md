@@ -152,7 +152,8 @@ index.
   build does not know is not used), lists their photos again when the index changed (SQLite's
   `data_version`: a change, an upload or a watched folder's import as much as a decision, is
   acted on within 2 s, at once when an operation was recorded through the routes), and looks at
-  up to 4 photos of each library in turn.
+  up to 4 photos of each library in turn. An operation recorded through the routes stops that
+  looking after the photo being looked at, and is taken into the proposal before the next.
 - **Requests first**: a photo is looked at once no request is being answered and none has been
   for 20 ms, or after 2 s. The guard counts each request while it is answered
   (`FaceDesk::asked`), so the page's requests come first, those it sends one after another as
@@ -189,10 +190,17 @@ index.
   50.0). Without those two cores the answers were faster while faces were found (the thumbnail
   in 37 ms against 68), the cores then running at full speed.
 - **The proposal** of a library is made again on that thread when its faces or decisions changed:
-  300 ms after an operation or once every photo has been looked at, else every 5 s, and never
-  sooner than twice (four times while photos are being looked at) as long as the last one took.
+  after an operation, or once every photo has been looked at, at once if the last one was made
+  300 ms ago or more (`SOON`), else 300 ms after it; while photos are being looked at, 5 s after
+  the last; and never sooner than twice (four times while photos are being looked at) as long as
+  the last one took. `SOON` spaces proposals, so that answers given faster than that are taken in
+  together, and delays no answer that comes after a pause. One proposal of a real library of 905
+  photos took 15 ms with EdgeFace and 5 ms with SFace (release build), so it is not what an answer
+  waits for; before 2026-12-07 an answer given while photos were being looked at waited for the
+  next listing (2 s) and then the 5 s, because the round went on looking without hearing of it.
   What the routes read is published whole per library (`Published`: progress, the proposal, the
-  boxes found and the suggestion of each face), so a request never waits for the worker.
+  decisions it was made from, the boxes found and the suggestion of each face), so a request
+  never waits for the worker.
 - **Failures**: a photo the helper fails on twice is passed over until the server starts again;
   five photos in a row turn faces off for the server ("faces: off: …" on the standard error) and
   the helper is checked again 10 minutes later. Nothing of this reaches the writer. An error
@@ -212,11 +220,28 @@ contract ([app contract](../reference/app-contract.md)) lists them for other cli
 | --- | --- | --- |
 | `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, `running`) and `counts` of the latest proposal (`suggestions`, `groups` of `FEW_FROM` photos or more, `few` smaller groups, `unmatched`) |
 | `GET /api/v1/libraries/{slug}/people` | reader | The named people, the most faces first, then by name; `cover` is their largest assigned face on a photo not in the trash; `more: false` |
-| `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions person by person, the person with the most faces assigned first, then the one whose best face is most similar (each person's faces the most similar first, `limit` faces in all); groups of `FEW_FROM` (5) photos or more in `groups`, smaller ones in `few` (each largest first, 24 faces each at most, with `size`, at most `limit` of each); and the unmatched decisions. A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once |
+| `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions person by person, the person with the most faces assigned first, then the one whose best face is most similar (each person's faces the most similar first, `limit` faces in all, each with `alike`, the faces near-identical to it that the same answer answers); groups of `FEW_FROM` (5) photos or more in `groups`, smaller ones in `few` (each largest first, 24 faces each at most, with `size`, at most `limit` of each); the unmatched decisions; and `current`, false while the proposal was made from other decisions than those recorded now (a new one is coming; true when the model cannot be used). A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once, and the faces alike a face decided since that are still open are asked about one by one |
 | `GET /api/v1/libraries/{slug}/assets?person=` and `…/assets/ids?person=` | reader | A person's photos, as `?album=` |
 | `GET /api/v1/assets/{asset_id}` | reader or shown | `faces` when the library has them on and the caller is not answered through an album grant: each face found, assigned (a decision), suggested (the latest proposal) or unknown; ignored faces, and faces nobody decided about that are not clear (`Params::unclear`, the proposal's own bar), are left out, so a face too small to ask about cannot be named from the detail either; an assignment that lands on no face found is shown at its recorded box |
 | `GET /t/{asset_id}/face?box=x,y,w,h&size=160` | reader | A square JPEG of the face cut from the 1440 thumbnail, half again as large as the box, `size` 96 to 320; cached as `/t/` is |
 | `POST /api/admin/libraries/{slug}/faces` | administrator | `{"enabled"?, "model"?}`: records `faces.model` and `faces.enable` where they change, through the writer; a model that cannot be used, or turning faces on with one, is 400 with a sentence; answers as `GET …/faces` |
+
+**A "no" counts at once.** The faces rejected for a person that take part (pass the quality
+filter, are not ignored) are compared with each face the way the person's references are (the
+mean of the nearest 3), and a face at least as like them as like the references is not suggested
+for that person, nor counts as their rival (`Person::unlike` in `suggest.rs`). "No" to one frame
+of a burst so answers the others, and "no" to a look-alike relative answers their other photos,
+once the proposal is made again; the page reads the queue again every 400 ms while it is not
+`current`.
+
+**Near-identical faces are one question.** A person's suggested faces at `Params::alike` (0.9) or
+more to a more similar one are asked about with it (`alike`, at most `ALIKE_AT_MOST`, 8; at most
+one face per photo, as every suggestion is). On a copy of a real library (905 photos), replaying
+its journal: after 5 records (24 faces named) 112 suggested faces were 58 questions with EdgeFace
+(51 of them with one face alike: copies of a photo), 104 were 53 with SFace; after 208 records
+(255 named, 3 rejected) 75 were 61 with EdgeFace and 67 were 56 with SFace. With EdgeFace the 3
+rejections there changed the number of faces suggested by none. The page shows the faces alike small under the face asked about, ticked;
+the answer (Y, N or X) answers those still ticked.
 
 The order of suggestions does not change as answers land, as an order by best similarity did:
 answering a person's best face moved them behind the others. Where a group goes is decided by its
@@ -392,7 +417,10 @@ with it.
   boxes to 1/10000 clipped to the picture, a face measured in the photo at full size as shown, the
   detail's faces (assigned, suggested, unknown; ignored and unclear ones left out), the face
   cut-out; `tests/faces.rs`: a far-away face neither asked about nor boxed in the detail until
-  somebody decides about it; `tests/face_detection.rs`: a purge removes
+  somebody decides about it; a face rejected for a person not suggested for them (a look-alike's
+  faces suggested for mum until rejected, then grouped); a face near-identical to one rejected not
+  suggested, unless the rejected one does not take part; near-identical faces asked about in one
+  question, eight alike at most; `tests/face_detection.rs`: a purge removes
   every model's entry of a photo, and, with the real helper, the known photographs looked at once
   and read back, one assignment suggesting the same person's other photograph, a small face
   looked at again from the original, every face of the known photographs clear enough to ask about
@@ -403,13 +431,16 @@ with it.
   50 ms, and waits for a request being answered, 2 s at most; `serve.rs`: not for an upload's body
   being received, but for a change's. The queue's answer: people with the most photos first, each
   from their most similar face, staying first when their best face is answered; groups of a few
-  photos listed apart, each list with its own `limit`, a group half answered staying in its list.
+  photos listed apart, each list with its own `limit`, a group half answered staying in its list;
+  a face asked about listing its open faces alike, and once it is answered those left asked one by
+  one.
 - `crates/fotela/tests/faces.rs`, on the real binary: an account an album is only shown to gets 404
   from every face route and no `faces`; a reader cannot change faces and only an administrator
   turns them on, the ops route refusing the two operations; no helper makes every model
   unavailable with a reason, and turning faces on is refused; with the real helper, faces found in
   the background after the administrator turns them on, one answer suggesting the same person on
-  another photo, the answer leaving the queue at once, `?person=`, the people list and a cover's
+  another photo, the answer leaving the queue at once and the queue `current` again soon after (on
+  2026-12-07 already at the first request after it), `?person=`, the people list and a cover's
   crop, the trash, another model (EdgeFace) with the answers landing on its faces, and faces
   turned off; and `fotela faces` status, detect (twice: kept) and clear. `accounts.rs` holds the
   routes to the table.

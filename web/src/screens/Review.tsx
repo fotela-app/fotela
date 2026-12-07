@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { opId } from "../api/opId";
 import { useFaceQueue, useFaces, usePersons } from "../api/queries";
 import type { FacesState, NamedPerson } from "../api/shapes";
-import { cropUrl, faceKey, forgetOf, recordsOf, undoOf, type Answer } from "../faces/answers";
+import { cropUrl, faceKey, forgetOf, recordsOf, undoOf, type Answer, type Face } from "../faces/answers";
 import { FaceCrop } from "../faces/FaceCrop";
 import { useOutbox } from "../faces/outbox";
 import { PersonPicker, type Pick } from "../faces/PersonPicker";
@@ -14,6 +14,7 @@ import {
   dismissed,
   moved,
   pinned,
+  placeOf,
   questionsOf,
   shownOf,
   startReview,
@@ -34,9 +35,10 @@ import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
 import { BackIcon, Button, NextIcon } from "../ui";
 import { Finding, facesHidden } from "./People";
 
-/** The face asked about, on screen; a face of a group. */
+/** The face asked about, on screen; a face of a group; a face alike the one asked about. */
 const BIG = 224;
 const SMALL = 88;
+const ALIKE = 64;
 /** How many of the next faces are fetched ahead, so that the next question shows at once. */
 const AHEAD = 3;
 
@@ -77,8 +79,47 @@ function Tab({ active, count, onClick, children }: { active: boolean; count: num
   );
 }
 
-/** "Is this Mum?": the face, large, with the person's cover and name beside it. */
-function SuggestionQuestion({ question, person }: { question: Suggestion; person: NamedPerson | undefined }) {
+/** Faces to answer together, each ticked until unticked. */
+function Ticked({ faces, size, unticked, onToggle }: { faces: readonly Face[]; size: number; unticked: ReadonlySet<string>; onToggle(key: string): void }) {
+  return (
+    <ul className="m-0 grid list-none gap-3 p-0" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${size / 16}rem, 1fr))` }}>
+      {faces.map((face, index) => {
+        const key = faceKey(face);
+        const ticked = !unticked.has(key);
+        return (
+          <li key={key} className="flex justify-center">
+            <label className="relative flex cursor-pointer flex-col items-center">
+              <FaceCrop face={face} size={size} className={ticked ? "" : "opacity-35 grayscale"} />
+              <input
+                type="checkbox"
+                checked={ticked}
+                onChange={() => onToggle(key)}
+                aria-label={t("faces.faceLabel", { number: index + 1 })}
+                className="absolute top-0 right-0 size-6 accent-accent"
+              />
+            </label>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * "Is this Mum?": the face, large, with the person's cover and name beside it; below, small, the faces near-identical
+ * to it, which the answer answers too unless unticked.
+ */
+function SuggestionQuestion({
+  question,
+  person,
+  unticked,
+  onToggle,
+}: {
+  question: Suggestion;
+  person: NamedPerson | undefined;
+  unticked: ReadonlySet<string>;
+  onToggle(key: string): void;
+}) {
   return (
     <div className="flex flex-col items-center gap-4">
       <div className="flex flex-wrap items-center justify-center gap-6">
@@ -96,6 +137,16 @@ function SuggestionQuestion({ question, person }: { question: Suggestion; person
         </div>
       </div>
       <h2 className="m-0 text-center text-xl break-words">{t("faces.isThis", { name: question.name })}</h2>
+      {question.alike.length > 0 ? (
+        <div className="flex w-full max-w-xl flex-col items-center gap-2">
+          <p data-format className="m-0 text-center text-muted">
+            {t("faces.alike", { count: question.alike.length })} {t("faces.alikeHow")}
+          </p>
+          <div className="w-full">
+            <Ticked faces={question.alike} size={ALIKE} unticked={unticked} onToggle={onToggle} />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -127,26 +178,7 @@ function GroupQuestion({
           {t("faces.groupHow")}
         </p>
       </div>
-      <ul className="m-0 grid list-none gap-3 p-0" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(5.5rem, 1fr))" }}>
-        {question.faces.map((face, index) => {
-          const key = faceKey(face);
-          const ticked = !unticked.has(key);
-          return (
-            <li key={key} className="flex justify-center">
-              <label className="relative flex cursor-pointer flex-col items-center">
-                <FaceCrop face={face} size={SMALL} className={ticked ? "" : "opacity-35 grayscale"} />
-                <input
-                  type="checkbox"
-                  checked={ticked}
-                  onChange={() => onToggle(key)}
-                  aria-label={t("faces.faceLabel", { number: index + 1 })}
-                  className="absolute top-0 right-0 size-6 accent-accent"
-                />
-              </label>
-            </li>
-          );
-        })}
-      </ul>
+      <Ticked faces={question.faces} size={SMALL} unticked={unticked} onToggle={onToggle} />
       <div className="max-w-md">
         <PersonPicker key={question.key} people={people} label={t("faces.name")} allowNew autoFocus onPick={onName} />
       </div>
@@ -206,7 +238,8 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
     latestReview.current = next;
     setReview(next);
   };
-  // The faces of the group shown that are not the same person; another group starts with all of its faces ticked.
+  // The faces of the question shown (a group's, or those alike a suggestion's face) that are not the same person; another
+  // question starts with all of its faces ticked.
   const [unticked, setUnticked] = useState<{ key: string; faces: ReadonlySet<string> }>({ key: "", faces: new Set() });
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -214,18 +247,21 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
   const unmatched = unmatchedOf(queue.data, review.hidden);
   const mode: Mode = review.mode ?? LISTS.find((one) => lists[one.mode].length > 0)?.mode ?? (unmatched.length > 0 ? "unmatched" : "suggestions");
   const list: readonly Question[] = mode === "unmatched" ? [] : lists[mode];
-  const shown = mode === "unmatched" ? undefined : shownOf(list, review.at[mode]);
+  const shown = mode === "unmatched" ? undefined : shownOf(list, review.at[mode], review.hidden);
   const known = people.data ?? [];
   const untickedHere = shown !== undefined && unticked.key === shown.key ? unticked.faces : new Set<string>();
 
-  // The question on screen stays there when the queue is read again.
+  // The question on screen stays there, as it is, when the queue is read again.
   const shownKey = shown?.key;
   const latestUpdate = useRef(update);
+  const latestShown = useRef(shown);
   useEffect(() => {
     latestUpdate.current = update;
+    latestShown.current = shown;
   });
   useEffect(() => {
-    if (shownKey !== undefined && mode !== "unmatched") latestUpdate.current((now) => pinned(now, mode, shownKey));
+    const question = latestShown.current;
+    if (question !== undefined && mode !== "unmatched") latestUpdate.current((now) => pinned(now, mode, question));
   }, [shownKey, mode]);
 
   const give = (question: Question, answer: Answer) => {
@@ -246,6 +282,15 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
     if (mode !== "unmatched") update((now) => moved(now, list, mode, by));
   };
   const ticked = (group: Group) => group.faces.filter((face) => !untickedHere.has(faceKey(face)));
+  /** A suggestion's face and those alike it still ticked: what Y, N and X answer. */
+  const answering = (question: Suggestion) => [question.face, ...question.alike.filter((face) => !untickedHere.has(faceKey(face)))];
+  const toggle = (key: string) => {
+    if (shown === undefined) return;
+    const next = new Set(untickedHere);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setUnticked({ key: shown.key, faces: next });
+  };
   const ignoreGroup = (group: Group) => {
     const faces = ticked(group);
     if (faces.length === 0) return setProblem(t("faces.noneTicked"));
@@ -281,9 +326,9 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
       if (key === "x") act(() => ignoreGroup(shown));
       return;
     }
-    if (key === "y") return act(() => give(shown, { verdict: "yes", person_id: shown.person_id, face: shown.face }));
-    if (key === "n") return act(() => give(shown, { verdict: "no", person_id: shown.person_id, face: shown.face }));
-    if (key === "x") return act(() => give(shown, { verdict: "notFace", faces: [shown.face] }));
+    if (key === "y") return act(() => give(shown, { verdict: "yes", person_id: shown.person_id, faces: answering(shown) }));
+    if (key === "n") return act(() => give(shown, { verdict: "no", person_id: shown.person_id, faces: answering(shown) }));
+    if (key === "x") return act(() => give(shown, { verdict: "notFace", faces: answering(shown) }));
   };
   const latest = useRef(onKey);
   useEffect(() => {
@@ -300,12 +345,17 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
 
   const counts = faces.data.counts;
   const setMode = (next: Mode) => update((now) => ({ ...now, mode: next }));
-  const position = shown === undefined ? -1 : list.indexOf(shown);
+  const position = shown === undefined ? -1 : placeOf(list, shown);
   // The crops of the next questions, at the sizes they will be shown, asked for now: the browser keeps them for then.
   const ahead = list
     .slice(position + 1, position + 1 + AHEAD)
-    .flatMap((one) => (one.kind === "suggestion" ? [cropUrl(one.face, BIG * 2)] : one.faces.slice(0, 8).map((face) => cropUrl(face, SMALL * 2))));
-  const waitingForMore = queue.isFetching || outbox.state.waiting > 0 || queue.data?.more === true;
+    .flatMap((one) =>
+      one.kind === "suggestion"
+        ? [cropUrl(one.face, BIG * 2), ...one.alike.map((face) => cropUrl(face, ALIKE * 2))]
+        : one.faces.slice(0, 8).map((face) => cropUrl(face, SMALL * 2)),
+    );
+  // The server has not yet asked again from every answer: what it asks next may be more.
+  const waitingForMore = queue.isFetching || outbox.state.waiting > 0 || queue.data?.more === true || queue.data?.current === false;
 
   const answerBar =
     shown === undefined ? null : (
@@ -316,14 +366,14 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
               variant="go"
               aria-keyshortcuts="Y"
               className="min-h-14 flex-1 text-lg rail:min-h-11 rail:flex-none rail:text-base"
-              onClick={() => give(shown, { verdict: "yes", person_id: shown.person_id, face: shown.face })}
+              onClick={() => give(shown, { verdict: "yes", person_id: shown.person_id, faces: answering(shown) })}
             >
               {t("faces.yes")} <Key>{t("faces.keyYes")}</Key>
             </Button>
             <Button
               aria-keyshortcuts="N"
               className="min-h-14 flex-1 text-lg rail:min-h-11 rail:flex-none rail:text-base"
-              onClick={() => give(shown, { verdict: "no", person_id: shown.person_id, face: shown.face })}
+              onClick={() => give(shown, { verdict: "no", person_id: shown.person_id, faces: answering(shown) })}
             >
               {t("faces.no")} <Key>{t("faces.keyNo")}</Key>
             </Button>
@@ -335,7 +385,7 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
           </Button>
           <Button
             aria-keyshortcuts="X"
-            onClick={() => (shown.kind === "group" ? ignoreGroup(shown) : give(shown, { verdict: "notFace", faces: [shown.face] }))}
+            onClick={() => (shown.kind === "group" ? ignoreGroup(shown) : give(shown, { verdict: "notFace", faces: answering(shown) }))}
           >
             {shown.kind === "group" ? t("faces.dontKnow") : t("faces.notAFace")} <Key>{t("faces.keyNotAFace")}</Key>
           </Button>
@@ -409,19 +459,20 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
       ) : (
         <section aria-live="polite" className="flex min-w-0 flex-col gap-4">
           {shown.kind === "suggestion" ? (
-            <SuggestionQuestion key={shown.key} question={shown} person={known.find((one) => one.person_id === shown.person_id)} />
+            <SuggestionQuestion
+              key={shown.key}
+              question={shown}
+              person={known.find((one) => one.person_id === shown.person_id)}
+              unticked={untickedHere}
+              onToggle={toggle}
+            />
           ) : (
             <GroupQuestion
               question={shown}
               people={known}
               unticked={untickedHere}
               problem={problem}
-              onToggle={(key) => {
-                const next = new Set(untickedHere);
-                if (next.has(key)) next.delete(key);
-                else next.add(key);
-                setUnticked({ key: shown.key, faces: next });
-              }}
+              onToggle={toggle}
               onName={(pick) => nameGroup(shown, pick)}
             />
           )}

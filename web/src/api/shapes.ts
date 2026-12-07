@@ -198,13 +198,20 @@ export const namedPeople = object({ people: list(namedPerson), more: bool });
 
 const faceGroup = object({ group_id: str, faces: list(face), size: num });
 
-/** `GET …/faces/queue`: what to ask next. A group lists at most 24 of its `size` faces; `few` are the groups of a few photos. */
+/** A face suggested for a person, and the faces near-identical to it that the same answer answers. */
+const suggestedFace = object({ asset: str, box: list(num), similarity: num, alike: list(face) });
+
+/**
+ * `GET …/faces/queue`: what to ask next. A group lists at most 24 of its `size` faces; `few` are the groups of a few
+ * photos. `current` is false while the server has not yet made its questions again from every answer recorded.
+ */
 export const faceQueue = object({
-  suggestions: list(object({ person_id: str, name: str, faces: list(object({ asset: str, box: list(num), similarity: num })) })),
+  suggestions: list(object({ person_id: str, name: str, faces: list(suggestedFace) })),
   groups: list(faceGroup),
   few: list(faceGroup),
   unmatched: list(object({ person_id: str, verdict: str, asset: str, box: list(num) })),
   more: bool,
+  current: bool,
 });
 export type FaceQueue = Infer<typeof faceQueue>;
 

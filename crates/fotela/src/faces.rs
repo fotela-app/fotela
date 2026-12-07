@@ -24,7 +24,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::faces::{
-    AssetFaces, DIR_ENV, FaceDecisions, FaceEngine, FaceHelper, FaceModel, Group, LibraryFaces, Looked, Person, Proposal, Scored,
+    AssetFaces, DIR_ENV, FaceDecisions, FaceEngine, FaceHelper, FaceModel, Group, LibraryFaces, Looked, Person, Proposal,
     Verdict, face_jpeg, helper_in, shown_faces,
 };
 use fotela_core::{Error, IndexReader, ThumbSize, Viewer};
@@ -51,7 +51,10 @@ const REFRESH: Duration = Duration::from_secs(2);
 const FAILURES: u32 = 5;
 /// ...which it is asked to do this long after.
 const RECHECK: Duration = Duration::from_secs(600);
-/// A proposal is not remade sooner than this after an operation, so a burst of answers makes one.
+/// When a person did something, a proposal is not remade sooner than this after the last one, so
+/// that answers given faster are taken in together and the time between goes to finding faces. It
+/// spaces proposals and delays no answer that comes after a pause: that one is taken in at once.
+/// One proposal of a real library of 905 photos took 15 ms (release build, 2026-12-07).
 const SOON: Duration = Duration::from_millis(300);
 /// Nor sooner than this after photos were looked at.
 const LATER: Duration = Duration::from_secs(5);
@@ -100,6 +103,9 @@ pub(crate) struct Published {
     total: u64,
     running: bool,
     proposal: Arc<Proposal>,
+    /// The decisions the proposal was made from, as the index gave them: the
+    /// queue is `current` while the index gives the same.
+    decisions: Arc<FaceDecisions>,
     /// The boxes found, each with whether it is clear enough to ask about, by asset.
     found: Arc<HashMap<String, Vec<(FaceBox, bool)>>>,
     /// The person each face is suggested for.
@@ -230,6 +236,13 @@ impl FaceDesk {
         }
     }
 
+    /// Whether [`FaceDesk::changed`] came since it was last taken; `take`
+    /// takes it.
+    fn woken(&self, take: bool) -> bool {
+        let mut woken = self.woken.lock().unwrap_or_else(|p| p.into_inner());
+        if take { std::mem::take(&mut *woken) } else { *woken }
+    }
+
     /// Waits for [`FaceDesk::changed`] or `at_most`, and says whether it came.
     fn wait_wake(&self, at_most: Duration) -> bool {
         let woken = self.woken.lock().unwrap_or_else(|p| p.into_inner());
@@ -272,6 +285,7 @@ struct Library {
     /// When it was last made, and how long that took.
     made: Option<(Instant, Duration)>,
     proposal: Arc<Proposal>,
+    decisions: Arc<FaceDecisions>,
     found: Arc<HashMap<String, Vec<(FaceBox, bool)>>>,
     suggested: Arc<HashMap<FaceRef, String>>,
     /// Times the helper failed on the photo that is next.
@@ -357,6 +371,11 @@ impl Worker {
     fn step(&mut self, app: &App, engine: Option<&FaceEngine>) -> fotela_core::Result<Option<Duration>> {
         let desk = &app.faces;
         let viewer = &app.viewer;
+        // Something was done while photos were being looked at, with no wait
+        // between rounds to hear of it.
+        if desk.woken(true) {
+            self.wake_all();
+        }
         if self.reader.is_none() {
             self.reader = Some(viewer.reader()?);
             self.refreshed = None;
@@ -404,8 +423,14 @@ impl Worker {
                 // Decisions may have changed with anything else.
                 library.dirty = true;
             }
+            // What a person did is taken into the proposal before more photos
+            // are looked at, and stops the looking.
+            if library.soon && library.due() == Some(Duration::ZERO) {
+                library.remake(lib, reader)?;
+                desk.publish(lib, Some(library.published()));
+            }
             for _ in 0..TURN {
-                if !library.faces.has_next() {
+                if !library.faces.has_next() || desk.woken(false) {
                     break;
                 }
                 desk.wait_quiet();
@@ -441,7 +466,7 @@ impl Worker {
             more |= library.faces.has_next();
             match library.due() {
                 Some(later) if !later.is_zero() => wait = wait.min(later),
-                Some(_) => library.remake(reader)?,
+                Some(_) => library.remake(lib, reader)?,
                 None => {}
             }
             desk.publish(lib, Some(library.published()));
@@ -463,6 +488,7 @@ impl Library {
             soon: false,
             made: None,
             proposal: Arc::new(Proposal::default()),
+            decisions: Arc::new(FaceDecisions::default()),
             found: Arc::new(HashMap::new()),
             suggested: Arc::new(HashMap::new()),
             failed: 0,
@@ -492,16 +518,18 @@ impl Library {
         Some(wait.saturating_sub(at.elapsed()))
     }
 
-    fn remake(&mut self, reader: &IndexReader) -> fotela_core::Result<()> {
+    fn remake(&mut self, lib: &LibraryId, reader: &IndexReader) -> fotela_core::Result<()> {
         let started = Instant::now();
-        let proposal = self.faces.proposal(reader)?;
+        let decisions = reader.face_decisions(lib)?;
+        let proposal = self.faces.proposal(&decisions);
         let mut suggested = HashMap::new();
         for s in &proposal.suggestions {
-            for f in &s.faces {
-                suggested.insert(f.face.clone(), s.person_id.clone());
+            for face in s.every_face() {
+                suggested.insert(face.clone(), s.person_id.clone());
             }
         }
         self.proposal = Arc::new(proposal);
+        self.decisions = Arc::new(decisions);
         self.suggested = Arc::new(suggested);
         self.found = Arc::new(self.faces.boxes());
         self.made = Some((Instant::now(), started.elapsed()));
@@ -518,6 +546,7 @@ impl Library {
             total,
             running: self.faces.has_next(),
             proposal: self.proposal.clone(),
+            decisions: self.decisions.clone(),
             found: self.found.clone(),
             suggested: self.suggested.clone(),
         }
@@ -647,7 +676,13 @@ pub(crate) async fn queue(
     let published = app.faces.published(&lib).filter(|_| settings.enabled);
     let empty = Proposal::default();
     let proposal = published.as_ref().map_or(&empty, |p| &p.proposal);
-    Ok(no_store(queue_of(proposal, &recorded, &people, limit)))
+    let mut answer = queue_of(proposal, &recorded, &people, limit);
+    // Whether the proposal was made from every decision recorded; when it was not, a new one is
+    // coming, unless the model cannot be used to make it.
+    let model = model_of(settings.model.as_deref());
+    let usable = settings.enabled && model.is_some_and(|m| app.faces.available(m));
+    answer["current"] = (!usable || published.is_none_or(|p| Some(p.model) == model && *p.decisions == recorded)).into();
+    Ok(no_store(answer))
 }
 
 /// The queue's answer: what `proposal` asks, less what `recorded` decided since it was made, at
@@ -656,6 +691,8 @@ pub(crate) async fn queue(
 /// Suggestions come person by person, the person with the most faces assigned (of `people`)
 /// first, then the one whose best face is most similar, then by id; each person's faces the most
 /// similar first. An order by similarity alone moved from person to person as answers landed.
+/// Each face asked about lists the faces `alike` that its answer answers too, those still open;
+/// when the face itself was decided since, those left are asked about one by one.
 fn queue_of(proposal: &Proposal, recorded: &FaceDecisions, people: &[Person], limit: usize) -> serde_json::Value {
     // The proposal may be a moment older than the last answers: a face
     // decided since is not asked about again, nor suggested for a person it
@@ -677,16 +714,30 @@ fn queue_of(proposal: &Proposal, recorded: &FaceDecisions, people: &[Person], li
     let open = |face: &FaceRef| !settled.contains(face);
     let known: HashMap<&str, &Person> = people.iter().map(|p| (p.person_id.as_str(), p)).collect();
 
-    let mut by_person: Vec<(&Person, Vec<&Scored>)> = proposal
+    let mut by_person: Vec<(&Person, Vec<Ask>)> = proposal
         .suggestions
         .iter()
         .filter_map(|s| {
             let person = known.get(s.person_id.as_str())?;
-            let faces: Vec<&Scored> = s
-                .faces
-                .iter()
-                .filter(|f| open(&f.face) && !rejected.contains(&(&f.face, s.person_id.as_str())))
-                .collect();
+            let asked = |face: &FaceRef| open(face) && !rejected.contains(&(face, s.person_id.as_str()));
+            let mut faces: Vec<Ask> = Vec::new();
+            for a in &s.faces {
+                let alike = a.alike.iter().filter(|x| asked(&x.face));
+                if asked(&a.face) {
+                    faces.push(Ask {
+                        face: &a.face,
+                        similarity: a.similarity,
+                        alike: alike.map(|x| &x.face).collect(),
+                    });
+                } else {
+                    faces.extend(alike.map(|x| Ask {
+                        face: &x.face,
+                        similarity: x.similarity,
+                        alike: Vec::new(),
+                    }));
+                }
+            }
+            faces.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
             (!faces.is_empty()).then_some((*person, faces))
         })
         .collect();
@@ -705,7 +756,14 @@ fn queue_of(proposal: &Proposal, recorded: &FaceDecisions, people: &[Person], li
         let shown: Vec<serde_json::Value> = faces
             .iter()
             .take(left)
-            .map(|f| serde_json::json!({ "asset": f.face.asset, "box": f.face.face_box, "similarity": f.similarity }))
+            .map(|f| {
+                let alike: Vec<serde_json::Value> = f
+                    .alike
+                    .iter()
+                    .map(|x| serde_json::json!({ "asset": x.asset, "box": x.face_box }))
+                    .collect();
+                serde_json::json!({ "asset": f.face.asset, "box": f.face.face_box, "similarity": f.similarity, "alike": alike })
+            })
             .collect();
         more |= shown.len() < faces.len();
         left -= shown.len();
@@ -750,6 +808,13 @@ fn queue_of(proposal: &Proposal, recorded: &FaceDecisions, people: &[Person], li
         "unmatched": unmatched,
         "more": more,
     })
+}
+
+/// A face the queue asks about, and the faces alike that its answer answers too.
+struct Ask<'a> {
+    face: &'a FaceRef,
+    similarity: f32,
+    alike: Vec<&'a FaceRef>,
 }
 
 /// The `faces` of an asset's detail (`asset_id` as the detail names it), for
@@ -1018,9 +1083,10 @@ mod tests {
             person_id: person_id.into(),
             faces: faces
                 .iter()
-                .map(|&(asset, similarity)| Scored {
+                .map(|&(asset, similarity)| fotela_core::faces::Asked {
                     face: face(asset),
                     similarity,
+                    alike: Vec::new(),
                 })
                 .collect(),
         }
@@ -1086,6 +1152,58 @@ mod tests {
         let queue = queue_of(&proposal, &FaceDecisions::default(), &people, 2);
         assert_eq!(asked(&queue), [s("mum", &["m1", "m2"])]);
         assert_eq!(queue["more"], true);
+    }
+
+    #[test]
+    fn a_face_asked_about_lists_its_open_faces_alike_and_once_it_is_answered_they_are_asked_one_by_one() {
+        let scored = |asset: &str, similarity| fotela_core::faces::Scored {
+            face: face(asset),
+            similarity,
+        };
+        let mut mum = suggestion("mum", &[("m1", 0.9), ("m5", 0.6)]);
+        mum.faces[0].alike = vec![scored("m2", 0.8), scored("m3", 0.85), scored("m4", 0.7)];
+        let proposal = Proposal {
+            suggestions: vec![mum],
+            ..Proposal::default()
+        };
+        let people = [person("mum", 3)];
+        let decided = |faces: &[(&str, Verdict)]| FaceDecisions {
+            decisions: faces
+                .iter()
+                .map(|&(asset, verdict)| fotela_core::faces::FaceDecision {
+                    face: face(asset),
+                    person_id: "mum".into(),
+                    verdict,
+                })
+                .collect(),
+            ignored: Vec::new(),
+        };
+        let alike = |queue: &serde_json::Value| -> Vec<(String, Vec<String>)> {
+            let text = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
+            queue["suggestions"][0]["faces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    (
+                        text(&f["asset"]),
+                        f["alike"].as_array().unwrap().iter().map(|x| text(&x["asset"])).collect(),
+                    )
+                })
+                .collect()
+        };
+        let q = |asset: &str, alike: &[&str]| (asset.to_owned(), alike.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+
+        let queue = queue_of(&proposal, &FaceDecisions::default(), &people, 50);
+        assert_eq!(alike(&queue), [q("m1", &["m2", "m3", "m4"]), q("m5", &[])]);
+        // A face alike answered on its own (in the photo's detail, say) is no longer listed.
+        let queue = queue_of(&proposal, &decided(&[("m3", Verdict::Reject)]), &people, 50);
+        assert_eq!(alike(&queue), [q("m1", &["m2", "m4"]), q("m5", &[])]);
+        // The face answered with two of those alike: the one left out is asked about on its own,
+        // in its place by similarity, until the proposal is made again.
+        let answered = decided(&[("m1", Verdict::Assign), ("m2", Verdict::Assign), ("m3", Verdict::Assign)]);
+        let queue = queue_of(&proposal, &answered, &people, 50);
+        assert_eq!(alike(&queue), [q("m4", &[]), q("m5", &[])]);
     }
 
     #[test]

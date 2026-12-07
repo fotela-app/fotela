@@ -438,6 +438,18 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
     assert_eq!(send_op(&server, &who.owner, "face.assign", yes).status, 200);
     let queue = get_ok(&server, "/api/v1/libraries/family/faces/queue", &who.owner);
     assert_eq!(queue["suggestions"], json!([]), "{queue}");
+    // The proposal is made again from the answer, and the queue says when it has been.
+    let started = Instant::now();
+    loop {
+        let queue = get_ok(&server, "/api/v1/libraries/family/faces/queue", &who.owner);
+        if queue["current"] == true {
+            break;
+        }
+        assert_eq!(queue["current"], false, "{queue}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{queue}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    eprintln!("the answer was in the proposal {:?} after it was recorded", started.elapsed());
 
     // Her photographs, and the people list.
     let ids = get_ok(

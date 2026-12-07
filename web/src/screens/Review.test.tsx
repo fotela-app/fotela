@@ -120,6 +120,68 @@ describe("the review of faces, by keyboard", () => {
   });
 });
 
+describe("faces alike the one asked about", () => {
+  const mumAsked = (faces: { n: number; similarity: number; alike?: number[] }[]) =>
+    queueOf({
+      suggestions: [{ person_id: "P1", name: "Mum", faces: faces.map((one) => ({ ...face(one.n), similarity: one.similarity, alike: (one.alike ?? []).map(face) })) }],
+    });
+
+  it("are shown with it, ticked, and the answer answers them too, but not one unticked; undo takes it all back", async () => {
+    world.queue = mumAsked([
+      { n: 1, similarity: 0.8, alike: [4, 5, 6] },
+      { n: 2, similarity: 0.7 },
+    ]);
+    await openSuggestions();
+    expect(screen.getByText("And 3 more like it. Your answer goes for each one ticked.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Face 2" }));
+    press("y");
+    expect(asked()).toBe("A2");
+    await waitFor(() => expect(world.ops).toHaveLength(1));
+    expect(world.ops[0]).toMatchObject({ op: "face.assign", args: { person_id: "P1", faces: [face(1), face(4), face(6)] } });
+    // The face left out is asked about on its own, later: the question on screen stays.
+    expect(world.queue.suggestions[0]!.faces.map((one) => one.asset)).toEqual(["A5", "A2"]);
+    press("z");
+    expect(asked()).toBe("A1");
+    await waitFor(() => expect(world.ops).toHaveLength(2));
+    expect(world.ops[1]).toMatchObject({ op: "face.clear", args: { person_id: "P1", faces: [face(1), face(4), face(6)] } });
+  });
+
+  it("are not answered by N when unticked, and X marks the face and those ticked as not a face", async () => {
+    world.queue = mumAsked([
+      { n: 1, similarity: 0.8, alike: [4] },
+      { n: 2, similarity: 0.7, alike: [5] },
+    ]);
+    await openSuggestions();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Face 1" }));
+    press("n");
+    expect(asked()).toBe("A2");
+    press("x");
+    await waitFor(() => expect(world.ops).toHaveLength(2));
+    expect(world.ops.map((one) => [one.op, one.args])).toEqual([
+      ["face.reject", { person_id: "P1", faces: [face(1)] }],
+      ["face.ignore", { faces: [face(2), face(5)], value: true }],
+    ]);
+  });
+});
+
+describe("while the server makes its questions again from the latest answers", () => {
+  it("the queue is read again until it has, and the question on screen does not change", async () => {
+    world.queue = { ...queueOf(), current: false };
+    await openSuggestions();
+    const queueReads = () => world.reads.filter((one) => one.startsWith("/api/v1/libraries/family/faces/queue")).length;
+    const before = queueReads();
+    // Proposed again: the face on screen is no longer asked, and another comes first.
+    world.queue = queueOf({
+      suggestions: [{ person_id: "P1", name: "Mum", faces: [9, 2, 3].map((n) => ({ ...face(n), similarity: 0.9 - n / 100, alike: [] })) }],
+    });
+    await waitFor(() => expect(queueReads()).toBeGreaterThan(before), { timeout: 2000 });
+    expect(asked()).toBe("A1");
+    // Moved from, to the first question listed.
+    press("j");
+    expect(asked()).toBe("A9");
+  });
+});
+
 describe("answers on their way", () => {
   it("are resent with the same op_id when the answer is lost, and recorded once", async () => {
     world.answers = ["network", 503];

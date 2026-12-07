@@ -5,12 +5,15 @@ import { answered, moved, pinned, questionsOf, shownOf, startReview, undone, typ
 const box = (n: number) => [n, n, 100, 100];
 const groupsOf = (groups: number[][], prefix: string) =>
   groups.map((members, i) => ({ group_id: `${prefix}${i}`, faces: members.map((n) => ({ asset: `a${n}`, box: box(n) })), size: members.length }));
-const queue = (faces: number[], groups: number[][] = [], few: number[][] = []): FaceQueue => ({
-  suggestions: [{ person_id: "P", name: "Mum", faces: faces.map((n) => ({ asset: `a${n}`, box: box(n), similarity: 0.7 })) }],
+const at = (n: number) => ({ asset: `a${n}`, box: box(n) });
+/** Mum's faces `faces`, each with the faces `alike` lists for it; groups of many photos; groups of a few. */
+const queue = (faces: number[], groups: number[][] = [], few: number[][] = [], alike: Record<number, number[]> = {}): FaceQueue => ({
+  suggestions: [{ person_id: "P", name: "Mum", faces: faces.map((n) => ({ ...at(n), similarity: 0.7, alike: (alike[n] ?? []).map(at) })) }],
   groups: groupsOf(groups, "g"),
   few: groupsOf(few, "f"),
   unmatched: [],
   more: false,
+  current: true,
 });
 const suggestionsOf = (q: FaceQueue, hidden: ReadonlySet<string>) =>
   questionsOf(q, "suggestions", hidden).filter((one): one is Suggestion => one.kind === "suggestion");
@@ -18,15 +21,16 @@ const listOf = (q: FaceQueue, mode: Kind, hidden: ReadonlySet<string>) => questi
 /** The photo a suggestion asks about, or the photos of a group. */
 const assetOf = (one: Question | undefined) => (one === undefined ? undefined : one.kind === "suggestion" ? one.face.asset : one.faces.map((face) => face.asset).join(","));
 const assets = (list: readonly Question[]) => list.map(assetOf);
+const alikeOf = (one: Question | undefined) => (one?.kind === "suggestion" ? one.alike.map((face) => face.asset) : undefined);
 
 describe("the review of a visit", () => {
   it("shows the next question after an answer, and a reread that still has the answered face does not bring it back", () => {
     let review = startReview;
     const list = suggestionsOf(queue([1, 2, 3]), review.hidden);
-    review = answered(review, list, list[0]!, { verdict: "yes", person_id: "P", face: list[0]!.face });
+    review = answered(review, list, list[0]!, { verdict: "yes", person_id: "P", faces: [list[0]!.face] });
     const reread = suggestionsOf(queue([1, 2, 3]), review.hidden);
     expect(assets(reread)).toEqual(["a2", "a3"]);
-    expect(assetOf(shownOf(reread, review.at.suggestions))).toBe("a2");
+    expect(assetOf(shownOf(reread, review.at.suggestions, review.hidden))).toBe("a2");
   });
 
   it("after the last question, goes back to the first still open", () => {
@@ -35,26 +39,26 @@ describe("the review of a visit", () => {
     review = moved(review, list, "suggestions", 1);
     review = moved(review, list, "suggestions", 1);
     review = answered(review, list, list[2]!, { verdict: "skip" });
-    expect(assetOf(shownOf(suggestionsOf(queue([1, 2, 3]), review.hidden), review.at.suggestions))).toBe("a1");
+    expect(assetOf(shownOf(suggestionsOf(queue([1, 2, 3]), review.hidden), review.at.suggestions, review.hidden))).toBe("a1");
   });
 
   it("undo opens the last question again and shows it, in its own kind", () => {
     let review = startReview;
     const list = suggestionsOf(queue([1, 2]), review.hidden);
-    review = answered(review, list, list[0]!, { verdict: "no", person_id: "P", face: list[0]!.face });
+    review = answered(review, list, list[0]!, { verdict: "no", person_id: "P", faces: [list[0]!.face] });
     review = { ...review, mode: "groups" };
     review = undone(review);
     expect(review.mode).toBe("suggestions");
     expect(review.done).toEqual([]);
     const again = suggestionsOf(queue([1, 2]), review.hidden);
-    expect(assetOf(shownOf(again, review.at.suggestions))).toBe("a1");
+    expect(assetOf(shownOf(again, review.at.suggestions, review.hidden))).toBe("a1");
   });
 
   it("keeps the question shown when a reread puts others before it", () => {
     let review = startReview;
     const list = suggestionsOf(queue([2, 3]), review.hidden);
-    review = pinned(review, "suggestions", shownOf(list, review.at.suggestions)!.key);
-    expect(assetOf(shownOf(suggestionsOf(queue([1, 2, 3]), review.hidden), review.at.suggestions))).toBe("a2");
+    review = pinned(review, "suggestions", shownOf(list, review.at.suggestions, review.hidden)!);
+    expect(assetOf(shownOf(suggestionsOf(queue([1, 2, 3]), review.hidden), review.at.suggestions, review.hidden))).toBe("a2");
   });
 
   it("hides a named group and the faces it named, and leaves its unticked faces to be asked again elsewhere", () => {
@@ -67,6 +71,40 @@ describe("the review of a visit", () => {
     expect(assets(listOf(queue([], [[], [2, 3]]), "groups", review.hidden))).toEqual(["a3"]);
   });
 
+  it("a suggestion carries its near-identical faces, and answering it with some of them leaves the others open", () => {
+    let review = startReview;
+    const list = suggestionsOf(queue([1, 5], [], [], { 1: [2, 3, 4] }), review.hidden);
+    expect(alikeOf(list[0])).toEqual(["a2", "a3", "a4"]);
+    // Yes to the face and two of those alike; the third was unticked.
+    review = answered(review, list, list[0]!, { verdict: "yes", person_id: "P", faces: [list[0]!.face, at(2), at(3)] });
+    // Read again before the server proposes again, it asks about the one left out on its own.
+    expect(assets(suggestionsOf(queue([4, 5]), review.hidden))).toEqual(["a4", "a5"]);
+    // Listed alike another face, those answered are not shown again.
+    expect(alikeOf(suggestionsOf(queue([5], [], [], { 5: [2, 4] }), review.hidden)[0])).toEqual(["a4"]);
+    // Undo takes the whole answer back.
+    review = undone(review);
+    expect(review.hidden.size).toBe(0);
+    expect(alikeOf(shownOf(suggestionsOf(queue([1, 5], [], [], { 1: [2, 3, 4] }), review.hidden), review.at.suggestions, review.hidden))).toEqual(["a2", "a3", "a4"]);
+  });
+
+  it("the question on screen does not change when the queue is read again, until it is answered or moved from", () => {
+    let review = startReview;
+    const first = suggestionsOf(queue([1, 2], [], [], { 1: [3] }), review.hidden);
+    review = pinned(review, "suggestions", shownOf(first, review.at.suggestions, review.hidden)!);
+    // Read again: no longer listed, or listed after another with other faces alike.
+    for (const reread of [queue([2, 6]), queue([2, 1], [], [], { 1: [4, 5] })]) {
+      const shown = shownOf(suggestionsOf(reread, review.hidden), review.at.suggestions, review.hidden);
+      expect([assetOf(shown), alikeOf(shown)]).toEqual(["a1", ["a3"]]);
+    }
+    // Moved from (J): from a question no longer listed, to the first listed.
+    const gone = suggestionsOf(queue([2, 6]), review.hidden);
+    const onward = moved(review, gone, "suggestions", 1);
+    expect(assetOf(shownOf(gone, onward.at.suggestions, onward.hidden))).toBe("a2");
+    // Answered: the first question still open is shown.
+    review = answered(review, gone, first[0]!, { verdict: "no", person_id: "P", faces: [at(1), at(3)] });
+    expect(assetOf(shownOf(gone, review.at.suggestions, review.hidden))).toBe("a2");
+  });
+
   it("lists the groups of a few photos apart, each list with its own place, and undo goes back to the list answered in", () => {
     let review = startReview;
     const q = queue([1], [[2, 3, 4, 5, 6]], [[7, 8], [9, 10]]);
@@ -74,12 +112,12 @@ describe("the review of a visit", () => {
     const few = listOf(q, "few", review.hidden);
     expect(assets(few)).toEqual(["a7,a8", "a9,a10"]);
     review = moved(review, few, "few", 1);
-    expect(assetOf(shownOf(listOf(q, "few", review.hidden), review.at.few))).toBe("a9,a10");
-    expect(assetOf(shownOf(listOf(q, "groups", review.hidden), review.at.groups))).toBe("a2,a3,a4,a5,a6");
+    expect(assetOf(shownOf(listOf(q, "few", review.hidden), review.at.few, review.hidden))).toBe("a9,a10");
+    expect(assetOf(shownOf(listOf(q, "groups", review.hidden), review.at.groups, review.hidden))).toBe("a2,a3,a4,a5,a6");
     review = answered(review, few, few[1]!, { verdict: "notFace", faces: [{ asset: "a9", box: box(9) }, { asset: "a10", box: box(10) }] });
     review = { ...review, mode: "suggestions" };
     review = undone(review);
     expect(review.mode).toBe("few");
-    expect(assetOf(shownOf(listOf(q, "few", review.hidden), review.at.few))).toBe("a9,a10");
+    expect(assetOf(shownOf(listOf(q, "few", review.hidden), review.at.few, review.hidden))).toBe("a9,a10");
   });
 });

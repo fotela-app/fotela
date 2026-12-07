@@ -60,6 +60,11 @@ impl IndexReader {
     pub fn face_settings(&self, lib: &LibraryId) -> Result<index::FaceSettings> {
         Ok(index::face_settings(self.index.conn(), lib)?)
     }
+
+    /// Every decision about the faces of a library's assets, those in the trash too.
+    pub fn face_decisions(&self, lib: &LibraryId) -> Result<index::FaceDecisions> {
+        Ok(index::face_decisions(self.index.conn(), lib)?)
+    }
 }
 
 /// The answer to "which of these does the library lack" ([`Viewer::hashes`]).

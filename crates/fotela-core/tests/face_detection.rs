@@ -152,7 +152,7 @@ fn the_known_photographs_are_looked_at_once_and_one_assignment_suggests_the_same
     }
 
     // No decision yet: nothing to suggest, and two faces of one person make no group of three.
-    let proposal = faces.proposal(&reader).unwrap();
+    let proposal = faces.proposal(&reader.face_decisions(&lib).unwrap());
     assert!(proposal.suggestions.is_empty() && proposal.groups.is_empty(), "{proposal:?}");
 
     // Sunita Williams in 2004 is named; her 2018 photograph is suggested.
@@ -167,7 +167,7 @@ fn the_known_photographs_are_looked_at_once_and_one_assignment_suggests_the_same
     .unwrap();
     let assign = json!({"person_id": person, "faces": [{"asset": ids[0], "box": first}]});
     inst.submit("family", op("face.assign", assign), None, ACTOR).unwrap();
-    let proposal = faces.proposal(&reader).unwrap();
+    let proposal = faces.proposal(&reader.face_decisions(&lib).unwrap());
     assert_eq!(proposal.suggestions.len(), 1, "{proposal:?}");
     let suggestion = &proposal.suggestions[0];
     assert_eq!(suggestion.person_id, person);

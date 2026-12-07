@@ -9,7 +9,7 @@
 //! never into the index.
 
 use super::found::{Found, PhotoFaces, found_in, kind};
-use super::{Detected, Params, Proposal, attach, propose};
+use super::{Detected, FaceDecisions, Params, Proposal, attach, propose};
 use crate::scan::ORIGINAL_MISSING;
 use crate::{IndexReader, Result, ThumbSize, Viewer};
 use fotela_index::{self as index, FaceCandidate};
@@ -248,11 +248,12 @@ impl LibraryFaces {
         Params::for_model(self.model.name()).expect("every FaceModel has parameters")
     }
 
-    /// What to ask about this library's faces now. Only the decisions about
+    /// What to ask about this library's faces now, given every decision
+    /// about them (`IndexReader::face_decisions`). Only the decisions about
     /// photos that have been looked at take part: a photo in the trash or not
     /// looked at yet has no face for its decisions to land on, and they are
     /// not "unmatched" for that.
-    pub fn proposal(&self, reader: &IndexReader) -> Result<Proposal> {
+    pub fn proposal(&self, decisions: &FaceDecisions) -> Proposal {
         let p = self.params();
         let detected = self.detected();
         let looked: HashSet<&str> = self
@@ -261,11 +262,11 @@ impl LibraryFaces {
             .filter(|c| self.found.contains_key(&c.content_hash))
             .map(|c| c.asset_id.as_str())
             .collect();
-        let mut decisions = index::face_decisions(reader.conn(), &self.library_id)?;
+        let mut decisions = decisions.clone();
         decisions.decisions.retain(|d| looked.contains(d.face.asset.as_str()));
         decisions.ignored.retain(|f| looked.contains(f.asset.as_str()));
         let attached = attach(&detected, &decisions);
-        Ok(propose(&detected, &attached, &p))
+        propose(&detected, &attached, &p)
     }
 }
 

@@ -368,12 +368,20 @@ export function usePersons(slug: string, { enabled = true }: Options = {}) {
   });
 }
 
-/** What to ask next: suggestions, groups, and decisions that match no face any more. */
+/** How often the queue is read again while the server makes its questions again from the latest answers. */
+const QUEUE_CATCHING_UP = 400;
+
+/**
+ * What to ask next: suggestions, groups, and decisions that match no face any more. Read again every
+ * {@link QUEUE_CATCHING_UP} ms while it is not `current`, so that what an answer tells the server (a "no" that rules
+ * out faces like it) shows within a moment.
+ */
 export function useFaceQueue(slug: string, { enabled = true }: Options = {}) {
   return useQuery({
     queryKey: ["faces", slug, "queue"],
     enabled,
     queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/faces/queue?limit=50`, faceQueue),
+    refetchInterval: (query) => (query.state.data?.current === false ? QUEUE_CATCHING_UP : false),
   });
 }
 

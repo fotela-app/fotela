@@ -1,6 +1,6 @@
 // The review queue as this visit sees it: the server's questions less what was answered or skipped here, plus what was
-// taken back with undo, a cursor per kind of question pinned to a face (never to a position, which a reread would
-// move), and the answers given, newest last, for undo.
+// taken back with undo, the question on screen per kind of question, held as it was shown (never a position, which a
+// reread would move, nor a key, whose question a reread may change), and the answers given, newest last, for undo.
 import type { FaceQueue } from "../api/shapes";
 import { faceKey, type Answer, type Face } from "./answers";
 
@@ -9,7 +9,8 @@ import { faceKey, type Answer, type Face } from "./answers";
  * a few (mostly strangers). Each question carries the list it is in.
  */
 export type Kind = "suggestions" | "groups" | "few";
-export type Suggestion = { kind: "suggestion"; mode: "suggestions"; key: string; person_id: string; name: string; face: Face };
+/** "Is this Mum?" about `face`, and the faces near-identical to it (`alike`) that the same answer answers. */
+export type Suggestion = { kind: "suggestion"; mode: "suggestions"; key: string; person_id: string; name: string; face: Face; alike: Face[] };
 export type Group = { kind: "group"; mode: "groups" | "few"; key: string; group_id: string; faces: Face[]; size: number };
 export type Question = Suggestion | Group;
 export type Unmatched = { key: string; person_id: string; verdict: string; face: Face };
@@ -27,8 +28,8 @@ export type Review = {
   /** Faces, groups and unmatched decisions answered or skipped in this visit: a reread does not bring them back. */
   hidden: ReadonlySet<string>;
   done: readonly Done[];
-  /** The key of the question shown, per list. */
-  at: Partial<Readonly<Record<Kind, string>>>;
+  /** The question shown, per list, as it was when it was first shown: a reread does not change it. */
+  at: Partial<Readonly<Record<Kind, Question>>>;
   /** null: the first kind that has questions. */
   mode: Mode | null;
   /**
@@ -58,7 +59,8 @@ function suggestionsOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>
     person.faces.flatMap((one) => {
       const face = { asset: one.asset, box: one.box };
       const key = faceMark(face);
-      return hidden.has(key) ? [] : [{ kind: "suggestion" as const, mode: "suggestions" as const, key, person_id: person.person_id, name: person.name, face }];
+      const alike = one.alike.filter((other) => !hidden.has(faceMark(other)));
+      return hidden.has(key) ? [] : [{ kind: "suggestion" as const, mode: "suggestions" as const, key, person_id: person.person_id, name: person.name, face, alike }];
     }),
   );
   return withBack(again, listed);
@@ -83,29 +85,35 @@ export function unmatchedOf(queue: FaceQueue | undefined, hidden: ReadonlySet<st
   });
 }
 
-/** The question shown: the one the cursor is on, else the first. */
-export function shownOf(list: readonly Question[], at: string | undefined): Question | undefined {
-  return list.find((one) => one.key === at) ?? list[0];
+/**
+ * The question shown: the one on screen as it was first shown, while it is not answered (a reread neither moves nor
+ * changes it), less faces answered since; else the first.
+ */
+export function shownOf(list: readonly Question[], at: Question | undefined, hidden: ReadonlySet<string>): Question | undefined {
+  if (at === undefined || hidden.has(at.key)) return list[0];
+  const open = (face: Face) => !hidden.has(faceMark(face));
+  return at.kind === "suggestion" ? { ...at, alike: at.alike.filter(open) } : { ...at, faces: at.faces.filter(open) };
 }
 
-/** What an answer hides: the face asked about, or the group and the faces it answered for (unticked ones stay open). */
+/** Where `question` is in `list`: -1 when a reread no longer lists it. */
+export const placeOf = (list: readonly Question[], question: Question): number => list.findIndex((one) => one.key === question.key);
+
+/** What an answer hides: the question, and the faces it answered for (faces unticked stay open). */
 function hidesOf(question: Question, answer: Answer): string[] {
-  if (question.kind === "suggestion") return [question.key];
-  if (answer.verdict === "name" || answer.verdict === "notFace") return [question.key, ...answer.faces.map(faceMark)];
-  return [question.key];
+  return answer.verdict === "skip" ? [question.key] : [question.key, ...answer.faces.map(faceMark)];
 }
 
 /** The answer recorded, the question hidden, and the cursor on the next question still open (from the start after the last). */
 export function answered(review: Review, list: readonly Question[], question: Question, answer: Answer): Review {
   const hides = hidesOf(question, answer);
   const hidden = new Set([...review.hidden, ...hides]);
-  const index = list.findIndex((one) => one.key === question.key);
+  const index = placeOf(list, question);
   const onward = [...list.slice(index + 1), ...list.slice(0, Math.max(index, 0))].find((one) => !hidden.has(one.key));
   return {
     ...review,
     hidden,
     done: [...review.done, { question, answer, hides }],
-    at: { ...review.at, [question.mode]: onward?.key },
+    at: { ...review.at, [question.mode]: onward },
   };
 }
 
@@ -117,21 +125,21 @@ export function undone(review: Review): Review {
   for (const mark of last.hides) hidden.delete(mark);
   const mode = last.question.mode;
   const back = [...review.back.filter((one) => one.key !== last.question.key), last.question];
-  return { hidden, done: review.done.slice(0, -1), at: { ...review.at, [mode]: last.question.key }, mode, back };
+  return { hidden, done: review.done.slice(0, -1), at: { ...review.at, [mode]: last.question }, mode, back };
 }
 
-/** The cursor moved by one question (J, K), staying at the ends. */
+/** The cursor moved by one question (J, K), staying at the ends; from a question no longer listed, to the first. */
 export function moved(review: Review, list: readonly Question[], mode: Kind, by: -1 | 1): Review {
-  const shown = shownOf(list, review.at[mode]);
+  const shown = shownOf(list, review.at[mode], review.hidden);
   if (shown === undefined) return review;
-  const index = list.indexOf(shown);
-  const to = list[Math.min(list.length - 1, Math.max(0, index + by))]!;
-  return { ...review, at: { ...review.at, [mode]: to.key } };
+  const index = placeOf(list, shown);
+  const to = index === -1 ? list[0] : list[Math.min(list.length - 1, Math.max(0, index + by))];
+  return to === undefined ? review : { ...review, at: { ...review.at, [mode]: to } };
 }
 
-/** The cursor set on the question shown, so that a reread that adds questions before it does not change it. */
-export function pinned(review: Review, mode: Kind, key: string): Review {
-  return review.at[mode] === key ? review : { ...review, at: { ...review.at, [mode]: key } };
+/** The question shown held as it is, so that a reread neither moves it nor changes it. */
+export function pinned(review: Review, mode: Kind, question: Question): Review {
+  return review.at[mode]?.key === question.key ? review : { ...review, at: { ...review.at, [mode]: question } };
 }
 
 /** An unmatched decision looked at and let go of: hidden here. */

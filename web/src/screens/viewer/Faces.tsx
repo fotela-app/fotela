@@ -62,10 +62,10 @@ export function FaceQuestion({ slug, asset, face, onClose }: { slug: string; ass
         <div className="mt-4 flex flex-col items-center gap-4">
           <FaceCrop face={it} size={160} />
           <div className="flex w-full gap-3">
-            <Button variant="go" className="flex-1" onClick={() => give({ verdict: "yes", person_id, face: it })}>
+            <Button variant="go" className="flex-1" onClick={() => give({ verdict: "yes", person_id, faces: [it] })}>
               {t("faces.yes")}
             </Button>
-            <Button className="flex-1" onClick={() => give({ verdict: "no", person_id, face: it })}>
+            <Button className="flex-1" onClick={() => give({ verdict: "no", person_id, faces: [it] })}>
               {t("faces.no")}
             </Button>
           </div>
@@ -148,7 +148,7 @@ export function FacesRow({
                   type="button"
                   aria-label={t("faces.confirmFace", { name })}
                   title={t("faces.confirmFace", { name })}
-                  onClick={() => answer(face, { verdict: "yes", person_id, face: it })}
+                  onClick={() => answer(face, { verdict: "yes", person_id, faces: [it] })}
                   className="-my-1 inline-flex size-9 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-inherit hover:bg-icon-hover"
                 >
                   <CheckIcon size={18} />
@@ -157,7 +157,7 @@ export function FacesRow({
                   type="button"
                   aria-label={t("faces.rejectFace", { name })}
                   title={t("faces.rejectFace", { name })}
-                  onClick={() => answer(face, { verdict: "no", person_id, face: it })}
+                  onClick={() => answer(face, { verdict: "no", person_id, faces: [it] })}
                   className="-my-1 inline-flex size-9 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-inherit hover:bg-icon-hover"
                 >
                   <CloseIcon size={18} />

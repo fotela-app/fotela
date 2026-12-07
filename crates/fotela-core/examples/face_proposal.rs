@@ -53,10 +53,7 @@ fn main() {
     let mut proposal = None;
     for _ in 0..5 {
         let started = Instant::now();
-        proposal = Some(match at {
-            None => faces.proposal(&reader).expect("a proposal"),
-            Some(_) => propose(&detected, &attach(&detected, &decisions), &p),
-        });
+        proposal = Some(faces.proposal(&decisions));
         took.push(started.elapsed());
     }
     let proposal = proposal.expect("made");
@@ -81,8 +78,13 @@ fn main() {
         .map(|d| d.person_id.as_str())
         .collect();
 
-    let mut per_person: Vec<usize> = proposal.suggestions.iter().map(|s| s.faces.len()).collect();
+    let mut per_person: Vec<usize> = proposal.suggestions.iter().map(|s| s.every_face().count()).collect();
     per_person.sort_unstable_by(|a, b| b.cmp(a));
+    let questions: usize = proposal.suggestions.iter().map(|s| s.faces.len()).sum();
+    let mut alike: BTreeMap<usize, usize> = BTreeMap::new();
+    for a in proposal.suggestions.iter().flat_map(|s| &s.faces) {
+        *alike.entry(a.alike.len()).or_default() += 1;
+    }
     let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
     for g in &proposal.groups {
         *sizes.entry(g.faces.len()).or_default() += 1;
@@ -107,7 +109,13 @@ fn main() {
             "people": people.len(),
         },
         "proposal_ms": { "min": ms(took[0]), "median": ms(took[took.len() / 2]), "max": ms(took[took.len() - 1]) },
-        "suggestions": { "faces": suggested, "people": per_person.len(), "per_person": per_person },
+        "suggestions": {
+            "faces": suggested,
+            "questions": questions,
+            "alike_per_question": alike,
+            "people": per_person.len(),
+            "per_person": per_person,
+        },
         "groups": { "count": proposal.groups.len(), "faces": grouped, "sizes": sizes },
         "set_aside": aside,
         "offered": suggested + grouped,
@@ -237,7 +245,7 @@ fn bars(
             .filter(|d| !assigned.contains(&d.face) && bar.unclear(d) == Some(fotela_core::faces::Reason::Small))
             .count();
         let proposal = propose(faces, &attach(faces, decisions), &bar);
-        let suggested: usize = proposal.suggestions.iter().map(|s| s.faces.len()).sum();
+        let suggested: usize = proposal.suggestions.iter().map(|s| s.every_face().count()).sum();
         let grouped: usize = proposal.groups.iter().map(|g| g.faces.len()).sum();
         rows.push(json!({
             "bar": name,

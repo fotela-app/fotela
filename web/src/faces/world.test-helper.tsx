@@ -28,11 +28,12 @@ export const facesOn = (more: Partial<FacesState> = {}): FacesState => ({
 });
 
 export const queueOf = (more: Partial<FaceQueue> = {}): FaceQueue => ({
-  suggestions: [{ person_id: "P1", name: "Mum", faces: [1, 2, 3].map((n) => ({ ...face(n), similarity: 0.8 - n / 100 })) }],
+  suggestions: [{ person_id: "P1", name: "Mum", faces: [1, 2, 3].map((n) => ({ ...face(n), similarity: 0.8 - n / 100, alike: [] })) }],
   groups: [{ group_id: "A10:1000,800,900,1100", faces: [10, 11, 12].map(face), size: 3 }],
   few: [],
   unmatched: [],
   more: false,
+  current: true,
   ...more,
 });
 
@@ -92,13 +93,19 @@ function served(world: World) {
             return body.op === "face.ignore" && args.value ? [] : [was];
           });
         }
-        // A decided face is no longer asked about; a cleared one is not asked again until the next proposal.
+        // A decided face is no longer asked about, and the open faces alike a decided one are asked about one by one; a
+        // cleared one is not asked again until the next proposal.
         if (body.op === "face.assign" || body.op === "face.reject" || (body.op === "face.ignore" && args.value)) {
           const decided = new Set(args.faces.map((one) => `${one.asset}:${one.box.join(",")}`));
           const open = (one: { asset: string; box: number[] }) => !decided.has(`${one.asset}:${one.box.join(",")}`);
+          const asked = (faces: FaceQueue["suggestions"][number]["faces"]) =>
+            faces.flatMap((one) => {
+              const alike = one.alike.filter(open);
+              return open(one) ? [{ ...one, alike }] : alike.map((other) => ({ ...other, similarity: one.similarity, alike: [] }));
+            });
           world.queue = {
             ...world.queue,
-            suggestions: world.queue.suggestions.map((person) => ({ ...person, faces: person.faces.filter(open) })).filter((person) => person.faces.length > 0),
+            suggestions: world.queue.suggestions.map((person) => ({ ...person, faces: asked(person.faces) })).filter((person) => person.faces.length > 0),
             groups: world.queue.groups.map((group) => ({ ...group, faces: group.faces.filter(open) })).filter((group) => group.faces.length > 0),
             few: world.queue.few.map((group) => ({ ...group, faces: group.faces.filter(open) })).filter((group) => group.faces.length > 0),
           };

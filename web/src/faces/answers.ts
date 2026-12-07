@@ -26,11 +26,12 @@ export type FaceRecord = FaceOp & { op_id: string };
 const record = (op: FaceOp): FaceRecord => ({ ...op, op_id: opId() });
 
 /**
- * An answer. `name`: these faces are this person, made by the answer when `created`. `notFace`: not a face, or nobody
- * the family knows. `skip`: nothing is recorded.
+ * An answer. `yes`, `no`: these faces are, or are not, this person (a face asked about and those alike it). `name`:
+ * these faces are this person, made by the answer when `created`. `notFace`: not a face, or nobody the family knows.
+ * `skip`: nothing is recorded.
  */
 export type Answer =
-  | { verdict: "yes" | "no"; person_id: string; face: Face }
+  | { verdict: "yes" | "no"; person_id: string; faces: Face[] }
   | { verdict: "notFace"; faces: Face[] }
   | { verdict: "name"; person_id: string; name: string; created: boolean; faces: Face[] }
   | { verdict: "skip" };
@@ -39,9 +40,9 @@ export type Answer =
 export function recordsOf(answer: Answer): FaceRecord[] {
   switch (answer.verdict) {
     case "yes":
-      return [record({ op: "face.assign", args: { person_id: answer.person_id, faces: [answer.face] } })];
+      return [record({ op: "face.assign", args: { person_id: answer.person_id, faces: answer.faces } })];
     case "no":
-      return [record({ op: "face.reject", args: { person_id: answer.person_id, faces: [answer.face] } })];
+      return [record({ op: "face.reject", args: { person_id: answer.person_id, faces: answer.faces } })];
     case "notFace":
       return [record({ op: "face.ignore", args: { faces: answer.faces, value: true } })];
     case "name":
@@ -59,7 +60,7 @@ export function undoOf(answer: Answer): FaceRecord[] {
   switch (answer.verdict) {
     case "yes":
     case "no":
-      return [record({ op: "face.clear", args: { person_id: answer.person_id, faces: [answer.face] } })];
+      return [record({ op: "face.clear", args: { person_id: answer.person_id, faces: answer.faces } })];
     case "notFace":
       return [record({ op: "face.ignore", args: { faces: answer.faces, value: false } })];
     case "name":

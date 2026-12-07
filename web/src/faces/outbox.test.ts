@@ -45,8 +45,8 @@ describe("an answer's records", () => {
   });
 
   it("are taken back by clearing the decision, unignoring, or removing the person the answer made", () => {
-    expect(undoOf({ verdict: "yes", person_id: "P", face })).toMatchObject([{ op: "face.clear", args: { person_id: "P", faces: [face] } }]);
-    expect(undoOf({ verdict: "no", person_id: "P", face })).toMatchObject([{ op: "face.clear", args: { person_id: "P", faces: [face] } }]);
+    expect(undoOf({ verdict: "yes", person_id: "P", faces: [face] })).toMatchObject([{ op: "face.clear", args: { person_id: "P", faces: [face] } }]);
+    expect(undoOf({ verdict: "no", person_id: "P", faces: [face] })).toMatchObject([{ op: "face.clear", args: { person_id: "P", faces: [face] } }]);
     expect(undoOf({ verdict: "notFace", faces: [face] })).toMatchObject([{ op: "face.ignore", args: { faces: [face], value: false } }]);
     expect(undoOf({ verdict: "name", person_id: "P", name: "Mum", created: true, faces: [face] }).map((one) => one.op)).toEqual(["face.clear", "person.delete"]);
     expect(recordsOf({ verdict: "skip" })).toEqual([]);
@@ -56,8 +56,8 @@ describe("an answer's records", () => {
 describe("the outbox", () => {
   it("sends records one at a time in the order they were given, and says which libraries it sent to once empty", async () => {
     const { outbox, got, drained, settle } = server();
-    const first = recordsOf({ verdict: "yes", person_id: "P", face });
-    const second = undoOf({ verdict: "yes", person_id: "P", face });
+    const first = recordsOf({ verdict: "yes", person_id: "P", faces: [face] });
+    const second = undoOf({ verdict: "yes", person_id: "P", faces: [face] });
     outbox.enqueue("family", first);
     outbox.enqueue("family", second);
     await settle();
@@ -68,7 +68,7 @@ describe("the outbox", () => {
 
   it("resends a record whose answer was lost with the same op_id, after 1, 2 and 4 s", async () => {
     const { outbox, got, waits, settle } = server(["network", 503, "network"]);
-    const [record] = recordsOf({ verdict: "no", person_id: "P", face });
+    const [record] = recordsOf({ verdict: "no", person_id: "P", faces: [face] });
     outbox.enqueue("family", [record!]);
     await settle();
     expect(got).toHaveLength(4);
@@ -93,7 +93,7 @@ describe("the outbox", () => {
 
   it("drops a record the server refuses, says why, and sends the rest", async () => {
     const { outbox, got, settle } = server([400]);
-    outbox.enqueue("family", recordsOf({ verdict: "yes", person_id: "P", face }));
+    outbox.enqueue("family", recordsOf({ verdict: "yes", person_id: "P", faces: [face] }));
     outbox.enqueue("family", recordsOf({ verdict: "notFace", faces: [face] }));
     await settle();
     expect(got.map((one) => one.record.op)).toEqual(["face.assign", "face.ignore"]);
@@ -102,7 +102,7 @@ describe("the outbox", () => {
 
   it("stops at once when logged out, and forgets everything when cleared", async () => {
     const { outbox, got, settle } = server([401]);
-    outbox.enqueue("family", recordsOf({ verdict: "yes", person_id: "P", face }));
+    outbox.enqueue("family", recordsOf({ verdict: "yes", person_id: "P", faces: [face] }));
     await settle();
     expect(got).toHaveLength(1);
     expect(outbox.state().waiting).toBe(1);

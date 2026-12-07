@@ -7,7 +7,7 @@
 //! about 0.7 at any dimension, and two of different identities about 0 with a
 //! spread of 1/sqrt(dimension).
 
-use fotela_core::faces::{Detected, FaceState, Params, Proposal, Reason, attach, propose, shown_faces};
+use fotela_core::faces::{ALIKE_AT_MOST, Asked, Detected, FaceState, Params, Proposal, Reason, attach, propose, shown_faces};
 use fotela_index::{FaceDecision, FaceDecisions, Verdict};
 use fotela_protocol::journal::{FaceBox, FaceRef};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -276,8 +276,8 @@ fn violations(proposal: &Proposal, oracle: &Oracle, p: &Params) -> Vec<String> {
     };
     for s in &proposal.suggestions {
         let mut assets = BTreeSet::new();
-        for f in &s.faces {
-            let k = key(&f.face);
+        for f in s.every_face() {
+            let k = key(f);
             once(&k, &mut out);
             if assigned(&k) || oracle.ignored.contains(&k) {
                 out.push(format!("{k:?} was decided but is suggested for {}", s.person_id));
@@ -370,7 +370,7 @@ fn no_proposal_contradicts_a_decision_and_any_order_gives_the_same_proposal() {
             "seed {seed}: shuffled input gives another proposal"
         );
 
-        suggested += first.suggestions.iter().map(|s| s.faces.len()).sum::<usize>();
+        suggested += first.suggestions.iter().map(|s| s.every_face().count()).sum::<usize>();
         grouped += first.groups.iter().map(|g| g.faces.len()).sum::<usize>();
         aside += first.set_aside.len();
         decided += oracle.assigned.len() + oracle.rejected.len();
@@ -442,8 +442,8 @@ fn faces_of_named_people_are_suggested_for_them_and_the_others_are_grouped() {
     let out = proposal(&lib, &decisions, &sface());
     let (mut right, mut wrong) = (0, 0);
     for s in &out.suggestions {
-        for f in &s.faces {
-            if format!("p{}", lib.of(&f.face)) == s.person_id {
+        for f in s.every_face() {
+            if format!("p{}", lib.of(f)) == s.person_id {
                 right += 1;
             } else {
                 wrong += 1;
@@ -461,29 +461,147 @@ fn faces_of_named_people_are_suggested_for_them_and_the_others_are_grouped() {
     }
 }
 
+/// A centre `similarity` like `of`: the identity of someone who looks like them.
+fn lookalike(rng: &mut Rng, of: &[f32], similarity: f64) -> Vec<f32> {
+    let other = centre(rng, of.len());
+    let off = (1.0 - similarity * similarity).sqrt();
+    unit(
+        of.iter()
+            .zip(&other)
+            .map(|(&a, &b)| similarity * f64::from(a) + off * f64::from(b))
+            .collect(),
+    )
+}
+
+/// Mum's sister looks like her: absent any "no", her faces would be
+/// suggested for mum.
 #[test]
 fn a_face_rejected_for_a_person_is_not_suggested_for_them_and_is_grouped_instead() {
     let mut rng = Rng(9);
-    let c = centre(&mut rng, 128);
+    let mum = centre(&mut rng, 128);
+    let aunt = lookalike(&mut rng, &mum, 0.85);
+    let mut faces: Vec<Detected> = (0..4)
+        .map(|i| detected(&format!("A{i:02}"), slot(0), around(&mut rng, &mum, NOISE)))
+        .collect();
+    faces.extend((4..8).map(|i| detected(&format!("A{i:02}"), slot(0), around(&mut rng, &aunt, NOISE))));
+    faces.extend((8..12).map(|i| detected(&format!("A{i:02}"), slot(0), around(&mut rng, &mum, NOISE))));
     let lib = Library {
-        detected: (0..12)
-            .map(|i| detected(&format!("A{i:02}"), slot(0), around(&mut rng, &c, NOISE)))
-            .collect(),
+        detected: faces,
         who: BTreeMap::new(),
     };
     let mut decisions = FaceDecisions::default();
     for d in &lib.detected[..4] {
         decisions.decisions.push(decision(d.face.clone(), "mum", Verdict::Assign));
     }
+    let suggested = |out: &Proposal| -> Vec<FaceRef> {
+        let mut faces: Vec<FaceRef> = out.suggestions.iter().flat_map(|s| s.every_face()).cloned().collect();
+        faces.sort_by_key(key);
+        faces
+    };
+    let faces_of =
+        |range: std::ops::Range<usize>| -> Vec<FaceRef> { lib.detected[range].iter().map(|d| d.face.clone()).collect() };
+    assert_eq!(
+        suggested(&proposal(&lib, &decisions, &sface())),
+        faces_of(4..12),
+        "the aunt is suggested for mum"
+    );
+
     for d in &lib.detected[4..8] {
         decisions.decisions.push(decision(d.face.clone(), "mum", Verdict::Reject));
     }
     let out = proposal(&lib, &decisions, &sface());
-    let mut suggested: Vec<&FaceRef> = out.suggestions.iter().flat_map(|s| s.faces.iter().map(|f| &f.face)).collect();
-    suggested.sort_by_key(|f| key(f));
-    assert_eq!(suggested, lib.detected[8..].iter().map(|d| &d.face).collect::<Vec<_>>());
-    let grouped: Vec<&FaceRef> = out.groups.iter().flat_map(|g| &g.faces).collect();
-    assert_eq!(grouped, lib.detected[4..8].iter().map(|d| &d.face).collect::<Vec<_>>());
+    assert_eq!(suggested(&out), faces_of(8..12));
+    let grouped: Vec<FaceRef> = out.groups.iter().flat_map(|g| g.faces.clone()).collect();
+    assert_eq!(grouped, faces_of(4..8));
+}
+
+/// "No" to one frame of a burst answers the others: they are more like the
+/// face rejected than like mum's references.
+#[test]
+fn a_face_near_identical_to_one_rejected_for_a_person_is_not_suggested_for_them() {
+    let mut rng = Rng(23);
+    let mum = centre(&mut rng, 128);
+    let aunt = lookalike(&mut rng, &mum, 0.85);
+    let mut faces: Vec<Detected> = (0..4)
+        .map(|i| detected(&format!("A{i:02}"), slot(0), around(&mut rng, &mum, NOISE)))
+        .collect();
+    let frame = around(&mut rng, &aunt, NOISE);
+    faces.extend((0..3).map(|i| detected(&format!("burst{i}"), slot(0), around(&mut rng, &frame, 0.1))));
+    let more_of_mum = detected("B00", slot(0), around(&mut rng, &mum, NOISE));
+    faces.push(more_of_mum.clone());
+    let mut decisions = FaceDecisions {
+        decisions: faces[..4]
+            .iter()
+            .map(|d| decision(d.face.clone(), "mum", Verdict::Assign))
+            .collect(),
+        ignored: Vec::new(),
+    };
+    let suggested = |decisions: &FaceDecisions| -> BTreeSet<String> {
+        let out = propose(&faces, &attach(&faces, decisions), &sface());
+        out.suggestions
+            .iter()
+            .flat_map(|s| s.every_face())
+            .map(|f| f.asset.clone())
+            .collect()
+    };
+    let all: BTreeSet<String> = ["B00", "burst0", "burst1", "burst2"].map(String::from).into();
+    assert_eq!(suggested(&decisions), all);
+
+    decisions
+        .decisions
+        .push(decision(faces[4].face.clone(), "mum", Verdict::Reject));
+    assert_eq!(suggested(&decisions), BTreeSet::from(["B00".to_owned()]));
+
+    // A "no" counts only for a face that takes part: one too small does not.
+    let mut small = faces.clone();
+    small[4].short_side_px = 12;
+    let out = propose(&small, &attach(&small, &decisions), &sface());
+    let asked: BTreeSet<&str> = out
+        .suggestions
+        .iter()
+        .flat_map(|s| s.every_face())
+        .map(|f| f.asset.as_str())
+        .collect();
+    assert_eq!(asked, BTreeSet::from(["B00", "burst1", "burst2"]));
+}
+
+/// The frames of a burst are one question; the faces of other moments, each
+/// its own.
+#[test]
+fn near_identical_faces_suggested_for_a_person_are_asked_about_in_one_question() {
+    let mut rng = Rng(29);
+    let mum = centre(&mut rng, 128);
+    let mut faces: Vec<Detected> = (0..4)
+        .map(|i| detected(&format!("A{i:02}"), slot(0), around(&mut rng, &mum, NOISE)))
+        .collect();
+    let frame = around(&mut rng, &mum, NOISE);
+    faces.extend((0..12).map(|i| detected(&format!("burst{i:02}"), slot(0), around(&mut rng, &frame, 0.1))));
+    faces.extend((0..3).map(|i| detected(&format!("B{i:02}"), slot(0), around(&mut rng, &mum, NOISE))));
+    let decisions = FaceDecisions {
+        decisions: faces[..4]
+            .iter()
+            .map(|d| decision(d.face.clone(), "mum", Verdict::Assign))
+            .collect(),
+        ignored: Vec::new(),
+    };
+    let out = propose(&faces, &attach(&faces, &decisions), &sface());
+    assert_eq!(out.suggestions.len(), 1, "{out:?}");
+    let asked = &out.suggestions[0].faces;
+    let bursts: Vec<&Asked> = asked.iter().filter(|a| a.face.asset.starts_with("burst")).collect();
+    // Twelve frames: one question of a frame and eight alike, and one of the other three.
+    let mut sizes: Vec<usize> = bursts.iter().map(|a| a.alike.len()).collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [2, ALIKE_AT_MOST], "{asked:?}");
+    for a in &bursts {
+        assert!(a.alike.iter().all(|x| x.face.asset.starts_with("burst")), "{a:?}");
+        assert!(a.alike.iter().all(|x| x.similarity <= a.similarity), "{a:?}");
+    }
+    let others: Vec<&Asked> = asked.iter().filter(|a| a.face.asset.starts_with('B')).collect();
+    assert_eq!(others.len(), 3);
+    assert!(others.iter().all(|a| a.alike.is_empty()));
+    assert_eq!(out.suggestions[0].every_face().count(), 15);
+    // The questions, the most similar first.
+    assert!(asked.windows(2).all(|w| w[0].similarity >= w[1].similarity));
 }
 
 #[test]
@@ -525,7 +643,7 @@ fn a_person_is_suggested_one_face_per_asset_and_none_on_an_asset_where_they_are_
     };
     let out = propose(&faces, &attach(&faces, &decisions), &sface());
     assert_eq!(out.suggestions.len(), 1);
-    let assets: Vec<&str> = out.suggestions[0].faces.iter().map(|f| f.face.asset.as_str()).collect();
+    let assets: Vec<&str> = out.suggestions[0].every_face().map(|f| f.asset.as_str()).collect();
     let mut sorted = assets.clone();
     sorted.sort();
     assert_eq!(sorted, ["A03", "A04", "A05", "pair"]);
@@ -647,7 +765,7 @@ fn a_face_as_like_one_person_as_another_is_suggested_for_neither() {
     let mut suggested: Vec<(&str, &str)> = out
         .suggestions
         .iter()
-        .flat_map(|s| s.faces.iter().map(move |f| (s.person_id.as_str(), f.face.asset.as_str())))
+        .flat_map(|s| s.every_face().map(move |f| (s.person_id.as_str(), f.asset.as_str())))
         .collect();
     suggested.sort();
     assert_eq!(suggested, [("dad", "A14"), ("dad", "A15")]);
@@ -694,7 +812,7 @@ fn a_dated_face_is_compared_with_the_references_nearest_to_it_in_time() {
     let suggested: Vec<&str> = out
         .suggestions
         .iter()
-        .flat_map(|s| s.faces.iter().map(|f| f.face.asset.as_str()))
+        .flat_map(|s| s.every_face().map(|f| f.asset.as_str()))
         .collect();
     assert_eq!(suggested, ["then"]);
 }
@@ -789,7 +907,7 @@ fn a_far_away_face_is_neither_asked_about_nor_boxed_in_the_viewer_until_somebody
     let asked: Vec<&FaceRef> = out
         .suggestions
         .iter()
-        .flat_map(|s| s.faces.iter().map(|f| &f.face))
+        .flat_map(|s| s.every_face())
         .chain(out.groups.iter().flat_map(|g| &g.faces))
         .collect();
     assert!(!asked.contains(&&far.face), "{out:?}");
@@ -956,14 +1074,10 @@ fn large_libraries_are_grouped_by_identity_and_suggested_rightly() {
                 let took = start.elapsed().as_secs_f64();
                 let groups: Vec<Vec<FaceRef>> = out.groups.iter().map(|g| g.faces.clone()).collect();
                 let (precision, recall) = pairs(&lib, &groups);
-                let suggested: usize = out.suggestions.iter().map(|s| s.faces.len()).sum();
+                let suggested: usize = out.suggestions.iter().map(|s| s.every_face().count()).sum();
                 let mut wrong = 0;
                 for s in &out.suggestions {
-                    wrong += s
-                        .faces
-                        .iter()
-                        .filter(|f| format!("p{}", lib.of(&f.face)) != s.person_id)
-                        .count();
+                    wrong += s.every_face().filter(|f| format!("p{}", lib.of(f)) != s.person_id).count();
                 }
                 println!(
                     "{model} {dim}-d, {faces} faces, {label}: {took:.2} s; {} groups holding {}, pairwise precision \
