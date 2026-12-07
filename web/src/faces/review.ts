@@ -191,14 +191,20 @@ export function answered(review: Review, list: readonly Question[], question: Qu
   };
 }
 
-/** The last answer taken back: its question open again and shown. The caller sends `undoOf` of it. */
+/**
+ * The last answer taken back: its question open again and shown. The caller sends `undoOf` of it. A face is asked in
+ * one list: a question taken back earlier in another list about the same faces (a skipped question answered, then the
+ * answer and the skip taken back) is dropped.
+ */
 export function undone(review: Review): Review {
   const last = review.done.at(-1);
   if (last === undefined) return review;
   const hidden = new Set(review.hidden);
   for (const mark of last.hides) hidden.delete(mark);
   const mode = last.question.mode;
-  const back = [...review.back.filter((one) => one.key !== last.question.key), last.question];
+  const these = new Set(facesOf(last.question).map(faceMark));
+  const elsewhere = (one: Question) => one.mode !== mode && facesOf(one).some((face) => these.has(faceMark(face)));
+  const back = [...review.back.filter((one) => one.key !== last.question.key && !elsewhere(one)), last.question];
   return { hidden, done: review.done.slice(0, -1), at: { ...review.at, [mode]: last.question }, mode, back };
 }
 

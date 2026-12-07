@@ -534,6 +534,18 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
         send_op(&server, &who.owner, "asset.restore", json!({"assets": [w2018]})).status,
         200
     );
+    // The photos listed again with nothing new to look at: finding, which stays on until the
+    // proposal is made from every face found, does not stay on.
+    let started = Instant::now();
+    std::thread::sleep(Duration::from_millis(100));
+    loop {
+        let progress = get_ok(&server, "/api/v1/libraries/family/faces", &who.owner)["progress"].clone();
+        if progress["running"] == false {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "finding stays on: {progress}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     // Another model: faces are found again under it, and the answers land on what it finds.
     let edgeface = helper

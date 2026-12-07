@@ -246,8 +246,11 @@ about who it is), and lands on a face found under another model as a decision do
 a suggestion whose face asked about is skipped (the faces alike with it), and the skipped faces of
 a group as a group of their own under the group's id, its other faces asked in `groups` or `few`
 as before; `counts.skipped` counts both. Skipped as recorded now or as recorded under another
-model, through the face its skip landed on. The page asks them in a tab of their own, after the
-others ([web page](web-page.md)).
+model, through the face its skip landed on. A limit: a decision ends the skip of the box it
+names, and the index cannot know where a box lands, so a skip recorded under one model is not
+ended by a decision under another about the face it landed on, at another box; that face, if
+asked about again (after a "no", say), is asked among the skipped. The page asks them in a tab of
+their own, after the others ([web page](web-page.md)).
 
 **A "no" counts at once.** The faces rejected for a person that take part (pass the quality
 filter, are not ignored) are compared with each face the way the person's references are (the
@@ -463,7 +466,8 @@ with it.
   assignment, a rejection or ignoring ends it and clearing or unignoring does not bring it back, a
   purge takes it; `fotela-core` `tests/faces.rs`: a skipped box lands as an ignored one, and a skip
   changes nothing else in the proposal. The equivalence property records `face.skip` too.
-  `tests/faces.rs`: once finding says it is done, a photo uploaded last is asked about.
+  `tests/faces.rs`: once finding says it is done, a photo uploaded last is asked about; and finding
+  does not stay on after the photos are listed again with nothing new to look at (a restore).
 - `crates/fotela/tests/faces.rs`, on the real binary: an account an album is only shown to gets 404
   from every face route and no `faces`; a reader cannot change faces and only an administrator
   turns them on, the ops route refusing the two operations; no helper makes every model

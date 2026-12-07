@@ -175,6 +175,20 @@ describe("skipped questions", () => {
     expect(assets(questionsOf(reread, "skipped", review.hidden, review.back))).toEqual(["a1"]);
   });
 
+  it("answered, then the answer and the skip taken back, are asked in their first list only", () => {
+    let review = startReview;
+    const list = suggestionsOf(queue([1, 2]), review.hidden);
+    review = answered(review, list, list[0]!, { verdict: "skip", faces: [at(1)] });
+    const skipped = questionsOf(withSkipped(queue([2]), [1]), "skipped", review.hidden, review.back);
+    review = answered(review, skipped, skipped[0]!, { verdict: "yes", person_id: "P", faces: [at(1)] });
+    review = undone(review);
+    review = undone(review);
+    // The server has both undos: the face is asked in the list of questions again.
+    const reread = queue([1, 2]);
+    expect(assets(questionsOf(reread, "suggestions", review.hidden, review.back))).toEqual(["a1", "a2"]);
+    expect(assets(questionsOf(reread, "skipped", review.hidden, review.back))).toEqual([]);
+  });
+
   it("are passed with S, after the last to the first, recording nothing", () => {
     const q = withSkipped(queue([]), [1, 2], [[7, 8]]);
     let review: Review = { ...startReview, mode: "skipped" };
