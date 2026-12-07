@@ -101,6 +101,7 @@ pub(crate) struct Published {
     model: FaceModel,
     done: u64,
     total: u64,
+    /// Photos are left to look at, or faces were found that the proposal is not made from yet.
     running: bool,
     proposal: Arc<Proposal>,
     /// The decisions the proposal was made from, as the index gave them: the
@@ -280,6 +281,8 @@ struct Library {
     version: String,
     /// What the proposal is made of changed since it was last made.
     dirty: bool,
+    /// Faces were found since it was last made: until it is made again, there may be more to ask.
+    unproposed: bool,
     /// A person did something: remake it soon.
     soon: bool,
     /// When it was last made, and how long that took.
@@ -418,7 +421,7 @@ impl Worker {
         for lib in &on {
             let library = self.libraries.get_mut(lib).expect("kept above");
             if refresh || !library.listed {
-                library.faces.refresh(viewer, reader)?;
+                library.unproposed |= library.faces.refresh(viewer, reader)?;
                 library.listed = true;
                 // Decisions may have changed with anything else.
                 library.dirty = true;
@@ -440,6 +443,7 @@ impl Worker {
                         library.failed = 0;
                         self.failures = 0;
                         library.dirty = true;
+                        library.unproposed = true;
                     }
                     Looked::Helper(why) => {
                         eprintln!("faces: {why}");
@@ -485,6 +489,7 @@ impl Library {
             faces: LibraryFaces::new(lib.clone(), model, version),
             version: version.to_owned(),
             dirty: false,
+            unproposed: false,
             soon: false,
             made: None,
             proposal: Arc::new(Proposal::default()),
@@ -534,6 +539,7 @@ impl Library {
         self.found = Arc::new(self.faces.boxes());
         self.made = Some((Instant::now(), started.elapsed()));
         self.dirty = false;
+        self.unproposed = false;
         self.soon = false;
         Ok(())
     }
@@ -544,7 +550,8 @@ impl Library {
             model: self.faces.model(),
             done,
             total,
-            running: self.faces.has_next(),
+            // Until the proposal is made from every face found, the questions are not all known.
+            running: self.faces.has_next() || self.unproposed,
             proposal: self.proposal.clone(),
             decisions: self.decisions.clone(),
             found: self.found.clone(),

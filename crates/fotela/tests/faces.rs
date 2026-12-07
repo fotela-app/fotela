@@ -546,6 +546,7 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
     headers.push(("Fotela-Name", "again.jpg"));
     let sent = server.post_bytes("/api/v1/libraries/family/uploads", &again, &headers);
     assert_eq!(sent.status, 201, "{}", text(&sent));
+    let uploaded = sent.json()["asset_id"].as_str().unwrap().to_owned();
     let started = Instant::now();
     loop {
         let progress = get_ok(&server, "/api/v1/libraries/family/faces", &who.owner)["progress"].clone();
@@ -556,8 +557,11 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
             started.elapsed() < Duration::from_secs(60),
             "the upload is not looked at: {progress}"
         );
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(25));
     }
+    // Finding is not done until the questions are made from every face found: her face on it is asked about.
+    let queue = get_ok(&server, "/api/v1/libraries/family/faces/queue", &who.owner);
+    assert_eq!(queue["suggestions"][0]["faces"][0]["asset"], uploaded.as_str(), "{queue}");
 
     // Off: the detail has no faces, and the names stay.
     let off = server.post(

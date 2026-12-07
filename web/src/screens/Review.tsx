@@ -19,6 +19,7 @@ import {
   questionsOf,
   shownOf,
   startReview,
+  statusOf,
   undone,
   unmatchedOf,
   type Group,
@@ -26,6 +27,7 @@ import {
   type Mode,
   type Question,
   type Review as ReviewState,
+  type Status as ReviewStatus,
   type Suggestion,
   type Unmatched,
 } from "../faces/review";
@@ -33,7 +35,7 @@ import { Unsaved } from "../faces/Unsaved";
 import { formatNumber, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
-import { BackIcon, Button, NextIcon } from "../ui";
+import { BackIcon, BusyIcon, Button, CheckIcon, NextIcon } from "../ui";
 import { Finding, facesHidden } from "./People";
 
 /** The face asked about, on screen; a face of a group; a face alike the one asked about. */
@@ -188,6 +190,40 @@ function GroupQuestion({
   );
 }
 
+/**
+ * What the review is doing while this list has nothing to ask: checking, with a mark that turns (still when the system
+ * asks for less motion), and what it checks; or finished, with a still mark.
+ */
+function Status({ status }: { status: ReviewStatus }) {
+  const checking = status.kind !== "finished";
+  return (
+    <output aria-busy={checking} className="flex flex-col items-center gap-2">
+      <span className={`flex size-12 items-center justify-center rounded-full ${checking ? "text-accent" : "bg-tint text-tint-ink"}`}>
+        {checking ? <BusyIcon size={32} /> : <CheckIcon size={24} />}
+      </span>
+      {status.kind === "finding" ? (
+        <>
+          <p data-format className="m-0 text-lg">
+            {t("faces.finding", { done: status.done, total: status.total })}
+          </p>
+          <p className="m-0 text-muted">{t("faces.findingHow")}</p>
+        </>
+      ) : status.kind === "updating" ? (
+        <p className="m-0 text-lg">{t("faces.updating")}</p>
+      ) : (
+        <>
+          <p className="m-0 text-lg">{t("faces.finished")}</p>
+          {status.checked !== null ? (
+            <p data-format className="m-0 text-muted">
+              {t("faces.allChecked", { count: status.checked })}
+            </p>
+          ) : null}
+        </>
+      )}
+    </output>
+  );
+}
+
 function UnmatchedList({ slug, entries, people, onForget }: { slug: string; entries: readonly Unmatched[]; people: readonly NamedPerson[]; onForget(entry: Unmatched): void }) {
   if (entries.length === 0) return <p className="m-0">{t("faces.nothingUnmatched")}</p>;
   return (
@@ -226,7 +262,7 @@ function UnmatchedList({ slug, entries, people, onForget }: { slug: string; entr
 export function Review({ slug, writer }: { slug: string; writer: boolean }) {
   const faces = useFaces(slug, { poll: true, enabled: writer });
   const on = writer && faces.data?.enabled === true;
-  const queue = useFaceQueue(slug, { enabled: on });
+  const queue = useFaceQueue(slug, { enabled: on, finding: faces.data?.progress.running === true });
   const people = usePersons(slug, { enabled: on });
   const outbox = useOutbox();
   const [review, setReview] = useState<ReviewState>(startReview);
@@ -356,8 +392,19 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
         ? [cropUrl(one.face, BIG * 2), ...one.alike.map((face) => cropUrl(face, ALIKE * 2))]
         : one.faces.slice(0, 8).map((face) => cropUrl(face, SMALL * 2)),
     );
-  // The server has not yet asked again from every answer: what it asks next may be more.
-  const waitingForMore = queue.isFetching || outbox.state.waiting > 0 || queue.data?.more === true || queue.data?.current === false;
+  // What the review is doing when this list has nothing to ask, from what the page already holds.
+  const status = statusOf({
+    progress: faces.data.progress,
+    current: queue.data?.current,
+    sending: outbox.state.waiting > 0 && outbox.state.stopped === null,
+    sentAt: outbox.state.sentAt,
+    readAt: queue.dataUpdatedAt,
+  });
+  // The first other tab with questions left.
+  const elsewhere = [...LISTS, { mode: "unmatched" as const, label: "faces.tabUnmatched" as const }]
+    .map((one) => ({ ...one, count: counted(one.mode) }))
+    .find((one) => one.mode !== mode && one.count > 0);
+  const empty = queue.data !== undefined && mode !== "unmatched" && shown === undefined;
 
   const answerBar =
     shown === undefined ? null : (
@@ -407,7 +454,7 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
         </Link>
         <h1 className="m-0 text-2xl font-semibold">{t("faces.review")}</h1>
       </div>
-      <Finding state={faces.data} />
+      {empty ? null : <Finding state={faces.data} />}
       <div className="flex flex-wrap gap-2">
         {LISTS.map((one) => (
           <Tab key={one.mode} active={mode === one.mode} count={counted(one.mode)} onClick={() => setMode(one.mode)}>
@@ -441,22 +488,20 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
           }}
         />
       ) : shown === undefined ? (
-        <div className="flex flex-col gap-2 py-8 text-center">
-          {waitingForMore ? (
-            <p aria-busy="true" className="m-0">
-              {t("faces.lookingForMore")}
-            </p>
-          ) : (
-            <>
-              <p className="m-0 text-lg">{t("faces.allDone")}</p>
-              {faces.data.progress.running ? <p className="m-0 text-muted">{t("faces.allDoneWait")}</p> : null}
-            </>
-          )}
-          {review.done.length > 0 ? (
-            <div>
-              <Button onClick={undo}>{t("faces.undo")}</Button>
+        <div className="flex flex-col items-center gap-4 py-8 text-center">
+          <Status status={status} />
+          {elsewhere !== undefined ? (
+            <div className="flex flex-col items-center gap-2">
+              <p className="m-0">{t("faces.elsewhere")}</p>
+              <Button onClick={() => setMode(elsewhere.mode)}>
+                {t("faces.goTo", { list: t(elsewhere.label) })}{" "}
+                <span data-format className="text-sm text-muted">
+                  {formatNumber(elsewhere.count)}
+                </span>
+              </Button>
             </div>
           ) : null}
+          {review.done.length > 0 ? <Button onClick={undo}>{t("faces.undo")}</Button> : null}
         </div>
       ) : (
         <section aria-live="polite" className="flex min-w-0 flex-col gap-4">

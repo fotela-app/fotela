@@ -5,6 +5,7 @@ export {
   AddIcon,
   AlbumIcon,
   BackIcon,
+  BusyIcon,
   CheckIcon,
   ChevronDownIcon,
   CloseIcon,

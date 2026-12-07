@@ -371,17 +371,27 @@ export function usePersons(slug: string, { enabled = true }: Options = {}) {
 /** How often the queue is read again while the server makes its questions again from the latest answers. */
 const QUEUE_CATCHING_UP = 400;
 
+/** How often the queue is read again while faces are being found: as often as the progress is. */
+const QUEUE_FINDING = 3000;
+
 /**
  * What to ask next: suggestions, groups, and decisions that match no face any more. Read again every
  * {@link QUEUE_CATCHING_UP} ms while it is not `current`, so that what an answer tells the server (a "no" that rules
- * out faces like it) shows within a moment.
+ * out faces like it) shows within a moment; every {@link QUEUE_FINDING} ms while faces are being found (`finding`, the
+ * progress's `running`), so that questions about them show as they are found, and once more when finding ends.
  */
-export function useFaceQueue(slug: string, { enabled = true }: Options = {}) {
+export function useFaceQueue(slug: string, { enabled = true, finding = false }: Options & { finding?: boolean } = {}) {
+  const client = useQueryClient();
+  const wasFinding = useRef(finding);
+  useEffect(() => {
+    if (wasFinding.current && !finding) void client.invalidateQueries({ queryKey: ["faces", slug, "queue"] });
+    wasFinding.current = finding;
+  }, [client, slug, finding]);
   return useQuery({
     queryKey: ["faces", slug, "queue"],
     enabled,
     queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/faces/queue?limit=50`, faceQueue),
-    refetchInterval: (query) => (query.state.data?.current === false ? QUEUE_CATCHING_UP : false),
+    refetchInterval: (query) => (query.state.data?.current === false ? QUEUE_CATCHING_UP : finding ? QUEUE_FINDING : false),
   });
 }
 

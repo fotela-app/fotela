@@ -85,6 +85,18 @@ export function CheckIcon({ size = 20 }: { size?: number }) {
   );
 }
 
+/** Work under way: an arc that turns (`animate-spin`), still when the system asks for less motion. */
+export function BusyIcon({ size = 20 }: { size?: number }) {
+  return (
+    <span data-busy className="inline-flex animate-spin motion-reduce:animate-none">
+      <Icon size={size} strokeWidth={2}>
+        <circle cx="10" cy="10" r="7" opacity="0.25" />
+        <path d="M10 3a7 7 0 0 1 7 7" strokeLinecap="round" />
+      </Icon>
+    </span>
+  );
+}
+
 export function DownloadIcon({ size = 20 }: { size?: number }) {
   return (
     <Icon size={size}>

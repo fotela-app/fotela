@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FaceQueue } from "../api/shapes";
-import { answered, moved, pinned, questionsOf, shownOf, startReview, undone, type Kind, type Question, type Suggestion } from "./review";
+import { answered, moved, pinned, questionsOf, shownOf, startReview, statusOf, undone, type Kind, type Question, type Suggestion } from "./review";
 
 const box = (n: number) => [n, n, 100, 100];
 const groupsOf = (groups: number[][], prefix: string) =>
@@ -131,5 +131,26 @@ describe("the review of a visit", () => {
     review = undone(review);
     expect(review.mode).toBe("few");
     expect(assetOf(shownOf(listOf(q, "few", review.hidden), review.at.few, review.hidden))).toBe("a9,a10");
+  });
+});
+
+describe("what the review is doing when a list has nothing to ask", () => {
+  const idle = { progress: { done: 917, total: 917, running: false }, current: true, sending: false, sentAt: 100, readAt: 200 };
+
+  it("finds faces while they are being found, with how far it has got", () => {
+    expect(statusOf({ ...idle, progress: { done: 412, total: 917, running: true } })).toEqual({ kind: "finding", done: 412, total: 917 });
+  });
+
+  it("updates while answers are on their way, were answered after the queue was read, or are not all taken in yet", () => {
+    expect(statusOf({ ...idle, sending: true }).kind).toBe("updating");
+    expect(statusOf({ ...idle, sentAt: 300 }).kind).toBe("updating");
+    expect(statusOf({ ...idle, current: false }).kind).toBe("updating");
+    expect(statusOf({ ...idle, current: undefined }).kind).toBe("updating");
+  });
+
+  it("is finished when nothing is running, saying how many photos were checked once finding has run to the end", () => {
+    expect(statusOf(idle)).toEqual({ kind: "finished", checked: 917 });
+    expect(statusOf({ ...idle, progress: { done: 0, total: 0, running: false } })).toEqual({ kind: "finished", checked: null });
+    expect(statusOf({ ...idle, progress: { done: 900, total: 917, running: false } })).toEqual({ kind: "finished", checked: null });
   });
 });

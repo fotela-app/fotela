@@ -89,6 +89,28 @@ export function countOf(queue: FaceQueue | undefined, mode: Mode, review: Pick<R
   return mode === "unmatched" ? left((hidden) => unmatchedOf(queue, hidden)) : left((hidden, back) => questionsOf(queue, mode, hidden, back));
 }
 
+/** What the review is doing while a list has nothing to ask: still checking (finding faces, or taking answers in), or done. */
+export type Status = { kind: "finding"; done: number; total: number } | { kind: "updating" } | { kind: "finished"; checked: number | null };
+
+/**
+ * Finding while faces are still being found; updating while answers are on their way, or were answered after the queue
+ * was last read (`sentAt` after `readAt`), or while the server has not yet asked again from every answer (`current`);
+ * else finished, with how many photos were checked once finding has run to the end. Never from a read being under
+ * way: the queue is read every 400 ms while the server catches up, and the status would blink with it.
+ */
+export function statusOf(at: {
+  progress: { done: number; total: number; running: boolean };
+  current: boolean | undefined;
+  sending: boolean;
+  sentAt: number;
+  readAt: number;
+}): Status {
+  const { done, total, running } = at.progress;
+  if (running) return { kind: "finding", done, total };
+  if (at.sending || at.sentAt > at.readAt || at.current !== true) return { kind: "updating" };
+  return { kind: "finished", checked: total > 0 && done >= total ? total : null };
+}
+
 export function unmatchedOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>): Unmatched[] {
   return (queue?.unmatched ?? []).flatMap((one) => {
     const face = { asset: one.asset, box: one.box };

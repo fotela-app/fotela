@@ -200,7 +200,10 @@ index.
   next listing (2 s) and then the 5 s, because the round went on looking without hearing of it.
   What the routes read is published whole per library (`Published`: progress, the proposal, the
   decisions it was made from, the boxes found and the suggestion of each face), so a request
-  never waits for the worker.
+  never waits for the worker. Its `running` stays true after the last photo is looked at until the
+  proposal is made from every face found (up to `SOON` later), so that a page that sees finding
+  end and reads the queue gets the questions about the last faces found, and does not say it is
+  finished before it is.
 - **Failures**: a photo the helper fails on twice is passed over until the server starts again;
   five photos in a row turn faces off for the server ("faces: off: …" on the standard error) and
   the helper is checked again 10 minutes later. Nothing of this reaches the writer. An error
@@ -218,7 +221,7 @@ contract ([app contract](../reference/app-contract.md)) lists them for other cli
 
 | Route | Needs | What |
 | --- | --- | --- |
-| `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, `running`) and `counts`, the queue's own (below: `suggestions`, the questions, a face and those alike it counting once; `groups` of `FEW_FROM` photos or more, `few` smaller groups, `unmatched`) |
+| `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, and `running`: photos are left to look at, or faces were found that the proposal is not made from yet) and `counts`, the queue's own (below: `suggestions`, the questions, a face and those alike it counting once; `groups` of `FEW_FROM` photos or more, `few` smaller groups, `unmatched`) |
 | `GET /api/v1/libraries/{slug}/people` | reader | The named people, the most faces first, then by name; `cover` is their largest assigned face on a photo not in the trash; `more: false` |
 | `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions person by person, the person with the most faces assigned first, then the one whose best face is most similar (each person's faces the most similar first, `limit` faces in all, each with `alike`, the faces near-identical to it that the same answer answers); groups of `FEW_FROM` (5) photos or more in `groups`, smaller ones in `few` (each largest first, 24 faces each at most, with `size`, at most `limit` of each); the unmatched decisions; `counts` of the whole lists, made with them (`Questions` in `faces.rs`), which `GET …/faces` answers too; and `current`, false while the proposal was made from other decisions than those recorded now (a new one is coming; true when the model cannot be used). A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once, of the lists and of the counts, and the faces alike a face decided since that are still open are asked about one by one |
 | `GET /api/v1/libraries/{slug}/assets?person=` and `…/assets/ids?person=` | reader | A person's photos, as `?album=` |
@@ -443,6 +446,7 @@ with it.
   a face asked about listing its open faces alike, and once it is answered those left asked one by
   one; every count of the whole list beyond `limit`, the same as `GET …/faces` counts, and 0 once
   every question is answered.
+  `tests/faces.rs`: once finding says it is done, a photo uploaded last is asked about.
 - `crates/fotela/tests/faces.rs`, on the real binary: an account an album is only shown to gets 404
   from every face route and no `faces`; a reader cannot change faces and only an administrator
   turns them on, the ops route refusing the two operations; no helper makes every model

@@ -15,6 +15,8 @@ export type OutboxState = {
   stopped: ApiError | Error | null;
   /** The server's sentence for the last record it refused; that record is dropped and the rest go on. */
   refused: string | null;
+  /** When the server last answered a record (`Date.now()`), 0 before: what was read before then may not show it. */
+  sentAt: number;
 };
 
 /** A network error or 5xx is sent again after 1, 2 and 4 s, with the same op_id, so a lost answer is recorded once. */
@@ -34,7 +36,7 @@ type Drained = (slugs: string[]) => void;
 
 export function createOutbox({ send = defaultSend, sleep = defaultSleep }: { send?: Send; sleep?: (ms: number) => Promise<void> } = {}) {
   let queue: { slug: string; record: FaceRecord }[] = [];
-  let state: OutboxState = { waiting: 0, stopped: null, refused: null };
+  let state: OutboxState = { waiting: 0, stopped: null, refused: null, sentAt: 0 };
   let going = false;
   // Cleared by clear(): a run that was going stops at its next step and records nothing more.
   let generation = 0;
@@ -70,7 +72,7 @@ export function createOutbox({ send = defaultSend, sleep = defaultSleep }: { sen
         if (mine !== generation) return;
         queue.shift();
         touched.add(slug);
-        set({});
+        set({ sentAt: Date.now() });
       } catch (error) {
         if (mine !== generation) return;
         if (retryable(error) || stopsAtOnce(error)) {
@@ -79,7 +81,7 @@ export function createOutbox({ send = defaultSend, sleep = defaultSleep }: { sen
           // Refused (the face or the person is gone, say): the rest still mean what they meant.
           queue.shift();
           touched.add(slug);
-          set({ refused: error instanceof Error ? error.message : String(error) });
+          set({ refused: error instanceof Error ? error.message : String(error), sentAt: Date.now() });
         }
       }
     }

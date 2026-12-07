@@ -91,6 +91,19 @@ describe("the outbox", () => {
     expect(outbox.state()).toMatchObject({ waiting: 0, stopped: null });
   });
 
+  it("says when the server last answered a record, and not for one it has not answered", async () => {
+    const { outbox, settle } = server([]);
+    expect(outbox.state().sentAt).toBe(0);
+    const before = Date.now();
+    outbox.enqueue("family", recordsOf({ verdict: "yes", person_id: "P", faces: [face] }));
+    await settle();
+    expect(outbox.state().sentAt).toBeGreaterThanOrEqual(before);
+    const { outbox: lost, settle: settleLost } = server(["network", "network", "network", "network"]);
+    lost.enqueue("family", recordsOf({ verdict: "yes", person_id: "P", faces: [face] }));
+    await settleLost();
+    expect(lost.state().sentAt).toBe(0);
+  });
+
   it("drops a record the server refuses, says why, and sends the rest", async () => {
     const { outbox, got, settle } = server([400]);
     outbox.enqueue("family", recordsOf({ verdict: "yes", person_id: "P", faces: [face] }));

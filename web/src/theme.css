@@ -51,8 +51,10 @@
   --radius-xl: 10px;
   --shadow-panel: 0 8px 28px rgb(0 0 0 / 0.2);
   --animate-pulse: pulse 2s ease-in-out infinite;
+  --animate-spin: spin 1s linear infinite;
   --aspect-video: 16 / 9;
   @keyframes pulse { 50% { opacity: 0.5; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
 }
 @theme inline {
   --color-transparent: transparent;

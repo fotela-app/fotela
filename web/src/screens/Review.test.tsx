@@ -239,7 +239,7 @@ describe("naming a group", () => {
     expect(id).toMatch(ULID);
     expect(assign).toMatchObject({ op: "face.assign", args: { person_id: id, faces: [face(10), face(12)] } });
     expect(create!.op_id).not.toBe(assign!.op_id);
-    expect(await screen.findByText("Nothing left to answer here.")).toBeTruthy();
+    expect(await screen.findByText("No more questions here.")).toBeTruthy();
   });
 
   it("gives the faces to the person who already has the typed name, making no second one", async () => {
@@ -274,7 +274,7 @@ describe("naming a group", () => {
     const name = await screen.findByLabelText("Name");
     fireEvent.change(name, { target: { value: "Ann" } });
     fireEvent.keyDown(name, { key: "Enter" });
-    await screen.findByText("Nothing left to answer here.");
+    await screen.findByText("No more questions here.");
     press("z");
     expect(await screen.findByRole("heading", { name: "Who is this?" })).toBeTruthy();
     await waitFor(() => expect(world.ops.map((one) => one.op)).toEqual(["person.create", "face.assign", "face.clear", "person.delete"]));
@@ -361,6 +361,60 @@ describe("the counts on the tabs", () => {
     press("y");
     expect(tabs()).toEqual(["Is this…?119", "Who is this?1", "In a few photos0"]);
     slow.release();
+  });
+});
+
+describe("the status when a list has nothing to ask", () => {
+  /** The status, and whether it says it is busy. */
+  const status = () => {
+    const shown = document.querySelector("main output[aria-busy]");
+    return { text: shown?.textContent ?? "", busy: shown?.getAttribute("aria-busy") === "true", turning: shown?.querySelector("[data-busy]") ?? null };
+  };
+
+  it("says faces are being found while they are, with a mark that turns except under reduced motion, and asks again once they are found", async () => {
+    world.faces = facesOn({ progress: { done: 412, total: 917, running: true } });
+    world.queue = queueOf({ suggestions: [], groups: [] });
+    openAt(world, "/faces/family");
+    await waitFor(() => expect(status().text).toContain("Finding faces: 412 of 917 photos"));
+    expect(status().busy).toBe(true);
+    expect(status().turning?.className).toContain("animate-spin");
+    expect(status().turning?.className).toContain("motion-reduce:animate-none");
+    // The progress is said once, in the status.
+    expect(screen.getAllByText("Finding faces: 412 of 917 photos")).toHaveLength(1);
+    // Finding ends with a face found: the queue is read again, and its question is asked.
+    world.faces = facesOn({ progress: { done: 917, total: 917, running: false } });
+    world.queue = queueOf({ groups: [] });
+    expect(await screen.findByRole("heading", { name: "Is this Mum?" }, { timeout: 5000 })).toBeTruthy();
+  }, 10000);
+
+  it("says it is updating while answers are on their way and until the server has asked again from them, then that it is finished", async () => {
+    const slow = held();
+    world.answers = [slow.promise];
+    world.queue = queueOf({ suggestions: [{ person_id: "P1", name: "Mum", faces: [{ ...face(1), similarity: 0.8, alike: [] }] }], groups: [] });
+    await openSuggestions();
+    press("y");
+    expect(status()).toMatchObject({ text: "Updating the questions…", busy: true });
+    // Recorded; the server has not yet asked again from it.
+    world.queue = { ...world.queue, current: false };
+    slow.release();
+    await waitFor(() => expect(world.ops).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(status()).toMatchObject({ text: "Updating the questions…", busy: true });
+    world.queue = { ...world.queue, current: true };
+    await waitFor(() => expect(status().text).toBe("No more questions here.All 5,300 photos checked."), { timeout: 2000 });
+    expect(status().busy).toBe(false);
+    expect(status().turning).toBeNull();
+  });
+
+  it("says it is finished when nothing is running, and points to another list with questions left", async () => {
+    world.queue = queueOf({ suggestions: [] });
+    openAt(world, "/faces/family");
+    expect(await screen.findByRole("heading", { name: "Who is this?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Is this…\?/ }));
+    await waitFor(() => expect(status()).toMatchObject({ text: "No more questions here.All 5,300 photos checked.", busy: false }));
+    expect(screen.getByText("Questions are left in another list:")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Go to Who is this? 1" }));
+    expect(await screen.findByRole("heading", { name: "Who is this?" })).toBeTruthy();
   });
 });
 
