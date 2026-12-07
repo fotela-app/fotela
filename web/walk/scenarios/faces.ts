@@ -267,7 +267,16 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
           await page.unroute(`**/api/v1/libraries/${SLUG}/ops`);
           // The lost answer, once as a failed request and once in the console, is the one thing that went wrong.
           const expected = [`failed request: /api/v1/libraries/${SLUG}/ops: net::ERR_FAILED`, "console error: Failed to load resource: net::ERR_FAILED"];
+          // And it may be given up once: her cover, which is the 2018 face while it is hers, as Z shows the question
+          // again with the people read before it, and then her cover changes back with the people read after it. Seen
+          // on 2026-12-07 at commit fac04e3 as well as after it (1 run of 3, and 4 of 6).
+          const coverGivenUp = `failed request: /t/${later.item.id}/face: net::ERR_ABORTED`;
+          let givenUp = false;
           const left = page.recorder.unexpected(designed).filter((line) => {
+            if (line === coverGivenUp && !givenUp) {
+              givenUp = true;
+              return false;
+            }
             const at = expected.indexOf(line);
             if (at < 0) return true;
             expected[at] = "";

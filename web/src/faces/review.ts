@@ -87,12 +87,15 @@ export function unmatchedOf(queue: FaceQueue | undefined, hidden: ReadonlySet<st
 
 /**
  * The question shown: the one on screen as it was first shown, while it is not answered (a reread neither moves nor
- * changes it), less faces answered since; else the first.
+ * changes it), less faces answered since; else the first. A group whose every face was answered since (in another
+ * list) is gone.
  */
 export function shownOf(list: readonly Question[], at: Question | undefined, hidden: ReadonlySet<string>): Question | undefined {
   if (at === undefined || hidden.has(at.key)) return list[0];
   const open = (face: Face) => !hidden.has(faceMark(face));
-  return at.kind === "suggestion" ? { ...at, alike: at.alike.filter(open) } : { ...at, faces: at.faces.filter(open) };
+  if (at.kind === "suggestion") return { ...at, alike: at.alike.filter(open) };
+  const faces = at.faces.filter(open);
+  return faces.length === 0 ? list[0] : { ...at, faces };
 }
 
 /** Where `question` is in `list`: -1 when a reread no longer lists it. */

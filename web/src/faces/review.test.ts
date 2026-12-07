@@ -105,6 +105,17 @@ describe("the review of a visit", () => {
     expect(assetOf(shownOf(gone, review.at.suggestions, review.hidden))).toBe("a2");
   });
 
+  it("does not hold a group on screen once every face of it was answered in another list", () => {
+    let review = startReview;
+    const q = queue([2], [[1, 2], [3, 4]]);
+    const groups = listOf(q, "groups", review.hidden);
+    review = pinned(review, "groups", groups[0]!);
+    // Face a2 is asked about as "Is this Mum?" too, and a1 was answered with it as a face alike.
+    const asked = suggestionsOf(q, review.hidden);
+    review = answered(review, asked, asked[0]!, { verdict: "yes", person_id: "P", faces: [at(2), at(1)] });
+    expect(assetOf(shownOf(listOf(q, "groups", review.hidden), review.at.groups, review.hidden))).toBe("a3,a4");
+  });
+
   it("lists the groups of a few photos apart, each list with its own place, and undo goes back to the list answered in", () => {
     let review = startReview;
     const q = queue([1], [[2, 3, 4, 5, 6]], [[7, 8], [9, 10]]);
