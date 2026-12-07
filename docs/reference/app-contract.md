@@ -1,7 +1,7 @@
 ---
 title: The app contract
 status: current
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-07
 applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 
@@ -235,9 +235,9 @@ How: [uploads](../architecture/uploads.md).
 | `GET /api/v1/libraries/{slug}/assets/ids?<filter>` | reader | `{"ids": [...]}`, every id of the collection, for "select all" |
 | `GET /api/v1/libraries/{slug}/albums` | reader | `{"albums": [{"album_id", "title", "count", "cover"?, "shared", "people", "changed"?}]}` |
 | `GET /api/v1/libraries/{slug}/tags` | reader | `{"tags": [{"name", "count"}]}` |
-| `GET /api/v1/libraries/{slug}/faces` | reader | `{"enabled", "model", "models": [{"name", "available", "personal_use_only"?, "reason"?}], "progress": {"done", "total", "running"}, "counts": {"people", "suggestions", "groups", "unmatched"}}`: whether faces are on, the model chosen, and how far finding them has come |
+| `GET /api/v1/libraries/{slug}/faces` | reader | `{"enabled", "model", "models": [{"name", "available", "personal_use_only"?, "reason"?}], "progress": {"done", "total", "running"}, "counts": {"people", "suggestions", "groups", "few", "unmatched"}}`: whether faces are on, the model chosen, how far finding them has come, and how many questions wait (`few` counts the groups of a few photos, `groups` the others) |
 | `GET /api/v1/libraries/{slug}/people` | reader | `{"people": [{"person_id", "name", "faces", "cover"?}], "more": false}`, the most faces first; `cover` is a face, `{"asset", "box"}` |
-| `GET /api/v1/libraries/{slug}/faces/queue?limit=` | reader | `{"suggestions": [{"person_id", "name", "faces": [{"asset", "box", "similarity"}]}], "groups": [{"group_id", "faces", "size"}], "unmatched": [{"person_id", "verdict", "asset", "box"}], "more"}`: the questions to ask a person next |
+| `GET /api/v1/libraries/{slug}/faces/queue?limit=` | reader | `{"suggestions": [{"person_id", "name", "faces": [{"asset", "box", "similarity"}]}], "groups": [{"group_id", "faces", "size"}], "few": [...], "unmatched": [{"person_id", "verdict", "asset", "box"}], "more"}`: the questions to ask a person next. Suggestions come person by person, the person with the most faces named first, each person's most similar face first; `groups` are the groups of 5 photos or more, largest first, and `few` the smaller ones, in the same shape, each list at most `limit` long |
 | `GET /api/v1/libraries/{slug}/trash?after=&limit=` | reader | A page of items, each with `trashed_at` and `kept_until` |
 | `GET /api/v1/assets/{asset_id}` | reader or shown | One asset in full (below) |
 | `GET /api/v1/shared` | session | `{"albums": [{"album_id", "title", "count", "cover"?}]}`: the albums of any library that are shown to this account. Empty for an administrator, and when the server has no accounts |

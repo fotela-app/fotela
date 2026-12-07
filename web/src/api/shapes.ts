@@ -187,7 +187,7 @@ export const facesState = object({
   model: str,
   models: list(object({ name: str, available: bool, "personal_use_only?": bool, "reason?": str })),
   progress: object({ done: num, total: num, running: bool }),
-  counts: object({ people: num, suggestions: num, groups: num, unmatched: num }),
+  counts: object({ people: num, suggestions: num, groups: num, few: num, unmatched: num }),
 });
 export type FacesState = Infer<typeof facesState>;
 
@@ -196,10 +196,13 @@ export const namedPerson = object({ person_id: str, name: str, faces: num, "cove
 export type NamedPerson = Infer<typeof namedPerson>;
 export const namedPeople = object({ people: list(namedPerson), more: bool });
 
-/** `GET …/faces/queue`: what to ask next. A group lists at most 24 of its `size` faces. */
+const faceGroup = object({ group_id: str, faces: list(face), size: num });
+
+/** `GET …/faces/queue`: what to ask next. A group lists at most 24 of its `size` faces; `few` are the groups of a few photos. */
 export const faceQueue = object({
   suggestions: list(object({ person_id: str, name: str, faces: list(object({ asset: str, box: list(num), similarity: num })) })),
-  groups: list(object({ group_id: str, faces: list(face), size: num })),
+  groups: list(faceGroup),
+  few: list(faceGroup),
   unmatched: list(object({ person_id: str, verdict: str, asset: str, box: list(num) })),
   more: bool,
 });

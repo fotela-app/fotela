@@ -4,18 +4,21 @@
 import type { FaceQueue } from "../api/shapes";
 import { faceKey, type Answer, type Face } from "./answers";
 
-export type Suggestion = { kind: "suggestion"; key: string; person_id: string; name: string; face: Face };
-export type Group = { kind: "group"; key: string; group_id: string; faces: Face[]; size: number };
+/**
+ * The lists of questions, each a tab: "Is this …?", "Who is this?" about a group of many photos, and about a group of
+ * a few (mostly strangers). Each question carries the list it is in.
+ */
+export type Kind = "suggestions" | "groups" | "few";
+export type Suggestion = { kind: "suggestion"; mode: "suggestions"; key: string; person_id: string; name: string; face: Face };
+export type Group = { kind: "group"; mode: "groups" | "few"; key: string; group_id: string; faces: Face[]; size: number };
 export type Question = Suggestion | Group;
 export type Unmatched = { key: string; person_id: string; verdict: string; face: Face };
 
-/** Which questions are on screen: "Is this …?", "Who is this?", or the decisions that match no face any more. */
-export type Mode = "suggestions" | "groups" | "unmatched";
+/** Which questions are on screen: a list of questions, or the decisions that match no face any more. */
+export type Mode = Kind | "unmatched";
 
 const faceMark = (face: Face) => `f:${faceKey(face)}`;
 const groupMark = (id: string) => `g:${id}`;
-
-export const modeOf = (question: Question): Mode => (question.kind === "suggestion" ? "suggestions" : "groups");
 
 /** One answer of this visit, and the marks it hid. */
 export type Done = { question: Question; answer: Answer; hides: string[] };
@@ -24,8 +27,8 @@ export type Review = {
   /** Faces, groups and unmatched decisions answered or skipped in this visit: a reread does not bring them back. */
   hidden: ReadonlySet<string>;
   done: readonly Done[];
-  /** The key of the question shown, per kind. */
-  at: { readonly suggestions?: string; readonly groups?: string };
+  /** The key of the question shown, per list. */
+  at: Partial<Readonly<Record<Kind, string>>>;
   /** null: the first kind that has questions. */
   mode: Mode | null;
   /**
@@ -43,30 +46,33 @@ function withBack<Q extends Question>(again: Q[], listed: Q[]): Q[] {
   return [...again, ...listed.filter((one) => !keys.has(one.key))];
 }
 
-export function suggestionsOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>, back: readonly Question[] = []): Suggestion[] {
-  const again = back.filter((one): one is Suggestion => one.kind === "suggestion" && !hidden.has(one.key));
-  return withBack(again, listedSuggestions(queue, hidden));
+/** The questions of one list: those taken back first, then those the server lists, less what was answered here. */
+export function questionsOf(queue: FaceQueue | undefined, mode: Kind, hidden: ReadonlySet<string>, back: readonly Question[] = []): Question[] {
+  const mine = back.filter((one) => one.mode === mode);
+  return mode === "suggestions" ? suggestionsOf(queue, hidden, mine) : groupsOf(queue, mode, hidden, mine);
 }
 
-function listedSuggestions(queue: FaceQueue | undefined, hidden: ReadonlySet<string>): Suggestion[] {
-  return (queue?.suggestions ?? []).flatMap((person) =>
+function suggestionsOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>, back: readonly Question[]): Suggestion[] {
+  const again = back.filter((one): one is Suggestion => one.kind === "suggestion" && !hidden.has(one.key));
+  const listed = (queue?.suggestions ?? []).flatMap((person) =>
     person.faces.flatMap((one) => {
       const face = { asset: one.asset, box: one.box };
       const key = faceMark(face);
-      return hidden.has(key) ? [] : [{ kind: "suggestion" as const, key, person_id: person.person_id, name: person.name, face }];
+      return hidden.has(key) ? [] : [{ kind: "suggestion" as const, mode: "suggestions" as const, key, person_id: person.person_id, name: person.name, face }];
     }),
   );
+  return withBack(again, listed);
 }
 
 /** A group keeps the faces of it not answered here; a group with none left, or skipped, is gone. */
-export function groupsOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>, back: readonly Question[] = []): Group[] {
+function groupsOf(queue: FaceQueue | undefined, mode: "groups" | "few", hidden: ReadonlySet<string>, back: readonly Question[]): Group[] {
   const open = (group: { group_id: string; faces: readonly Face[]; size: number }): Group[] => {
     const key = groupMark(group.group_id);
     const faces = group.faces.filter((face) => !hidden.has(faceMark(face)));
-    return hidden.has(key) || faces.length === 0 ? [] : [{ kind: "group" as const, key, group_id: group.group_id, faces, size: group.size }];
+    return hidden.has(key) || faces.length === 0 ? [] : [{ kind: "group" as const, mode, key, group_id: group.group_id, faces, size: group.size }];
   };
   const again = back.flatMap((one) => (one.kind === "group" ? open(one) : []));
-  return withBack(again, (queue?.groups ?? []).flatMap(open));
+  return withBack(again, (queue?.[mode] ?? []).flatMap(open));
 }
 
 export function unmatchedOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>): Unmatched[] {
@@ -99,7 +105,7 @@ export function answered(review: Review, list: readonly Question[], question: Qu
     ...review,
     hidden,
     done: [...review.done, { question, answer, hides }],
-    at: { ...review.at, [modeOf(question)]: onward?.key },
+    at: { ...review.at, [question.mode]: onward?.key },
   };
 }
 
@@ -109,13 +115,13 @@ export function undone(review: Review): Review {
   if (last === undefined) return review;
   const hidden = new Set(review.hidden);
   for (const mark of last.hides) hidden.delete(mark);
-  const mode = modeOf(last.question);
+  const mode = last.question.mode;
   const back = [...review.back.filter((one) => one.key !== last.question.key), last.question];
   return { hidden, done: review.done.slice(0, -1), at: { ...review.at, [mode]: last.question.key }, mode, back };
 }
 
 /** The cursor moved by one question (J, K), staying at the ends. */
-export function moved(review: Review, list: readonly Question[], mode: "suggestions" | "groups", by: -1 | 1): Review {
+export function moved(review: Review, list: readonly Question[], mode: Kind, by: -1 | 1): Review {
   const shown = shownOf(list, review.at[mode]);
   if (shown === undefined) return review;
   const index = list.indexOf(shown);
@@ -124,7 +130,7 @@ export function moved(review: Review, list: readonly Question[], mode: "suggesti
 }
 
 /** The cursor set on the question shown, so that a reread that adds questions before it does not change it. */
-export function pinned(review: Review, mode: "suggestions" | "groups", key: string): Review {
+export function pinned(review: Review, mode: Kind, key: string): Review {
   return review.at[mode] === key ? review : { ...review, at: { ...review.at, [mode]: key } };
 }
 

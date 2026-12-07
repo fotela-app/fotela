@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { opId } from "../api/opId";
 import { useFaceQueue, useFaces, usePersons } from "../api/queries";
-import type { NamedPerson } from "../api/shapes";
+import type { FacesState, NamedPerson } from "../api/shapes";
 import { cropUrl, faceKey, forgetOf, recordsOf, undoOf, type Answer } from "../faces/answers";
 import { FaceCrop } from "../faces/FaceCrop";
 import { useOutbox } from "../faces/outbox";
@@ -12,15 +12,15 @@ import { PersonPicker, type Pick } from "../faces/PersonPicker";
 import {
   answered,
   dismissed,
-  groupsOf,
   moved,
   pinned,
+  questionsOf,
   shownOf,
   startReview,
-  suggestionsOf,
   undone,
   unmatchedOf,
   type Group,
+  type Kind,
   type Mode,
   type Question,
   type Review as ReviewState,
@@ -39,6 +39,13 @@ const BIG = 224;
 const SMALL = 88;
 /** How many of the next faces are fetched ahead, so that the next question shows at once. */
 const AHEAD = 3;
+
+/** The lists of questions, in the order of their tabs. */
+const LISTS: readonly { mode: Kind; label: "faces.tabSuggestions" | "faces.tabGroups" | "faces.tabFew"; count(counts: FacesState["counts"]): number }[] = [
+  { mode: "suggestions", label: "faces.tabSuggestions", count: (counts) => counts.suggestions },
+  { mode: "groups", label: "faces.tabGroups", count: (counts) => counts.groups },
+  { mode: "few", label: "faces.tabFew", count: (counts) => counts.few },
+];
 
 /** A field takes the letters for itself. */
 function typing(target: EventTarget | null): boolean {
@@ -203,11 +210,10 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
   const [unticked, setUnticked] = useState<{ key: string; faces: ReadonlySet<string> }>({ key: "", faces: new Set() });
   const [problem, setProblem] = useState<string | null>(null);
 
-  const suggestions = suggestionsOf(queue.data, review.hidden, review.back);
-  const groups = groupsOf(queue.data, review.hidden, review.back);
+  const lists = Object.fromEntries(LISTS.map(({ mode }) => [mode, questionsOf(queue.data, mode, review.hidden, review.back)])) as Record<Kind, Question[]>;
   const unmatched = unmatchedOf(queue.data, review.hidden);
-  const mode: Mode = review.mode ?? (suggestions.length > 0 ? "suggestions" : groups.length > 0 ? "groups" : unmatched.length > 0 ? "unmatched" : "suggestions");
-  const list: readonly Question[] = mode === "groups" ? groups : suggestions;
+  const mode: Mode = review.mode ?? LISTS.find((one) => lists[one.mode].length > 0)?.mode ?? (unmatched.length > 0 ? "unmatched" : "suggestions");
+  const list: readonly Question[] = mode === "unmatched" ? [] : lists[mode];
   const shown = mode === "unmatched" ? undefined : shownOf(list, review.at[mode]);
   const known = people.data ?? [];
   const untickedHere = shown !== undefined && unticked.key === shown.key ? unticked.faces : new Set<string>();
@@ -351,12 +357,11 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
       </div>
       <Finding state={faces.data} />
       <div className="flex flex-wrap gap-2">
-        <Tab active={mode === "suggestions"} count={counts.suggestions} onClick={() => setMode("suggestions")}>
-          {t("faces.tabSuggestions")}
-        </Tab>
-        <Tab active={mode === "groups"} count={counts.groups} onClick={() => setMode("groups")}>
-          {t("faces.tabGroups")}
-        </Tab>
+        {LISTS.map((one) => (
+          <Tab key={one.mode} active={mode === one.mode} count={one.count(counts)} onClick={() => setMode(one.mode)}>
+            {t(one.label)}
+          </Tab>
+        ))}
         {counts.unmatched > 0 || unmatched.length > 0 ? (
           <Tab active={mode === "unmatched"} count={counts.unmatched} onClick={() => setMode("unmatched")}>
             {t("faces.tabUnmatched")}

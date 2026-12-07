@@ -9,7 +9,7 @@ import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
 import { Button } from "../ui";
 
 /** How many questions wait for an answer. */
-export const openQuestions = (state: FacesState): number => state.counts.suggestions + state.counts.groups + state.counts.unmatched;
+export const openQuestions = (state: FacesState): number => state.counts.suggestions + state.counts.groups + state.counts.few + state.counts.unmatched;
 
 /** While faces are being found: how far, in words and as a bar. */
 export function Finding({ state }: { state: FacesState }) {

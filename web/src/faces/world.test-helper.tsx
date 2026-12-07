@@ -23,13 +23,14 @@ export const facesOn = (more: Partial<FacesState> = {}): FacesState => ({
     { name: "edgeface", available: false, personal_use_only: true },
   ],
   progress: { done: 5300, total: 5300, running: false },
-  counts: { people: 2, suggestions: 3, groups: 1, unmatched: 0 },
+  counts: { people: 2, suggestions: 3, groups: 1, few: 0, unmatched: 0 },
   ...more,
 });
 
 export const queueOf = (more: Partial<FaceQueue> = {}): FaceQueue => ({
   suggestions: [{ person_id: "P1", name: "Mum", faces: [1, 2, 3].map((n) => ({ ...face(n), similarity: 0.8 - n / 100 })) }],
   groups: [{ group_id: "A10:1000,800,900,1100", faces: [10, 11, 12].map(face), size: 3 }],
+  few: [],
   unmatched: [],
   more: false,
   ...more,
@@ -99,6 +100,7 @@ function served(world: World) {
             ...world.queue,
             suggestions: world.queue.suggestions.map((person) => ({ ...person, faces: person.faces.filter(open) })).filter((person) => person.faces.length > 0),
             groups: world.queue.groups.map((group) => ({ ...group, faces: group.faces.filter(open) })).filter((group) => group.faces.length > 0),
+            few: world.queue.few.map((group) => ({ ...group, faces: group.faces.filter(open) })).filter((group) => group.faces.length > 0),
           };
         }
         if (body.op === "person.create") world.people.push({ person_id: args.person_id, name: args.name, faces: 0 });

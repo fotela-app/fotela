@@ -26,6 +26,7 @@ export const faces = {
   whoIsThis: "Who is this?",
   tabSuggestions: "Is this…?",
   tabGroups: "Who is this?",
+  tabFew: "In a few photos",
   tabUnmatched: "To look at",
   yes: "Yes",
   no: "No",

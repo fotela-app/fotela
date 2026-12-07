@@ -159,7 +159,7 @@ describe("answers on their way", () => {
 describe("naming a group", () => {
   beforeEach(() => {
     world.queue = queueOf({ suggestions: [] });
-    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 1, unmatched: 0 } });
+    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 1, few: 0, unmatched: 0 } });
   });
 
   it("makes a new person and gives them the ticked faces as one record, the unticked ones getting nothing", async () => {
@@ -227,10 +227,39 @@ describe("naming a group", () => {
   });
 });
 
+describe("groups of a few photos", () => {
+  it("are asked apart, in a tab of their own after Who is this?, as a group is", async () => {
+    world.queue = queueOf({ few: [{ group_id: "A20:2000,800,900,1100", faces: [20, 21].map(face), size: 2 }] });
+    world.faces = facesOn({ counts: { people: 2, suggestions: 3, groups: 1, few: 1, unmatched: 0 } });
+    openAt(world, "/faces/family");
+    await screen.findByRole("heading", { name: "Is this Mum?" });
+    const tabs = screen.getAllByRole("button", { pressed: false }).concat(screen.getAllByRole("button", { pressed: true }));
+    const names = tabs.map((tab) => tab.textContent).filter((text) => /^(Is this|Who is this|In a few photos)/.test(text ?? ""));
+    expect(names.sort()).toEqual(["In a few photos1", "Is this…?3", "Who is this?1"]);
+    fireEvent.click(screen.getByRole("button", { name: /^In a few photos/ }));
+    expect(await screen.findByRole("heading", { name: "Who is this?" })).toBeTruthy();
+    expect(screen.getAllByRole("checkbox").map((box) => box.getAttribute("aria-label"))).toEqual(["Face 1", "Face 2"]);
+    fireEvent.click(screen.getByRole("button", { name: "Not a face / don't know them" }));
+    await waitFor(() => expect(world.ops).toHaveLength(1));
+    expect(world.ops[0]).toMatchObject({ op: "face.ignore", args: { faces: [face(20), face(21)], value: true } });
+    // The group of many photos is still where it was.
+    fireEvent.click(screen.getByRole("button", { name: /^Who is this\?/ }));
+    expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+  });
+
+  it("are asked first when nothing else is", async () => {
+    world.queue = queueOf({ suggestions: [], groups: [], few: [{ group_id: "A20:2000,800,900,1100", faces: [20, 21].map(face), size: 2 }] });
+    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 0, few: 1, unmatched: 0 } });
+    openAt(world, "/faces/family");
+    expect(await screen.findByRole("heading", { name: "Who is this?" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^In a few photos/ }).getAttribute("aria-pressed")).toBe("true");
+  });
+});
+
 describe("decisions that match no face", () => {
   it("are listed with the photo to open, and Forget clears the decision", async () => {
     world.queue = queueOf({ suggestions: [], groups: [], unmatched: [{ person_id: "P1", verdict: "assign", asset: "A7", box: face(7).box }] });
-    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 0, unmatched: 1 } });
+    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 0, few: 0, unmatched: 1 } });
     openAt(world, "/faces/family");
     const entry = (await screen.findByText("Named Mum")).closest("li")!;
     expect(within(entry).getByRole("link", { name: "Open photo" }).getAttribute("href")).toBe("/photos/family/A7");

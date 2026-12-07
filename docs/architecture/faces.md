@@ -1,8 +1,8 @@
 ---
 title: Faces
 status: current
-last_reviewed: 2026-12-05
-applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
+last_reviewed: 2026-12-07
+applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-core/examples/face_proposal.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
 ---
 
 # Faces
@@ -177,13 +177,21 @@ contract ([app contract](../reference/app-contract.md)) lists them for other cli
 
 | Route | Needs | What |
 | --- | --- | --- |
-| `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, `running`) and `counts` of the latest proposal |
+| `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, `running`) and `counts` of the latest proposal (`suggestions`, `groups` of `FEW_FROM` photos or more, `few` smaller groups, `unmatched`) |
 | `GET /api/v1/libraries/{slug}/people` | reader | The named people, the most faces first, then by name; `cover` is their largest assigned face on a photo not in the trash; `more: false` |
-| `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions by person (the most similar first, `limit` faces in all), groups (largest first, 24 faces each at most, with `size`, at most `limit` groups) and the unmatched decisions. A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once |
+| `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions person by person, the person with the most faces assigned first, then the one whose best face is most similar (each person's faces the most similar first, `limit` faces in all); groups of `FEW_FROM` (5) photos or more in `groups`, smaller ones in `few` (each largest first, 24 faces each at most, with `size`, at most `limit` of each); and the unmatched decisions. A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once |
 | `GET /api/v1/libraries/{slug}/assets?person=` and `…/assets/ids?person=` | reader | A person's photos, as `?album=` |
 | `GET /api/v1/assets/{asset_id}` | reader or shown | `faces` when the library has them on and the caller is not answered through an album grant: each face found, assigned (a decision), suggested (the latest proposal) or unknown; ignored faces and faces under the proposal's score are left out; an assignment that lands on no face found is shown at its recorded box |
 | `GET /t/{asset_id}/face?box=x,y,w,h&size=160` | reader | A square JPEG of the face cut from the 1440 thumbnail, half again as large as the box, `size` 96 to 320; cached as `/t/` is |
 | `POST /api/admin/libraries/{slug}/faces` | administrator | `{"enabled"?, "model"?}`: records `faces.model` and `faces.enable` where they change, through the writer; a model that cannot be used, or turning faces on with one, is 400 with a sentence; answers as `GET …/faces` |
+
+The order of suggestions does not change as answers land, as an order by best similarity did:
+answering a person's best face moved them behind the others. Where a group goes is decided by its
+size in the proposal, so answering some of its faces does not move it to the other list.
+`FEW_FROM` is 5 because on one real library (905 photos, 2026-12-07, EdgeFace) groups of 3 and 4
+photos were the most common sizes (6 and 9 of 73 groups) and every size from 5 on had 4 groups or
+fewer (with SFace, 11 and 10 of 78, then at most 6): a group of a few photos is mostly a stranger
+or an acquaintance, and they are kept apart from the people a person is naming.
 
 An account an album is only shown to gets 404 from every face route, as `Reader` routes answer
 it, and no `faces` in the detail. The ops route refuses `faces.enable` and `faces.model` (400) as
@@ -329,6 +337,18 @@ the next photo while the helper looks at this one was not tried.
 Linux and Windows have not been tried. The CI does not fetch the models, so there the face tests
 report NOT TESTED.
 
+## Measuring a proposal on a real library
+
+`cargo run -p fotela-core --example face_proposal -- <data-dir> <slug> <version> [--at <seq>]`
+prints, as JSON and in numbers only (no id, name or picture), what the proposal is made of: the
+photos and faces kept under `<version>`, the decisions, how long a proposal takes, the suggestions
+per person, the sizes of the groups, the faces set aside and why, and the faces' shorter sides.
+It reads only what is kept under `derived/`, so no helper runs and no picture is decoded. With
+`--at`, the decisions are those the journal had made by record `<seq>`, to see what was asked at
+that point of a review. It opens the data directory for writing, so run it on a copy (an APFS
+clone, `cp -c -R`, costs nothing). The numbers in this file from "one real library" were measured
+with it.
+
 ## Tests
 
 - `crates/fotela-faces`: unit tests of the PPM reader, YuNet's decoding and overlap removal, the
@@ -345,7 +365,9 @@ report NOT TESTED.
   boxes (within 20/10000), vectors (cosine at least 0.99) and cut-outs.
 - `crates/fotela/src/faces.rs`: a photo is looked at between the answers of a client asking every
   50 ms, and waits for a request being answered, 2 s at most; `serve.rs`: not for an upload's body
-  being received, but for a change's.
+  being received, but for a change's. The queue's answer: people with the most photos first, each
+  from their most similar face, staying first when their best face is answered; groups of a few
+  photos listed apart, each list with its own `limit`, a group half answered staying in its list.
 - `crates/fotela/tests/faces.rs`, on the real binary: an account an album is only shown to gets 404
   from every face route and no `faces`; a reader cannot change faces and only an administrator
   turns them on, the ops route refusing the two operations; no helper makes every model
