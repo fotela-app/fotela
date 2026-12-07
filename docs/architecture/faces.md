@@ -221,9 +221,9 @@ contract ([app contract](../reference/app-contract.md)) lists them for other cli
 
 | Route | Needs | What |
 | --- | --- | --- |
-| `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, and `running`: photos are left to look at, or faces were found that the proposal is not made from yet) and `counts`, the queue's own (below: `suggestions`, the questions, a face and those alike it counting once; `groups` of `FEW_FROM` photos or more, `few` smaller groups, `unmatched`) |
+| `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, and `running`: photos are left to look at, or faces were found that the proposal is not made from yet) and `counts`, the queue's own (below: `suggestions`, the questions, a face and those alike it counting once; `groups` of `FEW_FROM` photos or more, `few` smaller groups, `skipped`, the questions about skipped faces, `unmatched`) |
 | `GET /api/v1/libraries/{slug}/people` | reader | The named people, the most faces first, then by name; `cover` is their largest assigned face on a photo not in the trash; `more: false` |
-| `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions person by person, the person with the most faces assigned first, then the one whose best face is most similar (each person's faces the most similar first, `limit` faces in all, each with `alike`, the faces near-identical to it that the same answer answers); groups of `FEW_FROM` (5) photos or more in `groups`, smaller ones in `few` (each largest first, 24 faces each at most, with `size`, at most `limit` of each); the unmatched decisions; `counts` of the whole lists, made with them (`Questions` in `faces.rs`), which `GET …/faces` answers too; and `current`, false while the proposal was made from other decisions than those recorded now (a new one is coming; true when the model cannot be used). A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once, of the lists and of the counts, and the faces alike a face decided since that are still open are asked about one by one |
+| `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions person by person, the person with the most faces assigned first, then the one whose best face is most similar (each person's faces the most similar first, `limit` faces in all, each with `alike`, the faces near-identical to it that the same answer answers); groups of `FEW_FROM` (5) photos or more in `groups`, smaller ones in `few` (each largest first, 24 faces each at most, with `size`, at most `limit` of each); in `skipped`, `suggestions` and `groups` of the same shapes made of the faces skipped (below); the unmatched decisions; `counts` of the whole lists, made with them (`Questions` in `faces.rs`), which `GET …/faces` answers too; and `current`, false while the proposal was made from other decisions than those recorded now (a new one is coming; true when the model cannot be used). A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once, of the lists and of the counts, and the faces alike a face decided since that are still open are asked about one by one |
 | `GET /api/v1/libraries/{slug}/assets?person=` and `…/assets/ids?person=` | reader | A person's photos, as `?album=` |
 | `GET /api/v1/assets/{asset_id}` | reader or shown | `faces` when the library has them on and the caller is not answered through an album grant: each face found, assigned (a decision), suggested (the latest proposal) or unknown; ignored faces, and faces nobody decided about that are not clear (`Params::unclear`, the proposal's own bar), are left out, so a face too small to ask about cannot be named from the detail either; an assignment that lands on no face found is shown at its recorded box |
 | `GET /t/{asset_id}/face?box=x,y,w,h&size=160` | reader | A square JPEG of the face cut from the 1440 thumbnail, half again as large as the box, `size` 96 to 320; cached as `/t/` is |
@@ -236,6 +236,18 @@ them again only when its answers have been sent, kept showing them with nothing 
 routes now take the counts from the queue's own lists (`Questions`), whole and less what was decided
 since the proposal was made; on a real binary, a "yes" sent right after another answer leaves every
 count at 0 at once (`tests/faces.rs`), where before it left one in 3 runs of 3.
+
+**A skip is kept** (`face.skip`, a journal operation added on 2026-12-07 with the user's approval:
+S on the page sent nothing, and a skipped question came back at the next visit as if never
+asked). The index holds the skipped faces (`face_skipped`); an assignment, a rejection or ignoring
+a face ends its skip. A skipped face takes part in the proposal as any other (a skip says nothing
+about who it is), and lands on a face found under another model as a decision does
+(`Attached::skipped`, carried in `Proposal::skipped`). The queue asks about it apart, in `skipped`:
+a suggestion whose face asked about is skipped (the faces alike with it), and the skipped faces of
+a group as a group of their own under the group's id, its other faces asked in `groups` or `few`
+as before; `counts.skipped` counts both. Skipped as recorded now or as recorded under another
+model, through the face its skip landed on. The page asks them in a tab of their own, after the
+others ([web page](web-page.md)).
 
 **A "no" counts at once.** The faces rejected for a person that take part (pass the quality
 filter, are not ignored) are compared with each face the way the person's references are (the
@@ -264,7 +276,7 @@ or an acquaintance, and they are kept apart from the people a person is naming.
 
 An account an album is only shown to gets 404 from every face route, as `Reader` routes answer
 it, and no `faces` in the detail. The ops route refuses `faces.enable` and `faces.model` (400) as
-it refuses `asset.purge`. Person and face decisions are ordinary operations through `/ops`; a new
+it refuses `asset.purge`. Person and face decisions (`face.skip` with them) are ordinary operations through `/ops`; a new
 person and their first face are two requests, `person.create` then `face.assign`.
 
 ## `fotela faces`
@@ -445,16 +457,23 @@ with it.
   photos listed apart, each list with its own `limit`, a group half answered staying in its list;
   a face asked about listing its open faces alike, and once it is answered those left asked one by
   one; every count of the whole list beyond `limit`, the same as `GET …/faces` counts, and 0 once
-  every question is answered.
+  every question is answered; a skipped question asked apart, its faces alike with it, a group's
+  skipped faces as a group, a skip under another model followed to its face, and gone once
+  answered. `fotela-index` `apply.rs`: a skip leaves the decisions, `false` takes it back, an
+  assignment, a rejection or ignoring ends it and clearing or unignoring does not bring it back, a
+  purge takes it; `fotela-core` `tests/faces.rs`: a skipped box lands as an ignored one, and a skip
+  changes nothing else in the proposal. The equivalence property records `face.skip` too.
   `tests/faces.rs`: once finding says it is done, a photo uploaded last is asked about.
 - `crates/fotela/tests/faces.rs`, on the real binary: an account an album is only shown to gets 404
   from every face route and no `faces`; a reader cannot change faces and only an administrator
   turns them on, the ops route refusing the two operations; no helper makes every model
   unavailable with a reason, and turning faces on is refused; with the real helper, faces found in
   the background after the administrator turns them on, one answer suggesting the same person on
-  another photo, the answer (sent right after another) leaving the queue and every count at once,
+  another photo, skipped (asked among the skipped, still suggested in its detail), the skip taken back
+and skipped again, the answer (sent right after another) ending the skip and leaving the queue and every count at once,
   in the queue and in `GET …/faces`, and the queue `current` again soon after (on
-  2026-12-07 already at the first request after it), `?person=`, the people list and a cover's
+  2026-12-07 already at the first request after it), the answer cleared and the face asked in the
+  list of questions, not among the skipped, `?person=`, the people list and a cover's
   crop, the trash, another model (EdgeFace) with the answers landing on its faces, and faces
   turned off; and `fotela faces` status, detect (twice: kept) and clear. `accounts.rs` holds the
   routes to the table.

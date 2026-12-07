@@ -23,7 +23,7 @@ export const facesOn = (more: Partial<FacesState> = {}): FacesState => ({
     { name: "edgeface", available: false, personal_use_only: true },
   ],
   progress: { done: 5300, total: 5300, running: false },
-  counts: { people: 2, suggestions: 3, groups: 1, few: 0, unmatched: 0 },
+  counts: { people: 2, suggestions: 3, groups: 1, few: 0, skipped: 0, unmatched: 0 },
   ...more,
 });
 
@@ -33,6 +33,7 @@ export const countsOf = (queue: Omit<FaceQueue, "counts">, people = 2): FaceQueu
   suggestions: queue.suggestions.reduce((sum, person) => sum + person.faces.length, 0),
   groups: queue.groups.length,
   few: queue.few.length,
+  skipped: queue.skipped.suggestions.reduce((sum, person) => sum + person.faces.length, 0) + queue.skipped.groups.length,
   unmatched: queue.unmatched.length,
 });
 
@@ -42,6 +43,7 @@ export const queueOf = (more: Partial<FaceQueue> = {}): FaceQueue => {
     suggestions: [{ person_id: "P1", name: "Mum", faces: [1, 2, 3].map((n) => ({ ...face(n), similarity: 0.8 - n / 100, alike: [] })) }],
     groups: [{ group_id: "A10:1000,800,900,1100", faces: [10, 11, 12].map(face), size: 3 }],
     few: [],
+    skipped: { suggestions: [], groups: [] },
     unmatched: [],
     more: false,
     current: true,
@@ -49,6 +51,53 @@ export const queueOf = (more: Partial<FaceQueue> = {}): FaceQueue => {
   };
   return { ...lists, counts: more.counts ?? countsOf(lists) };
 };
+
+/** The queue `now` after a change to `was`, counted as the server counts: what is left of the whole lists, here those listed and those beyond them. */
+function recount(was: FaceQueue, now: Omit<FaceQueue, "counts">): FaceQueue {
+  const [listed, left] = [countsOf(was, was.counts.people), countsOf(now, was.counts.people)];
+  const counts = Object.fromEntries(Object.entries(left).map(([key, count]) => [key, count + was.counts[key as keyof FaceQueue["counts"]] - listed[key as keyof FaceQueue["counts"]]]));
+  return { ...now, counts: counts as FaceQueue["counts"] };
+}
+
+type Listed = { asset: string; box: number[] };
+const keyOf = (one: Listed) => `${one.asset}:${one.box.join(",")}`;
+
+/**
+ * The queue with `faces` skipped (as the server lists them: a suggestion whose face is skipped, its faces alike with
+ * it; a group's skipped faces as a group of their own), or their skip taken back.
+ */
+function skippedIn(queue: FaceQueue, faces: readonly Listed[], value: boolean): FaceQueue {
+  const these = new Set(faces.map(keyOf));
+  const marked = (one: Listed) => these.has(keyOf(one));
+  type People = FaceQueue["suggestions"];
+  type Groups = FaceQueue["groups"];
+  // Each person's faces (each group's) that are, or are not, among these.
+  const pick = (people: People, take: boolean): People =>
+    people.map((person) => ({ ...person, faces: person.faces.filter((one) => marked(one) === take) })).filter((person) => person.faces.length > 0);
+  const pickGroups = (groups: Groups, take: boolean): Groups =>
+    groups.map((group) => ({ ...group, faces: group.faces.filter((one) => marked(one) === take) })).filter((group) => group.faces.length > 0);
+  const join = (into: People, more: People): People => [
+    ...into.map((person) => ({ ...person, faces: [...person.faces, ...(more.find((one) => one.person_id === person.person_id)?.faces ?? [])] })),
+    ...more.filter((one) => !into.some((person) => person.person_id === one.person_id)),
+  ];
+  const joinGroups = (into: Groups, more: Groups): Groups => [
+    ...into.map((group) => ({ ...group, faces: [...group.faces, ...(more.find((one) => one.group_id === group.group_id)?.faces ?? [])] })),
+    ...more.filter((one) => !into.some((group) => group.group_id === one.group_id)),
+  ];
+  if (value) {
+    const skipped = {
+      suggestions: join(queue.skipped.suggestions, pick(queue.suggestions, true)),
+      groups: joinGroups(queue.skipped.groups, [...pickGroups(queue.groups, true), ...pickGroups(queue.few, true)]),
+    };
+    return { ...queue, suggestions: pick(queue.suggestions, false), groups: pickGroups(queue.groups, false), few: pickGroups(queue.few, false), skipped };
+  }
+  return {
+    ...queue,
+    suggestions: join(queue.suggestions, pick(queue.skipped.suggestions, true)),
+    groups: joinGroups(queue.groups, pickGroups(queue.skipped.groups, true)),
+    skipped: { suggestions: pick(queue.skipped.suggestions, false), groups: pickGroups(queue.skipped.groups, false) },
+  };
+}
 
 export const item = (id: string, captured = "2024-05-02T10:00:00") => ({ id, mime: "image/jpeg", version: "v1", thumb: true, captured });
 
@@ -108,6 +157,9 @@ function served(world: World) {
         }
         // A decided face is no longer asked about, and the open faces alike a decided one are asked about one by one; a
         // cleared one is not asked again until the next proposal.
+        if (body.op === "face.skip") {
+          world.queue = recount(world.queue, skippedIn(world.queue, args.faces, args.value));
+        }
         if (body.op === "face.assign" || body.op === "face.reject" || (body.op === "face.ignore" && args.value)) {
           const decided = new Set(args.faces.map((one) => `${one.asset}:${one.box.join(",")}`));
           const open = (one: { asset: string; box: number[] }) => !decided.has(`${one.asset}:${one.box.join(",")}`);
@@ -116,16 +168,16 @@ function served(world: World) {
               const alike = one.alike.filter(open);
               return open(one) ? [{ ...one, alike }] : alike.map((other) => ({ ...other, similarity: one.similarity, alike: [] }));
             });
+          const people = (list: FaceQueue["suggestions"]) => list.map((person) => ({ ...person, faces: asked(person.faces) })).filter((person) => person.faces.length > 0);
+          const groups = (list: FaceQueue["groups"]) => list.map((group) => ({ ...group, faces: group.faces.filter(open) })).filter((group) => group.faces.length > 0);
           const lists = {
             ...world.queue,
-            suggestions: world.queue.suggestions.map((person) => ({ ...person, faces: asked(person.faces) })).filter((person) => person.faces.length > 0),
-            groups: world.queue.groups.map((group) => ({ ...group, faces: group.faces.filter(open) })).filter((group) => group.faces.length > 0),
-            few: world.queue.few.map((group) => ({ ...group, faces: group.faces.filter(open) })).filter((group) => group.faces.length > 0),
+            suggestions: people(world.queue.suggestions),
+            groups: groups(world.queue.groups),
+            few: groups(world.queue.few),
+            skipped: { suggestions: people(world.queue.skipped.suggestions), groups: groups(world.queue.skipped.groups) },
           };
-          // As the server counts: what is left of the whole lists, here those listed and those beyond them.
-          const beyond = (key: "suggestions" | "groups" | "few") => world.queue.counts[key] - countsOf(world.queue)[key];
-          const now = countsOf(lists, world.queue.counts.people);
-          world.queue = { ...lists, counts: { ...now, suggestions: now.suggestions + beyond("suggestions"), groups: now.groups + beyond("groups"), few: now.few + beyond("few") } };
+          world.queue = recount(world.queue, lists);
         }
         if (body.op === "person.create") world.people.push({ person_id: args.person_id, name: args.name, faces: 0 });
         if (body.op === "person.rename") world.people = world.people.map((one) => (one.person_id === args.person_id ? { ...one, name: args.name } : one));

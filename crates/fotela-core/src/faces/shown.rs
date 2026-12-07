@@ -258,6 +258,7 @@ mod tests {
                 asset: "a".into(),
                 face_box: bx(6000),
             }],
+            skipped: Vec::new(),
         };
         let names = HashMap::from([("mum".to_owned(), "Mum".to_owned()), ("dad".to_owned(), "Dad".to_owned())]);
         let suggested = |b: &FaceBox| (*b == bx(2000)).then(|| "mum".to_owned());
@@ -300,6 +301,7 @@ mod tests {
                 decision(bx(2000), "dad", Verdict::Reject),
             ],
             ignored: Vec::new(),
+            skipped: Vec::new(),
         };
         let shown = shown_faces("a", None, &recorded, |_| None, &HashMap::new());
         assert_eq!(shown.len(), 1);

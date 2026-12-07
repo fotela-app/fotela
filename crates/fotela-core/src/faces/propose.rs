@@ -195,6 +195,7 @@ pub fn propose(detected: &[Detected], attached: &Attached, p: &Params) -> Propos
         groups,
         set_aside,
         unmatched: attached.unmatched.clone(),
+        skipped: attached.skipped.clone(),
     }
 }
 

@@ -15,7 +15,7 @@ const contractExamples = {
       { name: "edgeface", available: false, personal_use_only: true },
     ],
     progress: { done: 1200, total: 5300, running: true },
-    counts: { people: 12, suggestions: 340, groups: 27, few: 15, unmatched: 0 },
+    counts: { people: 12, suggestions: 340, groups: 27, few: 15, skipped: 4, unmatched: 0 },
   },
   people: { people: [{ person_id: PERSON, name: "Mum", faces: 412, cover: { asset: ID, box: [1200, 800, 900, 1100] } }], more: false },
   queue: {
@@ -28,8 +28,12 @@ const contractExamples = {
     ],
     groups: [{ group_id: `${ID}:1200,800,900,1100`, faces: [{ asset: ID, box: [1200, 800, 900, 1100] }], size: 14 }],
     few: [{ group_id: `${ID}:5000,800,900,1100`, faces: [{ asset: ID, box: [5000, 800, 900, 1100] }], size: 3 }],
+    skipped: {
+      suggestions: [{ person_id: PERSON, name: "Mum", faces: [{ asset: ID, box: [7000, 800, 900, 1100], similarity: 0.64, alike: [] }] }],
+      groups: [{ group_id: `${ID}:1200,800,900,1100`, faces: [{ asset: ID, box: [9000, 800, 900, 1100] }], size: 1 }],
+    },
     unmatched: [{ person_id: PERSON, verdict: "assign", asset: ID, box: [1200, 800, 900, 1100] }],
-    counts: { people: 12, suggestions: 1, groups: 1, few: 1, unmatched: 1 },
+    counts: { people: 12, suggestions: 1, groups: 1, few: 1, skipped: 2, unmatched: 1 },
     more: false,
     current: true,
   },

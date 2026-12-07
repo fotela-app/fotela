@@ -1,6 +1,8 @@
 // Faces in a real browser, on the four public-domain photographs the face helper is checked on: the administrator's
 // switch, finding them to the end, a face named in the viewer, the other photo of that person answered from the
-// keyboard with one answer lost and resent, undone and answered again, what a reader sees, and the switch turned off.
+// keyboard with one answer lost and resent, undone and answered again, skipped and answered in the Skipped tab after a
+// reload, the status while the questions are made again (still under reduced motion), what a reader sees, and the switch
+// turned off.
 // It needs the face helper and SFace beside the binary (`scripts/fetch-face-models.sh <its folder>`), and fails when
 // they are not there rather than passing without them.
 import { copyFileSync, mkdirSync } from "node:fs";
@@ -30,6 +32,7 @@ import {
   serve,
   setUpAdministrator,
   succeeded,
+  ulid,
   until,
   waitForAccount,
   withSessionOf,
@@ -283,6 +286,65 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
             return false;
           });
           if (left.length > 0) throw new Error(`${left.length} thing(s) went wrong:\n  ${left.join("\n  ")}`);
+        },
+      ],
+      [
+        "Skipped with S, the question is saved: after a reload it is asked in the Skipped tab, and answered there every tab reads 0",
+        async () => {
+          page.recorder.clear();
+          const queueOf = async () => {
+            const queue = succeeded(await anna.get(`/api/v1/libraries/${SLUG}/faces/queue?limit=50`), "queue") as shapes.FaceQueue;
+            expectShape("queue", shapes.faceQueue, queue);
+            return queue;
+          };
+          const hers = (list: shapes.FaceQueue["suggestions"]) => list.some((one) => one.person_id === sunita && one.faces.some((face) => face.asset === later.item.id));
+          // Her 2018 face taken back through the route, to be asked about again.
+          const shown = ((await assetOf(anna, later.item.id)).faces ?? [])[0];
+          if (shown === undefined) throw new Error("the 2018 photo has no face");
+          const clear = { op_id: ulid(), op: "face.clear", args: { person_id: sunita, faces: [{ asset: later.item.id, box: shown.box }] } };
+          succeeded(await anna.post(`/api/v1/libraries/${SLUG}/ops`, clear), "face.clear");
+          await until("the 2018 photo to be suggested as her again", async () => (hers((await queueOf()).suggestions) ? true : undefined), 60000);
+          await quiet(page);
+          await page.goto(`${server.url}/faces/${SLUG}`);
+          const question = page.getByText(say(facesWords.isThis, { name: NAME }), { exact: true });
+          await question.waitFor();
+          await page.keyboard.press("s");
+          await until("the skip to be saved", async () => (hers((await queueOf()).skipped.suggestions) ? true : undefined), 10000);
+          await quiet(page);
+          await page.reload();
+          // The tab's name and its count, which a browser may say with a space between them.
+          await page.getByRole("button", { name: new RegExp(`^${facesWords.tabSkipped}\\s*1$`) }).click();
+          await question.waitFor();
+          await page.keyboard.press("y");
+          await until("the face to be hers again", async () => ((((await assetOf(anna, later.item.id)).faces ?? [])[0]?.state === "assigned") ? true : undefined));
+          await page.getByText(facesWords.finished, { exact: true }).waitFor();
+          const tabs = await page.locator("main button[aria-pressed]").allTextContents();
+          if (tabs.length < 4 || tabs.some((one) => !one.endsWith("0"))) throw new Error(`the tabs read ${tabs.join(", ")}`);
+          report.exercised(`skipped, reloaded, answered in the Skipped tab: ${tabs.join(", ")}`);
+          // Her cover changes with the answer, and the one shown with the question may be given up (as above).
+          const left = page.recorder.unexpected(designed).filter((line) => line !== `failed request: /t/${later.item.id}/face: net::ERR_ABORTED`);
+          if (left.length > 0) throw new Error(`${left.length} thing(s) went wrong:\n  ${left.join("\n  ")}`);
+        },
+      ],
+      [
+        "While the questions are made again the review says so, with a mark that turns, and still when the system asks for less motion",
+        async () => {
+          const isQueue = (url: URL) => url.pathname === `/api/v1/libraries/${SLUG}/faces/queue`;
+          // The server still taking an answer in.
+          await page.route(isQueue, async (route) => {
+            const response = await route.fetch();
+            await route.fulfill({ response, json: { ...((await response.json()) as shapes.FaceQueue), current: false } });
+          });
+          const turning = () => page.locator("main output [data-busy]").evaluate((one) => getComputedStyle(one).animationName);
+          await quiet(page);
+          await page.goto(`${server.url}/faces/${SLUG}`);
+          await page.getByText(facesWords.updating, { exact: true }).waitFor();
+          if ((await turning()) !== "spin") throw new Error(`the mark does not turn: animation ${await turning()}`);
+          await page.emulateMedia({ reducedMotion: "reduce" });
+          if ((await turning()) !== "none") throw new Error(`the mark turns under reduced motion: animation ${await turning()}`);
+          await page.emulateMedia({ reducedMotion: null });
+          await page.unroute(isQueue);
+          await page.getByText(facesWords.finished, { exact: true }).waitFor();
         },
       ],
       [

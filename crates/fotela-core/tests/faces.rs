@@ -535,6 +535,7 @@ fn a_face_near_identical_to_one_rejected_for_a_person_is_not_suggested_for_them(
             .map(|d| decision(d.face.clone(), "mum", Verdict::Assign))
             .collect(),
         ignored: Vec::new(),
+        skipped: Vec::new(),
     };
     let suggested = |decisions: &FaceDecisions| -> BTreeSet<String> {
         let out = propose(&faces, &attach(&faces, decisions), &sface());
@@ -583,6 +584,7 @@ fn near_identical_faces_suggested_for_a_person_are_asked_about_in_one_question()
             .map(|d| decision(d.face.clone(), "mum", Verdict::Assign))
             .collect(),
         ignored: Vec::new(),
+        skipped: Vec::new(),
     };
     let out = propose(&faces, &attach(&faces, &decisions), &sface());
     assert_eq!(out.suggestions.len(), 1, "{out:?}");
@@ -640,6 +642,7 @@ fn a_person_is_suggested_one_face_per_asset_and_none_on_an_asset_where_they_are_
             .map(|d| decision(d.face.clone(), "mum", Verdict::Assign))
             .collect(),
         ignored: Vec::new(),
+        skipped: Vec::new(),
     };
     let out = propose(&faces, &attach(&faces, &decisions), &sface());
     assert_eq!(out.suggestions.len(), 1);
@@ -682,6 +685,7 @@ fn near_identical_faces_are_set_aside_rather_than_offered() {
             .map(|i| decision(face(&format!("C{i:04}"), slot(0)), "mum", Verdict::Assign))
             .collect(),
         ignored: Vec::new(),
+        skipped: Vec::new(),
     };
     let out = proposal(&lib, &named, &sface());
     assert!(out.suggestions.iter().all(|s| s.person_id != "mum"), "{:?}", out.suggestions);
@@ -807,6 +811,7 @@ fn a_dated_face_is_compared_with_the_references_nearest_to_it_in_time() {
             .map(|d| decision(d.face.clone(), "dad", Verdict::Assign))
             .collect(),
         ignored: Vec::new(),
+        skipped: Vec::new(),
     };
     let out = propose(&faces, &attach(&faces, &decisions), &sface());
     let suggested: Vec<&str> = out
@@ -864,6 +869,7 @@ fn quality_filter_sets_aside_faces_nobody_decided_and_says_why() {
     let decisions = FaceDecisions {
         decisions: vec![decision(low_assigned.face, "mum", Verdict::Assign)],
         ignored: Vec::new(),
+        skipped: Vec::new(),
     };
     let out = propose(&faces, &attach(&faces, &decisions), &sface());
     let reasons: Vec<(&str, Reason)> = out.set_aside.iter().map(|s| (s.face.asset.as_str(), s.reason)).collect();
@@ -902,6 +908,7 @@ fn a_far_away_face_is_neither_asked_about_nor_boxed_in_the_viewer_until_somebody
             .map(|d| decision(d.face.clone(), "mum", Verdict::Assign))
             .collect(),
         ignored: Vec::new(),
+        skipped: Vec::new(),
     };
     let out = propose(&faces, &attach(&faces, &named), &p);
     let asked: Vec<&FaceRef> = out
@@ -925,6 +932,7 @@ fn a_far_away_face_is_neither_asked_about_nor_boxed_in_the_viewer_until_somebody
         let mine = FaceDecisions {
             decisions: decided.decisions.iter().filter(|d| d.face.asset == "A00").cloned().collect(),
             ignored: Vec::new(),
+            skipped: Vec::new(),
         };
         shown_faces("A00", Some(&found), &mine, |_| None, &names)
             .into_iter()
@@ -950,7 +958,7 @@ fn a_far_away_face_is_neither_asked_about_nor_boxed_in_the_viewer_until_somebody
 }
 
 #[test]
-fn a_decision_lands_on_the_face_its_box_overlaps_most() {
+fn a_decision_lands_on_the_face_its_box_overlaps_most_and_a_skipped_box_likewise() {
     let a = bx(0, 0, 4000, 4000);
     let b = bx(3000, 0, 4000, 4000);
     let faces = [detected("X", a, vec![1.0]), detected("X", b, vec![1.0])];
@@ -959,14 +967,37 @@ fn a_decision_lands_on_the_face_its_box_overlaps_most() {
     let decisions = FaceDecisions {
         decisions: vec![decision(near_b.clone(), "mum", Verdict::Assign)],
         ignored: vec![near_b.clone()],
+        skipped: vec![near_b.clone(), face("Y", a)],
     };
     let out = attach(&faces, &decisions);
     assert_eq!(
         out.decisions,
         [(face("X", b), decision(near_b.clone(), "mum", Verdict::Assign))]
     );
-    assert_eq!(out.ignored, [(face("X", b), near_b)]);
-    assert_eq!(out.unmatched, FaceDecisions::default());
+    assert_eq!(out.ignored, [(face("X", b), near_b.clone())]);
+    // A skipped box lands as an ignored one does, and one on no face found is kept as it was.
+    assert_eq!(out.skipped, [(face("X", b), near_b)]);
+    assert_eq!(
+        out.unmatched,
+        FaceDecisions {
+            skipped: vec![face("Y", a)],
+            ..FaceDecisions::default()
+        }
+    );
+    // A skipped face takes part as any other: the proposal only carries where its skip landed.
+    let plain = FaceDecisions {
+        skipped: Vec::new(),
+        ..decisions.clone()
+    };
+    let (with, without) = (
+        propose(&faces, &out, &sface()),
+        propose(&faces, &attach(&faces, &plain), &sface()),
+    );
+    assert_eq!(with.skipped, out.skipped);
+    assert_eq!(
+        (&with.suggestions, &with.groups, &with.set_aside),
+        (&without.suggestions, &without.groups, &without.set_aside)
+    );
 }
 
 #[test]
@@ -978,6 +1009,7 @@ fn a_box_overlapping_its_face_by_less_than_half_lands_nowhere() {
     let decisions = FaceDecisions {
         decisions: vec![elsewhere.clone(), less.clone(), half.clone()],
         ignored: Vec::new(),
+        skipped: Vec::new(),
     };
     let out = attach(&faces, &decisions);
     assert_eq!(out.decisions, [(face("X", bx(0, 0, 1000, 1000)), half)]);
@@ -999,6 +1031,7 @@ fn a_face_takes_one_box_per_person_the_closest_and_the_other_lands_nowhere() {
             decision(near_a.clone(), "dad", Verdict::Reject),
         ],
         ignored: Vec::new(),
+        skipped: Vec::new(),
     };
     let out = attach(&faces, &decisions);
     assert_eq!(
@@ -1024,6 +1057,7 @@ fn decisions_that_land_on_no_face_are_in_the_proposal() {
     let decisions = FaceDecisions {
         decisions: vec![lost.clone()],
         ignored: vec![gone.clone()],
+        skipped: Vec::new(),
     };
     let out = propose(&faces, &attach(&faces, &decisions), &sface());
     assert_eq!(
@@ -1031,6 +1065,7 @@ fn decisions_that_land_on_no_face_are_in_the_proposal() {
         FaceDecisions {
             decisions: vec![lost],
             ignored: vec![gone],
+            skipped: Vec::new(),
         }
     );
 }

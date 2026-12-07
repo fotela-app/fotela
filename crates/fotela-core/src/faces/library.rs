@@ -265,6 +265,7 @@ impl LibraryFaces {
         let mut decisions = decisions.clone();
         decisions.decisions.retain(|d| looked.contains(d.face.asset.as_str()));
         decisions.ignored.retain(|f| looked.contains(f.asset.as_str()));
+        decisions.skipped.retain(|f| looked.contains(f.asset.as_str()));
         let attached = attach(&detected, &decisions);
         propose(&detected, &attached, &p)
     }

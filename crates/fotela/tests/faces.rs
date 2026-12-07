@@ -433,8 +433,28 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
     assert_eq!(queue["groups"], json!([]), "no three faces of one unknown person");
     assert_eq!(queue["unmatched"], json!([]));
 
+    // Skipped: saved, and asked in the skipped list from then on; still suggested in its detail.
+    let her_2018 = json!([{"asset": w2018, "box": suggested["box"]}]);
+    let skip = |value: bool| send_op(&server, &who.owner, "face.skip", json!({"faces": her_2018, "value": value}));
+    assert_eq!(skip(true).status, 200);
+    let queue = get_ok(&server, "/api/v1/libraries/family/faces/queue", &who.reader);
+    assert_eq!(queue["suggestions"], json!([]), "{queue}");
+    assert_eq!(queue["skipped"]["suggestions"][0]["faces"][0]["asset"], w2018, "{queue}");
+    assert_eq!(
+        (&queue["counts"]["suggestions"], &queue["counts"]["skipped"]),
+        (&json!(0), &json!(1))
+    );
+    assert_eq!(faces_of(&server, &who.reader, &w2018)[0]["state"], "suggested");
+    // Taken back, it is asked where it was.
+    assert_eq!(skip(false).status, 200);
+    let queue = get_ok(&server, "/api/v1/libraries/family/faces/queue", &who.reader);
+    assert_eq!(queue["suggestions"][0]["faces"][0]["asset"], w2018, "{queue}");
+    assert_eq!(queue["skipped"], json!({"suggestions": [], "groups": []}));
+    assert_eq!(skip(true).status, 200);
+
     // Yes, right after another answer: the face leaves the queue at once, before the proposal is
-    // made again, which is no sooner than `SOON` after the one the first answer brought.
+    // made again, which is no sooner than `SOON` after the one the first answer brought. It was
+    // skipped: the answer ends the skip.
     let again = json!({"person_id": person, "name": "Sunita"});
     assert_eq!(send_op(&server, &who.owner, "person.rename", again).status, 200);
     let yes = json!({"person_id": person, "faces": [{"asset": w2018, "box": suggested["box"]}]});
@@ -442,7 +462,7 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
     let queue = get_ok(&server, "/api/v1/libraries/family/faces/queue", &who.owner);
     assert_eq!(queue["suggestions"], json!([]), "{queue}");
     // Every count reads 0 at once, in the queue and in the library's face state alike.
-    let zero = json!({"people": 1, "suggestions": 0, "groups": 0, "few": 0, "unmatched": 0});
+    let zero = json!({"people": 1, "suggestions": 0, "groups": 0, "few": 0, "skipped": 0, "unmatched": 0});
     assert_eq!(queue["counts"], zero, "{queue}");
     let state = get_ok(&server, "/api/v1/libraries/family/faces", &who.owner);
     assert_eq!(state["counts"], zero, "{state}");
@@ -458,6 +478,17 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
         std::thread::sleep(Duration::from_millis(10));
     }
     eprintln!("the answer was in the proposal {:?} after it was recorded", started.elapsed());
+    // Its skip ended with the answer: taken back, the face is asked in the list of questions, not
+    // among the skipped (which is why the page skips it again when it takes back an answer given
+    // there).
+    let clear = json!({"person_id": person, "faces": her_2018});
+    assert_eq!(send_op(&server, &who.owner, "face.clear", clear).status, 200);
+    let queue = wait_for_queue(&server, &who.owner, |q| {
+        q["current"] == true && q["counts"]["suggestions"] == 1
+    });
+    assert_eq!(queue["counts"]["skipped"], 0, "{queue}");
+    let yes = json!({"person_id": person, "faces": her_2018});
+    assert_eq!(send_op(&server, &who.owner, "face.assign", yes).status, 200);
 
     // Her photographs, and the people list.
     let ids = get_ok(

@@ -84,7 +84,7 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
         .iter()
         .map(|asset| json!({"asset": asset, "box": BOXES[rng.below(BOXES.len())]}))
         .collect();
-    let (name, args) = match rng.below(33) {
+    let (name, args) = match rng.below(34) {
         0 | 1 => ("tag.add", json!({"assets": some, "tag": tag})),
         2 => ("tag.remove", json!({"assets": some, "tag": tag})),
         3 => ("favorite.set", json!({"assets": some, "value": rng.below(2) == 0})),
@@ -148,6 +148,7 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
         28 => ("face.ignore", json!({"faces": faces, "value": rng.below(3) != 0})),
         29 => ("faces.enable", json!({"value": rng.below(2) == 0})),
         30 => ("faces.model", json!({"model": FACE_MODELS[rng.below(FACE_MODELS.len())]})),
+        31 => ("face.skip", json!({"faces": faces, "value": rng.below(3) != 0})),
         _ => ("asset.purge", json!({"asset": one})),
     };
     Some(Op::parse(name, &args).unwrap().unwrap())

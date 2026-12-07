@@ -30,6 +30,7 @@ export const faces = {
   tabGroups: "Who is this?",
   tabFew: "In a few photos",
   tabUnmatched: "To look at",
+  tabSkipped: "Skipped",
   yes: "Yes",
   no: "No",
   skip: "Skip",

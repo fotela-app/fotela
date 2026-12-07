@@ -44,12 +44,22 @@ describe("an answer's records", () => {
     expect(recordsOf({ verdict: "name", person_id: "P", name: "Mum", created: false, faces: [face] }).map((one) => one.op)).toEqual(["face.assign"]);
   });
 
-  it("are taken back by clearing the decision, unignoring, or removing the person the answer made", () => {
+  it("are taken back by clearing the decision, unignoring, unskipping, or removing the person the answer made", () => {
     expect(undoOf({ verdict: "yes", person_id: "P", faces: [face] })).toMatchObject([{ op: "face.clear", args: { person_id: "P", faces: [face] } }]);
     expect(undoOf({ verdict: "no", person_id: "P", faces: [face] })).toMatchObject([{ op: "face.clear", args: { person_id: "P", faces: [face] } }]);
     expect(undoOf({ verdict: "notFace", faces: [face] })).toMatchObject([{ op: "face.ignore", args: { faces: [face], value: false } }]);
     expect(undoOf({ verdict: "name", person_id: "P", name: "Mum", created: true, faces: [face] }).map((one) => one.op)).toEqual(["face.clear", "person.delete"]);
-    expect(recordsOf({ verdict: "skip" })).toEqual([]);
+    expect(recordsOf({ verdict: "skip", faces: [face] })).toMatchObject([{ op: "face.skip", args: { faces: [face], value: true } }]);
+    expect(undoOf({ verdict: "skip", faces: [face] })).toMatchObject([{ op: "face.skip", args: { faces: [face], value: false } }]);
+  });
+
+  it("given to a skipped question ended its skip, so that taking them back skips it again", () => {
+    const back = undoOf({ verdict: "yes", person_id: "P", faces: [face] }, true);
+    expect(back.map((one) => [one.op, one.args])).toEqual([
+      ["face.clear", { person_id: "P", faces: [face] }],
+      ["face.skip", { faces: [face], value: true }],
+    ]);
+    expect(undoOf({ verdict: "notFace", faces: [face] }, true).map((one) => one.op)).toEqual(["face.ignore", "face.skip"]);
   });
 });
 

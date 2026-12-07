@@ -18,7 +18,7 @@ export type FaceOp =
   | { op: "person.merge"; args: { person_id: string; into: string } }
   | { op: "person.delete"; args: { person_id: string } }
   | { op: "face.assign" | "face.reject" | "face.clear"; args: { person_id: string; faces: Face[] } }
-  | { op: "face.ignore"; args: { faces: Face[]; value: boolean } };
+  | { op: "face.ignore" | "face.skip"; args: { faces: Face[]; value: boolean } };
 
 /** One operation as sent to `/ops`: its op_id is made once, and a resend carries the same one. */
 export type FaceRecord = FaceOp & { op_id: string };
@@ -28,13 +28,14 @@ const record = (op: FaceOp): FaceRecord => ({ ...op, op_id: opId() });
 /**
  * An answer. `yes`, `no`: these faces are, or are not, this person (a face asked about and those alike it). `name`:
  * these faces are this person, made by the answer when `created`. `notFace`: not a face, or nobody the family knows.
- * `skip`: nothing is recorded.
+ * `skip`: to be asked again later, apart.
  */
 export type Answer =
   | { verdict: "yes" | "no"; person_id: string; faces: Face[] }
-  | { verdict: "notFace"; faces: Face[] }
-  | { verdict: "name"; person_id: string; name: string; created: boolean; faces: Face[] }
-  | { verdict: "skip" };
+  | { verdict: "notFace" | "skip"; faces: Face[] }
+  | { verdict: "name"; person_id: string; name: string; created: boolean; faces: Face[] };
+
+const skipOf = (faces: Face[], value: boolean): FaceRecord => record({ op: "face.skip", args: { faces, value } });
 
 /** What recording the answer sends, in order: a new person is made before faces are given to it. */
 export function recordsOf(answer: Answer): FaceRecord[] {
@@ -51,12 +52,20 @@ export function recordsOf(answer: Answer): FaceRecord[] {
         record({ op: "face.assign", args: { person_id: answer.person_id, faces: answer.faces } }),
       ];
     case "skip":
-      return [];
+      return [skipOf(answer.faces, true)];
   }
 }
 
-/** What takes the answer back, sent after it: the decision cleared, and a person the answer made removed. */
-export function undoOf(answer: Answer): FaceRecord[] {
+/**
+ * What takes the answer back, sent after it: the decision cleared, and a person the answer made removed; a skip taken
+ * back. An answer about faces that were `skipped` ended their skip (the journal's rule): taking it back skips them again.
+ */
+export function undoOf(answer: Answer, skipped = false): FaceRecord[] {
+  const again = skipped && answer.verdict !== "skip" ? [skipOf(answer.faces, true)] : [];
+  return [...takenBack(answer), ...again];
+}
+
+function takenBack(answer: Answer): FaceRecord[] {
   switch (answer.verdict) {
     case "yes":
     case "no":
@@ -69,7 +78,7 @@ export function undoOf(answer: Answer): FaceRecord[] {
         ...(answer.created ? [record({ op: "person.delete", args: { person_id: answer.person_id } })] : []),
       ];
     case "skip":
-      return [];
+      return [skipOf(answer.faces, false)];
   }
 }
 

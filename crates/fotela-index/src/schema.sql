@@ -137,6 +137,13 @@ CREATE TABLE face_ignored (
   x INTEGER NOT NULL, y INTEGER NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL,
   PRIMARY KEY (asset_id, x, y, w, h)
 ) STRICT;
+-- faces asked about and left for later (face.skip); an assignment, a
+-- rejection or ignoring the face ends its skip
+CREATE TABLE face_skipped (
+  asset_id TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
+  x INTEGER NOT NULL, y INTEGER NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL,
+  PRIMARY KEY (asset_id, x, y, w, h)
+) STRICT;
 
 CREATE TABLE purged (                          -- content hashes purged for good
   library_id TEXT NOT NULL, content_hash TEXT NOT NULL,

@@ -708,16 +708,24 @@ pub(crate) async fn queue(
 /// are of the whole lists, so that the two never disagree.
 struct Questions<'a> {
     /// "Is this …?", person by person, each person's faces the most similar first.
-    suggestions: Vec<(&'a Person, Vec<Ask<'a>>)>,
+    suggestions: Vec<Asks<'a>>,
     /// "Who is this?" about the groups of [`FEW_FROM`] photos or more, the largest first...
     groups: Vec<Asking<'a>>,
     /// ...and about the smaller ones.
     few: Vec<Asking<'a>>,
+    /// The questions about faces skipped (`face.skip`), asked apart: the suggestions whose face
+    /// asked about is skipped, those alike coming with it...
+    skipped: Vec<Asks<'a>>,
+    /// ...and the skipped faces of each group, as a group.
+    skipped_groups: Vec<Asking<'a>>,
     /// Recorded decisions that match no face found, still standing.
     unmatched: Vec<&'a FaceDecision>,
     /// How many people are named.
     people: usize,
 }
+
+/// One person's faces the queue asks about.
+type Asks<'a> = (&'a Person, Vec<Ask<'a>>);
 
 /// A face the queue asks about, and the faces alike that its answer answers too.
 struct Ask<'a> {
@@ -739,6 +747,9 @@ struct Asking<'a> {
 /// similar first. An order by similarity alone moved from person to person as answers landed.
 /// Each face asked about lists the faces `alike` that its answer answers too, those still open;
 /// when the face itself was decided since, those left are asked about one by one.
+///
+/// A skipped face takes part as any other; a question about one is in the skipped lists: a
+/// suggestion by its face asked about, a group's skipped faces as a group of their own.
 fn questions<'a>(proposal: &'a Proposal, recorded: &'a FaceDecisions, people: &'a [Person]) -> Questions<'a> {
     // The proposal may be a moment older than the last answers: a face
     // decided since is not asked about again, nor suggested for a person it
@@ -759,49 +770,65 @@ fn questions<'a>(proposal: &'a Proposal, recorded: &'a FaceDecisions, people: &'
         .collect();
     let open = |face: &FaceRef| !settled.contains(face);
     let known: HashMap<&str, &Person> = people.iter().map(|p| (p.person_id.as_str(), p)).collect();
-
-    let mut by_person: Vec<(&Person, Vec<Ask>)> = proposal
-        .suggestions
+    // Skipped as recorded now; under another model, by the face its skip landed on.
+    let mut skip: HashSet<&FaceRef> = recorded.skipped.iter().collect();
+    let landed: Vec<&FaceRef> = proposal
+        .skipped
         .iter()
-        .filter_map(|s| {
-            let person = known.get(s.person_id.as_str())?;
-            let asked = |face: &FaceRef| open(face) && !rejected.contains(&(face, s.person_id.as_str()));
-            let mut faces: Vec<Ask> = Vec::new();
-            for a in &s.faces {
-                let alike = a.alike.iter().filter(|x| asked(&x.face));
-                if asked(&a.face) {
-                    faces.push(Ask {
-                        face: &a.face,
-                        similarity: a.similarity,
-                        alike: alike.map(|x| &x.face).collect(),
-                    });
-                } else {
-                    faces.extend(alike.map(|x| Ask {
-                        face: &x.face,
-                        similarity: x.similarity,
-                        alike: Vec::new(),
-                    }));
-                }
-            }
-            faces.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
-            (!faces.is_empty()).then_some((*person, faces))
-        })
+        .filter(|(_, as_recorded)| skip.contains(as_recorded))
+        .map(|(found, _)| found)
         .collect();
-    by_person.sort_by(|(a, af), (b, bf)| {
-        b.faces
-            .cmp(&a.faces)
-            .then_with(|| bf[0].similarity.total_cmp(&af[0].similarity))
-            .then_with(|| a.person_id.cmp(&b.person_id))
-    });
+    skip.extend(landed);
 
-    let (mut groups, mut few_photos) = (Vec::new(), Vec::new());
-    for g in &proposal.groups {
-        let faces: Vec<&FaceRef> = g.faces.iter().filter(|f| open(f)).collect();
-        if faces.is_empty() {
+    let (mut by_person, mut skipped_by_person): (Vec<Asks>, Vec<Asks>) = (Vec::new(), Vec::new());
+    for s in &proposal.suggestions {
+        let Some(&person) = known.get(s.person_id.as_str()) else {
             continue;
+        };
+        let asked = |face: &FaceRef| open(face) && !rejected.contains(&(face, s.person_id.as_str()));
+        let mut faces: Vec<Ask> = Vec::new();
+        for a in &s.faces {
+            let alike = a.alike.iter().filter(|x| asked(&x.face));
+            if asked(&a.face) {
+                faces.push(Ask {
+                    face: &a.face,
+                    similarity: a.similarity,
+                    alike: alike.map(|x| &x.face).collect(),
+                });
+            } else {
+                faces.extend(alike.map(|x| Ask {
+                    face: &x.face,
+                    similarity: x.similarity,
+                    alike: Vec::new(),
+                }));
+            }
         }
+        faces.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
+        let (later, now): (Vec<Ask>, Vec<Ask>) = faces.into_iter().partition(|a| skip.contains(a.face));
+        for (list, faces) in [(&mut by_person, now), (&mut skipped_by_person, later)] {
+            if !faces.is_empty() {
+                list.push((person, faces));
+            }
+        }
+    }
+    for list in [&mut by_person, &mut skipped_by_person] {
+        list.sort_by(|(a, af), (b, bf)| {
+            b.faces
+                .cmp(&a.faces)
+                .then_with(|| bf[0].similarity.total_cmp(&af[0].similarity))
+                .then_with(|| a.person_id.cmp(&b.person_id))
+        });
+    }
+
+    let (mut groups, mut few_photos, mut skipped_groups) = (Vec::new(), Vec::new(), Vec::new());
+    for g in &proposal.groups {
+        let (later, faces): (Vec<&FaceRef>, Vec<&FaceRef>) = g.faces.iter().filter(|f| open(f)).partition(|f| skip.contains(f));
         let list = if few(g) { &mut few_photos } else { &mut groups };
-        list.push(Asking { id: g.id(), faces });
+        for (list, faces) in [(list, faces), (&mut skipped_groups, later)] {
+            if !faces.is_empty() {
+                list.push(Asking { id: g.id(), faces });
+            }
+        }
     }
     let unmatched = proposal
         .unmatched
@@ -813,6 +840,8 @@ fn questions<'a>(proposal: &'a Proposal, recorded: &'a FaceDecisions, people: &'
         suggestions: by_person,
         groups,
         few: few_photos,
+        skipped: skipped_by_person,
+        skipped_groups,
         unmatched,
         people: people.len(),
     }
@@ -821,41 +850,47 @@ fn questions<'a>(proposal: &'a Proposal, recorded: &'a FaceDecisions, people: &'
 impl Questions<'_> {
     /// How many questions each list holds: a face and those alike it are one question.
     fn counts(&self) -> serde_json::Value {
+        let asks = |list: &[Asks]| list.iter().map(|(_, faces)| faces.len()).sum::<usize>();
         serde_json::json!({
             "people": self.people,
-            "suggestions": self.suggestions.iter().map(|(_, faces)| faces.len()).sum::<usize>(),
+            "suggestions": asks(&self.suggestions),
             "groups": self.groups.len(),
             "few": self.few.len(),
+            "skipped": asks(&self.skipped) + self.skipped_groups.len(),
             "unmatched": self.unmatched.len(),
         })
     }
 
     /// The queue's answer: at most `limit` suggestions, `limit` groups and `limit` groups of a few
-    /// photos, every unmatched decision, and the counts of the whole lists.
+    /// photos, as many of each skipped, every unmatched decision, and the counts of the whole lists.
     fn answer(&self, limit: usize) -> serde_json::Value {
         let mut more = false;
-        let (mut suggestions, mut left) = (Vec::new(), limit);
-        for (person, faces) in &self.suggestions {
-            if left == 0 {
-                more = true;
-                break;
+        let mut suggestions = |list: &[Asks]| -> Vec<serde_json::Value> {
+            let (mut out, mut left) = (Vec::new(), limit);
+            for (person, faces) in list {
+                if left == 0 {
+                    more = true;
+                    break;
+                }
+                let shown: Vec<serde_json::Value> = faces
+                    .iter()
+                    .take(left)
+                    .map(|f| {
+                        let alike: Vec<serde_json::Value> = f
+                            .alike
+                            .iter()
+                            .map(|x| serde_json::json!({ "asset": x.asset, "box": x.face_box }))
+                            .collect();
+                        serde_json::json!({ "asset": f.face.asset, "box": f.face.face_box, "similarity": f.similarity, "alike": alike })
+                    })
+                    .collect();
+                more |= shown.len() < faces.len();
+                left -= shown.len();
+                out.push(serde_json::json!({ "person_id": person.person_id, "name": person.name, "faces": shown }));
             }
-            let shown: Vec<serde_json::Value> = faces
-                .iter()
-                .take(left)
-                .map(|f| {
-                    let alike: Vec<serde_json::Value> = f
-                        .alike
-                        .iter()
-                        .map(|x| serde_json::json!({ "asset": x.asset, "box": x.face_box }))
-                        .collect();
-                    serde_json::json!({ "asset": f.face.asset, "box": f.face.face_box, "similarity": f.similarity, "alike": alike })
-                })
-                .collect();
-            more |= shown.len() < faces.len();
-            left -= shown.len();
-            suggestions.push(serde_json::json!({ "person_id": person.person_id, "name": person.name, "faces": shown }));
-        }
+            out
+        };
+        let (asked, asked_later) = (suggestions(&self.suggestions), suggestions(&self.skipped));
         let mut groups = |list: &[Asking]| -> Vec<serde_json::Value> {
             more |= list.len() > limit;
             list.iter()
@@ -870,7 +905,7 @@ impl Questions<'_> {
                 })
                 .collect()
         };
-        let (big, few_photos) = (groups(&self.groups), groups(&self.few));
+        let (big, few_photos, groups_later) = (groups(&self.groups), groups(&self.few), groups(&self.skipped_groups));
         let unmatched: Vec<serde_json::Value> = self
             .unmatched
             .iter()
@@ -883,9 +918,10 @@ impl Questions<'_> {
             })
             .collect();
         serde_json::json!({
-            "suggestions": suggestions,
+            "suggestions": asked,
             "groups": big,
             "few": few_photos,
+            "skipped": { "suggestions": asked_later, "groups": groups_later },
             "unmatched": unmatched,
             "counts": self.counts(),
             "more": more,
@@ -1217,6 +1253,7 @@ mod tests {
                 verdict: Verdict::Assign,
             }],
             ignored: Vec::new(),
+            skipped: Vec::new(),
         };
         let people = [person("dad", 3), person("mum", 41), person("ann", 3)];
         let queue = queue_of(&proposal, &answered, &people, 50);
@@ -1251,6 +1288,7 @@ mod tests {
                 })
                 .collect(),
             ignored: Vec::new(),
+            skipped: Vec::new(),
         };
         let alike = |queue: &serde_json::Value| -> Vec<(String, Vec<String>)> {
             let text = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
@@ -1314,6 +1352,7 @@ mod tests {
         let answered = FaceDecisions {
             decisions: Vec::new(),
             ignored: (0..3).map(|i| face(&format!("b{i}"))).collect(),
+            skipped: Vec::new(),
         };
         let queue = queue_of(&proposal, &answered, &[], 2);
         assert_eq!(ids(&queue["groups"]), [g("a0", 7), g("b3", 2)]);
@@ -1339,6 +1378,7 @@ mod tests {
             unmatched: FaceDecisions {
                 decisions: vec![gone.clone()],
                 ignored: Vec::new(),
+                skipped: Vec::new(),
             },
             ..Proposal::default()
         };
@@ -1346,6 +1386,7 @@ mod tests {
         let recorded = FaceDecisions {
             decisions: vec![gone],
             ignored: Vec::new(),
+            skipped: Vec::new(),
         };
         let counts = |queue: &serde_json::Value| -> [u64; 5] {
             ["people", "suggestions", "groups", "few", "unmatched"].map(|k| queue["counts"][k].as_u64().unwrap())
@@ -1371,10 +1412,80 @@ mod tests {
         let answered = FaceDecisions {
             decisions: ["m1", "m2", "m3", "m4"].map(assign).to_vec(),
             ignored: proposal.groups.iter().flat_map(|g| g.faces.clone()).collect(),
+            skipped: Vec::new(),
         };
         let queue = queue_of(&proposal, &answered, &people, 1);
         assert_eq!(counts(&queue), [1, 0, 0, 0, 0], "{queue}");
         assert_eq!(queue["more"], false);
+    }
+
+    #[test]
+    fn a_skipped_question_is_asked_apart_its_faces_alike_with_it_and_a_groups_skipped_faces_as_a_group() {
+        let mut mum = suggestion("mum", &[("m1", 0.9), ("m3", 0.7), ("m4", 0.6)]);
+        mum.faces[0].alike = vec![fotela_core::faces::Scored {
+            face: face("m2"),
+            similarity: 0.85,
+        }];
+        // m4's skip was recorded under another model, at a box a little off.
+        let m4_as_recorded = FaceRef {
+            asset: "m4".into(),
+            face_box: FaceBox::new(1100, 1000, 2000, 2000).unwrap(),
+        };
+        let proposal = Proposal {
+            suggestions: vec![mum],
+            groups: vec![group("a", 7), group("c", 3)],
+            skipped: vec![(face("m4"), m4_as_recorded.clone())],
+            ..Proposal::default()
+        };
+        let recorded = FaceDecisions {
+            skipped: vec![
+                face("m1"),
+                face("a0"),
+                face("a1"),
+                face("c0"),
+                face("c1"),
+                face("c2"),
+                m4_as_recorded,
+            ],
+            ..FaceDecisions::default()
+        };
+        let queue = queue_of(&proposal, &recorded, &[person("mum", 3)], 50);
+        let assets = |list: &serde_json::Value| -> Vec<Vec<String>> {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|q| {
+                    let faces = q["faces"].as_array().unwrap();
+                    faces.iter().map(|f| f["asset"].as_str().unwrap().to_owned()).collect()
+                })
+                .collect()
+        };
+        let v =
+            |lists: &[&[&str]]| -> Vec<Vec<String>> { lists.iter().map(|l| l.iter().map(|a| a.to_string()).collect()).collect() };
+        assert_eq!(assets(&queue["suggestions"]), v(&[&["m3"]]));
+        assert_eq!(assets(&queue["skipped"]["suggestions"]), v(&[&["m1", "m4"]]));
+        assert_eq!(queue["skipped"]["suggestions"][0]["faces"][0]["alike"][0]["asset"], "m2");
+        assert_eq!(assets(&queue["groups"]), v(&[&["a2", "a3", "a4", "a5", "a6"]]));
+        assert_eq!(queue["few"], serde_json::json!([]));
+        assert_eq!(assets(&queue["skipped"]["groups"]), v(&[&["a0", "a1"], &["c0", "c1", "c2"]]));
+        let counts = ["suggestions", "groups", "few", "skipped"].map(|k| queue["counts"][k].as_u64().unwrap());
+        assert_eq!(counts, [1, 1, 0, 4]);
+
+        // Answered in the skipped list, the questions are gone from it.
+        let answered = FaceDecisions {
+            decisions: ["m1", "m2", "m4"]
+                .map(|asset| fotela_core::faces::FaceDecision {
+                    face: face(asset),
+                    person_id: "mum".into(),
+                    verdict: Verdict::Assign,
+                })
+                .to_vec(),
+            ignored: ["a0", "a1", "c0", "c1", "c2"].map(face).to_vec(),
+            skipped: Vec::new(),
+        };
+        let queue = queue_of(&proposal, &answered, &[person("mum", 6)], 50);
+        assert_eq!(queue["skipped"], serde_json::json!({ "suggestions": [], "groups": [] }));
+        assert_eq!(queue["counts"]["skipped"], 0);
     }
 
     #[test]

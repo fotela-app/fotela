@@ -137,6 +137,8 @@ fn replayed(data: &Path, lib: &LibraryId, at: u64) -> FaceDecisions {
     // By (asset, box, person), the index's order.
     let mut decided: BTreeMap<(String, FaceBox, String), Verdict> = BTreeMap::new();
     let mut ignored: BTreeSet<(String, FaceBox)> = BTreeSet::new();
+    // An assignment, a rejection or ignoring a face ends its skip.
+    let mut skipped: BTreeSet<(String, FaceBox)> = BTreeSet::new();
     for entry in stores.journal_read(lib, 1).expect("the journal") {
         let entry = entry.expect("a record");
         if entry.seq > at {
@@ -146,6 +148,7 @@ fn replayed(data: &Path, lib: &LibraryId, at: u64) -> FaceDecisions {
         match record.parsed_op().expect("an operation that reads") {
             Some(Op::FaceAssign { person_id, faces }) => {
                 for f in faces {
+                    skipped.remove(&(f.asset.clone(), f.face_box));
                     decided
                         .retain(|(a, b, p), v| !(*a == f.asset && *b == f.face_box && *p != person_id && *v == Verdict::Assign));
                     decided.insert((f.asset, f.face_box, person_id.clone()), Verdict::Assign);
@@ -153,6 +156,7 @@ fn replayed(data: &Path, lib: &LibraryId, at: u64) -> FaceDecisions {
             }
             Some(Op::FaceReject { person_id, faces }) => {
                 for f in faces {
+                    skipped.remove(&(f.asset.clone(), f.face_box));
                     decided.insert((f.asset, f.face_box, person_id.clone()), Verdict::Reject);
                 }
             }
@@ -164,9 +168,19 @@ fn replayed(data: &Path, lib: &LibraryId, at: u64) -> FaceDecisions {
             Some(Op::FaceIgnore { faces, value }) => {
                 for f in faces {
                     if value {
+                        skipped.remove(&(f.asset.clone(), f.face_box));
                         ignored.insert((f.asset, f.face_box));
                     } else {
                         ignored.remove(&(f.asset, f.face_box));
+                    }
+                }
+            }
+            Some(Op::FaceSkip { faces, value }) => {
+                for f in faces {
+                    if value {
+                        skipped.insert((f.asset, f.face_box));
+                    } else {
+                        skipped.remove(&(f.asset, f.face_box));
                     }
                 }
             }
@@ -186,6 +200,10 @@ fn replayed(data: &Path, lib: &LibraryId, at: u64) -> FaceDecisions {
             })
             .collect(),
         ignored: ignored
+            .into_iter()
+            .map(|(asset, face_box)| FaceRef { asset, face_box })
+            .collect(),
+        skipped: skipped
             .into_iter()
             .map(|(asset, face_box)| FaceRef { asset, face_box })
             .collect(),

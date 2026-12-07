@@ -196,6 +196,9 @@ pub struct Proposal {
     /// Recorded decisions that landed on no face found now, for a person to
     /// look at: never dropped.
     pub unmatched: FaceDecisions,
+    /// (the face found, the skipped box as recorded), as [`Attached::skipped`]:
+    /// a skipped face takes part as any other, and is asked about apart.
+    pub skipped: Vec<(FaceRef, FaceRef)>,
 }
 
 /// Faces that may be one person who has references.

@@ -1065,6 +1065,8 @@ pub struct FaceDecisions {
     pub decisions: Vec<FaceDecision>,
     /// `face.ignore`: not a face, or a stranger.
     pub ignored: Vec<FaceRef>,
+    /// `face.skip`: asked about, and left for later.
+    pub skipped: Vec<FaceRef>,
 }
 
 fn face_ref(asset: String, [x, y, w, h]: [i64; 4]) -> Result<FaceRef> {
@@ -1077,7 +1079,7 @@ fn face_ref(asset: String, [x, y, w, h]: [i64; 4]) -> Result<FaceRef> {
     Ok(FaceRef { asset, face_box })
 }
 
-/// The rows of `face_decision` and `face_ignored` that `filter`, a condition on
+/// The rows of `face_decision`, `face_ignored` and `face_skipped` that `filter`, a condition on
 /// `asset_id` with the parameters `args`, lets through.
 fn face_rows(conn: &Connection, filter: &str, args: &[&dyn rusqlite::ToSql], into: &mut FaceDecisions) -> Result<()> {
     let mut stmt = conn.prepare_cached(&format!(
@@ -1096,18 +1098,19 @@ fn face_rows(conn: &Connection, filter: &str, args: &[&dyn rusqlite::ToSql], int
             verdict,
         });
     }
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT asset_id, x, y, w, h FROM face_ignored WHERE {filter} ORDER BY asset_id, x, y, w, h"
-    ))?;
-    let mut rows = stmt.query(args)?;
-    while let Some(r) = rows.next()? {
-        into.ignored
-            .push(face_ref(r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])?);
+    for (table, into) in [("face_ignored", &mut into.ignored), ("face_skipped", &mut into.skipped)] {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT asset_id, x, y, w, h FROM {table} WHERE {filter} ORDER BY asset_id, x, y, w, h"
+        ))?;
+        let mut rows = stmt.query(args)?;
+        while let Some(r) = rows.next()? {
+            into.push(face_ref(r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])?);
+        }
     }
     Ok(())
 }
 
-/// Every decision about a face and every ignored face of the library, on
+/// Every decision about a face, every ignored face and every skipped face of the library, on
 /// assets in the trash too.
 pub fn face_decisions(conn: &Connection, lib: &LibraryId) -> Result<FaceDecisions> {
     let mut out = FaceDecisions::default();

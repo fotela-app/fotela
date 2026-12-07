@@ -318,6 +318,14 @@ pub enum Op {
         faces: Vec<FaceRef>,
         value: bool,
     },
+    /// These faces were asked about, and the person chose to come back to
+    /// them later; `value` false takes that back. A later assignment,
+    /// rejection or ignoring of a face ends its skip. Added in face-clustering
+    /// (2026-12-07), after the ten above.
+    FaceSkip {
+        faces: Vec<FaceRef>,
+        value: bool,
+    },
     /// The library's face switch.
     FacesEnable {
         value: bool,
@@ -585,6 +593,13 @@ impl Op {
                     value: a.value,
                 }
             }
+            "face.skip" => {
+                let a: FacesValue = de(args)?;
+                Op::FaceSkip {
+                    faces: a.faces,
+                    value: a.value,
+                }
+            }
             "faces.enable" => Op::FacesEnable {
                 value: de::<ValueOnly>(args)?.value,
             },
@@ -626,7 +641,7 @@ impl Op {
             Op::FaceAssign { person_id, faces: f }
             | Op::FaceReject { person_id, faces: f }
             | Op::FaceClear { person_id, faces: f } => id(person_id).or_else(|| faces(f)),
-            Op::FaceIgnore { faces: f, .. } => faces(f),
+            Op::FaceIgnore { faces: f, .. } | Op::FaceSkip { faces: f, .. } => faces(f),
             Op::FacesModel { model } => {
                 (!valid_face_model(model)).then(|| format!("{model:?} is not 1 to {MAX_FACE_MODEL} characters of [a-z0-9-]"))
             }
@@ -676,6 +691,7 @@ impl Op {
             Op::FaceReject { .. } => "face.reject",
             Op::FaceClear { .. } => "face.clear",
             Op::FaceIgnore { .. } => "face.ignore",
+            Op::FaceSkip { .. } => "face.skip",
             Op::FacesEnable { .. } => "faces.enable",
             Op::FacesModel { .. } => "faces.model",
         }
@@ -711,7 +727,7 @@ impl Op {
             Op::FaceAssign { person_id, faces } | Op::FaceReject { person_id, faces } | Op::FaceClear { person_id, faces } => {
                 json!({"person_id": person_id, "faces": faces})
             }
-            Op::FaceIgnore { faces, value } => json!({"faces": faces, "value": value}),
+            Op::FaceIgnore { faces, value } | Op::FaceSkip { faces, value } => json!({"faces": faces, "value": value}),
             Op::FacesEnable { value } => json!({"value": value}),
             Op::FacesModel { model } => json!({"model": model}),
         }
@@ -733,7 +749,8 @@ impl Op {
             Op::FaceAssign { faces, .. }
             | Op::FaceReject { faces, .. }
             | Op::FaceClear { faces, .. }
-            | Op::FaceIgnore { faces, .. } => faces.iter().map(|f| f.asset.as_str()).collect(),
+            | Op::FaceIgnore { faces, .. }
+            | Op::FaceSkip { faces, .. } => faces.iter().map(|f| f.asset.as_str()).collect(),
             Op::AlbumCreate { .. }
             | Op::AlbumRename { .. }
             | Op::AlbumDelete { .. }
@@ -893,6 +910,10 @@ mod tests {
                 faces: face(),
                 value: true,
             },
+            Op::FaceSkip {
+                faces: face(),
+                value: false,
+            },
             Op::FacesEnable { value: true },
             Op::FacesModel {
                 model: "edgeface".into(),
@@ -992,6 +1013,45 @@ mod tests {
             assert_eq!(String::from_utf8(r.to_line()).unwrap(), line);
             assert_eq!(Record::parse(line.as_bytes()).unwrap().parsed_op().unwrap(), Some(op));
         }
+    }
+
+    /// `face.skip` as it is on disk, added after the ten: changing a byte of
+    /// these means journals written since no longer read back the same.
+    #[test]
+    fn the_skip_operation_is_written_byte_for_byte_as_pinned() {
+        let record = |seq: u64, op: &Op| Record {
+            v: 1,
+            seq,
+            ts: Timestamp::parse("2026-12-07T10:00:00Z").unwrap(),
+            actor: "user:01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+            op_id: "01JDXM00000000000000000000".into(),
+            op: op.name().into(),
+            args: op.args(),
+        };
+        let pinned = [
+            (
+                Op::FaceSkip {
+                    faces: face(),
+                    value: true,
+                },
+                r#"{"v":1,"seq":11,"ts":"2026-12-07T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"face.skip","args":{"faces":[{"asset":"01JDXK3M8Q4T7W2N5R9B6C0FHZ","box":[1200,800,950,1300]}],"value":true}}"#,
+            ),
+            (
+                Op::FaceSkip {
+                    faces: face(),
+                    value: false,
+                },
+                r#"{"v":1,"seq":12,"ts":"2026-12-07T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"face.skip","args":{"faces":[{"asset":"01JDXK3M8Q4T7W2N5R9B6C0FHZ","box":[1200,800,950,1300]}],"value":false}}"#,
+            ),
+        ];
+        for (n, (op, line)) in pinned.into_iter().enumerate() {
+            let r = record(n as u64 + 11, &op);
+            assert_eq!(String::from_utf8(r.to_line()).unwrap(), line);
+            assert_eq!(Record::parse(line.as_bytes()).unwrap().parsed_op().unwrap(), Some(op));
+        }
+        // Like every faces operation, it names 1 to 1000 faces.
+        let none = json!({"faces": [], "value": true});
+        assert!(matches!(Op::parse("face.skip", &none), Err(FormatError::Invalid(_))));
     }
 
     #[test]

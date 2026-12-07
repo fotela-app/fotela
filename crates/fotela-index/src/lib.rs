@@ -34,7 +34,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
 /// Bump on any schema change. A mismatch means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 11;
+pub const SCHEMA_VERSION: i32 = 12;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {

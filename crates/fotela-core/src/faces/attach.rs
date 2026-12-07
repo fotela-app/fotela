@@ -17,14 +17,17 @@ pub struct Attached {
     /// (the face found, the ignored box as recorded), in face order. A face
     /// takes at most one ignored box.
     pub ignored: Vec<(FaceRef, FaceRef)>,
+    /// (the face found, the skipped box as recorded), in face order, landed
+    /// as ignored boxes are.
+    pub skipped: Vec<(FaceRef, FaceRef)>,
     /// What landed on no face, as recorded.
     pub unmatched: FaceDecisions,
 }
 
-/// Lands each recorded decision, and each ignored box, on the face of
+/// Lands each recorded decision, each ignored box and each skipped box, on the face of
 /// `detected` on the same asset whose box overlaps it most, if their
 /// intersection over union is at least one half. A face takes one box per
-/// person (and one ignored box) at most: of the boxes that land on it, the one
+/// person (and one ignored box, and one skipped box) at most: of the boxes that land on it, the one
 /// overlapping it most keeps it. The others land nowhere, never on a face
 /// they overlap less, and are returned in [`Attached::unmatched`].
 pub fn attach(detected: &[Detected], recorded: &FaceDecisions) -> Attached {
@@ -52,23 +55,26 @@ pub fn attach(detected: &[Detected], recorded: &FaceDecisions) -> Attached {
         }
     }
 
-    let mut ignored: Vec<&FaceRef> = recorded.ignored.iter().collect();
-    ignored.sort_by(|a, b| (&a.asset, a.face_box).cmp(&(&b.asset, b.face_box)));
-    for same in ignored.chunk_by(|a, b| a.asset == b.asset) {
-        let boxes: Vec<FaceBox> = same.iter().map(|r| r.face_box).collect();
-        let faces = on(&same[0].asset);
-        for (r, landed) in same.iter().zip(pair(&boxes, faces)) {
-            match landed {
-                Some(f) => out.ignored.push((at(&r.asset, faces[f]), (*r).clone())),
-                None => out.unmatched.ignored.push((*r).clone()),
+    let lands = |recorded: &[FaceRef], landed_on: &mut Vec<(FaceRef, FaceRef)>, nowhere: &mut Vec<FaceRef>| {
+        let mut boxes: Vec<&FaceRef> = recorded.iter().collect();
+        boxes.sort_by(|a, b| (&a.asset, a.face_box).cmp(&(&b.asset, b.face_box)));
+        for same in boxes.chunk_by(|a, b| a.asset == b.asset) {
+            let these: Vec<FaceBox> = same.iter().map(|r| r.face_box).collect();
+            let faces = on(&same[0].asset);
+            for (r, landed) in same.iter().zip(pair(&these, faces)) {
+                match landed {
+                    Some(f) => landed_on.push((at(&r.asset, faces[f]), (*r).clone())),
+                    None => nowhere.push((*r).clone()),
+                }
             }
         }
-    }
+        landed_on.sort_by(|(a, _), (b, _)| (&a.asset, a.face_box).cmp(&(&b.asset, b.face_box)));
+    };
+    lands(&recorded.ignored, &mut out.ignored, &mut out.unmatched.ignored);
+    lands(&recorded.skipped, &mut out.skipped, &mut out.unmatched.skipped);
 
     out.decisions
         .sort_by(|(fa, a), (fb, b)| (&fa.asset, fa.face_box, &a.person_id).cmp(&(&fb.asset, fb.face_box, &b.person_id)));
-    out.ignored
-        .sort_by(|(a, _), (b, _)| (&a.asset, a.face_box).cmp(&(&b.asset, b.face_box)));
     out.unmatched
         .decisions
         .sort_by(|a, b| (&a.face.asset, a.face.face_box, &a.person_id).cmp(&(&b.face.asset, b.face.face_box, &b.person_id)));

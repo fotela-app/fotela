@@ -1,7 +1,7 @@
 ---
 title: Overview
 status: current
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-07
 applies_to: [crates/, web/]
 ---
 
@@ -11,7 +11,7 @@ Two things are the truth: the originals (`originals/<slug>/YYYY/MM/<time>-<hash8
 
 - **Sidecar**: facts read from the file, written only by the importer (`import`, and `scan` for an external library). An asset exists once its sidecar is renamed into place; that rename is the commit point. `repair --adopt-orphans` also writes new sidecars; the only thing that rewrites an existing one is `fotela reextract` (`fotela-core/src/reextract.rs`, design §21), which rewrites the `exif` section of sidecars from an older `EXTRACTOR_VERSION` and is allowed to change only the fields `may_change` names for that bump; anything else is held and listed. A merge (`fotela-core/src/merge.rs`, design §23) rewrites two: the kept asset's sidecar gains the absorbed asset's blob as `live_video`, and the absorbed asset's sidecar becomes the stub `{v, asset_id, merged_into}`. It writes no journal record and rebuilds the index instead of patching it. `scan` rewrites the sidecar of an asset whose file moved inside an external library, changing only that blob's `locator` and `original_name`.
 - **Journal**: everything a person decides (tags, albums, favourites, field edits, trash, purge), append-only, in sealed segments chained by hash.
-- **Index**: SQLite, a deterministic function of sidecars + journal. There are no migrations; a schema change bumps `SCHEMA_VERSION` (now 11) and the index is rebuilt. Caches outside the canonical dump: `external_seen`, `watch_seen`, `watch_baseline`, and the changes feed's `feed_head`/`feed_change`/`feed_open` (`feed.rs`, design §31): `put_sidecar` and `apply_record` stamp each asset and album they touch, and nothing else stamps.
+- **Index**: SQLite, a deterministic function of sidecars + journal. There are no migrations; a schema change bumps `SCHEMA_VERSION` (now 12) and the index is rebuilt. Caches outside the canonical dump: `external_seen`, `watch_seen`, `watch_baseline`, and the changes feed's `feed_head`/`feed_change`/`feed_open` (`feed.rs`, design §31): `put_sidecar` and `apply_record` stamp each asset and album they touch, and nothing else stamps.
 
 `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `fotela-index` ← `fotela-core` ← `fotela` (CLI and HTTP). `fotela-raw` is a separate program that depends on `rawler` (LGPL-2.1); nothing else may depend on `rawler`, and `deny.toml` enforces it. `fotela-faces` is another, the only crate that may depend on the neural-network runtime `tract-onnx` (see [faces](faces.md)).
 

@@ -13,7 +13,9 @@ import {
   answered,
   countOf,
   dismissed,
+  isOpen,
   moved,
+  passed,
   pinned,
   placeOf,
   questionsOf,
@@ -46,11 +48,13 @@ const ALIKE = 64;
 const AHEAD = 3;
 
 /** The lists of questions, in the order of their tabs. */
-const LISTS: readonly { mode: Kind; label: "faces.tabSuggestions" | "faces.tabGroups" | "faces.tabFew" }[] = [
+const LISTS: readonly { mode: Exclude<Kind, "skipped">; label: "faces.tabSuggestions" | "faces.tabGroups" | "faces.tabFew" }[] = [
   { mode: "suggestions", label: "faces.tabSuggestions" },
   { mode: "groups", label: "faces.tabGroups" },
   { mode: "few", label: "faces.tabFew" },
 ];
+/** Every tab, in order: the questions skipped come last, and are never the first shown. */
+const TABS = [...LISTS, { mode: "unmatched", label: "faces.tabUnmatched" }, { mode: "skipped", label: "faces.tabSkipped" }] as const;
 
 /** A field takes the letters for itself. */
 function typing(target: EventTarget | null): boolean {
@@ -280,7 +284,8 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
   const [unticked, setUnticked] = useState<{ key: string; faces: ReadonlySet<string> }>({ key: "", faces: new Set() });
   const [problem, setProblem] = useState<string | null>(null);
 
-  const lists = Object.fromEntries(LISTS.map(({ mode }) => [mode, questionsOf(queue.data, mode, review.hidden, review.back)])) as Record<Kind, Question[]>;
+  const kinds: readonly Kind[] = [...LISTS.map((one) => one.mode), "skipped"];
+  const lists = Object.fromEntries(kinds.map((one) => [one, questionsOf(queue.data, one, review.hidden, review.back)])) as Record<Kind, Question[]>;
   const unmatched = unmatchedOf(queue.data, review.hidden);
   const mode: Mode = review.mode ?? LISTS.find((one) => lists[one.mode].length > 0)?.mode ?? (unmatched.length > 0 ? "unmatched" : "suggestions");
   const list: readonly Question[] = mode === "unmatched" ? [] : lists[mode];
@@ -303,7 +308,7 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
 
   const give = (question: Question, answer: Answer) => {
     // Already answered: a second key before the next question was drawn.
-    if (latestReview.current.hidden.has(question.key)) return;
+    if (!isOpen(question, latestReview.current.hidden)) return;
     setProblem(null);
     outbox.send(slug, recordsOf(answer));
     update((now) => answered(now, list, question, answer));
@@ -312,8 +317,19 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
     const last = latestReview.current.done.at(-1);
     if (last === undefined) return;
     setProblem(null);
-    outbox.send(slug, undoOf(last.answer));
+    // An answer given to a skipped question ended its skip: taking it back skips it again.
+    outbox.send(slug, undoOf(last.answer, last.question.mode === "skipped"));
     update(undone);
+  };
+  /**
+   * S: the question to be asked again later, in the list of those skipped (a group's faces still ticked); there, the
+   * next question, recording nothing.
+   */
+  const skip = (question: Question) => {
+    if (mode === "skipped") return update((now) => passed(now, list, "skipped"));
+    const faces = question.kind === "group" ? ticked(question) : answering(question);
+    if (faces.length === 0) return setProblem(t("faces.noneTicked"));
+    give(question, { verdict: "skip", faces });
   };
   const move = (by: -1 | 1) => {
     if (mode !== "unmatched") update((now) => moved(now, list, mode, by));
@@ -358,7 +374,7 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
     if (key === "j") return act(() => move(1));
     if (key === "k") return act(() => move(-1));
     if (shown === undefined) return;
-    if (key === "s") return act(() => give(shown, { verdict: "skip" }));
+    if (key === "s") return act(() => skip(shown));
     if (shown.kind === "group") {
       if (key === "x") act(() => ignoreGroup(shown));
       return;
@@ -401,9 +417,7 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
     readAt: queue.dataUpdatedAt,
   });
   // The first other tab with questions left.
-  const elsewhere = [...LISTS, { mode: "unmatched" as const, label: "faces.tabUnmatched" as const }]
-    .map((one) => ({ ...one, count: counted(one.mode) }))
-    .find((one) => one.mode !== mode && one.count > 0);
+  const elsewhere = TABS.map((one) => ({ ...one, count: counted(one.mode) })).find((one) => one.mode !== mode && one.count > 0);
   const empty = queue.data !== undefined && mode !== "unmatched" && shown === undefined;
 
   const answerBar =
@@ -429,7 +443,7 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
           </div>
         ) : null}
         <div className="flex flex-wrap gap-2 rail:justify-center">
-          <Button aria-keyshortcuts="S" onClick={() => give(shown, { verdict: "skip" })}>
+          <Button aria-keyshortcuts="S" onClick={() => skip(shown)}>
             {t("faces.skip")} <Key>{t("faces.keySkip")}</Key>
           </Button>
           <Button
@@ -464,6 +478,11 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
         {counted("unmatched") > 0 || unmatched.length > 0 ? (
           <Tab active={mode === "unmatched"} count={counted("unmatched")} onClick={() => setMode("unmatched")}>
             {t("faces.tabUnmatched")}
+          </Tab>
+        ) : null}
+        {counted("skipped") > 0 || lists.skipped.length > 0 || mode === "skipped" ? (
+          <Tab active={mode === "skipped"} count={counted("skipped")} onClick={() => setMode("skipped")}>
+            {t("faces.tabSkipped")}
           </Tab>
         ) : null}
       </div>

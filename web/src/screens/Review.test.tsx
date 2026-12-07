@@ -51,7 +51,7 @@ describe("the review of faces, by keyboard", () => {
     expect(new Set(world.ops.map((one) => one.op_id)).size).toBe(3);
   });
 
-  it("skips with S without recording anything, and moves with J and K", async () => {
+  it("skips with S, saving it, and moves with J and K", async () => {
     await openSuggestions();
     press("j");
     expect(asked()).toBe("A2");
@@ -59,8 +59,7 @@ describe("the review of faces, by keyboard", () => {
     expect(asked()).toBe("A1");
     press("s");
     expect(asked()).toBe("A2");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(world.posts).toEqual([]);
+    await waitFor(() => expect(world.ops.map((one) => [one.op, one.args])).toEqual([["face.skip", { faces: [face(1)], value: true }]]));
   });
 
   it("does not bring back a face it answered when the queue, read again, still has it", async () => {
@@ -221,7 +220,7 @@ describe("answers on their way", () => {
 describe("naming a group", () => {
   beforeEach(() => {
     world.queue = queueOf({ suggestions: [] });
-    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 1, few: 0, unmatched: 0 } });
+    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 1, few: 0, skipped: 0, unmatched: 0 } });
   });
 
   it("makes a new person and gives them the ticked faces as one record, the unticked ones getting nothing", async () => {
@@ -292,7 +291,7 @@ describe("naming a group", () => {
 describe("groups of a few photos", () => {
   it("are asked apart, in a tab of their own after Who is this?, as a group is", async () => {
     world.queue = queueOf({ few: [{ group_id: "A20:2000,800,900,1100", faces: [20, 21].map(face), size: 2 }] });
-    world.faces = facesOn({ counts: { people: 2, suggestions: 3, groups: 1, few: 1, unmatched: 0 } });
+    world.faces = facesOn({ counts: { people: 2, suggestions: 3, groups: 1, few: 1, skipped: 0, unmatched: 0 } });
     openAt(world, "/faces/family");
     await screen.findByRole("heading", { name: "Is this Mum?" });
     const tabs = screen.getAllByRole("button", { pressed: false }).concat(screen.getAllByRole("button", { pressed: true }));
@@ -311,7 +310,7 @@ describe("groups of a few photos", () => {
 
   it("are asked first when nothing else is", async () => {
     world.queue = queueOf({ suggestions: [], groups: [], few: [{ group_id: "A20:2000,800,900,1100", faces: [20, 21].map(face), size: 2 }] });
-    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 0, few: 1, unmatched: 0 } });
+    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 0, few: 1, skipped: 0, unmatched: 0 } });
     openAt(world, "/faces/family");
     expect(await screen.findByRole("heading", { name: "Who is this?" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^In a few photos/ }).getAttribute("aria-pressed")).toBe("true");
@@ -355,7 +354,7 @@ describe("the counts on the tabs", () => {
   it("a tab counts the questions beyond those listed, and drops by one with each answer", async () => {
     const slow = held();
     world.answers = [slow.promise];
-    world.queue = queueOf({ more: true, counts: { people: 2, suggestions: 120, groups: 1, few: 0, unmatched: 0 } });
+    world.queue = queueOf({ more: true, counts: { people: 2, suggestions: 120, groups: 1, few: 0, skipped: 0, unmatched: 0 } });
     await openSuggestions();
     expect(tabs()).toEqual(["Is this…?120", "Who is this?1", "In a few photos0"]);
     press("y");
@@ -418,10 +417,91 @@ describe("the status when a list has nothing to ask", () => {
   });
 });
 
+describe("skipped questions", () => {
+  /** Each tab's name and the number on it, in order. */
+  const tabs = () =>
+    screen
+      .getAllByRole("button")
+      .map((one) => one.textContent ?? "")
+      .filter((text) => /^(Is this…\?|Who is this\?|In a few photos|To look at|Skipped)\d/.test(text));
+  const skippedTab = () => screen.queryByRole("button", { name: /^Skipped/ });
+
+  it("are saved, and asked in a Skipped tab after the others, the face and those alike still ticked together", async () => {
+    world.queue = queueOf({ suggestions: [{ person_id: "P1", name: "Mum", faces: [{ ...face(1), similarity: 0.8, alike: [face(4), face(5)] }, { ...face(2), similarity: 0.7, alike: [] }] }] });
+    await openSuggestions();
+    expect(skippedTab()).toBeNull();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Face 2" }));
+    press("s");
+    expect(asked()).toBe("A2");
+    await waitFor(() => expect(world.ops.map((one) => [one.op, one.args])).toEqual([["face.skip", { faces: [face(1), face(4)], value: true }]]));
+    await waitFor(() => expect(tabs()).toEqual(["Is this…?1", "Who is this?1", "In a few photos0", "Skipped1"]));
+    fireEvent.click(skippedTab()!);
+    expect(await screen.findByRole("heading", { name: "Is this Mum?" })).toBeTruthy();
+    expect(asked()).toBe("A1");
+    // Asked again, the faces alike are with it, ticked, as the server lists them.
+    expect(screen.getAllByRole("checkbox").map((box) => (box as HTMLInputElement).checked)).toEqual([true, true]);
+  });
+
+  it("are never the first list shown, and a group's ticked faces are skipped, those unticked left open as a name leaves them", async () => {
+    world.queue = queueOf({ suggestions: [], skipped: { suggestions: [{ person_id: "P1", name: "Mum", faces: [{ ...face(7), similarity: 0.8, alike: [] }] }], groups: [] } });
+    openAt(world, "/faces/family");
+    expect(await screen.findByRole("heading", { name: "Who is this?" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Face 3" }));
+    press("s");
+    await waitFor(() => expect(world.ops.map((one) => [one.op, one.args])).toEqual([["face.skip", { faces: [face(10), face(11)], value: true }]]));
+    await waitFor(() => expect(tabs()).toEqual(["Is this…?0", "Who is this?0", "In a few photos0", "Skipped2"]));
+    // The face left unticked is the server's to ask again, at the next visit.
+    expect(world.queue.groups.map((group) => group.faces)).toEqual([[face(12)]]);
+    fireEvent.click(skippedTab()!);
+    expect(await screen.findByRole("heading", { name: "Is this Mum?" })).toBeTruthy();
+    press("s");
+    expect(await screen.findByRole("heading", { name: "Who is this?" })).toBeTruthy();
+    expect(within(document.querySelector("main section")!).getAllByRole("checkbox")).toHaveLength(2);
+  });
+
+  it("answered in the Skipped tab are ordinary decisions, S there moves on recording nothing, and Z skips the face again", async () => {
+    const skipped = [7, 8].map((n) => ({ ...face(n), similarity: 0.8 - n / 100, alike: [] }));
+    world.queue = queueOf({ skipped: { suggestions: [{ person_id: "P1", name: "Mum", faces: skipped }], groups: [] } });
+    await openSuggestions();
+    expect(tabs()).toEqual(["Is this…?3", "Who is this?1", "In a few photos0", "Skipped2"]);
+    fireEvent.click(skippedTab()!);
+    await waitFor(() => expect(asked()).toBe("A7"));
+    press("s");
+    expect(asked()).toBe("A8");
+    press("s");
+    expect(asked()).toBe("A7");
+    press("y");
+    expect(asked()).toBe("A8");
+    expect(tabs()).toEqual(["Is this…?3", "Who is this?1", "In a few photos0", "Skipped1"]);
+    await waitFor(() => expect(world.ops.map((one) => one.op)).toEqual(["face.assign"]));
+    press("z");
+    expect(asked()).toBe("A7");
+    await waitFor(() =>
+      expect(world.ops.map((one) => [one.op, one.args])).toEqual([
+        ["face.assign", { person_id: "P1", faces: [face(7)] }],
+        ["face.clear", { person_id: "P1", faces: [face(7)] }],
+        ["face.skip", { faces: [face(7)], value: true }],
+      ]),
+    );
+  });
+
+  it("are taken back with Z: the question is asked where it was, and the Skipped tab goes", async () => {
+    await openSuggestions();
+    press("s");
+    await waitFor(() => expect(tabs()).toContain("Skipped1"));
+    press("z");
+    expect(asked()).toBe("A1");
+    await waitFor(() => expect(world.ops.map((one) => [one.op, one.args.value])).toEqual([["face.skip", true], ["face.skip", false]]));
+    expect(tabs()).toEqual(["Is this…?3", "Who is this?1", "In a few photos0"]);
+    await waitFor(() => expect(world.queue.counts.skipped).toBe(0));
+    expect(tabs()).toEqual(["Is this…?3", "Who is this?1", "In a few photos0"]);
+  });
+});
+
 describe("decisions that match no face", () => {
   it("are listed with the photo to open, and Forget clears the decision", async () => {
     world.queue = queueOf({ suggestions: [], groups: [], unmatched: [{ person_id: "P1", verdict: "assign", asset: "A7", box: face(7).box }] });
-    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 0, few: 0, unmatched: 1 } });
+    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 0, few: 0, skipped: 0, unmatched: 1 } });
     openAt(world, "/faces/family");
     const entry = (await screen.findByText("Named Mum")).closest("li")!;
     expect(within(entry).getByRole("link", { name: "Open photo" }).getAttribute("href")).toBe("/photos/family/A7");

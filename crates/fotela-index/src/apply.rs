@@ -114,8 +114,17 @@ fn person_changed(conn: &Connection, person_id: &str, record: &Record) -> Result
     Ok(())
 }
 
-/// Record one person's verdict on one face, replacing their earlier one.
+/// Ends the skip of one face, if it has one: it was decided about since.
+fn unskip(conn: &Connection, asset_id: &str, [x, y, w, h]: [u16; 4]) -> Result<()> {
+    conn.prepare_cached("DELETE FROM face_skipped WHERE asset_id = ?1 AND x = ?2 AND y = ?3 AND w = ?4 AND h = ?5")?
+        .execute(params![asset_id, x, y, w, h])?;
+    Ok(())
+}
+
+/// Record one person's verdict on one face, replacing their earlier one, and
+/// end the face's skip.
 fn decide(conn: &Connection, asset_id: &str, [x, y, w, h]: [u16; 4], person_id: &str, verdict: Verdict) -> Result<()> {
+    unskip(conn, asset_id, [x, y, w, h])?;
     conn.prepare_cached(
         "INSERT INTO face_decision (asset_id, x, y, w, h, person_id, verdict) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (asset_id, x, y, w, h, person_id) DO UPDATE SET verdict = excluded.verdict",
@@ -280,6 +289,7 @@ pub fn validate_op(conn: &Connection, lib: &LibraryId, op: &Op) -> Result<std::r
         | Op::AssetRestore { .. }
         | Op::AssetPurge { .. }
         | Op::FaceIgnore { .. }
+        | Op::FaceSkip { .. }
         | Op::FacesEnable { .. }
         | Op::FacesModel { .. } => Ok(()),
     })
@@ -628,14 +638,27 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
             }
         }
         // Decisions about an ignored face stay; ignoring is not deciding who it is.
+        // Ignoring it ends its skip; taking that back does not bring the skip back.
         Op::FaceIgnore { faces, value } => each_face(faces, out, &mut |id, [x, y, w, h]| {
             let sql = if *value {
+                unskip(conn, id, [x, y, w, h])?;
                 "INSERT OR IGNORE INTO face_ignored (asset_id, x, y, w, h) VALUES (?1, ?2, ?3, ?4, ?5)"
             } else {
                 "DELETE FROM face_ignored WHERE asset_id = ?1 AND x = ?2 AND y = ?3 AND w = ?4 AND h = ?5"
             };
             conn.prepare_cached(sql)?.execute(params![id, x, y, w, h])?;
             Ok(())
+        })?,
+        // A skip leaves every decision about the face as it is.
+        Op::FaceSkip { faces, value } => each_face(faces, out, &mut |id, face| {
+            if *value {
+                let [x, y, w, h] = face;
+                conn.prepare_cached("INSERT OR IGNORE INTO face_skipped (asset_id, x, y, w, h) VALUES (?1, ?2, ?3, ?4, ?5)")?
+                    .execute(params![id, x, y, w, h])?;
+                Ok(())
+            } else {
+                unskip(conn, id, face)
+            }
         })?,
         Op::FacesEnable { value } => {
             conn.prepare_cached("UPDATE library SET faces = ?2 WHERE library_id = ?1")?
@@ -1018,6 +1041,15 @@ mod tests {
             .collect()
     }
 
+    fn skipped(ix: &Index) -> Vec<(String, u16)> {
+        face_decisions(ix.conn(), &lib())
+            .unwrap()
+            .skipped
+            .into_iter()
+            .map(|f| (f.asset, number(f.face_box)))
+            .collect()
+    }
+
     fn d(asset: &str, n: u16, person: &str, verdict: Verdict) -> (String, u16, String, Verdict) {
         (asset.into(), n, person.into(), verdict)
     }
@@ -1181,6 +1213,45 @@ mod tests {
         ignore(&mut j, vec![face("P1", 1)], false);
         assert_eq!(ignored(&ix), [("P2".into(), 2)]);
         assert_eq!(decided(&ix), [d("P1", 1, "anna", Assign)]);
+    }
+
+    #[test]
+    fn skipping_a_face_keeps_the_decisions_about_it_false_takes_it_back_and_a_later_decision_ends_it() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.person("anna", "Anna");
+        j.reject("anna", vec![face("P1", 1)]);
+        let skip = |j: &mut Journal<'_>, faces: Vec<FaceRef>, value: bool| j.send("user:a", Op::FaceSkip { faces, value });
+        let ignore = |j: &mut Journal<'_>, faces: Vec<FaceRef>, value: bool| j.send("user:a", Op::FaceIgnore { faces, value });
+        let all = |n: u16| (1..=n).map(|i| face("P1", i)).collect::<Vec<_>>();
+        assert_eq!(skip(&mut j, all(5), true), Applied::default());
+        skip(&mut j, vec![face("P1", 1)], true);
+        let p1 = |ns: &[u16]| ns.iter().map(|&n| ("P1".to_owned(), n)).collect::<Vec<_>>();
+        assert_eq!(skipped(&ix), p1(&[1, 2, 3, 4, 5]));
+        assert_eq!(decided(&ix), [d("P1", 1, "anna", Reject)]);
+        skip(&mut j, vec![face("P1", 5)], false);
+        assert_eq!(skipped(&ix), p1(&[1, 2, 3, 4]));
+        // An assignment, a rejection or ignoring the face ends its skip; clearing a decision,
+        // taking an ignoring back or naming a person who does not exist does not.
+        j.assign("anna", vec![face("P1", 1)]);
+        j.reject("anna", vec![face("P1", 2)]);
+        ignore(&mut j, vec![face("P1", 3)], true);
+        assert_eq!(skipped(&ix), p1(&[4]));
+        skip(&mut j, vec![face("P1", 1), face("P1", 3)], true);
+        j.clear("anna", vec![face("P1", 1)]);
+        ignore(&mut j, vec![face("P1", 3)], false);
+        assert_eq!(j.assign("ghost", vec![face("P1", 4)]).skipped_refs, 1);
+        assert_eq!(skipped(&ix), p1(&[1, 3, 4]));
+        // A purged asset takes its skipped faces with it.
+        j.send(
+            "cli",
+            Op::AssetPurge {
+                asset: "P1".into(),
+                content_hashes: Vec::new(),
+            },
+        );
+        assert!(skipped(&ix).is_empty());
+        assert_eq!(skip(&mut j, vec![face("P1", 1)], true).skipped_refs, 1);
     }
 
     #[test]
@@ -1541,6 +1612,8 @@ mod tests {
                 json!({"person_id": "anna", "faces": [{"asset": "P1", "box": [9_999, 0, 2, 10]}]}),
             ),
             ("face.ignore", json!({"faces": [face], "value": "yes"})),
+            ("face.skip", json!({"faces": [face]})),
+            ("face.skip", json!({"faces": [], "value": true})),
             ("person.merge", json!({"person_id": "anna"})),
             ("faces.model", json!({"model": "Edge Face"})),
             ("faces.model", json!({"model": ""})),
@@ -1582,6 +1655,18 @@ mod tests {
             Op::FaceIgnore {
                 faces: vec![face("P1", 2)],
                 value: true,
+            },
+            Op::FaceSkip {
+                faces: vec![face("P1", 3), face("P2", 1)],
+                value: true,
+            },
+            Op::FaceAssign {
+                person_id: "anna".into(),
+                faces: vec![face("P1", 3)],
+            },
+            Op::FaceSkip {
+                faces: vec![face("P2", 1)],
+                value: false,
             },
             Op::PersonRename {
                 person_id: "bob".into(),

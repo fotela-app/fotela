@@ -1,7 +1,7 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-07
 applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -258,6 +258,7 @@ meta/<slug>/journal/
 | `face.ignore` | `faces[]`, `value` | Leave these faces unnamed: not a face, or a stranger. `value` false takes that back |
 | `faces.enable` | `value` | The library's face switch. The later one wins |
 | `faces.model` | `model` | The library's face model: `sface` (the default) or `edgeface`. The later one wins |
+| `face.skip` | `faces[]`, `value` | These faces were asked about and left to be asked again later. `value` false takes that back; a later `face.assign`, `face.reject` or `face.ignore` with `value` true of a face ends its skip, and `face.clear` or `face.ignore` false does not bring it back. Leaves every decision about the face as it is (added in `face-clustering` on 2026-12-07, after the ten above, with the user's approval) |
 
 The fields `field.set` can change, and the shape of each value:
 

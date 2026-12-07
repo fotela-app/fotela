@@ -8,7 +8,7 @@ import { ErrorText } from "../shell/ErrorText";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
 import { Button } from "../ui";
 
-/** How many questions wait for an answer. */
+/** How many questions wait for an answer; those skipped are not counted, being left for later. */
 export const openQuestions = (state: FacesState): number => state.counts.suggestions + state.counts.groups + state.counts.few + state.counts.unmatched;
 
 /** While faces are being found: how far, in words and as a bar. */
@@ -43,16 +43,18 @@ export function People({ slug, writer }: { slug: string; writer: boolean }) {
     <main className="mx-auto flex max-w-6xl flex-col gap-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="m-0 text-2xl font-semibold">{t("faces.people")}</h1>
-        {writer && open > 0 ? (
+        {writer && (open > 0 || faces.data.counts.skipped > 0) ? (
           <Link
             to="/faces/$slug"
             params={{ slug }}
             className="inline-flex min-h-11 items-center gap-2 rounded border border-accent bg-accent px-4 font-semibold text-on-accent hover:brightness-110"
           >
             {t("faces.review")}
-            <span data-format className="rounded-full bg-surface px-2 text-sm text-ink" aria-label={t("faces.questions", { count: open })}>
-              {formatNumber(open)}
-            </span>
+            {open > 0 ? (
+              <span data-format className="rounded-full bg-surface px-2 text-sm text-ink" aria-label={t("faces.questions", { count: open })}>
+                {formatNumber(open)}
+              </span>
+            ) : null}
           </Link>
         ) : null}
       </div>

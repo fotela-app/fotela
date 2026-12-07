@@ -53,12 +53,19 @@ describe("the People screen", () => {
   });
 
   it("says how far finding faces has got while it runs, and offers the review with the count of open questions", async () => {
-    world.faces = facesOn({ progress: { done: 1200, total: 5300, running: true }, counts: { people: 2, suggestions: 340, groups: 27, few: 15, unmatched: 2 } });
+    world.faces = facesOn({ progress: { done: 1200, total: 5300, running: true }, counts: { people: 2, suggestions: 340, groups: 27, few: 15, skipped: 4, unmatched: 2 } });
     openAt(world, "/people/family");
     expect(await screen.findByText("Finding faces: 1,200 of 5,300 photos")).toBeTruthy();
     const review = screen.getByRole("link", { name: /Review faces/ });
     expect(review.getAttribute("href")).toBe("/faces/family");
     expect(within(review).getByLabelText("384 questions").textContent).toBe("384");
+  });
+
+  it("offers the review while only skipped questions are left, without counting them", async () => {
+    world.faces = facesOn({ counts: { people: 2, suggestions: 0, groups: 0, few: 0, skipped: 3, unmatched: 0 } });
+    openAt(world, "/people/family");
+    const review = await screen.findByRole("link", { name: /Review faces/ });
+    expect(review.textContent).toBe("Review faces");
   });
 
   it("offers a reader the people but not the review", async () => {

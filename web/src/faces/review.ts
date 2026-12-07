@@ -6,12 +6,13 @@ import { faceKey, type Answer, type Face } from "./answers";
 
 /**
  * The lists of questions, each a tab: "Is this …?", "Who is this?" about a group of many photos, and about a group of
- * a few (mostly strangers). Each question carries the list it is in.
+ * a few (mostly strangers); and the questions skipped, of either kind, asked apart. Each question carries the list it is
+ * in.
  */
-export type Kind = "suggestions" | "groups" | "few";
+export type Kind = "suggestions" | "groups" | "few" | "skipped";
 /** "Is this Mum?" about `face`, and the faces near-identical to it (`alike`) that the same answer answers. */
-export type Suggestion = { kind: "suggestion"; mode: "suggestions"; key: string; person_id: string; name: string; face: Face; alike: Face[] };
-export type Group = { kind: "group"; mode: "groups" | "few"; key: string; group_id: string; faces: Face[]; size: number };
+export type Suggestion = { kind: "suggestion"; mode: "suggestions" | "skipped"; key: string; person_id: string; name: string; face: Face; alike: Face[] };
+export type Group = { kind: "group"; mode: "groups" | "few" | "skipped"; key: string; group_id: string; faces: Face[]; size: number };
 export type Question = Suggestion | Group;
 export type Unmatched = { key: string; person_id: string; verdict: string; face: Face };
 
@@ -19,7 +20,15 @@ export type Unmatched = { key: string; person_id: string; verdict: string; face:
 export type Mode = Kind | "unmatched";
 
 const faceMark = (face: Face) => `f:${faceKey(face)}`;
-const groupMark = (id: string) => `g:${id}`;
+// A question's key names its list too: a face skipped in one list is asked in another, as another question.
+const suggestionKey = (mode: Suggestion["mode"], face: Face) => `${mode}|${faceMark(face)}`;
+const groupKey = (mode: Group["mode"], id: string) => `${mode}|g:${id}`;
+
+/** Whether a question is still to be answered here: neither it nor (for a suggestion) its face was answered. */
+export const isOpen = (question: Question, hidden: ReadonlySet<string>): boolean =>
+  !hidden.has(question.key) && (question.kind === "group" || !hidden.has(faceMark(question.face)));
+
+const facesOf = (question: Question): Face[] => (question.kind === "suggestion" ? [question.face, ...question.alike] : question.faces);
 
 /** One answer of this visit, and the marks it hid. */
 export type Done = { question: Question; answer: Answer; hides: string[] };
@@ -47,34 +56,59 @@ function withBack<Q extends Question>(again: Q[], listed: Q[]): Q[] {
   return [...again, ...listed.filter((one) => !keys.has(one.key))];
 }
 
-/** The questions of one list: those taken back first, then those the server lists, less what was answered here. */
+/**
+ * The questions of one list: those taken back first, then those the server lists, less what was answered here. A face
+ * taken back here is asked in the list it was taken back in, and in no other while it is open there: the server may
+ * list it elsewhere until it has the undo (a skip taken back, say).
+ */
 export function questionsOf(queue: FaceQueue | undefined, mode: Kind, hidden: ReadonlySet<string>, back: readonly Question[] = []): Question[] {
   const mine = back.filter((one) => one.mode === mode);
-  return mode === "suggestions" ? suggestionsOf(queue, hidden, mine) : groupsOf(queue, mode, hidden, mine);
+  const elsewhere = back.filter((one) => one.mode !== mode && isOpen(one, hidden)).flatMap(facesOf).map(faceMark);
+  const listedHidden = elsewhere.length === 0 ? hidden : new Set([...hidden, ...elsewhere]);
+  if (mode === "suggestions") return suggestionsOf(queue?.suggestions, mode, hidden, listedHidden, mine);
+  if (mode !== "skipped") return groupsOf(queue?.[mode], mode, hidden, listedHidden, mine);
+  return [
+    ...suggestionsOf(queue?.skipped.suggestions, mode, hidden, listedHidden, mine),
+    ...groupsOf(queue?.skipped.groups, mode, hidden, listedHidden, mine),
+  ];
 }
 
-function suggestionsOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>, back: readonly Question[]): Suggestion[] {
-  const again = back.filter((one): one is Suggestion => one.kind === "suggestion" && !hidden.has(one.key));
-  const listed = (queue?.suggestions ?? []).flatMap((person) =>
+function suggestionsOf(
+  listed: FaceQueue["suggestions"] | undefined,
+  mode: Suggestion["mode"],
+  hidden: ReadonlySet<string>,
+  listedHidden: ReadonlySet<string>,
+  back: readonly Question[],
+): Suggestion[] {
+  const again = back.filter((one): one is Suggestion => one.kind === "suggestion" && isOpen(one, hidden));
+  const fresh = (listed ?? []).flatMap((person) =>
     person.faces.flatMap((one) => {
       const face = { asset: one.asset, box: one.box };
-      const key = faceMark(face);
-      const alike = one.alike.filter((other) => !hidden.has(faceMark(other)));
-      return hidden.has(key) ? [] : [{ kind: "suggestion" as const, mode: "suggestions" as const, key, person_id: person.person_id, name: person.name, face, alike }];
+      const key = suggestionKey(mode, face);
+      const alike = one.alike.filter((other) => !listedHidden.has(faceMark(other)));
+      return listedHidden.has(key) || listedHidden.has(faceMark(face)) ? [] : [{ kind: "suggestion" as const, mode, key, person_id: person.person_id, name: person.name, face, alike }];
     }),
   );
-  return withBack(again, listed);
+  return withBack(again, fresh);
 }
 
 /** A group keeps the faces of it not answered here; a group with none left, or skipped, is gone. */
-function groupsOf(queue: FaceQueue | undefined, mode: "groups" | "few", hidden: ReadonlySet<string>, back: readonly Question[]): Group[] {
-  const open = (group: { group_id: string; faces: readonly Face[]; size: number }): Group[] => {
-    const key = groupMark(group.group_id);
-    const faces = group.faces.filter((face) => !hidden.has(faceMark(face)));
-    return hidden.has(key) || faces.length === 0 ? [] : [{ kind: "group" as const, mode, key, group_id: group.group_id, faces, size: group.size }];
-  };
-  const again = back.flatMap((one) => (one.kind === "group" ? open(one) : []));
-  return withBack(again, (queue?.[mode] ?? []).flatMap(open));
+function groupsOf(
+  listed: FaceQueue["groups"] | undefined,
+  mode: Group["mode"],
+  hidden: ReadonlySet<string>,
+  listedHidden: ReadonlySet<string>,
+  back: readonly Question[],
+): Group[] {
+  const open =
+    (hiding: ReadonlySet<string>) =>
+    (group: { group_id: string; faces: readonly Face[]; size: number }): Group[] => {
+      const key = groupKey(mode, group.group_id);
+      const faces = group.faces.filter((face) => !hiding.has(faceMark(face)));
+      return hiding.has(key) || faces.length === 0 ? [] : [{ kind: "group" as const, mode, key, group_id: group.group_id, faces, size: group.size }];
+    };
+  const again = back.flatMap((one) => (one.kind === "group" ? open(hidden)(one) : []));
+  return withBack(again, (listed ?? []).flatMap(open(listedHidden)));
 }
 
 /**
@@ -125,7 +159,7 @@ export function unmatchedOf(queue: FaceQueue | undefined, hidden: ReadonlySet<st
  * list) is gone.
  */
 export function shownOf(list: readonly Question[], at: Question | undefined, hidden: ReadonlySet<string>): Question | undefined {
-  if (at === undefined || hidden.has(at.key)) return list[0];
+  if (at === undefined || !isOpen(at, hidden)) return list[0];
   const open = (face: Face) => !hidden.has(faceMark(face));
   if (at.kind === "suggestion") return { ...at, alike: at.alike.filter(open) };
   const faces = at.faces.filter(open);
@@ -135,7 +169,10 @@ export function shownOf(list: readonly Question[], at: Question | undefined, hid
 /** Where `question` is in `list`: -1 when a reread no longer lists it. */
 export const placeOf = (list: readonly Question[], question: Question): number => list.findIndex((one) => one.key === question.key);
 
-/** What an answer hides: the question, and the faces it answered for (faces unticked stay open). */
+/**
+ * What an answer hides: the question, and the faces it answered for (faces unticked stay open). A skip hides the
+ * question in its list only: its faces are asked in the list of those skipped.
+ */
 function hidesOf(question: Question, answer: Answer): string[] {
   return answer.verdict === "skip" ? [question.key] : [question.key, ...answer.faces.map(faceMark)];
 }
@@ -145,7 +182,7 @@ export function answered(review: Review, list: readonly Question[], question: Qu
   const hides = hidesOf(question, answer);
   const hidden = new Set([...review.hidden, ...hides]);
   const index = placeOf(list, question);
-  const onward = [...list.slice(index + 1), ...list.slice(0, Math.max(index, 0))].find((one) => !hidden.has(one.key));
+  const onward = [...list.slice(index + 1), ...list.slice(0, Math.max(index, 0))].find((one) => isOpen(one, hidden));
   return {
     ...review,
     hidden,
@@ -172,6 +209,14 @@ export function moved(review: Review, list: readonly Question[], mode: Kind, by:
   const index = placeOf(list, shown);
   const to = index === -1 ? list[0] : list[Math.min(list.length - 1, Math.max(0, index + by))];
   return to === undefined ? review : { ...review, at: { ...review.at, [mode]: to } };
+}
+
+/** The cursor on the next question, after the last on the first: S where a question is asked again (records nothing). */
+export function passed(review: Review, list: readonly Question[], mode: Kind): Review {
+  const shown = shownOf(list, review.at[mode], review.hidden);
+  if (shown === undefined) return review;
+  const to = list[(placeOf(list, shown) + 1) % list.length];
+  return to === undefined || to.key === shown.key ? review : { ...review, at: { ...review.at, [mode]: to } };
 }
 
 /** The question shown held as it is, so that a reread neither moves it nor changes it. */

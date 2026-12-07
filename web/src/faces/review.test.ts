@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FaceQueue } from "../api/shapes";
-import { answered, moved, pinned, questionsOf, shownOf, startReview, statusOf, undone, type Kind, type Question, type Suggestion } from "./review";
+import { answered, moved, passed, pinned, questionsOf, shownOf, startReview, statusOf, undone, type Kind, type Question, type Review, type Suggestion } from "./review";
 
 const box = (n: number) => [n, n, 100, 100];
 const groupsOf = (groups: number[][], prefix: string) =>
@@ -11,8 +11,9 @@ const queue = (faces: number[], groups: number[][] = [], few: number[][] = [], a
   suggestions: [{ person_id: "P", name: "Mum", faces: faces.map((n) => ({ ...at(n), similarity: 0.7, alike: (alike[n] ?? []).map(at) })) }],
   groups: groupsOf(groups, "g"),
   few: groupsOf(few, "f"),
+  skipped: { suggestions: [], groups: [] },
   unmatched: [],
-  counts: { people: 1, suggestions: faces.length, groups: groups.length, few: few.length, unmatched: 0 },
+  counts: { people: 1, suggestions: faces.length, groups: groups.length, few: few.length, skipped: 0, unmatched: 0 },
   more: false,
   current: true,
 });
@@ -39,7 +40,7 @@ describe("the review of a visit", () => {
     const list = suggestionsOf(queue([1, 2, 3]), review.hidden);
     review = moved(review, list, "suggestions", 1);
     review = moved(review, list, "suggestions", 1);
-    review = answered(review, list, list[2]!, { verdict: "skip" });
+    review = answered(review, list, list[2]!, { verdict: "skip", faces: [list[2]!.face] });
     expect(assetOf(shownOf(suggestionsOf(queue([1, 2, 3]), review.hidden), review.at.suggestions, review.hidden))).toBe("a1");
   });
 
@@ -131,6 +132,61 @@ describe("the review of a visit", () => {
     review = undone(review);
     expect(review.mode).toBe("few");
     expect(assetOf(shownOf(listOf(q, "few", review.hidden), review.at.few, review.hidden))).toBe("a9,a10");
+  });
+});
+
+describe("skipped questions", () => {
+  /** `queue` with Mum's faces `skipped` and the groups `skippedGroups` asked apart. */
+  const withSkipped = (q: FaceQueue, skipped: number[], skippedGroups: number[][] = []): FaceQueue => ({
+    ...q,
+    skipped: {
+      suggestions: skipped.length === 0 ? [] : [{ person_id: "P", name: "Mum", faces: skipped.map((n) => ({ ...at(n), similarity: 0.6, alike: [] })) }],
+      groups: groupsOf(skippedGroups, "g"),
+    },
+  });
+
+  it("are a list of their own, suggestions first, and a skip hides a question only in the list it was skipped in", () => {
+    let review = startReview;
+    const list = suggestionsOf(queue([1, 2]), review.hidden);
+    review = answered(review, list, list[0]!, { verdict: "skip", faces: [list[0]!.face] });
+    // The server has the skip: it lists the face among the skipped, with a group of skipped faces.
+    const reread = withSkipped(queue([2]), [1], [[7, 8]]);
+    expect(assets(listOf(reread, "suggestions", review.hidden))).toEqual(["a2"]);
+    expect(assets(listOf(reread, "skipped", review.hidden))).toEqual(["a1", "a7,a8"]);
+    // Answered there, a face is gone from every list.
+    const skipped = listOf(reread, "skipped", review.hidden);
+    review = answered(review, skipped, skipped[0]!, { verdict: "yes", person_id: "P", faces: [at(1)] });
+    expect(assets(listOf(withSkipped(queue([1, 2]), [1]), "suggestions", review.hidden))).toEqual(["a2"]);
+    expect(assets(listOf(reread, "skipped", review.hidden))).toEqual(["a7,a8"]);
+  });
+
+  it("taken back are asked where they were skipped, and not among the skipped the server still lists", () => {
+    let review = startReview;
+    const list = suggestionsOf(queue([1, 2]), review.hidden);
+    review = answered(review, list, list[0]!, { verdict: "skip", faces: [list[0]!.face] });
+    review = undone(review);
+    // A reread made before the server had the undo still lists the face among the skipped.
+    const reread = withSkipped(queue([2]), [1]);
+    expect(assets(questionsOf(reread, "suggestions", review.hidden, review.back))).toEqual(["a1", "a2"]);
+    expect(assets(questionsOf(reread, "skipped", review.hidden, review.back))).toEqual([]);
+    // Skipped again, it is among the skipped once more.
+    const again = questionsOf(reread, "suggestions", review.hidden, review.back);
+    review = answered(review, again, again[0]!, { verdict: "skip", faces: [at(1)] });
+    expect(assets(questionsOf(reread, "skipped", review.hidden, review.back))).toEqual(["a1"]);
+  });
+
+  it("are passed with S, after the last to the first, recording nothing", () => {
+    const q = withSkipped(queue([]), [1, 2], [[7, 8]]);
+    let review: Review = { ...startReview, mode: "skipped" };
+    const list = listOf(q, "skipped", review.hidden);
+    const shown = () => assetOf(shownOf(list, review.at.skipped, review.hidden));
+    expect(shown()).toBe("a1");
+    review = passed(review, list, "skipped");
+    review = passed(review, list, "skipped");
+    expect(shown()).toBe("a7,a8");
+    review = passed(review, list, "skipped");
+    expect(shown()).toBe("a1");
+    expect(review.done).toEqual([]);
   });
 });
 
