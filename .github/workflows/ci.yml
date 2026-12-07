@@ -176,6 +176,12 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24
+      # The face models the faces walk needs (YuNet and SFace, pinned by
+      # checksum), beside the fotela-faces the tests above built. EdgeFace has
+      # no release to fetch yet, and the walk does not use it.
+      - name: fetch the face models
+        if: matrix.os == 'linux'
+        run: sh scripts/fetch-face-models.sh target/debug
       - name: walk the page
         if: matrix.os == 'linux'
         working-directory: web
@@ -212,7 +218,9 @@ jobs:
           sh scripts/fetch-restic.sh target/backup-tool
           echo "FOTELA_BACKUP_TOOL_DIR=$PWD/target/backup-tool/fotela-backup" >> "$GITHUB_ENV"
           echo "FOTELA_TEST_BACKUP=works" >> "$GITHUB_ENV"
-      - run: cargo build -p fotela -p fotela-raw
+      - run: cargo build -p fotela -p fotela-raw -p fotela-faces
+      - name: fetch the face models
+        run: sh scripts/fetch-face-models.sh target/debug
       - run: cargo test -p fotela --bin fotela --test page --test embedding
       - uses: actions/setup-node@v7
         with:
