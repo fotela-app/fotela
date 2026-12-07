@@ -24,8 +24,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::faces::{
-    AssetFaces, DIR_ENV, FaceDecisions, FaceEngine, FaceHelper, FaceModel, Group, LibraryFaces, Looked, Params, Person, Proposal,
-    Scored, Verdict, face_jpeg, helper_in, shown_faces,
+    AssetFaces, DIR_ENV, FaceDecisions, FaceEngine, FaceHelper, FaceModel, Group, LibraryFaces, Looked, Person, Proposal, Scored,
+    Verdict, face_jpeg, helper_in, shown_faces,
 };
 use fotela_core::{Error, IndexReader, ThumbSize, Viewer};
 use fotela_protocol::journal::{FaceBox, FaceRef};
@@ -100,8 +100,8 @@ pub(crate) struct Published {
     total: u64,
     running: bool,
     proposal: Arc<Proposal>,
-    /// The boxes found and their detector scores, by asset.
-    found: Arc<HashMap<String, Vec<(FaceBox, f32)>>>,
+    /// The boxes found, each with whether it is clear enough to ask about, by asset.
+    found: Arc<HashMap<String, Vec<(FaceBox, bool)>>>,
     /// The person each face is suggested for.
     suggested: Arc<HashMap<FaceRef, String>>,
 }
@@ -272,7 +272,7 @@ struct Library {
     /// When it was last made, and how long that took.
     made: Option<(Instant, Duration)>,
     proposal: Arc<Proposal>,
-    found: Arc<HashMap<String, Vec<(FaceBox, f32)>>>,
+    found: Arc<HashMap<String, Vec<(FaceBox, bool)>>>,
     suggested: Arc<HashMap<FaceRef, String>>,
     /// Times the helper failed on the photo that is next.
     failed: u32,
@@ -758,7 +758,6 @@ fn queue_of(proposal: &Proposal, recorded: &FaceDecisions, people: &[Person], li
 pub(crate) fn of_asset(app: &App, viewer: &Viewer, asset_id: &str) -> fotela_core::Result<Option<serde_json::Value>> {
     let Some(AssetFaces {
         library,
-        model,
         recorded,
         names,
     }) = viewer.asset_faces(asset_id)?
@@ -767,12 +766,6 @@ pub(crate) fn of_asset(app: &App, viewer: &Viewer, asset_id: &str) -> fotela_cor
     };
     let published = app.faces.published(&library);
     let found = published.as_ref().and_then(|p| p.found.get(asset_id)).map(Vec::as_slice);
-    let model = published
-        .as_ref()
-        .map(|p| p.model)
-        .or_else(|| model_of(model.as_deref()))
-        .unwrap_or(FaceModel::SFace);
-    let min_score = Params::for_model(model.name()).map_or(0.9, |p| p.min_score);
     let suggested = |b: &FaceBox| {
         let face = FaceRef {
             asset: asset_id.to_owned(),
@@ -780,7 +773,7 @@ pub(crate) fn of_asset(app: &App, viewer: &Viewer, asset_id: &str) -> fotela_cor
         };
         published.as_ref().and_then(|p| p.suggested.get(&face).cloned())
     };
-    let shown = shown_faces(asset_id, found, &recorded, suggested, &names, min_score);
+    let shown = shown_faces(asset_id, found, &recorded, suggested, &names);
     Ok(Some(serde_json::to_value(shown).expect("faces serialise")))
 }
 

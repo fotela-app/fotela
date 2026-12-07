@@ -9,7 +9,7 @@
 
 mod common;
 use common::*;
-use fotela_core::faces::{LibraryFaces, Looked, PhotoFaces, face_jpeg, kind};
+use fotela_core::faces::{LibraryFaces, Looked, Params, PhotoFaces, face_jpeg, kind};
 use fotela_core::{IndexReader, Instance, ThumbSize, Viewer, trash};
 use fotela_index::FaceCandidate;
 use fotela_media::faces::{DIR_ENV, FaceEngine, FaceModel, KNOWN_FACES, helper_in};
@@ -142,6 +142,14 @@ fn the_known_photographs_are_looked_at_once_and_one_assignment_suggests_the_same
     again.refresh(&viewer, &reader).unwrap();
     assert_eq!(again.progress(), (4, 4));
     assert!(!again.has_next());
+
+    // Each of their faces is clear enough to ask about, measured in the photograph itself.
+    let p = Params::for_model("sface").unwrap();
+    for d in faces.detected() {
+        let (side, share) = (d.short_side_px, d.share.unwrap_or(f32::NAN));
+        eprintln!("{version}: a face {side} pixels across, {share:.3} of its photograph's shorter side");
+        assert_eq!(p.unclear(&d), None, "{side} pixels, {share}");
+    }
 
     // No decision yet: nothing to suggest, and two faces of one person make no group of three.
     let proposal = faces.proposal(&reader).unwrap();

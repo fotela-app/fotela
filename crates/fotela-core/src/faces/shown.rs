@@ -92,7 +92,6 @@ impl Viewer {
             .collect();
         Ok(Some(AssetFaces {
             library,
-            model: settings.model,
             recorded,
             names,
         }))
@@ -109,42 +108,50 @@ impl Viewer {
 #[derive(Debug, Clone)]
 pub struct AssetFaces {
     pub library: LibraryId,
-    /// The library's `faces.model`, as recorded.
-    pub model: Option<String>,
     /// The decisions about this asset's faces.
     pub recorded: FaceDecisions,
     /// The names of the library's people, by id.
     pub names: HashMap<String, String>,
 }
 
-/// The faces of `asset` to show: each face found on it (`found`, with its
-/// detector score; `None` when it has not been looked at), with the person
-/// it was assigned to, or else the person the latest proposal suggests for it
-/// (`suggested`), or else as unknown. An ignored face is left out, and so is a
-/// face nobody decided about that the detector is less sure of than
-/// `min_score` (the proposal's own bar). An assignment that lands on no face
-/// found is shown at its recorded box: it still says who is in the photo.
+/// The faces of `asset` to show: each face found on it (`found`, each with
+/// whether it can be seen clearly enough to ask about, [`Params::unclear`];
+/// `None` when it has not been looked at), with the person it was assigned
+/// to, or else the person the latest proposal suggests for it (`suggested`),
+/// or else as unknown. An ignored face is left out, and so is a face nobody
+/// decided about that is not clear (the proposal's own bar): someone far away
+/// in the background is not offered to be named. A face somebody decided
+/// about is always shown. An assignment that lands on no face found is shown
+/// at its recorded box: it still says who is in the photo.
+///
+/// [`Params::unclear`]: super::Params::unclear
 pub fn shown_faces(
     asset: &str,
-    found: Option<&[(FaceBox, f32)]>,
+    found: Option<&[(FaceBox, bool)]>,
     recorded: &FaceDecisions,
     suggested: impl Fn(&FaceBox) -> Option<String>,
     names: &HashMap<String, String>,
-    min_score: f32,
 ) -> Vec<ShownFace> {
     let detected: Vec<Detected> = found
         .unwrap_or_default()
         .iter()
-        .map(|(face_box, score)| Detected {
+        .map(|(face_box, _)| Detected {
             face: FaceRef {
                 asset: asset.to_owned(),
                 face_box: *face_box,
             },
             vector: Vec::new(),
-            score: *score,
+            score: 0.0,
             short_side_px: 0,
+            share: None,
             captured: None,
         })
+        .collect();
+    let clear: HashSet<FaceBox> = found
+        .unwrap_or_default()
+        .iter()
+        .filter(|(_, clear)| *clear)
+        .map(|(face_box, _)| *face_box)
         .collect();
     let attached = attach(&detected, recorded);
     let ignored: HashSet<FaceBox> = attached.ignored.iter().map(|(f, _)| f.face_box).collect();
@@ -154,6 +161,7 @@ pub fn shown_faces(
         .filter(|(_, d)| d.verdict == Verdict::Assign)
         .map(|(f, d)| (f.face_box, d.person_id.as_str()))
         .collect();
+    let decided: HashSet<FaceBox> = attached.decisions.iter().map(|(f, _)| f.face_box).collect();
     let named = |person: &str, face_box: FaceBox, state: FaceState| ShownFace {
         face_box,
         person_id: Some(person.to_owned()),
@@ -170,7 +178,7 @@ pub fn shown_faces(
             out.push(named(person, b, FaceState::Assigned));
         } else if let Some(person) = suggested(&b) {
             out.push(named(&person, b, FaceState::Suggested));
-        } else if d.score >= min_score {
+        } else if clear.contains(&b) || decided.contains(&b) {
             out.push(ShownFace {
                 face_box: b,
                 person_id: None,
@@ -231,13 +239,13 @@ mod tests {
     }
 
     #[test]
-    fn each_face_shows_who_it_is_who_it_may_be_or_nobody_and_ignored_and_weak_ones_are_left_out() {
+    fn each_face_shows_who_it_is_who_it_may_be_or_nobody_and_ignored_and_unclear_ones_are_left_out() {
         let found = [
-            (bx(0), 0.95),
-            (bx(2000), 0.95),
-            (bx(4000), 0.95),
-            (bx(6000), 0.95),
-            (bx(8000), 0.7),
+            (bx(0), true),
+            (bx(2000), true),
+            (bx(4000), true),
+            (bx(6000), true),
+            (bx(8000), false),
         ];
         let recorded = FaceDecisions {
             decisions: vec![
@@ -253,7 +261,7 @@ mod tests {
         };
         let names = HashMap::from([("mum".to_owned(), "Mum".to_owned()), ("dad".to_owned(), "Dad".to_owned())]);
         let suggested = |b: &FaceBox| (*b == bx(2000)).then(|| "mum".to_owned());
-        let shown = shown_faces("a", Some(&found), &recorded, suggested, &names, 0.9);
+        let shown = shown_faces("a", Some(&found), &recorded, suggested, &names);
         let states: Vec<(u16, Option<&str>, FaceState)> = shown
             .iter()
             .map(|f| (<[u16; 4]>::from(f.face_box)[0], f.name.as_deref(), f.state))
@@ -293,7 +301,7 @@ mod tests {
             ],
             ignored: Vec::new(),
         };
-        let shown = shown_faces("a", None, &recorded, |_| None, &HashMap::new(), 0.9);
+        let shown = shown_faces("a", None, &recorded, |_| None, &HashMap::new());
         assert_eq!(shown.len(), 1);
         assert_eq!((shown[0].face_box, shown[0].state), (bx(0), FaceState::Assigned));
         assert_eq!(shown[0].person_id.as_deref(), Some("mum"));

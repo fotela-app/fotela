@@ -261,7 +261,9 @@ and `favorite`. `thumb: false` means no thumbnail can be made of this type: do n
 `trashed_at` and `copy` (a full-size JPEG copy can be made, see below). An asset that was merged
 into another answers as the one it was merged into. When its library has faces on, and the
 account is not one the asset is only shown to, it has `faces`: `[{"box", "person_id"?, "name"?,
-"state"}]`, `state` being `assigned`, `suggested` or `unknown`.
+"state"}]`, `state` being `assigned`, `suggested` or `unknown`. A face nobody decided about that
+is too small or too uncertain to ask about (someone far away in the background, say) is not
+listed.
 
 **A face** is `{"asset", "box": [x, y, w, h]}`, the box in whole units of 1/10000 of the picture
 as shown upright, as in the journal. A face route answers 404 to an account the library's

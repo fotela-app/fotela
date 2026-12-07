@@ -43,9 +43,15 @@ pub struct Detected {
     pub vector: Vec<f32>,
     /// The detector's confidence, 0 to 1.
     pub score: f32,
-    /// The box's shorter side in pixels of the image the vector was computed
-    /// from: the original when the face was cut again from it.
+    /// The box's shorter side in pixels of the photo at full size, as shown
+    /// upright. When the photo's size is not known, in pixels of the picture
+    /// the vector was computed from (the preview, or a cut from the original
+    /// for a face small there), which says less: a far-away face cut again
+    /// reads as large.
     pub short_side_px: u32,
+    /// The box's shorter side as a share of the photo's shorter side; `None`
+    /// when the photo's size is not known.
+    pub share: Option<f32>,
     /// When the asset was taken, on one scale for the whole library (the
     /// index's `sort_ts`, say); only differences count. `None` for an
     /// undated asset.
@@ -75,8 +81,15 @@ pub struct Detected {
 ///   84,332 pairs of different people, ArcFace-family antelopev2), no pair was
 ///   matched at 0.5 and three were at 0.45.
 /// - The detector is YuNet for both models; 0.9 keeps its confident
-///   detections only. A face under 40 pixels is upscaled about three times to
-///   the 112-pixel recognition input.
+///   detections only.
+/// - A face too small to see clearly is not asked about: under 44 pixels in
+///   the photo at full size (upscaled about two and a half times to the
+///   112-pixel recognition input), or under 3% of the photo's shorter side
+///   (someone far away, mostly a stranger). On one real library (2026-12-07)
+///   this pair sets aside 4 of the 346 faces named by hand, and 95 of the
+///   1,342 others the detector is sure of; see `docs/architecture/faces.md`.
+///   At 48 pixels Michael Collins, 48 pixels across in the Apollo 11
+///   photograph the helper is checked on, would sit on the bar.
 /// - Three faces make a group, as in the measured Immich library
 ///   (`minFaces` = 3).
 /// - The collapse guard follows Immich issues #12450 (about 200 unrelated
@@ -88,8 +101,11 @@ pub struct Params {
     pub dimension: usize,
     /// A face the detector is less sure of takes no part.
     pub min_score: f32,
-    /// A face with a shorter side takes no part.
-    pub min_short_side_px: u32,
+    /// A face with a shorter side, in pixels of the photo at full size,
+    /// takes no part...
+    pub min_face_px: u32,
+    /// ...nor one whose shorter side is a smaller share of the photo's.
+    pub min_face_share: f32,
     /// The first pass joins two faces at or above this.
     pub first_pass: f32,
     /// The second pass merges two groups whose median similarity is at or
@@ -127,7 +143,8 @@ impl Params {
         Some(Params {
             dimension,
             min_score: 0.9,
-            min_short_side_px: 40,
+            min_face_px: 44,
+            min_face_share: 0.03,
             first_pass,
             merge,
             suggest,
@@ -138,6 +155,20 @@ impl Params {
             collapse_share: 0.5,
             collapse_share_from: 200,
         })
+    }
+
+    /// Why `face` cannot be seen clearly enough to ask about, if it cannot:
+    /// the detector is not sure of it ([`Reason::LowScore`]), or it is small
+    /// ([`Reason::Small`]). The one bar for the proposal and for the faces a
+    /// photo's detail shows.
+    pub fn unclear(&self, face: &Detected) -> Option<Reason> {
+        if face.score.is_nan() || face.score < self.min_score {
+            Some(Reason::LowScore)
+        } else if face.short_side_px < self.min_face_px || face.share.is_some_and(|s| s < self.min_face_share) {
+            Some(Reason::Small)
+        } else {
+            None
+        }
     }
 }
 
@@ -213,7 +244,8 @@ pub enum Reason {
     Vector,
     /// The detector's score is below [`Params::min_score`].
     LowScore,
-    /// Its shorter side is below [`Params::min_short_side_px`].
+    /// Its shorter side is below [`Params::min_face_px`], or below
+    /// [`Params::min_face_share`] of the photo's.
     Small,
     /// It is in a group, or a person's suggestions, whose vectors barely
     /// differ ([`Params::collapse_cohesion`]).

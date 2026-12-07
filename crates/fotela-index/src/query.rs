@@ -1173,6 +1173,9 @@ pub struct FaceCandidate {
     pub content_hash: ContentHash,
     /// The EXIF orientation the photo is turned by.
     pub orientation: Option<u32>,
+    /// Its width and height in pixels as stored, before `orientation` turns it; `None` when either
+    /// is not known.
+    pub size: Option<(u32, u32)>,
     /// When it was taken (UTC milliseconds); `None` when that is not known.
     pub captured: Option<i64>,
 }
@@ -1181,7 +1184,7 @@ pub struct FaceCandidate {
 pub fn face_candidates(conn: &Connection, lib: &LibraryId) -> Result<Vec<FaceCandidate>> {
     let mut stmt = conn.prepare_cached(
         "SELECT a.asset_id, b.content_hash, a.orientation,
-                CASE WHEN a.captured_local IS NULL THEN NULL ELSE a.sort_ts END
+                CASE WHEN a.captured_local IS NULL THEN NULL ELSE a.sort_ts END, a.width, a.height
          FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
          WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND b.mime LIKE 'image/%'
          ORDER BY a.sort_ts DESC, a.asset_id",
@@ -1193,15 +1196,19 @@ pub fn face_candidates(conn: &Connection, lib: &LibraryId) -> Result<Vec<FaceCan
                 r.get::<_, String>(1)?,
                 r.get::<_, Option<i64>>(2)?,
                 r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let side = |v: Option<i64>| v.and_then(|v| u32::try_from(v).ok()).filter(|&v| v > 0);
     rows.into_iter()
-        .map(|(asset_id, hash, orientation, captured)| {
+        .map(|(asset_id, hash, orientation, captured, width, height)| {
             Ok(FaceCandidate {
                 content_hash: ContentHash::parse(&hash).map_err(|e| IndexError::Other(e.to_string()))?,
                 asset_id,
                 orientation: orientation.and_then(|o| u32::try_from(o).ok()),
+                size: side(width).zip(side(height)),
                 captured,
             })
         })

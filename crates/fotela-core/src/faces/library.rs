@@ -205,39 +205,47 @@ impl LibraryFaces {
         self.found.get(&c.content_hash)
     }
 
-    /// The boxes found on each photo looked at, and their detector scores, by asset.
-    pub fn boxes(&self) -> HashMap<String, Vec<(FaceBox, f32)>> {
-        self.candidates
-            .iter()
-            .filter_map(|c| {
-                let entry = self.found.get(&c.content_hash)?;
-                Some((
-                    c.asset_id.clone(),
-                    entry.faces.iter().map(|f| (f.face_box, f.score)).collect(),
-                ))
-            })
-            .collect()
+    /// The boxes found on each photo looked at, by asset, each with whether
+    /// it can be seen clearly enough to ask about ([`Params::unclear`]).
+    pub fn boxes(&self) -> HashMap<String, Vec<(FaceBox, bool)>> {
+        let p = self.params();
+        let mut out: HashMap<String, Vec<(FaceBox, bool)>> = HashMap::new();
+        for d in self.detected() {
+            let clear = p.unclear(&d).is_none();
+            out.entry(d.face.asset).or_default().push((d.face.face_box, clear));
+        }
+        out
     }
 
-    /// Every face found, as the proposal takes them.
+    /// Every face found, as the proposal takes them: its size measured in the
+    /// photo at full size, as shown ([`measured`]).
     pub fn detected(&self) -> Vec<Detected> {
         let mut out = Vec::new();
         for c in &self.candidates {
             let Some(entry) = self.found.get(&c.content_hash) else {
                 continue;
             };
-            out.extend(entry.faces.iter().map(|f| Detected {
-                face: FaceRef {
-                    asset: c.asset_id.clone(),
-                    face_box: f.face_box,
-                },
-                vector: f.vector.clone(),
-                score: f.score,
-                short_side_px: f.short_side_px,
-                captured: c.captured,
+            let shown = shown_size(c);
+            out.extend(entry.faces.iter().map(|f| {
+                let (short_side_px, share) = measured(f.face_box, shown, f.short_side_px);
+                Detected {
+                    face: FaceRef {
+                        asset: c.asset_id.clone(),
+                        face_box: f.face_box,
+                    },
+                    vector: f.vector.clone(),
+                    score: f.score,
+                    short_side_px,
+                    share,
+                    captured: c.captured,
+                }
             }));
         }
         out
+    }
+
+    fn params(&self) -> Params {
+        Params::for_model(self.model.name()).expect("every FaceModel has parameters")
     }
 
     /// What to ask about this library's faces now. Only the decisions about
@@ -245,7 +253,7 @@ impl LibraryFaces {
     /// looked at yet has no face for its decisions to land on, and they are
     /// not "unmatched" for that.
     pub fn proposal(&self, reader: &IndexReader) -> Result<Proposal> {
-        let p = Params::for_model(self.model.name()).expect("every FaceModel has parameters");
+        let p = self.params();
         let detected = self.detected();
         let looked: HashSet<&str> = self
             .candidates
@@ -263,6 +271,33 @@ impl LibraryFaces {
 
 fn orientation(c: &FaceCandidate) -> u8 {
     c.orientation.and_then(|o| u8::try_from(o).ok()).unwrap_or(0)
+}
+
+/// The photo's width and height as shown: the stored size, its sides
+/// swapped by EXIF orientations 5 to 8, as `fotela_media::shown_aspect`
+/// turns an image.
+fn shown_size(c: &FaceCandidate) -> Option<(u32, u32)> {
+    let (w, h) = c.size?;
+    Some(if matches!(c.orientation, Some(5..=8)) {
+        (h, w)
+    } else {
+        (w, h)
+    })
+}
+
+/// A face's shorter side in pixels of the photo at full size, and that side's
+/// share of the photo's shorter side, from its box and the photo's size as
+/// shown (`shown`). Without the size, the side `kept` with the face (in the
+/// picture its vector was computed from) and no share.
+fn measured(face_box: FaceBox, shown: Option<(u32, u32)>, kept: u32) -> (u32, Option<f32>) {
+    let Some((w, h)) = shown else {
+        return (kept, None);
+    };
+    let [_, _, bw, bh] = <[u16; 4]>::from(face_box).map(f64::from);
+    let full = f64::from(FaceBox::FULL);
+    let side = (bw * f64::from(w) / full).min(bh * f64::from(h) / full);
+    let share = side / f64::from(w.min(h));
+    (side.round() as u32, Some(share as f32))
 }
 
 /// The faces of a photo decoded upright at full size: found on its preview,
@@ -389,5 +424,33 @@ impl Viewer {
     pub fn clear_faces(&self, slug: &str) -> Result<u32> {
         let lib = self.library(slug)?;
         Ok(self.stores().remove_derived_kinds(&lib, &kind(""))?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_face_is_measured_in_the_photo_at_full_size_as_shown() {
+        let candidate = |orientation, size| FaceCandidate {
+            asset_id: "a".into(),
+            content_hash: ContentHash::from_bytes(&[1; 32]),
+            orientation,
+            size,
+            captured: None,
+        };
+        // A tenth of the width and three fortieths of the height of a 4000 x 3000 photo
+        // stored on its side (orientation 6): 3000 x 4000 as shown, 300 pixels either way.
+        let face_box = FaceBox::new(1000, 1000, 1000, 750).unwrap();
+        let turned = candidate(Some(6), Some((4000, 3000)));
+        assert_eq!(shown_size(&turned), Some((3000, 4000)));
+        let (px, share) = measured(face_box, shown_size(&turned), 112);
+        assert_eq!((px, share.map(|s| (s * 1000.0).round())), (300, Some(100.0)));
+        // Read as stored, the same box would be 225 pixels high.
+        let upright = candidate(Some(1), Some((4000, 3000)));
+        assert_eq!(measured(face_box, shown_size(&upright), 112).0, 225);
+        // With no size, the side kept with the face, and no share.
+        assert_eq!(measured(face_box, shown_size(&candidate(None, None)), 112), (112, None));
     }
 }

@@ -112,6 +112,7 @@ fn main() {
         "set_aside": aside,
         "offered": suggested + grouped,
         "size_px": sizes_of(&detected, &assigned, p.min_score),
+        "bars": bars(&faces, &detected, &decisions, &assigned, &p),
         "orientation_check": orientation_check(&faces, &reader, &lib),
     });
     println!("{}", serde_json::to_string_pretty(&out).expect("JSON"));
@@ -181,6 +182,74 @@ fn replayed(data: &Path, lib: &LibraryId, at: u64) -> FaceDecisions {
             .map(|(asset, face_box)| FaceRef { asset, face_box })
             .collect(),
     }
+}
+
+/// What a few size bars cost: the named faces each would set aside, and the
+/// faces a proposal made with it offers (in suggestions and in groups).
+/// `kept 40` is the bar before 2026-12-07: 40 pixels of the picture the vector
+/// was computed from, which a far-away face cut again from the original passes.
+fn bars(
+    faces: &LibraryFaces,
+    detected: &[Detected],
+    decisions: &FaceDecisions,
+    assigned: &HashSet<&FaceRef>,
+    p: &Params,
+) -> Value {
+    let kept: HashMap<(&str, FaceBox), u32> = detected
+        .iter()
+        .flat_map(|d| {
+            let entry = faces.faces_of(&d.face.asset).expect("looked at");
+            entry
+                .faces
+                .iter()
+                .map(|f| ((d.face.asset.as_str(), f.face_box), f.short_side_px))
+        })
+        .collect();
+    let before: Vec<Detected> = detected
+        .iter()
+        .map(|d| Detected {
+            short_side_px: kept[&(d.face.asset.as_str(), d.face.face_box)],
+            share: None,
+            ..d.clone()
+        })
+        .collect();
+    let mut rows = Vec::new();
+    for (name, faces, px, share) in [
+        ("kept 40", before.as_slice(), 40, 0.0),
+        ("40 px", detected, 40, 0.0),
+        ("40 px or 3%", detected, 40, 0.03),
+        ("44 px or 3%", detected, 44, 0.03),
+        ("48 px or 3%", detected, 48, 0.03),
+        ("64 px or 3%", detected, 64, 0.03),
+        ("64 px or 4%", detected, 64, 0.04),
+    ] {
+        let bar = Params {
+            min_face_px: px,
+            min_face_share: share,
+            ..p.clone()
+        };
+        let named_set_aside = faces
+            .iter()
+            .filter(|d| assigned.contains(&d.face) && bar.unclear(d) == Some(fotela_core::faces::Reason::Small))
+            .count();
+        let undecided_small = faces
+            .iter()
+            .filter(|d| !assigned.contains(&d.face) && bar.unclear(d) == Some(fotela_core::faces::Reason::Small))
+            .count();
+        let proposal = propose(faces, &attach(faces, decisions), &bar);
+        let suggested: usize = proposal.suggestions.iter().map(|s| s.faces.len()).sum();
+        let grouped: usize = proposal.groups.iter().map(|g| g.faces.len()).sum();
+        rows.push(json!({
+            "bar": name,
+            "named_set_aside": named_set_aside,
+            "others_small": undecided_small,
+            "suggested": suggested,
+            "groups": proposal.groups.len(),
+            "grouped": grouped,
+            "offered": suggested + grouped,
+        }));
+    }
+    rows.into()
 }
 
 /// Percentiles of the faces' shorter side as the proposal sees it: assigned

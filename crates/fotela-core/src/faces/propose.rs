@@ -81,12 +81,8 @@ pub fn propose(detected: &[Detected], attached: &Attached, p: &Params) -> Propos
             Some(Reason::SameBox)
         } else if !m.usable(&d.vector) {
             Some(Reason::Vector)
-        } else if d.score.is_nan() || d.score < p.min_score {
-            Some(Reason::LowScore)
-        } else if d.short_side_px < p.min_short_side_px {
-            Some(Reason::Small)
         } else {
-            None
+            p.unclear(d)
         };
         match (quality, decision.assigned.as_slice()) {
             (None, assigned) => {

@@ -104,6 +104,39 @@ one model version, one photo at a time, and keeps what it found in memory for th
 The proposal (`LibraryFaces::proposal`) takes the faces found and the decisions about the photos
 looked at so far: a decision about a photo in the trash or not reached yet is not "unmatched".
 
+**A face too small to see clearly** is not asked about (`Params::unclear`, `Reason::Small`): its
+shorter side is under 44 pixels, or under 3% of the photo's shorter side, both measured in the
+photo at full size as shown (`LibraryFaces::detected`: the box, in 1/10000 of the picture, times
+the index's width and height, swapped by EXIF orientations 5 to 8 as `shown_aspect` does). The
+shorter side kept in the entry is not used for it: for a face cut again from the original it is
+the side in that cut, scaled to 384 pixels, so a face far away in a large photo read as about 100
+pixels and passed the 40-pixel bar used before. A photo whose size the index does not know falls
+back to that kept side, with no share. The same bar, and the detector's score, decide which faces
+nobody decided about the photo's detail shows; a face somebody decided about is always shown.
+
+Measured on a copy of a real library on 2026-12-07 (905 photos, 2,881 faces, EdgeFace, 346 faces
+named by hand; `examples/face_proposal.rs`):
+
+| Bar | Named faces set aside | Other sure faces set aside as small | Faces offered in groups |
+| --- | --- | --- | --- |
+| 40 pixels of the picture described (before) | 0 | 26 | 992 in 73 groups |
+| 40 pixels of the photo | 0 | 29 | 989 |
+| 44 pixels or 3% (now) | 4 | 95 | 965 in 68 groups |
+| 48 pixels or 3% | 5 | 107 | 958 |
+| 64 pixels or 3% | 24 | 248 | 838 |
+| 64 pixels or 4% | 35 | 395 | 798 |
+
+The named faces were 47, 55, 79 and 162 pixels across at their minimum, 5th and 10th percentile
+and median; the other faces the detector is sure of 20, 49, 56 and 103. The share does most of
+the work: far-away faces are small in a large photo, not in pixels. 48 pixels, which costs about
+as little, would put Michael Collins in the Apollo 11 photograph the helper is checked on (48
+pixels across in 640) on the bar. The index's sizes were checked against the faces kept: for
+every face found large in the preview (kept side 140 pixels or more, not cut again), the box times
+the preview's size given by the index's width and height, swapped for orientations 5 to 8, gave
+back the kept side within 2 pixels for 239 of 240 JPEG faces (73 of them turned), all 14 HEIC
+faces (8 turned), and the one DNG face of that size (a DNG's index size is its sensor's, a little
+larger than the developed picture).
+
 ## In `serve`
 
 `crates/fotela/src/faces.rs`. One thread, `faces`, neither the writer thread nor a job of the
@@ -181,7 +214,7 @@ contract ([app contract](../reference/app-contract.md)) lists them for other cli
 | `GET /api/v1/libraries/{slug}/people` | reader | The named people, the most faces first, then by name; `cover` is their largest assigned face on a photo not in the trash; `more: false` |
 | `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions person by person, the person with the most faces assigned first, then the one whose best face is most similar (each person's faces the most similar first, `limit` faces in all); groups of `FEW_FROM` (5) photos or more in `groups`, smaller ones in `few` (each largest first, 24 faces each at most, with `size`, at most `limit` of each); and the unmatched decisions. A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once |
 | `GET /api/v1/libraries/{slug}/assets?person=` and `…/assets/ids?person=` | reader | A person's photos, as `?album=` |
-| `GET /api/v1/assets/{asset_id}` | reader or shown | `faces` when the library has them on and the caller is not answered through an album grant: each face found, assigned (a decision), suggested (the latest proposal) or unknown; ignored faces and faces under the proposal's score are left out; an assignment that lands on no face found is shown at its recorded box |
+| `GET /api/v1/assets/{asset_id}` | reader or shown | `faces` when the library has them on and the caller is not answered through an album grant: each face found, assigned (a decision), suggested (the latest proposal) or unknown; ignored faces, and faces nobody decided about that are not clear (`Params::unclear`, the proposal's own bar), are left out, so a face too small to ask about cannot be named from the detail either; an assignment that lands on no face found is shown at its recorded box |
 | `GET /t/{asset_id}/face?box=x,y,w,h&size=160` | reader | A square JPEG of the face cut from the 1440 thumbnail, half again as large as the box, `size` 96 to 320; cached as `/t/` is |
 | `POST /api/admin/libraries/{slug}/faces` | administrator | `{"enabled"?, "model"?}`: records `faces.model` and `faces.enable` where they change, through the writer; a model that cannot be used, or turning faces on with one, is 400 with a sentence; answers as `GET …/faces` |
 
@@ -356,11 +389,14 @@ with it.
   `tests/cli.rs`, which runs the program on usage errors, a missing detector, a missing EdgeFace
   file (only `--model edgeface` fails) and bad input; `serve` is exercised by `fotela-media`'s.
 - `crates/fotela-core/src/faces/`: the entry layout read back and anything else read as missing,
-  boxes to 1/10000 clipped to the picture, the detail's faces (assigned, suggested, unknown;
-  ignored and weak ones left out), the face cut-out; `tests/face_detection.rs`: a purge removes
+  boxes to 1/10000 clipped to the picture, a face measured in the photo at full size as shown, the
+  detail's faces (assigned, suggested, unknown; ignored and unclear ones left out), the face
+  cut-out; `tests/faces.rs`: a far-away face neither asked about nor boxed in the detail until
+  somebody decides about it; `tests/face_detection.rs`: a purge removes
   every model's entry of a photo, and, with the real helper, the known photographs looked at once
   and read back, one assignment suggesting the same person's other photograph, a small face
-  looked at again from the original, and a photo stored turned (EXIF orientation 3, 6 and 8, the
+  looked at again from the original, every face of the known photographs clear enough to ask about
+  (Michael Collins 48 pixels across), and a photo stored turned (EXIF orientation 3, 6 and 8, the
   Apollo 11 crew and a small face near a corner of a large picture) giving the upright copy's
   boxes (within 20/10000), vectors (cosine at least 0.99) and cut-outs.
 - `crates/fotela/src/faces.rs`: a photo is looked at between the answers of a client asking every

@@ -7,10 +7,10 @@
 //! about 0.7 at any dimension, and two of different identities about 0 with a
 //! spread of 1/sqrt(dimension).
 
-use fotela_core::faces::{Detected, Params, Proposal, Reason, attach, propose};
+use fotela_core::faces::{Detected, FaceState, Params, Proposal, Reason, attach, propose, shown_faces};
 use fotela_index::{FaceDecision, FaceDecisions, Verdict};
 use fotela_protocol::journal::{FaceBox, FaceRef};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 struct Rng(u64);
 
@@ -83,6 +83,7 @@ fn detected(asset: &str, b: FaceBox, vector: Vec<f32>) -> Detected {
         vector,
         score: 0.97,
         short_side_px: 160,
+        share: Some(0.1),
         captured: None,
     }
 }
@@ -246,10 +247,11 @@ fn spoil(rng: &mut Rng, lib: &mut Library) {
     let n = lib.detected.len();
     for i in 0..n {
         let d = &mut lib.detected[i];
-        match rng.below(50) {
+        match rng.below(60) {
             0 => d.score = 0.3,
             1 => d.short_side_px = 12,
             2 => d.vector.truncate(5),
+            5 => d.share = Some(0.01),
             3 => d.vector[0] = f32::NAN,
             4 => {
                 let mut twin = d.clone();
@@ -729,6 +731,14 @@ fn quality_filter_sets_aside_faces_nobody_decided_and_says_why() {
     faces[1].short_side_px = 20;
     faces[2].vector.pop();
     faces.push(faces[3].clone());
+    // Large enough in pixels, but a sliver of a large photo: someone far away.
+    let mut far = detected("A05", slot(0), around(&mut rng, &c, NOISE));
+    (far.short_side_px, far.share) = (120, Some(0.02));
+    faces.push(far);
+    // Its photo's size unknown: only its pixels count.
+    let mut unmeasured = detected("A06", slot(0), around(&mut rng, &c, NOISE));
+    unmeasured.share = None;
+    faces.push(unmeasured);
     // Assigned, the low-score face is not set aside, only kept from the references.
     let mut low_assigned = detected("A09", slot(0), around(&mut rng, &c, NOISE));
     low_assigned.score = 0.1;
@@ -745,10 +755,80 @@ fn quality_filter_sets_aside_faces_nobody_decided_and_says_why() {
             ("A00", Reason::LowScore),
             ("A01", Reason::Small),
             ("A02", Reason::Vector),
-            ("A03", Reason::SameBox)
+            ("A03", Reason::SameBox),
+            ("A05", Reason::Small),
         ]
     );
     assert!(out.suggestions.is_empty());
+}
+
+/// Someone far away in a large photo: 150 pixels across, but 2.5% of the
+/// photo's shorter side.
+#[test]
+fn a_far_away_face_is_neither_asked_about_nor_boxed_in_the_viewer_until_somebody_decides_about_it() {
+    let mut rng = Rng(43);
+    let c = centre(&mut rng, 128);
+    let mut faces: Vec<Detected> = (0..6)
+        .map(|i| detected(&format!("A{i:02}"), slot(0), around(&mut rng, &c, NOISE)))
+        .collect();
+    let mut far = detected("A00", slot(1), around(&mut rng, &c, NOISE));
+    (far.short_side_px, far.share) = (150, Some(0.025));
+    faces.push(far.clone());
+    let p = sface();
+    assert_eq!(p.unclear(&far), Some(Reason::Small));
+
+    // Asked about in no list, whoever it looks like.
+    let named = FaceDecisions {
+        decisions: faces[..3]
+            .iter()
+            .map(|d| decision(d.face.clone(), "mum", Verdict::Assign))
+            .collect(),
+        ignored: Vec::new(),
+    };
+    let out = propose(&faces, &attach(&faces, &named), &p);
+    let asked: Vec<&FaceRef> = out
+        .suggestions
+        .iter()
+        .flat_map(|s| s.faces.iter().map(|f| &f.face))
+        .chain(out.groups.iter().flat_map(|g| &g.faces))
+        .collect();
+    assert!(!asked.contains(&&far.face), "{out:?}");
+    assert!(out.set_aside.iter().any(|s| s.face == far.face && s.reason == Reason::Small));
+
+    // The detail of its photo has no box for it, but has one for the face beside it.
+    let found: Vec<(FaceBox, bool)> = faces
+        .iter()
+        .filter(|d| d.face.asset == "A00")
+        .map(|d| (d.face.face_box, p.unclear(d).is_none()))
+        .collect();
+    let names: HashMap<String, String> = [("mum".to_owned(), "Mum".to_owned())].into();
+    // As the detail reads them: the decisions about this photo only.
+    let boxes = |decided: &FaceDecisions| -> Vec<(FaceBox, FaceState)> {
+        let mine = FaceDecisions {
+            decisions: decided.decisions.iter().filter(|d| d.face.asset == "A00").cloned().collect(),
+            ignored: Vec::new(),
+        };
+        shown_faces("A00", Some(&found), &mine, |_| None, &names)
+            .into_iter()
+            .map(|f| (f.face_box, f.state))
+            .collect()
+    };
+    assert_eq!(boxes(&named), [(slot(0), FaceState::Assigned)]);
+
+    // Once somebody decides about it (named in a photo's detail before, or
+    // said not to be someone), it is shown.
+    let mut decided = named.clone();
+    decided.decisions.push(decision(far.face.clone(), "mum", Verdict::Reject));
+    assert_eq!(
+        boxes(&decided),
+        [(slot(0), FaceState::Assigned), (slot(1), FaceState::Unknown)]
+    );
+    let mut decided = named;
+    decided.decisions.push(decision(far.face.clone(), "dad", Verdict::Assign));
+    assert_eq!(
+        boxes(&decided),
+        [(slot(0), FaceState::Assigned), (slot(1), FaceState::Assigned)]
+    );
 }
 
 #[test]
