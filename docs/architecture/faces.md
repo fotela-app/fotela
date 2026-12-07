@@ -218,13 +218,21 @@ contract ([app contract](../reference/app-contract.md)) lists them for other cli
 
 | Route | Needs | What |
 | --- | --- | --- |
-| `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, `running`) and `counts` of the latest proposal (`suggestions`, the questions: a face and those alike it count once; `groups` of `FEW_FROM` photos or more, `few` smaller groups, `unmatched`) |
+| `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, `running`) and `counts`, the queue's own (below: `suggestions`, the questions, a face and those alike it counting once; `groups` of `FEW_FROM` photos or more, `few` smaller groups, `unmatched`) |
 | `GET /api/v1/libraries/{slug}/people` | reader | The named people, the most faces first, then by name; `cover` is their largest assigned face on a photo not in the trash; `more: false` |
-| `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions person by person, the person with the most faces assigned first, then the one whose best face is most similar (each person's faces the most similar first, `limit` faces in all, each with `alike`, the faces near-identical to it that the same answer answers); groups of `FEW_FROM` (5) photos or more in `groups`, smaller ones in `few` (each largest first, 24 faces each at most, with `size`, at most `limit` of each); the unmatched decisions; and `current`, false while the proposal was made from other decisions than those recorded now (a new one is coming; true when the model cannot be used). A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once, and the faces alike a face decided since that are still open are asked about one by one |
+| `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions person by person, the person with the most faces assigned first, then the one whose best face is most similar (each person's faces the most similar first, `limit` faces in all, each with `alike`, the faces near-identical to it that the same answer answers); groups of `FEW_FROM` (5) photos or more in `groups`, smaller ones in `few` (each largest first, 24 faces each at most, with `size`, at most `limit` of each); the unmatched decisions; `counts` of the whole lists, made with them (`Questions` in `faces.rs`), which `GET …/faces` answers too; and `current`, false while the proposal was made from other decisions than those recorded now (a new one is coming; true when the model cannot be used). A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once, of the lists and of the counts, and the faces alike a face decided since that are still open are asked about one by one |
 | `GET /api/v1/libraries/{slug}/assets?person=` and `…/assets/ids?person=` | reader | A person's photos, as `?album=` |
 | `GET /api/v1/assets/{asset_id}` | reader or shown | `faces` when the library has them on and the caller is not answered through an album grant: each face found, assigned (a decision), suggested (the latest proposal) or unknown; ignored faces, and faces nobody decided about that are not clear (`Params::unclear`, the proposal's own bar), are left out, so a face too small to ask about cannot be named from the detail either; an assignment that lands on no face found is shown at its recorded box |
 | `GET /t/{asset_id}/face?box=x,y,w,h&size=160` | reader | A square JPEG of the face cut from the 1440 thumbnail, half again as large as the box, `size` 96 to 320; cached as `/t/` is |
 | `POST /api/admin/libraries/{slug}/faces` | administrator | `{"enabled"?, "model"?}`: records `faces.model` and `faces.enable` where they change, through the writer; a model that cannot be used, or turning faces on with one, is 400 with a sentence; answers as `GET …/faces` |
+
+**The counts are the lists'.** Until 2026-12-07 `GET …/faces` counted the latest proposal itself.
+Answers given less than `SOON` apart are taken into one proposal, so the counts read right after
+the last of them still held the questions those answers had answered, and the page, which reads
+them again only when its answers have been sent, kept showing them with nothing left to ask. Both
+routes now take the counts from the queue's own lists (`Questions`), whole and less what was decided
+since the proposal was made; on a real binary, a "yes" sent right after another answer leaves every
+count at 0 at once (`tests/faces.rs`), where before it left one in 3 runs of 3.
 
 **A "no" counts at once.** The faces rejected for a person that take part (pass the quality
 filter, are not ignored) are compared with each face the way the person's references are (the
@@ -433,13 +441,15 @@ with it.
   from their most similar face, staying first when their best face is answered; groups of a few
   photos listed apart, each list with its own `limit`, a group half answered staying in its list;
   a face asked about listing its open faces alike, and once it is answered those left asked one by
-  one.
+  one; every count of the whole list beyond `limit`, the same as `GET …/faces` counts, and 0 once
+  every question is answered.
 - `crates/fotela/tests/faces.rs`, on the real binary: an account an album is only shown to gets 404
   from every face route and no `faces`; a reader cannot change faces and only an administrator
   turns them on, the ops route refusing the two operations; no helper makes every model
   unavailable with a reason, and turning faces on is refused; with the real helper, faces found in
   the background after the administrator turns them on, one answer suggesting the same person on
-  another photo, the answer leaving the queue at once and the queue `current` again soon after (on
+  another photo, the answer (sent right after another) leaving the queue and every count at once,
+  in the queue and in `GET …/faces`, and the queue `current` again soon after (on
   2026-12-07 already at the first request after it), `?person=`, the people list and a cover's
   crop, the trash, another model (EdgeFace) with the answers landing on its faces, and faces
   turned off; and `fotela faces` status, detect (twice: kept) and clear. `accounts.rs` holds the

@@ -12,6 +12,7 @@ const queue = (faces: number[], groups: number[][] = [], few: number[][] = [], a
   groups: groupsOf(groups, "g"),
   few: groupsOf(few, "f"),
   unmatched: [],
+  counts: { people: 1, suggestions: faces.length, groups: groups.length, few: few.length, unmatched: 0 },
   more: false,
   current: true,
 });

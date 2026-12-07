@@ -29,6 +29,7 @@ const contractExamples = {
     groups: [{ group_id: `${ID}:1200,800,900,1100`, faces: [{ asset: ID, box: [1200, 800, 900, 1100] }], size: 14 }],
     few: [{ group_id: `${ID}:5000,800,900,1100`, faces: [{ asset: ID, box: [5000, 800, 900, 1100] }], size: 3 }],
     unmatched: [{ person_id: PERSON, verdict: "assign", asset: ID, box: [1200, 800, 900, 1100] }],
+    counts: { people: 12, suggestions: 1, groups: 1, few: 1, unmatched: 1 },
     more: false,
     current: true,
   },

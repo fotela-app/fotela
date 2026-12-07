@@ -318,6 +318,52 @@ describe("groups of a few photos", () => {
   });
 });
 
+describe("the counts on the tabs", () => {
+  /** Each tab's name and the number on it, in order. */
+  const tabs = () =>
+    screen
+      .getAllByRole("button")
+      .map((one) => one.textContent ?? "")
+      .filter((text) => /^(Is this…\?|Who is this\?|In a few photos|To look at)\d/.test(text));
+  const queueReads = () => world.reads.filter((one) => one.startsWith("/api/v1/libraries/family/faces/queue")).length;
+
+  it("every tab reads 0 once its questions are answered, before the server answers and after", async () => {
+    const slow = held();
+    world.answers = [slow.promise];
+    world.queue = queueOf({ few: [{ group_id: "A20:2000,800,900,1100", faces: [20, 21].map(face), size: 2 }] });
+    await openSuggestions();
+    expect(tabs()).toEqual(["Is this…?3", "Who is this?1", "In a few photos1"]);
+    press("y");
+    expect(tabs()).toEqual(["Is this…?2", "Who is this?1", "In a few photos1"]);
+    press("n");
+    press("x");
+    expect(tabs()).toEqual(["Is this…?0", "Who is this?1", "In a few photos1"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Who is this\?/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Not a face / don't know them" }));
+    fireEvent.click(screen.getByRole("button", { name: /^In a few photos/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Not a face / don't know them" }));
+    expect(tabs()).toEqual(["Is this…?0", "Who is this?0", "In a few photos0"]);
+    // The server has every answer, and the queue is read again: still 0.
+    const before = queueReads();
+    slow.release();
+    await waitFor(() => expect(world.ops).toHaveLength(5));
+    await waitFor(() => expect(queueReads()).toBeGreaterThan(before));
+    expect(world.queue.counts).toMatchObject({ suggestions: 0, groups: 0, few: 0 });
+    expect(tabs()).toEqual(["Is this…?0", "Who is this?0", "In a few photos0"]);
+  });
+
+  it("a tab counts the questions beyond those listed, and drops by one with each answer", async () => {
+    const slow = held();
+    world.answers = [slow.promise];
+    world.queue = queueOf({ more: true, counts: { people: 2, suggestions: 120, groups: 1, few: 0, unmatched: 0 } });
+    await openSuggestions();
+    expect(tabs()).toEqual(["Is this…?120", "Who is this?1", "In a few photos0"]);
+    press("y");
+    expect(tabs()).toEqual(["Is this…?119", "Who is this?1", "In a few photos0"]);
+    slow.release();
+  });
+});
+
 describe("decisions that match no face", () => {
   it("are listed with the photo to open, and Forget clears the decision", async () => {
     world.queue = queueOf({ suggestions: [], groups: [], unmatched: [{ person_id: "P1", verdict: "assign", asset: "A7", box: face(7).box }] });

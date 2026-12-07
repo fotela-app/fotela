@@ -4,13 +4,14 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { opId } from "../api/opId";
 import { useFaceQueue, useFaces, usePersons } from "../api/queries";
-import type { FacesState, NamedPerson } from "../api/shapes";
+import type { NamedPerson } from "../api/shapes";
 import { cropUrl, faceKey, forgetOf, recordsOf, undoOf, type Answer, type Face } from "../faces/answers";
 import { FaceCrop } from "../faces/FaceCrop";
 import { useOutbox } from "../faces/outbox";
 import { PersonPicker, type Pick } from "../faces/PersonPicker";
 import {
   answered,
+  countOf,
   dismissed,
   moved,
   pinned,
@@ -43,10 +44,10 @@ const ALIKE = 64;
 const AHEAD = 3;
 
 /** The lists of questions, in the order of their tabs. */
-const LISTS: readonly { mode: Kind; label: "faces.tabSuggestions" | "faces.tabGroups" | "faces.tabFew"; count(counts: FacesState["counts"]): number }[] = [
-  { mode: "suggestions", label: "faces.tabSuggestions", count: (counts) => counts.suggestions },
-  { mode: "groups", label: "faces.tabGroups", count: (counts) => counts.groups },
-  { mode: "few", label: "faces.tabFew", count: (counts) => counts.few },
+const LISTS: readonly { mode: Kind; label: "faces.tabSuggestions" | "faces.tabGroups" | "faces.tabFew" }[] = [
+  { mode: "suggestions", label: "faces.tabSuggestions" },
+  { mode: "groups", label: "faces.tabGroups" },
+  { mode: "few", label: "faces.tabFew" },
 ];
 
 /** A field takes the letters for itself. */
@@ -343,7 +344,8 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
   if (!writer || facesHidden(faces)) return <NotFound />;
   if (faces.data === undefined) return faces.isError ? <ErrorPage error={faces.error} onRetry={() => void faces.refetch()} /> : <LoadingPage />;
 
-  const counts = faces.data.counts;
+  // The server's counts of the whole lists, less what this visit answered: they drop with each answer.
+  const counted = (one: Mode) => countOf(queue.data, one, review, faces.data.counts[one]);
   const setMode = (next: Mode) => update((now) => ({ ...now, mode: next }));
   const position = shown === undefined ? -1 : placeOf(list, shown);
   // The crops of the next questions, at the sizes they will be shown, asked for now: the browser keeps them for then.
@@ -408,12 +410,12 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
       <Finding state={faces.data} />
       <div className="flex flex-wrap gap-2">
         {LISTS.map((one) => (
-          <Tab key={one.mode} active={mode === one.mode} count={one.count(counts)} onClick={() => setMode(one.mode)}>
+          <Tab key={one.mode} active={mode === one.mode} count={counted(one.mode)} onClick={() => setMode(one.mode)}>
             {t(one.label)}
           </Tab>
         ))}
-        {counts.unmatched > 0 || unmatched.length > 0 ? (
-          <Tab active={mode === "unmatched"} count={counts.unmatched} onClick={() => setMode("unmatched")}>
+        {counted("unmatched") > 0 || unmatched.length > 0 ? (
+          <Tab active={mode === "unmatched"} count={counted("unmatched")} onClick={() => setMode("unmatched")}>
             {t("faces.tabUnmatched")}
           </Tab>
         ) : null}

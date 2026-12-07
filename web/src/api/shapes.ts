@@ -181,13 +181,20 @@ export type Batched = Infer<typeof batched>;
 export const face = object({ asset: str, box: list(num) });
 export type Face = Infer<typeof face>;
 
+/**
+ * How many people are named, and how many questions each list holds, whole (the queue cuts its lists at `limit`): the
+ * same in `GET …/faces` and in the queue, made from the latest proposal less what was decided since.
+ */
+export const faceCounts = object({ people: num, suggestions: num, groups: num, few: num, unmatched: num });
+export type FaceCounts = Infer<typeof faceCounts>;
+
 /** `GET …/faces`: whether the library finds faces, with which model, how far it has got, and what waits for an answer. */
 export const facesState = object({
   enabled: bool,
   model: str,
   models: list(object({ name: str, available: bool, "personal_use_only?": bool, "reason?": str })),
   progress: object({ done: num, total: num, running: bool }),
-  counts: object({ people: num, suggestions: num, groups: num, few: num, unmatched: num }),
+  counts: faceCounts,
 });
 export type FacesState = Infer<typeof facesState>;
 
@@ -203,13 +210,15 @@ const suggestedFace = object({ asset: str, box: list(num), similarity: num, alik
 
 /**
  * `GET …/faces/queue`: what to ask next. A group lists at most 24 of its `size` faces; `few` are the groups of a few
- * photos. `current` is false while the server has not yet made its questions again from every answer recorded.
+ * photos. `counts` are of the whole lists, `more` says one was cut. `current` is false while the server has not yet made
+ * its questions again from every answer recorded.
  */
 export const faceQueue = object({
   suggestions: list(object({ person_id: str, name: str, faces: list(suggestedFace) })),
   groups: list(faceGroup),
   few: list(faceGroup),
   unmatched: list(object({ person_id: str, verdict: str, asset: str, box: list(num) })),
+  counts: faceCounts,
   more: bool,
   current: bool,
 });

@@ -27,15 +27,28 @@ export const facesOn = (more: Partial<FacesState> = {}): FacesState => ({
   ...more,
 });
 
-export const queueOf = (more: Partial<FaceQueue> = {}): FaceQueue => ({
-  suggestions: [{ person_id: "P1", name: "Mum", faces: [1, 2, 3].map((n) => ({ ...face(n), similarity: 0.8 - n / 100, alike: [] })) }],
-  groups: [{ group_id: "A10:1000,800,900,1100", faces: [10, 11, 12].map(face), size: 3 }],
-  few: [],
-  unmatched: [],
-  more: false,
-  current: true,
-  ...more,
+/** The counts of a queue whose lists are whole: as many as it lists. */
+export const countsOf = (queue: Omit<FaceQueue, "counts">, people = 2): FaceQueue["counts"] => ({
+  people,
+  suggestions: queue.suggestions.reduce((sum, person) => sum + person.faces.length, 0),
+  groups: queue.groups.length,
+  few: queue.few.length,
+  unmatched: queue.unmatched.length,
 });
+
+/** A queue with `more`; its counts are as many as it lists unless given. */
+export const queueOf = (more: Partial<FaceQueue> = {}): FaceQueue => {
+  const lists = {
+    suggestions: [{ person_id: "P1", name: "Mum", faces: [1, 2, 3].map((n) => ({ ...face(n), similarity: 0.8 - n / 100, alike: [] })) }],
+    groups: [{ group_id: "A10:1000,800,900,1100", faces: [10, 11, 12].map(face), size: 3 }],
+    few: [],
+    unmatched: [],
+    more: false,
+    current: true,
+    ...more,
+  };
+  return { ...lists, counts: more.counts ?? countsOf(lists) };
+};
 
 export const item = (id: string, captured = "2024-05-02T10:00:00") => ({ id, mime: "image/jpeg", version: "v1", thumb: true, captured });
 
@@ -103,12 +116,16 @@ function served(world: World) {
               const alike = one.alike.filter(open);
               return open(one) ? [{ ...one, alike }] : alike.map((other) => ({ ...other, similarity: one.similarity, alike: [] }));
             });
-          world.queue = {
+          const lists = {
             ...world.queue,
             suggestions: world.queue.suggestions.map((person) => ({ ...person, faces: asked(person.faces) })).filter((person) => person.faces.length > 0),
             groups: world.queue.groups.map((group) => ({ ...group, faces: group.faces.filter(open) })).filter((group) => group.faces.length > 0),
             few: world.queue.few.map((group) => ({ ...group, faces: group.faces.filter(open) })).filter((group) => group.faces.length > 0),
           };
+          // As the server counts: what is left of the whole lists, here those listed and those beyond them.
+          const beyond = (key: "suggestions" | "groups" | "few") => world.queue.counts[key] - countsOf(world.queue)[key];
+          const now = countsOf(lists, world.queue.counts.people);
+          world.queue = { ...lists, counts: { ...now, suggestions: now.suggestions + beyond("suggestions"), groups: now.groups + beyond("groups"), few: now.few + beyond("few") } };
         }
         if (body.op === "person.create") world.people.push({ person_id: args.person_id, name: args.name, faces: 0 });
         if (body.op === "person.rename") world.people = world.people.map((one) => (one.person_id === args.person_id ? { ...one, name: args.name } : one));

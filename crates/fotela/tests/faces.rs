@@ -433,11 +433,19 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
     assert_eq!(queue["groups"], json!([]), "no three faces of one unknown person");
     assert_eq!(queue["unmatched"], json!([]));
 
-    // Yes: the face leaves the queue at once, before the proposal is made again.
+    // Yes, right after another answer: the face leaves the queue at once, before the proposal is
+    // made again, which is no sooner than `SOON` after the one the first answer brought.
+    let again = json!({"person_id": person, "name": "Sunita"});
+    assert_eq!(send_op(&server, &who.owner, "person.rename", again).status, 200);
     let yes = json!({"person_id": person, "faces": [{"asset": w2018, "box": suggested["box"]}]});
     assert_eq!(send_op(&server, &who.owner, "face.assign", yes).status, 200);
     let queue = get_ok(&server, "/api/v1/libraries/family/faces/queue", &who.owner);
     assert_eq!(queue["suggestions"], json!([]), "{queue}");
+    // Every count reads 0 at once, in the queue and in the library's face state alike.
+    let zero = json!({"people": 1, "suggestions": 0, "groups": 0, "few": 0, "unmatched": 0});
+    assert_eq!(queue["counts"], zero, "{queue}");
+    let state = get_ok(&server, "/api/v1/libraries/family/faces", &who.owner);
+    assert_eq!(state["counts"], zero, "{state}");
     // The proposal is made again from the answer, and the queue says when it has been.
     let started = Instant::now();
     loop {

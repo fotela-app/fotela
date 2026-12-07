@@ -24,8 +24,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::faces::{
-    AssetFaces, DIR_ENV, FaceDecisions, FaceEngine, FaceHelper, FaceModel, Group, LibraryFaces, Looked, Person, Proposal,
-    Verdict, face_jpeg, helper_in, shown_faces,
+    AssetFaces, DIR_ENV, FaceDecision, FaceDecisions, FaceEngine, FaceHelper, FaceModel, FaceSettings, Group, LibraryFaces,
+    Looked, Person, Proposal, Verdict, face_jpeg, helper_in, shown_faces,
 };
 use fotela_core::{Error, IndexReader, ThumbSize, Viewer};
 use fotela_protocol::journal::{FaceBox, FaceRef};
@@ -575,8 +575,53 @@ fn check(desk: &FaceDesk) {
 
 // --- The routes.
 
+/// What the face routes answer from: the library's switch and model, its people, its decisions as
+/// recorded now, and the worker's latest proposal under that model while faces are on.
+struct Now {
+    settings: FaceSettings,
+    people: Vec<Person>,
+    recorded: FaceDecisions,
+    published: Option<Arc<Published>>,
+}
+
+impl Now {
+    async fn read(app: &Arc<App>, slug: &str, lib: &LibraryId) -> Result<Now, Failure> {
+        let slug = slug.to_owned();
+        let (settings, people, recorded) = blocking(app, move |v| {
+            Ok((v.face_settings(&slug)?, v.people(&slug)?, v.face_decisions(&slug)?))
+        })
+        .await?;
+        // What the worker published under another model is not this one's.
+        let model = model_of(settings.model.as_deref());
+        let published = app
+            .faces
+            .published(lib)
+            .filter(|p| settings.enabled && Some(p.model) == model);
+        Ok(Now {
+            settings,
+            people,
+            recorded,
+            published,
+        })
+    }
+
+    /// Whether the library's model can be used to find faces now.
+    fn usable(&self, app: &App) -> bool {
+        self.settings.enabled && model_of(self.settings.model.as_deref()).is_some_and(|m| app.faces.available(m))
+    }
+
+    /// What to ask now: the latest proposal less what was decided since.
+    fn questions(&self) -> Questions<'_> {
+        static EMPTY: std::sync::LazyLock<Proposal> = std::sync::LazyLock::new(Proposal::default);
+        let proposal = self.published.as_ref().map_or(&*EMPTY, |p| &p.proposal);
+        questions(proposal, &self.recorded, &self.people)
+    }
+}
+
 /// `GET /api/v1/libraries/{slug}/faces` and the answer of the administrator's route.
-fn state(app: &App, lib: &LibraryId, enabled: bool, recorded: Option<&str>, people: usize) -> serde_json::Value {
+fn state(app: &App, now: &Now) -> serde_json::Value {
+    let recorded = now.settings.model.as_deref();
+    let enabled = now.settings.enabled;
     let model = recorded.unwrap_or(FaceModel::SFace.name());
     let models: Vec<serde_json::Value> = FaceModel::ALL
         .into_iter()
@@ -592,37 +637,17 @@ fn state(app: &App, lib: &LibraryId, enabled: bool, recorded: Option<&str>, peop
             entry
         })
         .collect();
-    let usable = enabled && model_of(recorded).is_some_and(|m| app.faces.available(m));
-    // What the worker published under another model is not this one's progress.
-    let published = app
-        .faces
-        .published(lib)
-        .filter(|p| enabled && Some(p.model) == model_of(recorded));
-    let (done, total, running) = published
+    let usable = now.usable(app);
+    let (done, total, running) = now
+        .published
         .as_ref()
         .map_or((0, 0, usable), |p| (p.done, p.total, p.running && usable));
-    let (suggestions, groups, few_photos, unmatched) = published.as_ref().map_or((0, 0, 0, 0), |p| {
-        let proposal = &p.proposal;
-        let few_photos = proposal.groups.iter().filter(|g| few(g)).count();
-        (
-            proposal.suggestions.iter().map(|s| s.faces.len()).sum::<usize>(),
-            proposal.groups.len() - few_photos,
-            few_photos,
-            proposal.unmatched.decisions.len(),
-        )
-    });
     serde_json::json!({
         "enabled": enabled,
         "model": model,
         "models": models,
         "progress": { "done": done, "total": total, "running": running },
-        "counts": {
-            "people": people,
-            "suggestions": suggestions,
-            "groups": groups,
-            "few": few_photos,
-            "unmatched": unmatched,
-        },
+        "counts": now.questions().counts(),
     })
 }
 
@@ -639,14 +664,8 @@ fn no_store(body: serde_json::Value) -> Response {
 
 pub(crate) async fn faces(State(app): State<Arc<App>>, Path(slug): Path<String>) -> Result<Response, Failure> {
     let lib = library_of(&app, &slug)?;
-    let (settings, people) = blocking(&app, move |v| Ok((v.face_settings(&slug)?, v.people(&slug)?.len()))).await?;
-    Ok(no_store(state(
-        &app,
-        &lib,
-        settings.enabled,
-        settings.model.as_deref(),
-        people,
-    )))
+    let now = Now::read(&app, &slug, &lib).await?;
+    Ok(no_store(state(&app, &now)))
 }
 
 /// `GET /api/v1/libraries/{slug}/people`: every person, the most faces first.
@@ -669,31 +688,51 @@ pub(crate) async fn queue(
 ) -> Result<Response, Failure> {
     let lib = library_of(&app, &slug)?;
     let limit = q.limit.unwrap_or(50).clamp(1, 500);
-    let (settings, people, recorded) = blocking(&app, move |v| {
-        Ok((v.face_settings(&slug)?, v.people(&slug)?, v.face_decisions(&slug)?))
-    })
-    .await?;
-    let published = app.faces.published(&lib).filter(|_| settings.enabled);
-    let empty = Proposal::default();
-    let proposal = published.as_ref().map_or(&empty, |p| &p.proposal);
-    let mut answer = queue_of(proposal, &recorded, &people, limit);
-    // Whether the proposal was made from every decision recorded; when it was not, a new one is
-    // coming, unless the model cannot be used to make it.
-    let model = model_of(settings.model.as_deref());
-    let usable = settings.enabled && model.is_some_and(|m| app.faces.available(m));
-    answer["current"] = (!usable || published.is_none_or(|p| Some(p.model) == model && *p.decisions == recorded)).into();
+    let now = Now::read(&app, &slug, &lib).await?;
+    let mut answer = now.questions().answer(limit);
+    // Whether the proposal was made from every decision recorded; when it was not, or none was
+    // made yet, a new one is coming, unless the model cannot be used to make it.
+    answer["current"] = (!now.usable(&app) || now.published.as_ref().is_some_and(|p| *p.decisions == now.recorded)).into();
     Ok(no_store(answer))
 }
 
-/// The queue's answer: what `proposal` asks, less what `recorded` decided since it was made, at
-/// most `limit` suggestions, `limit` groups and `limit` groups of a few photos.
+/// What the queue asks: every question of a proposal less what was decided since it was made, in
+/// the queue's order, each list whole; the queue's answer cuts each at its `limit`, and the counts
+/// are of the whole lists, so that the two never disagree.
+struct Questions<'a> {
+    /// "Is this …?", person by person, each person's faces the most similar first.
+    suggestions: Vec<(&'a Person, Vec<Ask<'a>>)>,
+    /// "Who is this?" about the groups of [`FEW_FROM`] photos or more, the largest first...
+    groups: Vec<Asking<'a>>,
+    /// ...and about the smaller ones.
+    few: Vec<Asking<'a>>,
+    /// Recorded decisions that match no face found, still standing.
+    unmatched: Vec<&'a FaceDecision>,
+    /// How many people are named.
+    people: usize,
+}
+
+/// A face the queue asks about, and the faces alike that its answer answers too.
+struct Ask<'a> {
+    face: &'a FaceRef,
+    similarity: f32,
+    alike: Vec<&'a FaceRef>,
+}
+
+/// A group the queue asks about: its id in the proposal, its faces still open, and how many.
+struct Asking<'a> {
+    id: &'a FaceRef,
+    faces: Vec<&'a FaceRef>,
+}
+
+/// What `proposal` asks, less what `recorded` decided since it was made.
 ///
 /// Suggestions come person by person, the person with the most faces assigned (of `people`)
 /// first, then the one whose best face is most similar, then by id; each person's faces the most
 /// similar first. An order by similarity alone moved from person to person as answers landed.
 /// Each face asked about lists the faces `alike` that its answer answers too, those still open;
 /// when the face itself was decided since, those left are asked about one by one.
-fn queue_of(proposal: &Proposal, recorded: &FaceDecisions, people: &[Person], limit: usize) -> serde_json::Value {
+fn questions<'a>(proposal: &'a Proposal, recorded: &'a FaceDecisions, people: &'a [Person]) -> Questions<'a> {
     // The proposal may be a moment older than the last answers: a face
     // decided since is not asked about again, nor suggested for a person it
     // was said not to be.
@@ -747,28 +786,6 @@ fn queue_of(proposal: &Proposal, recorded: &FaceDecisions, people: &[Person], li
             .then_with(|| bf[0].similarity.total_cmp(&af[0].similarity))
             .then_with(|| a.person_id.cmp(&b.person_id))
     });
-    let (mut suggestions, mut left, mut more) = (Vec::new(), limit, false);
-    for (person, faces) in by_person {
-        if left == 0 {
-            more = true;
-            break;
-        }
-        let shown: Vec<serde_json::Value> = faces
-            .iter()
-            .take(left)
-            .map(|f| {
-                let alike: Vec<serde_json::Value> = f
-                    .alike
-                    .iter()
-                    .map(|x| serde_json::json!({ "asset": x.asset, "box": x.face_box }))
-                    .collect();
-                serde_json::json!({ "asset": f.face.asset, "box": f.face.face_box, "similarity": f.similarity, "alike": alike })
-            })
-            .collect();
-        more |= shown.len() < faces.len();
-        left -= shown.len();
-        suggestions.push(serde_json::json!({ "person_id": person.person_id, "name": person.name, "faces": shown }));
-    }
 
     let (mut groups, mut few_photos) = (Vec::new(), Vec::new());
     for g in &proposal.groups {
@@ -777,44 +794,96 @@ fn queue_of(proposal: &Proposal, recorded: &FaceDecisions, people: &[Person], li
             continue;
         }
         let list = if few(g) { &mut few_photos } else { &mut groups };
-        if list.len() == limit {
-            more = true;
-            continue;
-        }
-        let [x, y, w, h] = <[u16; 4]>::from(g.id().face_box);
-        list.push(serde_json::json!({
-            "group_id": format!("{}:{x},{y},{w},{h}", g.id().asset),
-            "faces": faces.iter().take(GROUP_FACES).collect::<Vec<_>>(),
-            "size": faces.len(),
-        }));
+        list.push(Asking { id: g.id(), faces });
     }
-    let unmatched: Vec<serde_json::Value> = proposal
+    let unmatched = proposal
         .unmatched
         .decisions
         .iter()
         .filter(|d| standing.contains(&(&d.face, d.person_id.as_str(), d.verdict == Verdict::Assign)))
-        .map(|d| {
-            let verdict = match d.verdict {
-                Verdict::Assign => "assign",
-                Verdict::Reject => "reject",
-            };
-            serde_json::json!({ "person_id": d.person_id, "verdict": verdict, "asset": d.face.asset, "box": d.face.face_box })
-        })
         .collect();
-    serde_json::json!({
-        "suggestions": suggestions,
-        "groups": groups,
-        "few": few_photos,
-        "unmatched": unmatched,
-        "more": more,
-    })
+    Questions {
+        suggestions: by_person,
+        groups,
+        few: few_photos,
+        unmatched,
+        people: people.len(),
+    }
 }
 
-/// A face the queue asks about, and the faces alike that its answer answers too.
-struct Ask<'a> {
-    face: &'a FaceRef,
-    similarity: f32,
-    alike: Vec<&'a FaceRef>,
+impl Questions<'_> {
+    /// How many questions each list holds: a face and those alike it are one question.
+    fn counts(&self) -> serde_json::Value {
+        serde_json::json!({
+            "people": self.people,
+            "suggestions": self.suggestions.iter().map(|(_, faces)| faces.len()).sum::<usize>(),
+            "groups": self.groups.len(),
+            "few": self.few.len(),
+            "unmatched": self.unmatched.len(),
+        })
+    }
+
+    /// The queue's answer: at most `limit` suggestions, `limit` groups and `limit` groups of a few
+    /// photos, every unmatched decision, and the counts of the whole lists.
+    fn answer(&self, limit: usize) -> serde_json::Value {
+        let mut more = false;
+        let (mut suggestions, mut left) = (Vec::new(), limit);
+        for (person, faces) in &self.suggestions {
+            if left == 0 {
+                more = true;
+                break;
+            }
+            let shown: Vec<serde_json::Value> = faces
+                .iter()
+                .take(left)
+                .map(|f| {
+                    let alike: Vec<serde_json::Value> = f
+                        .alike
+                        .iter()
+                        .map(|x| serde_json::json!({ "asset": x.asset, "box": x.face_box }))
+                        .collect();
+                    serde_json::json!({ "asset": f.face.asset, "box": f.face.face_box, "similarity": f.similarity, "alike": alike })
+                })
+                .collect();
+            more |= shown.len() < faces.len();
+            left -= shown.len();
+            suggestions.push(serde_json::json!({ "person_id": person.person_id, "name": person.name, "faces": shown }));
+        }
+        let mut groups = |list: &[Asking]| -> Vec<serde_json::Value> {
+            more |= list.len() > limit;
+            list.iter()
+                .take(limit)
+                .map(|g| {
+                    let [x, y, w, h] = <[u16; 4]>::from(g.id.face_box);
+                    serde_json::json!({
+                        "group_id": format!("{}:{x},{y},{w},{h}", g.id.asset),
+                        "faces": g.faces.iter().take(GROUP_FACES).collect::<Vec<_>>(),
+                        "size": g.faces.len(),
+                    })
+                })
+                .collect()
+        };
+        let (big, few_photos) = (groups(&self.groups), groups(&self.few));
+        let unmatched: Vec<serde_json::Value> = self
+            .unmatched
+            .iter()
+            .map(|d| {
+                let verdict = match d.verdict {
+                    Verdict::Assign => "assign",
+                    Verdict::Reject => "reject",
+                };
+                serde_json::json!({ "person_id": d.person_id, "verdict": verdict, "asset": d.face.asset, "box": d.face.face_box })
+            })
+            .collect();
+        serde_json::json!({
+            "suggestions": suggestions,
+            "groups": big,
+            "few": few_photos,
+            "unmatched": unmatched,
+            "counts": self.counts(),
+            "more": more,
+        })
+    }
 }
 
 /// The `faces` of an asset's detail (`asset_id` as the detail names it), for
@@ -980,15 +1049,8 @@ pub(crate) async fn set(
         }
     }
     app.faces.changed();
-    let s = slug.clone();
-    let (settings, people) = blocking(&app, move |v| Ok((v.face_settings(&s)?, v.people(&s)?.len()))).await?;
-    Ok(no_store(state(
-        &app,
-        &lib,
-        settings.enabled,
-        settings.model.as_deref(),
-        people,
-    )))
+    let now = Now::read(&app, &slug, &lib).await?;
+    Ok(no_store(state(&app, &now)))
 }
 
 /// A sentence as the end of an error message: lower case first, no full stop.
@@ -1003,6 +1065,11 @@ fn clause(sentence: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The queue's answer about `proposal`, less what `recorded` decided since.
+    fn queue_of(proposal: &Proposal, recorded: &FaceDecisions, people: &[Person], limit: usize) -> serde_json::Value {
+        questions(proposal, recorded, people).answer(limit)
+    }
 
     #[test]
     fn a_reason_ends_an_error_message_in_lower_case_without_a_full_stop() {
@@ -1245,6 +1312,62 @@ mod tests {
         assert_eq!(ids(&queue["groups"]), [g("a0", 7), g("b3", 2)]);
         assert_eq!(ids(&queue["few"]), [g("c0", 4), g("d0", 3)]);
         assert_eq!(queue["more"], true, "the last group of a few photos is cut");
+    }
+
+    #[test]
+    fn every_count_is_of_the_whole_list_beyond_the_limit_and_reads_0_once_its_questions_are_answered() {
+        let mut mum = suggestion("mum", &[("m1", 0.9), ("m2", 0.8), ("m3", 0.7)]);
+        mum.faces[0].alike = vec![fotela_core::faces::Scored {
+            face: face("m4"),
+            similarity: 0.85,
+        }];
+        let gone = fotela_core::faces::FaceDecision {
+            face: face("u1"),
+            person_id: "mum".into(),
+            verdict: Verdict::Assign,
+        };
+        let proposal = Proposal {
+            suggestions: vec![mum],
+            groups: vec![group("a", 7), group("c", 3), group("d", 3)],
+            unmatched: FaceDecisions {
+                decisions: vec![gone.clone()],
+                ignored: Vec::new(),
+            },
+            ..Proposal::default()
+        };
+        let people = [person("mum", 3)];
+        let recorded = FaceDecisions {
+            decisions: vec![gone],
+            ignored: Vec::new(),
+        };
+        let counts = |queue: &serde_json::Value| -> [u64; 5] {
+            ["people", "suggestions", "groups", "few", "unmatched"].map(|k| queue["counts"][k].as_u64().unwrap())
+        };
+        let queue = queue_of(&proposal, &recorded, &people, 1);
+        // A face and the one alike it are one question; each list is cut at one, the counts are not.
+        assert_eq!(counts(&queue), [1, 3, 1, 2, 1]);
+        assert_eq!(
+            [&queue["suggestions"][0]["faces"], &queue["groups"], &queue["few"]].map(|l| l.as_array().unwrap().len()),
+            [1, 1, 1]
+        );
+        assert_eq!(queue["more"], true);
+        // What `GET …/faces` counts is the same.
+        assert_eq!(questions(&proposal, &recorded, &people).counts(), queue["counts"]);
+
+        // Every question answered before the proposal is made again: yes to each face (and the one
+        // alike), "not a face" to every face of every group, and the unmatched decision forgotten.
+        let assign = |asset: &str| fotela_core::faces::FaceDecision {
+            face: face(asset),
+            person_id: "mum".into(),
+            verdict: Verdict::Assign,
+        };
+        let answered = FaceDecisions {
+            decisions: ["m1", "m2", "m3", "m4"].map(assign).to_vec(),
+            ignored: proposal.groups.iter().flat_map(|g| g.faces.clone()).collect(),
+        };
+        let queue = queue_of(&proposal, &answered, &people, 1);
+        assert_eq!(counts(&queue), [1, 0, 0, 0, 0], "{queue}");
+        assert_eq!(queue["more"], false);
     }
 
     #[test]

@@ -77,6 +77,18 @@ function groupsOf(queue: FaceQueue | undefined, mode: "groups" | "few", hidden: 
   return withBack(again, (queue?.[mode] ?? []).flatMap(open));
 }
 
+/**
+ * How many questions a tab has left: the server's count of its whole list, less those it listed that were answered here,
+ * plus those taken back here that it no longer lists. 0 when the list is empty here, unless the server cut it (`limit`)
+ * and has more to send. Before the queue is read, `fallback` (the library's face state).
+ */
+export function countOf(queue: FaceQueue | undefined, mode: Mode, review: Pick<Review, "hidden" | "back">, fallback: number): number {
+  if (queue === undefined) return fallback;
+  const left = (list: (hidden: ReadonlySet<string>, back: readonly Question[]) => readonly unknown[]) =>
+    Math.max(0, queue.counts[mode] - list(new Set(), []).length + list(review.hidden, review.back).length);
+  return mode === "unmatched" ? left((hidden) => unmatchedOf(queue, hidden)) : left((hidden, back) => questionsOf(queue, mode, hidden, back));
+}
+
 export function unmatchedOf(queue: FaceQueue | undefined, hidden: ReadonlySet<string>): Unmatched[] {
   return (queue?.unmatched ?? []).flatMap((one) => {
     const face = { asset: one.asset, box: one.box };
