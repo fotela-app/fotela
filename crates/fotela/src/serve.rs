@@ -157,6 +157,8 @@ pub(crate) struct App {
     pub(crate) trash_retention_s: u64,
     /// The faces found in the background, and the latest proposal of each library.
     pub(crate) faces: crate::faces::FaceDesk,
+    /// The machine and the server's use of it, as last sampled.
+    pub(crate) resources: crate::resources::Resources,
 }
 
 impl App {
@@ -408,8 +410,9 @@ async fn supported() -> Response {
             // shown outside their library (`/api/v1/shared`, `/api/v1/people`, `/api/v1/albums/…`,
             // `album.share|grant|revoke`); `archive`: an album as a ZIP; `jpeg`: the JPEG copy.
             // `faces`: people and faces (`/api/v1/libraries/{slug}/faces`, `…/people`, `…/faces/queue`,
-            // `?person=`, the detail's `faces`, `/t/{asset_id}/face`).
-            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces"],
+            // `?person=`, the detail's `faces`, `/t/{asset_id}/face`). `server`: `/api/v1/server`, the
+            // server's resources for an administrator.
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server"],
         })),
     )
         .into_response()
@@ -1200,6 +1203,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("POST", "/api/accounts/{account_id}", Administrator, post(admin::change)),
         entry("GET", "/api/v1", Nothing, get(supported)),
         entry("GET", "/api/v1/session", Nothing, get(interface::session)),
+        entry("GET", "/api/v1/server", Administrator, get(crate::resources::server)),
         entry("POST", "/api/v1/session", Nothing, post(login::log_in)),
         entry("DELETE", "/api/v1/session", Session, delete(login::log_out)),
         for_devices("POST", "/api/v1/devices", Nothing, post(devices::issue)),
@@ -1419,6 +1423,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         instance.lock_mode(),
     );
     let recovery = instance.recovery_notes().to_vec();
+    let resources = crate::resources::Resources::new(instance.data_dir().to_path_buf());
     let jobs = Arc::new(crate::console::Jobs::default());
     let (backup, backup_target) =
         crate::backup::BackupDesk::new(&instance, libraries.clone(), jobs.clone(), backup_tool, backup_tool_dir);
@@ -1480,8 +1485,10 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             feed_view: fotela_core::feed_view(),
             trash_retention_s: trash_timing.2,
             faces: crate::faces::FaceDesk::new(),
+            resources,
         });
         upload::sweep_every(app.writer.clone(), sweep_every_ms);
+        crate::resources::sample_every(app.clone());
         if empty_trash {
             crate::maintenance::empty_trash_every(app.clone(), trash_timing.0, trash_timing.1);
         }
@@ -1830,6 +1837,7 @@ pub(crate) mod tests {
                 feed_view: String::from("test"),
                 trash_retention_s: 30 * 86_400,
                 faces: crate::faces::FaceDesk::new(),
+                resources: crate::resources::Resources::new(data.to_path_buf()),
             });
             runtime.block_on(async { app.listeners.begin(Serving::start(&app, listener)).await });
             Library {
@@ -2461,7 +2469,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 90 * 4 + 90 * 3);
+        assert_eq!(cases, 91 * 4 + 91 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2675,6 +2683,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 90);
+        assert_eq!(listed.len(), 91);
     }
 }

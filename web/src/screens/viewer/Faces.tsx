@@ -1,6 +1,6 @@
-// The faces of the photo in the viewer: a row of them under it, boxes over it on request, and the same questions as
-// the review ("Is this Mum?", "Who is this?") for whoever may answer them. Answers go through the outbox, and the
-// asset's faces change on screen at once.
+// The faces of the photo in the viewer: the people named in it under it, boxes over it on request, and from the boxes
+// the same questions as the review ("Is this Mum?", "Who is this?") for whoever may answer them. Answers go through the
+// outbox, and the asset's faces change on screen at once.
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { opId } from "../../api/opId";
@@ -12,7 +12,7 @@ import { useOutbox } from "../../faces/outbox";
 import { PersonPicker } from "../../faces/PersonPicker";
 import { Unsaved } from "../../faces/Unsaved";
 import { t } from "../../i18n";
-import { Button, CheckIcon, CloseIcon, Dialog } from "../../ui";
+import { Button, Dialog } from "../../ui";
 
 /** The faces a person is shown: a reader sees only the named ones, who may answer sees the questions too. */
 export function shownFaces(faces: readonly AssetFace[] | undefined, writer: boolean): AssetFace[] {
@@ -101,81 +101,33 @@ export function FaceQuestion({ slug, asset, face, onClose }: { slug: string; ass
   );
 }
 
-/** The row under the photo: the named faces, linked to their person, and the questions. */
-export function FacesRow({
-  slug,
-  asset,
-  faces,
-  writer,
-  onAsk,
-}: {
-  slug: string;
-  asset: string;
-  faces: readonly AssetFace[];
-  writer: boolean;
-  onAsk(face: AssetFace): void;
-}) {
-  const answer = useAnswer(slug, asset);
-  const chip = "flex min-h-11 min-w-0 flex-none items-center gap-2 rounded-full bg-badge py-1 pr-3 pl-1 text-on-badge";
+/**
+ * Under the photo: the people named in it, each linked to their person, and whether the answers about its faces were
+ * saved. A face not named yet is asked about from its box over the photo, not here; with none named there is no list.
+ */
+export function FacesRow({ slug, asset, faces }: { slug: string; asset: string; faces: readonly AssetFace[] }) {
+  const named = faces.filter((face) => face.state === "assigned" && face.person_id !== undefined);
   return (
-    <div className="flex min-w-0 flex-col gap-2 px-4 pb-2">
+    <div className="flex min-w-0 flex-col gap-2 px-4 pb-2 empty:hidden">
       <Unsaved />
-      <section aria-label={t("faces.viewerPeople")} className="flex min-w-0 items-center gap-2 overflow-x-auto">
-        <h2 className="sr-only">{t("faces.viewerPeople")}</h2>
-        {faces.map((face) => {
-          const it = { asset, box: face.box };
-          const key = face.box.join(",");
-          if (face.state === "assigned" && face.person_id !== undefined) {
-            return (
-              <Link key={key} to="/people/$slug/$personId" params={{ slug, personId: face.person_id }} className={`${chip} hover:underline`}>
-                <FaceCrop face={it} size={32} />
-                <span translate="no" className="break-words">
-                  {face.name}
-                </span>
-              </Link>
-            );
-          }
-          if (face.state === "suggested" && face.person_id !== undefined && writer) {
-            const person_id = face.person_id;
-            const name = face.name ?? "";
-            return (
-              <span key={key} className={chip}>
-                <FaceCrop face={it} size={32} />
-                <span translate="no" className="break-words">
-                  {t("faces.suggestedFace", { name })}
-                </span>
-                <button
-                  type="button"
-                  aria-label={t("faces.confirmFace", { name })}
-                  title={t("faces.confirmFace", { name })}
-                  onClick={() => answer(face, { verdict: "yes", person_id, faces: [it] })}
-                  className="-my-1 inline-flex size-9 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-inherit hover:bg-icon-hover"
-                >
-                  <CheckIcon size={18} />
-                </button>
-                <button
-                  type="button"
-                  aria-label={t("faces.rejectFace", { name })}
-                  title={t("faces.rejectFace", { name })}
-                  onClick={() => answer(face, { verdict: "no", person_id, faces: [it] })}
-                  className="-my-1 inline-flex size-9 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-inherit hover:bg-icon-hover"
-                >
-                  <CloseIcon size={18} />
-                </button>
+      {named.length > 0 ? (
+        <section aria-label={t("faces.viewerPeople")} className="flex min-w-0 items-center gap-2 overflow-x-auto">
+          <h2 className="sr-only">{t("faces.viewerPeople")}</h2>
+          {named.map((face) => (
+            <Link
+              key={face.box.join(",")}
+              to="/people/$slug/$personId"
+              params={{ slug, personId: face.person_id ?? "" }}
+              className="flex min-h-11 min-w-0 flex-none items-center gap-2 rounded-full bg-badge py-1 pr-3 pl-1 text-on-badge hover:underline"
+            >
+              <FaceCrop face={{ asset, box: face.box }} size={32} />
+              <span translate="no" className="break-words">
+                {face.name}
               </span>
-            );
-          }
-          if (face.state === "unknown" && writer) {
-            return (
-              <button key={key} type="button" title={t("faces.nameFace")} onClick={() => onAsk(face)} className={`${chip} cursor-pointer border-0 hover:bg-icon-hover`}>
-                <FaceCrop face={it} size={32} />
-                <span>{t("faces.unknownFace")}</span>
-              </button>
-            );
-          }
-          return null;
-        })}
-      </section>
+            </Link>
+          ))}
+        </section>
+      ) : null}
     </div>
   );
 }

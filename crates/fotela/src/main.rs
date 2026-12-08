@@ -21,6 +21,7 @@ mod login;
 mod maintenance;
 mod origin;
 mod range;
+mod resources;
 mod serve;
 mod session;
 mod signals;

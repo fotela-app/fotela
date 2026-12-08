@@ -443,7 +443,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
               {...(boxes && faces.length > 0 ? { overlay: <FaceBoxes faces={faces} writer={mayWrite} onAsk={setAsking} /> } : {})}
             />
             <Caption item={item} />
-            {faces.length > 0 ? <FacesRow slug={slug} asset={assetId} faces={faces} writer={mayWrite} onAsk={setAsking} /> : null}
+            {faces.length > 0 ? <FacesRow slug={slug} asset={assetId} faces={faces} /> : null}
           </>
         )}
         <div className="flex items-center justify-between px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] rail:pointer-events-none rail:absolute rail:inset-x-2 rail:top-1/2 rail:-translate-y-1/2 rail:pt-0 rail:pr-[env(safe-area-inset-right)] rail:pb-0 rail:pl-[env(safe-area-inset-left)]">

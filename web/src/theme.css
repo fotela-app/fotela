@@ -107,6 +107,13 @@
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   svg { flex: none; }
   time, [data-format] { font-variant-numeric: tabular-nums; }
+  /* How much is used (Settings › Server): the accent on the line's colour, red past the meter's `high`. */
+  meter { appearance: none; border: 0; border-radius: 9999px; background: var(--line); overflow: hidden; }
+  meter::-webkit-meter-bar { background: var(--line); border: 0; border-radius: 9999px; height: 100%; }
+  meter::-webkit-meter-optimum-value, meter::-webkit-meter-suboptimum-value { background: var(--accent); border-radius: 9999px; }
+  meter::-webkit-meter-even-less-good-value { background: var(--danger); border-radius: 9999px; }
+  meter::-moz-meter-bar { background: var(--accent); border-radius: 9999px; }
+  meter:-moz-meter-sub-sub-optimum::-moz-meter-bar { background: var(--danger); }
   /* A rule that gives an element a display of its own must not undo this. */
   [hidden] { display: none !important; }
   @media (prefers-reduced-motion: reduce) {

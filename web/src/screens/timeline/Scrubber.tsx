@@ -1,16 +1,21 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { formatMonth, t } from "../../i18n";
-import type { Slot } from "./place";
-import { BAR } from "./place";
+import { formatDayHeading, formatMonth, t } from "../../i18n";
+import type { Row, Slot } from "./place";
+import { BAR, dateAt } from "./place";
 
 const KEY_DELAY = 300;
-const TAB_HOLD = 1500;
+/** How long the label stays after the page stops moving, before it fades. */
+const LABEL_HOLD = 1000;
 const LABEL_GAP = 16;
 /** The tab's height on a phone: a 44 px target, the badge drawn 32 px high inside it. */
 const TAB_HEIGHT = 44;
+/** Half the height of the label beside the column. */
+const LABEL_HALF = 14;
 const WIDE = "(min-width: 600px)";
 
 const nameOf = (month: string): string => formatMonth(`${month}-01T00:00:00`) ?? t("timeline.unknownMonth");
+/** A day (`YYYY-MM-DD`) with its year, else a month (`YYYY-MM`). */
+const dateOf = (date: string): string => (date.length === 10 ? (formatDayHeading(`${date}T00:00:00`, true) ?? nameOf(date.slice(0, 7))) : nameOf(date));
 
 /** Whether the window is `rail` wide or more; without `matchMedia` it is taken to be. */
 function useWide(): boolean {
@@ -41,16 +46,20 @@ function indexAt(slots: readonly Slot[], y: number): number {
 
 /**
  * A way to reach any month: on wide screens a column of years with a marker for the place in view, on a phone a tab
- * naming the month, shown while scrolling, that can be dragged. Letting go (or the last key, a moment later) asks
- * `onGo` for that month; nothing scrolls while dragging.
+ * that can be dragged. Letting go (or the last key, a moment later) asks `onGo` for that month; nothing scrolls
+ * while dragging. Its label says where the page is: while the page moves, and for a second after, it names the day
+ * of the photos at the top of the window (the month, where the month is not read yet), from `rows`; while dragged
+ * or chosen by key, the month it would go to. On a phone the tab is the label, and is shown only then.
  */
 export function Scrubber({
   slots,
+  rows,
   total,
   listTop,
   onGo,
 }: {
   slots: readonly Slot[];
+  rows: readonly Row[];
   total: number;
   listTop: number;
   onGo: (month: string) => void;
@@ -59,6 +68,8 @@ export function Scrubber({
   const track = useRef<HTMLDivElement | null>(null);
   const [height, setHeight] = useState(0);
   const [inView, setInView] = useState(0);
+  // What is at the top of the window: a day, or a month not read yet (`dateAt`).
+  const [atTop, setAtTop] = useState<string | null>(null);
   const [fraction, setFraction] = useState(0);
   const [scrolling, setScrolling] = useState(false);
   const [hover, setHover] = useState<{ index: number; y: number } | null>(null);
@@ -75,19 +86,20 @@ export function Scrubber({
   const months = slots.length;
   const span = total > 0 ? total : 1;
 
-  // The place in view, read once a frame from the latest slots; the listener and its timer outlive a month arriving.
-  const latest = useRef({ slots, span, listTop });
+  // The place in view, read once a frame from the latest slots and rows; the listener and its timer outlive a month arriving.
+  const latest = useRef({ slots, rows, span, listTop });
   const read = useRef(() => {});
   useLayoutEffect(() => {
-    latest.current = { slots, span, listTop };
+    latest.current = { slots, rows, span, listTop };
     read.current = () => {
-      const { slots, span, listTop } = latest.current;
+      const { slots, rows, span, listTop } = latest.current;
       const y = Math.min(span, Math.max(0, window.scrollY + BAR - listTop));
       setFraction(y / span);
       setInView(indexAt(slots, y));
+      setAtTop(dateAt(rows, y));
     };
     read.current();
-  }, [slots, span, listTop]);
+  }, [slots, rows, span, listTop]);
   useEffect(() => {
     let frame: number | null = null;
     let hold: number | null = null;
@@ -97,7 +109,7 @@ export function Scrubber({
       hold = window.setTimeout(() => {
         hold = null;
         setScrolling(false);
-      }, TAB_HOLD);
+      }, LABEL_HOLD);
       if (frame === null) {
         frame = requestAnimationFrame(() => {
           frame = null;
@@ -217,10 +229,16 @@ export function Scrubber({
 
   const shown = slots[shownIndex]?.month ?? slots[0]!.month;
   const pointing = drag ?? hover;
-  const badgeIndex = chosen ?? pointing?.index ?? inView;
-  const badgeMonth = slots[badgeIndex]?.month ?? shown;
+  // The month a pointer or a key is on, else what is at the top of the window.
+  const label =
+    chosen !== null || pointing !== null
+      ? nameOf(slots[chosen ?? pointing!.index]?.month ?? shown)
+      : dateOf(atTop ?? slots[inView]?.month ?? shown);
   const showBadge = scrolling || hover !== null || drag !== null || chosen !== null || focused;
   const visible = scrolling || drag !== null || chosen !== null || focused;
+  // The label fades as it goes, unless motion is reduced; gone, its text is not drawn (visibility changes at the
+  // end of the fade), so it is not read as text on the page.
+  const fade = `transition-[opacity,visibility] duration-300 motion-reduce:transition-none ${showBadge ? "visible opacity-100" : "invisible opacity-0"}`;
 
   const common = {
     role: "slider",
@@ -259,14 +277,13 @@ export function Scrubber({
           </span>
         ))}
         <div className="pointer-events-none absolute inset-x-0 h-0.5 bg-accent" style={{ top: markerY }} />
-        {showBadge ? (
-          <span
-            className="pointer-events-none absolute right-full mr-1 -translate-y-1/2 rounded bg-badge px-2 py-0.5 text-xs whitespace-nowrap text-on-badge"
-            style={{ top: pointing !== null && chosen === null ? pointing.y : markerY }}
-          >
-            {nameOf(badgeMonth)}
-          </span>
-        ) : null}
+        <span
+          className={`pointer-events-none absolute right-full mr-1 -translate-y-1/2 rounded bg-badge px-2 py-1 text-sm font-medium whitespace-nowrap text-on-badge ${fade}`}
+          // Its middle on the marker, kept whole inside the column: at the very top, half of it would be under the bar.
+          style={{ top: Math.min(room - LABEL_HALF, Math.max(LABEL_HALF, pointing !== null && chosen === null ? pointing.y : markerY)) }}
+        >
+          {label}
+        </span>
       </div>
     );
   }
@@ -280,13 +297,13 @@ export function Scrubber({
     >
       <div
         {...common}
-        className={`absolute right-0 flex h-11 min-w-11 touch-none items-center justify-end select-none transition-opacity motion-reduce:transition-none ${visible ? "pointer-events-auto opacity-100" : "opacity-0"} ${focus}`}
+        className={`absolute right-0 flex h-11 min-w-11 touch-none items-center justify-end select-none transition-opacity duration-300 motion-reduce:transition-none ${visible ? "pointer-events-auto opacity-100" : "opacity-0"} ${focus}`}
         style={{ top: tabY }}
       >
         <span
-          className={`flex h-8 items-center rounded-l-lg bg-badge px-2 text-xs whitespace-nowrap text-on-badge transition-[visibility] duration-150 motion-reduce:transition-none ${visible ? "visible" : "invisible"}`}
+          className={`flex h-8 items-center rounded-l-lg bg-badge px-2 text-sm font-medium whitespace-nowrap text-on-badge transition-[visibility] duration-300 motion-reduce:transition-none ${visible ? "visible" : "invisible"}`}
         >
-          {nameOf(badgeMonth)}
+          {label}
         </span>
       </div>
     </div>

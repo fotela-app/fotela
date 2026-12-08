@@ -1,6 +1,7 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { member, openAt, refusal, serverState } from "./world.test-helper";
+import { uptimeText } from "./Server";
+import { member, openAt, refusal, resources, serverState } from "./world.test-helper";
 
 vi.mock("../Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -8,6 +9,7 @@ vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const PATH = "/settings/server?library=family";
@@ -22,10 +24,67 @@ describe("the server section", () => {
     expect(await screen.findByRole("heading", { name: "Server", level: 1 })).toBeTruthy();
   });
 
-  it("shows the version, the data directory, the lock, the login and the emptying of the trash", async () => {
+  it("shows the computer's cores and load, memory used of the total and fotela's own, and the disk used with a bar", async () => {
+    openAt(PATH, { "GET /api/admin/server": { body: serverState() } });
+    const section = within((await screen.findByRole("heading", { name: "Resources" })).closest("section")!);
+    expect(section.getByText("4 cores")).toBeTruthy();
+    expect(section.getByText("Load 1.25, 0.9, 0.5")).toBeTruthy();
+    expect(section.getByText("fotela uses 3.5% of it.")).toBeTruthy();
+    expect(section.getByText("10 GB used of 16 GB")).toBeTruthy();
+    expect(section.getByText("fotela uses 180 MB.")).toBeTruthy();
+    expect(section.getByText("600 GB used of 1 TB")).toBeTruthy();
+    expect(section.getByText("400 GB available.")).toBeTruthy();
+    const disk = section.getByRole("meter", { name: "Disk space in use" });
+    expect([disk.getAttribute("value"), disk.getAttribute("max")]).toEqual(["600000000000", "1000000000000"]);
+    expect(section.getByRole("meter", { name: "Memory in use" }).getAttribute("aria-valuetext")).toBe("10 GB used of 16 GB");
+  });
+
+  it("shows what fotela keeps, and a size not measured yet as being measured", async () => {
+    const { world, client } = openAt(PATH, { "GET /api/admin/server": { body: serverState() } });
+    const storage = () => within(screen.getByRole("heading", { name: "Storage" }).closest("section")!);
+    await screen.findByRole("heading", { name: "Storage" });
+    expect(storage().getByText("52 GB").hasAttribute("data-format")).toBe(true);
+    expect(storage().getByText("1.5 GB")).toBeTruthy();
+    expect(storage().getByText("90 MB")).toBeTruthy();
+    world.routes["GET /api/admin/server"] = { body: serverState({ resources: resources({ thumbnails_bytes: null, index_bytes: null, process_cpu_percent: null, load_average: null }) }) };
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["admin", "server"] });
+    });
+    await waitFor(() => expect(storage().getAllByText("Being measured")).toHaveLength(2));
+    expect(screen.getByText("How much of it fotela uses shows in a few seconds.")).toBeTruthy();
+    expect(screen.queryByText(/^Load /)).toBeNull();
+  });
+
+  it("reads the server again every 10 seconds while the section is open", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { world, reads } = openAt(PATH, { "GET /api/admin/server": { body: serverState() } });
+    expect(await screen.findByText("fotela uses 3.5% of it.")).toBeTruthy();
+    const before = reads["/api/admin/server"]!;
+    world.routes["GET /api/admin/server"] = { body: serverState({ resources: resources({ process_cpu_percent: 12 }) }) };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_000);
+    });
+    expect(reads["/api/admin/server"]).toBe(before);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_100);
+    });
+    expect(reads["/api/admin/server"]).toBe(before + 1);
+    expect(await screen.findByText("fotela uses 12% of it.")).toBeTruthy();
+  });
+
+  it("says how long the server has run in its two largest units", () => {
+    expect(uptimeText(3 * 86_400 + 4 * 3600 + 59)).toBe("3 days, 4 hours");
+    expect(uptimeText(86_400 + 30)).toBe("1 day");
+    expect(uptimeText(5 * 3600 + 12 * 60)).toBe("5 hours, 12 minutes");
+    expect(uptimeText(61)).toBe("1 minute");
+    expect(uptimeText(59)).toBe("Less than a minute");
+  });
+
+  it("shows the version, how long it has run, the data directory, the lock, the login and the emptying of the trash", async () => {
     openAt(PATH, { "GET /api/admin/server": { body: serverState({ empty_trash: true }) } });
     expect(await screen.findByText("0.0.1")).toBeTruthy();
     const page = within(screen.getByRole("main"));
+    expect(page.getByText("3 days, 4 hours")).toBeTruthy();
     expect(page.getByText("/srv/fotela").getAttribute("translate")).toBe("no");
     expect(page.getByText(/^A file lock/)).toBeTruthy();
     expect(page.getByText("People log in with their accounts.")).toBeTruthy();

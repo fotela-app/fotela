@@ -193,8 +193,10 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
         async () => {
           await quiet(page);
           await page.goto(`${server.url}${addressOf(SLUG, williams)}`);
+          // A face not named yet is asked about from its box; the People list under the photo has only the named.
           const row = page.getByRole("region", { name: facesWords.viewerPeople });
-          await row.getByRole("button", { name: facesWords.unknownFace }).click();
+          await page.getByRole("button", { name: facesWords.showFaces }).first().click();
+          await page.getByRole("button", { name: facesWords.nameFace }).first().click();
           const asking = page.getByRole("dialog", { name: facesWords.whoIsThis });
           await asking.getByLabel(facesWords.name, { exact: true }).fill(NAME);
           await asking.getByLabel(facesWords.name, { exact: true }).press("Enter");

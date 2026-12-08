@@ -176,7 +176,8 @@ fn the_server_answer_says_what_serve_holds_to_an_administrator_and_nothing_to_an
         server.bare("GET", "/api/admin/server", &[("Authorization", bearer.as_str())], None)
     };
     let admin_device = by_token(&admin_token);
-    assert_eq!((admin_device.status, admin_device.json()), (200, answer.clone()));
+    assert_eq!(admin_device.status, 200);
+    assert_eq!(steady(admin_device.json()), steady(answer.clone()));
     for (who, refused) in [
         (
             "a member",
@@ -203,6 +204,185 @@ fn the_server_answer_says_what_serve_holds_to_an_administrator_and_nothing_to_an
     assert_eq!(answer["libraries"], expected);
     assert_eq!(answer["libraries"][0]["slug"], "family");
     assert!(answer["libraries"][0]["assets"].as_u64().unwrap() > 0, "{answer}");
+}
+
+/// An answer without what changes from one request to the next: the resources and the uptime.
+fn steady(mut answer: Value) -> Value {
+    let object = answer.as_object_mut().unwrap();
+    object.remove("resources").expect("resources");
+    object.remove("uptime_seconds").expect("uptime_seconds");
+    answer
+}
+
+/// Whether `value` is a whole number of bytes (or of something else) that JSON carries exactly.
+fn whole(value: &Value) -> bool {
+    value.as_u64().is_some()
+}
+
+#[test]
+fn the_server_resources_say_the_machine_the_server_s_share_of_it_and_its_storage() {
+    let cli = Cli::new();
+    cli.import().ok();
+    cli.run(&["library", "create", "trips"]).ok();
+    let shoebox = cli.dir.path().join("shoebox");
+    std::fs::create_dir(&shoebox).unwrap();
+    std::fs::write(
+        shoebox.join("a.jpg"),
+        fotela_media::testkit::photo_jpeg(&Default::default(), 64, 32),
+    )
+    .unwrap();
+    cli.run(&["library", "create", "shoebox", "--external", shoebox.to_str().unwrap()])
+        .ok();
+    cli.run(&["scan", "--library", "shoebox"]).ok();
+    let server = start(&cli, &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+
+    let answer = get(&server, "/api/v1/server", &admin);
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&answer), ["libraries", "resources", "uptime_seconds", "version"]);
+    assert_eq!(answer["version"], env!("CARGO_PKG_VERSION"));
+    assert!(whole(&answer["uptime_seconds"]), "{answer}");
+    let r = &answer["resources"];
+    let mut expected_keys = [
+        "cpu_cores",
+        "load_average",
+        "process_cpu_percent",
+        "memory_total",
+        "memory_available",
+        "process_memory",
+        "disk_total",
+        "disk_available",
+        "originals_bytes",
+        "thumbnails_bytes",
+        "index_bytes",
+    ];
+    expected_keys.sort();
+    assert_eq!(keys(r), expected_keys);
+    assert!(r["cpu_cores"].as_u64().unwrap() >= 1, "{r}");
+    let load = &r["load_average"];
+    if cfg!(windows) {
+        assert!(load.is_null(), "Windows has no load average: {r}");
+    } else {
+        let three = load.as_array().unwrap();
+        assert!(
+            three.len() == 3 && three.iter().all(|n| n.as_f64().is_some_and(|n| n >= 0.0)),
+            "{r}"
+        );
+    }
+    for (part, of) in [("memory_available", "memory_total"), ("disk_available", "disk_total")] {
+        assert!(whole(&r[part]) && whole(&r[of]), "{r}");
+        assert!(
+            r[of].as_u64().unwrap() > 0 && r[part].as_u64() <= r[of].as_u64(),
+            "{part} of {of}: {r}"
+        );
+    }
+    assert!(r["process_memory"].as_u64().is_some_and(|m| m > 0), "{r}");
+    // The originals the data directory holds: the external library's file is not among them.
+    let libraries = answer["libraries"].as_array().unwrap();
+    let bytes_of = |slug: &str| {
+        libraries.iter().find(|l| l["slug"] == slug).unwrap()["bytes"]
+            .as_u64()
+            .unwrap()
+    };
+    assert!(bytes_of("shoebox") > 0 && bytes_of("family") > 0, "{answer}");
+    assert_eq!(r["originals_bytes"].as_u64(), Some(bytes_of("family") + bytes_of("trips")));
+
+    // The caches are measured once the server starts, and the second sample makes a rate.
+    let mut later = answer.clone();
+    until("the caches were not measured, or the CPU never sampled twice", || {
+        later = get(&server, "/api/v1/server", &admin);
+        !later["resources"]["index_bytes"].is_null() && !later["resources"]["process_cpu_percent"].is_null()
+    });
+    let r = &later["resources"];
+    assert!(r["index_bytes"].as_u64().is_some_and(|n| n > 0), "{r}");
+    assert!(whole(&r["thumbnails_bytes"]), "{r}");
+    let cpu = r["process_cpu_percent"].as_f64().unwrap();
+    assert!((0.0..=100.0).contains(&cpu), "{r}");
+
+    // The console's answer has the same resources and libraries.
+    let console = get(&server, "/api/admin/server", &admin);
+    assert_eq!(keys(&console["resources"]), expected_keys);
+    assert_eq!(console["libraries"], later["libraries"]);
+    assert!(whole(&console["uptime_seconds"]), "{console}");
+}
+
+#[test]
+fn the_server_resources_go_to_an_administrator_s_page_or_device_alone_and_hold_no_path_or_secret() {
+    const MEMBER_PASSWORD: &str = "battery staple";
+    let cli = Cli::new();
+    cli.import().ok();
+    let server = start(&cli, &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    let person = json!({ "login": "ben", "name": "Ben", "role": "member", "password": MEMBER_PASSWORD });
+    assert_eq!(
+        server
+            .post("/api/accounts", &person.to_string(), &[("Cookie", admin.as_str())])
+            .status,
+        201
+    );
+    let member = server.login("ben", MEMBER_PASSWORD);
+    let (member_token, _) = server.device_login("ben", MEMBER_PASSWORD, "phone");
+    let (admin_token, _) = server.device_login("anna", PASSWORD, "phone");
+    let by_token = |token: &str| {
+        let bearer = format!("Bearer {token}");
+        server.bare("GET", "/api/v1/server", &[("Authorization", bearer.as_str())], None)
+    };
+
+    let page = server.request("/api/v1/server", &[("Cookie", admin.as_str())]);
+    let device = by_token(&admin_token);
+    for reply in [&page, &device] {
+        assert_eq!(reply.status, 200, "{}", text(reply));
+        assert_eq!(reply.header("cache-control"), Some("no-store"));
+        let body = text(reply);
+        let session_value = |cookie: &str| cookie.split_once('=').unwrap().1.to_owned();
+        let mut secrets = vec![
+            PASSWORD.to_owned(),
+            MEMBER_PASSWORD.to_owned(),
+            session_value(&admin),
+            session_value(&member),
+            admin_token.clone(),
+            member_token.clone(),
+        ];
+        secrets.extend(hashes_in_account_document(&cli));
+        for secret in &secrets {
+            assert!(!body.contains(secret.as_str()), "the answer holds {secret:?}");
+        }
+        let data_dir = serde_json::to_string(cli.data().to_str().unwrap()).unwrap();
+        assert!(
+            !body.contains(data_dir.trim_matches('"')),
+            "the answer holds the data directory: {body}"
+        );
+    }
+    assert_eq!(page.json()["libraries"], device.json()["libraries"]);
+
+    for (who, refused) in [
+        ("a member", server.request("/api/v1/server", &[("Cookie", member.as_str())])),
+        ("a member's device", by_token(&member_token)),
+    ] {
+        assert_eq!(refused.status, 403, "{who}");
+        assert_eq!(
+            refused.json(),
+            json!({ "error": "not allowed", "code": "not_allowed" }),
+            "{who}"
+        );
+    }
+    assert_eq!(server.request("/api/v1/server", &[]).status, 401, "nobody");
+    assert_eq!(by_token("not-a-token").status, 401, "a token the server never issued");
+    let supported = server.request("/api/v1", &[]).json();
+    assert!(
+        supported["features"].as_array().unwrap().contains(&json!("server")),
+        "{supported}"
+    );
+}
+
+#[test]
+fn without_accounts_the_server_resources_answer_whoever_reaches_this_computer() {
+    let cli = Cli::new();
+    cli.import().ok();
+    let server = start(&cli, &[]);
+    let reply = server.request("/api/v1/server", &[]);
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    assert_eq!(reply.json()["libraries"][0]["slug"], "family");
 }
 
 // ---- Watched folders from the page ----------------------------------------------------------

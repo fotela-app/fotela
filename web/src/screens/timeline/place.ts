@@ -50,10 +50,8 @@ export function wantedMonths(slots: readonly Slot[], scrollY: number, innerHeigh
   return slots.filter((slot) => slot.top + slot.height > from && slot.top < to).map((slot) => slot.month);
 }
 
-/** The first row whose bottom is below the bar (at `top` from the window's top), with its edges from the window's top. */
-export function anchorOf(rows: readonly Row[], scrollY: number, top: number): Anchor | null {
-  const line = scrollY + top;
-  // The rows are in order: the first whose bottom passes the line, by halves.
+/** The index of the first row whose bottom is below `line` (the rows are in order: by halves); `rows.length` past the end. */
+function rowAt(rows: readonly Row[], line: number): number {
   let low = 0;
   let high = rows.length;
   while (low < high) {
@@ -62,7 +60,12 @@ export function anchorOf(rows: readonly Row[], scrollY: number, top: number): An
     if (row.start + row.size > line) high = middle;
     else low = middle + 1;
   }
-  const row = rows[low];
+  return low;
+}
+
+/** The first row whose bottom is below the bar (at `top` from the window's top), with its edges from the window's top. */
+export function anchorOf(rows: readonly Row[], scrollY: number, top: number): Anchor | null {
+  const row = rows[rowAt(rows, scrollY + top)];
   if (row === undefined) return null;
   const anchor: Anchor = {
     key: row.key,
@@ -127,6 +130,47 @@ export function placeAt(rows: readonly Row[], scrollY: number, top = BAR): Place
     if (cell !== undefined) return { month: row.month, asset: cell.id };
   }
   return { month: anchor.month };
+}
+
+/** Where the headings of a band are drawn in the list; null for a band without one, or a month not laid out. */
+const headingTop = (row: Row): number | null => {
+  const first = row.band?.headings[0];
+  return first === undefined ? null : row.start + first.y;
+};
+
+/**
+ * The headings to keep at `line`, the top of the window in the list's coordinates: those of the band where the day
+ * (or the short days sharing a row) whose photos are at the line begins, as that band's index in `rows`, and where
+ * the next heading starts, which pushes them up as it comes. Days share a row only when each fits in it
+ * (`layoutDays`), so none of them goes on below it: the line in a later row is always in a day of its own. Null where no day is: above the first heading, or in a
+ * month not laid out. A month not laid out pushes too, from its start.
+ */
+export function pinnedAt(rows: readonly Row[], line: number): { index: number; next: number } | null {
+  const at = rowAt(rows, line);
+  if (rows[at]?.band == null) return null;
+  let index = at;
+  for (; index >= 0; index--) {
+    const row = rows[index]!;
+    if (row.band === null) return null;
+    const top = headingTop(row);
+    if (top !== null && top <= line) break;
+  }
+  if (index < 0) return null;
+  for (let after = index + 1; after < rows.length; after++) {
+    const row = rows[after]!;
+    const top = row.band === null ? row.start : headingTop(row);
+    if (top !== null) return { index, next: top };
+  }
+  return { index, next: Infinity };
+}
+
+/** What is at `line`: its day (`YYYY-MM-DD`, from the day's heading) where the month is laid out, else its month. */
+export function dateAt(rows: readonly Row[], line: number): string | null {
+  const row = rows[Math.min(rowAt(rows, line), rows.length - 1)];
+  if (row === undefined) return null;
+  const pinned = row.band === null ? null : pinnedAt(rows, line);
+  const heading = pinned === null ? undefined : rows[pinned.index]!.band?.headings[0];
+  return heading === undefined ? row.month : heading.key.slice(0, 10);
 }
 
 /** Where the band holding `asset`, or the month's first band, starts; null while the month is not laid out. */

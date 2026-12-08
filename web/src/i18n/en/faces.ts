@@ -74,8 +74,6 @@ export const faces = {
   showFaces: "Show faces",
   unknownFace: "Unknown",
   suggestedFace: "{name}?",
-  confirmFace: "Yes, {name}",
-  rejectFace: "Not {name}",
   nameFace: "Name this face",
   consoleTitle: "Faces",
   consoleFind: "Find faces in this library",

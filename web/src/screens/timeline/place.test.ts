@@ -5,10 +5,12 @@ import {
   anchorOf,
   bandTop,
   correction,
+  dateAt,
   heldDelta,
   idleTracker,
   monthToShow,
   parsePlace,
+  pinnedAt,
   placeAt,
   rowsOf,
   slotsOf,
@@ -174,6 +176,51 @@ describe("the place in the address", () => {
     expect(parsePlace({ month: "2019-13", asset: "a/b" })).toEqual({});
     expect(parsePlace({ month: "2019-6", asset: "x".repeat(65) })).toEqual({});
     expect(parsePlace({ month: 201906, asset: "" })).toEqual({});
+  });
+});
+
+describe("what is at the top of the window", () => {
+  // March: the 9th over two bands (its heading at 40), the 2nd from 240 (its heading at 280); February not read, from 380.
+  const slots = slotsOf([
+    { month: "2024-03", height: 380, applied: true },
+    { month: "2024-02", height: 1000, applied: false },
+  ]);
+  const bands = new Map([
+    ["2024-03", [band("2024-03-09/0", 0, ["a", "b"], true), band("2024-03-09/1", 140, ["c"]), band("2024-03-02/0", 240, ["d"], true)]],
+  ]);
+  const rows = rowsOf(slots, (month) => bands.get(month));
+
+  it("keeps the heading of the day whose photos are at the line, from where it reaches the line until the next day's heading does", () => {
+    expect(pinnedAt(rows, 39)).toBeNull();
+    expect(pinnedAt(rows, 40)).toEqual({ index: 0, next: 280 });
+    // On the day's second band, and in the space above the next day's heading: still the 9th, the 2nd coming at 280.
+    expect(pinnedAt(rows, 200)).toEqual({ index: 0, next: 280 });
+    expect(pinnedAt(rows, 279)).toEqual({ index: 0, next: 280 });
+    // The 2nd is pushed by February, not read, from where it starts.
+    expect(pinnedAt(rows, 280)).toEqual({ index: 2, next: 380 });
+    expect(pinnedAt(rows, 380)).toBeNull();
+    expect(pinnedAt(rows, 5000)).toBeNull();
+  });
+
+  it("is a day where its month is laid out, and the month where it is not", () => {
+    expect(dateAt(rows, 0)).toBe("2024-03");
+    expect(dateAt(rows, 200)).toBe("2024-03-09");
+    expect(dateAt(rows, 300)).toBe("2024-03-02");
+    expect(dateAt(rows, 400)).toBe("2024-02");
+    // Past the end, the last month; nothing in an empty list.
+    expect(dateAt(rows, 5000)).toBe("2024-02");
+    expect(dateAt([], 0)).toBeNull();
+  });
+
+  it("keeps every heading of short days sharing a row, and names the newest of them", () => {
+    // The 9th and the 8th share the first row of March, one row each; the 7th from 140.
+    const shared = band("2024-03-09/0", 0, ["a", "b"], true);
+    shared.headings.push({ key: "2024-03-08/0", label: "8", x: 400, y: 40, width: 100, labelWidth: 0 });
+    const days = new Map([["2024-03", [shared, band("2024-03-07/0", 140, ["c"], true)]]]);
+    const both = rowsOf(slotsOf([{ month: "2024-03", height: 280, applied: true }]), (month) => days.get(month));
+    expect(pinnedAt(both, 60)).toEqual({ index: 0, next: 180 });
+    expect(dateAt(both, 60)).toBe("2024-03-09");
+    expect(dateAt(both, 200)).toBe("2024-03-07");
   });
 });
 

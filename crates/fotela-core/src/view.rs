@@ -114,6 +114,15 @@ pub struct Thumb {
     pub provisional: bool,
 }
 
+/// What the caches beside the truth take, in bytes (see [`Viewer::cache_bytes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheBytes {
+    /// The index: its file, and SQLite's write-ahead log and shared memory beside it.
+    pub index: u64,
+    /// Everything under `derived/`: thumbnails, and the faces found where faces are on.
+    pub derived: u64,
+}
+
 /// What `fotela status` says of a library, as far as the index knows it: all
 /// but the count of journal segments. `journal_seq` is the last record the
 /// index has applied, which is the journal's last once the writer committed.
@@ -488,6 +497,22 @@ impl Viewer {
             });
         }
         Ok(out)
+    }
+
+    /// What the caches take (see [`CacheBytes`]). Walks `derived/`, which is
+    /// slow on a large library: not for every request, and not on an async runtime.
+    pub fn cache_bytes(&self) -> CacheBytes {
+        let index = ["", "-wal", "-shm"]
+            .into_iter()
+            .filter_map(|suffix| {
+                let mut path = self.index_path.clone().into_os_string();
+                path.push(suffix);
+                std::fs::metadata(path).ok()
+            })
+            .map(|meta| meta.len())
+            .sum();
+        let derived = self.store.read().unwrap().derived_bytes();
+        CacheBytes { index, derived }
     }
 
     /// What `fotela status` says of each library, from the index alone (see [`LibraryCounts`]).

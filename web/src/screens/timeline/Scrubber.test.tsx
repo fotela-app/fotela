@@ -1,7 +1,9 @@
 import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatDayHeading } from "../../i18n";
+import type { Band } from "./layout";
 import { Scrubber } from "./Scrubber";
-import { slotsOf, type Slot } from "./place";
+import { rowsOf, slotsOf, type Row, type Slot } from "./place";
 
 /** Three years of twelve months of 1000 px, the newest first (2024-12 down to 2022-01). */
 const slots = () =>
@@ -13,8 +15,8 @@ const slots = () =>
   );
 const totalOf = (list: readonly Slot[]) => list.reduce((sum, slot) => sum + slot.height, 0);
 
-const mount = (onGo = vi.fn(), list: readonly Slot[] = slots(), listTop = 0) => {
-  const view = render(<Scrubber slots={list} total={totalOf(list)} listTop={listTop} onGo={onGo} />);
+const mount = (onGo = vi.fn(), list: readonly Slot[] = slots(), listTop = 0, rows: readonly Row[] = rowsOf(list, () => undefined)) => {
+  const view = render(<Scrubber slots={list} rows={rows} total={totalOf(list)} listTop={listTop} onGo={onGo} />);
   return { onGo, ...view };
 };
 
@@ -55,6 +57,15 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+/** A band of one day of `height` px, with its heading 12 px from its top when `first`. */
+const dayBand = (day: string, top: number, height: number, first: boolean): Band => ({
+  key: `${day}/${top}`,
+  top,
+  height,
+  headings: first ? [{ key: day, label: day, x: 0, y: 12, width: 300, labelWidth: 120 }] : [],
+  cells: [{ id: `${day}-${top}`, x: 0, y: first ? 12 : 0, width: 300, height: height - (first ? 15 : 3) }],
 });
 
 describe("the scrubber", () => {
@@ -118,6 +129,22 @@ describe("the scrubber", () => {
     fireEvent.keyDown(slider, { key: "Home" });
     act(() => void vi.advanceTimersByTime(300));
     expect(onGo).toHaveBeenLastCalledWith("2024-12");
+  });
+
+  it("shows a label next to its marker while the page scrolls, which fades out a second after, unless motion is reduced, and whose text is not drawn once gone", () => {
+    mount();
+    const label = screen.getByText("December 2024", { selector: "span" });
+    expect(label.className).toContain("opacity-0");
+    expect(label.className).toContain("invisible");
+    scrollTo(14_000 - 64);
+    expect(label.textContent).toBe("October 2023");
+    expect(label.className).toContain("opacity-100");
+    expect(label.className).not.toContain("invisible");
+    act(() => void vi.advanceTimersByTime(1000));
+    expect(label.className).toContain("opacity-0");
+    expect(label.className).toContain("invisible");
+    expect(label.className).toContain("transition-[opacity,visibility]");
+    expect(label.className).toContain("motion-reduce:transition-none");
   });
 
   it("says the month in view as its value text", () => {
@@ -195,7 +222,7 @@ describe("the scrubber on a phone", () => {
     expect(tab.className).toContain("motion-reduce:transition-none");
   });
 
-  it("is shown while scrolling and hidden 1.5 s after, even when a month arrives meanwhile", () => {
+  it("is shown while scrolling and fades out a second after, even when a month arrives meanwhile", () => {
     const { rerender } = mount();
     const tab = screen.getByRole("slider");
     expect(tab.className).toContain("opacity-0");
@@ -203,9 +230,34 @@ describe("the scrubber on a phone", () => {
     expect(tab.className).toContain("opacity-100");
     // A month laid out: new slots, the same months.
     const arrived = slotsOf(slots().map((slot, index) => ({ ...slot, height: index === 3 ? 1200 : slot.height })));
-    rerender(<Scrubber slots={arrived} total={totalOf(arrived)} listTop={0} onGo={vi.fn()} />);
-    act(() => void vi.advanceTimersByTime(1500));
+    rerender(<Scrubber slots={arrived} rows={rowsOf(arrived, () => undefined)} total={totalOf(arrived)} listTop={0} onGo={vi.fn()} />);
+    // 20 ms of the second went by in the frame that read the scroll.
+    act(() => void vi.advanceTimersByTime(960));
+    expect(tab.className).toContain("opacity-100");
+    act(() => void vi.advanceTimersByTime(20));
     expect(tab.className).toContain("opacity-0");
+    expect(tab.className).toContain("transition-opacity");
+    expect(tab.className).toContain("motion-reduce:transition-none");
+  });
+
+  it("names the day of the photos at the top of the window while scrolling, and the month where the month is not read yet", () => {
+    // December 2024 laid out: the 14th from the top, the 2nd from 600; the other months not read.
+    const list = slots().map((slot, index) => (index === 0 ? { ...slot, applied: true } : slot));
+    const december = [
+      dayBand("2024-12-14", 0, 300, true),
+      dayBand("2024-12-14", 300, 300, false),
+      dayBand("2024-12-02", 600, 400, true),
+    ];
+    mount(vi.fn(), list, 0, rowsOf(list, (month) => (month === "2024-12" ? december : undefined)));
+    const tab = screen.getByRole("slider");
+    scrollTo(500 - 64);
+    expect(tab.textContent).toBe(formatDayHeading("2024-12-14T00:00:00", true));
+    scrollTo(700 - 64);
+    expect(tab.textContent).toBe(formatDayHeading("2024-12-02T00:00:00", true));
+    // The value text stays the month.
+    expect(tab.getAttribute("aria-valuetext")).toBe("December 2024");
+    scrollTo(1500 - 64);
+    expect(tab.textContent).toBe("November 2024");
   });
 
   it("can be focused while hidden, and focus from the keyboard shows it", () => {

@@ -21,6 +21,7 @@ import {
   idleTracker,
   monthToShow,
   parsePlace,
+  pinnedAt,
   placeAt,
   rowsOf,
   slotsOf,
@@ -34,7 +35,7 @@ import {
 } from "./place";
 import { idsAcross, monthsBetween } from "./monthRange";
 import { Scrubber } from "./Scrubber";
-import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "./heading";
+import { checkPlace, DayHeading, dayHover, dayKeyOf, HEADING_STRIP, HEADING_STRIP_LOOK, keepHeadings, measureLabel } from "./heading";
 import { Skeleton, Tile } from "./Tile";
 
 /** The room a phone's tabs take at the bottom of the window. */
@@ -99,10 +100,11 @@ function DayCheck({ ids, items, label }: { ids: readonly string[]; items: Readon
       tabIndex={-1}
       aria-pressed={all}
       aria-label={t(all ? "timeline.unselectDay" : "timeline.selectDay", { day: label })}
-      onClick={(event) => {
-        // The keys of the grid answer the tile focused, which a click here would otherwise leave: the day's first, in this band.
-        const band = event.currentTarget.parentElement?.parentElement;
-        const first = Array.from(band?.querySelectorAll<HTMLElement>("[data-asset]") ?? []).find((one) => one.dataset["asset"] === ids[0]);
+      onClick={() => {
+        // The keys of the grid answer the tile focused, which a click here would otherwise leave: the day's first that
+        // is in the document (the heading kept at the top may be far below the day's first band).
+        const day = new Set(ids);
+        const first = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).find((one) => day.has(one.dataset["asset"] ?? ""));
         first?.focus({ preventScroll: true });
         if (all) selection.unselect(ids);
         else selection.select(ids, ids.flatMap((id) => items.get(id) ?? []));
@@ -111,7 +113,7 @@ function DayCheck({ ids, items, label }: { ids: readonly string[]; items: Readon
       className="pointer-events-auto flex size-11 shrink-0 items-center justify-center"
     >
       <span
-        className={`flex size-6 items-center justify-center rounded-full border-2 border-white ${all ? "bg-accent text-white" : "bg-black/30"}`}
+        className={`flex size-6 items-center justify-center rounded-full border-2 border-on-badge ${all ? "bg-accent text-on-accent" : "bg-badge/40"}`}
       >
         {all ? <CheckIcon size={14} /> : null}
       </span>
@@ -174,6 +176,186 @@ const BandView = memo(function BandView({
 });
 
 /**
+ * The heading of the day at the top of the window, kept there under the top bar while its photos pass, and pushed up
+ * by the next day's heading as that one comes (`pinnedAt`). It is drawn as the day's own heading is, with its check
+ * for a writer, so that when the day's heading reaches the bar it carries on in the same place; on a screen that can
+ * hover it stays shown when the others do not. Where it is comes from the layout, read once a frame while the page
+ * scrolls: only a new day draws it again; the push moves it without React. Screen readers have the day's own heading.
+ */
+const Pinned = memo(function Pinned({
+  rows,
+  margin,
+  laid,
+  writer,
+}: {
+  rows: readonly Row[];
+  margin: number;
+  laid: ReadonlyMap<string, Laid>;
+  writer: boolean;
+}) {
+  // The key of the band whose headings are kept.
+  const [key, setKey] = useState<string | null>(null);
+  const strip = useRef<HTMLDivElement | null>(null);
+  const latest = useRef({ rows, margin });
+  const read = useCallback(() => {
+    const { rows, margin } = latest.current;
+    const line = window.scrollY - margin + BAR;
+    const pinned = window.scrollY <= 0 ? null : pinnedAt(rows, line);
+    const now = pinned === null ? null : rows[pinned.index]!.key;
+    setKey(now);
+    // Only the headings drawn now are pushed: a new day's push is written once it is drawn, not onto the day before.
+    if (pinned !== null && strip.current !== null && strip.current.dataset["pinned"] === now) {
+      const push = `translateY(${Math.min(0, pinned.next - line - HEADING_STRIP)}px)`;
+      if (strip.current.style.transform !== push) strip.current.style.transform = push;
+    }
+  }, []);
+  useLayoutEffect(() => {
+    latest.current = { rows, margin };
+    read();
+  }, [rows, margin, read]);
+
+  const row = key === null ? undefined : rows.find((one) => one.key === key);
+  const month = row === undefined ? undefined : laid.get(row.month);
+  const headings = month === undefined ? [] : (row?.band?.headings ?? []);
+  // The days kept here, whose own headings are not drawn meanwhile.
+  const days = headings.map((heading) => heading.key).join(" ");
+  // Once a new day is drawn: its push, in the same frame, and its own heading gone.
+  useLayoutEffect(read, [key, read]);
+  useLayoutEffect(() => keepHeadings(days === "" ? [] : days.split(" ")), [days]);
+  useLayoutEffect(() => () => keepHeadings([]), []);
+  useEffect(() => {
+    let frame: number | null = null;
+    const onScroll = () => {
+      frame ??= requestAnimationFrame(() => {
+        frame = null;
+        read();
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+  }, [read]);
+
+  return (
+    <div aria-hidden="true" className="pointer-events-none sticky top-16 z-10 h-0">
+      {month === undefined || headings.length === 0 ? null : (
+        <div ref={strip} data-pinned={key} className="relative">
+          {headings.map((heading) => (
+            <div key={heading.key} className={HEADING_STRIP_LOOK} style={{ left: heading.x, top: 0, width: heading.width, height: HEADING_STRIP }}>
+              {writer ? <DayCheck ids={month.days.get(heading.key) ?? []} items={month.byId} label={heading.label} /> : <span className="w-2 shrink-0" />}
+              {heading.label}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
+/** A month that could not be read: why, and reading it again. */
+type Failed = { error: unknown; refetch: () => unknown };
+
+/**
+ * The rows near the window, placed by the virtualiser. It is its own component so that a band passing the window's
+ * edge draws only these rows again, not the timeline with its reads and its place: while the page scrolls, that is
+ * every few frames.
+ */
+function Rows({
+  rows,
+  margin,
+  laid,
+  slug,
+  writer,
+  roving,
+  failed,
+  onPick,
+  setElement,
+  onDrawn,
+}: {
+  rows: readonly Row[];
+  margin: number;
+  laid: ReadonlyMap<string, Laid>;
+  slug: string;
+  writer: boolean;
+  /** The tile last focused. */
+  roving: string | null;
+  failed: ReadonlyMap<string, Failed>;
+  onPick: (id: string, how: { shift: boolean }) => void;
+  setElement: (element: HTMLDivElement | null) => void;
+  /** After each drawing of the rows: a tile waited for may be in the document now. */
+  onDrawn: () => void;
+}) {
+  const getItemKey = useCallback((index: number) => rows[index]?.key ?? index, [rows]);
+  const estimateSize = useCallback((index: number) => rows[index]?.size ?? 0, [rows]);
+  // The rule is for the React Compiler, which this page does not use: the virtualiser's answers are read afresh every render.
+  // oxlint-disable-next-line react/incompatible-library
+  const virtualizer = useWindowVirtualizer({ count: rows.length, getItemKey, estimateSize, overscan: 4, scrollMargin: margin });
+
+  // Tab stops at the tile last focused, else the first one in view. While the page scrolls, a stop still in the
+  // document stays: moving it at each band would draw two bands again every time one passes the bar.
+  const virtuals = virtualizer.getVirtualItems();
+  const rendered = new Set(virtuals.flatMap((virtual) => rows[virtual.index]?.band?.cells.map((cell) => cell.id) ?? []));
+  const line = (virtualizer.scrollOffset ?? 0) + BAR;
+  const inView = virtuals.find((virtual) => rows[virtual.index]?.band != null && virtual.start + virtual.size > line);
+  const first = inView ?? virtuals.find((virtual) => rows[virtual.index]?.band != null);
+  const stop = useRef<string | undefined>(undefined);
+  const tabStop =
+    roving !== null && rendered.has(roving)
+      ? roving
+      : virtualizer.isScrolling && stop.current !== undefined && rendered.has(stop.current)
+        ? stop.current
+        : rows[first?.index ?? -1]?.band?.cells[0]?.id;
+  stop.current = tabStop;
+
+  // Every drawing: these rows are drawn again without the timeline, so it would not see the tile arrive.
+  useEffect(onDrawn);
+
+  return (
+    <div ref={setElement} className="relative" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
+      <Pinned rows={rows} margin={margin} laid={laid} writer={writer} />
+      {virtuals.map((virtual) => {
+        const row = rows[virtual.index];
+        if (row === undefined) return null;
+        const style = { height: virtual.size, transform: `translateY(${virtual.start - margin}px)` };
+        if (row.band !== null) {
+          return (
+            <div key={virtual.key} className="absolute inset-x-0 top-0" style={style}>
+              <BandView
+                band={row.band}
+                items={laid.get(row.month)?.byId ?? new Map()}
+                days={laid.get(row.month)?.days ?? new Map()}
+                slug={slug}
+                tabStop={row.band.cells.some((cell) => cell.id === tabStop) ? tabStop : undefined}
+                selectable={writer}
+                onPick={onPick}
+              />
+            </div>
+          );
+        }
+        const error = failed.get(row.month);
+        return error === undefined ? (
+          <div
+            key={virtual.key}
+            aria-busy="true"
+            className="absolute inset-x-0 top-0 animate-pulse bg-tile motion-reduce:animate-none"
+            style={style}
+          />
+        ) : (
+          <div key={virtual.key} className="absolute inset-x-0 top-0 overflow-hidden" style={style}>
+            <div className="flex flex-col items-start gap-4 p-4">
+              <ErrorText error={error.error} />
+              <Button onClick={() => void error.refetch()}>{t("common.tryAgain")}</Button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
  * The dated timeline: every month of the library in one scroll, newest first, in justified rows under a heading per
  * day. Months are read when they come near the window; one not read yet holds its estimated height. Nothing on
  * screen moves when a month arrives: a month wholly above the window waits for scrolling to stop, and then its
@@ -207,7 +389,8 @@ export function Dated({ slug }: { slug: string }) {
 
   // The items of each month as laid out; a month keeps them when it leaves the months that are read.
   const [applied, setApplied] = useState<ReadonlyMap<string, Item[]>>(() => new Map());
-  const laid = useRef(new Map<string, Laid>());
+  // A cache, written as months are laid out: the same object for as long as the timeline is shown.
+  const [laid] = useState(() => new Map<string, Laid>());
   const { slots, rows } = useMemo(() => {
     const options = optionsFor(width);
     const entries: { month: string; height: number; applied: boolean }[] = [];
@@ -219,7 +402,7 @@ export function Dated({ slug }: { slug: string }) {
           return;
         }
         const withYear = index === 0 || list[index - 1]!.month.slice(0, 4) !== month.slice(0, 4);
-        let one = laid.current.get(month);
+        let one = laid.get(month);
         if (one === undefined || one.items !== items || one.width !== width || one.withYear !== withYear || one.writer !== writer) {
           // A writer's heading has its check before the text.
           const days = groupByDay(items, withYear).map((day) => ({
@@ -236,14 +419,14 @@ export function Dated({ slug }: { slug: string }) {
             byId: new Map(items.map((item) => [item.id, item])),
             days: new Map(days.map((day) => [day.key, day.pieces.map((piece) => piece.id)])),
           };
-          laid.current.set(month, one);
+          laid.set(month, one);
         }
         entries.push({ month, height: one.layout.height, applied: true });
       });
     }
     const slots = slotsOf(entries);
-    return { slots, rows: rowsOf(slots, (month) => laid.current.get(month)?.layout.bands) };
-  }, [width, list, applied, writer]);
+    return { slots, rows: rowsOf(slots, (month) => laid.get(month)?.layout.bands) };
+  }, [width, list, applied, writer, laid]);
 
   // What handlers outside React's renders read: the latest of these.
   const now = useRef({ slots, rows, margin, list, applied, open, element, writer });
@@ -334,8 +517,11 @@ export function Dated({ slug }: { slug: string }) {
   const held = useRef(false);
 
   // A month that arrives (or changes) is applied at once, unless it is wholly above the window while it scrolls.
+  // This runs after every render (the results are new each time): the scroll position, which makes the browser lay
+  // out what was just committed, is read only for a month that has arrived.
   useLayoutEffect(() => {
-    const scrollY = window.scrollY;
+    let read: number | undefined;
+    const scrollY = () => (read ??= window.scrollY);
     const still = idle.current?.isIdle() ?? true;
     let next: Map<string, Item[]> | null = null;
     wanted.forEach((month, index) => {
@@ -353,7 +539,7 @@ export function Dated({ slug }: { slug: string }) {
       }
       const slot = slots.find((one) => one.month === month);
       const hold =
-        !still && scrollY > 0 && target.current?.month !== month && slot !== undefined && whollyAbove(slot, scrollY - margin);
+        !still && target.current?.month !== month && slot !== undefined && scrollY() > 0 && whollyAbove(slot, scrollY() - margin);
       if (hold) {
         waiting.current.set(month, data);
         return;
@@ -361,6 +547,9 @@ export function Dated({ slug }: { slug: string }) {
       waiting.current.delete(month);
       (next ??= new Map(applied)).set(month, data);
     });
+    // In this frame, before it is painted: a month that arrived takes its real height in the same frame as the
+    // scroll that keeps what is on screen still.
+    // oxlint-disable-next-line react/set-state-in-effect
     if (next !== null) setApplied(next);
   }, [wanted, results, applied, slots, margin]);
 
@@ -525,15 +714,18 @@ export function Dated({ slug }: { slug: string }) {
     if (month !== undefined) goToMonth(month, id);
   }, [open, client, slug, goToMonth]);
 
-  // The focus goes to that tile once it is in the document and the jump has landed.
-  useEffect(() => {
+  // The focus goes to that tile once it is in the document and the jump has landed: looked for after every drawing
+  // of the timeline and of its rows, which are drawn again on their own while the page scrolls.
+  const focusWaiting = useCallback(() => {
     const id = focusing.current;
+    const { element } = now.current;
     if (id === null || target.current !== null || element === null) return;
     const tile = Array.from(element.querySelectorAll<HTMLElement>("[data-asset]")).find((one) => one.dataset["asset"] === id);
     if (tile === undefined) return;
     focusing.current = null;
     tile.focus({ preventScroll: true });
-  });
+  }, []);
+  useEffect(focusWaiting);
 
   // What a range across months is doing: reading the months it needs, or why it could not.
   const [ranging, setRanging] = useState<{ error?: unknown } | null>(null);
@@ -541,12 +733,12 @@ export function Dated({ slug }: { slug: string }) {
   const rangeAsked = useRef(0);
   /** The loaded item of an asset, if its month is laid out. */
   const itemOf = useCallback((id: string): Item | undefined => {
-    for (const one of laid.current.values()) {
+    for (const one of laid.values()) {
       const found = one.byId.get(id);
       if (found !== undefined) return found;
     }
     return undefined;
-  }, []);
+  }, [laid]);
   /** Selects the photos from the anchor to `id`, reading the months between that are not read yet; the anchor stays. */
   const selectTo = useCallback(
     (id: string): void => {
@@ -729,28 +921,7 @@ export function Dated({ slug }: { slug: string }) {
     };
   }, [element, keyMove, onPick]);
 
-  const getItemKey = useCallback((index: number) => rows[index]?.key ?? index, [rows]);
-  const estimateSize = useCallback((index: number) => rows[index]?.size ?? 0, [rows]);
-  // The rule is for the React Compiler, which this page does not use: the virtualiser's answers are read afresh every render.
-  // oxlint-disable-next-line react/incompatible-library
-  const virtualizer = useWindowVirtualizer({ count: rows.length, getItemKey, estimateSize, overscan: 4, scrollMargin: margin });
-
-  // Tab stops at the tile last focused, else the first one in view. While the page scrolls, a stop still in the
-  // document stays: moving it at each band would draw two bands again every time one passes the bar.
-  const virtuals = virtualizer.getVirtualItems();
-  const rendered = new Set(virtuals.flatMap((virtual) => rows[virtual.index]?.band?.cells.map((cell) => cell.id) ?? []));
-  const inView = virtuals.find((virtual) => rows[virtual.index]?.band != null && virtual.start + virtual.size > window.scrollY + BAR);
-  const first = inView ?? virtuals.find((virtual) => rows[virtual.index]?.band != null);
-  const stop = useRef<string | undefined>(undefined);
-  const tabStop =
-    roving !== null && rendered.has(roving)
-      ? roving
-      : virtualizer.isScrolling && stop.current !== undefined && rendered.has(stop.current)
-        ? stop.current
-        : rows[first?.index ?? -1]?.band?.cells[0]?.id;
-  stop.current = tabStop;
-
-  const failed = new Map<string, (typeof results)[number]>();
+  const failed = new Map<string, Failed>();
   wanted.forEach((month, index) => {
     const result = results[index];
     if (result !== undefined && result.isError && result.data === undefined) failed.set(month, result);
@@ -771,47 +942,22 @@ export function Dated({ slug }: { slug: string }) {
           )
         ) : list.length === 0 ? null : (
           <div className="px-1 rail:pr-14">
-            <div ref={setElement} className="relative" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
-              {virtuals.map((virtual) => {
-                const row = rows[virtual.index];
-                if (row === undefined) return null;
-                const style = { height: virtual.size, transform: `translateY(${virtual.start - margin}px)` };
-                if (row.band !== null) {
-                  return (
-                    <div key={virtual.key} className="absolute inset-x-0 top-0" style={style}>
-                      <BandView
-                        band={row.band}
-                        items={laid.current.get(row.month)?.byId ?? new Map()}
-                        days={laid.current.get(row.month)?.days ?? new Map()}
-                        slug={slug}
-                        tabStop={row.band.cells.some((cell) => cell.id === tabStop) ? tabStop : undefined}
-                        selectable={writer}
-                        onPick={onPick}
-                      />
-                    </div>
-                  );
-                }
-                const error = failed.get(row.month);
-                return error === undefined ? (
-                  <div
-                    key={virtual.key}
-                    aria-busy="true"
-                    className="absolute inset-x-0 top-0 animate-pulse bg-tile motion-reduce:animate-none"
-                    style={style}
-                  />
-                ) : (
-                  <div key={virtual.key} className="absolute inset-x-0 top-0 overflow-hidden" style={style}>
-                    <div className="flex flex-col items-start gap-4 p-4">
-                      <ErrorText error={error.error} />
-                      <Button onClick={() => void error.refetch()}>{t("common.tryAgain")}</Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            <Rows
+              rows={rows}
+              margin={margin}
+              laid={laid}
+              slug={slug}
+              writer={writer}
+              roving={roving}
+              failed={failed}
+              onPick={onPick}
+              setElement={setElement}
+              onDrawn={focusWaiting}
+            />
             {slots.length >= 2 ? (
               <Scrubber
                 slots={slots}
+                rows={rows}
                 total={slots.at(-1)!.top + slots.at(-1)!.height}
                 listTop={margin}
                 onGo={(month) => goToMonth(month)}
