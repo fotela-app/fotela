@@ -37,7 +37,9 @@ const byteFormats = [
   new Intl.NumberFormat(language, { style: "unit", unit: "kilobyte", unitDisplay: "short", maximumFractionDigits: 1 }),
   new Intl.NumberFormat(language, { style: "unit", unit: "megabyte", unitDisplay: "short", maximumFractionDigits: 1 }),
   new Intl.NumberFormat(language, { style: "unit", unit: "gigabyte", unitDisplay: "short", maximumFractionDigits: 1 }),
+  new Intl.NumberFormat(language, { style: "unit", unit: "terabyte", unitDisplay: "short", maximumFractionDigits: 1 }),
 ];
+const percentFormat = new Intl.NumberFormat(language, { style: "percent", maximumFractionDigits: 1 });
 
 /** The objects the formatters use, so a test can see that they write in UTC. */
 export const formatObjects = { monthFormat, momentFormat, dayFormat, timeFormat, instantFormat, dayHeadingFormat, dayHeadingYearFormat } as const;
@@ -106,14 +108,29 @@ export function formatDuration(ms: number): string {
     : `${digitsFormat.format(Math.floor(s / 60))}:${paddedFormat.format(rest)}`;
 }
 
-export function formatBytes(n: number): string {
+function scaled(n: number, step: number): string {
   let value = Number.isFinite(n) ? Math.max(0, n) : 0;
   let unit = 0;
-  while (value >= 1000 && unit < byteFormats.length - 1) {
-    value /= 1000;
+  while (value >= step && unit < byteFormats.length - 1) {
+    value /= step;
     unit += 1;
   }
   return byteFormats[unit]!.format(value);
+}
+
+/** A size on disk, in steps of 1000, as disks are sold and file managers show them. */
+export function formatBytes(n: number): string {
+  return scaled(n, 1000);
+}
+
+/** A size in memory, in steps of 1024, as memory is sold and systems show it: 16 GiB is "16 GB". */
+export function formatMemory(n: number): string {
+  return scaled(n, 1024);
+}
+
+/** A share given in percent: 3.5 is "3.5%". */
+export function formatPercent(percent: number): string {
+  return percentFormat.format(Number.isFinite(percent) ? percent / 100 : 0);
 }
 
 export function formatOffset(minutes: number): string {

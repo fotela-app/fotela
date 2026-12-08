@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  formatBytes, formatDay, formatDuration, formatInstant, formatMoment, formatMonth, formatNumber, formatObjects,
+  formatBytes, formatDay, formatMemory, formatPercent, formatDuration, formatInstant, formatMoment, formatMonth, formatNumber, formatObjects,
   formatOffset, formatTime, language, t, wallClock,
 } from "./index";
 import { catalogue as english } from "./en/index";
@@ -89,13 +89,17 @@ describe("number formatters", () => {
     expect(formatDuration(59 * 60000 + 59000)).toBe("59:59");
     expect(formatDuration(3723000)).toBe("1:02:03");
   });
-  it("writes sizes in units of 1000 with at most one decimal", () => {
+  it("writes sizes on disk in units of 1000 and memory in units of 1024, with at most one decimal, and shares in percent", () => {
     expect(formatBytes(0)).toBe("0 bytes");
     expect(formatBytes(999)).toBe("999 bytes");
     expect(formatBytes(1500)).toBe("1.5 kB");
     expect(formatBytes(2_340_000)).toBe("2.3 MB");
     expect(formatBytes(5_000_000_000)).toBe("5 GB");
-    expect(formatBytes(5_000_000_000_000)).toBe("5,000 GB");
+    expect(formatBytes(5_000_000_000_000)).toBe("5 TB");
+    expect(formatBytes(5_000_000_000_000_000)).toBe("5,000 TB");
+    expect(formatMemory(16 * 1024 ** 3)).toBe("16 GB");
+    expect(formatMemory(1536)).toBe("1.5 kB");
+    expect(formatPercent(3.5)).toBe("3.5%");
   });
   it("writes zone offsets with a plain minus sign", () => {
     expect(formatOffset(0)).toBe("UTC");

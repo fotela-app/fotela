@@ -411,11 +411,15 @@ export function useSetFaces() {
 
 // ---- the administrator's console ----------------------------------------------
 
-/** What `serve` holds about itself, its listening and its libraries' counts. Only an administrator asks. */
-export function useServerState({ enabled = true }: Options = {}) {
+/**
+ * What `serve` holds about itself, its listening, the computer's resources and its libraries' counts. Only an
+ * administrator asks; `every` reads it again that many milliseconds apart.
+ */
+export function useServerState({ enabled = true, every }: Options & { every?: number } = {}) {
   return useQuery({
     queryKey: ["admin", "server"],
     enabled,
+    refetchInterval: every ?? false,
     queryFn: () => getJson("/api/admin/server", serverState),
   });
 }
