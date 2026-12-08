@@ -458,7 +458,7 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
               const own = Array.from(document.querySelectorAll<HTMLElement>("h2[data-day]")).map((one) => ({
                 text: one.textContent ?? "",
                 top: one.getBoundingClientRect().top,
-                hidden: getComputedStyle(one).visibility === "hidden",
+                hidden: getComputedStyle(one).clipPath !== "none",
               }));
               return {
                 bar,
@@ -488,7 +488,15 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
             if (wrong !== undefined) throw new Error(`the heading of ${wrong.text} is ${wrong.hidden ? "not " : ""}drawn at ${wrong.top}, the kept are ${now.pinned.text.join(", ")}`);
             const shown = now.own.find((one) => one.hidden && one.top > now.bar + 1);
             if (shown !== undefined) throw new Error(`the heading of ${shown.text} is not drawn at ${shown.top}, below the bar at ${now.bar}`);
-            if (now.own.some((one) => one.hidden)) hiddenSeen++;
+            if (now.own.some((one) => one.hidden)) {
+              hiddenSeen++;
+              // Not drawn, it is still the heading a screen reader finds; the copy at the top is hidden from them.
+              for (const text of now.pinned.text) {
+                // Its name begins with its check's.
+                const found = await page.getByRole("heading", { level: 2, name: text }).evaluateAll((all, day) => all.filter((one) => one.textContent === day).length, text);
+                if (found !== 1) throw new Error(`${found} headings named ${text} are found by role while the day is kept at the top`);
+              }
+            }
             // The label is shown, and names a day the kept heading names.
             if (now.label === null || now.label.opacity < 0.99) throw new Error(`the scrubber's label is ${JSON.stringify(now.label)} while the page moves`);
             const named = days(now.label.text);

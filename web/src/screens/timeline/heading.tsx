@@ -73,6 +73,8 @@ function set(which: "pointed" | "focused", key: string | null) {
   else focused = key;
   for (const listener of listeners) listener();
 }
+/** Drawn nowhere, and still in the accessibility tree: a clip is not transitioned, so it goes and comes back at once. */
+export const CLIPPED = "[clip-path:inset(0_0_100%_0)]";
 /** The days whose headings are drawn at the top of the window instead of over their first row; none, to stop. */
 export function keepHeadings(keys: readonly string[]): void {
   if (keys.length === kept.size && keys.every((key) => kept.has(key))) return;
@@ -108,7 +110,9 @@ export const HEADING_STRIP_LOOK = `pointer-events-none absolute flex items-cente
  * The heading over the first row of its day: a dark strip fading into the photos, the check (if any), the text.
  * Where there is a pointer that can hover, it is shown only while the pointer is over the day (or the day holds the
  * focus); on touch there is none, and it is always shown. While it is kept at the top of the window (`keepHeadings`),
- * it is not drawn here, at once: the two would be seen one over the other as it goes under the bar.
+ * it is not drawn here, at once both ways: the two would be seen one over the other as it goes under the bar. It is
+ * clipped away rather than made invisible, so that it stays the heading a screen reader finds (the copy is hidden from
+ * them), and a clipped heading takes no clicks from the copy's check.
  */
 export function DayHeading({ heading, check, children }: { heading: Heading; check?: ReactNode; children: ReactNode }) {
   const shown = useSyncExternalStore(subscribe, () => pointed === heading.key || focused === heading.key);
@@ -116,7 +120,7 @@ export function DayHeading({ heading, check, children }: { heading: Heading; che
   return (
     <h2
       data-day={heading.key}
-      className={`${HEADING_STRIP_LOOK} z-10 transition-opacity motion-reduce:transition-none ${shown ? "" : "[@media(hover:hover)]:opacity-0"}${elsewhere ? " invisible" : ""}`}
+      className={`${HEADING_STRIP_LOOK} z-10 transition-opacity motion-reduce:transition-none ${shown ? "" : "[@media(hover:hover)]:opacity-0"}${elsewhere ? ` ${CLIPPED}` : ""}`}
       style={{ left: heading.x, top: heading.y, width: heading.width, height: HEADING_STRIP }}
     >
       {check ?? <span className="w-2 shrink-0" />}

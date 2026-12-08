@@ -6,6 +6,7 @@ import { createQueryClient } from "../../api/queries";
 import { formatDayHeading, t } from "../../i18n";
 import { selection } from "../../organise/selection";
 import { Dated } from "./Dated";
+import { CLIPPED } from "./heading";
 import { parsePlace } from "./place";
 
 type Entry = { id: string; captured: string; aspect?: number };
@@ -292,8 +293,8 @@ describe("the heading kept at the top", () => {
     expect(pinned()!.style.transform).toBe("translateY(0px)");
     // Its own heading, going under the bar, is not drawn meanwhile: the two would be seen one over the other.
     const own = (text: string) => screen.getAllByRole("heading", { level: 2 }).find((one) => one.textContent === text)!;
-    expect(own(december).className).toContain("invisible");
-    expect(own(november).className).not.toContain("invisible");
+    expect(own(december).className).toContain(CLIPPED);
+    expect(own(november).className).not.toContain(CLIPPED);
     // At 164, November's heading is 23 px below the line: December's, 44 px high, has gone 21 px up.
     act(() => moveTo(100));
     await waitFor(() => expect(pinned()!.style.transform).toBe("translateY(-21px)"));
@@ -304,7 +305,7 @@ describe("the heading kept at the top", () => {
     expect(pinned()!.style.transform).toBe("translateY(0px)");
     act(() => moveTo(0));
     await waitFor(() => expect(pinned()).toBeNull());
-    expect(own(december).className).not.toContain("invisible");
+    expect(own(december).className).not.toContain(CLIPPED);
   });
 
   it("selects every photo of its day with its check, and is not a second heading or button for a screen reader", async () => {

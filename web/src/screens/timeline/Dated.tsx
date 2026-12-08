@@ -205,7 +205,8 @@ const Pinned = memo(function Pinned({
     setKey(now);
     // Only the headings drawn now are pushed: a new day's push is written once it is drawn, not onto the day before.
     if (pinned !== null && strip.current !== null && strip.current.dataset["pinned"] === now) {
-      strip.current.style.transform = `translateY(${Math.min(0, pinned.next - line - HEADING_STRIP)}px)`;
+      const push = `translateY(${Math.min(0, pinned.next - line - HEADING_STRIP)}px)`;
+      if (strip.current.style.transform !== push) strip.current.style.transform = push;
     }
   }, []);
   useLayoutEffect(() => {
