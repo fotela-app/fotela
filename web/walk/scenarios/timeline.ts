@@ -496,9 +496,14 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
             checked++;
           }
           // A second after the page stops, the label is gone; the heading stays.
-          await sleep(1600);
-          const still = await look();
-          if (still.label === null || still.label.opacity > 0.01) throw new Error(`the scrubber's label is ${JSON.stringify(still.label)} 1.6 s after the page stopped`);
+          const stopped = performance.now();
+          const still = await until("the scrubber's label to fade once the page stopped", async () => {
+            const now = await look();
+            return now.label !== null && now.label.opacity <= 0.01 ? now : undefined;
+          }, 5000);
+          const faded = performance.now() - stopped;
+          // It stays a second after the last scroll, which was some 150 ms before `stopped`, and then fades in 300 ms.
+          if (faded < 700) throw new Error(`the scrubber's label faded ${Math.round(faded)} ms after the page stopped, before a second`);
           if (still.pinned === null) throw new Error("the heading kept at the top went when the page stopped");
           // Its check selects the day without moving the page.
           const check = page.locator("[data-pinned] button").first();
@@ -509,7 +514,7 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           const after = await page.evaluate(() => ({ y: window.scrollY, top: document.querySelector("[data-asset]")?.getBoundingClientRect().top ?? null }));
           if (after.y !== before.y || after.top !== before.top) throw new Error(`selecting the day kept at the top moved the page: ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
           if (hiddenSeen === 0) throw new NotTested(`at none of ${checked} places was the kept day's own heading in the document`);
-          report.note(`where the page is: ${checked} places while scrolling (${hiddenSeen} with the kept day's own heading in the document, not drawn), the label "${still.label.text}" faded a second after, the kept day "${still.pinned.text.join(", ")}" selected in place`);
+          report.note(`where the page is: ${checked} places while scrolling (${hiddenSeen} with the kept day's own heading in the document, not drawn), the label "${still.label?.text}" faded ${Math.round(faded)} ms after the last check, the kept day "${still.pinned.text.join(", ")}" selected in place`);
           clean(page);
         },
       ],

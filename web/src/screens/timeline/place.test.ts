@@ -211,6 +211,17 @@ describe("what is at the top of the window", () => {
     expect(dateAt(rows, 5000)).toBe("2024-02");
     expect(dateAt([], 0)).toBeNull();
   });
+
+  it("keeps every heading of short days sharing a row, and names the newest of them", () => {
+    // The 9th and the 8th share the first row of March, one row each; the 7th from 140.
+    const shared = band("2024-03-09/0", 0, ["a", "b"], true);
+    shared.headings.push({ key: "2024-03-08/0", label: "8", x: 400, y: 40, width: 100, labelWidth: 0 });
+    const days = new Map([["2024-03", [shared, band("2024-03-07/0", 140, ["c"], true)]]]);
+    const both = rowsOf(slotsOf([{ month: "2024-03", height: 280, applied: true }]), (month) => days.get(month));
+    expect(pinnedAt(both, 60)).toEqual({ index: 0, next: 180 });
+    expect(dateAt(both, 60)).toBe("2024-03-09");
+    expect(dateAt(both, 200)).toBe("2024-03-07");
+  });
 });
 
 describe("idleness and the address", () => {

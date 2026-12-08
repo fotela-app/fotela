@@ -141,7 +141,8 @@ const headingTop = (row: Row): number | null => {
 /**
  * The headings to keep at `line`, the top of the window in the list's coordinates: those of the band where the day
  * (or the short days sharing a row) whose photos are at the line begins, as that band's index in `rows`, and where
- * the next heading starts, which pushes them up as it comes. Null where no day is: above the first heading, or in a
+ * the next heading starts, which pushes them up as it comes. Days share a row only when each fits in it
+ * (`layoutDays`), so none of them goes on below it: the line in a later row is always in a day of its own. Null where no day is: above the first heading, or in a
  * month not laid out. A month not laid out pushes too, from its start.
  */
 export function pinnedAt(rows: readonly Row[], line: number): { index: number; next: number } | null {
