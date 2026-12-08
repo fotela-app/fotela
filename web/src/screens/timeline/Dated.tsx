@@ -21,6 +21,7 @@ import {
   idleTracker,
   monthToShow,
   parsePlace,
+  pinnedAt,
   placeAt,
   rowsOf,
   slotsOf,
@@ -34,7 +35,7 @@ import {
 } from "./place";
 import { idsAcross, monthsBetween } from "./monthRange";
 import { Scrubber } from "./Scrubber";
-import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "./heading";
+import { checkPlace, DayHeading, dayHover, dayKeyOf, HEADING_STRIP, HEADING_STRIP_LOOK, keepHeadings, measureLabel } from "./heading";
 import { Skeleton, Tile } from "./Tile";
 
 /** The room a phone's tabs take at the bottom of the window. */
@@ -99,10 +100,11 @@ function DayCheck({ ids, items, label }: { ids: readonly string[]; items: Readon
       tabIndex={-1}
       aria-pressed={all}
       aria-label={t(all ? "timeline.unselectDay" : "timeline.selectDay", { day: label })}
-      onClick={(event) => {
-        // The keys of the grid answer the tile focused, which a click here would otherwise leave: the day's first, in this band.
-        const band = event.currentTarget.parentElement?.parentElement;
-        const first = Array.from(band?.querySelectorAll<HTMLElement>("[data-asset]") ?? []).find((one) => one.dataset["asset"] === ids[0]);
+      onClick={() => {
+        // The keys of the grid answer the tile focused, which a click here would otherwise leave: the day's first that
+        // is in the document (the heading kept at the top may be far below the day's first band).
+        const day = new Set(ids);
+        const first = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).find((one) => day.has(one.dataset["asset"] ?? ""));
         first?.focus({ preventScroll: true });
         if (all) selection.unselect(ids);
         else selection.select(ids, ids.flatMap((id) => items.get(id) ?? []));
@@ -173,6 +175,84 @@ const BandView = memo(function BandView({
   );
 });
 
+/**
+ * The heading of the day at the top of the window, kept there under the top bar while its photos pass, and pushed up
+ * by the next day's heading as that one comes (`pinnedAt`). It is drawn as the day's own heading is, with its check
+ * for a writer, so that when the day's heading reaches the bar it carries on in the same place; on a screen that can
+ * hover it stays shown when the others do not. Where it is comes from the layout, read once a frame while the page
+ * scrolls: only a new day draws it again; the push moves it without React. Screen readers have the day's own heading.
+ */
+const Pinned = memo(function Pinned({
+  rows,
+  margin,
+  laid,
+  writer,
+}: {
+  rows: readonly Row[];
+  margin: number;
+  laid: ReadonlyMap<string, Laid>;
+  writer: boolean;
+}) {
+  // The key of the band whose headings are kept.
+  const [key, setKey] = useState<string | null>(null);
+  const strip = useRef<HTMLDivElement | null>(null);
+  const latest = useRef({ rows, margin });
+  const read = useCallback(() => {
+    const { rows, margin } = latest.current;
+    const line = window.scrollY - margin + BAR;
+    const pinned = window.scrollY <= 0 ? null : pinnedAt(rows, line);
+    const now = pinned === null ? null : rows[pinned.index]!.key;
+    setKey(now);
+    // Only the headings drawn now are pushed: a new day's push is written once it is drawn, not onto the day before.
+    if (pinned !== null && strip.current !== null && strip.current.dataset["pinned"] === now) {
+      strip.current.style.transform = `translateY(${Math.min(0, pinned.next - line - HEADING_STRIP)}px)`;
+    }
+  }, []);
+  useLayoutEffect(() => {
+    latest.current = { rows, margin };
+    read();
+  }, [rows, margin, read]);
+
+  const row = key === null ? undefined : rows.find((one) => one.key === key);
+  const month = row === undefined ? undefined : laid.get(row.month);
+  const headings = month === undefined ? [] : (row?.band?.headings ?? []);
+  // The days kept here, whose own headings are not drawn meanwhile.
+  const days = headings.map((heading) => heading.key).join(" ");
+  // Once a new day is drawn: its push, in the same frame, and its own heading gone.
+  useLayoutEffect(read, [key, read]);
+  useLayoutEffect(() => keepHeadings(days === "" ? [] : days.split(" ")), [days]);
+  useLayoutEffect(() => () => keepHeadings([]), []);
+  useEffect(() => {
+    let frame: number | null = null;
+    const onScroll = () => {
+      frame ??= requestAnimationFrame(() => {
+        frame = null;
+        read();
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+  }, [read]);
+
+  return (
+    <div aria-hidden="true" className="pointer-events-none sticky top-16 z-10 h-0">
+      {month === undefined || headings.length === 0 ? null : (
+        <div ref={strip} data-pinned={key} className="relative">
+          {headings.map((heading) => (
+            <div key={heading.key} className={HEADING_STRIP_LOOK} style={{ left: heading.x, top: 0, width: heading.width, height: HEADING_STRIP }}>
+              {writer ? <DayCheck ids={month.days.get(heading.key) ?? []} items={month.byId} label={heading.label} /> : <span className="w-2 shrink-0" />}
+              {heading.label}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
 /** A month that could not be read: why, and reading it again. */
 type Failed = { error: unknown; refetch: () => unknown };
 
@@ -227,6 +307,7 @@ function Rows({
 
   return (
     <div ref={setElement} className="relative" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
+      <Pinned rows={rows} margin={margin} laid={laid} writer={writer} />
       {virtuals.map((virtual) => {
         const row = rows[virtual.index];
         if (row === undefined) return null;
@@ -865,6 +946,7 @@ export function Dated({ slug }: { slug: string }) {
             {slots.length >= 2 ? (
               <Scrubber
                 slots={slots}
+                rows={rows}
                 total={slots.at(-1)!.top + slots.at(-1)!.height}
                 listTop={margin}
                 onGo={(month) => goToMonth(month)}

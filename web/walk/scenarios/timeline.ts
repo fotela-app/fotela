@@ -440,6 +440,80 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
         },
       ],
       [
+        "Where the page is, while it scrolls",
+        async () => {
+          const page = await open("where the page is");
+          await page.goto(`${server.url}/photos/${SLUG}`);
+          await page.locator(TILES).first().waitFor();
+          await settle(page);
+          const grid = await page.locator(TILES).first().boundingBox();
+          if (grid === null) throw new Error("the first tile has no box");
+          await page.mouse.move(grid.x + 20, grid.y + 20);
+          // What the scrubber's label, the heading kept at the top and the days' own headings show.
+          const look = () =>
+            page.evaluate(() => {
+              const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+              const pinned = document.querySelector<HTMLElement>("[data-pinned]");
+              const label = document.querySelector('[role="slider"]')?.querySelector<HTMLElement>(":scope > span:last-child") ?? null;
+              const own = Array.from(document.querySelectorAll<HTMLElement>("h2[data-day]")).map((one) => ({
+                text: one.textContent ?? "",
+                top: one.getBoundingClientRect().top,
+                hidden: getComputedStyle(one).visibility === "hidden",
+              }));
+              return {
+                bar,
+                y: window.scrollY,
+                pinned: pinned === null ? null : { text: Array.from(pinned.children).map((one) => one.textContent ?? ""), top: pinned.getBoundingClientRect().top },
+                label: label === null ? null : { text: label.textContent ?? "", opacity: Number(getComputedStyle(label).opacity) },
+                own,
+              };
+            });
+          const days = (text: string): string[] => [...(text.match(/\b\d{1,2}\b/g) ?? [])];
+          let checked = 0;
+          let hiddenSeen = 0;
+          for (let leg = 0; leg < 6; leg++) {
+            for (let step = 0; step < 8; step++) {
+              await page.mouse.wheel(0, 90 + leg * 40);
+              await sleep(30);
+            }
+            await sleep(150);
+            const now = await look();
+            if (now.pinned === null) throw new Error(`no heading is kept at the top at ${now.y}`);
+            // Held under the bar, or pushed up by the next day's heading, never lower.
+            if (now.pinned.top > now.bar + 0.5 || now.pinned.top < now.bar - 45) throw new Error(`the heading kept at the top is at ${now.pinned.top}, the bar ends at ${now.bar}`);
+            // The day's own heading (in the document unless its day began many rows up) is not drawn meanwhile, and only
+            // that: a heading in view below the bar is drawn.
+            const kept = new Set(now.pinned.text);
+            const wrong = now.own.find((one) => one.hidden !== kept.has(one.text));
+            if (wrong !== undefined) throw new Error(`the heading of ${wrong.text} is ${wrong.hidden ? "not " : ""}drawn at ${wrong.top}, the kept are ${now.pinned.text.join(", ")}`);
+            const shown = now.own.find((one) => one.hidden && one.top > now.bar + 1);
+            if (shown !== undefined) throw new Error(`the heading of ${shown.text} is not drawn at ${shown.top}, below the bar at ${now.bar}`);
+            if (now.own.some((one) => one.hidden)) hiddenSeen++;
+            // The label is shown, and names a day the kept heading names.
+            if (now.label === null || now.label.opacity < 0.99) throw new Error(`the scrubber's label is ${JSON.stringify(now.label)} while the page moves`);
+            const named = days(now.label.text);
+            if (!now.pinned.text.some((text) => days(text).some((day) => named.includes(day)))) throw new Error(`the label says ${now.label.text}, the heading kept says ${now.pinned.text.join(", ")}`);
+            checked++;
+          }
+          // A second after the page stops, the label is gone; the heading stays.
+          await sleep(1600);
+          const still = await look();
+          if (still.label === null || still.label.opacity > 0.01) throw new Error(`the scrubber's label is ${JSON.stringify(still.label)} 1.6 s after the page stopped`);
+          if (still.pinned === null) throw new Error("the heading kept at the top went when the page stopped");
+          // Its check selects the day without moving the page.
+          const check = page.locator("[data-pinned] button").first();
+          const before = await page.evaluate(() => ({ y: window.scrollY, top: document.querySelector("[data-asset]")?.getBoundingClientRect().top ?? null }));
+          await check.click();
+          await until("the day's check to be pressed", async () => ((await check.getAttribute("aria-pressed")) === "true" ? true : undefined));
+          await sleep(300);
+          const after = await page.evaluate(() => ({ y: window.scrollY, top: document.querySelector("[data-asset]")?.getBoundingClientRect().top ?? null }));
+          if (after.y !== before.y || after.top !== before.top) throw new Error(`selecting the day kept at the top moved the page: ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
+          if (hiddenSeen === 0) throw new NotTested(`at none of ${checked} places was the kept day's own heading in the document`);
+          report.note(`where the page is: ${checked} places while scrolling (${hiddenSeen} with the kept day's own heading in the document, not drawn), the label "${still.label.text}" faded a second after, the kept day "${still.pinned.text.join(", ")}" selected in place`);
+          clean(page);
+        },
+      ],
+      [
         "375 px with touch",
         async () => {
           const page = await open("phone", PHONE);

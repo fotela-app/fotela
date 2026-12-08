@@ -274,3 +274,51 @@ describe("selecting in the dated timeline", () => {
     await waitFor(() => expect(document.activeElement?.getAttribute("data-asset")).toBe("m202411n1"));
   });
 });
+
+describe("the heading kept at the top", () => {
+  // Three months of four photos on their 1st, at 1000 px: one band each, 175 px high (12 above the heading's row,
+  // 160 of photos, 3 below), December from 0, November from 175, October from 350; each heading 12 px into its band.
+  const pinned = () => document.querySelector<HTMLElement>("[data-pinned]");
+  const december = formatDayHeading("2024-12-01T23:00:00", true)!;
+  const november = formatDayHeading("2024-11-01T23:00:00", false)!;
+
+  it("holds the day at the top under the bar while its photos pass, is pushed up by the next day's heading, and is not there at the very top", async () => {
+    start();
+    await waitFor(() => expect(tiles()).toHaveLength(12));
+    expect(pinned()).toBeNull();
+    // The line under the bar at 50 + 64 = 114: December's photos, its heading up at 12, November's at 187.
+    act(() => moveTo(50));
+    await waitFor(() => expect(pinned()?.textContent).toBe(december));
+    expect(pinned()!.style.transform).toBe("translateY(0px)");
+    // Its own heading, going under the bar, is not drawn meanwhile: the two would be seen one over the other.
+    const own = (text: string) => screen.getAllByRole("heading", { level: 2 }).find((one) => one.textContent === text)!;
+    expect(own(december).className).toContain("invisible");
+    expect(own(november).className).not.toContain("invisible");
+    // At 164, November's heading is 23 px below the line: December's, 44 px high, has gone 21 px up.
+    act(() => moveTo(100));
+    await waitFor(() => expect(pinned()!.style.transform).toBe("translateY(-21px)"));
+    expect(pinned()!.textContent).toBe(december);
+    // Once November's heading reaches the line, it is the one held, where it is.
+    act(() => moveTo(130));
+    await waitFor(() => expect(pinned()?.textContent).toBe(november));
+    expect(pinned()!.style.transform).toBe("translateY(0px)");
+    act(() => moveTo(0));
+    await waitFor(() => expect(pinned()).toBeNull());
+    expect(own(december).className).not.toContain("invisible");
+  });
+
+  it("selects every photo of its day with its check, and is not a second heading or button for a screen reader", async () => {
+    selection.setScope({ key: "photos:family", slug: "family", writer: true });
+    start();
+    await waitFor(() => expect(tiles()).toHaveLength(12));
+    act(() => moveTo(130));
+    await waitFor(() => expect(pinned()?.textContent).toBe(november));
+    expect(pinned()!.closest("[aria-hidden='true']")).not.toBeNull();
+    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(3);
+    expect(screen.getAllByRole("button", { name: /^Select / }).filter((one) => one.closest("[data-pinned]") !== null)).toEqual([]);
+    fireEvent.click(pinned()!.querySelector("button")!);
+    expect(selection.ids().sort()).toEqual(["m202411n0", "m202411n1", "m202411n2", "m202411n3"]);
+    // The keys answer the day's first photo.
+    expect(document.activeElement?.getAttribute("data-asset")).toBe("m202411n0");
+  });
+});
