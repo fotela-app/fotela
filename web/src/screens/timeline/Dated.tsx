@@ -272,6 +272,7 @@ function Rows({
   failed,
   onPick,
   setElement,
+  onDrawn,
 }: {
   rows: readonly Row[];
   margin: number;
@@ -283,6 +284,8 @@ function Rows({
   failed: ReadonlyMap<string, Failed>;
   onPick: (id: string, how: { shift: boolean }) => void;
   setElement: (element: HTMLDivElement | null) => void;
+  /** After each drawing of the rows: a tile waited for may be in the document now. */
+  onDrawn: () => void;
 }) {
   const getItemKey = useCallback((index: number) => rows[index]?.key ?? index, [rows]);
   const estimateSize = useCallback((index: number) => rows[index]?.size ?? 0, [rows]);
@@ -305,6 +308,9 @@ function Rows({
         ? stop.current
         : rows[first?.index ?? -1]?.band?.cells[0]?.id;
   stop.current = tabStop;
+
+  // Every drawing: these rows are drawn again without the timeline, so it would not see the tile arrive.
+  useEffect(onDrawn);
 
   return (
     <div ref={setElement} className="relative" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
@@ -708,15 +714,18 @@ export function Dated({ slug }: { slug: string }) {
     if (month !== undefined) goToMonth(month, id);
   }, [open, client, slug, goToMonth]);
 
-  // The focus goes to that tile once it is in the document and the jump has landed.
-  useEffect(() => {
+  // The focus goes to that tile once it is in the document and the jump has landed: looked for after every drawing
+  // of the timeline and of its rows, which are drawn again on their own while the page scrolls.
+  const focusWaiting = useCallback(() => {
     const id = focusing.current;
+    const { element } = now.current;
     if (id === null || target.current !== null || element === null) return;
     const tile = Array.from(element.querySelectorAll<HTMLElement>("[data-asset]")).find((one) => one.dataset["asset"] === id);
     if (tile === undefined) return;
     focusing.current = null;
     tile.focus({ preventScroll: true });
-  });
+  }, []);
+  useEffect(focusWaiting);
 
   // What a range across months is doing: reading the months it needs, or why it could not.
   const [ranging, setRanging] = useState<{ error?: unknown } | null>(null);
@@ -943,6 +952,7 @@ export function Dated({ slug }: { slug: string }) {
               failed={failed}
               onPick={onPick}
               setElement={setElement}
+              onDrawn={focusWaiting}
             />
             {slots.length >= 2 ? (
               <Scrubber
