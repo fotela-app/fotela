@@ -137,3 +137,24 @@ fn stores_can_be_shared_between_threads() {
     fn needs<T: Send + Sync>() {}
     needs::<Stores>();
 }
+
+#[test]
+fn derived_bytes_counts_every_cache_entry_of_every_library_and_kind_and_nothing_of_the_truth() {
+    use fotela_protocol::ContentHash;
+    use fotela_store::DerivedStore;
+    let data = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let mut stores = Stores::open_in(data.path(), cache.path(), Durability::Skip).unwrap();
+    assert_eq!(stores.derived_bytes(), 0, "no derived/ folder yet");
+    let (family, trips) = (doc(1, "family", None), doc(3, "trips", None));
+    stores.create_library(&family).unwrap();
+    stores.create_library(&trips).unwrap();
+    let (one, two) = (ContentHash::from_bytes(&[1; 32]), ContentHash::from_bytes(&[2; 32]));
+    stores.put_derived(&family.library_id, "thumb-256", &one, &[0; 1000]).unwrap();
+    stores.put_derived(&family.library_id, "faces-1", &one, &[0; 300]).unwrap();
+    stores.put_derived(&trips.library_id, "thumb-256", &two, &[0; 20]).unwrap();
+    write(data.path(), "originals/family/2024/01/a.jpg", &[0; 5000]);
+    assert_eq!(stores.derived_bytes(), 1320);
+    stores.remove_derived(&family.library_id, &one).unwrap();
+    assert_eq!(stores.derived_bytes(), 20);
+}

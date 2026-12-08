@@ -1108,6 +1108,7 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /assets/{file} nothing from page body empty",
         "GET /favicon.ico nothing from page body empty",
         "GET /api/v1/session nothing from page body empty",
+        "GET /api/v1/server administrator from page body empty",
         "POST /api/v1/session nothing from page body json",
         "POST /api/setup nothing from page body json",
         "DELETE /api/v1/session session from page body json",

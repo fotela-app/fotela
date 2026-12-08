@@ -1,7 +1,7 @@
 ---
 title: Dependencies
 status: current
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-08
 applies_to: [Cargo.toml, deny.toml]
 ---
 
@@ -36,7 +36,8 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | Password hashing (Argon2id), see §27 | `argon2` | core | MIT OR Apache-2.0 |
 | Random numbers for salts, tokens and upload ids | `getrandom` | core, `fotela` | MIT OR Apache-2.0 |
 | File-system notifications for watched folders, kept below 9, see §26 | `notify` | core | CC0-1.0 |
-| The kind of file system (`statfs`), lock errors, the host name; Unix only, see §29 | `rustix` | store | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| The kind of file system (`statfs`), lock errors, the host name, see §29; the size of the data directory's file system (`statvfs`), see [serve](../architecture/serve.md); Unix only | `rustix` | store, `fotela` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| The machine's memory and load, and the server's CPU time and resident memory (`system` only; `disk` too on Windows, for the data directory's disk), see [serve](../architecture/serve.md) | `sysinfo` 0.38 | `fotela` | MIT |
 | DNG development, see §18 | `rawler` | `fotela-raw` only | LGPL-2.1 |
 | Running the face models (pure Rust, CPU only, one thread; pinned to 0.23.11), see [faces](../architecture/faces.md) | `tract-onnx` | `fotela-faces` only | MIT OR Apache-2.0 |
 

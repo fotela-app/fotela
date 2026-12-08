@@ -1203,3 +1203,34 @@ fn a_jpeg_or_a_video_has_no_copy() {
     assert_eq!(v.jpeg_copy("no-such-asset").unwrap(), None);
     assert!(sb.data().join("derived").read_dir().map_or(true, |mut d| d.next().is_none()));
 }
+
+#[test]
+fn cache_bytes_are_the_files_of_the_index_and_of_derived_as_they_are_on_disk() {
+    let sb = library();
+    let v = viewer(&sb);
+    let size = |rel: &str| fs::metadata(sb.data().join(rel)).map_or(0, |m| m.len());
+    let on_disk = |folder: &str| -> u64 {
+        list(&sb.data().join(folder))
+            .iter()
+            .map(|rel| size(&format!("{folder}/{rel}")))
+            .sum()
+    };
+    let index = ["db/index.db", "db/index.db-wal", "db/index.db-shm"]
+        .map(size)
+        .iter()
+        .sum::<u64>();
+    assert!(size("db/index.db") > 0);
+    assert_eq!(
+        v.cache_bytes(),
+        fotela_core::CacheBytes { index, derived: 0 },
+        "nothing made yet"
+    );
+
+    let items = v.timeline("family", false, None, 100).unwrap().items;
+    for item in &items[..3] {
+        v.thumbnail(&item.id, ThumbSize::Tile).unwrap();
+    }
+    let made = v.cache_bytes();
+    assert!(made.derived > 0);
+    assert_eq!(made.derived, on_disk("derived"));
+}

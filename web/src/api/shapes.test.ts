@@ -93,8 +93,15 @@ describe("the console's shapes", () => {
       version: "0.0.1", data_dir: "/d", mode: "plain", lock: "flock", listen: setting, origins: { value: [], from: "default" },
       trust_proxy: { value: [], from: "default" }, login: "accounts", helpers: { heif: null, raw: "fotela-raw (included)", video: null, backup: null },
       empty_trash: false, recovery: [], libraries: [{ slug: "s", library_id: "L", name: "n", assets: 1, trashed: 0, blobs: 1, bytes: 9, albums: 0, journal_seq: 3 }],
+      uptime_seconds: 5,
+      resources: {
+        cpu_cores: 4, load_average: null, process_cpu_percent: null, memory_total: 8, memory_available: 2, process_memory: 1,
+        disk_total: 100, disk_available: 40, originals_bytes: 9, thumbnails_bytes: null, index_bytes: null,
+      },
     };
     expect(mismatch(serverState, state)).toBeNull();
+    expect(mismatch(serverState, { ...state, resources: { ...state.resources, load_average: [1.5, 1, 0.25], process_cpu_percent: 3.5 } })).toBeNull();
+    expect(mismatch(serverState, { ...state, resources: { ...state.resources, disk_total: null } })).toBe("resources.disk_total: expected number, found null");
   });
 
   it("hold each kind of job to its own findings", () => {

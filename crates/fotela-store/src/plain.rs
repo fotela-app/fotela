@@ -129,6 +129,20 @@ impl PlainStore {
         self
     }
 
+    /// The bytes of every file under `derived/`, of every library and kind: what
+    /// the caches made from the originals take. Walks the folder without
+    /// following a symbolic link; what cannot be read, or is removed while it
+    /// is walked, is not counted. Slow on a large library: not for a request.
+    pub fn derived_bytes(&self) -> u64 {
+        walkdir::WalkDir::new(&self.derived_root)
+            .into_iter()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_type().is_file())
+            .filter_map(|entry| entry.metadata().ok())
+            .map(|meta| meta.len())
+            .sum()
+    }
+
     /// Every library described under `meta/`, sorted by slug.
     pub fn libraries(&self) -> Result<Vec<LibraryDoc>> {
         let meta = self.root.join("meta");

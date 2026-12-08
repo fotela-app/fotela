@@ -254,7 +254,8 @@ pub(crate) struct Started {
 }
 
 /// `GET /api/admin/server`: the server's state, from what `serve` holds. It
-/// opens nothing again; the counts come from the index through the viewer.
+/// opens nothing again; the counts come from the index through the viewer,
+/// `resources` and `uptime_seconds` are those of `GET /api/v1/server`.
 /// It holds no password, hash or token. `listen`, `origins` and `trust_proxy`
 /// are the setting in force at the next start; while a change waits to be
 /// kept, `pending` is that change: `{listen, origins, trust_proxy,
@@ -287,8 +288,10 @@ pub(crate) async fn server(
     let now = app.reach();
     let reach = now.pending.as_ref().map_or(&now, |pending| &pending.before);
     let proxies: Vec<String> = reach.setting.trust_proxy.iter().map(ToString::to_string).collect();
+    let resources = crate::resources::Resources::answer(&app, &libraries);
     let mut body = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "uptime_seconds": app.resources.uptime_seconds(),
         "data_dir": s.data_dir,
         "mode": s.mode,
         "lock": s.lock,
@@ -299,6 +302,7 @@ pub(crate) async fn server(
         "helpers": { "heif": heif, "raw": raw, "video": video, "backup": app.backup.tool },
         "empty_trash": s.empty_trash,
         "recovery": s.recovery,
+        "resources": resources,
         "libraries": libraries,
     });
     if let Some(pending) = &now.pending {

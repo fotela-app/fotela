@@ -36,7 +36,25 @@ export const serverState = (more: Record<string, unknown> = {}) => ({
   helpers: { heif: null, raw: "fotela-raw (included)", video: "ffmpeg (found on this computer)", backup: null },
   empty_trash: false,
   recovery: [],
+  uptime_seconds: 3 * 86_400 + 4 * 3600,
+  resources: resources(),
   libraries: [counts("family"), counts("trips")],
+  ...more,
+});
+
+/** Figures that read well: 4 cores, 16 GiB with 6 GiB free, a 1 TB disk with 400 GB free. */
+export const resources = (more: Record<string, unknown> = {}) => ({
+  cpu_cores: 4,
+  load_average: [1.25, 0.9, 0.5],
+  process_cpu_percent: 3.5,
+  memory_total: 16 * 1024 ** 3,
+  memory_available: 6 * 1024 ** 3,
+  process_memory: 180 * 1024 ** 2,
+  disk_total: 1_000_000_000_000,
+  disk_available: 400_000_000_000,
+  originals_bytes: 52_000_000_000,
+  thumbnails_bytes: 1_500_000_000,
+  index_bytes: 90_000_000,
   ...more,
 });
 

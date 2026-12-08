@@ -57,6 +57,7 @@ Verification: `fotela-core/tests/follow.rs` imports, operates, purges, merges, r
 |---|---|---|
 | `GET /api/v1` | nothing | New: the versions supported, the limit of a page, the features; it does not say the software version, the libraries or the accounts |
 | `GET /api/v1/session` | nothing | New: who is asking (session or token); with nobody logged in there is no `account` |
+| `GET /api/v1/server` | administrator | New (feature `server`): the version, the uptime, the machine's and the server's resources, and each library's counts, for an administrator's page or device; its figures are `null` while not known ([serve](serve.md), "The server's resources") |
 | `POST /api/v1/session`, `DELETE /api/v1/session` | nothing, session | Log in, log out |
 | `POST /api/v1/devices` | nothing (page or device) | Log in as a device and get a token |
 | `GET /api/v1/devices` | session | New: a device never used has no `last_used` |

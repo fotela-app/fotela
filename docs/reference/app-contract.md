@@ -1,8 +1,8 @@
 ---
 title: The app contract
 status: current
-last_reviewed: 2026-12-07
-applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
+last_reviewed: 2026-12-08
+applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 
 # The app contract
@@ -44,7 +44,7 @@ A client follows four rules:
 
 ```json
 { "versions": [1], "limits": { "timeline": 500, "changes": 500 },
-  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces"] }
+  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server"] }
 ```
 
 It does not give the software version, the libraries or the accounts. A feature word appears
@@ -53,7 +53,7 @@ the albums, tags, favourites, collections and `/batch`; `sharing` the albums sho
 library (`/api/v1/shared`, `/api/v1/people`, `/api/v1/albums/…`, and the operations
 `album.share`, `album.grant`, `album.revoke`); `archive` an album as a ZIP; `jpeg` the JPEG
 copy; `faces` people and faces (the face routes below, `person=`, the asset's `faces`, and
-`/t/{asset_id}/face`).
+`/t/{asset_id}/face`); `server` the server's resources for an administrator (below).
 
 **TLS.** `serve` does no TLS. A reverse proxy in front of it does. Use Caddy or Tailscale serve
 for phones; both forward the upload `104`. nginx turns the `104` into a final answer, so Apple's
@@ -66,7 +66,8 @@ Any other `Host` gets 403.
 **Answer conventions.**
 
 - Every JSON answer is an object.
-- A field that is not known is **absent**, never `null`.
+- A field that is not known is **absent**, never `null`. The one exception is
+  `GET /api/v1/server`, whose figures are always there and `null` while not known.
 - A boolean that is false is often absent too (`live_video`, `favorite` on a timeline item).
   Read an absent boolean as `false`.
 - Times are text. `captured` is the wall-clock capture time, `YYYY-MM-DDTHH:MM:SS`, with no
@@ -303,6 +304,43 @@ copy current. It gives **states**, not journal records: "this asset now looks li
 
 How: [the version 1 interface](../architecture/app-interface.md) §31.1 to §31.4.
 
+## The server, for an administrator
+
+| Route | Needs | Answer |
+|---|---|---|
+| `GET /api/v1/server` | administrator | The server's version, how long it has run, the machine's and its own use of it, and each library's counts |
+
+```json
+{ "version": "0.0.1", "uptime_seconds": 1234,
+  "resources": {
+    "cpu_cores": 10, "load_average": [1.2, 0.9, 0.7], "process_cpu_percent": 3.5,
+    "memory_total": 34359738368, "memory_available": 12345678901, "process_memory": 123456789,
+    "disk_total": 1000000000000, "disk_available": 400000000000,
+    "originals_bytes": 123, "thumbnails_bytes": 456, "index_bytes": 789 },
+  "libraries": [{ "slug": "family", "library_id": "…", "name": "Family", "assets": 918,
+                  "trashed": 2, "blobs": 920, "bytes": 123, "albums": 4, "journal_seq": 61 }] }
+```
+
+- A member's token gets 403 (`not_allowed`), like a member's session. Under `--no-login`, or
+  with no account yet, it answers whoever reaches the server, as every route does.
+- Every key is always there. Sizes and counts are whole numbers of bytes.
+- `load_average` is over 1, 5 and 15 minutes. It is `null` on Windows, which has none.
+- `process_cpu_percent` is fotela's share of **all** the cores, 0 to 100, over the last few
+  seconds (the server samples every 5 s). It is `null` in the first seconds after the server
+  starts. 100 would be every core busy; one busy core on a 10-core machine is 10.
+- `memory_*` are the machine's; `process_memory` is fotela's resident memory, `null` if it
+  cannot be read.
+- `disk_*` are of the file system that holds the data directory. Both are 0 if it cannot be read.
+- `originals_bytes` is the originals in the data directory. An external library's files are in
+  its own `bytes`, not here. `thumbnails_bytes` is every cache file made from the originals
+  (thumbnails, and faces where they are on), and `index_bytes` the index. Both are measured at
+  most every 10 minutes and are `null` until the first measurement ends, a few seconds after
+  the server starts.
+- `libraries` is the same list as the page's Settings › Server. No answer holds a path,
+  a password, a hash or a token.
+
+How: [serve](../architecture/serve.md), "The server's resources".
+
 ## Changing things
 
 | Route | Needs | Body | Answer |
@@ -333,7 +371,9 @@ when a route under `/api/v1`, `/t/` or `/o/` is missing here or named here but n
 `version_1_answers_have_exactly_these_fields` (`crates/fotela/tests/app_interface.rs`) pins every
 answer field by field, with the upload answers pinned by
 `every_upload_answer_leaves_out_what_is_not_known_and_an_error_names_its_code`
-(`crates/fotela/tests/upload.rs`). Neither checks the prose: a changed meaning still needs this
+(`crates/fotela/tests/upload.rs`) and the server's by
+`the_server_resources_say_the_machine_the_server_s_share_of_it_and_its_storage`
+(`crates/fotela/tests/console.rs`). Neither checks the prose: a changed meaning still needs this
 doc changed by hand.
 
 ## Not verified

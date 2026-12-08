@@ -35,6 +35,9 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "system"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# What `serve` says of the machine and of its own use of it (`fotela/src/resources.rs`): memory,
+# the load, the process's CPU and resident memory. `system` only; `disk` is added on Windows alone.
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 tempfile = "3"
 thiserror = "2"
 # config.toml (`fotela-core/src/config.rs`); already in the tree through rawler (decided 2026-12-04).

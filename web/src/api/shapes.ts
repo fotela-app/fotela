@@ -5,14 +5,17 @@ export const str = "string", num = "number", bool = "boolean";
 
 type Scalar = typeof str | typeof num | typeof bool;
 
-export type Shape = Scalar | { list: Shape } | { fields: { [key: string]: Shape } } | { orNull: Scalar };
+/** What may be null: a string, number or boolean, or a list of them. No answer needs more. */
+type Nullable = Scalar | { list: Scalar };
+
+export type Shape = Scalar | { list: Shape } | { fields: { [key: string]: Shape } } | { orNull: Nullable };
 
 export function list<S extends Shape>(item: S): { list: S } {
   return { list: item };
 }
 
-/** The value is there, and is either a `shape` or null. Only a string, number or boolean may be null: none of the answers needs more. */
-export function orNull<S extends Scalar>(shape: S): { orNull: S } {
+/** The value is there, and is either a `shape` or null. */
+export function orNull<S extends Nullable>(shape: S): { orNull: S } {
   return { orNull: shape };
 }
 
@@ -348,11 +351,32 @@ export const pendingListening = object({ listen: str, origins: list(str), trust_
 export type PendingListening = Infer<typeof pendingListening>;
 
 /**
+ * The machine and the server's use of it, the same in `GET /api/admin/server` and `GET /api/v1/server`. Bytes are whole
+ * numbers; a figure not known yet is null: `process_cpu_percent` (the server's share of every core, 0 to 100) until it
+ * has been sampled twice, the caches' sizes until they have been measured, `load_average` on Windows.
+ */
+export const resources = object({
+  cpu_cores: num,
+  load_average: orNull(list(num)),
+  process_cpu_percent: orNull(num),
+  memory_total: num,
+  memory_available: num,
+  process_memory: orNull(num),
+  disk_total: num,
+  disk_available: num,
+  originals_bytes: orNull(num),
+  thumbnails_bytes: orNull(num),
+  index_bytes: orNull(num),
+});
+export type Resources = Infer<typeof resources>;
+
+/**
  * `GET /api/admin/server`. A helper is the program found, or null when there is none. `listen`, `origins` and
  * `trust_proxy` are the setting in force at the next start; `pending` a change that waits to be kept.
  */
 export const serverState = object({
   version: str,
+  uptime_seconds: num,
   data_dir: str,
   mode: str,
   lock: str,
@@ -363,6 +387,7 @@ export const serverState = object({
   helpers: object({ heif: orNull(str), raw: orNull(str), video: orNull(str), backup: orNull(str) }),
   empty_trash: bool,
   recovery: list(str),
+  resources,
   libraries: list(libraryCounts),
   "pending?": pendingListening,
 });

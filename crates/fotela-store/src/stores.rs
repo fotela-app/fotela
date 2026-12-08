@@ -48,6 +48,11 @@ impl Stores {
         Ok(Self { plain, external })
     }
 
+    /// The bytes of every file under `derived/` (see [`PlainStore::derived_bytes`]).
+    pub fn derived_bytes(&self) -> u64 {
+        self.plain.derived_bytes()
+    }
+
     /// Every library described under `meta/`, sorted by slug (delegates).
     pub fn libraries(&self) -> Result<Vec<LibraryDoc>> {
         self.plain.libraries()
