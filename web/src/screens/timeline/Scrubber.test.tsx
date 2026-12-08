@@ -131,16 +131,19 @@ describe("the scrubber", () => {
     expect(onGo).toHaveBeenLastCalledWith("2024-12");
   });
 
-  it("shows a label next to its marker while the page scrolls, which fades out a second after, unless motion is reduced", () => {
+  it("shows a label next to its marker while the page scrolls, which fades out a second after, unless motion is reduced, and whose text is not drawn once gone", () => {
     mount();
     const label = screen.getByText("December 2024", { selector: "span" });
     expect(label.className).toContain("opacity-0");
+    expect(label.className).toContain("invisible");
     scrollTo(14_000 - 64);
     expect(label.textContent).toBe("October 2023");
     expect(label.className).toContain("opacity-100");
+    expect(label.className).not.toContain("invisible");
     act(() => void vi.advanceTimersByTime(1000));
     expect(label.className).toContain("opacity-0");
-    expect(label.className).toContain("transition-opacity");
+    expect(label.className).toContain("invisible");
+    expect(label.className).toContain("transition-[opacity,visibility]");
     expect(label.className).toContain("motion-reduce:transition-none");
   });
 

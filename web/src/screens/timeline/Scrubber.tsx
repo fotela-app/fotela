@@ -236,8 +236,9 @@ export function Scrubber({
       : dateOf(atTop ?? slots[inView]?.month ?? shown);
   const showBadge = scrolling || hover !== null || drag !== null || chosen !== null || focused;
   const visible = scrolling || drag !== null || chosen !== null || focused;
-  // The label fades as it goes, unless motion is reduced.
-  const fade = `transition-opacity duration-300 motion-reduce:transition-none ${showBadge ? "opacity-100" : "opacity-0"}`;
+  // The label fades as it goes, unless motion is reduced; gone, its text is not drawn (visibility changes at the
+  // end of the fade), so it is not read as text on the page.
+  const fade = `transition-[opacity,visibility] duration-300 motion-reduce:transition-none ${showBadge ? "visible opacity-100" : "invisible opacity-0"}`;
 
   const common = {
     role: "slider",
