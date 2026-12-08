@@ -23,30 +23,53 @@ afterEach(() => {
 
 const row = async () => screen.findByRole("region", { name: "People", hidden: true });
 
+/** Draws the boxes over the faces, or takes them away: the choice is kept for the session, so it may be made already. */
+async function boxesOn(on: boolean) {
+  const toggle = await screen.findByRole("button", { name: "Show faces", hidden: true });
+  if ((toggle.getAttribute("aria-pressed") === "true") !== on) fireEvent.click(toggle);
+}
+
 describe("faces in the viewer", () => {
-  it("shows the named faces, linked to their person, and the questions under the photo", async () => {
+  it("lists under the photo only the named faces, linked to their person, and asks nothing there", async () => {
     openAt(world, "/people/family/P1/A1");
     const people = await row();
     expect(within(people).getByRole("link", { name: /Mum/, hidden: true }).getAttribute("href")).toBe("/people/family/P1");
-    expect(within(people).getByText("Dad?")).toBeTruthy();
-    expect(within(people).getByRole("button", { name: "Yes, Dad", hidden: true })).toBeTruthy();
-    expect(within(people).getByRole("button", { name: /Unknown/, hidden: true })).toBeTruthy();
+    expect(within(people).getAllByRole("link", { hidden: true })).toHaveLength(1);
+    expect(within(people).queryByText(/Dad/)).toBeNull();
+    expect(within(people).queryByText("Unknown")).toBeNull();
+    expect(within(people).queryByRole("button", { hidden: true })).toBeNull();
   });
 
-  it("shows a reader only the named faces, and no question", async () => {
+  it("shows a reader the same named faces", async () => {
     world.level = "reader";
     openAt(world, "/people/family/P1/A1");
     const people = await row();
     expect(within(people).getByRole("link", { name: /Mum/, hidden: true })).toBeTruthy();
-    expect(within(people).queryByText("Dad?")).toBeNull();
-    expect(within(people).queryByRole("button", { hidden: true })).toBeNull();
+    expect(within(people).queryByText(/Dad/)).toBeNull();
   });
 
-  it("records yes on a suggestion and shows the face as named at once, before the server answers", async () => {
+  it("has no People list when no face is named yet, and the boxes still ask who is there", async () => {
+    world.assetFaces["A1"] = [
+      { box: box(30), state: "suggested", person_id: "P2", name: "Dad" },
+      { box: box(60), state: "unknown" },
+    ];
+    openAt(world, "/people/family/P1/A1");
+    await boxesOn(true);
+    await waitFor(() => expect(document.querySelectorAll("[data-face]")).toHaveLength(2));
+    expect(screen.queryByRole("region", { name: "People", hidden: true })).toBeNull();
+    fireEvent.click(document.querySelector<HTMLElement>('[data-face="unknown"]')!);
+    expect(await screen.findByRole("dialog", { name: "Who is this?", hidden: true })).toBeTruthy();
+  });
+
+  it("records yes on a suggestion's box and lists the face as named at once, before the server answers", async () => {
     const slow = held();
     world.answers = [slow.promise];
     openAt(world, "/people/family/P1/A1");
-    fireEvent.click(within(await row()).getByRole("button", { name: "Yes, Dad", hidden: true }));
+    await row();
+    await boxesOn(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Is this Dad?", hidden: true }));
+    const dialog = await screen.findByRole("dialog", { name: "Is this Dad?", hidden: true });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Yes", hidden: true }));
     expect(within(await row()).getByRole("link", { name: /Dad/, hidden: true }).getAttribute("href")).toBe("/people/family/P2");
     expect(world.ops).toHaveLength(0);
     slow.release();
@@ -54,9 +77,11 @@ describe("faces in the viewer", () => {
     expect(world.ops[0]).toMatchObject({ op: "face.assign", args: { person_id: "P2", faces: [{ asset: "A1", box: box(30) }] } });
   });
 
-  it("asks who an unknown face is, and a new name makes the person and gives them the face", async () => {
+  it("asks who an unknown face is from its box, and a new name makes the person and lists them", async () => {
     openAt(world, "/people/family/P1/A1");
-    fireEvent.click(within(await row()).getByRole("button", { name: /Unknown/, hidden: true }));
+    await row();
+    await boxesOn(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Name this face", hidden: true }));
     const dialog = await screen.findByRole("dialog", { name: "Who is this?", hidden: true });
     const name = within(dialog).getByLabelText("Name");
     fireEvent.change(name, { target: { value: "Gran" } });
@@ -73,8 +98,9 @@ describe("faces in the viewer", () => {
   it("draws a box over each face where it is in the photo, and a suggestion's box asks yes or no", async () => {
     openAt(world, "/people/family/P1/A1");
     await row();
+    await boxesOn(false);
     expect(document.querySelectorAll("[data-face]")).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Show faces", hidden: true }));
+    await boxesOn(true);
     await waitFor(() => expect(document.querySelectorAll("[data-face]")).toHaveLength(3));
     const suggested = document.querySelector<HTMLElement>('[data-face="suggested"]')!;
     const [x, y, w, h] = box(30);
