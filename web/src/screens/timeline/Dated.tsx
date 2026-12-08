@@ -111,7 +111,7 @@ function DayCheck({ ids, items, label }: { ids: readonly string[]; items: Readon
       className="pointer-events-auto flex size-11 shrink-0 items-center justify-center"
     >
       <span
-        className={`flex size-6 items-center justify-center rounded-full border-2 border-white ${all ? "bg-accent text-white" : "bg-black/30"}`}
+        className={`flex size-6 items-center justify-center rounded-full border-2 border-on-badge ${all ? "bg-accent text-on-accent" : "bg-badge/40"}`}
       >
         {all ? <CheckIcon size={14} /> : null}
       </span>

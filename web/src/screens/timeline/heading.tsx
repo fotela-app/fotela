@@ -103,7 +103,7 @@ export function DayHeading({ heading, check, children }: { heading: Heading; che
   return (
     <h2
       data-day={heading.key}
-      className={`pointer-events-none absolute z-10 flex items-center overflow-hidden whitespace-nowrap bg-linear-to-b from-black/60 to-transparent pr-2 ${HEADING_TEXT} text-white [text-shadow:0_1px_2px_rgb(0_0_0/0.7)] transition-opacity motion-reduce:transition-none ${shown ? "" : "[@media(hover:hover)]:opacity-0"}`}
+      className={`pointer-events-none absolute z-10 flex items-center overflow-hidden whitespace-nowrap bg-linear-to-b from-badge/75 to-transparent pr-2 ${HEADING_TEXT} text-on-badge [text-shadow:0_1px_2px_rgb(0_0_0/0.7)] transition-opacity motion-reduce:transition-none ${shown ? "" : "[@media(hover:hover)]:opacity-0"}`}
       style={{ left: heading.x, top: heading.y, width: heading.width, height: HEADING_STRIP }}
     >
       {check ?? <span className="w-2 shrink-0" />}

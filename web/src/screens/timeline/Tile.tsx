@@ -123,7 +123,7 @@ export function Tile({
         <LivePhotoIcon
           size={20}
           label={t("timeline.live")}
-          className="pointer-events-none absolute top-1 right-1 text-white drop-shadow-[0_1px_1px_rgb(0_0_0/0.7)]"
+          className="pointer-events-none absolute top-1 right-1 text-on-badge drop-shadow-[0_1px_1px_rgb(0_0_0/0.7)]"
         />
       ) : null}
       {item.favorite ? (
@@ -234,7 +234,7 @@ export function Tile({
         className={`absolute ${check === "below" ? "top-11" : "top-0"} left-0 flex size-11 items-center justify-center ${selecting ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
       >
         <span
-          className={`flex size-6 items-center justify-center rounded-full border-2 border-white ${selected ? "bg-accent text-white" : "bg-black/30"}`}
+          className={`flex size-6 items-center justify-center rounded-full border-2 border-on-badge ${selected ? "bg-accent text-on-accent" : "bg-badge/40"}`}
         >
           {selected ? <CheckIcon size={14} /> : null}
         </span>
