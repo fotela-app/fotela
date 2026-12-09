@@ -653,22 +653,23 @@ fn another_account_cannot_see_an_upload() {
 }
 
 #[test]
-fn a_second_backup_uploads_nothing() {
+fn a_second_backup_uploads_nothing_and_learns_which_asset_holds_each_file() {
     let cli = Cli::new();
     let server = Server::start(&cli);
     let files: Vec<(String, Vec<u8>)> = (0..3).map(|n| (format!("b{n}.jpg"), photo(&format!("backup {n}")))).collect();
     let hashes: Vec<String> = files.iter().map(|(_, b)| hash_of(b)).collect();
     let before = has(&server, "family", &hashes);
-    assert_eq!(before, json!({ "missing": hashes, "purged": [], "trashed": [] }));
+    assert_eq!(before, json!({ "missing": hashes, "purged": [], "trashed": [], "found": {} }));
     let mut assets = Vec::new();
     for (name, bytes) in &files {
         let answer = upload(&server, "family", &Who::Page, name, bytes, &[]);
         assert_eq!(answer.outcome(), "imported");
         assets.push(answer.header("fotela-asset").unwrap().to_owned());
     }
+    let found: serde_json::Map<String, Value> = hashes.iter().cloned().zip(assets.iter().map(|a| json!(a))).collect();
     assert_eq!(
         has(&server, "family", &hashes),
-        json!({ "missing": [], "purged": [], "trashed": [] })
+        json!({ "missing": [], "purged": [], "trashed": [], "found": found })
     );
     for ((name, bytes), asset) in files.iter().zip(&assets) {
         let again = upload(
@@ -706,7 +707,7 @@ fn a_purged_photo_is_listed_as_purged_and_refused() {
     let server = Server::start(&cli);
     assert_eq!(
         has(&server, "family", &[hash]),
-        json!({ "missing": [], "purged": [hash_of(&bytes)], "trashed": [] })
+        json!({ "missing": [], "purged": [hash_of(&bytes)], "trashed": [], "found": {} })
     );
     let refused = upload(&server, "family", &Who::Page, "shot.png", &bytes, &[]);
     assert_eq!(refused.status(), 422, "{}", String::from_utf8_lossy(&refused.body));
@@ -1087,7 +1088,10 @@ fn uploading_trashed_content_with_its_hash_restores_it_as_the_account_that_sent_
         &json!({ "hashes": [hash] }).to_string(),
         &cookie,
     );
-    assert_eq!(listed.json(), json!({ "missing": [], "purged": [], "trashed": [hash] }));
+    assert_eq!(
+        listed.json(),
+        json!({ "missing": [], "purged": [], "trashed": [hash], "found": {} })
+    );
 
     let account = server.request("/api/v1/session", &cookie).json()["account"]["account_id"]
         .as_str()
@@ -1111,7 +1115,10 @@ fn uploading_trashed_content_with_its_hash_restores_it_as_the_account_that_sent_
         &json!({ "hashes": [hash] }).to_string(),
         &cookie,
     );
-    assert_eq!(listed.json(), json!({ "missing": [], "purged": [], "trashed": [] }));
+    assert_eq!(
+        listed.json(),
+        json!({ "missing": [], "purged": [], "trashed": [], "found": { (hash.clone()): asset.clone() } })
+    );
     drop(server);
     let lines = journal_lines(&cli);
     let last = lines.last().unwrap();

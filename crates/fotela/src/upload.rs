@@ -1473,9 +1473,10 @@ mod tests {
         let reply = has(&lib, &format!(r#"{{"hashes":["{known}","{unknown}"]}}"#));
         assert_eq!(reply.status(), 200, "{}", String::from_utf8_lossy(&reply.body));
         assert_eq!(reply.header("cache-control").as_deref(), Some("no-store"));
+        let asset = imported.header("fotela-asset").expect("an import names its asset");
         assert_eq!(
             reply.json(),
-            serde_json::json!({"missing": [unknown], "purged": [], "trashed": []})
+            serde_json::json!({"found": {known: asset}, "missing": [unknown], "purged": [], "trashed": []})
         );
     }
 

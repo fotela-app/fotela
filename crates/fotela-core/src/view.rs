@@ -74,6 +74,9 @@ pub struct HashReport {
     pub purged: Vec<ContentHash>,
     /// In the library's trash: an upload of it restores it.
     pub trashed: Vec<ContentHash>,
+    /// Content the library has, with the asset that holds it (the one an upload of it would name
+    /// in `Fotela-Asset`), so a client can tell which of its files is which asset.
+    pub found: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -754,8 +757,8 @@ impl Viewer {
 
     /// Which of these contents a library lacks, and which of those were
     /// purged (an upload of purged content is refused, so a client should
-    /// stop offering it). Content the library has is in neither list; each
-    /// list keeps the order given.
+    /// stop offering it). Content the library has is in neither list but in
+    /// `found`, with its asset; each list keeps the order given.
     pub fn hashes(&self, slug: &str, hashes: &[ContentHash]) -> Result<HashReport> {
         let lib = &self.library(slug)?;
         let index = self.index.lock().unwrap();
@@ -766,7 +769,9 @@ impl Viewer {
                 report.purged.push(hash.clone());
             } else if index::trashed_with(conn, lib, hash)?.is_some() {
                 report.trashed.push(hash.clone());
-            } else if index::find_blob(conn, lib, hash)?.is_none() {
+            } else if let Some(row) = index::find_blob(conn, lib, hash)? {
+                report.found.insert(hash.to_string(), row.asset_id);
+            } else {
                 report.missing.push(hash.clone());
             }
         }
