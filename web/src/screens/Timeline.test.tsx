@@ -11,7 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
 import { formatDayHeading, formatMoment } from "../i18n";
-import { parsePlace } from "./timeline/place";
+import { BAR, parsePlace } from "./timeline/place";
 import { Timeline } from "./Timeline";
 
 type Entry = { id: string; captured: string; aspect?: number; mime?: string; name?: string };
@@ -227,7 +227,7 @@ describe("the dated timeline", () => {
       return Number(shift) + px(link.style.top) - y;
     };
     const first = onScreen();
-    expect(first).toBeGreaterThanOrEqual(64);
+    expect(first).toBeGreaterThanOrEqual(BAR);
     // The months above, July and August, are read while it lands; they wait for scrolling to stop and are applied then.
     await waitFor(() => expect(monthCalls()).toContain("2019-08"));
     await new Promise((done) => setTimeout(done, 400));
@@ -266,7 +266,7 @@ describe("the dated timeline", () => {
     const month = await holdAMonthAbove();
     const ids = month.replace("-", "");
     // Its tiles are not laid out and nothing set the scroll position while the finger was down.
-    const shown = tiles().find((id) => id !== undefined && onScreen(id) >= 64 && onScreen(id) < 800)!;
+    const shown = tiles().find((id) => id !== undefined && onScreen(id) >= BAR && onScreen(id) < 800)!;
     const where = onScreen(shown);
     const count = scrolls();
     await new Promise((done) => setTimeout(done, 300));
@@ -439,7 +439,7 @@ describe("the dated timeline", () => {
     const shift = (band: HTMLElement) => Number(/translateY\((-?[\d.]+)px\)/.exec(band.style.transform)?.[1]);
     await waitFor(() => {
       const bands = [...new Set(Array.from(document.querySelectorAll<HTMLElement>("[data-asset]"), (el) => el.parentElement!))];
-      const inView = bands.filter((band) => shift(band) + px(band.style.height) > y + 64).sort((a, b) => shift(a) - shift(b))[0];
+      const inView = bands.filter((band) => shift(band) + px(band.style.height) > y + BAR).sort((a, b) => shift(a) - shift(b))[0];
       const stops = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).filter((el) => el.tabIndex === 0);
       expect(stops).toEqual([inView!.querySelector("[data-asset]")]);
     });

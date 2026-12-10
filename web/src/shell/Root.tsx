@@ -4,6 +4,7 @@ import { ApiError } from "../api/client";
 import { useLoggedOut, useSession } from "../api/queries";
 import { language, t } from "../i18n";
 import { Login } from "../screens/Login";
+import { BackupLine } from "./BackupLine";
 import { Frame } from "./Frame";
 import { SideNav } from "./SideNav";
 import { ErrorPage, LoadingPage, UnreachablePage } from "./states";
@@ -34,7 +35,14 @@ export function Root() {
   if (!account && !setup && !noLogin) return <Login />;
   if (pathname === "/login") return <Navigate to="/" replace />;
   return (
-    <Frame nav={<SideNav />}>
+    <Frame
+      nav={
+        <>
+          <SideNav />
+          <BackupLine />
+        </>
+      }
+    >
       <Outlet />
     </Frame>
   );

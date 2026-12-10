@@ -153,7 +153,7 @@ const record = () =>
         const bottom = window.innerHeight;
         for (const one of Array.from(document.querySelectorAll<HTMLElement>("[data-asset]"))) {
           const rect = one.getBoundingClientRect();
-          if (rect.bottom <= 64 || rect.top >= bottom) continue;
+          if (rect.bottom <= 56 || rect.top >= bottom) continue;
           seen.shown++;
           const image = one.querySelector("img");
           if (image !== null && !(image.complete && image.naturalWidth > 0)) seen.blank++;
@@ -161,7 +161,7 @@ const record = () =>
         seen.samples++;
         for (const one of Array.from(document.querySelectorAll<HTMLElement>('[aria-busy="true"]'))) {
           const rect = one.getBoundingClientRect();
-          if (rect.bottom > 64 && rect.top < bottom) {
+          if (rect.bottom > 56 && rect.top < bottom) {
             seen.grey++;
             break;
           }

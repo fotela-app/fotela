@@ -3,22 +3,26 @@
 @import "tailwindcss/preflight.css" layer(base);
 @import "tailwindcss/utilities.css" layer(utilities);
 
-/* The design canvas's tokens. Dark is the same names with other values, so a
-   component never says which theme it is in. */
+/* The tokens of the iCloud-inspired mockup (`web-icloud-look`): warm paper and charcoal, one green.
+   Dark is the same names with other values, so a component never says which theme it is in. */
 :root {
   color-scheme: light;
-  --bg: #f6f5f2; --surface: #ffffff; --field: #f0eee9; --hover: #eceae4;
-  --ink: #1d1c1a; --muted: #65625c; --line: #dedbd4; --edge: #8a867e; --tile: #e7e4dd;
-  --accent: #2f5d50; --on-accent: #ffffff; --tint: #dde7e2; --tint-ink: #1f4439;
+  --bg: #f4f2ed; --surface: #fbfaf7; --field: #eceae4; --hover: #e8e5de;
+  --ink: #1d1c1a; --muted: #6d6962; --line: #ddd9d1; --edge: #8a867e; --tile: #eceae4;
+  --accent: #2f5d50; --on-accent: #ffffff; --tint: #dfe9e4; --tint-ink: #1f4439;
   --danger: #b3261e; --warn: #f6ead0; --warn-ink: #5c4310; --scrim: rgb(29 28 26 / 0.42);
+  --stage: #e8e5de; --panel: #fbfaf7; --panel-field: #f1efe9; --ring: rgb(47 93 80 / 0.35);
+  --photo-shadow: 0 16px 50px rgb(35 30 20 / 0.18);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --bg: #151514; --surface: #1e1d1c; --field: #272624; --hover: #2b2a27;
-    --ink: #ecebe7; --muted: #a8a49c; --line: #33312e; --edge: #7d7972; --tile: #272624;
-    --accent: #8fc7b3; --on-accent: #10211b; --tint: #26352f; --tint-ink: #bfe0d3;
+    --bg: #161514; --surface: #1d1c1a; --field: #272624; --hover: #2a2926;
+    --ink: #ecebe7; --muted: #a09c94; --line: #302e2a; --edge: #7d7972; --tile: #272624;
+    --accent: #93c9b4; --on-accent: #0f211a; --tint: #26352f; --tint-ink: #cfe8de;
     --danger: #f2a39b; --warn: #3a2f17; --warn-ink: #f0d9a6; --scrim: rgb(0 0 0 / 0.6);
+    --stage: #111110; --panel: #1e1d1a; --panel-field: #2a2925; --ring: rgb(147 201 180 / 0.45);
+    --photo-shadow: 0 16px 60px rgb(0 0 0 / 0.5);
   }
 }
 
@@ -77,6 +81,11 @@
   --color-warn: var(--warn);
   --color-warn-ink: var(--warn-ink);
   --color-scrim: var(--scrim);
+  --color-stage: var(--stage);
+  --color-panel: var(--panel);
+  --color-panel-field: var(--panel-field);
+  --color-ring: var(--ring);
+  --shadow-photo: var(--photo-shadow);
   /* The same in both themes. */
   --color-icon-hover: rgb(128 126 120 / 0.22);
   --color-viewer: #0c0c0b;
@@ -89,8 +98,8 @@
 /* The viewer is dark in both themes: what is inside it has the dark values. */
 .viewer-dark {
   color-scheme: dark;
-  --surface: #1e1d1c; --hover: #2b2a27; --ink: #ecebe7; --muted: #a8a49c; --line: #33312e; --edge: #7d7972;
-  --accent: #8fc7b3; --on-accent: #10211b; --danger: #f2a39b;
+  --surface: #1d1c1a; --hover: #2a2926; --ink: #ecebe7; --muted: #a09c94; --line: #302e2a; --edge: #7d7972;
+  --accent: #93c9b4; --on-accent: #0f211a; --danger: #f2a39b;
 }
 
 @layer base {

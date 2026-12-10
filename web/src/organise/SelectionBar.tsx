@@ -69,7 +69,7 @@ export function SelectionBar() {
   const unfavourite = scope.favorites === true || (count > 0 && everyFavourite);
 
   return (
-    <header className="sticky top-0 z-20 flex min-h-16 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-surface px-4 py-2">
+    <header className="sticky top-0 z-20 flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-surface px-4 py-2">
       <IconButton label={t("organise.clear")} onClick={() => selection.clear()}>
         <CloseIcon />
       </IconButton>
@@ -142,7 +142,7 @@ export function BatchResult() {
   if (run === null) return null;
   const outcome = run.outcome;
   return (
-    <output className="sticky top-16 z-10 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-surface px-4 py-2">
+    <output className="sticky top-14 z-10 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-surface px-4 py-2">
       <span className="min-w-0 flex-1 break-words">
         {outcome === undefined ? (
           <>

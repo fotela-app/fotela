@@ -7,7 +7,7 @@ import { formatDayHeading, t } from "../../i18n";
 import { selection } from "../../organise/selection";
 import { Dated } from "./Dated";
 import { CLIPPED } from "./heading";
-import { parsePlace } from "./place";
+import { BAR, parsePlace } from "./place";
 
 type Entry = { id: string; captured: string; aspect?: number };
 const entry = (e: Entry) => ({ mime: "image/jpeg", version: "v1", thumb: true, ...e });
@@ -287,8 +287,8 @@ describe("the heading kept at the top", () => {
     start();
     await waitFor(() => expect(tiles()).toHaveLength(12));
     expect(pinned()).toBeNull();
-    // The line under the bar at 50 + 64 = 114: December's photos, its heading up at 12, November's at 187.
-    act(() => moveTo(50));
+    // The line under the bar at 114: December's photos, its heading up at 12, November's at 187.
+    act(() => moveTo(114 - BAR));
     await waitFor(() => expect(pinned()?.textContent).toBe(december));
     expect(pinned()!.style.transform).toBe("translateY(0px)");
     // Its own heading, going under the bar, is not drawn meanwhile: the two would be seen one over the other.
@@ -296,11 +296,11 @@ describe("the heading kept at the top", () => {
     expect(own(december).className).toContain(CLIPPED);
     expect(own(november).className).not.toContain(CLIPPED);
     // At 164, November's heading is 23 px below the line: December's, 44 px high, has gone 21 px up.
-    act(() => moveTo(100));
+    act(() => moveTo(164 - BAR));
     await waitFor(() => expect(pinned()!.style.transform).toBe("translateY(-21px)"));
     expect(pinned()!.textContent).toBe(december);
     // Once November's heading reaches the line, it is the one held, where it is.
-    act(() => moveTo(130));
+    act(() => moveTo(194 - BAR));
     await waitFor(() => expect(pinned()?.textContent).toBe(november));
     expect(pinned()!.style.transform).toBe("translateY(0px)");
     act(() => moveTo(0));
@@ -312,7 +312,7 @@ describe("the heading kept at the top", () => {
     selection.setScope({ key: "photos:family", slug: "family", writer: true });
     start();
     await waitFor(() => expect(tiles()).toHaveLength(12));
-    act(() => moveTo(130));
+    act(() => moveTo(194 - BAR));
     await waitFor(() => expect(pinned()?.textContent).toBe(november));
     expect(pinned()!.closest("[aria-hidden='true']")).not.toBeNull();
     expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(3);

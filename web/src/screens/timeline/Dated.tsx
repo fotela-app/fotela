@@ -239,7 +239,7 @@ const Pinned = memo(function Pinned({
   }, [read]);
 
   return (
-    <div aria-hidden="true" className="pointer-events-none sticky top-16 z-10 h-0">
+    <div aria-hidden="true" className="pointer-events-none sticky top-14 z-10 h-0">
       {month === undefined || headings.length === 0 ? null : (
         <div ref={strip} data-pinned={key} className="relative">
           {headings.map((heading) => (

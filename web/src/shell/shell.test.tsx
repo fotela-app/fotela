@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
+import { facesOn } from "../faces/world.test-helper";
+import { formatNumber } from "../i18n";
 import { createAppRouter } from "../router";
 
 const boom = vi.hoisted(() => ({ on: false }));
@@ -35,6 +37,11 @@ type World = {
   libraries: unknown[];
   flagged: unknown;
   libraryStatus: number;
+  shared: unknown[];
+  /** `GET …/faces`; none is a 404, faces off. */
+  faces?: unknown;
+  /** `GET /api/backup`; none is a 404. */
+  backup?: unknown;
 };
 
 function world(over: Partial<World> = {}): World {
@@ -43,6 +50,7 @@ function world(over: Partial<World> = {}): World {
     libraries: [lib("family")],
     flagged: { months: [], other: 0 },
     libraryStatus: 200,
+    shared: [],
     ...over,
   };
 }
@@ -57,6 +65,9 @@ function open(path: string, w: World) {
       if (url === "/api/v1/session") return json(w.session);
       if (url === "/api/v1/libraries") return w.libraryStatus === 200 ? json({ libraries: w.libraries }) : json({ error: "no" }, w.libraryStatus);
       if (url.endsWith("/time-zone")) return json(w.flagged);
+      if (url === "/api/v1/shared") return json({ albums: w.shared });
+      if (url.endsWith("/faces") && w.faces !== undefined) return json(w.faces);
+      if (url === "/api/backup" && w.backup !== undefined) return json(w.backup);
       return json({ error: "unknown" }, 404);
     }),
   );
@@ -80,7 +91,7 @@ describe("who is asked for what", () => {
     const { calls } = open("/photos/family", world({ session: { setup: false, no_login: false } }));
     await screen.findByText("login form");
     expect(calls).toEqual(["/api/v1/session"]);
-    expect(screen.queryByRole("link", { name: "Photos" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Library" })).toBeNull();
   });
 
   it("keeps the address of the login form for after the login", async () => {
@@ -187,7 +198,7 @@ describe("the states", () => {
   it("shows the not-found state inside the frame for a library that does not exist", async () => {
     open("/photos/nowhere", world());
     await screen.findByText("There is nothing at this address.");
-    expect(screen.getAllByRole("link", { name: "Photos" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("link", { name: "Library" }).length).toBeGreaterThan(0);
   });
 
   it("shows the not-found state for an address and for a settings section that do not exist", async () => {
@@ -261,7 +272,7 @@ describe("the frame", () => {
     const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
     const current = within(nav).getByRole("link", { name: "No date" });
     expect(current.getAttribute("aria-current")).toBe("page");
-    expect(within(nav).getByRole("link", { name: "Photos" }).getAttribute("aria-current")).toBeNull();
+    expect(within(nav).getByRole("link", { name: "Library" }).getAttribute("aria-current")).toBeNull();
     for (const link of within(nav).getAllByRole("link")) {
       expect(link.getAttribute("aria-label")).toBeTruthy();
       expect(link.getAttribute("title")).toBe(link.getAttribute("aria-label"));
@@ -311,5 +322,79 @@ describe("the frame", () => {
     await screen.findByText("account screen");
     expect((await screen.findByRole("link", { name: "Your account" })).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("link", { name: "Devices" }).getAttribute("aria-current")).toBeNull();
+  });
+});
+
+describe("the sidebar", () => {
+  /** The labels and the links of the sidebar, in the order they are in the document: a label as "# Label". */
+  const outline = (nav: HTMLElement) =>
+    Array.from(nav.querySelectorAll("h2, a")).map((one) => (one.tagName === "H2" ? `# ${one.textContent}` : one.getAttribute("aria-label")));
+
+  it("is in three sections under their labels, Photos, Collections and Sharing, with the counts of the library, no date and the trash", async () => {
+    const trashed = { ...lib("family"), trashed: 7 };
+    open("/photos/family", world({ libraries: [trashed], shared: [{ album_id: "A", title: "Holiday", count: 2 }], faces: facesOn() }));
+    await screen.findByText(/timeline family/);
+    const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
+    await within(nav).findByRole("link", { name: "Shared albums" });
+    await within(nav).findByRole("link", { name: "People" });
+    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "Albums", "People", "Tags", "No date", "Trash", "# Sharing", "Shared albums"]);
+    expect(within(nav).getByRole("link", { name: "Library" }).textContent).toContain(formatNumber(1234));
+    expect(within(nav).getByRole("link", { name: "No date" }).textContent).toContain("5");
+    expect(within(nav).getByRole("link", { name: "Trash" }).textContent).toContain("7");
+    expect(within(nav).getByRole("link", { name: "Shared albums" }).getAttribute("href")).toBe("/shared");
+  });
+
+  it("has no Sharing section when nothing is shared, and no People where faces are off", async () => {
+    const { calls } = open("/photos/family", world());
+    await screen.findByText(/timeline family/);
+    await waitFor(() => expect(calls).toContain("/api/v1/shared"));
+    await waitFor(() => expect(calls).toContain("/api/v1/libraries/family/faces"));
+    const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
+    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "Albums", "Tags", "No date", "Trash"]);
+  });
+});
+
+describe("the backup line", () => {
+  const backup = (over: Record<string, unknown> = {}) => ({ supported: true, settable: true, external_libraries: [], ...over });
+  const last = (complete: boolean, time = "2026-12-01T10:00:00Z") => ({ backup_id: "b1", time, complete });
+  const administrator = (over: Partial<World>) => world({ session: { setup: false, no_login: false, account: admin }, ...over });
+  const line = () => screen.queryByRole("link", { name: /^This server/ });
+
+  it("is not shown to a member, who does not ask for the backup at all", async () => {
+    const { calls } = open("/photos/family", world({ backup: backup({ dir: "/backups", last: last(true) }) }));
+    await screen.findByText(/timeline family/);
+    // The sidebar has asked for what it shows: an administrator's line would have asked by now (the tests below).
+    await waitFor(() => expect(calls).toContain("/api/v1/shared"));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(calls).not.toContain("/api/backup");
+    expect(line()).toBeNull();
+  });
+
+  it("tells an administrator how long ago the server was backed up, and leads to Settings › Backup", async () => {
+    const time = new Date(Date.now() - 2 * 3600_000 - 60_000).toISOString();
+    const { calls } = open("/photos/family", administrator({ backup: backup({ dir: "/backups", last: last(true, time) }) }));
+    const link = await screen.findByRole("link", { name: /^This server/ });
+    expect(calls).toContain("/api/backup");
+    expect(link.textContent).toBe("This serverBacked up 2 hours ago");
+    expect(link.querySelector("time")?.getAttribute("datetime")).toBe(time);
+    expect(link.getAttribute("href")).toContain("/settings/backup");
+  });
+
+  it("tells an administrator when the last backup is not complete, or an attempt failed after a complete one", async () => {
+    open("/photos/family", administrator({ backup: backup({ dir: "/backups", last: last(false) }) }));
+    expect((await screen.findByRole("link", { name: /^This server/ })).textContent).toBe("This serverLast backup not complete");
+    cleanup();
+    open("/photos/family", administrator({ backup: backup({ dir: "/backups", last: last(true), failed: { time: "2026-12-02T10:00:00Z", message: "disk full" } }) }));
+    expect((await screen.findByRole("link", { name: /^This server/ })).textContent).toBe("This serverLast backup not complete");
+  });
+
+  it("tells an administrator when no backup is set up, or none made yet, and leads to Settings › Backup", async () => {
+    open("/photos/family", administrator({ backup: backup() }));
+    const none = await screen.findByRole("link", { name: /^This server/ });
+    expect(none.textContent).toBe("This serverNo backup set up");
+    expect(none.getAttribute("href")).toContain("/settings/backup");
+    cleanup();
+    open("/photos/family", administrator({ backup: backup({ dir: "/backups" }) }));
+    expect((await screen.findByRole("link", { name: /^This server/ })).textContent).toBe("This serverNot backed up yet");
   });
 });

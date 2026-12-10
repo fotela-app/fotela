@@ -21,6 +21,8 @@ export const LOGGED_OUT: Allowed[] = [
   { path: /^\/api\/v1\/shared$/, status: 401 },
   { path: /^\/api\/v1\/libraries\/[^/]+\/(timeline|months(\/\d{4}-\d{2})?|faces)$/, status: 401 },
   { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
+  // An administrator's sidebar: the backup line.
+  { path: /^\/api\/backup$/, status: 401 },
 ];
 
 export type Recorder = {

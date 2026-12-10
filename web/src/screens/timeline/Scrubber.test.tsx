@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDayHeading } from "../../i18n";
 import type { Band } from "./layout";
 import { Scrubber } from "./Scrubber";
-import { rowsOf, slotsOf, type Row, type Slot } from "./place";
+import { BAR, rowsOf, slotsOf, type Row, type Slot } from "./place";
 
 /** Three years of twelve months of 1000 px, the newest first (2024-12 down to 2022-01). */
 const slots = () =>
@@ -45,11 +45,11 @@ const phone = () =>
 
 beforeEach(() => {
   vi.useFakeTimers();
-  Object.defineProperty(window, "innerHeight", { value: 864, configurable: true });
+  Object.defineProperty(window, "innerHeight", { value: BAR + 800, configurable: true });
   Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
-  // The track: from below the 64 px bar, 800 px high.
+  // The track: from below the bar, 800 px high.
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
-    top: 64, height: 800, bottom: 864, left: 0, right: 48, width: 48, x: 0, y: 64, toJSON: () => ({}),
+    top: BAR, height: 800, bottom: BAR + 800, left: 0, right: 48, width: 48, x: 0, y: BAR, toJSON: () => ({}),
   });
 });
 afterEach(() => {
@@ -89,7 +89,7 @@ describe("the scrubber", () => {
   it("goes to the month at the middle when dragged there and released, and only then", () => {
     const { onGo } = mount();
     const slider = screen.getByRole("slider");
-    pointer("pointerDown", slider, 64);
+    pointer("pointerDown", slider, BAR);
     pointer("pointerMove", slider, 464);
     expect(onGo).not.toHaveBeenCalled();
     expect(slider.getAttribute("aria-valuetext")).toBe("June 2023");
@@ -136,7 +136,7 @@ describe("the scrubber", () => {
     const label = screen.getByText("December 2024", { selector: "span" });
     expect(label.className).toContain("opacity-0");
     expect(label.className).toContain("invisible");
-    scrollTo(14_000 - 64);
+    scrollTo(14_000 - BAR);
     expect(label.textContent).toBe("October 2023");
     expect(label.className).toContain("opacity-100");
     expect(label.className).not.toContain("invisible");
@@ -157,7 +157,7 @@ describe("the scrubber", () => {
     expect(slider.getAttribute("aria-label")).toBe("Date");
     expect(slider.getAttribute("aria-orientation")).toBe("vertical");
     // 2023-10 starts at 14 000 px in the list: scrolled so that it is just below the bar.
-    scrollTo(14_000 - 64);
+    scrollTo(14_000 - BAR);
     expect(slider.getAttribute("aria-valuetext")).toBe("October 2023");
   });
 
@@ -172,7 +172,7 @@ describe("the scrubber", () => {
     mount(vi.fn(), list, 173);
     const slider = screen.getByRole("slider");
     list.forEach((slot, index) => {
-      scrollTo(173 + slot.top - 64);
+      scrollTo(173 + slot.top - BAR);
       expect(slider.getAttribute("aria-valuenow")).toBe(String(index));
     });
   });
@@ -191,25 +191,25 @@ describe("the scrubber on a phone", () => {
     const tab = screen.getByRole("slider");
     expect(tab.textContent).toBe("December 2024");
     // Taken hold of where it is (at the top, its middle 22 px below the track's top) and moved half way down.
-    pointer("pointerDown", tab, 64 + 22);
-    pointer("pointerMove", tab, 64 + 22 + 400);
+    pointer("pointerDown", tab, BAR + 22);
+    pointer("pointerMove", tab, BAR + 22 + 400);
     expect(onGo).not.toHaveBeenCalled();
     expect(tab.textContent).toBe("June 2023");
-    pointer("pointerUp", tab, 64 + 22 + 400);
+    pointer("pointerUp", tab, BAR + 22 + 400);
     expect(onGo).toHaveBeenCalledExactlyOnceWith("2023-06");
   });
 
   it("does not jump to where the finger is when taken hold of off its middle", () => {
     const { onGo } = mount();
-    scrollTo(12_000 - 64);
+    scrollTo(12_000 - BAR);
     const tab = screen.getByRole("slider");
     expect(tab.textContent).toBe("December 2023");
     // Pressed 20 px below the tab's middle (a month is 22 px of the track) and moved 3 px.
-    pointer("pointerDown", tab, 64 + 800 / 3 + 20);
+    pointer("pointerDown", tab, BAR + 800 / 3 + 20);
     expect(tab.textContent).toBe("December 2023");
-    pointer("pointerMove", tab, 64 + 800 / 3 + 23);
+    pointer("pointerMove", tab, BAR + 800 / 3 + 23);
     expect(tab.textContent).toBe("December 2023");
-    pointer("pointerUp", tab, 64 + 800 / 3 + 23);
+    pointer("pointerUp", tab, BAR + 800 / 3 + 23);
     expect(onGo).toHaveBeenCalledExactlyOnceWith("2023-12");
   });
 
@@ -250,13 +250,13 @@ describe("the scrubber on a phone", () => {
     ];
     mount(vi.fn(), list, 0, rowsOf(list, (month) => (month === "2024-12" ? december : undefined)));
     const tab = screen.getByRole("slider");
-    scrollTo(500 - 64);
+    scrollTo(500 - BAR);
     expect(tab.textContent).toBe(formatDayHeading("2024-12-14T00:00:00", true));
-    scrollTo(700 - 64);
+    scrollTo(700 - BAR);
     expect(tab.textContent).toBe(formatDayHeading("2024-12-02T00:00:00", true));
     // The value text stays the month.
     expect(tab.getAttribute("aria-valuetext")).toBe("December 2024");
-    scrollTo(1500 - 64);
+    scrollTo(1500 - BAR);
     expect(tab.textContent).toBe("November 2024");
   });
 
