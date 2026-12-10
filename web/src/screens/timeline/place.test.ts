@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Band } from "./layout";
+import { layoutDays, optionsFor, type Band } from "./layout";
 import {
   addressWriter,
   anchorOf,
@@ -10,9 +10,15 @@ import {
   idleTracker,
   monthToShow,
   parsePlace,
-  pinnedAt,
+  dayStartAt,
+  datesBetween,
+  photoAt,
+  photoToKeep,
+  placeOf,
   placeAt,
   rowsOf,
+  scrollBefore,
+  scrollToKeep,
   slotsOf,
   tileBox,
   wantedMonths,
@@ -103,6 +109,27 @@ describe("the anchor", () => {
     expect(correction(anchor, after, 100, false)).toBe(-140);
   });
 
+  it("keeps the photo at the top where it was when a long day is laid out again at another row height", () => {
+    // One day of 60 photos at 1200 px, the window's top in its third row; then the rows made higher, and lower.
+    const pieces = Array.from({ length: 60 }, (_, index) => ({ id: `p${index}`, aspect: 1.3 }));
+    const rowsAt = (size: number) => {
+      const layout = layoutDays([{ key: "2024-03-09", label: "Sat 9 Mar", pieces, labelWidth: 120 }], optionsFor(1200, size));
+      return rowsOf(slotsOf([{ month: "2024-03", height: layout.height, applied: true }]), () => layout.bands);
+    };
+    const before = rowsAt(1);
+    const scrollY = before[2]!.start + 30 - 64;
+    const anchor = anchorOf(before, scrollY, 64)!;
+    expect(anchor.key).toBe("2024-03/2024-03-09/2");
+    const from = tileBox(before, anchor.id!)!.top - scrollY;
+    for (const size of [1.8, 0.6]) {
+      const after = rowsAt(size);
+      // A row of the same key is there, holding other photos: the photo itself is followed.
+      expect(after.find((row) => row.key === anchor.key)?.band?.cells.some((cell) => cell.id === anchor.id)).toBe(false);
+      const to = tileBox(after, anchor.id!)!.top - (scrollY + correction(anchor, after, scrollY, false));
+      expect(Math.abs(to - from)).toBeLessThan(optionsFor(1200, size).daySpace + 1);
+    }
+  });
+
   it("keeps the bottom of a placeholder replaced while the window's top is inside it still after scrolling up", () => {
     // The window's top (scrolled by 900, bar 64) is inside the placeholder of February, 380–1380.
     const before = anchorOf(rows, 900, 64)!;
@@ -116,6 +143,62 @@ describe("the anchor", () => {
     expect(760 - (900 + up)).toBe(before.bottom);
     // Scrolling down, its top stays.
     expect(correction(before, after, 900, false)).toBe(0);
+  });
+
+  it("is, for a new size of the photos, the first photo whose middle is below the toolbar, not a sliver of a row above it", () => {
+    // Two rows of 100 px (photos of 97), then a month not laid out. The toolbar's line is at 56 from the window's top.
+    const bands = [band("a", 0, ["a1", "a2"]), band("b", 100, ["b1", "b2"])];
+    const rows = rowsOf(slotsOf([{ month: "2024-05", height: 200, applied: true }, { month: "2024-04", height: 500, applied: false }]), () => bands);
+    // With the line 40 px into the first row, above the middle of its photos (48.5): a1 is seen.
+    expect(photoAt(rows, 0, 40)).toBe("a1");
+    // At 30 only the bottom 11 px of a1 are below the line: b1 is the photo seen.
+    expect(photoAt(rows, 30, 56)).toBe("b1");
+    // Where the line is in a month not laid out, there is none.
+    expect(photoAt(rows, 300, 56)).toBeNull();
+  });
+
+  it("stays the photo kept last, at its first place, while the page is where keeping it left it, and is looked for again once the page moved", () => {
+    const bands = [band("a", 0, ["a1", "a2"]), band("b", 100, ["b1", "b2"])];
+    const rows = rowsOf(slotsOf([{ month: "2024-05", height: 200, applied: true }]), () => bands);
+    // The list starts 500 px down the document. Kept last: a2, half of it under the toolbar, which left the page at 530.
+    const a2 = { id: "a2", share: 0.5, offset: 0, scrollY: 530 };
+    expect(photoToKeep(rows, 530, 500, 56, a2)).toBe(a2);
+    // The page has moved since: the photo seen at the top, b1, where it is (the line at 87, its top 13 px below).
+    expect(photoToKeep(rows, 531, 500, 56, a2)).toEqual({ id: "b1", share: 0, offset: 13 });
+    expect(photoToKeep(rows, 530, 500, 56, null)).toEqual({ id: "b1", share: 0, offset: 14 });
+    // A photo kept last that is no longer in the rows (removed meanwhile) is not kept.
+    expect(photoToKeep(rows, 530, 500, 56, { ...a2, id: "gone" })).toEqual({ id: "b1", share: 0, offset: 14 });
+  });
+
+  it("is kept at its place at another size: the same share of it under the toolbar, or its top as far below it", () => {
+    // The same two rows at 100 px (photos of 97), then at 200 px (photos of 194).
+    const bands = [band("a", 0, ["a1", "a2"]), band("b", 100, ["b1", "b2"])];
+    const grown = (one: Band): Band => ({ ...one, top: one.top * 2, height: 200, cells: one.cells.map((cell) => ({ ...cell, height: 194 })) });
+    const small = rowsOf(slotsOf([{ month: "2024-05", height: 200, applied: true }]), () => bands);
+    const large = rowsOf(slotsOf([{ month: "2024-05", height: 400, applied: true }]), () => bands.map(grown));
+    // The page at 64, the line at 120: b1 (100 to 197) has 20 of its 97 px under the toolbar. At 200 px it is at 200 to
+    // 394, and the same share, 40 px, under the toolbar puts the line at 240, the page at 184.
+    const under = placeOf(small, "b1", 64, 56)!;
+    expect(under.offset).toBe(0);
+    expect(under.share).toBeCloseTo(20 / 97, 9);
+    expect(scrollToKeep(large, under, 56)).toBeCloseTo(184, 6);
+    // The page at 24, the line at 80: b1 is wholly below it, its top 20 px down; at 200 px the page at 124 keeps that.
+    const below = placeOf(small, "b1", 24, 56)!;
+    expect(below).toEqual({ id: "b1", share: 0, offset: 20 });
+    expect(scrollToKeep(large, below, 56)).toBe(124);
+    // A photo in neither: nothing to keep.
+    expect(placeOf(small, "gone", 24, 56)).toBeNull();
+    expect(scrollToKeep(large, { id: "gone", share: 0, offset: 0 }, 56)).toBeNull();
+  });
+
+  it("is looked for where the page was when a shorter list has already brought it up to its new end", () => {
+    // At 9000 of a list made shorter, the browser has put the page at the new end, 3000: it was at 9000.
+    expect(scrollBefore(3000, 9000, 3000)).toBe(9000);
+    // Where the page can still go further down, it moved there itself (scrolling up): that is where it is.
+    expect(scrollBefore(3000, 9000, 5000)).toBe(3000);
+    // At the end, having scrolled down to it, or not moved at all.
+    expect(scrollBefore(3000, 2500, 3000)).toBe(3000);
+    expect(scrollBefore(3000, 3000, 3000)).toBe(3000);
   });
 });
 
@@ -190,16 +273,30 @@ describe("what is at the top of the window", () => {
   ]);
   const rows = rowsOf(slots, (month) => bands.get(month));
 
-  it("keeps the heading of the day whose photos are at the line, from where it reaches the line until the next day's heading does", () => {
-    expect(pinnedAt(rows, 39)).toBeNull();
-    expect(pinnedAt(rows, 40)).toEqual({ index: 0, next: 280 });
-    // On the day's second band, and in the space above the next day's heading: still the 9th, the 2nd coming at 280.
-    expect(pinnedAt(rows, 200)).toEqual({ index: 0, next: 280 });
-    expect(pinnedAt(rows, 279)).toEqual({ index: 0, next: 280 });
-    // The 2nd is pushed by February, not read, from where it starts.
-    expect(pinnedAt(rows, 280)).toEqual({ index: 2, next: 380 });
-    expect(pinnedAt(rows, 380)).toBeNull();
-    expect(pinnedAt(rows, 5000)).toBeNull();
+  it("finds where the day whose photos are at the line begins, from its heading until the next day's", () => {
+    expect(dayStartAt(rows, 39)).toBeNull();
+    expect(dayStartAt(rows, 40)).toBe(0);
+    // On the day's second band, and in the space above the next day's heading: still the 9th.
+    expect(dayStartAt(rows, 200)).toBe(0);
+    expect(dayStartAt(rows, 279)).toBe(0);
+    expect(dayStartAt(rows, 280)).toBe(2);
+    // February is not read.
+    expect(dayStartAt(rows, 380)).toBeNull();
+    expect(dayStartAt(rows, 5000)).toBeNull();
+  });
+
+  it("names the newest day at the top and the oldest at the bottom, a month where it is not read", () => {
+    // The top in the space above the 9th's heading is the 9th, whose photos are just below.
+    expect(datesBetween(rows, 0, 200)).toEqual({ newest: "2024-03-09", oldest: "2024-03-09" });
+    expect(datesBetween(rows, 100, 300)).toEqual({ newest: "2024-03-09", oldest: "2024-03-02" });
+    // The bottom in the space above the 2nd's heading: the 9th's photos are the last seen.
+    expect(datesBetween(rows, 100, 270)).toEqual({ newest: "2024-03-09", oldest: "2024-03-09" });
+    expect(datesBetween(rows, 300, 900)).toEqual({ newest: "2024-03-02", oldest: "2024-02" });
+    expect(datesBetween(rows, 400, 900)).toEqual({ newest: "2024-02", oldest: "2024-02" });
+    expect(datesBetween([], 0, 900)).toBeNull();
+    // A list shorter than the window ends with its last day.
+    const march = rowsOf(slotsOf([{ month: "2024-03", height: 380, applied: true }]), (month) => bands.get(month));
+    expect(datesBetween(march, 0, 5000)).toEqual({ newest: "2024-03-09", oldest: "2024-03-02" });
   });
 
   it("is a day where its month is laid out, and the month where it is not", () => {
@@ -212,15 +309,16 @@ describe("what is at the top of the window", () => {
     expect(dateAt([], 0)).toBeNull();
   });
 
-  it("keeps every heading of short days sharing a row, and names the newest of them", () => {
+  it("names the newest of short days sharing a row at the top, and the oldest at the bottom", () => {
     // The 9th and the 8th share the first row of March, one row each; the 7th from 140.
     const shared = band("2024-03-09/0", 0, ["a", "b"], true);
     shared.headings.push({ key: "2024-03-08/0", label: "8", x: 400, y: 40, width: 100, labelWidth: 0 });
     const days = new Map([["2024-03", [shared, band("2024-03-07/0", 140, ["c"], true)]]]);
     const both = rowsOf(slotsOf([{ month: "2024-03", height: 280, applied: true }]), (month) => days.get(month));
-    expect(pinnedAt(both, 60)).toEqual({ index: 0, next: 180 });
+    expect(dayStartAt(both, 60)).toBe(0);
     expect(dateAt(both, 60)).toBe("2024-03-09");
     expect(dateAt(both, 200)).toBe("2024-03-07");
+    expect(datesBetween(both, 60, 120)).toEqual({ newest: "2024-03-09", oldest: "2024-03-08" });
   });
 });
 

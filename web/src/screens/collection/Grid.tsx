@@ -10,10 +10,12 @@ import { Button } from "../../ui";
 import { groupByDay } from "../timeline/groups";
 import { move, page, selectionKey } from "../timeline/keys";
 import { layoutDays, optionsFor, type Band } from "../timeline/layout";
-import { anchorOf, BAR, tileBox, type Row } from "../timeline/place";
+import { BAR, photoToKeep, scrollBefore, scrollToKeep, tileBox, type Kept, type Row } from "../timeline/place";
 import { rangeBetween } from "../timeline/range";
 import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "../timeline/heading";
+import { useSize } from "../timeline/size";
 import { Skeleton, Tile, type Address } from "../timeline/Tile";
+import { Toolbar } from "../timeline/Toolbar";
 
 /** The room a phone's tabs take at the bottom of the window. */
 const TABS = 80;
@@ -117,6 +119,9 @@ export function Grid({
   const router = useRouter();
   const open = useOpenAsset();
   const writer = scope.writer;
+  const size = useSize();
+  // Where the photos start being seen, from the top of the window: the bottom of the toolbar, measured.
+  const [top, setTop] = useState(BAR);
 
   // The list's width, and where it starts in the document.
   const [element, setElement] = useState<HTMLDivElement | null>(null);
@@ -136,7 +141,7 @@ export function Grid({
   // The dated days, then one group of the undated: the bands keep their keys when a page is appended.
   const { layout, rows, byId } = useMemo(() => {
     // Days do not share a row here: a collection is read in pages, and a day joining the row of the one before would move it.
-    const options = { ...optionsFor(width), shareRows: false };
+    const options = { ...optionsFor(width, size), shareRows: false };
     const days = groupByDay(items.filter((item) => item.captured !== undefined), true).map((day) => ({ ...day, labelWidth: day.label === null ? 0 : measureLabel(day.label) }));
     const rest = items.filter((item) => item.captured === undefined);
     if (rest.length > 0) {
@@ -146,16 +151,16 @@ export function Grid({
     const layout = width > 0 ? layoutDays(days, options) : { height: 0, bands: [] };
     const rows: Row[] = layout.bands.map((band) => ({ key: band.key, month: UNDATED, start: band.top, size: band.height, band }));
     return { layout, rows, byId: new Map(items.map((item) => [item.id, item])) as ReadonlyMap<string, Item> };
-  }, [items, width]);
+  }, [items, width, size]);
 
   const more = data !== undefined && hasNextPage && !isFetchNextPageError;
   // A key that ran past the last band, to be tried once more when the next page is in.
   const retry = useRef<{ from: string; key: string; extend: boolean } | null>(null);
   // The tile last focused: the one Tab stops at.
   const [roving, setRoving] = useState<string | null>(null);
-  const now = useRef({ rows, margin, more, isFetching, open, height: layout.height, element });
+  const now = useRef({ rows, margin, top, more, isFetching, open, height: layout.height, element });
   useLayoutEffect(() => {
-    now.current = { rows, margin, more, isFetching, open, height: layout.height, element };
+    now.current = { rows, margin, top, more, isFetching, open, height: layout.height, element };
   });
 
   // What is loaded and who is looking, read through a ref so that the callbacks below stay the same and the bands memoised.
@@ -196,23 +201,37 @@ export function Grid({
     return () => window.removeEventListener("scroll", reach);
   }, [reach]);
 
-  // A reread that changes what is above keeps the first tile in view where it was, before it is painted.
+  // Where the page was at the last scroll: rows made lower can end above where it is, and the browser moves it at once.
+  const lastY = useRef(0);
+  useEffect(() => {
+    const read = () => {
+      lastY.current = window.scrollY;
+    };
+    read();
+    window.addEventListener("scroll", read, { passive: true });
+    return () => window.removeEventListener("scroll", read);
+  }, []);
+
+  // A reread that changes what is above, or the size of the rows, keeps the photo seen at the top where it was, before
+  // it is painted: the same one through a drag of the slider.
   const before = useRef<Row[]>([]);
+  const kept = useRef<Kept | null>(null);
   useLayoutEffect(() => {
     const was = before.current;
     before.current = rows;
     if (was === rows || was.length === 0) return;
-    const scrollY = window.scrollY;
-    if (scrollY <= 0) return;
-    const y = scrollY - margin;
-    const id = anchorOf(was, y, BAR)?.id;
-    if (id === undefined) return;
-    const from = tileBox(was, id);
-    const to = tileBox(rows, id);
-    if (from === null || to === null) return;
-    const delta = to.top - from.top;
-    if (delta !== 0) window.scrollBy(0, delta);
-  }, [rows, margin]);
+    const scrollY = scrollBefore(window.scrollY, lastY.current, document.documentElement.scrollHeight - window.innerHeight);
+    // At the very top new photos appear, unless a smaller size has brought the page there keeping a photo.
+    if (scrollY <= 0 && kept.current?.scrollY !== scrollY) return;
+    const photo = photoToKeep(was, scrollY, margin, top, kept.current);
+    const to = photo === null ? null : scrollToKeep(rows, photo, top);
+    if (photo === null || to === null) return;
+    if (margin + to !== window.scrollY) {
+      window.scrollTo(0, margin + to);
+      lastY.current = window.scrollY;
+    }
+    kept.current = { ...photo, scrollY: window.scrollY };
+  }, [rows, margin, top]);
 
   // The browser's own anchoring would correct a second time.
   useEffect(() => {
@@ -246,11 +265,11 @@ export function Grid({
     last.current = undefined;
     if (id === undefined) return;
     const bring = () => {
-      const { rows, margin, element } = now.current;
+      const { rows, margin, top, element } = now.current;
       const box = tileBox(rows, id);
       if (box === null) return;
       const y = window.scrollY - margin;
-      if (box.top < y + BAR || box.bottom > y + window.innerHeight) window.scrollTo(0, Math.max(0, margin + box.top - BAR));
+      if (box.top < y + top || box.bottom > y + window.innerHeight) window.scrollTo(0, Math.max(0, margin + box.top - top));
       // A tile not in the document yet is focused once the virtualiser has put it there.
       const tile = tileIn(element, id);
       if (tile === undefined) {
@@ -309,14 +328,14 @@ export function Grid({
     tile.focus({ preventScroll: true });
   });
 
-  /** Brings the band of a tile into view between the top bar and the phone's tabs, and focuses the tile when it is there. */
+  /** Brings the band of a tile into view between the toolbar and the phone's tabs, and focuses the tile when it is there. */
   const goTo = useCallback((id: string) => {
-    const { rows, margin, element } = now.current;
+    const { rows, margin, top, element } = now.current;
     const row = rows.find((one) => one.band?.cells.some((cell) => cell.id === id));
     if (row === undefined) return;
     const inset = window.innerWidth < 600 ? TABS : 0;
     const y = window.scrollY - margin;
-    if (row.start < y + BAR) window.scrollTo(0, Math.max(0, margin + row.start - BAR));
+    if (row.start < y + top) window.scrollTo(0, Math.max(0, margin + row.start - top));
     else if (row.start + row.size > y + window.innerHeight - inset) {
       window.scrollTo(0, Math.max(0, margin + row.start + row.size - window.innerHeight + inset));
     }
@@ -429,10 +448,10 @@ export function Grid({
   const virtualizer = useWindowVirtualizer({ count: rows.length, getItemKey, estimateSize, overscan: 2, scrollMargin: margin });
 
   // Tab stops at the tile last focused, else the first one in view. While the page scrolls, a stop still in the
-  // document stays: moving it at each band would draw two bands again every time one passes the bar.
+  // document stays: moving it at each band would draw two bands again every time one passes the toolbar.
   const virtuals = virtualizer.getVirtualItems();
   const rendered = new Set(virtuals.flatMap((virtual) => rows[virtual.index]?.band?.cells.map((cell) => cell.id) ?? []));
-  const inView = virtuals.find((virtual) => virtual.start + virtual.size > window.scrollY + BAR) ?? virtuals[0];
+  const inView = virtuals.find((virtual) => virtual.start + virtual.size > window.scrollY + top) ?? virtuals[0];
   const stop = useRef<string | undefined>(undefined);
   const tabStop =
     roving !== null && rendered.has(roving)
@@ -453,6 +472,7 @@ export function Grid({
 
   return (
     <main>
+      <Toolbar slug={slug} sized={loaded > 0} gutter="px-1" onTop={setTop} />
       {title}
       <div inert={open !== undefined}>
         {data === undefined ? (
@@ -466,7 +486,7 @@ export function Grid({
           )
         ) : loaded === 0 ? null : (
           <div className="px-1">
-            <div ref={setElement} className="relative" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
+            <div ref={setElement} className="relative isolate" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
               {virtuals.map((virtual) => {
                 const row = rows[virtual.index];
                 if (row?.band == null) return null;

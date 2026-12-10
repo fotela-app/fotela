@@ -27,6 +27,7 @@ const dayFormat = new Intl.DateTimeFormat(language, { weekday: "long", day: "num
 const timeFormat = new Intl.DateTimeFormat(language, { timeStyle: "short", timeZone: "UTC" });
 const dayHeadingFormat = new Intl.DateTimeFormat(language, { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 const dayHeadingYearFormat = new Intl.DateTimeFormat(language, { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const datesFormat = new Intl.DateTimeFormat(language, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 const instantFormat = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
 const coordinateFormat = new Intl.NumberFormat(language, { maximumFractionDigits: 5 });
 const digitsFormat = new Intl.NumberFormat(language, { useGrouping: false });
@@ -54,7 +55,7 @@ const AGO_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
 ];
 
 /** The objects the formatters use, so a test can see that they write in UTC. */
-export const formatObjects = { monthFormat, momentFormat, dayFormat, timeFormat, instantFormat, dayHeadingFormat, dayHeadingYearFormat } as const;
+export const formatObjects = { monthFormat, momentFormat, dayFormat, timeFormat, instantFormat, dayHeadingFormat, dayHeadingYearFormat, datesFormat } as const;
 
 export function t<K extends MessageKey>(key: K, ...args: ArgsOf<K>): string {
   const dot = key.indexOf(".");
@@ -95,6 +96,23 @@ export const formatMoment = (captured: string): string | null => wall(momentForm
 export const formatDay = (captured: string): string | null => wall(dayFormat, captured);
 export const formatTime = (captured: string): string | null => wall(timeFormat, captured);
 export const formatDayHeading = (captured: string, withYear: boolean): string | null => wall(withYear ? dayHeadingYearFormat : dayHeadingFormat, captured);
+
+/**
+ * The dates between two, each a day (`YYYY-MM-DD`) or a month (`YYYY-MM`), in either order: "November 8, 2026" for one
+ * day, "November 8 – 30, 2026" and "November 8 – December 9, 2026" for a range, as the language writes a range where
+ * the browser can (`formatRange`). Where either is only a month, both are months: "November – December 2026". Empty for
+ * a text that is not a date.
+ */
+export function formatDates(one: string, other: string): string {
+  const days = one.length === 10 && other.length === 10;
+  const [from, to] = [one, other].map((date) => (days ? date : `${date.slice(0, 7)}-01`)).sort() as [string, string];
+  const format = days ? datesFormat : monthFormat;
+  const start = wallClock(`${from}T00:00:00`);
+  const end = wallClock(`${to}T00:00:00`);
+  if (start === null || end === null || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return "";
+  if (from === to) return format.format(start);
+  return typeof format.formatRange === "function" ? format.formatRange(start, end) : `${format.format(start)} – ${format.format(end)}`;
+}
 
 export function formatInstant(iso: string): string {
   const date = new Date(iso);

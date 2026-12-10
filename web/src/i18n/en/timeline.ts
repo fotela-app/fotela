@@ -1,5 +1,7 @@
 export const timeline = {
   scrubber: "Date",
+  // The slider above the photos that makes them larger or smaller.
+  size: "Photo size",
   unknownMonth: "Unknown",
   tile: "{type}, {when}",
   select: "Select {name}",

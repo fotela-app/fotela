@@ -135,7 +135,8 @@ describe("the dated timeline", () => {
     start();
     await waitFor(() => expect(tile("m202412n0")).not.toBeNull());
     await new Promise((done) => setTimeout(done, 50));
-    expect(calls[0]).toBe("/api/v1/libraries/family/months");
+    // The libraries aside (the toolbar names the one shown), the months come first.
+    expect(calls.find((call) => call !== "/api/v1/libraries")).toBe("/api/v1/libraries/family/months");
     const fetched = monthCalls();
     expect(fetched[0]).toBe("2024-12");
     expect(fetched.length).toBeLessThanOrEqual(5);

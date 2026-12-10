@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { formatDayHeading, formatMonth, t } from "../../i18n";
+import { useWide } from "../../shell/useWide";
 import type { Row, Slot } from "./place";
-import { BAR, dateAt } from "./place";
+import { dateAt } from "./place";
 
 const KEY_DELAY = 300;
 /** How long the label stays after the page stops moving, before it fades. */
@@ -11,26 +12,10 @@ const LABEL_GAP = 16;
 const TAB_HEIGHT = 44;
 /** Half the height of the label beside the column. */
 const LABEL_HALF = 14;
-const WIDE = "(min-width: 600px)";
 
 const nameOf = (month: string): string => formatMonth(`${month}-01T00:00:00`) ?? t("timeline.unknownMonth");
 /** A day (`YYYY-MM-DD`) with its year, else a month (`YYYY-MM`). */
 const dateOf = (date: string): string => (date.length === 10 ? (formatDayHeading(`${date}T00:00:00`, true) ?? nameOf(date.slice(0, 7))) : nameOf(date));
-
-/** Whether the window is `rail` wide or more; without `matchMedia` it is taken to be. */
-function useWide(): boolean {
-  const query = () => (typeof window.matchMedia === "function" ? window.matchMedia(WIDE) : null);
-  const [wide, setWide] = useState(() => query()?.matches ?? true);
-  useEffect(() => {
-    const media = query();
-    if (media === null) return;
-    const change = () => setWide(media.matches);
-    change();
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
-  }, []);
-  return wide;
-}
 
 /** The index of the slot holding `y` from the top of the list, clamped to the months there are (slots are in order). */
 function indexAt(slots: readonly Slot[], y: number): number {
@@ -56,12 +41,15 @@ export function Scrubber({
   rows,
   total,
   listTop,
+  top,
   onGo,
 }: {
   slots: readonly Slot[];
   rows: readonly Row[];
   total: number;
   listTop: number;
+  /** Where the photos start being seen, from the top of the window: under the top bar and the toolbar. */
+  top: number;
   onGo: (month: string) => void;
 }) {
   const wide = useWide();
@@ -87,19 +75,19 @@ export function Scrubber({
   const span = total > 0 ? total : 1;
 
   // The place in view, read once a frame from the latest slots and rows; the listener and its timer outlive a month arriving.
-  const latest = useRef({ slots, rows, span, listTop });
+  const latest = useRef({ slots, rows, span, listTop, top });
   const read = useRef(() => {});
   useLayoutEffect(() => {
-    latest.current = { slots, rows, span, listTop };
+    latest.current = { slots, rows, span, listTop, top };
     read.current = () => {
-      const { slots, rows, span, listTop } = latest.current;
-      const y = Math.min(span, Math.max(0, window.scrollY + BAR - listTop));
+      const { slots, rows, span, listTop, top } = latest.current;
+      const y = Math.min(span, Math.max(0, window.scrollY + top - listTop));
       setFraction(y / span);
       setInView(indexAt(slots, y));
       setAtTop(dateAt(rows, y));
     };
     read.current();
-  }, [slots, rows, span, listTop]);
+  }, [slots, rows, span, listTop, top]);
   useEffect(() => {
     let frame: number | null = null;
     let hold: number | null = null;
@@ -125,14 +113,14 @@ export function Scrubber({
     };
   }, []);
 
-  // The track's height, for placing years and the marker.
+  // The track's height, for placing years and the marker: it starts under the toolbar.
   useLayoutEffect(() => {
     const measure = () => setHeight(track.current?.getBoundingClientRect().height ?? 0);
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [wide]);
-  const room = height > 0 ? height : Math.max(1, window.innerHeight - BAR);
+  }, [wide, top]);
+  const room = height > 0 ? height : Math.max(1, window.innerHeight - top);
   // The month the slider is on (chosen by key, dragged to, or in view), and where its marker is on the track.
   const shownIndex = chosen ?? drag?.index ?? inView;
   const markerY = drag !== null ? drag.y : chosen !== null ? ((slots[chosen]?.top ?? 0) / span) * room : fraction * room;
@@ -269,7 +257,8 @@ export function Scrubber({
         ref={track}
         {...common}
         onPointerLeave={() => setHover(null)}
-        className={`fixed top-14 right-0 bottom-0 z-10 w-12 touch-none select-none ${focus}`}
+        className={`fixed right-0 bottom-0 z-10 w-12 touch-none select-none ${focus}`}
+        style={{ top }}
       >
         {years.map(({ year, y }) => (
           <span key={year} className="pointer-events-none absolute right-1 text-xs text-muted" style={{ top: y }}>
@@ -293,7 +282,8 @@ export function Scrubber({
   return (
     <div
       ref={track}
-      className="pointer-events-none fixed top-14 right-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-10 w-24"
+      className="pointer-events-none fixed right-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-10 w-24"
+      style={{ top }}
     >
       <div
         {...common}

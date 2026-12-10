@@ -1,5 +1,6 @@
 // The dated timeline over a large synthetic library: bounded tiles, jumps, nothing moving, zones, the viewer, reload, touch, keys.
 import { common as commonWords } from "../../src/i18n/en/common.ts";
+import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
 import type { Item } from "../../src/api/shapes.ts";
 import type { RecordingPage } from "../browser.ts";
@@ -50,21 +51,25 @@ const tileCount = (page: RecordingPage): Promise<number> => page.evaluate((selec
 
 type Seen = { id: string; top: number; left: number; width: number; height: number };
 
-/** The tiles that are in the window below the top bar (and above `bottom` px from the window's bottom), in the document's order. */
-const visibleTiles = (page: RecordingPage, bottom = 0, anywhere = false): Promise<Seen[]> =>
+/**
+ * The tiles that are in the window below the toolbar (and above `bottom` px from the window's bottom), in the
+ * document's order; with `under`, also those partly under the toolbar and partly seen below it.
+ */
+const visibleTiles = (page: RecordingPage, bottom = 0, anywhere = false, under = false): Promise<Seen[]> =>
   page.evaluate(
-    ([selector, margin, all]) => {
-      const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+    ([selector, margin, all, partly]) => {
+      const bar = (document.querySelector("[data-toolbar]") ?? document.querySelector("header"))?.getBoundingClientRect().bottom ?? 0;
       const found: { id: string; top: number; left: number; width: number; height: number }[] = [];
       for (const one of Array.from(document.querySelectorAll<HTMLElement>(selector as string))) {
         const rect = one.getBoundingClientRect();
-        if (all || (rect.top >= bar + 2 && rect.bottom <= window.innerHeight - (margin as number) - 2)) {
+        const below = rect.top >= bar + 2 || (partly && rect.bottom > bar + 2);
+        if (all || (below && rect.bottom <= window.innerHeight - (margin as number) - 2)) {
           found.push({ id: one.dataset["asset"] ?? "", top: rect.top, left: rect.left, width: rect.width, height: rect.height });
         }
       }
       return found;
     },
-    [TILES, bottom, anywhere] as const,
+    [TILES, bottom, anywhere, under] as const,
   );
 
 /** The month and the asset of the address, once the page has written them. */
@@ -150,7 +155,7 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           // And with the keyboard's way to the end.
           await page.evaluate(() => window.scrollTo(0, 0));
           await settle(page);
-          await page.getByRole("slider").focus();
+          await page.getByRole("slider", { name: timelineWords.scrubber }).focus();
           await page.keyboard.press("End");
           await until("the end of the list", async () => ((await tileCount(page)) > 0 && (await page.evaluate(() => window.scrollY)) > 0 ? true : undefined), 30000);
           await settle(page);
@@ -172,7 +177,7 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           await settle(page);
           asked.length = 0;
           // The scrubber's column is dragged from its top to its bottom, the oldest year, and let go: nothing scrolls while dragging.
-          const slider = page.getByRole("slider");
+          const slider = page.getByRole("slider", { name: timelineWords.scrubber });
           const track = await slider.boundingBox();
           if (track === null) throw new Error("the scrubber has no box");
           const x = track.x + track.width / 2;
@@ -242,8 +247,13 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           let largest = 0;
           // Short legs, as many as it takes for two months to be read above the window (at most eighty: a month of a large library is many screens tall).
           while (legs < 80 && (legs < 4 || arrived < 2)) {
-            const seen = await visibleTiles(page);
-            if (seen.length < 3) throw new Error(`only ${seen.length} tiles are in view`);
+            // Those partly under the toolbar too: a leg up brings them down into view, and a few days of one photo each
+            // can leave fewer than three whole tiles under it.
+            const seen = await visibleTiles(page, 0, false, true);
+            if (seen.length < 3) {
+              const where = await page.evaluate(() => ({ y: Math.round(window.scrollY), height: document.documentElement.scrollHeight, tiles: document.querySelectorAll("[data-asset]").length }));
+              throw new Error(`only ${seen.length} tiles are in view at leg ${legs}, ${arrived} month(s) read meanwhile (at ${where.y} of ${where.height}, ${where.tiles} tiles in the document)`);
+            }
             const noted = [seen[0]!, seen[Math.floor(seen.length / 2)]!, seen.at(-1)!];
             const start = await page.evaluate(() => ({ y: window.scrollY, height: document.documentElement.scrollHeight }));
             let total = 0;
@@ -392,7 +402,7 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
                 const tile = document.querySelector<HTMLElement>(`[data-asset="${id}"]`);
                 if (tile === null || document.activeElement !== tile) return undefined;
                 const rect = tile.getBoundingClientRect();
-                const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+                const bar = (document.querySelector("[data-toolbar]") ?? document.querySelector("header"))?.getBoundingClientRect().bottom ?? 0;
                 return rect.top >= bar - 1 && rect.bottom <= window.innerHeight + 1 ? true : undefined;
               },
               last,
@@ -428,14 +438,14 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           const top = await page.evaluate(
             (id) => {
               const rect = document.querySelector<HTMLElement>(`[data-asset="${id}"]`)?.getBoundingClientRect();
-              const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+              const bar = (document.querySelector("[data-toolbar]") ?? document.querySelector("header"))?.getBoundingClientRect().bottom ?? 0;
               return rect === undefined ? null : rect.top - bar;
             },
             place.asset,
           );
           if (top === null) throw new Error(`the tile of ${place.asset} is not in the document after the reload`);
-          if (top < -260 || top > 260) throw new Error(`the tile is ${Math.round(top)} px from the top bar, more than a band`);
-          report.note(`reload: ${place.month}, the tile of the address ${Math.round(top)} px below the top bar`);
+          if (top < -260 || top > 260) throw new Error(`the tile is ${Math.round(top)} px from the toolbar, more than a band`);
+          report.note(`reload: ${place.month}, the tile of the address ${Math.round(top)} px below the toolbar`);
           clean(page);
         },
       ],
@@ -449,28 +459,52 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           const grid = await page.locator(TILES).first().boundingBox();
           if (grid === null) throw new Error("the first tile has no box");
           await page.mouse.move(grid.x + 20, grid.y + 20);
-          // What the scrubber's label, the heading kept at the top and the days' own headings show.
+          // What the scrubber's label, the toolbar with the dates in view, and the days of the photos in view show.
           const look = () =>
             page.evaluate(() => {
               const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
-              const pinned = document.querySelector<HTMLElement>("[data-pinned]");
+              const toolbar = document.querySelector<HTMLElement>("[data-toolbar]");
+              const range = document.querySelector<HTMLElement>("[data-range]");
+              const line = toolbar?.getBoundingClientRect().bottom ?? bar;
               const label = document.querySelector('[role="slider"]')?.querySelector<HTMLElement>(":scope > span:last-child") ?? null;
-              const own = Array.from(document.querySelectorAll<HTMLElement>("h2[data-day]")).map((one) => ({
-                text: one.textContent ?? "",
-                top: one.getBoundingClientRect().top,
-                hidden: getComputedStyle(one).clipPath !== "none",
-              }));
+              // The days of the photos seen under the toolbar, and of those within a gap of its edges.
+              const seen = new Set<string>();
+              const near = new Set<string>();
+              for (const one of Array.from(document.querySelectorAll<HTMLElement>("[data-asset]"))) {
+                const rect = one.getBoundingClientRect();
+                const day = one.closest<HTMLElement>("[data-day]")?.dataset["day"]?.slice(0, 10);
+                if (day === undefined) continue;
+                if (rect.bottom > line + 1 && rect.top < window.innerHeight - 1) seen.add(day);
+                if (rect.bottom > line - 16 && rect.top < window.innerHeight + 16) near.add(day);
+              }
+              const box = range?.getBoundingClientRect();
+              // What is drawn at the start of the heading's text: the heading, not a photo passing under the toolbar.
+              const hit = box === undefined ? null : document.elementFromPoint(box.left + 6, box.top + box.height / 2);
               return {
                 bar,
+                line,
                 y: window.scrollY,
-                pinned: pinned === null ? null : { text: Array.from(pinned.children).map((one) => one.textContent ?? ""), top: pinned.getBoundingClientRect().top },
+                toolbarTop: toolbar?.getBoundingClientRect().top ?? null,
+                range:
+                  range === null || box === undefined
+                    ? null
+                    : {
+                        text: range.textContent ?? "",
+                        oldest: range.dataset["oldest"] ?? "",
+                        newest: range.dataset["newest"] ?? "",
+                        top: box.top,
+                        covered: hit !== null && toolbar !== null && !toolbar.contains(hit),
+                      },
                 label: label === null ? null : { text: label.textContent ?? "", opacity: Number(getComputedStyle(label).opacity) },
-                own,
+                seen: [...seen].sort(),
+                near: [...near],
+                clipped: Array.from(document.querySelectorAll<HTMLElement>("h2[data-day]")).filter((one) => getComputedStyle(one).clipPath !== "none").length,
               };
             });
-          const days = (text: string): string[] => [...(text.match(/\b\d{1,2}\b/g) ?? [])];
+          const numbers = (text: string): string[] => [...(text.match(/\b\d{1,4}\b/g) ?? [])];
+          const dayOfMonth = (day: string) => String(Number(day.slice(8, 10)));
           let checked = 0;
-          let hiddenSeen = 0;
+          let first: { line: number; top: number } | null = null;
           for (let leg = 0; leg < 6; leg++) {
             for (let step = 0; step < 8; step++) {
               await page.mouse.wheel(0, 90 + leg * 40);
@@ -478,32 +512,33 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
             }
             await sleep(150);
             const now = await look();
-            if (now.pinned === null) throw new Error(`no heading is kept at the top at ${now.y}`);
-            // Held under the bar, or pushed up by the next day's heading, never lower.
-            if (now.pinned.top > now.bar + 0.5 || now.pinned.top < now.bar - 45) throw new Error(`the heading kept at the top is at ${now.pinned.top}, the bar ends at ${now.bar}`);
-            // The day's own heading (in the document unless its day began many rows up) is not drawn meanwhile, and only
-            // that: a heading in view below the bar is drawn.
-            const kept = new Set(now.pinned.text);
-            const wrong = now.own.find((one) => one.hidden !== kept.has(one.text));
-            if (wrong !== undefined) throw new Error(`the heading of ${wrong.text} is ${wrong.hidden ? "not " : ""}drawn at ${wrong.top}, the kept are ${now.pinned.text.join(", ")}`);
-            const shown = now.own.find((one) => one.hidden && one.top > now.bar + 1);
-            if (shown !== undefined) throw new Error(`the heading of ${shown.text} is not drawn at ${shown.top}, below the bar at ${now.bar}`);
-            if (now.own.some((one) => one.hidden)) {
-              hiddenSeen++;
-              // Not drawn, it is still the heading a screen reader finds; the copy at the top is hidden from them.
-              for (const text of now.pinned.text) {
-                // Its name begins with its check's.
-                const found = await page.getByRole("heading", { level: 2, name: text }).evaluateAll((all, day) => all.filter((one) => one.textContent === day).length, text);
-                if (found !== 1) throw new Error(`${found} headings named ${text} are found by role while the day is kept at the top`);
-              }
+            const where = `at ${now.y}`;
+            if (now.range === null) throw new Error(`no dates are named above the photos ${where}`);
+            // The toolbar is held under the bar, its height kept: what is under it does not move when its text changes.
+            if (now.toolbarTop === null || Math.abs(now.toolbarTop - now.bar) > 0.5) throw new Error(`the toolbar is at ${now.toolbarTop} ${where}, the bar ends at ${now.bar}`);
+            first ??= { line: now.line, top: now.range.top };
+            if (Math.abs(now.line - first.line) > 0.5 || Math.abs(now.range.top - first.top) > 0.5) {
+              throw new Error(`the toolbar ends at ${now.line} and its dates are at ${now.range.top} ${where}, first ${first.line} and ${first.top}`);
             }
-            // The label is shown, and names a day the kept heading names.
+            if (now.range.covered) throw new Error(`a photo is drawn over the dates ${where}`);
+            // The dates named are those of the photos in view: the newest at the top, the oldest at the bottom.
+            const { oldest, newest, text } = now.range;
+            if (now.seen.length === 0) throw new Error(`no photo with its day is in view ${where}`);
+            if (!now.near.includes(oldest) || !now.near.includes(newest)) throw new Error(`the dates named, ${oldest} to ${newest}, are not of photos in view (${now.seen.join(", ")}) ${where}`);
+            const outside = now.seen.find((day) => day < oldest || day > newest);
+            if (outside !== undefined) throw new Error(`a photo of ${outside} is in view ${where}, the dates named are ${oldest} to ${newest}`);
+            const said = numbers(text);
+            for (const part of [dayOfMonth(oldest), dayOfMonth(newest), oldest.slice(0, 4), newest.slice(0, 4)]) {
+              if (!said.includes(part)) throw new Error(`the dates read "${text}", which does not say ${part} of ${oldest} to ${newest} ${where}`);
+            }
+            if (now.clipped > 0) throw new Error(`${now.clipped} days' headings are clipped ${where}: none is drawn elsewhere`);
+            // The scrubber's label is shown, and names a day of the photos at the top.
             if (now.label === null || now.label.opacity < 0.99) throw new Error(`the scrubber's label is ${JSON.stringify(now.label)} while the page moves`);
-            const named = days(now.label.text);
-            if (!now.pinned.text.some((text) => days(text).some((day) => named.includes(day)))) throw new Error(`the label says ${now.label.text}, the heading kept says ${now.pinned.text.join(", ")}`);
+            const named = numbers(now.label.text);
+            if (!now.near.some((day) => named.includes(dayOfMonth(day)))) throw new Error(`the label says ${now.label.text}, the photos in view are of ${now.seen.join(", ")}`);
             checked++;
           }
-          // A second after the page stops, the label is gone; the heading stays.
+          // A second after the page stops, the label is gone; the dates stay.
           const stopped = performance.now();
           const still = await until("the scrubber's label to fade once the page stopped", async () => {
             const now = await look();
@@ -512,17 +547,96 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           const faded = performance.now() - stopped;
           // It stays a second after the last scroll, which was some 150 ms before `stopped`, and then fades in 300 ms.
           if (faded < 700) throw new Error(`the scrubber's label faded ${Math.round(faded)} ms after the page stopped, before a second`);
-          if (still.pinned === null) throw new Error("the heading kept at the top went when the page stopped");
-          // Its check selects the day without moving the page.
-          const check = page.locator("[data-pinned] button").first();
-          const before = await page.evaluate(() => ({ y: window.scrollY, top: document.querySelector("[data-asset]")?.getBoundingClientRect().top ?? null }));
-          await check.click();
-          await until("the day's check to be pressed", async () => ((await check.getAttribute("aria-pressed")) === "true" ? true : undefined));
-          await sleep(300);
-          const after = await page.evaluate(() => ({ y: window.scrollY, top: document.querySelector("[data-asset]")?.getBoundingClientRect().top ?? null }));
-          if (after.y !== before.y || after.top !== before.top) throw new Error(`selecting the day kept at the top moved the page: ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
-          if (hiddenSeen === 0) throw new NotTested(`at none of ${checked} places was the kept day's own heading in the document`);
-          report.note(`where the page is: ${checked} places while scrolling (${hiddenSeen} with the kept day's own heading in the document, not drawn), the label "${still.label?.text}" faded ${Math.round(faded)} ms after the last check, the kept day "${still.pinned.text.join(", ")}" selected in place`);
+          if (still.range === null || still.range.text === "") throw new Error("the dates above the photos went when the page stopped");
+          report.note(`where the page is: ${checked} places while scrolling, the toolbar held under the bar with the dates of the photos in view, the label "${still.label?.text}" faded ${Math.round(faded)} ms after the last check, "${still.range.text}" named at the end`);
+          clean(page);
+        },
+      ],
+      [
+        "The size of the photos",
+        async () => {
+          const page = await open("the size of the photos");
+          await page.goto(`${server.url}/photos/${SLUG}`);
+          await page.locator(TILES).first().waitFor();
+          await settle(page);
+          const slider = page.getByRole("slider", { name: timelineWords.size });
+          // The photo seen at the top: the first whose middle is under the toolbar; where it is from the toolbar's bottom,
+          // and how high it is; where the page can go.
+          const atTop = (id?: string) =>
+            page.evaluate((wanted) => {
+              const line = document.querySelector("[data-toolbar]")?.getBoundingClientRect().bottom ?? 0;
+              const end = document.documentElement.scrollHeight - window.innerHeight;
+              for (const one of Array.from(document.querySelectorAll<HTMLElement>("[data-asset]"))) {
+                const rect = one.getBoundingClientRect();
+                if (wanted === undefined ? rect.top + rect.height / 2 >= line : one.dataset["asset"] === wanted) {
+                  return { id: one.dataset["asset"] ?? "", top: rect.top - line, height: rect.height, y: window.scrollY, end };
+                }
+              }
+              return null;
+            }, id);
+          const moved: string[] = [];
+          // At each place, the photo seen when the size first changes is the one kept through every change after it while
+          // the page is not moved: the size set to 1.8, 0.6 and 1, then dragged with the mouse to the slider's right end and
+          // to its left end, a size at each step (photos of the row above flow into its row before it, as the size changes).
+          // Each change leaves it less than its row from its place: the same share of it under the toolbar.
+          for (const [where, fraction] of [["at the top", 0], ["in the middle", 0.5], ["at the end", 1]] as const) {
+            // Each place begins at the usual size: at the end, 0.6 is then smaller than the size the page came there with.
+            await slider.fill("1");
+            await settle(page);
+            await scrollingTo(page, fraction);
+            await settle(page);
+            const seen = await atTop();
+            if (seen === null) throw new Error(`no photo is in view ${where}`);
+            // Its place: the share of it under the toolbar, or, wholly below it, how far below its top is.
+            const share = Math.min(1, Math.max(0, -seen.top / seen.height));
+            const check = async (change: string) => {
+              const after = await atTop(seen.id);
+              if (after === null) throw new Error(`the photo at the top ${where} is not in the document after ${change}`);
+              // How far it is from its place, at the height it has now.
+              const delta = after.top - (share > 0 ? -share * after.height : seen.top);
+              // Where its place needs the page past an end of the list, the page stops there: at the end the photo is lower,
+              // and in view; at the top, higher.
+              const atEnd = after.y >= after.end - 1 && delta > 0;
+              const atStart = after.y <= 0 && delta < 0;
+              if (atEnd ? after.top + after.height > (await page.viewportSize())!.height : !atStart && Math.abs(delta) >= after.height) {
+                throw new Error(`the photo at the top ${where} is ${Math.round(delta)} px from its place after ${change}, its row is ${Math.round(after.height)} px high`);
+              }
+              moved.push(`${where}, ${change}: ${Math.round(delta)} px${atEnd ? " (the page at its end)" : atStart ? " (the page at its top)" : ""}`);
+            };
+            for (const value of ["1.8", "0.6", "1"]) {
+              await slider.fill(value);
+              await settle(page);
+              await check(value);
+            }
+            for (const [to, wanted] of [["right", "1.8"], ["left", "0.6"]] as const) {
+              const box = await slider.boundingBox();
+              if (box === null) throw new Error("the slider has no box");
+              const value = Number(await slider.inputValue());
+              const from = box.x + 6 + ((value - 0.6) / 1.2) * (box.width - 12);
+              const end = to === "right" ? box.x + box.width - 1 : box.x + 1;
+              await page.mouse.move(from, box.y + box.height / 2);
+              await page.mouse.down();
+              for (let step = 1; step <= 12; step++) {
+                await page.mouse.move(from + ((end - from) * step) / 12, box.y + box.height / 2);
+                await sleep(40);
+              }
+              await page.mouse.up();
+              await settle(page);
+              if ((await slider.inputValue()) !== wanted) throw new Error(`the drag to the ${to} left the size at ${await slider.inputValue()}, not ${wanted}`);
+              await check(`dragged to ${wanted}`);
+            }
+          }
+          // Kept in the browser: a reload lays the rows out at the size chosen.
+          await slider.fill("1.4");
+          await settle(page);
+          await page.reload();
+          await page.locator(TILES).first().waitFor();
+          await settle(page);
+          const kept = await page.getByRole("slider", { name: timelineWords.size }).inputValue();
+          if (kept !== "1.4") throw new Error(`after a reload the size is ${kept}, not 1.4`);
+          await page.getByRole("slider", { name: timelineWords.size }).fill("1");
+          await settle(page);
+          report.note(`the photo at the top as the size changes: ${moved.join("; ")}; the size kept across a reload`);
           clean(page);
         },
       ],
@@ -538,7 +652,7 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           const before = await until("the address to carry a month", () => placeOf(page).month ?? undefined);
           // The tab shows while the page scrolls; it is taken hold of at once, with a finger.
           await page.evaluate(() => window.scrollBy({ top: 40, behavior: "instant" }));
-          const tab = await page.getByRole("slider").boundingBox();
+          const tab = await page.getByRole("slider", { name: timelineWords.scrubber }).boundingBox();
           if (tab === null) throw new Error("the month tab has no box");
           const x = tab.x + tab.width - 20;
           const y = tab.y + tab.height / 2;
@@ -559,11 +673,18 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           }, 30000);
           await settle(page);
           // Open a photo with a tap, close it with its button; open another and go back with the browser.
+          // The first tile in view whose middle is the photo: on a short row the day's check, under the heading, can cover
+          // the middle of the day's first tile, and a tap there selects the day instead.
           const tapAt = async () => {
-            const one = (await visibleTiles(page, 90))[0];
-            if (one === undefined) throw new Error("no tile is in view to tap");
-            await page.touchscreen.tap(one.left + one.width / 2, one.top + one.height / 2);
-            return one.id;
+            for (const one of await visibleTiles(page, 90)) {
+              const x = one.left + one.width / 2;
+              const y = one.top + one.height / 2;
+              const photo = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-asset]")?.getAttribute("data-asset") ?? null, [x, y] as const);
+              if (photo !== one.id) continue;
+              await page.touchscreen.tap(x, y);
+              return one.id;
+            }
+            throw new Error("no tile in view has its middle uncovered to tap");
           };
           const first = await tapAt();
           await dialog(page).waitFor({ state: "visible" });

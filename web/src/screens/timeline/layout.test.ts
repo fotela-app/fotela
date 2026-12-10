@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Day, estimateHeight, layoutDays, optionsFor } from "./layout";
+import { type Day, estimateHeight, layoutDays, optionsFor, sizeOf } from "./layout";
 
 const wide = optionsFor(1200);
 const pieces = (n: number, aspect?: number) =>
@@ -211,5 +211,45 @@ describe("justified rows", () => {
   it("shares rows on a wide screen only", () => {
     expect(optionsFor(375).shareRows).toBe(false);
     expect(optionsFor(1440).shareRows).toBe(true);
+  });
+});
+
+describe("the size of the rows", () => {
+  const SIZES = [0.6, 1, 1.8];
+
+  it("multiplies the width's own row height, on the slider's steps and within its range, and leaves a phone's alone", () => {
+    expect(SIZES.map((size) => optionsFor(1200, size).rowHeight)).toEqual([120, 200, 360]);
+    expect(SIZES.map((size) => optionsFor(800, size).rowHeight)).toEqual([96, 160, 288]);
+    expect(SIZES.map((size) => optionsFor(375, size).rowHeight)).toEqual([120, 120, 120]);
+    expect(optionsFor(1200, 5).rowHeight).toBe(360);
+    expect(optionsFor(1200, 0.1).rowHeight).toBe(120);
+    expect(optionsFor(1200, 1.24).rowHeight).toBe(240);
+    expect([sizeOf("big"), sizeOf(Number.NaN), sizeOf(undefined), sizeOf(0.6)]).toEqual([1, 1, 1, 0.6]);
+  });
+
+  it("puts fewer photos in a row as the rows get higher, each full row filling the width", () => {
+    const counts = SIZES.map((size) => {
+      const layout = layoutDays([day("a", 40, 1.5, null)], optionsFor(1200, size));
+      const full = layout.bands.slice(0, -1);
+      for (const band of full) {
+        const last = band.cells.at(-1)!;
+        expect(band.cells[0]!.x).toBe(0);
+        expect(last.x + last.width).toBe(1200);
+      }
+      return full[0]!.cells.length;
+    });
+    expect(counts[0]!).toBeGreaterThan(counts[1]!);
+    expect(counts[1]!).toBeGreaterThan(counts[2]!);
+  });
+
+  it("estimates a month of typical photos, 1.4 wide and twelve a day, as high as it is laid out at every size", () => {
+    for (const width of [375, 800, 1200]) {
+      for (const size of SIZES) {
+        const options = optionsFor(width, size);
+        const days = Array.from({ length: 31 }, (_, index) => ({ ...day(`d${index}`, 12, 1.4), labelWidth: 100 }));
+        const laid = layoutDays(days, options).height;
+        expect(Math.abs(estimateHeight(31 * 12, options) - laid) / laid, `${width} px at ${size}`).toBeLessThan(0.02);
+      }
+    }
   });
 });

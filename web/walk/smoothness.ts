@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { type CDPSession, chromium, type Browser, type Page } from "playwright-core";
+import { timeline as timelineWords } from "../src/i18n/en/timeline.ts";
 import { makeLarge, start } from "./server.ts";
 
 const SLUG = "big";
@@ -222,7 +223,7 @@ async function perform(page: Page, cdp: CDPSession, condition: Condition): Promi
     return;
   }
   // The scrubber, from where it is to 60 % of its track, in steps of 33 ms, then let go.
-  const slider = page.getByRole("slider");
+  const slider = page.getByRole("slider", { name: timelineWords.scrubber });
   if (condition.phone) {
     // The tab shows while the page scrolls.
     await page.evaluate(() => window.scrollBy({ top: 40, behavior: "instant" }));

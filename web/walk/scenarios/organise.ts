@@ -2,6 +2,7 @@
 import { collections as collectionWords } from "../../src/i18n/en/collections.ts";
 import { common as commonWords } from "../../src/i18n/en/common.ts";
 import { organise as organiseWords } from "../../src/i18n/en/organise.ts";
+import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
 import type { Item } from "../../src/api/shapes.ts";
 import type { RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
@@ -94,7 +95,7 @@ async function large(report: Report, ctx: Ctx): Promise<void> {
           await startWith(page, page.locator(TILES).first());
           await selectedText(page, 1).waitFor();
           // To the oldest month with the keyboard on the scrubber, and the last tile there.
-          await page.getByRole("slider").focus();
+          await page.getByRole("slider", { name: timelineWords.scrubber }).focus();
           await page.keyboard.press("End");
           await until(
             "the last tile of the oldest month at the bottom of the page",
