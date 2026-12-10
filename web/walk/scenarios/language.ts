@@ -153,18 +153,18 @@ async function at(page: RecordingPage, world: World, path: string, ready: string
   await page.locator(ready).first().waitFor();
 }
 
-/** A viewer on a sample, with its details open. `wait` is what shows that this kind of asset has been drawn. */
+/** A viewer on a sample, with its information card open. `wait` is what shows that this kind of asset has been drawn. */
 const viewing = (name: string, wait: (page: RecordingPage) => Promise<void>): Screen => ({
-  name: `the viewer with details, ${name}`,
+  name: `the viewer with its information card, ${name}`,
   needs: "session",
   async open(page, world) {
     await page.goto(`${world.origin}${world.address[name]}`);
     await page.locator(DIALOG).waitFor();
     await wait(page);
-    // The details toggle is the header's first pressed-or-not button; Favourite (web-organise) follows it.
+    // The information card's toggle is the toolbar's first pressed-or-not button; Favourite (web-organise) follows it.
     const toggle = page.locator(`${DIALOG} button[aria-pressed]`).first();
     if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
-    await page.locator(`${DIALOG} aside dl`).waitFor();
+    await page.locator(`${DIALOG} aside dl`).first().waitFor();
   },
 });
 
@@ -219,7 +219,7 @@ const screens: Screen[] = [
     needs: "session",
     open: (page, world) => at(page, world, `/trash/family/${world.address["trashed"]}`, DIALOG),
   },
-  viewing("wide.jpg", (page) => page.locator(`${DIALOG} img`).waitFor()),
+  viewing("wide.jpg", (page) => page.locator(`${DIALOG} [data-stage] img`).waitFor()),
   viewing("vp9.webm", (page) => page.locator(`${DIALOG} video`).waitFor()),
   viewing("h263.3gp", (page) => page.locator(DIALOG).getByText(named(viewerWords.cannotPlay)).waitFor()),
   viewing("IMG_1.JPG", (page) => page.locator(DIALOG).getByRole("button", { name: named(viewerWords.playLive) }).waitFor()),

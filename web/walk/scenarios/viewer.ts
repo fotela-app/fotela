@@ -42,6 +42,8 @@ function watchOriginals(page: RecordingPage, id: string): Fetched[] {
 }
 
 const dialog = (page: RecordingPage) => page.getByRole("dialog", { name: words.photo });
+/** The pictures on the stage: not the filmstrip's. */
+const onStage = (page: RecordingPage) => dialog(page).locator("[data-stage] img");
 
 /** Opens the address and waits until the window of the viewer is up and shows this item. */
 async function openViewer(page: RecordingPage, origin: string, slug: string, found: Found): Promise<void> {
@@ -74,7 +76,8 @@ async function waitForVideo(page: RecordingPage, what: string, test: (state: Pla
 
 /** Play is pressed on the player's own control: its buttons are not reachable, so the focused player takes the space bar, as it does for a person. */
 async function pressPlay(page: RecordingPage): Promise<void> {
-  await dialog(page).getByLabel("vp9.webm").focus();
+  // The player, not the filmstrip's button of the same name.
+  await dialog(page).locator('video[aria-label="vp9.webm"]').focus();
   await page.keyboard.press("Space");
 }
 
@@ -157,7 +160,7 @@ export async function viewer(report: Report, ctx: Ctx): Promise<void> {
           const href = await link.getAttribute("href");
           if (href !== `/o/${found.item.id}`) throw new Error(`the download link goes to ${href}`);
           if ((await videoState(page)) !== null) throw new Error("a player is still on the page");
-          const still = await dialog(page).locator("img").count();
+          const still = await onStage(page).count();
           const blank = await dialog(page).getByText(words.cannotShow).count();
           if (still + blank !== 1) throw new Error(`expected the still frame or the placeholder, found ${still} and ${blank}`);
           // The failed media request itself is the browser's, and may be reported.
@@ -237,7 +240,7 @@ export async function viewer(report: Report, ctx: Ctx): Promise<void> {
             if (src.pathname !== `/t/${found.item.id}/1440`) throw new Error(`the picture shown is ${src.pathname}, not the 1440 thumbnail`);
           } else {
             await dialog(page).getByText(words.cannotShow).waitFor();
-            if ((await dialog(page).locator("img").count()) !== 0) throw new Error("a picture is shown where none can be made");
+            if ((await onStage(page).count()) !== 0) throw new Error("a picture is shown where none can be made");
           }
           // With a decoder the one download is a menu, the original first; without, it is the original itself.
           const menu = dialog(page).getByRole("button", { name: words.download, exact: true });
@@ -275,7 +278,7 @@ export async function viewer(report: Report, ctx: Ctx): Promise<void> {
           await dialog(page).getByText(words.cannotShow).waitFor();
           const link = dialog(page).getByRole("link", { name: words.download, exact: true });
           if ((await link.getAttribute("href")) !== `/o/${found.item.id}`) throw new Error("the link to the original is not there");
-          if ((await dialog(page).locator("img").count()) !== 0) throw new Error("a picture is shown for an asset with none");
+          if ((await onStage(page).count()) !== 0) throw new Error("a picture is shown for an asset with none");
           page.expectClean(byDesign);
         },
       ],

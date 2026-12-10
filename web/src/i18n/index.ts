@@ -31,6 +31,7 @@ const datesFormat = new Intl.DateTimeFormat(language, { day: "numeric", month: "
 const instantFormat = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
 const coordinateFormat = new Intl.NumberFormat(language, { maximumFractionDigits: 5 });
 const digitsFormat = new Intl.NumberFormat(language, { useGrouping: false });
+const measureFormat = new Intl.NumberFormat(language, { useGrouping: false, maximumFractionDigits: 2 });
 const paddedFormat = new Intl.NumberFormat(language, { useGrouping: false, minimumIntegerDigits: 2 });
 const byteFormats = [
   // Short, English writes "999 byte".
@@ -135,6 +136,11 @@ export function formatCoordinate(degrees: number): string {
 
 export function formatNumber(n: number): string {
   return numberFormat.format(n);
+}
+
+/** A measure read from a file (an ISO, a focal length, an f-number): no grouping, two decimals at most. */
+export function formatMeasure(n: number): string {
+  return measureFormat.format(n);
 }
 
 export function formatDuration(ms: number): string {

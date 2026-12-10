@@ -37,11 +37,13 @@ pub fn write_all(folder: &Path) -> std::io::Result<Counts> {
         put(folder, &format!("family/many/p{i:03}.jpg"), &bytes)?;
     }
 
-    put(
-        folder,
-        "family/big/wide.jpg",
-        &photo_jpeg(&dated("2025:03:01 12:00:00", b"wide"), 1600, 1000),
-    )?;
+    // A lens named, and only the physical focal length, as most Canon, Fujifilm and DNG files have it.
+    let wide = JpegSpec {
+        lens_model: Some("Synthetic 50mm F2"),
+        focal_length: Some((50, 1)),
+        ..dated("2025:03:01 12:00:00", b"wide")
+    };
+    put(folder, "family/big/wide.jpg", &photo_jpeg(&wide, 1600, 1000))?;
     put(
         folder,
         "family/big/tall.jpg",
@@ -54,6 +56,13 @@ pub fn write_all(folder: &Path) -> std::io::Result<Counts> {
         model: Some("Synthetic Cam"),
         orientation: Some(6),
         gps: Some((52.52, 13.405)),
+        // The whole exposure, as a phone writes it: a 35 mm equivalent, the shutter in nanoseconds, a third of a stop under.
+        focal_length: Some((425, 100)),
+        focal_length_35mm: Some(26),
+        f_number: Some((178, 100)),
+        exposure_time: Some((8_333_333, 1_000_000_000)),
+        iso: Some(64),
+        exposure_bias: Some((-1, 3)),
         payload: b"turned",
         ..Default::default()
     };

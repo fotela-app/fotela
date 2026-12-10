@@ -78,8 +78,9 @@ function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
         alt={item.name ?? ""}
         translate={item.name === undefined ? undefined : "no"}
         src={still(item)}
+        fetchPriority="high"
         onError={() => setFailed(item.version)}
-        className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
+        className="max-h-full max-w-full min-h-0 min-w-0 object-contain shadow-photo"
       />
       {over && frame !== null ? (
         <div className="absolute" style={frame}>
@@ -136,7 +137,7 @@ function Clip({ id, name, fallback, src, onFail, ...props }: {
       poster={poster}
       aria-label={name ?? fallback}
       translate={name === undefined ? undefined : "no"}
-      className="max-h-full max-w-full min-h-0 min-w-0"
+      className="max-h-full max-w-full min-h-0 min-w-0 shadow-photo"
     />
   );
 }
@@ -178,7 +179,7 @@ function Gif({ item }: { item: Item }) {
       translate={item.name === undefined ? undefined : "no"}
       src={`/o/${item.id}`}
       onError={() => setFailed(true)}
-      className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
+      className="max-h-full max-w-full min-h-0 min-w-0 object-contain shadow-photo"
     />
   );
 }
@@ -223,7 +224,7 @@ function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
 /** What the window shows of one asset, with `overlay` over a still picture. Keyed by the asset's id by its owner. */
 export function Stage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center">
+    <div className="relative flex size-full min-h-0 min-w-0 items-center justify-center">
       {isVideo(item) ? <VideoStage item={item} /> : <PictureStage item={item} {...(overlay === undefined ? {} : { overlay })} />}
     </div>
   );

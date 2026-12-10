@@ -88,18 +88,8 @@
   --shadow-photo: var(--photo-shadow);
   /* The same in both themes. */
   --color-icon-hover: rgb(128 126 120 / 0.22);
-  --color-viewer: #0c0c0b;
-  --color-viewer-ink: #eceae6;
-  --color-viewer-muted: #a5a29b;
   --color-badge: rgb(12 12 11 / 0.78);
   --color-on-badge: #ffffff;
-}
-
-/* The viewer is dark in both themes: what is inside it has the dark values. */
-.viewer-dark {
-  color-scheme: dark;
-  --surface: #1d1c1a; --hover: #2a2926; --ink: #ecebe7; --muted: #a09c94; --line: #302e2a; --edge: #7d7972;
-  --accent: #93c9b4; --on-accent: #0f211a; --danger: #f2a39b;
 }
 
 @layer base {

@@ -45,3 +45,34 @@ export function acrossMonths(
   }
   return result;
 }
+
+/** The most photos the filmstrip takes from the months on each side of the photo's own. */
+const STRIP_SIDE = 500;
+
+/** What the filmstrip shows in the dated timeline: the photo's month, with the loaded months on each side of it, as far
+ *  as they run on unbroken (a month with no photo is passed over, one not loaded ends the run). `months` newest first. */
+export function stripAcross<T>(
+  months: readonly { month: string; count: number }[],
+  items: (month: string) => readonly T[] | undefined,
+  month: string,
+): T[] {
+  const own = items(month) ?? [];
+  const at = months.findIndex((one) => one.month === month);
+  if (at < 0) return [...own];
+  const side = (order: readonly { month: string; count: number }[]) => {
+    const lists: (readonly T[])[] = [];
+    let taken = 0;
+    for (const one of order) {
+      if (taken >= STRIP_SIDE) break;
+      if (one.count === 0) continue;
+      const list = items(one.month);
+      if (list === undefined) break;
+      lists.push(list);
+      taken += list.length;
+    }
+    return lists;
+  };
+  const newer = side(months.slice(0, at).reverse()).reverse();
+  const older = side(months.slice(at + 1));
+  return [...newer.flat(), ...own, ...older.flat()];
+}

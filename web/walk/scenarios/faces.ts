@@ -11,6 +11,7 @@ import * as shapes from "../../src/api/shapes.ts";
 import { mismatch } from "../../src/api/shapes.ts";
 import { faces as facesWords } from "../../src/i18n/en/faces.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
+import type { RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
 import { repoRoot } from "../server.ts";
 import {
@@ -37,6 +38,13 @@ import {
   waitForAccount,
   withSessionOf,
 } from "../walks.ts";
+
+/** Draws the boxes over the faces of the photo in the viewer, from its menu of more actions. */
+async function showFaces(page: RecordingPage): Promise<void> {
+  const viewer = page.getByRole("dialog", { name: viewerWords.photo });
+  await viewer.getByRole("button", { name: viewerWords.more, exact: true }).click();
+  await viewer.getByRole("menuitemcheckbox", { name: facesWords.showFaces, exact: true }).click();
+}
 
 const SLUG = "family";
 const PHOTOS = ["williams-2004.jpg", "williams-2018.jpg", "whitson-2001.jpg", "apollo11.jpg"];
@@ -161,7 +169,7 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
           await page.goto(`${server.url}${addressOf(SLUG, crew)}`);
           const viewer = page.getByRole("dialog", { name: viewerWords.photo });
           await viewer.waitFor();
-          await viewer.getByRole("button", { name: facesWords.showFaces, exact: true }).click();
+          await showFaces(page);
           await until("three boxes", async () => ((await page.locator("[data-face]").count()) === 3 ? true : undefined));
           const boxes = ((await assetOf(anna, crew.item.id)).faces ?? []).map((one) => one.box.map((n) => n / 10000));
           const missing = (placed: number[][]) => boxes.filter((box) => !placed.some((drawn) => drawn.every((n, i) => Math.abs(n - (box[i] ?? 0)) < 0.01)));
@@ -193,9 +201,10 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
         async () => {
           await quiet(page);
           await page.goto(`${server.url}${addressOf(SLUG, williams)}`);
-          // A face not named yet is asked about from its box; the People list under the photo has only the named.
+          // A face not named yet is asked about from its box; the People list in the information card has only the named.
           const row = page.getByRole("region", { name: facesWords.viewerPeople });
-          await page.getByRole("button", { name: facesWords.showFaces }).first().click();
+          await page.getByRole("dialog", { name: viewerWords.photo }).getByRole("button", { name: viewerWords.info, exact: true }).click();
+          await showFaces(page);
           await page.getByRole("button", { name: facesWords.nameFace }).first().click();
           const asking = page.getByRole("dialog", { name: facesWords.whoIsThis });
           await asking.getByLabel(facesWords.name, { exact: true }).fill(NAME);

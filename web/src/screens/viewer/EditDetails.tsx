@@ -6,8 +6,11 @@ import { ErrorText } from "../../shell/ErrorText";
 import { Button, Field, inputClass } from "../../ui";
 import { fromInput, toInput } from "./captured";
 
+/** Which field of the form takes the focus when it opens. */
+export type EditFocus = "title" | "captured";
+
 /** The form for the title, the description and the capture time of one asset. */
-export function EditDetails({ asset, slug, onDone }: { asset: Asset; slug: string; onDone(): void }) {
+export function EditDetails({ asset, slug, focus, onDone }: { asset: Asset; slug: string; focus: EditFocus; onDone(): void }) {
   const op = useOp(slug);
   const [title, setTitle] = useState(asset.title ?? "");
   const [description, setDescription] = useState(asset.description ?? "");
@@ -38,9 +41,9 @@ export function EditDetails({ asset, slug, onDone }: { asset: Asset; slug: strin
   }
 
   return (
-    <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4" noValidate>
+    <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4 py-1" noValidate>
       <Field label={t("viewer.titleField")}>
-        {(props) => <input {...props} className={inputClass} value={title} onChange={(event) => setTitle(event.target.value)} />}
+        {(props) => <input {...props} autoFocus={focus === "title"} className={inputClass} value={title} onChange={(event) => setTitle(event.target.value)} />}
       </Field>
       <Field label={t("viewer.descriptionField")}>
         {(props) => (
@@ -52,7 +55,7 @@ export function EditDetails({ asset, slug, onDone }: { asset: Asset; slug: strin
         hint={asset.captured_offset_min === undefined ? t("viewer.noOffset") : formatOffset(asset.captured_offset_min)}
       >
         {(props) => (
-          <input {...props} type="datetime-local" step="1" className={inputClass} value={captured} onChange={(event) => setCaptured(event.target.value)} />
+          <input {...props} autoFocus={focus === "captured"} type="datetime-local" step="1" className={inputClass} value={captured} onChange={(event) => setCaptured(event.target.value)} />
         )}
       </Field>
       <div className="flex flex-wrap justify-end gap-2">

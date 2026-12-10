@@ -21,16 +21,30 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const row = async () => screen.findByRole("region", { name: "People", hidden: true });
+/** Opens the information card, unless it is open: the choice is kept for the session. */
+async function openCard() {
+  const toggle = await screen.findByRole("button", { name: "Info", hidden: true });
+  if (toggle.getAttribute("aria-pressed") !== "true") fireEvent.click(toggle);
+  return screen.findByRole("complementary", { name: "Info", hidden: true });
+}
 
-/** Draws the boxes over the faces, or takes them away: the choice is kept for the session, so it may be made already. */
+/** The card's list of the people named in the photo. */
+const row = async () => {
+  await openCard();
+  return screen.findByRole("region", { name: "People", hidden: true });
+};
+
+/** Draws the boxes over the faces, or takes them away, from the menu of more actions: the choice is kept for the session, so it may be made already. */
 async function boxesOn(on: boolean) {
-  const toggle = await screen.findByRole("button", { name: "Show faces", hidden: true });
-  if ((toggle.getAttribute("aria-pressed") === "true") !== on) fireEvent.click(toggle);
+  fireEvent.click(await screen.findByRole("button", { name: "More actions", hidden: true }));
+  const choice = await screen.findByRole("menuitemcheckbox", { name: "Show faces", hidden: true });
+  if ((choice.getAttribute("aria-checked") === "true") !== on) fireEvent.click(choice);
+  else fireEvent.keyDown(choice, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu", { hidden: true })).toBeNull());
 }
 
 describe("faces in the viewer", () => {
-  it("lists under the photo only the named faces, linked to their person, and asks nothing there", async () => {
+  it("lists in the information card only the named faces, linked to their person, and asks nothing there", async () => {
     openAt(world, "/people/family/P1/A1");
     const people = await row();
     expect(within(people).getByRole("link", { name: /Mum/, hidden: true }).getAttribute("href")).toBe("/people/family/P1");
@@ -54,6 +68,8 @@ describe("faces in the viewer", () => {
       { box: box(60), state: "unknown" },
     ];
     openAt(world, "/people/family/P1/A1");
+    const card = await openCard();
+    await within(card).findByText("Family");
     await boxesOn(true);
     await waitFor(() => expect(document.querySelectorAll("[data-face]")).toHaveLength(2));
     expect(screen.queryByRole("region", { name: "People", hidden: true })).toBeNull();
@@ -117,7 +133,11 @@ describe("faces in the viewer", () => {
     openAt(world, "/favorites/family/A1");
     await screen.findByRole("dialog", { name: "Photo", hidden: true });
     await waitFor(() => expect(world.reads).toContain("/api/v1/libraries/family/faces"));
+    const card = await openCard();
+    await within(card).findByText("Family");
     expect(screen.queryByRole("region", { name: "People", hidden: true })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Show faces", hidden: true })).toBeNull();
+    const more = screen.queryByRole("button", { name: "More actions", hidden: true });
+    if (more !== null) fireEvent.click(more);
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Show faces", hidden: true })).toBeNull();
   });
 });

@@ -1,5 +1,4 @@
 // The dated timeline over a large synthetic library: bounded tiles, jumps, nothing moving, zones, the viewer, reload, touch, keys.
-import { common as commonWords } from "../../src/i18n/en/common.ts";
 import { organise as organiseWords } from "../../src/i18n/en/organise.ts";
 import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
@@ -685,7 +684,7 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           await page.touchscreen.tap(corner.x, corner.y);
           await dialog(page).waitFor({ state: "visible" });
           if (!new URL(page.url()).pathname.endsWith(`/${under}`)) throw new Error(`a tap at the corner of ${under} opened ${page.url()}`);
-          await dialog(page).getByRole("button", { name: commonWords.close }).click();
+          await dialog(page).getByRole("button", { name: viewerWords.back }).click();
           await dialog(page).waitFor({ state: "hidden" });
           await page.locator(`[data-asset="${under}"]`).waitFor();
           await settle(page);
