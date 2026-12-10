@@ -1,7 +1,7 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-10
 applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -267,6 +267,7 @@ The fields `field.set` can change, and the shape of each value:
 | `title`, `description` | A string |
 | `captured` | `{"local": "YYYY-MM-DDTHH:MM:SS", "offset_min": integer}`; `offset_min` may be left out |
 | `gps` | `{"lat": number, "lon": number}` |
+| `rating` | An integer from 1 to 5: `4`, never `4.0` or `"4"`. There is no EXIF layer, so `field.clear` leaves the asset unrated (added in `web-icloud-look`, 2026-12-10, with the user's approval) |
 
 Other details:
 
@@ -278,6 +279,12 @@ Other details:
 - `album.delete` also removes the album's sharing: an album created later with the same id is
   shown to no one until it is shared again. A build older than `share-albums` skips the three
   sharing operations, so it shows no album to an account outside the library.
+- A build older than `web-icloud-look` does not know the field `rating`: replaying the journal
+  it counts each `field.set` of it as invalid and skips it, its `field.clear` changes nothing,
+  every other record applies as before, and `verify` finds nothing wrong (run on 2026-12-10
+  with the binary of `main` at 83dfe98). It does so on an index of its own: `SCHEMA_VERSION`
+  went from 12 to 13 with the field, so each build rebuilds an index the other made rather than
+  keep one that holds, or lacks, the ratings.
 - `album.grant` of an account already named, and `album.revoke` of one that is not, change
   nothing. A grant names an account by its id; a live submission is refused unless an enabled
   account has that id, while replay keeps a grant whatever became of the account (a disabled

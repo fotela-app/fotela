@@ -20,7 +20,9 @@ pub mod field {
     pub const CAPTURED: &str = "captured";
     /// Value: `{"lat": <number>, "lon": <number>}`.
     pub const GPS: &str = "gps";
-    pub const ALL: [&str; 4] = [TITLE, DESCRIPTION, CAPTURED, GPS];
+    /// Value: an integer from 1 to 5. Added in web-icloud-look (2026-12).
+    pub const RATING: &str = "rating";
+    pub const ALL: [&str; 5] = [TITLE, DESCRIPTION, CAPTURED, GPS, RATING];
 }
 
 pub fn segment_file_name(first_seq: u64) -> String {
@@ -1255,6 +1257,45 @@ mod tests {
             assert_eq!(String::from_utf8(r.to_line()).unwrap(), line);
             assert_eq!(Record::parse(line.as_bytes()).unwrap().parsed_op().unwrap(), Some(op));
         }
+    }
+
+    /// A rating as it is on disk: `field.set` and `field.clear` with the field `rating`, the value a
+    /// bare integer. Changing a byte of these means journals written since web-icloud-look no
+    /// longer read back the same.
+    #[test]
+    fn a_rating_is_written_byte_for_byte_as_pinned() {
+        let record = |seq: u64, op: &Op| Record {
+            v: 1,
+            seq,
+            ts: Timestamp::parse("2026-12-10T10:00:00Z").unwrap(),
+            actor: "user:01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+            op_id: "01JDXM00000000000000000000".into(),
+            op: op.name().into(),
+            args: op.args(),
+        };
+        let pinned = [
+            (
+                Op::FieldSet {
+                    asset: "01JDXK3M8Q4T7W2N5R9B6C0FHA".into(),
+                    name: field::RATING.into(),
+                    value: json!(4),
+                },
+                r#"{"v":1,"seq":1,"ts":"2026-12-10T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"field.set","args":{"asset":"01JDXK3M8Q4T7W2N5R9B6C0FHA","name":"rating","value":4}}"#,
+            ),
+            (
+                Op::FieldClear {
+                    asset: "01JDXK3M8Q4T7W2N5R9B6C0FHA".into(),
+                    name: field::RATING.into(),
+                },
+                r#"{"v":1,"seq":2,"ts":"2026-12-10T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"field.clear","args":{"asset":"01JDXK3M8Q4T7W2N5R9B6C0FHA","name":"rating"}}"#,
+            ),
+        ];
+        for (n, (op, line)) in pinned.into_iter().enumerate() {
+            let r = record(n as u64 + 1, &op);
+            assert_eq!(String::from_utf8(r.to_line()).unwrap(), line);
+            assert_eq!(Record::parse(line.as_bytes()).unwrap().parsed_op().unwrap(), Some(op));
+        }
+        assert!(field::ALL.contains(&field::RATING));
     }
 
     #[test]

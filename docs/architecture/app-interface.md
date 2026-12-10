@@ -1,7 +1,7 @@
 ---
 title: The version 1 interface
 status: current
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-10
 applies_to: [crates/fotela/src/interface.rs, crates/fotela/src/faces.rs, crates/fotela-core/src/changes.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/view.rs, crates/fotela-index/src/feed.rs, crates/fotela-index/src/query.rs]
 ---
 
@@ -43,7 +43,7 @@ The `feed_open` row is written before recovery rereads sidecars and fills in the
 
 ### 31.4 Reading it out
 
-`Viewer::asset` (`fotela-core/src/detail.rs`) gives everything of one asset: every field of a timeline entry, with the same names and meanings (`id`, `captured`, `mime`, `duration_ms`, `name`, `live_video`, `thumb`, `version`), and in addition `copy` (`true` when a full-size JPEG copy can be made of the primary file, absent otherwise: HEIC with a working decoder, DNG with the RAW helper), `captured_offset_min`, `sort_ts`, `imported_at`, `width`, `height`, `orientation`, `gps`, `camera_make`, `camera_model`, `title`, `description`, `favorite`, `trashed_at`, `tags`, `albums` (album ids) and `files` (`role`, `mime`, `size`, `content_hash`, `name`). A field that is not known is absent, not written as `null`; locators and sidecar keys are never given. An asset in the trash is given as well, with `trashed_at`. A merged id gives the kept one. An asset with no primary file (its content belongs to another asset) is treated as absent. Lens and exposure are not recorded, so they are not there.
+`Viewer::asset` (`fotela-core/src/detail.rs`) gives everything of one asset: every field of a timeline entry, with the same names and meanings (`id`, `captured`, `mime`, `duration_ms`, `name`, `live_video`, `thumb`, `version`), and in addition `copy` (`true` when a full-size JPEG copy can be made of the primary file, absent otherwise: HEIC with a working decoder, DNG with the RAW helper), `captured_offset_min`, `sort_ts`, `imported_at`, `width`, `height`, `orientation`, `gps`, `camera_make`, `camera_model`, `title`, `description`, `rating` (1 to 5, from `field.set`; absent when not rated, and for an account the asset is only shown to, as its `favorite` is false), `favorite`, `trashed_at`, `tags`, `albums` (album ids) and `files` (`role`, `mime`, `size`, `content_hash`, `name`). A field that is not known is absent, not written as `null`; locators and sidecar keys are never given. An asset in the trash is given as well, with `trashed_at`. A merged id gives the kept one. An asset with no primary file (its content belongs to another asset) is treated as absent. Lens and exposure are not recorded, so they are not there.
 
 `Viewer::changes` (`changes.rs`) gives one page: `changes`, `more`, and the position to ask with next (called `next` in the JSON). Each item is `{"kind": "asset"|"album", "id", "asset"|"album": …}` or `{"kind", "id", "gone": true}`; an asset has the shape above, and an album is `id` and `title`. Without a position it lists from the start and skips what is gone; the position at the end of that list, asked again, gives the changes after it, with no gap between. A page has at most 500 items. **Everything in one answer comes from one read transaction**: the writer thread commits on another connection at the same time, and without this something would be missed.
 

@@ -170,6 +170,10 @@ fn invalid_operations_are_refused_before_they_reach_the_journal() {
             json!({"asset": ids[0], "name": "gps", "value": {"lat": 91, "lon": 0}}),
         ),
         op("field.set", json!({"asset": ids[0], "name": "shoe_size", "value": 43})),
+        op("field.set", json!({"asset": ids[0], "name": "rating", "value": 0})),
+        op("field.set", json!({"asset": ids[0], "name": "rating", "value": 6})),
+        op("field.set", json!({"asset": ids[0], "name": "rating", "value": 2.5})),
+        op("field.set", json!({"asset": ids[0], "name": "rating", "value": "4"})),
         op("field.clear", json!({"asset": ids[0], "name": "shoe_size"})),
         op("asset.purge", json!({"asset": ghost})),
     ] {

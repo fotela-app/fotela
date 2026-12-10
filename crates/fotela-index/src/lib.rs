@@ -33,8 +33,10 @@ use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, SidecarFile, 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
-/// Bump on any schema change. A mismatch means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 12;
+/// Bump on any schema change, and on any change to what a journal record does to the index:
+/// a build that skips a record must not keep an index made by one that applied it. A mismatch
+/// means "rebuild", never "migrate".
+pub const SCHEMA_VERSION: i32 = 13;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {
@@ -371,7 +373,8 @@ pub fn resolve_asset(conn: &Connection, asset_id: &str) -> Result<()> {
 
     conn.prepare_cached(
         "UPDATE asset SET captured_local = ?2, captured_offset = ?3, sort_ts = ?4, lat = ?5, lon = ?6,
-                          title = ?7, description = ?8
+                          title = ?7, description = ?8,
+                          rating = ?9
          WHERE asset_id = ?1",
     )?
     .execute(params![
@@ -383,6 +386,7 @@ pub fn resolve_asset(conn: &Connection, asset_id: &str) -> Result<()> {
         coordinate("lon"),
         string(field::TITLE),
         string(field::DESCRIPTION),
+        effective.get(field::RATING).and_then(|v| v.as_i64()),
     ])?;
     Ok(())
 }

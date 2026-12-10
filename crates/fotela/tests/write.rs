@@ -185,6 +185,10 @@ fn what_is_not_an_operation_is_answered_400_and_nothing_is_recorded() {
             ),
             (OPS.to_owned(), body("abc", "tag.add", &tag)),
             ("/api/v1/libraries/nolib/ops".to_owned(), body(OP_ID, "tag.add", &tag)),
+            (OPS.to_owned(), rating(&asset, "0")),
+            (OPS.to_owned(), rating(&asset, "6")),
+            (OPS.to_owned(), rating(&asset, "2.5")),
+            (OPS.to_owned(), rating(&asset, "\"4\"")),
         ];
         for (path, request) in &cases {
             let reply = server.post(path, request, &[]);
@@ -201,6 +205,58 @@ fn what_is_not_an_operation_is_answered_400_and_nothing_is_recorded() {
         assert_eq!(unknown["error"], "unknown operation \"no.such.op\"");
     }
     assert_eq!(journal_seq(&cli), 0);
+}
+
+/// `field.set` of a rating, the value as written.
+fn rating(asset: &str, value: &str) -> String {
+    body(
+        OP_ID,
+        "field.set",
+        &format!("{{\"asset\":\"{asset}\",\"name\":\"rating\",\"value\":{value}}}"),
+    )
+}
+
+#[test]
+fn a_rating_posted_as_the_page_does_is_answered_until_cleared_and_survives_a_rebuild() {
+    let cli = imported();
+    let asset = cli.assets()[0].0.clone();
+    let detail = |server: &Server| {
+        let reply = server.get(&format!("/api/v1/assets/{asset}"));
+        assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+        reply.json()
+    };
+    {
+        let server = Server::start(&cli);
+        let send = |op_id: &str, op: &str, args: serde_json::Value| {
+            let reply = server.post(OPS, &body(op_id, op, &args.to_string()), &[]);
+            assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+        };
+        assert!(detail(&server).get("rating").is_none());
+        send(
+            "01JDXM00000000000000000001",
+            "field.set",
+            serde_json::json!({ "asset": asset, "name": "rating", "value": 4 }),
+        );
+        assert_eq!(detail(&server)["rating"], 4);
+        send(
+            "01JDXM00000000000000000002",
+            "field.clear",
+            serde_json::json!({ "asset": asset, "name": "rating" }),
+        );
+        let cleared = detail(&server);
+        assert!(cleared.get("rating").is_none(), "{cleared}");
+        send(
+            "01JDXM00000000000000000003",
+            "field.set",
+            serde_json::json!({ "asset": asset, "name": "rating", "value": 2 }),
+        );
+        assert_eq!(detail(&server)["rating"], 2);
+    }
+    assert_eq!(journal_seq(&cli), 3);
+    dump_survives_a_rebuild(&cli);
+    assert_eq!(detail(&Server::start(&cli))["rating"], 2, "after a restart");
+    std::fs::remove_file(cli.data().join("db/index.db")).unwrap();
+    assert_eq!(detail(&Server::start(&cli))["rating"], 2, "with the index deleted");
 }
 
 #[test]

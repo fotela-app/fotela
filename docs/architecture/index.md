@@ -1,7 +1,7 @@
 ---
 title: The index (SQLite)
 status: current
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-10
 applies_to: [crates/fotela-index/src/, crates/fotela-core/tests/equivalence.rs]
 ---
 
@@ -20,7 +20,7 @@ So it is a single `db/index.db` (under the cache folder when `FOTELA_CACHE` is s
 
 ### 7.2 Schema
 
-Below is the text of `crates/fotela-index/src/schema.sql` as it is; `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 12, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
+Below is the text of `crates/fotela-index/src/schema.sql` as it is; `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 13, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
 
 ```sql
 CREATE TABLE library (
@@ -50,6 +50,7 @@ CREATE TABLE asset (
   title TEXT, description TEXT,
   favorite    INTEGER NOT NULL DEFAULT 0,
   trashed_at  TEXT,
+  rating      INTEGER,                         -- 1 to 5, the user's; NULL when not rated
   UNIQUE (library_id, sidecar_key)
 ) STRICT;
 CREATE INDEX asset_timeline ON asset (library_id, trashed_at, sort_ts DESC, asset_id);
@@ -240,7 +241,7 @@ CREATE TABLE feed_open (                       -- one per library per writable o
 ) STRICT;
 ```
 
-For the fields a user can override (`title`, `description`, `captured`, `gps`), the value of every layer is in `asset_field`. The `asset` table holds the effective value, resolved as "user > EXIF". The other columns come straight from the sidecar.
+For the fields a user can override (`title`, `description`, `captured`, `gps`, `rating`), the value of every layer is in `asset_field`; `rating` has only the user's. The `asset` table holds the effective value, resolved as "user > EXIF". The other columns come straight from the sidecar.
 
 **How `sort_ts` is computed**: with a time zone offset, the time is converted to UTC; without an offset, the local time is used as if it were UTC; when no capture time can be read, `imported_at` is used. It is only for ordering; the display always uses `captured_local`.
 
@@ -265,6 +266,8 @@ For the fields a user can override (`title`, `description`, `captured`, `gps`), 
 - **People are not in the changes feed yet.** None of these eleven operations stamps `feed_change`, so a client that follows the feed sees no change of a person or a face. Adding them is left to the change that gives clients people.
 
 The queries are `persons` (by name case-folded, with the number of faces assigned on assets not in the trash), `face_decisions` (every decision, ignored face and skipped face of a library, assets in the trash included: what clustering must keep to), `face_decisions_on` (the same for some assets; a merged asset's old id answers for the asset it was merged into) and `face_settings` (the face switch and the face model, the defaults for a library that does not exist). Since the face routes (no schema change): `face_candidates` (the photos faces are looked for on: a library's assets not in the trash whose primary file is an image, newest first, with the primary file's content hash, orientation, stored width and height, and when it was taken), `person_covers` (each person's largest assigned face on an asset not in the trash), `has_person` and the collection `Person` (the assets with a face assigned to a person, a merged id standing for the survivor, in collection order and not in the trash). Going from 9 to 10, from 10 to 11 and from 11 to 12, rebuilds an existing index the first time it is opened.
+
+**Ratings** (`apply.rs`, version 13, OpenSpec `web-icloud-look`): `asset.rating` is the effective `rating` field, set by `field.set` and emptied by `field.clear` through `resolve_asset`, as for a title. A value other than an integer from 1 to 5 is refused live and `invalid` on replay. `asset_detail` reads it, and the canonical dump compares it. The bump from 12 to 13 is also what keeps a build that does not know `rating` from sharing an index with one that does: each rebuilds an index the other made (see [the on-disk format](../reference/on-disk-format.md) §5.4). Going from 12 to 13 rebuilds an existing index the first time it is opened.
 
 There is no full-text search table yet. The plan is an FTS5 table filled from the tables above; it would not be a new truth.
 

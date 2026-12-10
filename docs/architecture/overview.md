@@ -1,7 +1,7 @@
 ---
 title: Overview
 status: current
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-10
 applies_to: [crates/, web/]
 ---
 
@@ -11,7 +11,7 @@ Two things are the truth: the originals (`originals/<slug>/YYYY/MM/<time>-<hash8
 
 - **Sidecar**: facts read from the file, written only by the importer (`import`, and `scan` for an external library). An asset exists once its sidecar is renamed into place; that rename is the commit point. `repair --adopt-orphans` also writes new sidecars; the only thing that rewrites an existing one is `fotela reextract` (`fotela-core/src/reextract.rs`, design §21), which rewrites the `exif` section of sidecars from an older `EXTRACTOR_VERSION` and is allowed to change only the fields `may_change` names for that bump; anything else is held and listed. A merge (`fotela-core/src/merge.rs`, design §23) rewrites two: the kept asset's sidecar gains the absorbed asset's blob as `live_video`, and the absorbed asset's sidecar becomes the stub `{v, asset_id, merged_into}`. It writes no journal record and rebuilds the index instead of patching it. `scan` rewrites the sidecar of an asset whose file moved inside an external library, changing only that blob's `locator` and `original_name`.
 - **Journal**: everything a person decides (tags, albums, favourites, field edits, trash, purge), append-only, in sealed segments chained by hash.
-- **Index**: SQLite, a deterministic function of sidecars + journal. There are no migrations; a schema change bumps `SCHEMA_VERSION` (now 12) and the index is rebuilt. Caches outside the canonical dump: `external_seen`, `watch_seen`, `watch_baseline`, and the changes feed's `feed_head`/`feed_change`/`feed_open` (`feed.rs`, design §31): `put_sidecar` and `apply_record` stamp each asset and album they touch, and nothing else stamps.
+- **Index**: SQLite, a deterministic function of sidecars + journal. There are no migrations; a schema change bumps `SCHEMA_VERSION` (now 13) and the index is rebuilt. Caches outside the canonical dump: `external_seen`, `watch_seen`, `watch_baseline`, and the changes feed's `feed_head`/`feed_change`/`feed_open` (`feed.rs`, design §31): `put_sidecar` and `apply_record` stamp each asset and album they touch, and nothing else stamps.
 
 `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `fotela-index` ← `fotela-core` ← `fotela` (CLI and HTTP). `fotela-raw` is a separate program that depends on `rawler` (LGPL-2.1); nothing else may depend on `rawler`, and `deny.toml` enforces it. `fotela-faces` is another, the only crate that may depend on the neural-network runtime `tract-onnx` (see [faces](faces.md)).
 
@@ -69,7 +69,7 @@ belong to the on-disk format (the first five) were fixed for good together with 
 | 1 | The sidecar's key keeps the original's whole file name: `x.heic` goes with `x.heic.json` | v0.1 dropped the extension, so two files of different types with the same second and the same hash prefix would share one sidecar | 4.4, 5.1 |
 | 2 | A value the sidecar does not have is **left out**, and `null` is not written; top-level keys that are not known are kept as they are | Stable bytes need a clear rule; unknown keys are kept so that an older version that rewrites a sidecar does not lose a newer version's data | 5.3 |
 | 3 | Latitude and longitude are stored to 1e-7 degrees, altitude to 0.1 metres | As above: floating-point numbers need a fixed way of being written | 5.3 |
-| 4 | The fields `field.set` can change are fixed at four: `title`, `description`, `captured`, `gps`, with fixed value shapes | v0.1 did not say | 5.4 |
+| 4 | The fields `field.set` can change are fixed at four: `title`, `description`, `captured`, `gps`, with fixed value shapes (a fifth, `rating`, was added in `web-icloud-look`, 2026-12) | v0.1 did not say | 5.4 |
 | 5 | The sequence for lengthening the hash prefix is fixed at 8, 12, 16, 24, 32, 64 digits (undated files start at 12) | v0.1 only went up to 16 digits | 5.2 |
 | 6 | **Checkpoints are not built**; a rebuild always replays the journal from the start | Measured: a rebuild of 100,000 assets plus 1,000,000 records took 28.1 seconds (2026-11-27), within the one minute of §8.2, so checkpoints are not worth the second loading path they bring. Consider them again when a rebuild takes more than a minute | 5.4, 8.2 |
 | 7 | Journal appends of P0 were **not group-flushed**; each operation was flushed on its own | P0 had only a command line and no concurrent writers. Since the server (§22) the writer thread's `Instance::submit_group` flushes a group of operations together; `Instance::submit` is its one-item case | 6.5 |

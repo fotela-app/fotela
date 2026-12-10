@@ -1,7 +1,7 @@
 ---
 title: What must never change
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-10
 applies_to: [crates/fotela-protocol/src/, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -15,7 +15,7 @@ Changing any of the following means existing data must be migrated. P0 is finish
 2. Locators are opaque to the upper layers (§4.2).
 3. The naming rule of plaintext mode (§5.2).
 4. The meaning of the sidecar's v1 fields and its byte-stability rules, and "only the importer writes sidecars" (§5.3). A byte-for-byte test in the protocol crate guards this.
-5. The envelope fields of journal records, the segment-header format, the semantics of the P0 set of operations, and the four fields of `field.set` (§5.4). Byte-for-byte tests guard these too.
+5. The envelope fields of journal records, the segment-header format, the semantics of the P0 set of operations, and the fields of `field.set` with their value shapes: the four of P0, and `rating`, added in `web-icloud-look` (2026-12-10) with the user's approval (§5.4). Byte-for-byte tests guard these too.
 6. The split of what belongs to the sidecar and what belongs to the journal (the table in §5.3).
 7. The commit point is the sidecar's rename (§6.1).
 8. A `SidecarKey` never changes after it is created, and the meaning of stubs and aliases (§4.4, §5.3).

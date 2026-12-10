@@ -1092,7 +1092,7 @@ fn an_asset_in_the_trash_is_not_shown_to_the_account() {
 }
 
 #[test]
-fn an_asset_as_shown_lists_only_shown_albums_and_no_tags() {
+fn an_asset_as_shown_lists_only_shown_albums_and_no_tags_favourite_or_rating() {
     let sb = library();
     let all = shown_trip(&sb, true);
     record(
@@ -1107,13 +1107,20 @@ fn an_asset_as_shown_lists_only_shown_albums_and_no_tags() {
     );
     record(&sb, "favorite.set", serde_json::json!({ "assets": [all[0]], "value": true }));
     record(&sb, "tag.add", serde_json::json!({ "assets": [all[0]], "tag": "secret" }));
+    record(
+        &sb,
+        "field.set",
+        serde_json::json!({ "asset": all[0], "name": "rating", "value": 5 }),
+    );
     let v = viewer(&sb);
     let full = v.asset(&all[0]).unwrap().unwrap();
     assert_eq!(full.albums.len(), 2);
+    assert_eq!(full.rating, Some(5));
     let seen = v.asset_as_shown(&all[0], ANNA).unwrap().unwrap();
     assert_eq!(seen.albums, vec!["trip".to_string()]);
     assert!(seen.tags.is_empty());
     assert!(!seen.favorite);
+    assert_eq!(seen.rating, None, "a rating is the library's, as a favourite is");
     assert!(v.asset_as_shown(&all[0], BEN).unwrap().is_none());
 }
 
