@@ -176,8 +176,8 @@ describe("justified rows", () => {
     const layout = layoutDays(days, wide);
     // Two days of two squares of 200 share the band, the second a day gap after the first: as before headings had widths.
     expect(layout.bands).toHaveLength(1);
-    expect(layout.bands[0]!.cells.map((c) => [c.x, c.width])).toEqual([[0, 200], [203, 200], [427, 200], [630, 200]]);
-    expect(layout.bands[0]!.headings.map((h) => [h.key, h.x])).toEqual([["a", 0], ["b", 427]]);
+    expect(layout.bands[0]!.cells.map((c) => [c.x, c.width])).toEqual([[0, 200], [204, 200], [428, 200], [632, 200]]);
+    expect(layout.bands[0]!.headings.map((h) => [h.key, h.x])).toEqual([["a", 0], ["b", 428]]);
     expect(layout).toEqual(layoutDays(days.map((d) => ({ ...d, labelWidth: 0 })), wide));
   });
 

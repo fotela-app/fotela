@@ -41,7 +41,7 @@ import { RangeHeading } from "./RangeHeading";
 import { Scrubber } from "./Scrubber";
 import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "./heading";
 import { useSize } from "./size";
-import { Skeleton, Tile } from "./Tile";
+import { seenFrom, Skeleton, Tile, useOwnPress } from "./Tile";
 import { Toolbar } from "./Toolbar";
 
 /** The room a phone's tabs take at the bottom of the window. */
@@ -98,33 +98,45 @@ function onlyAbove(before: readonly Slot[], after: readonly Slot[], scrollY: num
   });
 }
 
-/** The check of a day, in its heading: pressed when every photo of the day is selected; pressing selects them all, or clears them. */
+/**
+ * The check of a day, in its heading: pressed when every photo of the day is selected; pressing selects them all, or
+ * clears them. On touch it is there only while anything is selected, the text taking its place before: on a short row it
+ * covers the middle of the day's first photo, which a tap must open while nothing is.
+ */
 function DayCheck({ ids, items, label }: { ids: readonly string[]; items: ReadonlyMap<string, Item>; label: string }) {
   const all = useSyncExternalStore(selection.subscribe, () => ids.length > 0 && ids.every((id) => selection.has(id)));
+  const selecting = useSyncExternalStore(selection.subscribe, () => selection.count() > 0);
+  const press = useOwnPress();
   return (
-    <button
-      type="button"
-      tabIndex={-1}
-      aria-pressed={all}
-      aria-label={t(all ? "timeline.unselectDay" : "timeline.selectDay", { day: label })}
-      onClick={() => {
-        // The keys of the grid answer the tile focused, which a click here would otherwise leave: the day's first that
-        // is in the document.
-        const day = new Set(ids);
-        const first = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).find((one) => day.has(one.dataset["asset"] ?? ""));
-        first?.focus({ preventScroll: true });
-        if (all) selection.unselect(ids);
-        else selection.select(ids, ids.flatMap((id) => items.get(id) ?? []));
-      }}
-      // The heading lets pointers through to the photos; its check takes them.
-      className="pointer-events-auto flex size-11 shrink-0 items-center justify-center"
-    >
-      <span
-        className={`flex size-6 items-center justify-center rounded-full border-2 border-on-badge ${all ? "bg-accent text-on-accent" : "bg-badge/40"}`}
+    <>
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-pressed={all}
+        aria-label={t(all ? "timeline.unselectDay" : "timeline.selectDay", { day: label })}
+        onPointerDown={press.onPointerDown}
+        onPointerCancel={press.onPointerCancel}
+        onClick={(event) => {
+          if (!press.owns(event)) return;
+          // The keys of the grid answer the tile focused, which a click here would otherwise leave: the day's first that
+          // is in the document.
+          const day = new Set(ids);
+          const first = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).find((one) => day.has(one.dataset["asset"] ?? ""));
+          first?.focus({ preventScroll: true });
+          if (all) selection.unselect(ids);
+          else selection.select(ids, ids.flatMap((id) => items.get(id) ?? []));
+        }}
+        // The heading lets pointers through to the photos; its check takes them.
+        className={`pointer-events-auto flex size-11 shrink-0 items-center justify-center${selecting ? "" : " [@media(hover:none)]:hidden"}`}
       >
-        {all ? <CheckIcon size={14} /> : null}
-      </span>
-    </button>
+        <span
+          className={`flex size-6 items-center justify-center rounded-full border-2 border-on-badge ${all ? "bg-accent text-on-accent" : "bg-badge/40"}`}
+        >
+          {all ? <CheckIcon size={14} /> : null}
+        </span>
+      </button>
+      {selecting ? null : <span className="hidden w-2 shrink-0 [@media(hover:none)]:block" />}
+    </>
   );
 }
 
@@ -900,7 +912,7 @@ export function Dated({ slug }: { slug: string }) {
             <Skeleton scrubber />
           )
         ) : list.length === 0 ? null : (
-          <div className="px-1 rail:pr-14">
+          <div className="px-1 rail:pr-14" style={seenFrom(top)}>
             <Rows
               rows={rows}
               margin={margin}

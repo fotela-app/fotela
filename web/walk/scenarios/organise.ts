@@ -111,7 +111,7 @@ async function large(report: Report, ctx: Ctx): Promise<void> {
             60000,
           );
           await quiet(page);
-          // While anything is selected a click on a tile picks it; with Shift, the range from the anchor.
+          // A click on a tile picks it; with Shift, the range from the anchor.
           await page.locator(TILES).last().click({ modifiers: ["Shift"] });
           await selectedText(page, dated).waitFor({ timeout: 120000 });
           source = (await page.locator(`${TILES} img`).first().getAttribute("src")) ?? "";

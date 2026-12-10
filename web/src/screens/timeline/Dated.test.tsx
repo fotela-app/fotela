@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../../api/queries";
 import { formatDates, formatDayHeading, t } from "../../i18n";
 import { selection } from "../../organise/selection";
+import { doubleClick, mouseClick, tap } from "./clicks.test-utils";
 import { Dated } from "./Dated";
 import { BAR, parsePlace } from "./place";
 
@@ -119,6 +120,19 @@ const checkOf = (id: string) => document.querySelector<HTMLElement>(`[data-asset
 
 describe("selecting in the dated timeline", () => {
   const asWriter = () => selection.setScope({ key: "photos:family", slug: "family", writer: true });
+  const tile = (id: string) => document.querySelector<HTMLElement>(`[data-asset="${id}"]`)!;
+
+  it("picks a photo with a click of the mouse and opens one with a double-click, leaving the selection as it was", async () => {
+    asWriter();
+    const router = start();
+    await waitFor(() => expect(tiles()).toHaveLength(12));
+    expect(mouseClick(tile("m202412n0"))).toBe(false);
+    expect(selection.ids()).toEqual(["m202412n0"]);
+    doubleClick(tile("m202412n1"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/photos/family/m202412n1"));
+    expect(selection.ids()).toEqual(["m202412n0"]);
+    expect(selection.anchor()).toBe("m202412n0");
+  });
 
   it("selects every photo of a day with the check of its heading, focusing the day's first photo, and clears them when it is pressed again", async () => {
     months = [{ month: "2024-12", count: 3 }];
@@ -142,6 +156,25 @@ describe("selecting in the dated timeline", () => {
     expect(pressed.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(pressed);
     expect(selection.count()).toBe(0);
+  });
+
+  it("does not let the click that ends a long press on a day's first photo select the day with its check", async () => {
+    months = [{ month: "2024-12", count: 2 }];
+    items = {
+      "2024-12": [entry({ id: "a0", captured: "2024-12-02T10:00:00" }), entry({ id: "a1", captured: "2024-12-02T09:00:00" })],
+    };
+    asWriter();
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a0", "a1"]));
+    fireEvent.pointerDown(tile("a0"), { pointerType: "touch", clientX: 10, clientY: 10 });
+    await waitFor(() => expect(selection.ids()).toEqual(["a0"]), { timeout: 1500 });
+    fireEvent.pointerUp(tile("a0"), { pointerType: "touch" });
+    // The finger was under the day's check, which takes taps once anything is selected.
+    const day = screen.getByRole("button", { name: `Select ${formatDayHeading("2024-12-02T10:00:00", true)}` });
+    fireEvent.click(day, { detail: 1 });
+    expect(selection.ids()).toEqual(["a0"]);
+    tap(day);
+    expect(selection.ids().sort()).toEqual(["a0", "a1"]);
   });
 
   it("gives a reader no check, on a tile or on a day", async () => {
@@ -276,8 +309,8 @@ describe("selecting in the dated timeline", () => {
 });
 
 describe("the dates in view, above the photos", () => {
-  // Three months of four photos on their 1st, at 1000 px: one band each, 175 px high (12 above the heading's row,
-  // 160 of photos, 3 below), December from 0, November from 175, October from 350; each heading 12 px into its band.
+  // Three months of four photos on their 1st, at 1000 px: one band each, 176 px high (12 above the heading's row,
+  // 160 of photos, 4 below), December from 0, November from 176, October from 352; each heading 12 px into its band.
   // The window is 200 px high; the photos are seen from the line under the bar (BAR: happy-dom gives the toolbar no height).
   const range = () => document.querySelector<HTMLElement>("[data-range]");
   beforeEach(() => {
@@ -287,12 +320,12 @@ describe("the dates in view, above the photos", () => {
   it("names the newest day at the top of the window and the oldest at its bottom, and follows the page as it scrolls", async () => {
     start();
     await waitFor(() => expect(tiles()).toHaveLength(12));
-    // At the top: December's photos at the line, November's heading (187) above the bottom (200).
+    // At the top: December's photos at the line, November's heading (188) above the bottom (200).
     await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-11-01", "2024-12-01")));
     // From 140: the line at 196 and the bottom at 340, both in November.
     act(() => moveTo(140));
     await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-11-01", "2024-11-01")));
-    // From 200: the bottom at 400 is past October's heading (362).
+    // From 200: the bottom at 400 is past October's heading (364).
     act(() => moveTo(200));
     await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-10-01", "2024-11-01")));
   });

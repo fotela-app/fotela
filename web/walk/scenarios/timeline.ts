@@ -1,12 +1,13 @@
 // The dated timeline over a large synthetic library: bounded tiles, jumps, nothing moving, zones, the viewer, reload, touch, keys.
 import { common as commonWords } from "../../src/i18n/en/common.ts";
+import { organise as organiseWords } from "../../src/i18n/en/organise.ts";
 import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
 import type { Item } from "../../src/api/shapes.ts";
 import type { RecordingPage } from "../browser.ts";
 import { NotTested, type Report } from "../report.ts";
 import { makeLarge } from "../server.ts";
-import { type Client, client, type Ctx, browse, pageOf, quiet, scenarios, serve, succeeded, until } from "../walks.ts";
+import { type Client, client, type Ctx, browse, pageOf, quiet, say, scenarios, serve, succeeded, until } from "../walks.ts";
 
 const SLUG = "big";
 const TILES = "[data-asset]";
@@ -387,7 +388,7 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           const order = [...items.slice(start), ...next].map((item) => item.id);
           const page = await open("close the viewer");
           await openAt(page, server.url, months[at]!.month, order[0]!);
-          await page.locator(`[data-asset="${order[0]}"]`).click();
+          await page.locator(`[data-asset="${order[0]}"]`).dblclick();
           await dialog(page).waitFor({ state: "visible" });
           for (let step = 1; step <= 4; step++) {
             await page.keyboard.press("ArrowRight");
@@ -673,29 +674,55 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           }, 30000);
           await settle(page);
           // Open a photo with a tap, close it with its button; open another and go back with the browser.
-          // The first tile in view whose middle is the photo: on a short row the day's check, under the heading, can cover
-          // the middle of the day's first tile, and a tap there selects the day instead.
-          const tapAt = async () => {
-            for (const one of await visibleTiles(page, 90)) {
-              const x = one.left + one.width / 2;
-              const y = one.top + one.height / 2;
-              const photo = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-asset]")?.getAttribute("data-asset") ?? null, [x, y] as const);
-              if (photo !== one.id) continue;
-              await page.touchscreen.tap(x, y);
-              return one.id;
-            }
-            throw new Error("no tile in view has its middle uncovered to tap");
-          };
-          const first = await tapAt();
+          // The first tap is where a day's check is drawn, the 44 px at the left of its heading, over the day's first photo
+          // (on a short row over its middle): while nothing is selected the check is not there, and a tap opens the photo.
+          const dayChecks = () =>
+            page.evaluate((margin) => {
+              const line = document.querySelector("[data-toolbar]")!.getBoundingClientRect().bottom;
+              return Array.from(document.querySelectorAll<HTMLElement>("h2[data-day]"))
+                .map((heading) => {
+                  const box = heading.getBoundingClientRect();
+                  return { day: heading.dataset["day"]!, x: box.left + 22, y: box.top + 22, top: box.top, bottom: box.top + 44 };
+                })
+                .filter((one) => one.top >= line + 2 && one.bottom <= window.innerHeight - margin);
+            }, 90);
+          const [check] = await dayChecks();
+          if (check === undefined) throw new Error("no day's check in view");
+          const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-asset]")?.getAttribute("data-asset") ?? null, [check.x, check.y] as const);
+          if (under === null) throw new Error(`the check of ${check.day} takes a tap while nothing is selected`);
+          await page.touchscreen.tap(check.x, check.y);
           await dialog(page).waitFor({ state: "visible" });
+          if (!new URL(page.url()).pathname.endsWith(`/${under}`)) throw new Error(`a tap on the check of ${check.day} opened ${page.url()}, not ${under}`);
           await dialog(page).getByRole("button", { name: commonWords.close }).click();
           await dialog(page).waitFor({ state: "hidden" });
-          await page.locator(`[data-asset="${first}"]`).waitFor();
+          await page.locator(`[data-asset="${under}"]`).waitFor();
           await settle(page);
-          await tapAt();
+          const [middle] = await visibleTiles(page, 90);
+          if (middle === undefined) throw new Error("no tile in view to tap");
+          await page.touchscreen.tap(middle.left + middle.width / 2, middle.top + middle.height / 2);
           await dialog(page).waitFor({ state: "visible" });
           await page.goBack();
           await dialog(page).waitFor({ state: "hidden" });
+          await settle(page);
+          // A long press where a day's check is drawn selects the photo under it, and only that photo: the check takes
+          // taps from then on, but not the end of that touch. Then a tap on a day's check selects its day.
+          const [pressed] = await dayChecks();
+          if (pressed === undefined) throw new Error("no day's check in view to hold on");
+          await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: pressed.x, y: pressed.y }] });
+          await sleep(700);
+          await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await page.getByText(say(organiseWords.selected, { count: 1 }), { exact: true }).waitFor();
+          await sleep(300);
+          await page.getByText(say(organiseWords.selected, { count: 1 }), { exact: true }).waitFor({ timeout: 1000 });
+          const [day] = await dayChecks();
+          if (day === undefined) throw new Error("no day's check in view while selecting");
+          await page.touchscreen.tap(day.x, day.y);
+          await page.locator(`h2[data-day="${day.day}"] button[aria-pressed="true"]`).waitFor();
+          await page.getByRole("button", { name: organiseWords.clear }).click();
+          // Nothing selected again: the day's check is cleared and, on touch, not there.
+          const cleared = page.locator(`h2[data-day="${day.day}"] button[aria-pressed="false"]`);
+          await cleared.waitFor({ state: "attached" });
+          if (await cleared.isVisible()) throw new Error("the day's check is still shown with nothing selected");
           if (!/^\/photos\/[^/]+$/.test(new URL(page.url()).pathname)) throw new Error(`going back left ${page.url()}`);
           clean(page);
         },
@@ -733,6 +760,18 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           await page.keyboard.press("Escape");
           await dialog(page).waitFor({ state: "hidden" });
           await until("the focus to be back on the tile", async () => ((await focused()) === opened ? true : undefined));
+          // The tile Tab comes back to, 20 px of it under the toolbar, is scrolled by the browser to clear the toolbar.
+          const line = () => page.evaluate(() => document.querySelector("[data-toolbar]")!.getBoundingClientRect().bottom);
+          const topOf = (id: string | null) => page.evaluate((one) => document.querySelector(`[data-asset="${one}"]`)!.getBoundingClientRect().top, id);
+          await page.getByRole("slider", { name: timelineWords.size }).focus();
+          await page.evaluate((by) => window.scrollBy({ top: by, behavior: "instant" }), (await topOf(opened)) - ((await line()) - 20));
+          await settle(page);
+          if ((await topOf(opened)) >= (await line())) throw new Error("the tile is not under the toolbar to begin with");
+          await page.keyboard.press("Tab");
+          await until("the focus to come back to the tile", async () => ((await focused()) === opened ? true : undefined));
+          await settle(page);
+          const under = (await line()) - (await topOf(opened));
+          if (under > 1) throw new Error(`the tile Tab reached is ${under} px under the toolbar`);
           clean(page);
         },
       ],

@@ -1,11 +1,12 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
 import type { Item } from "../../api/shapes";
 import { formatDuration, formatMoment, t } from "../../i18n";
 import { selection, useIsSelected } from "../../organise/selection";
 import { CheckIcon, LivePhotoIcon } from "../../ui";
 import { typeLabel } from "./groups";
 import { layoutDays, optionsFor } from "./layout";
+import { TileTools, TOOL, toolsFor } from "./TileTools";
 
 declare module "@tanstack/history" {
   interface HistoryState {
@@ -14,18 +15,54 @@ declare module "@tanstack/history" {
   }
 }
 
-const badge = "absolute rounded bg-badge px-1.5 text-xs text-on-badge";
-// The margins keep a tile that is scrolled to clear of the bars that stay (and of a phone's tabs).
+const badge = "flex h-[18px] items-center rounded-[4px] bg-badge px-[5px] text-[11px] font-bold tracking-[0.01em] text-on-badge";
+// The margins keep a tile that the browser scrolls to (the focus moving to it) clear of the bars that stay: of the
+// toolbar, from where the grid says the photos start being seen (`seenFrom`), and of a phone's tabs.
 // The focus is a ring inside the picture, on top of it.
 const ring = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
-const tile = `relative block aspect-square scroll-mt-28 scroll-mb-20 overflow-hidden bg-tile ${ring}`;
-const placed = `absolute block scroll-mt-28 scroll-mb-20 overflow-hidden bg-tile ${ring}`;
+// A reader's tile is its link alone, which is the group its picture brightens in under the pointer.
+const tile = `group relative block aspect-square scroll-mt-(--seen) scroll-mb-20 overflow-hidden bg-tile ${ring}`;
+const placed = `group absolute block scroll-mt-(--seen) scroll-mb-20 overflow-hidden bg-tile ${ring}`;
 // A selectable tile: the wrapper is placed and holds the link, which fills it, and the check beside it.
-const filling = `absolute inset-0 block scroll-mt-28 scroll-mb-20 select-none [-webkit-touch-callout:none] ${ring}`;
+const filling = `absolute inset-0 block scroll-mt-(--seen) scroll-mb-20 select-none [-webkit-touch-callout:none] ${ring}`;
+
+/** Where the tools of a writer's tile are, from its top: in the corner, or below the 44 px strip of a day's heading. */
+const TOOLS_TOP = 8;
+const TOOLS_BELOW = 52;
+
+/**
+ * For the element holding a grid's tiles: where the photos start being seen, from the top of the window (the bottom of
+ * the toolbar, measured), which a tile's scroll margin keeps to.
+ */
+export const seenFrom = (top: number): CSSProperties => ({ "--seen": `${top}px` }) as CSSProperties;
+
+/**
+ * For a check over a tile: the clicks it acts on are those whose press began on it, and those no pointer made (a screen
+ * reader). On touch a check takes taps only once anything is selected, which a long press on the photo under it does
+ * while the finger is still down: the click that may end that touch is not the check's.
+ */
+export function useOwnPress() {
+  const pressed = useRef(false);
+  return {
+    onPointerDown: () => {
+      pressed.current = true;
+    },
+    onPointerCancel: () => {
+      pressed.current = false;
+    },
+    owns: (event: MouseEvent) => {
+      const own = event.detail === 0 || pressed.current;
+      pressed.current = false;
+      return own;
+    },
+  };
+}
 
 /** A touch held this long picks the tile; moving further than this many px first is scrolling. */
 const HOLD_MS = 500;
 const HOLD_MOVE = 10;
+/** A mouse held still over a tile this long brings its tools: the tile where a scroll came to rest under it. */
+const REST_MS = 200;
 
 /** Is anything selected? A boolean, so that a toggle re-renders only the tile it changes, not every tile. */
 const anySelected = () => selection.count() > 0;
@@ -36,14 +73,19 @@ export type Address = { to: string; params: Record<string, string>; search?: Rec
 /** Where a tile is inside its band, in px. */
 export type Box = { x: number; y: number; width: number; height: number };
 
+/** A mouse's first click on a tile, for the second click of a double-click to take back: a range has no way back. */
+type FirstClick = { had: boolean; anchor: string | null } | "range";
+
 /**
  * One picture or clip of the timeline: a link that opens it in the viewer. With `box` it is placed
  * there; the picture covers the box and never changes its size. `tabIndex` is 0 for the one tile of the grid
  * that Tab stops at (the others are reached with the arrow keys), -1 for the rest.
  *
- * With `selectable` the link and a check are siblings in a wrapper placed with the box: while anything is
- * selected, a click (without Ctrl/Cmd) picks the tile instead of opening it, and so does a long press on touch.
- * A key the grid answers by opening the tile marks the link with `data-open` before clicking it.
+ * With `selectable` the link and a check are siblings in a wrapper placed with the box, and a click means what
+ * the pointer was: with a mouse a click picks the tile (Shift: the range from the anchor) and a double-click opens
+ * it, the selection as it was before; on touch a tap opens it, a long press picks it, and while anything is selected
+ * a tap picks. A click that no pointer made (Enter, which the grid answers by clicking the link; a screen reader)
+ * opens it, and Ctrl/Cmd-click is the browser's. Without `selectable` (a reader) a click opens it.
  */
 export function Tile({
   item,
@@ -82,9 +124,24 @@ export function Tile({
   const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
   // A long press picked the tile: the click that ends the touch must not open it.
   const swallow = useRef(false);
+  // The kind of pointer pressed on the tile ("mouse", "touch", "pen") for the click to come, which says what it means.
+  const pointer = useRef<string | null>(null);
+  const first = useRef<FirstClick | null>(null);
+  const press = useOwnPress();
+  // A writer's tools (the heart and the menu) are in the document only while they can be used, so that the tiles that
+  // scroll past are no heavier: the mouse over the tile, the focus in it, or the tools holding on (`TileTools`).
+  const [over, setOver] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [held, setHeld] = useState(false);
+  const rest = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopRest = () => {
+    if (rest.current !== null) clearTimeout(rest.current);
+    rest.current = null;
+  };
   useEffect(
     () => () => {
       if (hold.current !== null) clearTimeout(hold.current.timer);
+      if (rest.current !== null) clearTimeout(rest.current);
     },
     [],
   );
@@ -94,7 +151,6 @@ export function Tile({
   const when = moment ?? item.name ?? "";
   const own = when ? t("timeline.tile", { type, when }) : type;
   const name = item.favorite ? `${own}${t("timeline.favouriteSuffix")}` : own;
-  const shrink = selectable ? ` transition-transform motion-reduce:transition-none${selected ? " scale-[0.88]" : ""}` : "";
   const inside = (
     <>
       {item.thumb && failed !== item.version ? (
@@ -104,7 +160,7 @@ export function Tile({
           alt=""
           src={`/t/${item.id}/256?v=${item.version}`}
           onError={() => setFailed(item.version)}
-          className={`absolute inset-0 size-full object-cover${shrink}`}
+          className="absolute inset-0 size-full object-cover transition-[filter,transform] duration-200 group-hover:scale-[1.015] group-hover:brightness-[1.06]"
         />
       ) : (
         <span className="absolute inset-0 flex min-w-0 flex-col items-center justify-center gap-1 p-1 text-center text-xs text-muted">
@@ -114,17 +170,19 @@ export function Tile({
           <span className="max-w-full break-words">{t("timeline.noPreview")}</span>
         </span>
       )}
-      {item.duration_ms ? (
-        <span className={`${badge} right-1 bottom-1`}>
-          <span data-format>{formatDuration(item.duration_ms)}</span>
+      {item.duration_ms || item.live_video ? (
+        <span className="pointer-events-none absolute right-[7px] bottom-[7px] flex gap-1">
+          {item.live_video ? (
+            <span className={badge}>
+              <LivePhotoIcon size={14} label={t("timeline.live")} />
+            </span>
+          ) : null}
+          {item.duration_ms ? (
+            <span className={badge}>
+              <span data-format>{formatDuration(item.duration_ms)}</span>
+            </span>
+          ) : null}
         </span>
-      ) : null}
-      {item.live_video ? (
-        <LivePhotoIcon
-          size={20}
-          label={t("timeline.live")}
-          className="pointer-events-none absolute top-1 right-1 text-on-badge drop-shadow-[0_1px_1px_rgb(0_0_0/0.7)]"
-        />
       ) : null}
       {item.favorite ? (
         <svg
@@ -144,29 +202,49 @@ export function Tile({
   const className = selectable ? filling : box === undefined ? tile : placed;
   const style = box === undefined ? undefined : { left: box.x, top: box.y, width: box.width, height: box.height };
 
+  // Returning without preventing the default lets the link open the viewer.
   const onClick = (event: MouseEvent<HTMLAnchorElement>) => {
-    if (!selectable) return;
-    // Enter, and Space with nothing selected, open the viewer whatever is selected.
-    if (event.currentTarget.dataset["open"] !== undefined) {
-      delete event.currentTarget.dataset["open"];
-      return;
-    }
-    if (swallow.current) {
-      swallow.current = false;
+    const pressed = pointer.current;
+    pointer.current = null;
+    if (!selectable || event.detail === 0 || event.ctrlKey || event.metaKey) return;
+    // A pointer's click whose press began elsewhere, the page having moved under a finger (the phone's selection bar
+    // taking the top bar's place as a long press selects): it is not this tile's.
+    if (pressed === null) {
       event.preventDefault();
       return;
     }
-    // Ctrl/Cmd-click still opens a new tab.
-    if (selecting && !event.ctrlKey && !event.metaKey) {
-      event.preventDefault();
-      onPick?.(item.id, { shift: event.shiftKey });
+    if (pressed !== "mouse") {
+      if (swallow.current) {
+        swallow.current = false;
+        event.preventDefault();
+      } else if (selection.count() > 0) {
+        event.preventDefault();
+        onPick?.(item.id, { shift: event.shiftKey });
+      }
+      return;
     }
+    const before = first.current;
+    first.current = null;
+    // The second click of a double-click: what the first one picked is taken back, and the link opens.
+    if (event.detail === 2 && before !== null && before !== "range" && !event.shiftKey && !event.altKey) {
+      if (selection.has(item.id) !== before.had) onPick?.(item.id, { shift: false });
+      selection.setAnchor(before.anchor);
+      return;
+    }
+    event.preventDefault();
+    // The rest of a range's pair, of a pair with Shift or Alt (the link would not open, but the browser would open a
+    // window or download), or of a triple click: nothing more.
+    if (event.detail >= 3 || (event.detail === 2 && before !== null)) return;
+    // A first click; or a second one whose first was on another tile, quickly, across the gap.
+    first.current = event.shiftKey ? "range" : { had: selection.has(item.id), anchor: selection.anchor() };
+    onPick?.(item.id, { shift: event.shiftKey });
   };
   const stopHold = () => {
     if (hold.current !== null) clearTimeout(hold.current.timer);
     hold.current = null;
   };
   const onPointerDown = (event: PointerEvent<HTMLAnchorElement>) => {
+    pointer.current = event.pointerType;
     // A press that follows a long press with no click after it is a new press.
     swallow.current = false;
     if (!selectable || event.pointerType !== "touch") return;
@@ -194,6 +272,8 @@ export function Tile({
     "data-day": selectable ? undefined : day,
     tabIndex,
     "aria-label": name,
+    // The menu of a writer's tile (`TileTools`).
+    "aria-keyshortcuts": selectable ? "Shift+F10" : undefined,
     className,
     style: selectable ? undefined : style,
     onClick,
@@ -217,28 +297,75 @@ export function Tile({
     </Link>
   );
   if (!selectable) return linked;
-  const wrapper = `group ${box === undefined ? "relative aspect-square" : "absolute"} overflow-hidden ${selected ? "bg-tint" : "bg-tile"}`;
+  const wrapper = `group ${box === undefined ? "relative aspect-square" : "absolute"} overflow-hidden bg-tile`;
+  const toolsTop = check === "top" ? TOOLS_TOP : TOOLS_BELOW;
+  const fits = box === undefined ? "both" : box.height < toolsTop + TOOL + TOOLS_TOP ? null : toolsFor(box.width);
+  // An unselected tile's circle is shown under the pointer or the keyboard's focus; on touch, where nothing hovers, while
+  // anything is selected, and only then does it take a tap: before, a tap anywhere on the tile opens it.
+  const circle = selected
+    ? "border-accent bg-accent text-on-accent"
+    : "border-on-badge/85 bg-badge/30 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100";
   return (
-    <div className={wrapper} style={style} data-day={day}>
+    <div
+      className={wrapper}
+      style={style}
+      data-day={day}
+      // A move of the mouse brings the tools at once. Photos scrolling under a pointer held still are entered without a
+      // move (Chrome sends no pointermove then): each gets them only if it stays under it a moment, as where the scroll
+      // comes to rest, since mounting the tools of every photo that passes would cost the scroll its frames.
+      onPointerEnter={(event) => {
+        if (event.pointerType !== "mouse" || over) return;
+        stopRest();
+        rest.current = setTimeout(() => {
+          rest.current = null;
+          setOver(true);
+        }, REST_MS);
+      }}
+      onPointerMove={(event) => {
+        if (event.pointerType !== "mouse" || over) return;
+        stopRest();
+        setOver(true);
+      }}
+      onPointerLeave={() => {
+        stopRest();
+        setOver(false);
+      }}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFocused(false);
+      }}
+    >
       {linked}
-      {check === "none" ? null : <button
-        type="button"
-        tabIndex={-1}
-        aria-pressed={selected}
-        aria-label={t("timeline.select", { name: own })}
-        onClick={(event) => {
-          // The keys of the grid answer the tile focused, which a click on the check would otherwise leave.
-          opener.current?.focus({ preventScroll: true });
-          onPick?.(item.id, { shift: event.shiftKey });
-        }}
-        className={`absolute ${check === "below" ? "top-11" : "top-0"} left-0 flex size-11 items-center justify-center ${selecting ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
-      >
-        <span
-          className={`flex size-6 items-center justify-center rounded-full border-2 border-on-badge ${selected ? "bg-accent text-on-accent" : "bg-badge/40"}`}
+      {selected ? (
+        // Selected: a ring inside the tile, over the picture; with the focus, a light line inside the ring.
+        <span className="pointer-events-none absolute inset-0 border-3 border-accent bg-badge/15 group-has-[a:focus-visible]:inset-ring-2 group-has-[a:focus-visible]:inset-ring-on-badge" />
+      ) : null}
+      {check === "none" ? null : (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-pressed={selected}
+          aria-label={t("timeline.select", { name: own })}
+          onPointerDown={press.onPointerDown}
+          onPointerCancel={press.onPointerCancel}
+          onClick={(event) => {
+            if (!press.owns(event)) return;
+            // The keys of the grid answer the tile focused, which a click on the check would otherwise leave.
+            opener.current?.focus({ preventScroll: true });
+            onPick?.(item.id, { shift: event.shiftKey });
+          }}
+          className={`absolute ${check === "below" ? "top-11" : "top-0"} left-0 flex size-11 items-start justify-start p-2${selecting ? "" : " [@media(hover:none)]:pointer-events-none"}`}
         >
-          {selected ? <CheckIcon size={14} /> : null}
-        </span>
-      </button>}
+          <span
+            className={`flex size-[22px] items-center justify-center rounded-full border-[1.5px] transition-opacity duration-150 ${circle}${selecting && !selected ? " [@media(hover:none)]:opacity-100" : ""}`}
+          >
+            {selected ? <CheckIcon size={13} /> : null}
+          </span>
+        </button>
+      )}
+      {over || focused || held ? (
+        <TileTools item={item} name={own} slug={slug} opener={opener} top={toolsTop} fits={fits} onHold={setHeld} />
+      ) : null}
     </div>
   );
 }

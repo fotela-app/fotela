@@ -10,6 +10,12 @@ export const timeline = {
   selectingRange: "Selecting…",
   favourite: "Favourite",
   favouriteSuffix: ", favourite",
+  more: "More actions",
+  // The heart and the `···` of one tile, named with the photo as its check is, apart from the selection's Favourite.
+  favouriteOf: "Favourite {name}",
+  moreOf: "More actions for {name}",
+  open: "Open",
+  downloadJpeg: "Download a JPEG copy",
   video: "Video",
   live: "Live photo",
   noPreview: "no preview yet",

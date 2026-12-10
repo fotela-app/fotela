@@ -754,6 +754,9 @@ function useTrashOp(slug: string, op: "asset.trash" | "asset.restore") {
           }
           return data;
         });
+        // And out of the collections that hold it (the favourites, an album, a tag), which are read again when next shown.
+        client.setQueriesData<InfiniteData<TimelinePage>>({ queryKey: ["collection", slug] }, without);
+        void client.invalidateQueries({ queryKey: ["collection", slug], refetchType: "none" });
       }
       else client.setQueryData<InfiniteData<TrashPage>>(["trash", slug], without);
       void client.invalidateQueries({ queryKey: ["timeline", slug], refetchType: trashed ? "none" : "active" });

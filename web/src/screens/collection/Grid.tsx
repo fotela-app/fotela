@@ -14,7 +14,7 @@ import { BAR, photoToKeep, scrollBefore, scrollToKeep, tileBox, type Kept, type 
 import { rangeBetween } from "../timeline/range";
 import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "../timeline/heading";
 import { useSize } from "../timeline/size";
-import { Skeleton, Tile, type Address } from "../timeline/Tile";
+import { seenFrom, Skeleton, Tile, type Address } from "../timeline/Tile";
 import { Toolbar } from "../timeline/Toolbar";
 
 /** The room a phone's tabs take at the bottom of the window. */
@@ -397,9 +397,9 @@ export function Grid({
       const tile = tileOf(event);
       const from = tile?.dataset["asset"];
       if (tile === null || from === undefined) return;
-      // A writer's keys of the selection come first: x and Space (while selecting) toggle, Shift with a moving key
-      // extends, Ctrl/Cmd+A selects every photo of the collection.
-      const chosen = picking.current.writer ? selectionKey(event, selection.count() > 0) : null;
+      // A writer's keys of the selection come first: x and Space toggle, Shift with a moving key extends, Ctrl/Cmd+A
+      // selects every photo of the collection.
+      const chosen = picking.current.writer ? selectionKey(event) : null;
       if (chosen === "toggle") {
         event.preventDefault();
         onPick(from, { shift: false });
@@ -417,16 +417,11 @@ export function Grid({
         return;
       }
       if (event.altKey || event.ctrlKey || event.metaKey) return;
-      // Enter as the link's own (which shift turns into a new window), Space as a button's: both open the viewer.
-      // `data-open` tells a selectable tile that this click opens it even while something is selected.
+      // Enter as the link's own (which shift turns into a new window), and a reader's Space as a button's: both open
+      // the viewer. A click no pointer made opens a writer's tile too, whatever is selected.
       if (event.key === " " || (event.key === "Enter" && !event.shiftKey)) {
         event.preventDefault();
-        tile.dataset["open"] = "";
-        try {
-          tile.click();
-        } finally {
-          delete tile.dataset["open"];
-        }
+        tile.click();
       } else if (keyMove(from, event.key, false)) event.preventDefault();
     };
     const onFocus = (event: FocusEvent) => {
@@ -485,7 +480,7 @@ export function Grid({
             <Skeleton />
           )
         ) : loaded === 0 ? null : (
-          <div className="px-1">
+          <div className="px-1" style={seenFrom(top)}>
             <div ref={setElement} className="relative isolate" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
               {virtuals.map((virtual) => {
                 const row = rows[virtual.index];

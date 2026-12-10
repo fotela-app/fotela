@@ -50,7 +50,7 @@ export function optionsFor(width: number, size = 1): Options {
   return {
     width,
     rowHeight,
-    gap: 3,
+    gap: 4,
     daySpace: 12,
     shareRows: width >= 1100,
     dayGap: 24,
