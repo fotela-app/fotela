@@ -674,9 +674,9 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           }, 30000);
           await settle(page);
           // Open a photo with a tap, close it with its button; open another and go back with the browser.
-          // The first tap is where a day's check is drawn, the 44 px at the left of its heading, over the day's first photo
-          // (on a short row over its middle): while nothing is selected the check is not there, and a tap opens the photo.
-          const dayChecks = () =>
+          // The first tap is on a day's heading, at its left, over the day's first photo: the heading is not a control,
+          // and a tap opens the photo under it.
+          const headings = () =>
             page.evaluate((margin) => {
               const line = document.querySelector("[data-toolbar]")!.getBoundingClientRect().bottom;
               return Array.from(document.querySelectorAll<HTMLElement>("h2[data-day]"))
@@ -686,13 +686,13 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
                 })
                 .filter((one) => one.top >= line + 2 && one.bottom <= window.innerHeight - margin);
             }, 90);
-          const [check] = await dayChecks();
-          if (check === undefined) throw new Error("no day's check in view");
-          const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-asset]")?.getAttribute("data-asset") ?? null, [check.x, check.y] as const);
-          if (under === null) throw new Error(`the check of ${check.day} takes a tap while nothing is selected`);
-          await page.touchscreen.tap(check.x, check.y);
+          const [heading] = await headings();
+          if (heading === undefined) throw new Error("no day's heading in view");
+          const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-asset]")?.getAttribute("data-asset") ?? null, [heading.x, heading.y] as const);
+          if (under === null) throw new Error(`the heading of ${heading.day} takes a tap`);
+          await page.touchscreen.tap(heading.x, heading.y);
           await dialog(page).waitFor({ state: "visible" });
-          if (!new URL(page.url()).pathname.endsWith(`/${under}`)) throw new Error(`a tap on the check of ${check.day} opened ${page.url()}, not ${under}`);
+          if (!new URL(page.url()).pathname.endsWith(`/${under}`)) throw new Error(`a tap on the heading of ${heading.day} opened ${page.url()}, not ${under}`);
           await dialog(page).getByRole("button", { name: commonWords.close }).click();
           await dialog(page).waitFor({ state: "hidden" });
           await page.locator(`[data-asset="${under}"]`).waitFor();
@@ -704,25 +704,20 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           await page.goBack();
           await dialog(page).waitFor({ state: "hidden" });
           await settle(page);
-          // A long press where a day's check is drawn selects the photo under it, and only that photo: the check takes
-          // taps from then on, but not the end of that touch. Then a tap on a day's check selects its day.
-          const [pressed] = await dayChecks();
-          if (pressed === undefined) throw new Error("no day's check in view to hold on");
+          // A long press on a day's heading selects the photo under it, and only that photo: the photo's own check takes
+          // taps from then on, but not the end of that touch. No heading holds a control while selecting either.
+          const [pressed] = await headings();
+          if (pressed === undefined) throw new Error("no day's heading in view to hold on");
           await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: pressed.x, y: pressed.y }] });
           await sleep(700);
           await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
           await page.getByText(say(organiseWords.selected, { count: 1 }), { exact: true }).waitFor();
           await sleep(300);
           await page.getByText(say(organiseWords.selected, { count: 1 }), { exact: true }).waitFor({ timeout: 1000 });
-          const [day] = await dayChecks();
-          if (day === undefined) throw new Error("no day's check in view while selecting");
-          await page.touchscreen.tap(day.x, day.y);
-          await page.locator(`h2[data-day="${day.day}"] button[aria-pressed="true"]`).waitFor();
+          const controls = await page.locator("h2[data-day] :is(button, input, a, [tabindex])").count();
+          if (controls > 0) throw new Error(`the days' headings hold ${controls} controls while selecting`);
           await page.getByRole("button", { name: organiseWords.clear }).click();
-          // Nothing selected again: the day's check is cleared and, on touch, not there.
-          const cleared = page.locator(`h2[data-day="${day.day}"] button[aria-pressed="false"]`);
-          await cleared.waitFor({ state: "attached" });
-          if (await cleared.isVisible()) throw new Error("the day's check is still shown with nothing selected");
+          await page.getByText(say(organiseWords.selected, { count: 1 }), { exact: true }).waitFor({ state: "hidden" });
           if (!/^\/photos\/[^/]+$/.test(new URL(page.url()).pathname)) throw new Error(`going back left ${page.url()}`);
           clean(page);
         },

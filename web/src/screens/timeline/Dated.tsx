@@ -1,13 +1,13 @@
 import { useQueries, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 import { Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { monthQuery, useMonths } from "../../api/queries";
 import type { Item, TimelinePage } from "../../api/shapes";
 import { t } from "../../i18n";
 import { selection, useScope } from "../../organise/selection";
 import { ErrorText, errorMessage } from "../../shell/ErrorText";
-import { Button, CheckIcon } from "../../ui";
+import { Button } from "../../ui";
 import { groupByDay } from "./groups";
 import { move, page, selectionKey } from "./keys";
 import { estimateHeight, layoutDays, optionsFor, type Band, type Layout } from "./layout";
@@ -41,7 +41,7 @@ import { RangeHeading } from "./RangeHeading";
 import { Scrubber } from "./Scrubber";
 import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "./heading";
 import { useSize } from "./size";
-import { seenFrom, Skeleton, Tile, useOwnPress } from "./Tile";
+import { seenFrom, Skeleton, Tile } from "./Tile";
 import { Toolbar } from "./Toolbar";
 
 /** The room a phone's tabs take at the bottom of the window. */
@@ -64,11 +64,8 @@ type Laid = {
   width: number;
   rowHeight: number;
   withYear: boolean;
-  writer: boolean;
   layout: Layout;
   byId: ReadonlyMap<string, Item>;
-  /** The ids of each day, by the key of its heading. */
-  days: ReadonlyMap<string, readonly string[]>;
 };
 
 const isPaged = (data: unknown): data is InfiniteData<TimelinePage> =>
@@ -98,53 +95,10 @@ function onlyAbove(before: readonly Slot[], after: readonly Slot[], scrollY: num
   });
 }
 
-/**
- * The check of a day, in its heading: pressed when every photo of the day is selected; pressing selects them all, or
- * clears them. On touch it is there only while anything is selected, the text taking its place before: on a short row it
- * covers the middle of the day's first photo, which a tap must open while nothing is.
- */
-function DayCheck({ ids, items, label }: { ids: readonly string[]; items: ReadonlyMap<string, Item>; label: string }) {
-  const all = useSyncExternalStore(selection.subscribe, () => ids.length > 0 && ids.every((id) => selection.has(id)));
-  const selecting = useSyncExternalStore(selection.subscribe, () => selection.count() > 0);
-  const press = useOwnPress();
-  return (
-    <>
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-pressed={all}
-        aria-label={t(all ? "timeline.unselectDay" : "timeline.selectDay", { day: label })}
-        onPointerDown={press.onPointerDown}
-        onPointerCancel={press.onPointerCancel}
-        onClick={(event) => {
-          if (!press.owns(event)) return;
-          // The keys of the grid answer the tile focused, which a click here would otherwise leave: the day's first that
-          // is in the document.
-          const day = new Set(ids);
-          const first = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).find((one) => day.has(one.dataset["asset"] ?? ""));
-          first?.focus({ preventScroll: true });
-          if (all) selection.unselect(ids);
-          else selection.select(ids, ids.flatMap((id) => items.get(id) ?? []));
-        }}
-        // The heading lets pointers through to the photos; its check takes them.
-        className={`pointer-events-auto flex size-11 shrink-0 items-center justify-center${selecting ? "" : " [@media(hover:none)]:hidden"}`}
-      >
-        <span
-          className={`flex size-6 items-center justify-center rounded-full border-2 border-on-badge ${all ? "bg-accent text-on-accent" : "bg-badge/40"}`}
-        >
-          {all ? <CheckIcon size={14} /> : null}
-        </span>
-      </button>
-      {selecting ? null : <span className="hidden w-2 shrink-0 [@media(hover:none)]:block" />}
-    </>
-  );
-}
-
 /** One band: its day headings and its tiles, placed from the layout. It changes only when its month is laid out again. */
 const BandView = memo(function BandView({
   band,
   items,
-  days,
   slug,
   tabStop,
   selectable,
@@ -152,12 +106,10 @@ const BandView = memo(function BandView({
 }: {
   band: Band;
   items: ReadonlyMap<string, Item>;
-  /** The ids of each day of the month, by the key of its heading. */
-  days: ReadonlyMap<string, readonly string[]>;
   slug: string;
   /** The tile of this band that Tab stops at, if it is in this band. */
   tabStop: string | undefined;
-  /** The scope is a writer's: each tile and each day has a check. */
+  /** The scope is a writer's: each tile has a check. */
   selectable: boolean;
   /** Stable across renders, so that the band stays memoised. */
   onPick: (id: string, how: { shift: boolean }) => void;
@@ -165,11 +117,7 @@ const BandView = memo(function BandView({
   return (
     <>
       {band.headings.map((heading) => (
-        <DayHeading
-          key={heading.key}
-          heading={heading}
-          check={selectable ? <DayCheck ids={days.get(heading.key) ?? []} items={items} label={heading.label} /> : undefined}
-        >
+        <DayHeading key={heading.key} heading={heading}>
           <time dateTime={heading.key.slice(0, 10)}>{heading.label}</time>
         </DayHeading>
       ))}
@@ -184,7 +132,7 @@ const BandView = memo(function BandView({
             box={cell}
             tabIndex={cell.id === tabStop ? 0 : -1}
             selectable={selectable}
-            check={selectable ? checkPlace(band, cell, days) : "top"}
+            check={checkPlace(band, cell)}
             day={dayKeyOf(band, cell)}
             onPick={onPick}
           />
@@ -268,7 +216,6 @@ function Rows({
               <BandView
                 band={row.band}
                 items={laid.get(row.month)?.byId ?? new Map()}
-                days={laid.get(row.month)?.days ?? new Map()}
                 slug={slug}
                 tabStop={row.band.cells.some((cell) => cell.id === tabStop) ? tabStop : undefined}
                 selectable={writer}
@@ -354,25 +301,14 @@ export function Dated({ slug }: { slug: string }) {
           one.items !== items ||
           one.width !== width ||
           one.rowHeight !== options.rowHeight ||
-          one.withYear !== withYear ||
-          one.writer !== writer
+          one.withYear !== withYear
         ) {
-          // A writer's heading has its check before the text.
           const days = groupByDay(items, withYear).map((day) => ({
             ...day,
-            labelWidth: day.label === null ? 0 : measureLabel(day.label, writer),
+            labelWidth: day.label === null ? 0 : measureLabel(day.label),
           }));
           const layout = layoutDays(days, options);
-          one = {
-            items,
-            width,
-            rowHeight: options.rowHeight,
-            withYear,
-            writer,
-            layout,
-            byId: new Map(items.map((item) => [item.id, item])),
-            days: new Map(days.map((day) => [day.key, day.pieces.map((piece) => piece.id)])),
-          };
+          one = { items, width, rowHeight: options.rowHeight, withYear, layout, byId: new Map(items.map((item) => [item.id, item])) };
           laid.set(month, one);
         }
         entries.push({ month, height: one.layout.height, applied: true });
@@ -380,7 +316,7 @@ export function Dated({ slug }: { slug: string }) {
     }
     const slots = slotsOf(entries);
     return { slots, rows: rowsOf(slots, (month) => laid.get(month)?.layout.bands), rowHeight: options.rowHeight };
-  }, [width, size, list, applied, writer, laid]);
+  }, [width, size, list, applied, laid]);
 
   // What handlers outside React's renders read: the latest of these.
   const now = useRef({ slots, rows, margin, top, list, applied, open, element, writer });

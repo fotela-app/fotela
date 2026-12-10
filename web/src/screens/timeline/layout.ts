@@ -1,7 +1,7 @@
 /** One picture to place: its id, and width ÷ height once upright when known. */
 export type Piece = { id: string; aspect?: number };
 /** A run of pieces under one heading; `label` null means no heading (the undated timeline). */
-/** `labelWidth` is the width in px the heading needs (its text, and a writer's check); absent, 0. The heading is drawn
+/** `labelWidth` is the width in px the heading needs for its text; absent, 0. The heading is drawn
  *  over the top of the day's first row, so a first row narrower than that is widened to it (its pictures cropped). */
 export type Day = { key: string; label: string | null; pieces: Piece[]; labelWidth?: number };
 export type Options = {

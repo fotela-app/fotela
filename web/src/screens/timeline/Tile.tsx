@@ -37,11 +37,11 @@ const TOOLS_BELOW = 52;
 export const seenFrom = (top: number): CSSProperties => ({ "--seen": `${top}px` }) as CSSProperties;
 
 /**
- * For a check over a tile: the clicks it acts on are those whose press began on it, and those no pointer made (a screen
- * reader). On touch a check takes taps only once anything is selected, which a long press on the photo under it does
+ * For a tile's check: the clicks it acts on are those whose press began on it, and those no pointer made (a screen
+ * reader). On touch the check takes taps only once anything is selected, which a long press on the photo under it does
  * while the finger is still down: the click that may end that touch is not the check's.
  */
-export function useOwnPress() {
+function useOwnPress() {
   const pressed = useRef(false);
   return {
     onPointerDown: () => {
@@ -110,8 +110,8 @@ export function Tile({
   onPick?: (id: string, how: { shift: boolean }) => void;
   /** Where the tile opens the viewer, instead of the timeline's or the no-date address (a collection's). */
   link?: Address;
-  /** Where its check goes: below the strip of a day heading drawn over its corner, or none when the day's check is the same. */
-  check?: "top" | "below" | "none";
+  /** Where its check goes: below the strip of a day heading whose text is drawn over its corner. */
+  check?: "top" | "below";
   /** The key of its day, whose heading is shown while the pointer is over the tile (`dayHover`). */
   day?: string;
 }) {
@@ -340,29 +340,27 @@ export function Tile({
         // Selected: a ring inside the tile, over the picture; with the focus, a light line inside the ring.
         <span className="pointer-events-none absolute inset-0 border-3 border-accent bg-badge/15 group-has-[a:focus-visible]:inset-ring-2 group-has-[a:focus-visible]:inset-ring-on-badge" />
       ) : null}
-      {check === "none" ? null : (
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-pressed={selected}
-          aria-label={t("timeline.select", { name: own })}
-          onPointerDown={press.onPointerDown}
-          onPointerCancel={press.onPointerCancel}
-          onClick={(event) => {
-            if (!press.owns(event)) return;
-            // The keys of the grid answer the tile focused, which a click on the check would otherwise leave.
-            opener.current?.focus({ preventScroll: true });
-            onPick?.(item.id, { shift: event.shiftKey });
-          }}
-          className={`absolute ${check === "below" ? "top-11" : "top-0"} left-0 flex size-11 items-start justify-start p-2${selecting ? "" : " [@media(hover:none)]:pointer-events-none"}`}
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-pressed={selected}
+        aria-label={t("timeline.select", { name: own })}
+        onPointerDown={press.onPointerDown}
+        onPointerCancel={press.onPointerCancel}
+        onClick={(event) => {
+          if (!press.owns(event)) return;
+          // The keys of the grid answer the tile focused, which a click on the check would otherwise leave.
+          opener.current?.focus({ preventScroll: true });
+          onPick?.(item.id, { shift: event.shiftKey });
+        }}
+        className={`absolute ${check === "below" ? "top-11" : "top-0"} left-0 flex size-11 items-start justify-start p-2${selecting ? "" : " [@media(hover:none)]:pointer-events-none"}`}
+      >
+        <span
+          className={`flex size-[22px] items-center justify-center rounded-full border-[1.5px] transition-opacity duration-150 ${circle}${selecting && !selected ? " [@media(hover:none)]:opacity-100" : ""}`}
         >
-          <span
-            className={`flex size-[22px] items-center justify-center rounded-full border-[1.5px] transition-opacity duration-150 ${circle}${selecting && !selected ? " [@media(hover:none)]:opacity-100" : ""}`}
-          >
-            {selected ? <CheckIcon size={13} /> : null}
-          </span>
-        </button>
-      )}
+          {selected ? <CheckIcon size={13} /> : null}
+        </span>
+      </button>
       {over || focused || held ? (
         <TileTools item={item} name={own} slug={slug} opener={opener} top={toolsTop} fits={fits} onHold={setHeld} />
       ) : null}

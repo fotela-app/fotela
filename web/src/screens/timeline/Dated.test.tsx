@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../../api/queries";
 import { formatDates, formatDayHeading, t } from "../../i18n";
 import { selection } from "../../organise/selection";
-import { doubleClick, mouseClick, tap } from "./clicks.test-utils";
+import { doubleClick, mouseClick } from "./clicks.test-utils";
 import { Dated } from "./Dated";
 import { BAR, parsePlace } from "./place";
 
@@ -134,7 +134,7 @@ describe("selecting in the dated timeline", () => {
     expect(selection.anchor()).toBe("m202412n0");
   });
 
-  it("selects every photo of a day with the check of its heading, focusing the day's first photo, and clears them when it is pressed again", async () => {
+  it("gives a writer's day heading its text and no check, and the photo of a one-photo day a check of its own", async () => {
     months = [{ month: "2024-12", count: 3 }];
     items = {
       "2024-12": [
@@ -146,38 +146,16 @@ describe("selecting in the dated timeline", () => {
     asWriter();
     start();
     await waitFor(() => expect(tiles()).toEqual(["a0", "a1", "b0"]));
-    const day = screen.getByRole("button", { name: `Select ${formatDayHeading("2024-12-02T10:00:00", true)}` });
-    expect(day.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(day);
-    expect(selection.ids().sort()).toEqual(["a0", "a1"]);
-    // The keys answer the day's first photo, not the check.
-    expect(document.activeElement?.getAttribute("data-asset")).toBe("a0");
-    const pressed = screen.getByRole("button", { name: `Clear ${formatDayHeading("2024-12-02T10:00:00", true)}` });
-    expect(pressed.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(pressed);
-    expect(selection.count()).toBe(0);
+    const headings = Array.from(document.querySelectorAll<HTMLElement>("h2[data-day]"));
+    expect(headings.map((heading) => heading.textContent)).toEqual([formatDayHeading("2024-12-02T10:00:00", true), formatDayHeading("2024-12-01T09:00:00", false)]);
+    expect(headings.map((heading) => heading.querySelectorAll("button, input, a, [tabindex]").length)).toEqual([0, 0]);
+    // The one photo of 1 December is picked with its own check, the only way a day's photos are picked besides the photos.
+    const check = tile("b0").parentElement!.querySelector<HTMLElement>("button[aria-pressed]")!;
+    fireEvent.click(check);
+    expect(selection.ids()).toEqual(["b0"]);
   });
 
-  it("does not let the click that ends a long press on a day's first photo select the day with its check", async () => {
-    months = [{ month: "2024-12", count: 2 }];
-    items = {
-      "2024-12": [entry({ id: "a0", captured: "2024-12-02T10:00:00" }), entry({ id: "a1", captured: "2024-12-02T09:00:00" })],
-    };
-    asWriter();
-    start();
-    await waitFor(() => expect(tiles()).toEqual(["a0", "a1"]));
-    fireEvent.pointerDown(tile("a0"), { pointerType: "touch", clientX: 10, clientY: 10 });
-    await waitFor(() => expect(selection.ids()).toEqual(["a0"]), { timeout: 1500 });
-    fireEvent.pointerUp(tile("a0"), { pointerType: "touch" });
-    // The finger was under the day's check, which takes taps once anything is selected.
-    const day = screen.getByRole("button", { name: `Select ${formatDayHeading("2024-12-02T10:00:00", true)}` });
-    fireEvent.click(day, { detail: 1 });
-    expect(selection.ids()).toEqual(["a0"]);
-    tap(day);
-    expect(selection.ids().sort()).toEqual(["a0", "a1"]);
-  });
-
-  it("gives a reader no check, on a tile or on a day", async () => {
+  it("gives a reader no check on a tile", async () => {
     selection.setScope({ key: "photos:family", slug: "family", writer: false });
     start();
     await waitFor(() => expect(tiles()).toHaveLength(12));

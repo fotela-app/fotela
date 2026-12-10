@@ -6,10 +6,8 @@ import type { Band, Cell, Heading } from "./layout";
 export const HEADING_TEXT = "text-sm font-semibold";
 /** What a heading adds to its text: its padding and a few px to spare. */
 const HEADING_SPARE = 16;
-/** The height of the strip a heading is drawn in, over the photos: a day's check is 44 px. */
+/** The height of the strip a heading is drawn in, over the photos. */
 export const HEADING_STRIP = 44;
-/** The width of a day's check, in its heading. */
-export const DAY_CHECK = 44;
 
 /**
  * The width of a text in the font of the class names given. The font is read from the page's styles once, when the
@@ -31,28 +29,21 @@ export function measurer(className: string): (text: string) => number {
 }
 let measure: ((label: string) => number) | undefined;
 const labelWidths = new Map<string, number>();
-/** The width a heading needs for `label`, measured once per label; a writer's heading also holds the day's check. */
-export function measureLabel(label: string, check = false): number {
+/** The width a heading needs for `label`, measured once per label. */
+export function measureLabel(label: string): number {
   let known = labelWidths.get(label);
   if (known === undefined) {
     measure ??= measurer(HEADING_TEXT);
     known = Math.ceil(measure(label)) + HEADING_SPARE;
     labelWidths.set(label, known);
   }
-  return known + (check ? DAY_CHECK : 0);
+  return known;
 }
 
-/**
- * Where a tile's own check goes: at its top left, or, where the heading's text or check is drawn over that corner,
- * below the heading's strip. A day of one photo whose heading has a check needs no second one (`none`).
- */
-export function checkPlace(band: Band, cell: Cell, days?: ReadonlyMap<string, readonly string[]>): "top" | "below" | "none" {
-  for (const heading of band.headings) {
-    if (cell.y !== heading.y || cell.x < heading.x || cell.x >= heading.x + heading.labelWidth) continue;
-    if (days !== undefined && cell.x === heading.x && days.get(heading.key)?.length === 1) return "none";
-    return "below";
-  }
-  return "top";
+/** Where a tile's own check goes: at its top left, or, where the heading's text is drawn over that corner, below the heading's strip. */
+export function checkPlace(band: Band, cell: Cell): "top" | "below" {
+  const under = band.headings.some((heading) => cell.y === heading.y && cell.x >= heading.x && cell.x < heading.x + heading.labelWidth);
+  return under ? "below" : "top";
 }
 
 // The day the pointer is over, and the day of the element focused: their headings are shown. One for the page.
@@ -76,7 +67,7 @@ const dayOf = (target: EventTarget | null): string | null =>
 
 /**
  * For the element holding a grid: which day the pointer is over and which day holds the focus, read from the
- * `data-day` of the tile or heading under them, so that only that day's heading is shown.
+ * `data-day` of the tile under them, so that only that day's heading is shown.
  */
 export const dayHover = {
   onPointerOver: (event: PointerEvent) => set("pointed", dayOf(event.target)),
@@ -94,19 +85,18 @@ export function dayKeyOf(band: Band, cell: Cell): string {
 }
 
 /**
- * The heading over the first row of its day: a dark strip fading into the photos, the check (if any), the text.
- * Where there is a pointer that can hover, it is shown only while the pointer is over the day (or the day holds the
- * focus); on touch there is none, and it is always shown.
+ * The heading over the first row of its day: a dark strip fading into the photos, and the text. It is not a control:
+ * pointers go through it to the photos. Where there is a pointer that can hover, it is shown only while the pointer is
+ * over the day (or the day holds the focus); on touch there is none, and it is always shown.
  */
-export function DayHeading({ heading, check, children }: { heading: Heading; check?: ReactNode; children: ReactNode }) {
+export function DayHeading({ heading, children }: { heading: Heading; children: ReactNode }) {
   const shown = useSyncExternalStore(subscribe, () => pointed === heading.key || focused === heading.key);
   return (
     <h2
       data-day={heading.key}
-      className={`pointer-events-none absolute z-10 flex items-center overflow-hidden whitespace-nowrap bg-linear-to-b from-badge/75 to-transparent pr-2 ${HEADING_TEXT} text-on-badge [text-shadow:0_1px_2px_rgb(0_0_0/0.7)] transition-opacity motion-reduce:transition-none ${shown ? "" : "[@media(hover:hover)]:opacity-0"}`}
+      className={`pointer-events-none absolute z-10 flex items-center overflow-hidden whitespace-nowrap bg-linear-to-b from-badge/75 to-transparent px-2 ${HEADING_TEXT} text-on-badge [text-shadow:0_1px_2px_rgb(0_0_0/0.7)] transition-opacity motion-reduce:transition-none ${shown ? "" : "[@media(hover:hover)]:opacity-0"}`}
       style={{ left: heading.x, top: heading.y, width: heading.width, height: HEADING_STRIP }}
     >
-      {check ?? <span className="w-2 shrink-0" />}
       {children}
     </h2>
   );

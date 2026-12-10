@@ -16,7 +16,7 @@ type Month = { month: string; count: number };
 
 /** The check button of the tile of this asset: a sibling of the tile's link, in the tile's wrapper. */
 const tileOf = (page: RecordingPage, id: string) => page.locator(`[data-asset="${id}"]`);
-/** Starts a selection with a tile: x on the focused tile (a one-photo day's tile has no check of its own, its day's heading has). */
+/** Starts a selection with a tile: x on the focused tile. */
 const startWith = async (page: RecordingPage, tile: ReturnType<RecordingPage["locator"]>) => {
   await tile.focus();
   await page.keyboard.press("x");

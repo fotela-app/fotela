@@ -20,10 +20,8 @@ describe("where a tile's own check goes", () => {
     expect(checkPlace(band, third!)).toBe("top");
   });
 
-  it("gives the photo of a one-photo day no check of its own where the day has one, and one below the strip where it has none", () => {
+  it("puts the check of the photo of a one-photo day below its heading's strip", () => {
     const band = layoutDays([day("a", [1], 100)], wide).bands[0]!;
-    const days = new Map([["a", ["a0"]]]);
-    expect(checkPlace(band, band.cells[0]!, days)).toBe("none");
     expect(checkPlace(band, band.cells[0]!)).toBe("below");
   });
 

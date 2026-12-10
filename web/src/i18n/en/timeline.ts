@@ -5,8 +5,6 @@ export const timeline = {
   unknownMonth: "Unknown",
   tile: "{type}, {when}",
   select: "Select {name}",
-  selectDay: "Select {day}",
-  unselectDay: "Clear {day}",
   selectingRange: "Selecting…",
   favourite: "Favourite",
   favouriteSuffix: ", favourite",
