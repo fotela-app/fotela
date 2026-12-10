@@ -827,6 +827,7 @@ fn version_1_answers_have_exactly_these_fields() {
     record("album.add", json!({ "album_id": "A1", "assets": [full] }));
     record("field.set", json!({ "asset": full, "name": "title", "value": "T" }));
     record("field.set", json!({ "asset": full, "name": "description", "value": "D" }));
+    record("field.set", json!({ "asset": full, "name": "rating", "value": 4 }));
     record("asset.trash", json!({ "assets": [full] }));
     let start = get("/api/v1/libraries/family/changes");
     record("album.delete", json!({ "album_id": "A2" }));
@@ -853,7 +854,7 @@ fn version_1_answers_have_exactly_these_fields() {
          captured_offset_min: number; description: string; favorite: bool; files: array; files[].content_hash: string; \
          files[].mime: string; files[].name: string; files[].role: string; files[].size: number; gps.lat: number; \
          gps.lon: number; height: number; id: string; imported_at: string; mime: string; name: string; \
-         orientation: number; sort_ts: number; tags: array; tags[]: string; thumb: bool; title: string; \
+         orientation: number; rating: number; sort_ts: number; tags: array; tags[]: string; thumb: bool; title: string; \
          trashed_at: string; version: string; width: number";
     const LIVE: &str = "albums: array; captured: string; favorite: bool; files: array; files[].content_hash: string; \
          files[].mime: string; files[].name: string; files[].role: string; files[].size: number; id: string; \

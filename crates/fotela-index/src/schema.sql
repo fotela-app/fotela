@@ -25,6 +25,7 @@ CREATE TABLE asset (
   title TEXT, description TEXT,
   favorite    INTEGER NOT NULL DEFAULT 0,
   trashed_at  TEXT,
+  rating      INTEGER,                         -- 1 to 5, the user's; NULL when not rated
   UNIQUE (library_id, sidecar_key)
 ) STRICT;
 CREATE INDEX asset_timeline ON asset (library_id, trashed_at, sort_ts DESC, asset_id);

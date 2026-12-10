@@ -1,7 +1,7 @@
 ---
 title: The app contract
 status: current
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-10
 applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 
@@ -248,8 +248,8 @@ How: [uploads](../architecture/uploads.md).
 | `GET /api/v1/albums/{album_id}/archive` | reader or shown | The whole album as a streamed ZIP, with no length |
 
 "Shown" means an account with no grant on the library, but with an album of it shown to them.
-That account sees only the shown albums and their assets, with `favorite` always false and
-`tags` empty.
+That account sees only the shown albums and their assets, with `favorite` always false,
+`tags` empty and no `rating`.
 
 **A timeline item** has `id`, `mime`, `thumb`, `version`, and when known `captured`, `name`,
 `duration_ms` (video), `aspect` (width ÷ height as shown upright, 4 decimals), `live_video`
@@ -259,6 +259,7 @@ and `favorite`. `thumb: false` means no thumbnail can be made of this type: do n
 `albums` (album ids), `tags`, `favorite` (always present here), `files` (`role`, `mime`, `size`,
 `content_hash`, `name`), and when known `captured_offset_min`, `width`, `height`,
 `orientation`, `gps` (`lat`, `lon`), `camera_make`, `camera_model`, `title`, `description`,
+`rating` (an integer from 1 to 5, set with `field.set` and taken back with `field.clear`),
 `trashed_at` and `copy` (a full-size JPEG copy can be made, see below). An asset that was merged
 into another answers as the one it was merged into. When its library has faces on, and the
 account is not one the asset is only shown to, it has `faces`: `[{"box", "person_id"?, "name"?,

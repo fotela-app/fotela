@@ -34,6 +34,8 @@ pub struct DetailRow {
     pub camera_model: Option<String>,
     pub title: Option<String>,
     pub description: Option<String>,
+    /// 1 to 5.
+    pub rating: Option<u8>,
     pub favorite: bool,
     pub trashed_at: Option<String>,
     /// Tag names, ordered by their folded form.
@@ -51,7 +53,8 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
         .prepare_cached(
             "SELECT a.asset_id, a.captured_local, a.captured_offset, a.sort_ts, a.imported_at, a.duration_ms,
                     a.width, a.height, a.orientation, a.lat, a.lon, a.camera_make, a.camera_model,
-                    a.title, a.description, a.favorite, a.trashed_at, a.rotation
+                    a.title, a.description, a.favorite, a.trashed_at, a.rotation,
+                    a.rating
              FROM asset a
              WHERE a.asset_id = ?1 AND a.library_id = ?2
                AND EXISTS (SELECT 1 FROM blob b WHERE b.asset_id = a.asset_id AND b.role = ?3)",
@@ -76,6 +79,7 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
                 camera_model: r.get(12)?,
                 title: r.get(13)?,
                 description: r.get(14)?,
+                rating: r.get(18)?,
                 favorite: r.get(15)?,
                 trashed_at: r.get(16)?,
                 rotation: u32_of(17)?,

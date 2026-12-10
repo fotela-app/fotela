@@ -20,15 +20,35 @@ static MERGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::
 /// merged two people.
 static FACE_OPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static PERSON_MERGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// How many ratings they recorded, and how many of those were cleared again.
+static RATINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static RATINGS_CLEARED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Count an operation the journal took.
-fn recorded(op: &str) {
+/// Count an operation the journal took; `rated` holds the assets whose last
+/// rating record set one.
+fn recorded(op: &Op, rated: &mut Vec<String>) {
     use std::sync::atomic::Ordering::Relaxed;
-    if op.starts_with("person.") || op.starts_with("face") {
+    let name = op.name();
+    if name.starts_with("person.") || name.starts_with("face") {
         FACE_OPS.fetch_add(1, Relaxed);
     }
-    if op == "person.merge" {
+    if name == "person.merge" {
         PERSON_MERGES.fetch_add(1, Relaxed);
+    }
+    match op {
+        Op::FieldSet { asset, name, .. } if name == "rating" => {
+            RATINGS.fetch_add(1, Relaxed);
+            if !rated.contains(asset) {
+                rated.push(asset.clone());
+            }
+        }
+        Op::FieldClear { asset, name } if name == "rating" => {
+            if let Some(i) = rated.iter().position(|r| r == asset) {
+                rated.remove(i);
+                RATINGS_CLEARED.fetch_add(1, Relaxed);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -67,7 +87,7 @@ const BOXES: [[u16; 4]; 3] = [[0, 0, 5000, 5000], [5000, 5000, 5000, 5000], [120
 /// The two models this build knows and one it does not, which is kept all the same.
 const FACE_MODELS: [&str; 3] = ["sface", "edgeface", "arcface-r100"];
 
-fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
+fn random_op(rng: &mut Rng, assets: &[String], gone: &[String], rated: &[String]) -> Option<Op> {
     // Mostly live assets, sometimes one that was purged: the live path must
     // refuse those, and that refusal must not disturb anything.
     let pool: Vec<String> = if rng.below(10) == 0 && !gone.is_empty() {
@@ -84,7 +104,7 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
         .iter()
         .map(|asset| json!({"asset": asset, "box": BOXES[rng.below(BOXES.len())]}))
         .collect();
-    let (name, args) = match rng.below(34) {
+    let (name, args) = match rng.below(36) {
         0 | 1 => ("tag.add", json!({"assets": some, "tag": tag})),
         2 => ("tag.remove", json!({"assets": some, "tag": tag})),
         3 => ("favorite.set", json!({"assets": some, "value": rng.below(2) == 0})),
@@ -149,6 +169,13 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String]) -> Option<Op> {
         29 => ("faces.enable", json!({"value": rng.below(2) == 0})),
         30 => ("faces.model", json!({"model": FACE_MODELS[rng.below(FACE_MODELS.len())]})),
         31 => ("face.skip", json!({"faces": faces, "value": rng.below(3) != 0})),
+        // 0 is refused live.
+        32 => ("field.set", json!({"asset": one, "name": "rating", "value": rng.below(6)})),
+        // Cleared where one was set: drawn from all assets, a clear would seldom meet a rating.
+        33 => (
+            "field.clear",
+            json!({"asset": rng.pick(rated).cloned().unwrap_or(one), "name": "rating"}),
+        ),
         _ => ("asset.purge", json!({"asset": one})),
     };
     Some(Op::parse(name, &args).unwrap().unwrap())
@@ -165,6 +192,7 @@ fn run(seed: u64, steps: usize) {
     let mut inst = Some(sb.open());
     let mut next_file = 0u32;
     let mut gone: Vec<String> = Vec::new();
+    let mut rated: Vec<String> = Vec::new();
 
     for step in 0..steps {
         let context = format!("seed {seed}, step {step}");
@@ -228,12 +256,12 @@ fn run(seed: u64, steps: usize) {
             7..=9 => {
                 let mut items = Vec::new();
                 let mut purging = Vec::new();
-                let mut names = Vec::new();
+                let mut ops = Vec::new();
                 for _ in 0..1 + rng.below(12) {
-                    let Some(op) = random_op(&mut rng, &live, &gone) else {
+                    let Some(op) = random_op(&mut rng, &live, &gone, &rated) else {
                         continue;
                     };
-                    names.push(op.name());
+                    ops.push(op.clone());
                     purging.push(match &op {
                         Op::AssetPurge { asset, .. } => Some(asset.clone()),
                         _ => None,
@@ -248,26 +276,25 @@ fn run(seed: u64, steps: usize) {
                     Ok(results) => results,
                     Err(e) => panic!("{context}: {e}"),
                 };
-                for ((result, purged), name) in results.into_iter().zip(purging).zip(names) {
+                for ((result, purged), op) in results.into_iter().zip(purging).zip(ops) {
                     if result.is_ok() {
                         gone.extend(purged);
-                        recorded(name);
+                        recorded(&op, &mut rated);
                     }
                 }
             }
             _ => {
-                let Some(op) = random_op(&mut rng, &live, &gone) else {
+                let Some(op) = random_op(&mut rng, &live, &gone, &rated) else {
                     continue;
                 };
                 let purged = match &op {
                     Op::AssetPurge { asset, .. } => Some(asset.clone()),
                     _ => None,
                 };
-                let name = op.name();
-                match inst.as_ref().unwrap().submit("family", op, None, "user:test") {
+                match inst.as_ref().unwrap().submit("family", op.clone(), None, "user:test") {
                     Ok(_) => {
                         gone.extend(purged);
-                        recorded(name);
+                        recorded(&op, &mut rated);
                     }
                     Err(Error::Rejected(_)) => {}
                     Err(e) => panic!("{context}: {e}"),
@@ -292,6 +319,8 @@ fn run(seed: u64, steps: usize) {
 /// Floors well below what the 24 seeds recorded when this was written.
 const FACE_OPS_AT_LEAST: usize = 200;
 const PERSON_MERGES_AT_LEAST: usize = 10;
+const RATINGS_AT_LEAST: usize = 20;
+const RATINGS_CLEARED_AT_LEAST: usize = 8;
 
 #[test]
 fn live_index_equals_rebuilt_index() {
@@ -306,6 +335,11 @@ fn live_index_equals_rebuilt_index() {
         PERSON_MERGES.load(std::sync::atomic::Ordering::Relaxed),
     );
     eprintln!("they recorded {faces} people and faces operations, {people} of them merges of two people");
+    let (ratings, cleared) = (
+        RATINGS.load(std::sync::atomic::Ordering::Relaxed),
+        RATINGS_CLEARED.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    eprintln!("they recorded {ratings} ratings, {cleared} of them cleared again");
     assert!(
         faces >= FACE_OPS_AT_LEAST,
         "only {faces}: the runs no longer exercise people and faces"
@@ -313,6 +347,11 @@ fn live_index_equals_rebuilt_index() {
     assert!(
         people >= PERSON_MERGES_AT_LEAST,
         "only {people}: the runs no longer merge people"
+    );
+    assert!(ratings >= RATINGS_AT_LEAST, "only {ratings}: the runs no longer rate");
+    assert!(
+        cleared >= RATINGS_CLEARED_AT_LEAST,
+        "only {cleared}: the runs no longer clear a rating"
     );
 }
 

@@ -73,6 +73,7 @@ fn an_asset_answers_everything_the_index_holds() {
             "field.set",
             json!({"asset": id, "name": "gps", "value": {"lat": 12.5, "lon": -45.25}}),
         ),
+        ("field.set", json!({"asset": id, "name": "rating", "value": 4})),
     ] {
         inst.submit("family", op(name, args), None, ACTOR).unwrap();
     }
@@ -98,6 +99,7 @@ fn an_asset_answers_everything_the_index_holds() {
         "camera_model": "iPhone 8",
         "title": "Waves",
         "description": "A day",
+        "rating": 4,
         "favorite": true,
         "tags": ["alpha", "Beach"],
         "albums": ["A1", "A2"],
@@ -134,6 +136,7 @@ fn what_is_not_known_is_left_out() {
         "gps",
         "title",
         "description",
+        "rating",
         "camera_make",
         "trashed_at",
         "live_video",
@@ -144,6 +147,45 @@ fn what_is_not_known_is_left_out() {
     assert_eq!(o["favorite"], false);
     assert_eq!(o["tags"], json!([]));
     assert_eq!(o["albums"], json!([]));
+}
+
+#[test]
+fn a_rating_is_answered_until_it_is_cleared_and_survives_losing_the_index() {
+    let sb = Sandbox::new();
+    sb.write("a.jpg", &photo(1));
+    sb.write("b.jpg", &photo(2));
+    sb.open().import("family", &sb.src()).unwrap();
+    let (a, b) = (asset_named(&sb, "a.jpg").0, asset_named(&sb, "b.jpg").0);
+    let rate = |id: &str, value: u8| op("field.set", json!({"asset": id, "name": "rating", "value": value}));
+    let ratings = || {
+        let v = viewer(&sb);
+        (v.asset(&a).unwrap().unwrap().rating, v.asset(&b).unwrap().unwrap().rating)
+    };
+    let inst = sb.open();
+    inst.submit("family", rate(&a, 4), None, ACTOR).unwrap();
+    inst.submit("family", rate(&b, 1), None, ACTOR).unwrap();
+    drop(inst);
+    assert_eq!(ratings(), (Some(4), Some(1)));
+
+    fs::remove_file(sb.data().join("db/index.db")).unwrap();
+    drop(sb.open());
+    assert_eq!(ratings(), (Some(4), Some(1)), "rebuilt from the journal");
+
+    sb.open()
+        .submit(
+            "family",
+            op("field.clear", json!({"asset": a, "name": "rating"})),
+            None,
+            ACTOR,
+        )
+        .unwrap();
+    assert_eq!(ratings(), (None, Some(1)));
+    let cleared = serde_json::to_value(viewer(&sb).asset(&a).unwrap().unwrap()).unwrap();
+    assert!(!cleared.as_object().unwrap().contains_key("rating"), "{cleared}");
+
+    fs::remove_file(sb.data().join("db/index.db")).unwrap();
+    drop(sb.open());
+    assert_eq!(ratings(), (None, Some(1)), "a cleared rating stays cleared after a rebuild");
 }
 
 #[test]

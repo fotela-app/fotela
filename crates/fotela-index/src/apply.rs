@@ -47,6 +47,8 @@ pub fn parse_field_value(name: &str, value: &Value) -> Option<Value> {
             let lon = value.get("lon")?.as_f64().filter(|v| v.abs() <= 180.0)?;
             Some(json!({ "lat": lat, "lon": lon }))
         }
+        // An integer: 4.0 and "4" are not ratings.
+        field::RATING => value.as_u64().filter(|r| (1..=5).contains(r)).map(Value::from),
         _ => None,
     }
 }
@@ -1742,5 +1744,51 @@ mod tests {
             face_decisions_on(c, &LibraryId::from_u128(8), &["P1".into()]).unwrap(),
             FaceDecisions::default()
         );
+    }
+
+    fn rating(ix: &Index, asset: &str) -> Option<u8> {
+        crate::asset_detail(ix.conn(), &lib(), asset).unwrap().unwrap().rating
+    }
+
+    #[test]
+    fn a_rating_from_one_to_five_is_the_assets_until_it_is_cleared() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        assert_eq!(rating(&ix, "P1"), None);
+        for value in 1..=5u8 {
+            let applied = j.raw("field.set", json!({"asset": "P1", "name": "rating", "value": value}));
+            assert_eq!(applied, Applied::default());
+            assert_eq!(rating(&ix, "P1"), Some(value));
+        }
+        j.raw("field.set", json!({"asset": "P2", "name": "rating", "value": 2}));
+        j.raw("field.clear", json!({"asset": "P1", "name": "rating"}));
+        assert_eq!((rating(&ix, "P1"), rating(&ix, "P2")), (None, Some(2)));
+    }
+
+    #[test]
+    fn a_rating_that_is_not_an_integer_from_one_to_five_is_refused_live_and_invalid_on_replay() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        j.raw("field.set", json!({"asset": "P1", "name": "rating", "value": 3}));
+        let before = state(&ix);
+        for bad in [
+            json!(0),
+            json!(6),
+            json!(-1),
+            json!(2.5),
+            json!(4.0),
+            json!("4"),
+            json!(null),
+            json!(true),
+            json!([4]),
+            json!({"value": 4}),
+        ] {
+            let args = json!({"asset": "P1", "name": "rating", "value": bad});
+            let op = Op::parse("field.set", &args).unwrap().unwrap();
+            assert!(validate_op(ix.conn(), &lib(), &op).unwrap().is_err(), "{bad}");
+            assert!(j.raw("field.set", args).invalid, "{bad}");
+        }
+        assert_eq!(state(&ix), before);
+        assert_eq!(rating(&ix, "P1"), Some(3));
     }
 }

@@ -53,6 +53,9 @@ pub struct AssetDetail {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// 1 to 5, when rated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rating: Option<u8>,
     pub favorite: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trashed_at: Option<String>,
@@ -113,6 +116,7 @@ pub(crate) fn detail_of(row: index::DetailRow) -> AssetDetail {
         camera_model: row.camera_model,
         title: row.title,
         description: row.description,
+        rating: row.rating,
         favorite: row.favorite,
         trashed_at: row.trashed_at,
         tags: row.tags,
@@ -136,7 +140,7 @@ impl Viewer {
     }
 
     /// The asset's detail as an account it is shown to sees it: `None` unless it is shown;
-    /// `albums` only those shown to the account; `tags` empty; `favorite` false.
+    /// `albums` only those shown to the account; `tags` empty; `favorite` false; no `rating`.
     pub fn asset_as_shown(&self, asset_id: &str, account_id: &str) -> Result<Option<AssetDetail>> {
         let ix = self.index.lock().unwrap();
         let conn = ix.conn();
@@ -153,6 +157,7 @@ impl Viewer {
             d.albums = albums;
             d.tags = Vec::new();
             d.favorite = false;
+            d.rating = None;
             d
         }))
     }
