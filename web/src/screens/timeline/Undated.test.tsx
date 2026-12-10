@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient, listenForFocus } from "../../api/queries";
-import { formatMoment } from "../../i18n";
+import { formatMoment, t } from "../../i18n";
 import { selection } from "../../organise/selection";
 import { BAR } from "./place";
 import { Undated } from "./Undated";
@@ -135,13 +135,13 @@ describe("the undated timeline", () => {
     act(() => moveTo(3700));
     await new Promise((done) => setTimeout(done, 20));
     expect(timelineCalls()).toHaveLength(1);
-    const scrollBy = vi.mocked(window.scrollBy);
+    const scrolled = vi.mocked(window.scrollTo).mock.calls.length + vi.mocked(window.scrollBy).mock.calls.length;
     act(() => moveTo(3800));
     await waitFor(() => expect(timelineCalls()).toHaveLength(2));
     expect(timelineCalls()[1]).toBe("/api/v1/libraries/family/timeline?undated=1&limit=240&after=n%201");
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("301 shown: that is all of them."));
     // The page appended adds rows after the others: nothing above moves, so nothing is corrected.
-    expect(scrollBy).not.toHaveBeenCalled();
+    expect(vi.mocked(window.scrollTo).mock.calls.length + vi.mocked(window.scrollBy).mock.calls.length).toBe(scrolled);
     expect(y).toBe(3800);
     act(() => moveTo(5600));
     await waitFor(() => expect(tiles().at(-1)).toBe("z"));
@@ -450,13 +450,14 @@ describe("the undated timeline", () => {
     // Rows of seven, 143 px each: at 300 the first row below the bar is the third, which starts with n14.
     act(() => moveTo(300));
     await waitFor(() => expect(tiles()).toContain("n14"));
-    const scrollBy = vi.mocked(window.scrollBy);
+    const scrollTo = vi.mocked(window.scrollTo);
     pages[""] = { body: { items: [...many("x", 7), ...old], more: false } };
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
     await waitFor(() => expect(tiles()).toContain("x0"));
-    expect(scrollBy).toHaveBeenCalledWith(0, 143);
+    // A row of seven more above: 143 px further down.
+    expect(scrollTo).toHaveBeenCalledWith(0, 443);
     expect(y).toBe(443);
   });
 
@@ -466,12 +467,19 @@ describe("the undated timeline", () => {
     start();
     await waitFor(() => expect(tiles()).toEqual(["a"]));
     const scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
     pages[""] = { body: { items: [entry({ id: "x" }), entry({ id: "a" })], more: false } };
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
     await waitFor(() => expect(tiles()).toEqual(["x", "a"]));
     expect(scrollBy).not.toHaveBeenCalled();
+    // Nothing takes the page from the top (the virtualiser sets it where it is).
+    const to = scrollTo.mock.calls.map((call) => {
+      const [x, top] = call as unknown as [number | ScrollToOptions | undefined, number | undefined];
+      return typeof x === "number" ? (top ?? 0) : (x?.top ?? 0);
+    });
+    expect(to.every((one) => one === 0)).toBe(true);
   });
 
   it("makes the timeline inert while the viewer is open, and focuses the tile when it closes", async () => {
@@ -562,6 +570,43 @@ describe("the undated timeline", () => {
     await new Promise((done) => setTimeout(done, 20));
     expect(tiles()).toEqual(["a"]);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  describe("the size of the photos", () => {
+    afterEach(async () => {
+      // The size is one for the page: the next test starts from the usual one.
+      const { setSize } = await import("./size");
+      setSize(1);
+      window.localStorage.clear();
+    });
+
+    /** Where a tile is from the top of the window, and how high. */
+    const seen = (id: string) => {
+      const tile = document.querySelector<HTMLElement>(`[data-asset="${id}"]`)!;
+      const box = tile.closest<HTMLElement>("[style*='left']") ?? tile;
+      const band = tile.closest<HTMLElement>("[style*='translateY']")!;
+      const shift = Number(/translateY\((-?[\d.]+)px\)/.exec(band.style.transform)![1]);
+      return { top: shift + px(box.style.top) - window.scrollY, height: px(box.style.height) };
+    };
+
+    it("keeps the same photo at the top through a drag of the slider, the same share of it under the toolbar, though photos of the row above flow into its row", async () => {
+      pages = { "": { body: { items: many("n", 120), more: false } } };
+      start();
+      await waitFor(() => expect(tiles()).toContain("n14"));
+      // n14 begins the third row; 20 px of it under the toolbar.
+      act(() => moveTo(seen("n14").top + window.scrollY - BAR + 20));
+      await waitFor(() => expect(seen("n14").top).toBe(BAR - 20));
+      const hidden = () => (BAR - seen("n14").top) / seen("n14").height;
+      const share = hidden();
+      const slider = screen.getByRole("slider", { name: t("timeline.size") });
+      for (const value of ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.4", "1", "0.8", "0.6", "1"]) {
+        act(() => {
+          fireEvent.change(slider, { target: { value } });
+        });
+        await waitFor(() => expect(slider).toHaveProperty("value", value));
+        expect(hidden(), `at ${value}`).toBeCloseTo(share, 6);
+      }
+    });
   });
 
   describe("selecting", () => {

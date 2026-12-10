@@ -1,8 +1,9 @@
 import { Link } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useLibraries } from "../api/queries";
 import type { Library } from "../api/shapes";
 import { t } from "../i18n";
-import { CheckIcon, Dialog } from "../ui";
+import { CheckIcon, ChevronDownIcon, PhotosIcon } from "../ui";
 import { useUndated } from "./useCurrentLibrary";
 
 /** The first letter of a name, whatever script it is in. */
@@ -61,29 +62,79 @@ export function LibraryList({ libraries, current, onPick }: { libraries: Library
   );
 }
 
-/** At rail width: one button with the library's first letter, which opens the list. */
-export function LibraryPicker({ libraries, current }: { libraries: Library[]; current: Library | undefined }) {
+/**
+ * The library shown, at the left of the toolbar above the photos. With two libraries or more it is a button that opens
+ * their list under it (a disclosure of links: Escape, a press elsewhere or a choice closes it); with one, its name.
+ * `short` (while the toolbar also holds the selection) leaves the name out below 1100 px: the button keeps it as its
+ * name for a screen reader, and the one library's label goes.
+ */
+export function LibraryPill({ slug, short = false }: { slug: string; short?: boolean }) {
+  const libraries = useLibraries().data ?? [];
+  const current = libraries.find((library) => library.slug === slug);
   const [open, setOpen] = useState(false);
-  const name = current?.name ?? "";
-  const label = t("shell.changeLibrary", { name });
+  const list = useId();
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      // Taken here: the selection, which Escape also clears, stays.
+      event.preventDefault();
+      setOpen(false);
+      button.current?.focus();
+    };
+    const onPress = (event: PointerEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (target !== null && (button.current?.contains(target) || panel.current?.contains(target))) return;
+      setOpen(false);
+    };
+    // Before the frame's own listener, which clears the selection on an Escape not taken.
+    window.addEventListener("keydown", onKey, true);
+    document.addEventListener("pointerdown", onPress);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("pointerdown", onPress);
+    };
+  }, [open]);
+  if (current === undefined) return null;
+  const name = (
+    <span translate="no" className={`min-w-0 break-words${short ? " hidden wide:inline" : ""}`}>
+      {current.name}
+    </span>
+  );
+  if (libraries.length < 2) {
+    return (
+      <p className={`m-0 min-w-0 items-center gap-2.25 px-1 font-semibold [&>svg]:text-muted ${short ? "hidden wide:flex" : "flex"}`}>
+        <PhotosIcon size={18} />
+        {name}
+      </p>
+    );
+  }
   return (
-    <>
+    <div className="relative min-w-0">
       <button
+        ref={button}
         type="button"
-        aria-label={label}
-        title={label}
-        onClick={() => setOpen(true)}
-        className="flex min-h-11 w-full items-center justify-center rounded border border-line bg-surface hover:bg-hover"
+        aria-label={t("shell.changeLibrary", { name: current.name })}
+        title={t("shell.changeLibrary", { name: current.name })}
+        aria-expanded={open}
+        aria-controls={list}
+        onClick={() => setOpen((was) => !was)}
+        className="flex min-h-11 max-w-65 min-w-0 items-center gap-2.25 rounded-xl bg-field py-1 pr-2.5 pl-3 text-left font-semibold hover:bg-hover rail:min-h-8.5 [&>svg]:text-muted"
       >
-        <span translate="no" className="font-semibold">
-          {firstLetter(name)}
-        </span>
+        <PhotosIcon size={18} />
+        {name}
+        <ChevronDownIcon size={14} />
       </button>
-      {open ? (
-        <Dialog title={t("shell.libraries")} onClose={() => setOpen(false)}>
-          <LibraryList libraries={libraries} current={current} onPick={() => setOpen(false)} />
-        </Dialog>
-      ) : null}
-    </>
+      <div
+        ref={panel}
+        id={list}
+        hidden={!open}
+        className="absolute top-full left-0 mt-1.5 w-max max-w-[min(20rem,calc(100vw-2rem))] min-w-56 rounded-xl border border-line bg-surface p-1.5 shadow-panel"
+      >
+        <LibraryList libraries={libraries} current={current} onPick={() => setOpen(false)} />
+      </div>
+    </div>
   );
 }

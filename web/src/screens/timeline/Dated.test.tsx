@@ -3,10 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../../api/queries";
-import { formatDayHeading, t } from "../../i18n";
+import { formatDates, formatDayHeading, t } from "../../i18n";
 import { selection } from "../../organise/selection";
 import { Dated } from "./Dated";
-import { CLIPPED } from "./heading";
 import { BAR, parsePlace } from "./place";
 
 type Entry = { id: string; captured: string; aspect?: number };
@@ -276,50 +275,116 @@ describe("selecting in the dated timeline", () => {
   });
 });
 
-describe("the heading kept at the top", () => {
+describe("the dates in view, above the photos", () => {
   // Three months of four photos on their 1st, at 1000 px: one band each, 175 px high (12 above the heading's row,
   // 160 of photos, 3 below), December from 0, November from 175, October from 350; each heading 12 px into its band.
-  const pinned = () => document.querySelector<HTMLElement>("[data-pinned]");
-  const december = formatDayHeading("2024-12-01T23:00:00", true)!;
-  const november = formatDayHeading("2024-11-01T23:00:00", false)!;
-
-  it("holds the day at the top under the bar while its photos pass, is pushed up by the next day's heading, and is not there at the very top", async () => {
-    start();
-    await waitFor(() => expect(tiles()).toHaveLength(12));
-    expect(pinned()).toBeNull();
-    // The line under the bar at 114: December's photos, its heading up at 12, November's at 187.
-    act(() => moveTo(114 - BAR));
-    await waitFor(() => expect(pinned()?.textContent).toBe(december));
-    expect(pinned()!.style.transform).toBe("translateY(0px)");
-    // Its own heading, going under the bar, is not drawn meanwhile: the two would be seen one over the other.
-    const own = (text: string) => screen.getAllByRole("heading", { level: 2 }).find((one) => one.textContent === text)!;
-    expect(own(december).className).toContain(CLIPPED);
-    expect(own(november).className).not.toContain(CLIPPED);
-    // At 164, November's heading is 23 px below the line: December's, 44 px high, has gone 21 px up.
-    act(() => moveTo(164 - BAR));
-    await waitFor(() => expect(pinned()!.style.transform).toBe("translateY(-21px)"));
-    expect(pinned()!.textContent).toBe(december);
-    // Once November's heading reaches the line, it is the one held, where it is.
-    act(() => moveTo(194 - BAR));
-    await waitFor(() => expect(pinned()?.textContent).toBe(november));
-    expect(pinned()!.style.transform).toBe("translateY(0px)");
-    act(() => moveTo(0));
-    await waitFor(() => expect(pinned()).toBeNull());
-    expect(own(december).className).not.toContain(CLIPPED);
+  // The window is 200 px high; the photos are seen from the line under the bar (BAR: happy-dom gives the toolbar no height).
+  const range = () => document.querySelector<HTMLElement>("[data-range]");
+  beforeEach(() => {
+    Object.defineProperty(window, "innerHeight", { value: 200, configurable: true });
   });
 
-  it("selects every photo of its day with its check, and is not a second heading or button for a screen reader", async () => {
-    selection.setScope({ key: "photos:family", slug: "family", writer: true });
+  it("names the newest day at the top of the window and the oldest at its bottom, and follows the page as it scrolls", async () => {
     start();
     await waitFor(() => expect(tiles()).toHaveLength(12));
-    act(() => moveTo(194 - BAR));
-    await waitFor(() => expect(pinned()?.textContent).toBe(november));
-    expect(pinned()!.closest("[aria-hidden='true']")).not.toBeNull();
+    // At the top: December's photos at the line, November's heading (187) above the bottom (200).
+    await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-11-01", "2024-12-01")));
+    // From 140: the line at 196 and the bottom at 340, both in November.
+    act(() => moveTo(140));
+    await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-11-01", "2024-11-01")));
+    // From 200: the bottom at 400 is past October's heading (362).
+    act(() => moveTo(200));
+    await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-10-01", "2024-11-01")));
+  });
+
+  it("is not a heading, nor read again when it changes: the days' own headings are the structure", async () => {
+    start();
+    await waitFor(() => expect(tiles()).toHaveLength(12));
+    expect(range()!.tagName).toBe("P");
+    expect(range()!.getAttribute("aria-live")).toBe("off");
     expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(3);
-    expect(screen.getAllByRole("button", { name: /^Select / }).filter((one) => one.closest("[data-pinned]") !== null)).toEqual([]);
-    fireEvent.click(pinned()!.querySelector("button")!);
-    expect(selection.ids().sort()).toEqual(["m202411n0", "m202411n1", "m202411n2", "m202411n3"]);
-    // The keys answer the day's first photo.
-    expect(document.activeElement?.getAttribute("data-asset")).toBe("m202411n0");
+  });
+
+  it("says nothing in an empty library", async () => {
+    months = [];
+    start();
+    await screen.findByText(t("timeline.empty"));
+    expect(range()).toBeNull();
+  });
+});
+
+describe("the size of the photos", () => {
+  // The tile of a photo: where it is from the top of the window, and its height.
+  const seen = (id: string) => {
+    const tile = document.querySelector<HTMLElement>(`[data-asset="${id}"]`)!;
+    const box = tile.closest<HTMLElement>("[style*='left']") ?? tile;
+    const band = tile.closest<HTMLElement>("[style*='translateY']")!;
+    const shift = Number(/translateY\((-?[\d.]+)px\)/.exec(band.style.transform)![1]);
+    return { top: shift + Number.parseFloat(box.style.top) - window.scrollY, height: Number.parseFloat(box.style.height) };
+  };
+  const slider = () => screen.getByRole("slider", { name: t("timeline.size") });
+
+  beforeEach(() => window.localStorage.clear());
+  afterEach(async () => {
+    // The size is one for the page: the next test starts from the usual one.
+    const { setSize } = await import("./size");
+    setSize(1);
+    window.localStorage.clear();
+  });
+
+  it("lays the rows out again at the size chosen, kept in the browser, with the photo at the top of the window still there", async () => {
+    library(3, 12);
+    start();
+    await waitFor(() => expect(tiles()).toContain("m202411n0"));
+    // November's first row at the line under the bar.
+    act(() => moveTo(seen("m202411n0").top + window.scrollY - BAR));
+    await waitFor(() => expect(seen("m202411n0").top).toBe(BAR));
+    const before = seen("m202411n0");
+    act(() => {
+      fireEvent.change(slider(), { target: { value: "1.8" } });
+    });
+    // Rows of 160 px at 1000 px, justified (seven photos to a row): 288 at 1.8 (three or four).
+    await waitFor(() => expect(seen("m202411n0").height).toBeGreaterThan(before.height * 1.6));
+    expect(window.localStorage.getItem("fotela.size")).toBe("1.8");
+    // Moved by less than a row: it is still the photo at the top.
+    expect(Math.abs(seen("m202411n0").top - before.top)).toBeLessThan(seen("m202411n0").height);
+    expect(slider()).toHaveProperty("value", "1.8");
+  });
+
+  it("keeps the photo seen at the top in place through a drag of the slider, a sliver of the row above it showing", async () => {
+    library(3, 12);
+    start();
+    await waitFor(() => expect(tiles()).toContain("m202411n0"));
+    // November's first row 20 px under the line: of the row above, only its last few px show under the bar.
+    act(() => moveTo(seen("m202411n0").top + window.scrollY - BAR - 20));
+    await waitFor(() => expect(seen("m202411n0").top).toBe(BAR + 20));
+    for (const value of ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.4", "1", "0.8", "0.6"]) {
+      act(() => {
+        fireEvent.change(slider(), { target: { value } });
+      });
+      await waitFor(() => expect(slider()).toHaveProperty("value", value));
+      expect(seen("m202411n0").top).toBeCloseTo(BAR + 20, 0);
+    }
+  });
+
+  it("keeps the same photo at the top through a drag of the slider, the same share of it under the toolbar, though photos of the row above flow into its row", async () => {
+    library(3, 12);
+    start();
+    await waitFor(() => expect(tiles()).toContain("m202411n0"));
+    // The first photo of November's second row, a little of it under the toolbar: the row above it has photos that a
+    // new size can move into its row, before it.
+    const first = seen("m202411n0").top;
+    const kept = tiles().find((id) => id?.startsWith("m202411") === true && seen(id).top > first)!;
+    act(() => moveTo(seen(kept).top + window.scrollY - BAR + 20));
+    await waitFor(() => expect(seen(kept).top).toBe(BAR - 20));
+    const hidden = () => (BAR - seen(kept).top) / seen(kept).height;
+    const share = hidden();
+    for (const value of ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.4", "1", "0.8", "0.6", "1"]) {
+      act(() => {
+        fireEvent.change(slider(), { target: { value } });
+      });
+      await waitFor(() => expect(slider()).toHaveProperty("value", value));
+      expect(hidden(), `at ${value}`).toBeCloseTo(share, 6);
+    }
   });
 });

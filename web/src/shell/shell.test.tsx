@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
 import { facesOn } from "../faces/world.test-helper";
 import { formatNumber } from "../i18n";
+import { selection } from "../organise/selection";
 import { createAppRouter } from "../router";
 
 const boom = vi.hoisted(() => ({ on: false }));
@@ -14,11 +15,14 @@ vi.mock("../screens/SetUpDialog", () => ({ SetUpDialog: () => <p>set up dialog</
 vi.mock("../screens/Account", () => ({ Account: () => <main>account screen</main> }));
 vi.mock("../screens/Timeline", async () => {
   const { Outlet } = await import("@tanstack/react-router");
+  // The toolbar above the photos holds the library's pill.
+  const { LibraryPill } = await import("./LibraryPicker");
   return {
     Timeline: ({ slug, undated }: { slug: string; undated: boolean }) => {
       if (boom.on) throw new Error("boom");
       return (
         <main>
+          <LibraryPill slug={slug} />
           timeline {slug} {undated ? "undated" : "dated"}
           <Outlet />
         </main>
@@ -181,16 +185,46 @@ describe("who is asked for what", () => {
     expect(more.getAttribute("href")).toBe("/trash/family");
   });
 
-  it("offers no library picker for one library and a picker for two", async () => {
+  it("names the library above the photos, offering no choice for one library and the list of them for two", async () => {
     open("/photos/family", world());
     await screen.findByText(/timeline family/);
+    expect(within(screen.getByRole("main")).getByText("Name family")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Change library/ })).toBeNull();
+    // The sidebar lists no libraries: the pill is where one is chosen.
+    expect(screen.queryByRole("heading", { name: "Libraries" })).toBeNull();
     cleanup();
-    open("/photos/family", world({ libraries: [lib("family"), lib("trips")] }));
-    const picker = await screen.findByRole("button", { name: "Library: Name family. Change library" });
-    fireEvent.click(picker);
-    const dialog = await screen.findByRole("dialog", { hidden: true });
-    expect(within(dialog).getAllByRole("link", { hidden: true }).length).toBe(2);
+    const { router } = open("/photos/family", world({ libraries: [lib("family"), lib("trips")] }));
+    const pill = await screen.findByRole("button", { name: "Library: Name family. Change library" });
+    expect(pill.getAttribute("aria-expanded")).toBe("false");
+    const list = document.getElementById(pill.getAttribute("aria-controls")!)!;
+    expect(list.hidden).toBe(true);
+    fireEvent.click(pill);
+    expect(pill.getAttribute("aria-expanded")).toBe("true");
+    expect(within(list).getAllByRole("link").map((one) => one.getAttribute("href"))).toEqual(["/photos/family", "/photos/trips"]);
+    // Escape closes it, the focus back on the pill; a selection, which Escape clears elsewhere, stays.
+    act(() => {
+      selection.setScope({ key: "photos:family", slug: "family", writer: true });
+      selection.toggle("a");
+    });
+    fireEvent.keyDown(pill, { key: "Escape" });
+    expect(list.hidden).toBe(true);
+    expect(document.activeElement).toBe(pill);
+    expect(selection.count()).toBe(1);
+    act(() => selection.setScope(null));
+    // A press elsewhere closes it too; a library chosen goes there.
+    fireEvent.click(pill);
+    fireEvent.pointerDown(document.body);
+    expect(list.hidden).toBe(true);
+    fireEvent.click(pill);
+    fireEvent.click(within(list).getByRole("link", { name: /Name trips/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/photos/trips"));
+    const again = await screen.findByRole("button", { name: "Library: Name trips. Change library" });
+    const listed = document.getElementById(again.getAttribute("aria-controls")!)!;
+    expect(listed.hidden).toBe(true);
+    // And back: the library last shown is the page's, and the next test starts from the first.
+    fireEvent.click(again);
+    fireEvent.click(within(listed).getByRole("link", { name: /Name family/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/photos/family"));
   });
 });
 

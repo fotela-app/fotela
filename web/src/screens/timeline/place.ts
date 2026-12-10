@@ -79,14 +79,71 @@ export function anchorOf(rows: readonly Row[], scrollY: number, top: number): An
 }
 
 /**
+ * The photo a person sees at the top: the first whose middle is below the line at `top` (a row of which only a sliver
+ * shows under the toolbar is not it). Null where the rows there are not laid out. When every row changes height (a new
+ * size of the photos), this is the one to keep in place: the row at the line may be a sliver whose change in height
+ * would move everything seen under it.
+ */
+export function photoAt(rows: readonly Row[], scrollY: number, top: number): string | null {
+  const line = scrollY + top;
+  for (let index = rowAt(rows, line); index < rows.length; index++) {
+    const row = rows[index]!;
+    if (row.band === null) return null;
+    const seen = row.band.cells.find((cell) => row.start + cell.y + cell.height / 2 >= line);
+    if (seen !== undefined) return seen.id;
+  }
+  return null;
+}
+
+/**
+ * The photo kept in place as the rows change, and its place: the point `share` of the way down its tile is `offset` px
+ * below the toolbar's line. A photo partly under the toolbar has its point at the line (the share of it hidden there);
+ * one wholly below the line, its top. `scrollY` is where keeping it last left the page (`window.scrollY`).
+ */
+export type Kept = { id: string; share: number; offset: number; scrollY: number };
+
+/** The photo `id` and its place as it is in `rows`, the page at `scrollY` from the list's top; null if it has no tile. */
+export function placeOf(rows: readonly Row[], id: string, scrollY: number, top: number): Omit<Kept, "scrollY"> | null {
+  const box = tileBox(rows, id);
+  if (box === null) return null;
+  const line = scrollY + top;
+  const share = Math.min(1, Math.max(0, (line - box.top) / (box.bottom - box.top)));
+  return { id, share, offset: share > 0 ? 0 : box.top - line };
+}
+
+/**
+ * The photo to keep in place as the rows change, with its place: the one kept last while the page is still where that
+ * left it, at the place it had when it was first kept; else the photo seen at the top (`photoAt`), where it is. A drag of
+ * the slider is many sizes: at each, photos of the row above can flow into the row at the top, before the one the
+ * person was looking at, and keeping the first of the row would let it slide a row down. Where the page could not go
+ * as far as the place needs (the end of the list, or its top), the place is still the first: a size back gives it back.
+ * A scroll or a jump moves the page, and the photo is looked for again.
+ */
+export function photoToKeep(rows: readonly Row[], scrollY: number, margin: number, top: number, last: Kept | null): Omit<Kept, "scrollY"> | null {
+  if (last !== null && last.scrollY === scrollY && tileBox(rows, last.id) !== null) return last;
+  const id = photoAt(rows, scrollY - margin, top);
+  return id === null ? null : placeOf(rows, id, scrollY - margin, top);
+}
+
+/** Where the page must be, from the list's top, for the photo kept to be at its place in `rows`; null if it has no tile. */
+export function scrollToKeep(rows: readonly Row[], kept: Omit<Kept, "scrollY">, top: number): number | null {
+  const box = tileBox(rows, kept.id);
+  if (box === null) return null;
+  return box.top + kept.share * (box.bottom - box.top) - kept.offset - top;
+}
+
+/**
  * How far to scroll so that the anchor is where it was, with the rows as they are now.
- * The same row if it is still there; else the row that holds the anchor's first picture (the width changed);
- * else, for a placeholder that was replaced, its bottom edge after scrolling up and its top edge otherwise.
+ * The same row if it is still there and still holds the anchor's first picture; else the row that holds that picture
+ * (laid out again at another width or row height, where a row of the same key holds others); else, for a placeholder
+ * that was replaced, its bottom edge after scrolling up and its top edge otherwise.
  */
 export function correction(before: Anchor | null, after: readonly Row[], scrollY: number, up: boolean): number {
   if (before === null) return 0;
   const same = after.find((row) => row.key === before.key);
-  if (same !== undefined) return same.start - scrollY - before.top;
+  if (same !== undefined && (before.id === undefined || same.band?.cells.some((cell) => cell.id === before.id))) {
+    return same.start - scrollY - before.top;
+  }
   const id = before.id;
   if (id !== undefined) {
     const holding = after.find((row) => row.band?.cells.some((cell) => cell.id === id));
@@ -97,6 +154,15 @@ export function correction(before: Anchor | null, after: readonly Row[], scrollY
   const last = month.at(-1);
   if (first === undefined || last === undefined) return 0;
   return up ? last.start + last.size - scrollY - before.bottom : first.start - scrollY - before.top;
+}
+
+/**
+ * Where the page was when the rows changed, for finding what was at the top: where it is now (`now`), unless the list
+ * became shorter than that (smaller rows) and the browser has already brought the page up to the list's new end (`end`,
+ * the most the page scrolls); then where it was at the last scroll (`last`).
+ */
+export function scrollBefore(now: number, last: number, end: number): number {
+  return now < last && now >= end - 1 ? last : now;
 }
 
 /** The sum of the height differences of the months that were wholly above the bar: what held months change when applied. */
@@ -139,38 +205,51 @@ const headingTop = (row: Row): number | null => {
 };
 
 /**
- * The headings to keep at `line`, the top of the window in the list's coordinates: those of the band where the day
- * (or the short days sharing a row) whose photos are at the line begins, as that band's index in `rows`, and where
- * the next heading starts, which pushes them up as it comes. Days share a row only when each fits in it
- * (`layoutDays`), so none of them goes on below it: the line in a later row is always in a day of its own. Null where no day is: above the first heading, or in a
- * month not laid out. A month not laid out pushes too, from its start.
+ * Where the day (or the short days sharing a row) whose photos are at `line` begins: the index in `rows` of the band
+ * holding its heading. Days share a row only when each fits in it (`layoutDays`), so none of them goes on below it:
+ * the line in a later row is always in a day of its own. Null where no day is: above the first heading, or in a month
+ * not laid out.
  */
-export function pinnedAt(rows: readonly Row[], line: number): { index: number; next: number } | null {
+export function dayStartAt(rows: readonly Row[], line: number): number | null {
   const at = rowAt(rows, line);
   if (rows[at]?.band == null) return null;
-  let index = at;
-  for (; index >= 0; index--) {
+  for (let index = at; index >= 0; index--) {
     const row = rows[index]!;
     if (row.band === null) return null;
     const top = headingTop(row);
-    if (top !== null && top <= line) break;
+    if (top !== null && top <= line) return index;
   }
-  if (index < 0) return null;
-  for (let after = index + 1; after < rows.length; after++) {
-    const row = rows[after]!;
-    const top = row.band === null ? row.start : headingTop(row);
-    if (top !== null) return { index, next: top };
-  }
-  return { index, next: Infinity };
+  return null;
 }
+
+/** The day of a band's heading: `YYYY-MM-DD`, from its key. */
+const dayOf = (heading: { key: string }): string => heading.key.slice(0, 10);
 
 /** What is at `line`: its day (`YYYY-MM-DD`, from the day's heading) where the month is laid out, else its month. */
 export function dateAt(rows: readonly Row[], line: number): string | null {
   const row = rows[Math.min(rowAt(rows, line), rows.length - 1)];
   if (row === undefined) return null;
-  const pinned = row.band === null ? null : pinnedAt(rows, line);
-  const heading = pinned === null ? undefined : rows[pinned.index]!.band?.headings[0];
-  return heading === undefined ? row.month : heading.key.slice(0, 10);
+  const start = row.band === null ? null : dayStartAt(rows, line);
+  const heading = start === null ? undefined : rows[start]!.band?.headings[0];
+  return heading === undefined ? row.month : dayOf(heading);
+}
+
+/**
+ * The dates seen from `top` down to `bottom`, two lines of the list: the newest at the top and the oldest at the
+ * bottom (the list is newest first), each a day (`YYYY-MM-DD`) where its month is laid out and the month (`YYYY-MM`)
+ * where it is not. A top in the space above a day's heading is that day, whose photos are just below it; a bottom in
+ * a row of short days is the last of them; a bottom past the end is the last day. Null for an empty list.
+ */
+export function datesBetween(rows: readonly Row[], top: number, bottom: number): { newest: string; oldest: string } | null {
+  const last = rows.at(-1);
+  if (last === undefined) return null;
+  const first = rows[Math.min(rowAt(rows, top), rows.length - 1)]!;
+  const heading = first.band?.headings[0];
+  const newest = heading !== undefined && first.start + heading.y > top ? dayOf(heading) : dateAt(rows, top)!;
+  const end = Math.min(bottom, last.start + last.size - 1);
+  const start = dayStartAt(rows, end);
+  const oldest = start === null ? dateAt(rows, end)! : dayOf(rows[start]!.band!.headings.at(-1)!);
+  return { newest, oldest };
 }
 
 /** Where the band holding `asset`, or the month's first band, starts; null while the month is not laid out. */

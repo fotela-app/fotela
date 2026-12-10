@@ -3,16 +3,23 @@ import { useRef, type ReactNode } from "react";
 import { useReachable } from "../api/client";
 import { t } from "../i18n";
 import { Button } from "../ui";
-import { BatchResult, SelectionBar } from "../organise/SelectionBar";
+import { BatchResult, SelectionBar, useEscapeClears } from "../organise/SelectionBar";
 import { useSelectionCount } from "../organise/selection";
 import { PhoneTabs } from "./PhoneTabs";
 import { TopBar } from "./TopBar";
+import { useWide } from "./useWide";
 
-/** The frame around every screen: the document scrolls, the bar and the sidebar (`nav`, a column) stay. */
+/**
+ * The frame around every screen: the document scrolls, the bar and the sidebar (`nav`, a column) stay. While anything
+ * is selected, on a phone the selection's bar takes the top bar's place; on a wider screen the toolbar above the photos
+ * holds the selection (`SelectionTools`).
+ */
 export function Frame({ nav, children }: { nav: ReactNode; children: ReactNode }) {
   const reachable = useReachable();
   const client = useQueryClient();
   const selected = useSelectionCount() > 0;
+  const wide = useWide();
+  useEscapeClears();
   const content = useRef<HTMLDivElement>(null);
   return (
     <div className="flex min-h-dvh flex-col">
@@ -22,14 +29,14 @@ export function Frame({ nav, children }: { nav: ReactNode; children: ReactNode }
           event.preventDefault();
           content.current?.focus();
         }}
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-30 focus:rounded focus:bg-surface focus:px-4 focus:py-3 focus:text-ink"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-40 focus:rounded focus:bg-surface focus:px-4 focus:py-3 focus:text-ink"
       >
         {t("shell.skip")}
       </a>
-      {selected ? <SelectionBar /> : <TopBar />}
+      {selected && !wide ? <SelectionBar /> : <TopBar />}
       <BatchResult />
       {reachable ? null : (
-        <output className="sticky top-14 z-10 flex flex-wrap items-center gap-x-4 gap-y-2 bg-warn px-4 py-2 text-warn-ink">
+        <output className="sticky top-14 z-30 flex flex-wrap items-center gap-x-4 gap-y-2 bg-warn px-4 py-2 text-warn-ink">
           <span className="min-w-0 flex-1 break-words">
             <span className="block font-semibold">{t("common.unreachable")}</span>
             <span className="block">{t("shell.unreachableMore")}</span>

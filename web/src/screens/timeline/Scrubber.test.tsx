@@ -16,7 +16,7 @@ const slots = () =>
 const totalOf = (list: readonly Slot[]) => list.reduce((sum, slot) => sum + slot.height, 0);
 
 const mount = (onGo = vi.fn(), list: readonly Slot[] = slots(), listTop = 0, rows: readonly Row[] = rowsOf(list, () => undefined)) => {
-  const view = render(<Scrubber slots={list} rows={rows} total={totalOf(list)} listTop={listTop} onGo={onGo} />);
+  const view = render(<Scrubber slots={list} rows={rows} total={totalOf(list)} listTop={listTop} top={BAR} onGo={onGo} />);
   return { onGo, ...view };
 };
 
@@ -230,7 +230,7 @@ describe("the scrubber on a phone", () => {
     expect(tab.className).toContain("opacity-100");
     // A month laid out: new slots, the same months.
     const arrived = slotsOf(slots().map((slot, index) => ({ ...slot, height: index === 3 ? 1200 : slot.height })));
-    rerender(<Scrubber slots={arrived} rows={rowsOf(arrived, () => undefined)} total={totalOf(arrived)} listTop={0} onGo={vi.fn()} />);
+    rerender(<Scrubber slots={arrived} rows={rowsOf(arrived, () => undefined)} total={totalOf(arrived)} listTop={0} top={BAR} onGo={vi.fn()} />);
     // 20 ms of the second went by in the frame that read the scroll.
     act(() => void vi.advanceTimersByTime(960));
     expect(tab.className).toContain("opacity-100");

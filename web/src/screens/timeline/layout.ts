@@ -31,8 +31,22 @@ export type Band = {
 };
 export type Layout = { height: number; bands: Band[] };
 
-export function optionsFor(width: number): Options {
-  const rowHeight = width < 600 ? 120 : width < 1100 ? 160 : 200;
+/** The size slider's range: a factor of the width's own row height. The phone (under 600 px) keeps 1. */
+export const SIZE = { min: 0.6, max: 1.8, step: 0.1 } as const;
+
+/** A size clamped to the slider's range, in tenths (its steps); anything that is not a number is 1. */
+export function sizeOf(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 1;
+  return Math.round(Math.min(SIZE.max, Math.max(SIZE.min, value)) * 10) / 10;
+}
+
+/**
+ * The options at a width, with the rows `size` times their usual height (120, 160 or 200 px by width). The layout and
+ * the estimate of a month not laid out both take the row height from here, so they never disagree.
+ */
+export function optionsFor(width: number, size = 1): Options {
+  const base = width < 600 ? 120 : width < 1100 ? 160 : 200;
+  const rowHeight = width < 600 ? base : Math.round(base * sizeOf(size));
   return {
     width,
     rowHeight,
@@ -164,12 +178,21 @@ export function layoutDays(days: Day[], options: Options): Layout {
   return { height, bands };
 }
 
-/** The height of a month that is not loaded yet, from its count of pictures. */
+/** What a month not laid out is taken to hold: pictures 1.4 wide for 1 high, a day for every 12 of them. */
+const TYPICAL_ASPECT = 1.4;
+const TYPICAL_DAY = 12;
+
+/**
+ * The height of a month that is not loaded yet, from its count of pictures, laid out as `layoutDays` would lay out
+ * typical ones: each day's full rows hold as many as reach the width and are stretched to it, its last row stays short.
+ */
 export function estimateHeight(count: number, options: Options): number {
   if (count <= 0) return 0;
-  const rows = Math.ceil((count * 1.4 * options.rowHeight) / options.width);
-  const days = Math.min(count, Math.max(1, Math.ceil(count / 12)));
-  return (
-    rows * (options.rowHeight + options.gap) + days * options.daySpace
-  );
+  const { width, rowHeight, gap, daySpace } = options;
+  const days = Math.min(count, Math.max(1, Math.ceil(count / TYPICAL_DAY)));
+  const perDay = Math.max(1, Math.round(count / days));
+  const across = Math.max(1, Math.ceil((width + gap) / (TYPICAL_ASPECT * rowHeight + gap)));
+  const full = Math.round((width - gap * (across - 1)) / (across * TYPICAL_ASPECT));
+  const short = perDay % across > 0 ? rowHeight + gap : 0;
+  return days * (daySpace + Math.floor(perDay / across) * (full + gap) + short);
 }

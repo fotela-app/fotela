@@ -43,7 +43,7 @@ const tileIds = (page: RecordingPage): Promise<string[]> =>
 /** Where the first tile that is below the top bar is, and which. */
 const topTile = (page: RecordingPage): Promise<{ id: string; top: number } | null> =>
   page.evaluate((selector) => {
-    const from = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+    const from = (document.querySelector("[data-toolbar]") ?? document.querySelector("header"))?.getBoundingClientRect().bottom ?? 0;
     for (const one of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
       const rect = one.getBoundingClientRect();
       if (rect.bottom > from) return { id: one.dataset["asset"] ?? "", top: rect.top };
@@ -82,7 +82,7 @@ async function everyScreen(page: RecordingPage, origin: string, each: (screen: s
   await next("the devices", () => settings.getByRole("link", { name: shellWords.devices }).click(), () => page.getByRole("heading", { name: devicesWords.title }).waitFor());
   await next("the time zones", () => settings.getByRole("link", { name: shellWords.timeZones }).click(), () => page.getByRole("heading", { name: zonesWords.title }).waitFor());
   await next("the accounts", () => settings.getByRole("link", { name: shellWords.accounts }).click(), () => page.getByRole("heading", { name: accountsWords.title }).waitFor());
-  await next("a library with nothing in it", () => settings.getByRole("link", { name: shellWords.photos }).click().then(() => page.getByRole("link", { name: "trips" }).click()), () => page.getByText(timelineWords.empty).waitFor());
+  await next("a library with nothing in it", () => settings.getByRole("link", { name: shellWords.photos }).click().then(() => page.getByRole("button", { name: /Change library/ }).click()).then(() => page.getByRole("link", { name: "trips" }).click()), () => page.getByText(timelineWords.empty).waitFor());
   await next("photos with no date", () => page.getByRole("navigation", { name: shellWords.views }).getByRole("link", { name: shellWords.noDate }).first().click(), () => page.getByRole("heading", { name: shellWords.noDate }).waitFor());
   await next("more", async () => page.goto(`${origin}/more`), () => page.getByRole("heading", { name: shellWords.more }).waitFor());
   await next("an address with nothing", async () => page.goto(`${origin}/photos/nowhere`), () => page.getByRole("heading", { name: common.notFound }).waitFor());
@@ -249,7 +249,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
             await page.goto(`${server.url}/photos/${SLUG}`);
             await page.locator(ON_THE_SCREEN).first().waitFor();
             // Scroll to the middle of the list: the months there are read, the others are not in the document.
-            const months = async () => Number(await page.getByRole("slider").getAttribute("aria-valuemax"));
+            const months = async () => Number(await page.getByRole("slider", { name: timelineWords.scrubber }).getAttribute("aria-valuemax"));
             const slots = await months();
             await page.evaluate(() => window.scrollTo(0, Math.floor((document.documentElement.scrollHeight - window.innerHeight) / 2)));
             await quiet(page);
@@ -281,7 +281,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
             const seen = await page.evaluate(
               ([id]) => {
                 const rect = document.querySelector<HTMLElement>(`[data-asset="${id}"]`)?.getBoundingClientRect();
-                const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+                const bar = (document.querySelector("[data-toolbar]") ?? document.querySelector("header"))?.getBoundingClientRect().bottom ?? 0;
                 return rect === undefined ? null : rect.top >= bar && rect.bottom <= window.innerHeight;
               },
               [second],
@@ -332,7 +332,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
                 // Months that are still being read are placeholders; the window waits for them.
                 await until("the months in the window to be read", async () =>
                   (await page.evaluate(() => {
-                    const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+                    const bar = (document.querySelector("[data-toolbar]") ?? document.querySelector("header"))?.getBoundingClientRect().bottom ?? 0;
                     return Array.from(document.querySelectorAll<HTMLElement>('main [aria-busy="true"]')).every((one) => {
                       const rect = one.getBoundingClientRect();
                       return rect.bottom < bar || rect.top > window.innerHeight;
@@ -416,7 +416,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
                     focused: active?.dataset["asset"] ?? null,
                     inside: rect !== undefined && rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth,
                     top: rect?.top ?? null,
-                    bar: document.querySelector("header")?.getBoundingClientRect().bottom ?? 0,
+                    bar: (document.querySelector("[data-toolbar]") ?? document.querySelector("header"))?.getBoundingClientRect().bottom ?? 0,
                   };
                 },
                 [id],

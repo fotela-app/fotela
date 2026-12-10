@@ -21,22 +21,28 @@ import {
   idleTracker,
   monthToShow,
   parsePlace,
-  pinnedAt,
+  photoToKeep,
   placeAt,
   rowsOf,
+  scrollBefore,
+  scrollToKeep,
   slotsOf,
   tileBox,
   wantedMonths,
   whollyAbove,
   type Idle,
+  type Kept,
   type Place,
   type Row,
   type Slot,
 } from "./place";
 import { idsAcross, monthsBetween } from "./monthRange";
+import { RangeHeading } from "./RangeHeading";
 import { Scrubber } from "./Scrubber";
-import { checkPlace, DayHeading, dayHover, dayKeyOf, HEADING_STRIP, HEADING_STRIP_LOOK, keepHeadings, measureLabel } from "./heading";
+import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "./heading";
+import { useSize } from "./size";
 import { Skeleton, Tile } from "./Tile";
+import { Toolbar } from "./Toolbar";
 
 /** The room a phone's tabs take at the bottom of the window. */
 const TABS = 80;
@@ -52,10 +58,11 @@ function useOpenAsset(): string | undefined {
   });
 }
 
-/** A month laid out, kept for as long as its items, the width and its heading's year are the same. */
+/** A month laid out, kept for as long as its items, the width, the row height and its heading's year are the same. */
 type Laid = {
   items: Item[];
   width: number;
+  rowHeight: number;
   withYear: boolean;
   writer: boolean;
   layout: Layout;
@@ -82,12 +89,12 @@ function monthOfAsset(client: QueryClient, slug: string, id: string, applied: Re
   return monthOf(client.getQueryData<{ captured?: string }>(["asset", id]));
 }
 
-/** Whether every month whose height changed was wholly above the bar: then the held formula is exact. */
-function onlyAbove(before: readonly Slot[], after: readonly Slot[], scrollY: number): boolean {
+/** Whether every month whose height changed was wholly above the line at `top`: then the held formula is exact. */
+function onlyAbove(before: readonly Slot[], after: readonly Slot[], scrollY: number, top: number): boolean {
   if (before.length !== after.length) return false;
   return before.every((slot, index) => {
     const now = after[index]!;
-    return now.month === slot.month && (now.height === slot.height || whollyAbove(slot, scrollY));
+    return now.month === slot.month && (now.height === slot.height || whollyAbove(slot, scrollY, top));
   });
 }
 
@@ -102,7 +109,7 @@ function DayCheck({ ids, items, label }: { ids: readonly string[]; items: Readon
       aria-label={t(all ? "timeline.unselectDay" : "timeline.selectDay", { day: label })}
       onClick={() => {
         // The keys of the grid answer the tile focused, which a click here would otherwise leave: the day's first that
-        // is in the document (the heading kept at the top may be far below the day's first band).
+        // is in the document.
         const day = new Set(ids);
         const first = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).find((one) => day.has(one.dataset["asset"] ?? ""));
         first?.focus({ preventScroll: true });
@@ -175,85 +182,6 @@ const BandView = memo(function BandView({
   );
 });
 
-/**
- * The heading of the day at the top of the window, kept there under the top bar while its photos pass, and pushed up
- * by the next day's heading as that one comes (`pinnedAt`). It is drawn as the day's own heading is, with its check
- * for a writer, so that when the day's heading reaches the bar it carries on in the same place; on a screen that can
- * hover it stays shown when the others do not. Where it is comes from the layout, read once a frame while the page
- * scrolls: only a new day draws it again; the push moves it without React. Screen readers have the day's own heading.
- */
-const Pinned = memo(function Pinned({
-  rows,
-  margin,
-  laid,
-  writer,
-}: {
-  rows: readonly Row[];
-  margin: number;
-  laid: ReadonlyMap<string, Laid>;
-  writer: boolean;
-}) {
-  // The key of the band whose headings are kept.
-  const [key, setKey] = useState<string | null>(null);
-  const strip = useRef<HTMLDivElement | null>(null);
-  const latest = useRef({ rows, margin });
-  const read = useCallback(() => {
-    const { rows, margin } = latest.current;
-    const line = window.scrollY - margin + BAR;
-    const pinned = window.scrollY <= 0 ? null : pinnedAt(rows, line);
-    const now = pinned === null ? null : rows[pinned.index]!.key;
-    setKey(now);
-    // Only the headings drawn now are pushed: a new day's push is written once it is drawn, not onto the day before.
-    if (pinned !== null && strip.current !== null && strip.current.dataset["pinned"] === now) {
-      const push = `translateY(${Math.min(0, pinned.next - line - HEADING_STRIP)}px)`;
-      if (strip.current.style.transform !== push) strip.current.style.transform = push;
-    }
-  }, []);
-  useLayoutEffect(() => {
-    latest.current = { rows, margin };
-    read();
-  }, [rows, margin, read]);
-
-  const row = key === null ? undefined : rows.find((one) => one.key === key);
-  const month = row === undefined ? undefined : laid.get(row.month);
-  const headings = month === undefined ? [] : (row?.band?.headings ?? []);
-  // The days kept here, whose own headings are not drawn meanwhile.
-  const days = headings.map((heading) => heading.key).join(" ");
-  // Once a new day is drawn: its push, in the same frame, and its own heading gone.
-  useLayoutEffect(read, [key, read]);
-  useLayoutEffect(() => keepHeadings(days === "" ? [] : days.split(" ")), [days]);
-  useLayoutEffect(() => () => keepHeadings([]), []);
-  useEffect(() => {
-    let frame: number | null = null;
-    const onScroll = () => {
-      frame ??= requestAnimationFrame(() => {
-        frame = null;
-        read();
-      });
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      window.removeEventListener("scroll", onScroll);
-      if (frame !== null) cancelAnimationFrame(frame);
-    };
-  }, [read]);
-
-  return (
-    <div aria-hidden="true" className="pointer-events-none sticky top-14 z-10 h-0">
-      {month === undefined || headings.length === 0 ? null : (
-        <div ref={strip} data-pinned={key} className="relative">
-          {headings.map((heading) => (
-            <div key={heading.key} className={HEADING_STRIP_LOOK} style={{ left: heading.x, top: 0, width: heading.width, height: HEADING_STRIP }}>
-              {writer ? <DayCheck ids={month.days.get(heading.key) ?? []} items={month.byId} label={heading.label} /> : <span className="w-2 shrink-0" />}
-              {heading.label}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-});
-
 /** A month that could not be read: why, and reading it again. */
 type Failed = { error: unknown; refetch: () => unknown };
 
@@ -265,6 +193,7 @@ type Failed = { error: unknown; refetch: () => unknown };
 function Rows({
   rows,
   margin,
+  top,
   laid,
   slug,
   writer,
@@ -276,6 +205,8 @@ function Rows({
 }: {
   rows: readonly Row[];
   margin: number;
+  /** Where the photos start being seen, from the top of the window: under the toolbar. */
+  top: number;
   laid: ReadonlyMap<string, Laid>;
   slug: string;
   writer: boolean;
@@ -294,10 +225,10 @@ function Rows({
   const virtualizer = useWindowVirtualizer({ count: rows.length, getItemKey, estimateSize, overscan: 4, scrollMargin: margin });
 
   // Tab stops at the tile last focused, else the first one in view. While the page scrolls, a stop still in the
-  // document stays: moving it at each band would draw two bands again every time one passes the bar.
+  // document stays: moving it at each band would draw two bands again every time one passes the toolbar.
   const virtuals = virtualizer.getVirtualItems();
   const rendered = new Set(virtuals.flatMap((virtual) => rows[virtual.index]?.band?.cells.map((cell) => cell.id) ?? []));
-  const line = (virtualizer.scrollOffset ?? 0) + BAR;
+  const line = (virtualizer.scrollOffset ?? 0) + top;
   const inView = virtuals.find((virtual) => rows[virtual.index]?.band != null && virtual.start + virtual.size > line);
   const first = inView ?? virtuals.find((virtual) => rows[virtual.index]?.band != null);
   const stop = useRef<string | undefined>(undefined);
@@ -312,9 +243,9 @@ function Rows({
   // Every drawing: these rows are drawn again without the timeline, so it would not see the tile arrive.
   useEffect(onDrawn);
 
+  // Isolated: nothing drawn in the rows, whatever its layer, comes over the toolbar they pass under.
   return (
-    <div ref={setElement} className="relative" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
-      <Pinned rows={rows} margin={margin} laid={laid} writer={writer} />
+    <div ref={setElement} className="relative isolate" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
       {virtuals.map((virtual) => {
         const row = rows[virtual.index];
         if (row === undefined) return null;
@@ -370,6 +301,9 @@ export function Dated({ slug }: { slug: string }) {
   const open = useOpenAsset();
   // The screen declares the scope; only a writer's is ever set.
   const writer = useScope()?.writer === true;
+  const size = useSize();
+  // Where the photos start being seen, from the top of the window: the bottom of the toolbar, measured.
+  const [top, setTop] = useState(BAR);
 
   // The list's width, and where it starts in the document.
   const [element, setElement] = useState<HTMLDivElement | null>(null);
@@ -391,8 +325,8 @@ export function Dated({ slug }: { slug: string }) {
   const [applied, setApplied] = useState<ReadonlyMap<string, Item[]>>(() => new Map());
   // A cache, written as months are laid out: the same object for as long as the timeline is shown.
   const [laid] = useState(() => new Map<string, Laid>());
-  const { slots, rows } = useMemo(() => {
-    const options = optionsFor(width);
+  const { slots, rows, rowHeight } = useMemo(() => {
+    const options = optionsFor(width, size);
     const entries: { month: string; height: number; applied: boolean }[] = [];
     if (width > 0 && list !== undefined) {
       list.forEach(({ month, count }, index) => {
@@ -403,7 +337,14 @@ export function Dated({ slug }: { slug: string }) {
         }
         const withYear = index === 0 || list[index - 1]!.month.slice(0, 4) !== month.slice(0, 4);
         let one = laid.get(month);
-        if (one === undefined || one.items !== items || one.width !== width || one.withYear !== withYear || one.writer !== writer) {
+        if (
+          one === undefined ||
+          one.items !== items ||
+          one.width !== width ||
+          one.rowHeight !== options.rowHeight ||
+          one.withYear !== withYear ||
+          one.writer !== writer
+        ) {
           // A writer's heading has its check before the text.
           const days = groupByDay(items, withYear).map((day) => ({
             ...day,
@@ -413,6 +354,7 @@ export function Dated({ slug }: { slug: string }) {
           one = {
             items,
             width,
+            rowHeight: options.rowHeight,
             withYear,
             writer,
             layout,
@@ -425,13 +367,13 @@ export function Dated({ slug }: { slug: string }) {
       });
     }
     const slots = slotsOf(entries);
-    return { slots, rows: rowsOf(slots, (month) => laid.get(month)?.layout.bands) };
-  }, [width, list, applied, writer, laid]);
+    return { slots, rows: rowsOf(slots, (month) => laid.get(month)?.layout.bands), rowHeight: options.rowHeight };
+  }, [width, size, list, applied, writer, laid]);
 
   // What handlers outside React's renders read: the latest of these.
-  const now = useRef({ slots, rows, margin, list, applied, open, element, writer });
+  const now = useRef({ slots, rows, margin, top, list, applied, open, element, writer });
   useLayoutEffect(() => {
-    now.current = { slots, rows, margin, list, applied, open, element, writer };
+    now.current = { slots, rows, margin, top, list, applied, open, element, writer };
   });
 
   // Where a jump is going (goToMonth), until its month is laid out and in place.
@@ -460,24 +402,24 @@ export function Dated({ slug }: { slug: string }) {
     setWanted((was) => (was.join() === next.join() ? was : next));
   }, []);
 
-  /** Puts the jump's month just below the bar: where it is estimated, then exactly once it is laid out. */
+  /** Puts the jump's month just below the toolbar: where it is estimated, then exactly once it is laid out. */
   const place = useCallback(() => {
     const goal = target.current;
     if (goal === null) return;
-    const { slots, rows, margin } = now.current;
+    const { slots, rows, margin, top } = now.current;
     const slot = slots.find((one) => one.month === goal.month);
     if (slot === undefined) return;
     if (slot.applied) {
       target.current = null;
-      window.scrollTo(0, Math.max(0, margin + (bandTop(rows, goal.month, goal.asset) ?? slot.top) - BAR));
+      window.scrollTo(0, Math.max(0, margin + (bandTop(rows, goal.month, goal.asset) ?? slot.top) - top));
     } else {
-      window.scrollTo(0, Math.max(0, margin + slot.top - BAR));
+      window.scrollTo(0, Math.max(0, margin + slot.top - top));
     }
     lastY.current = window.scrollY;
     want();
   }, [want]);
 
-  /** Shows `month` with the band holding `asset` (or its first band) just below the top bar, at once. */
+  /** Shows `month` with the band holding `asset` (or its first band) just below the toolbar, at once. */
   const goToMonth = useCallback(
     (month: string, asset?: string) => {
       const shown = monthToShow((now.current.list ?? []).map((one) => one.month), month);
@@ -539,7 +481,7 @@ export function Dated({ slug }: { slug: string }) {
       }
       const slot = slots.find((one) => one.month === month);
       const hold =
-        !still && target.current?.month !== month && slot !== undefined && scrollY() > 0 && whollyAbove(slot, scrollY() - margin);
+        !still && target.current?.month !== month && slot !== undefined && scrollY() > 0 && whollyAbove(slot, scrollY() - margin, top);
       if (hold) {
         waiting.current.set(month, data);
         return;
@@ -551,13 +493,14 @@ export function Dated({ slug }: { slug: string }) {
     // scroll that keeps what is on screen still.
     // oxlint-disable-next-line react/set-state-in-effect
     if (next !== null) setApplied(next);
-  }, [wanted, results, applied, slots, margin]);
+  }, [wanted, results, applied, slots, margin, top]);
 
   // Every change of the rows keeps the row at the top of the window where it was, before it is painted.
-  const before = useRef<{ rows: Row[]; slots: Slot[] }>({ rows: [], slots: [] });
+  const before = useRef<{ rows: Row[]; slots: Slot[]; rowHeight: number }>({ rows: [], slots: [], rowHeight: 0 });
+  const kept = useRef<Kept | null>(null);
   useLayoutEffect(() => {
     const was = before.current;
-    before.current = { rows, slots };
+    before.current = { rows, slots, rowHeight };
     const wasHeld = held.current;
     held.current = false;
     if (was.rows === rows) return;
@@ -565,24 +508,37 @@ export function Dated({ slug }: { slug: string }) {
       place();
       return;
     }
-    const scrollY = window.scrollY;
-    // At the very top new photos appear; with nothing shown before there is nothing to keep.
-    if (was.rows.length === 0 || scrollY <= 0) return;
-    const y = scrollY - margin;
-    if (wasHeld && onlyAbove(was.slots, slots, y)) {
-      const delta = heldDelta(was.slots, slots, y);
-      if (delta !== 0) {
+    const scrollY = scrollBefore(window.scrollY, lastY.current, document.documentElement.scrollHeight - window.innerHeight);
+    if (was.rows.length === 0) return;
+    // The photo kept through changes of size stays kept while only this page moves the page (a month's arrival too).
+    const keeping = kept.current !== null && kept.current.scrollY === scrollY;
+    const keep = (delta: number) => {
+      if (scrollY + delta !== window.scrollY) {
         window.scrollTo(0, scrollY + delta);
         lastY.current = window.scrollY;
       }
+      if (keeping) kept.current = { ...kept.current!, scrollY: window.scrollY };
+    };
+    // A new size of the photos: the photo seen at the top keeps its place, the same one through a drag of the slider;
+    // at the very top too, where a smaller size has brought the page keeping it.
+    if (rowHeight !== was.rowHeight && (scrollY > 0 || keeping)) {
+      const photo = photoToKeep(was.rows, scrollY, margin, top, kept.current);
+      const to = photo === null ? null : scrollToKeep(rows, photo, top);
+      if (photo !== null && to !== null) {
+        keep(margin + to - scrollY);
+        kept.current = { ...photo, scrollY: window.scrollY };
+        return;
+      }
+    }
+    // At the very top new photos appear; with nothing shown before there is nothing to keep.
+    if (scrollY <= 0) return;
+    const y = scrollY - margin;
+    if (wasHeld && onlyAbove(was.slots, slots, y, top)) {
+      keep(heldDelta(was.slots, slots, y, top));
       return;
     }
-    const delta = correction(anchorOf(was.rows, y, BAR), rows, y, up.current);
-    if (delta !== 0) {
-      window.scrollBy(0, delta);
-      lastY.current = window.scrollY;
-    }
-  }, [rows, slots, margin, place]);
+    keep(correction(anchorOf(was.rows, y, top), rows, y, up.current));
+  }, [rows, slots, rowHeight, margin, top, place]);
 
   // Scrolling: which months to read (once a frame), its direction, when it stops, and the address.
   useEffect(() => {
@@ -602,11 +558,11 @@ export function Dated({ slug }: { slug: string }) {
     // A month held above that the window has come into waits no longer: it is applied, keeping the anchor.
     const applyReached = () => {
       if (waiting.current.size === 0) return;
-      const { slots, margin } = now.current;
+      const { slots, margin, top } = now.current;
       const y = window.scrollY - margin;
       const reached = [...waiting.current].filter(([month]) => {
         const slot = slots.find((one) => one.month === month);
-        return slot === undefined || !whollyAbove(slot, y);
+        return slot === undefined || !whollyAbove(slot, y, top);
       });
       if (reached.length === 0) return;
       for (const [month] of reached) waiting.current.delete(month);
@@ -625,8 +581,8 @@ export function Dated({ slug }: { slug: string }) {
     };
     const placeNow = (): Place | null => {
       if (!positioned.current || target.current !== null) return null;
-      const { rows, margin } = now.current;
-      return window.scrollY <= 0 ? {} : placeAt(rows, window.scrollY - margin, BAR);
+      const { rows, margin, top } = now.current;
+      return window.scrollY <= 0 ? {} : placeAt(rows, window.scrollY - margin, top);
     };
     let writer: { poke(): void; stop(): void } | null = null;
     const tracker = idleTracker(() => {
@@ -706,10 +662,10 @@ export function Dated({ slug }: { slug: string }) {
     last.current = undefined;
     if (id === undefined) return;
     focusing.current = id;
-    const { rows, margin, applied } = now.current;
+    const { rows, margin, top, applied } = now.current;
     const box = tileBox(rows, id);
     const y = window.scrollY - margin;
-    if (box !== null && box.top >= y + BAR && box.bottom <= y + window.innerHeight) return;
+    if (box !== null && box.top >= y + top && box.bottom <= y + window.innerHeight) return;
     const month = monthOfAsset(client, slug, id, applied);
     if (month !== undefined) goToMonth(month, id);
   }, [open, client, slug, goToMonth]);
@@ -803,15 +759,15 @@ export function Dated({ slug }: { slug: string }) {
     [selectTo, itemOf],
   );
 
-  /** Brings the band of a tile into view between the top bar and the phone's tabs, and focuses the tile when it is there. */
+  /** Brings the band of a tile into view between the toolbar and the phone's tabs, and focuses the tile when it is there. */
   const goTo = useCallback(
     (id: string) => {
-      const { rows, margin } = now.current;
+      const { rows, margin, top } = now.current;
       const row = rows.find((one) => one.band?.cells.some((cell) => cell.id === id));
       if (row === undefined) return;
       const inset = window.innerWidth < 600 ? TABS : 0;
       const y = window.scrollY - margin;
-      if (row.start < y + BAR) window.scrollTo(0, Math.max(0, margin + row.start - BAR));
+      if (row.start < y + top) window.scrollTo(0, Math.max(0, margin + row.start - top));
       else if (row.start + row.size > y + window.innerHeight - inset) {
         window.scrollTo(0, Math.max(0, margin + row.start + row.size - window.innerHeight + inset));
       }
@@ -831,7 +787,7 @@ export function Dated({ slug }: { slug: string }) {
   /** What a key does from the tile `from`; false for a key that is not the grid's. */
   const keyMove = useCallback(
     (from: string, key: string, again: boolean, extend = false): boolean => {
-      const { rows, margin } = now.current;
+      const { rows, margin, top } = now.current;
       const list = rows.map((row) => ({ cells: row.band?.cells ?? [], height: row.size }));
       const step = page(list, from, key, window.innerHeight) ?? move(list, from, key);
       if (step === null) return false;
@@ -857,7 +813,7 @@ export function Dated({ slug }: { slug: string }) {
         const state = client.getQueryState(monthQuery(slug, next.month).queryKey);
         retry.current = state?.status === "error" && state.fetchStatus !== "fetching" ? null : { from, key, month: next.month, extend };
         if (!again) {
-          const to = step.edge === "up" ? next.start + next.size - window.innerHeight / 2 : next.start - BAR;
+          const to = step.edge === "up" ? next.start + next.size - window.innerHeight / 2 : next.start - top;
           window.scrollTo(0, Math.max(0, margin + to));
           lastY.current = window.scrollY;
           want();
@@ -931,6 +887,9 @@ export function Dated({ slug }: { slug: string }) {
     <main>
       <h1 className="sr-only">{t("shell.photos")}</h1>
       <div inert={open !== undefined}>
+        <Toolbar slug={slug} sized={list !== undefined && list.length > 0} gutter="px-1 rail:pr-14" onTop={setTop}>
+          {list?.length === 0 ? null : <RangeHeading rows={rows} margin={margin} top={top} />}
+        </Toolbar>
         {list === undefined ? (
           months.isError ? (
             <div className="flex flex-col items-start gap-4 p-4">
@@ -945,6 +904,7 @@ export function Dated({ slug }: { slug: string }) {
             <Rows
               rows={rows}
               margin={margin}
+              top={top}
               laid={laid}
               slug={slug}
               writer={writer}
@@ -960,6 +920,7 @@ export function Dated({ slug }: { slug: string }) {
                 rows={rows}
                 total={slots.at(-1)!.top + slots.at(-1)!.height}
                 listTop={margin}
+                top={top}
                 onGo={(month) => goToMonth(month)}
               />
             ) : null}

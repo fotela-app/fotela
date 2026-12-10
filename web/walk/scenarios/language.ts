@@ -8,6 +8,7 @@ import { common } from "../../src/i18n/en/common.ts";
 import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
 import { maintenance as maintenanceWords } from "../../src/i18n/en/maintenance.ts";
+import { organise as organiseWords } from "../../src/i18n/en/organise.ts";
 import { server as serverWords } from "../../src/i18n/en/server.ts";
 import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
@@ -196,6 +197,21 @@ const screens: Screen[] = [
     },
   },
   { name: "the timeline", needs: "session", open: (page, world) => at(page, world, "/photos/family", TILE) },
+  {
+    // The toolbar above the photos holds the count, Clear and the actions (on a phone, the bar that takes the top bar's place).
+    name: "the timeline, two photos selected",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/photos/family", TILE);
+      // x on a tile is the selection's key.
+      for (const index of [0, 1]) {
+        await page.locator(TILE).nth(index).focus();
+        await page.keyboard.press("x");
+      }
+      await page.getByRole("button", { name: named(organiseWords.clear) }).waitFor();
+    },
+    undo: (page) => page.keyboard.press("Escape"),
+  },
   { name: "photos with no date", needs: "session", open: (page, world) => at(page, world, "/no-date/family", TILE) },
   { name: "the trash, with two photos in it", needs: "session", open: (page, world) => at(page, world, "/trash/family", TILE) },
   {
@@ -455,9 +471,9 @@ export async function visitScreens(
 
 // ---- what is on a screen ------------------------------------------------------
 
-type Found = { offenders: string[]; months: string[]; times: string[] };
+type Found = { offenders: string[]; months: string[]; times: string[]; ranges: string[] };
 
-/** In the page: the strings that are not the catalogue's, the month headings, and the text of every <time>. */
+/** In the page: the strings that are not the catalogue's, the month headings, the text of every <time>, and the dates named above the photos. */
 function readLanguage(): Found {
   const LETTER = /\p{L}/u;
   // A message that holds another (a tile's "type, name") has runs inside runs: the innermost go first.
@@ -497,6 +513,7 @@ function readLanguage(): Found {
     offenders,
     months: Array.from(document.querySelectorAll("h2 time")).map(text),
     times: Array.from(document.querySelectorAll("time")).map(text),
+    ranges: Array.from(document.querySelectorAll("[data-range]")).map(text),
   };
 }
 
@@ -513,6 +530,7 @@ export async function language(report: Report, ctx: Ctx): Promise<void> {
     let walked: Walked = { visits: 0, expected: 0, unopened: [] };
     let months = 0;
     let germanOnly = 0;
+    let ranges = 0;
     await scenarios(report, [
       [
         "Every screen is opened in the made-up language",
@@ -529,6 +547,11 @@ export async function language(report: Report, ctx: Ctx): Promise<void> {
               for (const month of found.months) {
                 if (GERMAN_ONLY.test(month)) germanOnly += 1;
                 if (!GERMAN.test(month) || ENGLISH_ONLY.test(month)) dates.push(`${screen}: the month heading “${month}” is not a German month`);
+              }
+              // The dates of the photos in view, above them.
+              ranges = found.ranges.filter((range) => range !== "").length;
+              for (const range of found.ranges.filter((one) => one !== "")) {
+                if (!GERMAN.test(range) || ENGLISH_ONLY.test(range)) dates.push(`${screen}: the dates in view “${range}” are not written as German writes them`);
               }
             }
             for (const time of found.times) if (ENGLISH_ONLY.test(time)) dates.push(`${screen}: “${time}” has an English month or weekday`);
@@ -551,6 +574,7 @@ export async function language(report: Report, ctx: Ctx): Promise<void> {
         async () => {
           if (months === 0) throw new Error("the timeline has no month heading to read");
           if (germanOnly === 0) throw new Error(`none of the ${months} month heading(s) names a month that only German writes that way`);
+          if (ranges === 0) throw new Error("the timeline names no dates above its photos");
           if (dates.length > 0) throw new Error(`${dates.length} date(s) are not the language's:\n  ${[...new Set(dates)].join("\n  ")}`);
         },
       ],

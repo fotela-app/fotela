@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
 import { Frame } from "../shell/Frame";
+import { SelectionTools } from "./SelectionBar";
 import { selection, type Scope } from "./selection";
 import { resetBatch } from "./useBatch";
 
@@ -17,7 +18,14 @@ type Call = { url: string; body: Body };
 let calls: Call[];
 let answer: (call: Call) => Response;
 
+/** A window `wide` (600 px or more) or a phone's. */
+function windowOf(wide: boolean) {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
+}
+
 beforeEach(() => {
+  // The bar is a phone's: on a wider screen the toolbar above the photos holds the selection.
+  windowOf(false);
   calls = [];
   answer = (call) => {
     if (call.url.endsWith("/batch")) return new Response(JSON.stringify({ op_id: call.body.op_id, duplicate: false, left_out: [] }));
@@ -48,12 +56,12 @@ afterEach(() => {
   resetBatch();
 });
 
-function page(s: Scope = scope()) {
+function page(s: Scope = scope(), content = <p>content</p>) {
   act(() => selection.setScope(s));
   return render(
     <QueryClientProvider client={createQueryClient()}>
       <Frame nav={null}>
-        <p>content</p>
+        {content}
       </Frame>
     </QueryClientProvider>,
   );
@@ -62,7 +70,24 @@ function page(s: Scope = scope()) {
 const batches = () => calls.filter((call) => call.url.endsWith("/batch"));
 
 describe("the selection bar", () => {
-  it("replaces the top bar while one id is selected and goes on Clear and on Esc", () => {
+  it("on a wider screen leaves the top bar, and how many with Clear and the actions are in the toolbar while anything is selected", () => {
+    windowOf(true);
+    page(scope(), <SelectionTools />);
+    // Nothing selected: no count, and no action waiting greyed out.
+    expect(screen.queryByRole("button", { name: "Move to trash" })).toBeNull();
+    act(() => selection.select(["a", "b"]));
+    expect(screen.getByText("top bar")).toBeTruthy();
+    expect(screen.getByText("2 selected")).toBeTruthy();
+    for (const name of ["Add to album", "Favourite", "Tag", "Move to trash"]) expect(screen.getByRole("button", { name })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+    expect(selection.count()).toBe(0);
+    expect(screen.queryByText("2 selected")).toBeNull();
+    act(() => selection.toggle("a"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(selection.count()).toBe(0);
+  });
+
+  it("on a phone replaces the top bar while one id is selected and goes on Clear and on Esc", () => {
     page();
     expect(screen.getByText("top bar")).toBeTruthy();
     act(() => selection.toggle("a"));

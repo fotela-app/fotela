@@ -3,7 +3,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../../api/queries";
+import { t } from "../../i18n";
 import { selection } from "../../organise/selection";
+import { BAR } from "../timeline/place";
 import { Grid } from "./Grid";
 
 const WIDTH = 1000;
@@ -88,7 +90,8 @@ describe("the collection grid", () => {
     const headings = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
     expect(headings).toHaveLength(3);
     expect(headings.at(-1)).toBe("No date");
-    expect(calls[0]).toBe("/api/v1/libraries/family/assets?favorite=1&limit=240");
+    // The libraries aside (the toolbar names the one shown), the first read is the first page.
+    expect(calls.find((call) => call !== "/api/v1/libraries")).toBe("/api/v1/libraries/family/assets?favorite=1&limit=240");
   });
 
   it("asks for the next page with the cursor the server gave once the end is near", async () => {
@@ -148,5 +151,84 @@ describe("the collection grid", () => {
     pages = { "": { items: [], more: false } };
     start(true);
     expect(await screen.findByText("Nothing here")).toBeTruthy();
+  });
+
+  describe("the size of the photos", () => {
+    // The window's scroll position is the test's: it changes at once, and the scroll event comes after, as in a browser.
+    let y = 0;
+    const moveTo = (to: number) => {
+      const next = Math.max(0, to);
+      if (next === y) return;
+      y = next;
+      queueMicrotask(() => window.dispatchEvent(new Event("scroll")));
+    };
+    beforeEach(() => {
+      y = 0;
+      vi.spyOn(window, "scrollY", "get").mockImplementation(() => y);
+      vi.spyOn(window, "scrollTo").mockImplementation(((x: number | ScrollToOptions, to?: number) => {
+        moveTo(typeof x === "number" ? (to ?? 0) : (x.top ?? y));
+      }) as typeof window.scrollTo);
+    });
+    afterEach(async () => {
+      // The size is one for the page: the next test starts from the usual one.
+      const { setSize } = await import("../timeline/size");
+      setSize(1);
+      window.localStorage.clear();
+    });
+
+    /** Where a tile is from the top of the window, and how high. */
+    const seen = (id: string) => {
+      const tile = document.querySelector<HTMLElement>(`[data-asset="${id}"]`)!;
+      const box = tile.closest<HTMLElement>("[style*='left']") ?? tile;
+      const band = tile.closest<HTMLElement>("[style*='translateY']")!;
+      const shift = Number(/translateY\((-?[\d.]+)px\)/.exec(band.style.transform)![1]);
+      return { top: shift + Number.parseFloat(box.style.top) - window.scrollY, height: Number.parseFloat(box.style.height) };
+    };
+
+    it("keeps the same photo at the top through a drag of the slider, the same share of it under the toolbar, though photos of the row above flow into its row", async () => {
+      pages = { "": { items: Array.from({ length: 120 }, (_, n) => entry(`n${n}`, "2024-05-01T10:00:00")), more: false } };
+      start(false);
+      await waitFor(() => expect(tiles()).toContain("n0"));
+      // The first photo of the day's fourth row, 20 px of it under the toolbar: far enough down the page for it to be kept
+      // at every size (the page cannot go above its top).
+      const tops = [...new Set(tiles().map((id) => seen(id!).top))].sort((a, b) => a - b);
+      const kept = tiles().find((id) => seen(id!).top === tops[3])!;
+      act(() => moveTo(seen(kept).top + window.scrollY - BAR + 20));
+      await waitFor(() => expect(seen(kept).top).toBe(BAR - 20));
+      const hidden = () => (BAR - seen(kept).top) / seen(kept).height;
+      const share = hidden();
+      const slider = screen.getByRole("slider", { name: t("timeline.size") });
+      for (const value of ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.4", "1", "0.8", "0.6", "1"]) {
+        act(() => {
+          fireEvent.change(slider, { target: { value } });
+        });
+        await waitFor(() => expect(slider).toHaveProperty("value", value));
+        expect(hidden(), `at ${value}`).toBeCloseTo(share, 6);
+      }
+    });
+
+    it("gives the photo at the top its place back with the size it had, after a smaller one stopped the page at its top", async () => {
+      pages = { "": { items: Array.from({ length: 120 }, (_, n) => entry(`n${n}`, "2024-05-01T10:00:00")), more: false } };
+      start(false);
+      await waitFor(() => expect(tiles()).toContain("n0"));
+      // The first photo of the day's second row, 20 px of it under the toolbar: near the top of the page.
+      const first = seen("n0").top;
+      const kept = tiles().find((id) => id !== undefined && seen(id).top > first)!;
+      act(() => moveTo(seen(kept).top + window.scrollY - BAR + 20));
+      await waitFor(() => expect(seen(kept).top).toBe(BAR - 20));
+      const slider = screen.getByRole("slider", { name: t("timeline.size") });
+      act(() => {
+        fireEvent.change(slider, { target: { value: "0.6" } });
+      });
+      await waitFor(() => expect(slider).toHaveProperty("value", "0.6"));
+      // Its place would need the page above its top: the page stops there, the photo higher than it was.
+      expect(y).toBe(0);
+      expect(seen(kept).top).toBeLessThan(BAR - 20);
+      act(() => {
+        fireEvent.change(slider, { target: { value: "1" } });
+      });
+      await waitFor(() => expect(slider).toHaveProperty("value", "1"));
+      expect(seen(kept).top).toBeCloseTo(BAR - 20, 6);
+    });
   });
 });

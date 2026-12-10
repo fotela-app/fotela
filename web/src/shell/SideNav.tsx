@@ -1,9 +1,8 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { useFacesOn, useLibraries, useSession, useShared } from "../api/queries";
+import { useFacesOn, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
 import { AlbumIcon, HeartIcon, MoreIcon, NoDateIcon, PeopleIcon, TagIcon, PhotosIcon, SharedIcon, TrashIcon } from "../ui";
-import { LibraryList, LibraryPicker } from "./LibraryPicker";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
 /** A row: 38 px, 44 where the pointer is a finger; its icon muted, in the accent on the current row. */
@@ -36,9 +35,8 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** The sidebar: a rail of icons from 600 to 1100 px, the full list from 1100, in three sections (Photos, Collections, Sharing). */
+/** The sidebar: a rail of icons from 600 to 1100 px, the full list from 1100, in three sections (Photos, Collections, Sharing). The library is chosen in the toolbar above the photos. */
 export function SideNav() {
-  const libraries = useLibraries().data ?? [];
   const session = useSession().data;
   const current = useCurrentLibrary();
   const shared = (useShared().data?.length ?? 0) > 0;
@@ -160,17 +158,6 @@ export function SideNav() {
             <Label name={t("shell.sharedAlbums")} />
           </Link>
         </Section>
-      ) : null}
-      {libraries.length >= 2 ? (
-        <>
-          <div className="mt-3 wide:hidden">
-            <LibraryPicker libraries={libraries} current={current} />
-          </div>
-          <div className="mt-5 hidden wide:block">
-            <h2 className="mb-1 px-3 text-xs font-semibold text-muted">{t("shell.libraries")}</h2>
-            <LibraryList libraries={libraries} current={current} />
-          </div>
-        </>
       ) : null}
       {session && !session.account ? (
         // With an account the round button of the top bar leads to the settings; without one this does.

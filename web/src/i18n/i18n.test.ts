@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  formatAgo, formatBytes, formatDay, formatMemory, formatPercent, formatDuration, formatInstant, formatMoment, formatMonth, formatNumber, formatObjects,
+  formatAgo, formatBytes, formatDates, formatDay, formatMemory, formatPercent, formatDuration, formatInstant, formatMoment, formatMonth, formatNumber, formatObjects,
   formatOffset, formatTime, language, t, wallClock,
 } from "./index";
 import { catalogue as english } from "./en/index";
@@ -92,6 +92,20 @@ describe("date formatters", () => {
       expect(f("not a date")).toBeNull();
       expect(f("")).toBeNull();
     }
+  });
+  it("names the dates seen: one day, a range in a month, across months and across years, and months where a day is not known", () => {
+    // `formatRange` writes thin or narrow spaces around its dash, by the browser's data.
+    const dates = (one: string, other: string) => formatDates(one, other).replace(/\s+/g, " ");
+    expect(formatObjects.datesFormat.resolvedOptions().timeZone).toBe("UTC");
+    expect(dates("2026-11-08", "2026-11-08")).toBe("8 November 2026");
+    expect(dates("2026-11-08", "2026-11-30")).toBe("8 – 30 November 2026");
+    expect(dates("2026-11-08", "2026-12-09")).toBe("8 November – 9 December 2026");
+    expect(dates("2025-12-28", "2026-01-03")).toBe("28 December 2025 – 3 January 2026");
+    // Newest first, as the timeline is, says the same.
+    expect(dates("2026-12-09", "2026-11-08")).toBe("8 November – 9 December 2026");
+    expect(dates("2026-12", "2026-12-09")).toBe("December 2026");
+    expect(dates("2026-11", "2026-12-09")).toBe("November – December 2026");
+    expect(dates("not a date", "2026-12-09")).toBe("");
   });
   it("gives back the text of an instant that is not a date", () => {
     expect(formatInstant("not a date")).toBe("not a date");
