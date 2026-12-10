@@ -269,7 +269,7 @@ export function Scrubber({
         ref={track}
         {...common}
         onPointerLeave={() => setHover(null)}
-        className={`fixed top-16 right-0 bottom-0 z-10 w-12 touch-none select-none ${focus}`}
+        className={`fixed top-14 right-0 bottom-0 z-10 w-12 touch-none select-none ${focus}`}
       >
         {years.map(({ year, y }) => (
           <span key={year} className="pointer-events-none absolute right-1 text-xs text-muted" style={{ top: y }}>
@@ -293,7 +293,7 @@ export function Scrubber({
   return (
     <div
       ref={track}
-      className="pointer-events-none fixed top-16 right-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-10 w-24"
+      className="pointer-events-none fixed top-14 right-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-10 w-24"
     >
       <div
         {...common}

@@ -1,18 +1,20 @@
 import { Link } from "@tanstack/react-router";
 import { t } from "../i18n";
 import { AlbumIcon, MoreIcon, PhotosIcon } from "../ui";
-import { navActive, navInactive } from "./SideNav";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
-const tab = "flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-2 text-xs";
+const tab = "flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.75 px-2 text-xs";
+// The current tab is drawn in the accent, the others muted: no filled box.
+const active = { className: "text-accent" };
+const inactive = { className: "text-muted" };
 
 /** The tabs at the bottom of a phone. */
 export function PhoneTabs() {
   const library = useCurrentLibrary();
   const photos = (
     <>
-      <PhotosIcon />
-      <span className="max-w-full break-words">{t("shell.photos")}</span>
+      <PhotosIcon size={21} />
+      <span className="max-w-full break-words">{t("shell.library")}</span>
     </>
   );
   return (
@@ -21,22 +23,22 @@ export function PhoneTabs() {
       className="fixed inset-x-0 bottom-0 z-20 flex border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] rail:hidden"
     >
       {library ? (
-        <Link to="/photos/$slug" params={{ slug: library.slug }} className={tab} activeProps={navActive} inactiveProps={navInactive}>
+        <Link to="/photos/$slug" params={{ slug: library.slug }} className={tab} activeProps={active} inactiveProps={inactive}>
           {photos}
         </Link>
       ) : (
-        <Link to="/" className={tab} inactiveProps={navInactive}>
+        <Link to="/" className={tab} inactiveProps={inactive}>
           {photos}
         </Link>
       )}
       {library ? (
-        <Link to="/albums/$slug" params={{ slug: library.slug }} className={tab} activeProps={navActive} inactiveProps={navInactive}>
-          <AlbumIcon />
+        <Link to="/albums/$slug" params={{ slug: library.slug }} className={tab} activeProps={active} inactiveProps={inactive}>
+          <AlbumIcon size={21} />
           <span className="max-w-full break-words">{t("shell.albums")}</span>
         </Link>
       ) : null}
-      <Link to="/more" className={tab} activeProps={navActive} inactiveProps={navInactive}>
-        <MoreIcon />
+      <Link to="/more" className={tab} activeProps={active} inactiveProps={inactive}>
+        <MoreIcon size={21} />
         <span className="max-w-full break-words">{t("shell.more")}</span>
       </Link>
     </nav>

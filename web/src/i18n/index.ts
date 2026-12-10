@@ -40,6 +40,18 @@ const byteFormats = [
   new Intl.NumberFormat(language, { style: "unit", unit: "terabyte", unitDisplay: "short", maximumFractionDigits: 1 }),
 ];
 const percentFormat = new Intl.NumberFormat(language, { style: "percent", maximumFractionDigits: 1 });
+const agoFormat = new Intl.RelativeTimeFormat(language, { numeric: "auto" });
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+/** The largest unit that fits once is the one said. */
+const AGO_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
+  ["year", 365 * DAY],
+  ["month", 30 * DAY],
+  ["week", 7 * DAY],
+  ["day", DAY],
+  ["hour", 60 * MINUTE],
+  ["minute", MINUTE],
+];
 
 /** The objects the formatters use, so a test can see that they write in UTC. */
 export const formatObjects = { monthFormat, momentFormat, dayFormat, timeFormat, instantFormat, dayHeadingFormat, dayHeadingYearFormat } as const;
@@ -87,6 +99,15 @@ export const formatDayHeading = (captured: string, withYear: boolean): string | 
 export function formatInstant(iso: string): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? iso : instantFormat.format(date);
+}
+
+/** How long ago an instant was, in its largest whole unit: "2 hours ago", "yesterday". Under a minute, or ahead of `now`, is a minute. */
+export function formatAgo(iso: string, now: number = Date.now()): string {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return iso;
+  const elapsed = now - then;
+  const [unit, size] = AGO_UNITS.find(([, size]) => elapsed >= size) ?? ["minute", MINUTE];
+  return agoFormat.format(-Math.max(1, Math.floor(elapsed / size)), unit);
 }
 
 /** Degrees, to about a metre. */

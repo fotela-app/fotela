@@ -147,11 +147,14 @@ describe("the shared screens", () => {
     await screen.findByRole("heading", { name: "More" });
     await waitFor(() => expect(reads).toContain("/api/v1/shared"));
     expect(screen.queryAllByRole("link", { name: "Shared with me" })).toEqual([]);
+    expect(screen.queryAllByRole("link", { name: "Shared albums" })).toEqual([]);
     cleanup();
     client = createQueryClient();
     sharedList = [{ album_id: "A", title: "Holiday", count: 2 }];
     start("/more");
+    // More's entry, and the sidebar's.
     expect((await screen.findAllByRole("link", { name: "Shared with me" })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByRole("link", { name: "Shared albums" })).length).toBeGreaterThan(0);
   });
 
   it("shows the no-library page when there is neither a library nor a shared album", async () => {

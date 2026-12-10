@@ -56,9 +56,9 @@ export function SettingsLinks() {
       ) : null}
       {readable && flaggedTotal > 0 ? (
         <li>
-          <Link to="/settings/$section" params={{ section: "time-zones" }} search={search} activeOptions={here} className={link} activeProps={navActive} inactiveProps={navInactive}>
+          <Link to="/settings/$section" params={{ section: "time-zones" }} search={search} activeOptions={here} className={`group ${link}`} activeProps={navActive} inactiveProps={navInactive}>
             <span className="min-w-0 flex-1 break-words">{t("shell.timeZones")}</span>
-            <span data-format className="text-muted">
+            <span data-format className="text-muted group-aria-[current=page]:text-tint-ink">
               {formatNumber(flaggedTotal)}
             </span>
           </Link>

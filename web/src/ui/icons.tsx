@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
-/** The frame every icon shares: hidden from a screen reader, drawn in the current colour. */
+/** The frame every icon shares: hidden from a screen reader, drawn in the current colour, with round ends and corners. */
 function Icon({
   size = 20,
   viewBox = "0 0 20 20",
@@ -21,26 +21,60 @@ function Icon({
       fill="none"
       stroke="currentColor"
       strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
     >
       {children}
     </svg>
   );
 }
 
+/** The line icons of the mockup's sidebar are drawn on a 24 px grid. */
+const LINE = { viewBox: "0 0 24 24", strokeWidth: 1.7 } as const;
+
+const PETAL = "M5.7 11.6C5.7 8 8.8 5.7 13.4 5.7C16.2 5.7 18.3 7 18.3 9C18.3 11 16.6 12.3 14.2 12.3H6.4C6 12.3 5.7 12 5.7 11.6Z";
+const PETALS = [
+  ["#e49a80", "#d9734e"],
+  ["#eac67d", "#e2b04a"],
+  ["#a3c5ae", "#7fae8f"],
+  ["#89a3c6", "#5b7fb0"],
+] as const;
+
+/** fotela's mark: four petals turned about the centre, each in its own colours (`src/icon/icon.svg` without its tile). */
+export function Mark({ size = 24 }: { size?: number }) {
+  const id = useId();
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 32 32">
+      <defs>
+        {PETALS.map(([from, to], index) => (
+          <linearGradient key={index} id={`${id}${index}`} gradientUnits="userSpaceOnUse" x1="5" y1="5" x2="18" y2="12">
+            <stop offset="0" stopColor={from} />
+            <stop offset="1" stopColor={to} />
+          </linearGradient>
+        ))}
+      </defs>
+      {PETALS.map((_, index) => (
+        <path key={index} d={PETAL} fill={`url(#${id}${index})`} transform={`rotate(${index * 90} 16 16)`} />
+      ))}
+    </svg>
+  );
+}
+
 export function PhotosIcon({ size = 20 }: { size?: number }) {
   return (
-    <Icon size={size}>
-      <rect x="3" y="4" width="14" height="12" rx="1.5" />
-      <path d="M3 14l4-4 3 3 3-4 4 5" />
+    <Icon size={size} {...LINE}>
+      <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+      <circle cx="8.6" cy="10" r="1.4" />
+      <path d="m3.8 17.4 4.3-4.1a2 2 0 0 1 2.7-.1l3.2 2.9M14.2 15.6l1.9-1.7a2 2 0 0 1 2.7 0l2 1.8" />
     </Icon>
   );
 }
 
 export function NoDateIcon({ size = 20 }: { size?: number }) {
   return (
-    <Icon size={size}>
-      <rect x="3" y="4.5" width="14" height="12" rx="1.5" />
-      <path d="M3 8h14M7 2.5v3M13 2.5v3M8 11l4 4M12 11l-4 4" />
+    <Icon size={size} {...LINE}>
+      <rect x="3.5" y="5" width="17" height="15.5" rx="2.2" />
+      <path d="M8 2.8v4.4M16 2.8v4.4M3.5 10h17M5.2 19.6 18.8 6.2" />
     </Icon>
   );
 }
@@ -132,16 +166,16 @@ export function PlayIcon({ size = 20 }: { size?: number }) {
 
 export function TrashIcon({ size = 20 }: { size?: number }) {
   return (
-    <Icon size={size}>
-      <path d="M4 5.5h12M8 5.5V4h4v1.5M5.5 5.5l.6 10h7.8l.6-10M8.5 8.5v4.5M11.5 8.5v4.5" />
+    <Icon size={size} {...LINE}>
+      <path d="M4 7h16M9.6 7V4.9a1.4 1.4 0 0 1 1.4-1.4h2a1.4 1.4 0 0 1 1.4 1.4V7M6.2 7 7 19.2a1.9 1.9 0 0 0 1.9 1.8h6.2a1.9 1.9 0 0 0 1.9-1.8L17.8 7M10.2 11v6M13.8 11v6" />
     </Icon>
   );
 }
 
 export function HeartIcon({ size = 20 }: { size?: number }) {
   return (
-    <Icon size={size}>
-      <path d="M10 16.5S3.5 12.6 3.5 8A3.3 3.3 0 0110 6.6 3.3 3.3 0 0116.5 8c0 4.6-6.5 8.5-6.5 8.5z" />
+    <Icon size={size} {...LINE}>
+      <path d="M20.8 5.9a5 5 0 0 0-7.1 0L12 7.6l-1.7-1.7a5 5 0 1 0-7.1 7.1L12 21.7l8.8-8.7a5 5 0 0 0 0-7.1Z" />
     </Icon>
   );
 }
@@ -169,17 +203,29 @@ export function LivePhotoIcon({ size = 20, label, className }: { size?: number; 
 
 export function TagIcon({ size = 20 }: { size?: number }) {
   return (
-    <Icon size={size}>
-      <path d="M3.5 3.5h6l7 7-6 6-7-7zM7 7v.1" />
+    <Icon size={size} {...LINE}>
+      <path d="M4 11.6V6a2 2 0 0 1 2-2h5.6a2 2 0 0 1 1.4.6l7 7a2 2 0 0 1 0 2.8l-5.6 5.6a2 2 0 0 1-2.8 0l-7-7a2 2 0 0 1-.6-1.4Z" />
+      <circle cx="8.4" cy="8.4" r="1.3" />
     </Icon>
   );
 }
 
 export function AlbumIcon({ size = 20 }: { size?: number }) {
   return (
-    <Icon size={size}>
-      <rect x="3" y="5.5" width="14" height="11" rx="1.5" />
-      <path d="M5.5 3.5h9M3 13l4-3 3 2.5 3-2 4 3" />
+    <Icon size={size} {...LINE}>
+      <rect x="3.5" y="6.5" width="17" height="13.5" rx="2.2" />
+      <circle cx="9" cy="12" r="1.4" />
+      <path d="M7.5 3.5h9M3.9 18.4l4.1-3.7a2 2 0 0 1 2.6 0l2.9 2.6M13.4 16.1l1.7-1.5a2 2 0 0 1 2.6 0l2.4 2" />
+    </Icon>
+  );
+}
+
+/** Albums shared with this account: a person and an arrow. */
+export function SharedIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <circle cx="9.4" cy="8.4" r="3.1" />
+      <path d="M3.8 19.6a5.6 5.6 0 0 1 11.2 0M16.6 11.4h5M19.2 8.8l2.6 2.6-2.6 2.6" />
     </Icon>
   );
 }
@@ -194,9 +240,9 @@ export function AddIcon({ size = 20 }: { size?: number }) {
 
 export function PeopleIcon({ size = 20 }: { size?: number }) {
   return (
-    <Icon size={size}>
-      <circle cx="10" cy="7" r="3.25" />
-      <path d="M3.75 17c.6-3.2 3.1-5.25 6.25-5.25s5.65 2.05 6.25 5.25" />
+    <Icon size={size} {...LINE}>
+      <circle cx="9" cy="8.2" r="3.1" />
+      <path d="M3.4 19.4a5.6 5.6 0 0 1 11.2 0M16 5.6a3 3 0 0 1 0 5.9M17.6 14.4a5.6 5.6 0 0 1 3 5" />
     </Icon>
   );
 }

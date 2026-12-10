@@ -3,7 +3,7 @@
 import type { Band } from "./layout";
 
 /** The bottom of the top bar, from the top of the window. */
-export const BAR = 64;
+export const BAR = 56;
 
 /** One month in the list: where it starts and how high it is, laid out (`applied`) or estimated. Coordinates are the list's. */
 export type Slot = { month: string; top: number; height: number; applied: boolean };

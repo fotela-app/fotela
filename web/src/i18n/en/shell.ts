@@ -1,5 +1,10 @@
 export const shell = {
   photos: "Photos", favourites: "Favourites", albums: "Albums", tags: "Tags", noDate: "No date", trash: "Trash", more: "More", shared: "Shared with me", libraries: "Libraries", showing: "Showing",
+  library: "Library", sharedAlbums: "Shared albums",
+  // The sidebar's sections.
+  photosSection: "Photos", collections: "Collections", sharing: "Sharing",
+  // The line at the foot of the sidebar, for administrators; "Backed up" is followed by a time such as "2 hours ago".
+  thisServer: "This server", backedUp: "Backed up", backupIncomplete: "Last backup not complete", noBackupYet: "Not backed up yet", noBackup: "No backup set up",
   changeLibrary: "Library: {name}. Change library",
   settings: "Settings", yourAccount: "Your account", devices: "Devices", timeZones: "Time zones",
   administratorsOnly: "Administrators only", accounts: "Accounts", backup: "Backup", logOut: "Log out",

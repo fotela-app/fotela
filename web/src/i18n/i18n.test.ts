@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  formatBytes, formatDay, formatMemory, formatPercent, formatDuration, formatInstant, formatMoment, formatMonth, formatNumber, formatObjects,
+  formatAgo, formatBytes, formatDay, formatMemory, formatPercent, formatDuration, formatInstant, formatMoment, formatMonth, formatNumber, formatObjects,
   formatOffset, formatTime, language, t, wallClock,
 } from "./index";
 import { catalogue as english } from "./en/index";
@@ -52,6 +52,22 @@ describe("t", () => {
     // @ts-expect-error a placeholder that is not in the message
     t("common.photos", { count: 1, other: 2 });
     expect(t("common.cancel")).toBe("Cancel");
+  });
+});
+
+describe("how long ago", () => {
+  it("says it in the largest whole unit, and a minute for less than one or for a time ahead", () => {
+    const now = Date.parse("2026-12-10T12:00:00Z");
+    expect(formatAgo("2026-12-10T11:59:30Z", now)).toBe("1 minute ago");
+    expect(formatAgo("2026-12-10T12:05:00Z", now)).toBe("1 minute ago");
+    expect(formatAgo("2026-12-10T11:15:00Z", now)).toBe("45 minutes ago");
+    expect(formatAgo("2026-12-10T09:30:00Z", now)).toBe("2 hours ago");
+    expect(formatAgo("2026-12-09T11:00:00Z", now)).toBe("yesterday");
+    expect(formatAgo("2026-12-06T12:00:00Z", now)).toBe("4 days ago");
+    expect(formatAgo("2026-11-26T12:00:00Z", now)).toBe("2 weeks ago");
+    expect(formatAgo("2026-09-01T12:00:00Z", now)).toBe("3 months ago");
+    expect(formatAgo("2024-06-01T12:00:00Z", now)).toBe("2 years ago");
+    expect(formatAgo("not a time", now)).toBe("not a time");
   });
 });
 

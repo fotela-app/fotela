@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient, listenForFocus } from "../../api/queries";
 import { formatMoment } from "../../i18n";
 import { selection } from "../../organise/selection";
+import { BAR } from "./place";
 import { Undated } from "./Undated";
 
 type Entry = {
@@ -293,7 +294,7 @@ describe("the undated timeline", () => {
     start();
     await waitFor(() => expect(tiles()).toContain("p0"));
     document.querySelector<HTMLElement>("[data-asset=p0]")!.focus();
-    // Rows of seven, 143 px each: at 3000 the first band whose bottom is below the bar (3064) is the 22nd, from p147.
+    // Rows of seven, 143 px each: at 3000 the first band whose bottom is below the bar (3056) is the 22nd, from p147.
     act(() => moveTo(3000));
     await waitFor(() => expect(tiles()).not.toContain("p0"));
     await waitFor(() => {
@@ -510,11 +511,11 @@ describe("the undated timeline", () => {
     });
     await waitFor(() => expect(screen.queryByText("the viewer")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(document.querySelector("[data-asset=p280]")));
-    // p280 opens row 40 of rows of 143 px; it is put just below the bar of 64 px, and stays there.
-    expect(y).toBe(40 * 143 - 64);
-    expect(scrollTo).toHaveBeenCalledWith(0, 40 * 143 - 64);
+    // p280 opens row 40 of rows of 143 px; it is put just below the bar, and stays there.
+    expect(y).toBe(40 * 143 - BAR);
+    expect(scrollTo).toHaveBeenCalledWith(0, 40 * 143 - BAR);
     await new Promise((done) => setTimeout(done, 20));
-    expect(y).toBe(40 * 143 - 64);
+    expect(y).toBe(40 * 143 - BAR);
     expect(document.activeElement).toBe(document.querySelector("[data-asset=p280]"));
   });
 
