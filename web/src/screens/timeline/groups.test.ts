@@ -14,7 +14,7 @@ const item = (id: string, captured?: string, mime = "image/jpeg"): Item => ({
 describe("grouping by day", () => {
   const shaped = (id: string, captured: string, aspect?: number): Item => ({ ...item(id, captured), ...(aspect === undefined ? {} : { aspect }) });
 
-  it("splits the items by local date, in the order given, with the proportions of each", () => {
+  it("splits the items by local date, in the order given, with the proportions and the date of each", () => {
     const days = groupByDay(
       [
         shaped("a", "2024-03-02T22:00:00", 1.5),
@@ -24,8 +24,8 @@ describe("grouping by day", () => {
       false,
     );
     expect(days.map((day) => [day.key, day.pieces])).toEqual([
-      ["2024-03-02", [{ id: "a", aspect: 1.5 }, { id: "b" }]],
-      ["2024-03-01", [{ id: "c", aspect: 0.75 }]],
+      ["2024-03-02", [{ id: "a", aspect: 1.5, day: "2024-03-02" }, { id: "b", day: "2024-03-02" }]],
+      ["2024-03-01", [{ id: "c", aspect: 0.75, day: "2024-03-01" }]],
     ]);
     expect(days.map((day) => day.label)).toEqual([
       formatDayHeading("2024-03-02T22:00:00", false),

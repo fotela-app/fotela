@@ -60,11 +60,11 @@ const BandView = memo(function BandView({
 }) {
   return (
     <>
-      {band.headings.map((heading) => (
-        <DayHeading key={heading.key} heading={heading}>
-          {heading.key === UNDATED ? heading.label : <time dateTime={heading.key.slice(0, 10)}>{heading.label}</time>}
+      {band.heading === null ? null : (
+        <DayHeading heading={band.heading}>
+          {band.heading.key === UNDATED ? band.heading.label : <time dateTime={band.heading.key.slice(0, 10)}>{band.heading.label}</time>}
         </DayHeading>
-      ))}
+      )}
       {band.cells.map((cell) => {
         const item = items.get(cell.id);
         return item === undefined ? null : (
@@ -78,7 +78,7 @@ const BandView = memo(function BandView({
             tabIndex={cell.id === tabStop ? 0 : -1}
             selectable={selectable}
             check={checkPlace(band, cell)}
-            day={dayKeyOf(band, cell)}
+            day={dayKeyOf(band)}
             onPick={onPick}
           />
         );
@@ -140,8 +140,7 @@ export function Grid({
 
   // The dated days, then one group of the undated: the bands keep their keys when a page is appended.
   const { layout, rows, byId } = useMemo(() => {
-    // Days do not share a row here: a collection is read in pages, and a day joining the row of the one before would move it.
-    const options = { ...optionsFor(width, size), shareRows: false };
+    const options = optionsFor(width, size);
     const days = groupByDay(items.filter((item) => item.captured !== undefined), true).map((day) => ({ ...day, labelWidth: day.label === null ? 0 : measureLabel(day.label) }));
     const rest = items.filter((item) => item.captured === undefined);
     if (rest.length > 0) {

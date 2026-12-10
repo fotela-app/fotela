@@ -1,4 +1,4 @@
-// A day's heading, drawn over the top of its first row (the dated timeline and the collection grids share it).
+// A day's heading of a collection's grid, drawn over the top of the day's first row.
 import { useSyncExternalStore, type FocusEvent, type PointerEvent, type ReactNode } from "react";
 import type { Band, Cell, Heading } from "./layout";
 
@@ -42,7 +42,8 @@ export function measureLabel(label: string): number {
 
 /** Where a tile's own check goes: at its top left, or, where the heading's text is drawn over that corner, below the heading's strip. */
 export function checkPlace(band: Band, cell: Cell): "top" | "below" {
-  const under = band.headings.some((heading) => cell.y === heading.y && cell.x >= heading.x && cell.x < heading.x + heading.labelWidth);
+  const heading = band.heading;
+  const under = heading !== null && cell.y === heading.y && cell.x >= heading.x && cell.x < heading.x + heading.labelWidth;
   return under ? "below" : "top";
 }
 
@@ -76,11 +77,8 @@ export const dayHover = {
   onBlur: (event: FocusEvent) => set("focused", dayOf(event.relatedTarget)),
 };
 
-/** The key of the day a cell belongs to: the heading over it, else the day whose later row the band is (`<day>/<row>`). */
-export function dayKeyOf(band: Band, cell: Cell): string {
-  for (const heading of band.headings) {
-    if (cell.y === heading.y && cell.x >= heading.x && cell.x < heading.x + heading.width) return heading.key;
-  }
+/** The key of the day whose row the band is (`<day>/<row>`). */
+export function dayKeyOf(band: Band): string {
   return band.key.slice(0, band.key.lastIndexOf("/"));
 }
 

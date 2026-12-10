@@ -59,13 +59,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A band of one day of `height` px, with its heading 12 px from its top when `first`. */
-const dayBand = (day: string, top: number, height: number, first: boolean): Band => ({
+/** A band of the dated timeline, `height` px high: one photo of `day`. */
+const photoBand = (day: string, top: number, height: number): Band => ({
   key: `${day}/${top}`,
   top,
   height,
-  headings: first ? [{ key: day, label: day, x: 0, y: 12, width: 300, labelWidth: 120 }] : [],
-  cells: [{ id: `${day}-${top}`, x: 0, y: first ? 12 : 0, width: 300, height: height - (first ? 15 : 3) }],
+  heading: null,
+  cells: [{ id: `${day}-${top}`, x: 0, y: 0, width: 300, height: height - 3, day }],
 });
 
 describe("the scrubber", () => {
@@ -244,9 +244,9 @@ describe("the scrubber on a phone", () => {
     // December 2024 laid out: the 14th from the top, the 2nd from 600; the other months not read.
     const list = slots().map((slot, index) => (index === 0 ? { ...slot, applied: true } : slot));
     const december = [
-      dayBand("2024-12-14", 0, 300, true),
-      dayBand("2024-12-14", 300, 300, false),
-      dayBand("2024-12-02", 600, 400, true),
+      photoBand("2024-12-14", 0, 300),
+      photoBand("2024-12-14", 300, 300),
+      photoBand("2024-12-02", 600, 400),
     ];
     mount(vi.fn(), list, 0, rowsOf(list, (month) => (month === "2024-12" ? december : undefined)));
     const tab = screen.getByRole("slider");

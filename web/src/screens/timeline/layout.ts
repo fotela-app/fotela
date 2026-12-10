@@ -1,32 +1,34 @@
-/** One picture to place: its id, and width ÷ height once upright when known. */
-export type Piece = { id: string; aspect?: number };
-/** A run of pieces under one heading; `label` null means no heading (the undated timeline). */
-/** `labelWidth` is the width in px the heading needs for its text; absent, 0. The heading is drawn
- *  over the top of the day's first row, so a first row narrower than that is widened to it (its pictures cropped). */
+/** One picture to place: its id, width ÷ height once upright when known, and the day it was taken (`YYYY-MM-DD`) when it is dated. */
+export type Piece = { id: string; aspect?: number; day?: string };
+/**
+ * A run of pieces in its own rows; `label` null means no heading (the timelines, where a run is a month or a page). A
+ * labelled run is a day of a collection, its heading drawn over the top of its first row. `labelWidth` is the width in
+ * px the heading needs for its text; absent, 0: a first row narrower than that is widened to it (its pictures cropped).
+ */
 export type Day = { key: string; label: string | null; pieces: Piece[]; labelWidth?: number };
 export type Options = {
   width: number; // the content width in px
   rowHeight: number; // the target row height
   gap: number; // between tiles, and between rows
-  daySpace: number; // the space above the first row of a day, which its heading is drawn over
-  shareRows: boolean; // whether short days may share a row
-  dayGap: number; // horizontal space between two days sharing a row
+  daySpace: number; // the space above the first row of a labelled run, which its heading is drawn over
 };
+/** Where a piece is drawn; `day` is its piece's. */
 export type Cell = {
   id: string;
   x: number;
   y: number;
   width: number;
   height: number;
+  day?: string;
 };
 /** A day's heading, over the top of its first row: `x`, `y` and `width` are that row's; `labelWidth` the room its text needs. */
 export type Heading = { key: string; label: string; x: number; y: number; width: number; labelWidth: number };
-/** One horizontal band: the headings that start in it, then one row of tiles. `top` is from the start of the layout. */
+/** One horizontal band: the heading that starts in it, if any, then one row of tiles. `top` is from the start of the layout. */
 export type Band = {
   key: string;
   top: number;
   height: number;
-  headings: Heading[];
+  heading: Heading | null;
   cells: Cell[];
 };
 export type Layout = { height: number; bands: Band[] };
@@ -52,8 +54,6 @@ export function optionsFor(width: number, size = 1): Options {
     rowHeight,
     gap: 4,
     daySpace: 12,
-    shareRows: width >= 1100,
-    dayGap: 24,
   };
 }
 
@@ -63,17 +63,18 @@ const aspectOf = (piece: Piece): number => {
   return Math.min(4, Math.max(0.25, a));
 };
 
+type Placed = { id: string; aspect: number; day?: string };
 type Row = {
-  pieces: { id: string; aspect: number }[];
+  pieces: Placed[];
   height: number;
   full: boolean;
 };
 
-/** Greedy rows of one day: a row closes when it reaches the width, the last one may stay short. */
+/** Greedy rows of one run: a row closes when it reaches the width, the last one may stay short. */
 function rowsOf(pieces: Piece[], options: Options): Row[] {
   const { width, rowHeight, gap } = options;
   const rows: Row[] = [];
-  let current: { id: string; aspect: number }[] = [];
+  let current: Placed[] = [];
   let sum = 0;
   for (const piece of pieces) {
     const aspect = aspectOf(piece);
@@ -83,7 +84,7 @@ function rowsOf(pieces: Piece[], options: Options): Row[] {
       current = [];
       sum = 0;
     }
-    current.push({ id: piece.id, aspect });
+    current.push(piece.day === undefined ? { id: piece.id, aspect } : { id: piece.id, aspect, day: piece.day });
     sum += aspect;
     if (sum * rowHeight + gap * (current.length - 1) >= width) {
       rows.push({
@@ -100,16 +101,17 @@ function rowsOf(pieces: Piece[], options: Options): Row[] {
   return rows;
 }
 
-/** The cells of one row, starting at `x0`; edges are rounded, not widths. */
-function cellsOf(row: Row, x0: number, y: number, gap: number): Cell[] {
+/** The cells of one row, from the left edge; edges are rounded, not widths. */
+function cellsOf(row: Row, y: number, gap: number): Cell[] {
   const height = Math.round(row.height);
-  let x = x0;
+  let x = 0;
   return row.pieces.map((p) => {
     const w = p.aspect * row.height;
     const left = Math.round(x);
     const right = Math.round(x + w);
     x += w + gap;
-    return { id: p.id, x: left, y, width: right - left, height };
+    const cell = { id: p.id, x: left, y, width: right - left, height };
+    return p.day === undefined ? cell : { ...cell, day: p.day };
   });
 }
 
@@ -125,74 +127,48 @@ function widened(row: Row, need: number, width: number, gap: number): Row {
   return { ...row, pieces: row.pieces.map((p) => ({ ...p, aspect: p.aspect * factor })) };
 }
 
+/** Each run in rows of its own, one band per row: runs never share a row. */
 export function layoutDays(days: Day[], options: Options): Layout {
-  const { width, gap, daySpace, shareRows, dayGap } = options;
+  const { width, gap, daySpace } = options;
   const bands: Band[] = [];
   let height = 0;
-  // Whether the last band was made by a short day with a heading, so that others may join it.
-  let shareable = false;
-  const push = (band: Omit<Band, "top">) => {
-    bands.push({ ...band, top: height });
-    height += band.height;
-  };
-
   for (const day of days) {
     const rows = rowsOf(day.pieces, options);
     if (!rows.length) continue;
     const own = day.label === null ? 0 : (day.labelWidth ?? 0);
     rows[0] = widened(rows[0]!, own, width, gap);
-    const first = rows[0]!;
-    const short = rows.length === 1 && !first.full;
-
-    if (shareRows && short && shareable && day.label !== null) {
-      const band = bands.at(-1)!;
-      const end = Math.max(...band.cells.map((c) => c.x + c.width));
-      const x = end + dayGap;
-      const dayWidth = widthOf(first, gap);
-      // Each heading is over its own day, which is at least as wide as it needs: the day only has to fit.
-      if (x + dayWidth <= width) {
-        const cells = cellsOf(first, x, daySpace, gap);
-        band.cells.push(...cells);
-        band.headings.push({ key: day.key, label: day.label, x, y: daySpace, width: cells.at(-1)!.x + cells.at(-1)!.width - x, labelWidth: own });
-        continue;
-      }
-    }
-
-    const rounded = (r: Row) => Math.round(r.height);
     rows.forEach((row, index) => {
       const heading = index === 0 && day.label !== null;
       const y = heading ? daySpace : 0;
-      const cells = cellsOf(row, 0, y, gap);
-      const headings: Heading[] = heading
-        ? [{ key: day.key, label: day.label!, x: 0, y, width: cells.at(-1)!.x + cells.at(-1)!.width, labelWidth: own }]
-        : [];
-      push({
+      const cells = cellsOf(row, y, gap);
+      const end = cells.at(-1)!.x + cells.at(-1)!.width;
+      const band: Band = {
         key: `${day.key}/${index}`,
-        height: y + rounded(row) + gap,
-        headings,
+        top: height,
+        height: y + Math.round(row.height) + gap,
+        heading: heading ? { key: day.key, label: day.label!, x: 0, y, width: end, labelWidth: own } : null,
         cells,
-      });
+      };
+      bands.push(band);
+      height += band.height;
     });
-    shareable = short && day.label !== null;
   }
   return { height, bands };
 }
 
-/** What a month not laid out is taken to hold: pictures 1.4 wide for 1 high, a day for every 12 of them. */
+/** What a month not laid out is taken to hold: pictures 1.4 wide for 1 high. */
 const TYPICAL_ASPECT = 1.4;
-const TYPICAL_DAY = 12;
 
 /**
- * The height of a month that is not loaded yet, from its count of pictures, laid out as `layoutDays` would lay out
- * typical ones: each day's full rows hold as many as reach the width and are stretched to it, its last row stays short.
+ * The height of a month that is not loaded yet, from its count of pictures, laid out as the dated timeline lays out a
+ * month of typical ones, in one run: its full rows hold as many as reach the width and are stretched to it, its last
+ * row stays short.
  */
 export function estimateHeight(count: number, options: Options): number {
   if (count <= 0) return 0;
-  const { width, rowHeight, gap, daySpace } = options;
-  const days = Math.min(count, Math.max(1, Math.ceil(count / TYPICAL_DAY)));
-  const perDay = Math.max(1, Math.round(count / days));
+  const { width, rowHeight, gap } = options;
   const across = Math.max(1, Math.ceil((width + gap) / (TYPICAL_ASPECT * rowHeight + gap)));
   const full = Math.round((width - gap * (across - 1)) / (across * TYPICAL_ASPECT));
-  const short = perDay % across > 0 ? rowHeight + gap : 0;
-  return days * (daySpace + Math.floor(perDay / across) * (full + gap) + short);
+  const short = count % across > 0 ? rowHeight + gap : 0;
+  return Math.floor(count / across) * (full + gap) + short;
 }

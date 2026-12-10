@@ -81,6 +81,8 @@ function inspect(arg: { width: number }): Inspection {
       const clipsY = style.overflowY === "hidden" || style.overflowY === "clip";
       if (!clipsX && !clipsY) continue;
       const box = one.getBoundingClientRect();
+      // Clipped to a box of 1 px: the text is visually hidden on purpose (a day's heading in the dated timeline, a `<time>` in it).
+      if (!drawn(box)) break;
       if ((clipsX && (text.right > box.right + 1 || text.left < box.left - 1)) || (clipsY && (text.bottom > box.bottom + 1 || text.top < box.top - 1))) {
         cut.push(`${describe(parent)} is cut off by ${describe(one)}`);
         break;

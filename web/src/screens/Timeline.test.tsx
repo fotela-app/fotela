@@ -144,7 +144,7 @@ describe("the dated timeline", () => {
     expect(new Set(fetched).size).toBe(fetched.length);
   });
 
-  it("gives each tile its asset and its name, links it to the viewer, and heads each day", async () => {
+  it("gives each tile its asset and its name, links it to the viewer, and heads each day for a screen reader", async () => {
     months = [{ month: "2024-03", count: 3 }];
     items = {
       "2024-03": [
@@ -171,7 +171,7 @@ describe("the dated timeline", () => {
   it("makes the tile of a picture half as wide as high twice as tall as wide, and the tile of one of unknown size square", async () => {
     months = [{ month: "2024-03", count: 3 }];
     items = {
-      // A wide one beside the tall one on its day: a first row narrower than its heading is widened to it.
+      // Three in one row, the next day's beside the first day's two.
       "2024-03": [
         entry({ id: "tall", captured: "2024-03-02T10:30:00", aspect: 0.5 }),
         entry({ id: "wide", captured: "2024-03-02T09:30:00", aspect: 2 }),
@@ -192,7 +192,7 @@ describe("the dated timeline", () => {
     library(3, 30);
     const router = start();
     await waitFor(() => expect(tile("m202412n7")).not.toBeNull());
-    // The first band is the heading (44) and a row of seven (140 + 3); the second row starts at 187 and ends at 330.
+    // The first band is a row of seven (139, and 4 below); the second starts at 143, its photos under the line at 256.
     act(() => moveTo(200));
     expect(router.state.location.search).toEqual({});
     await waitFor(() => expect(router.state.location.search).toEqual({ month: "2024-12", asset: "m202412n7" }));
