@@ -107,6 +107,20 @@ function inspect(arg: { width: number }): Inspection {
   // A writer's tile has its selection check drawn over its corner (web-organise): the link and the check are siblings in the tile's box.
   const ownCheck = (one: Element, other: Element) =>
     one.parentElement !== null && one.parentElement === other.parentElement && (one.hasAttribute("data-asset") || other.hasAttribute("data-asset"));
+  // What of an element can be seen: its box cut to every box above it that clips or scrolls. A control scrolled out of a
+  // scrolling box (the information card's body, after Tab went through it) is under nothing: it is not drawn there.
+  const seenBox = (element: Element): { left: number; top: number; right: number; bottom: number } => {
+    const box = element.getBoundingClientRect();
+    let { left, top, right, bottom } = box;
+    for (let one = element.parentElement; one !== null && one !== document.body; one = one.parentElement) {
+      const style = getComputedStyle(one);
+      if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+      const clip = one.getBoundingClientRect();
+      if (style.overflowX !== "visible") [left, right] = [Math.max(left, clip.left), Math.min(right, clip.right)];
+      if (style.overflowY !== "visible") [top, bottom] = [Math.max(top, clip.top), Math.min(bottom, clip.bottom)];
+    }
+    return { left, top, right, bottom };
+  };
   const overlap: string[] = [];
   for (let a = 0; a < pressable.length; a++) {
     for (let b = a + 1; b < pressable.length; b++) {
@@ -114,8 +128,8 @@ function inspect(arg: { width: number }): Inspection {
       const other = pressable[b];
       if (one === undefined || other === undefined || one.contains(other) || other.contains(one)) continue;
       if (layerOf(one) !== layerOf(other) || floats(one) || floats(other) || ownCheck(one, other)) continue;
-      const x = one.getBoundingClientRect();
-      const y = other.getBoundingClientRect();
+      const x = seenBox(one);
+      const y = seenBox(other);
       if (Math.min(x.right, y.right) - Math.max(x.left, y.left) > 1 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 1) {
         overlap.push(`${describe(one)} and ${describe(other)}`);
       }
