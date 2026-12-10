@@ -302,9 +302,13 @@ export function Tile({
   const fits = box === undefined ? "both" : box.height < toolsTop + TOOL + TOOLS_TOP ? null : toolsFor(box.width);
   // An unselected tile's circle is shown under the pointer or the keyboard's focus; on touch, where nothing hovers, while
   // anything is selected, and only then does it take a tap: before, a tap anywhere on the tile opens it.
+  // Under a day's heading an empty circle would read as the day's own check, which the user had removed
+  // (2026-12-10): there the check is drawn only once the photo is selected.
   const circle = selected
     ? "border-accent bg-accent text-on-accent"
-    : "border-on-badge/85 bg-badge/30 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100";
+    : check === "below"
+      ? "opacity-0"
+      : "border-on-badge/85 bg-badge/30 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100";
   return (
     <div
       className={wrapper}
@@ -356,7 +360,7 @@ export function Tile({
         className={`absolute ${check === "below" ? "top-11" : "top-0"} left-0 flex size-11 items-start justify-start p-2${selecting ? "" : " [@media(hover:none)]:pointer-events-none"}`}
       >
         <span
-          className={`flex size-[22px] items-center justify-center rounded-full border-[1.5px] transition-opacity duration-150 ${circle}${selecting && !selected ? " [@media(hover:none)]:opacity-100" : ""}`}
+          className={`flex size-[22px] items-center justify-center rounded-full border-[1.5px] transition-opacity duration-150 ${circle}${selecting && !selected && check !== "below" ? " [@media(hover:none)]:opacity-100" : ""}`}
         >
           {selected ? <CheckIcon size={13} /> : null}
         </span>

@@ -151,8 +151,14 @@ describe("selecting in the dated timeline", () => {
     expect(headings.map((heading) => heading.querySelectorAll("button, input, a, [tabindex]").length)).toEqual([0, 0]);
     // The one photo of 1 December is picked with its own check, the only way a day's photos are picked besides the photos.
     const check = tile("b0").parentElement!.querySelector<HTMLElement>("button[aria-pressed]")!;
+    // Under the heading its empty circle is never drawn, not even under the pointer: it would read as the day's check.
+    const circle = () => check.firstElementChild!.className;
+    expect(circle()).toContain("opacity-0");
+    expect(circle()).not.toContain("hover:opacity-100");
     fireEvent.click(check);
     expect(selection.ids()).toEqual(["b0"]);
+    // Once picked, it shows its filled check there.
+    await waitFor(() => expect(circle()).toContain("bg-accent"));
   });
 
   it("gives a reader no check on a tile", async () => {
