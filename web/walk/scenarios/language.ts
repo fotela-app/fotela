@@ -220,6 +220,7 @@ const screens: Screen[] = [
     open: (page, world) => at(page, world, `/trash/family/${world.address["trashed"]}`, DIALOG),
   },
   viewing("wide.jpg", (page) => page.locator(`${DIALOG} [data-stage] img`).waitFor()),
+  viewing("turned.jpg", (page) => page.locator(`${DIALOG} [data-stage] img`).waitFor()),
   viewing("vp9.webm", (page) => page.locator(`${DIALOG} video`).waitFor()),
   viewing("h263.3gp", (page) => page.locator(DIALOG).getByText(named(viewerWords.cannotPlay)).waitFor()),
   viewing("IMG_1.JPG", (page) => page.locator(DIALOG).getByRole("button", { name: named(viewerWords.playLive) }).waitFor()),
@@ -440,7 +441,7 @@ export async function visitScreens(
     const anna = await setUpAdministrator(origin);
     succeeded(await client(origin).post("/api/v1/devices", { login: "anna", password: PASSWORD, name: "Phone A" }), "a device");
     await addMember(anna, "ben", "Ben", ["family"]);
-    for (const name of ["wide.jpg", "vp9.webm", "h263.3gp", "IMG_1.JPG", "broken.jpg"]) world.address[name] = addressOf("family", await itemNamed(anna, "family", name));
+    for (const name of ["wide.jpg", "turned.jpg", "vp9.webm", "h263.3gp", "IMG_1.JPG", "broken.jpg"]) world.address[name] = addressOf("family", await itemNamed(anna, "family", name));
     await phase("no session");
     // Two photos for the trash screens (nothing else on a screen names them), the second a clip.
     const toTrash = [(await itemNamed(anna, "family", "tall.jpg")).item.id, (await itemNamed(anna, "family", "one-second.mp4")).item.id];

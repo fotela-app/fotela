@@ -494,14 +494,15 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
         {trash.isError || restore.isError ? <ErrorText error={trash.error ?? restore.error} /> : null}
         {facesOn && !shared ? <Unsaved /> : null}
       </div>
-      <div className="group/stage relative min-h-0 flex-1">
+      <div data-card={card || undefined} className="group/stage relative min-h-0 flex-1">
         {item === undefined ? (
           <div className="p-4">{body}</div>
         ) : (
           <div
             data-stage
-            // Beside the card from the icon rail's width up; under it on a phone, where the card takes the whole width.
-            className={`absolute inset-0 flex items-center justify-center px-2.5 py-1 transition-[padding] duration-200 rail:px-11 rail:py-1.5 ${card ? "max-rail:invisible rail:pr-[384px]" : ""}`}
+            // Beside the card from 1100 px; between 600 and 1100 px the card covers its right side; on a phone, where the
+            // card takes the whole width, it is hidden under it.
+            className={`absolute inset-0 flex items-center justify-center px-2.5 py-1 transition-[padding] duration-200 rail:px-11 rail:py-1.5 ${card ? "max-rail:invisible wide:pr-[384px]" : ""}`}
           >
             <Stage
               key={item.id}

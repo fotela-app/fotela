@@ -731,6 +731,35 @@ describe("next and previous across months", () => {
     expect(within(strip).getByRole("button", { name: "m2.jpg" }).getAttribute("aria-current")).toBe("true");
   });
 
+  it("scrolls the filmstrip smoothly to another photo, and at once when months come in around the same one", async () => {
+    year();
+    client.setQueryData(["timeline", "family", "month", "2024-01"], calendar!.items["2024-01"]);
+    hold("2024-03");
+    const scrolls: (ScrollBehavior | undefined)[] = [];
+    const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollTo");
+    Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: (options: ScrollToOptions) => void scrolls.push(options.behavior) });
+    try {
+      const router = start("/photos/family/j1");
+      await screen.findByRole("img", { name: "j1.jpg" });
+      const strip = screen.getByRole("navigation", { name: "Photos in this view" });
+      const films = () => within(strip).getAllByRole("button").map((one) => one.getAttribute("aria-label"));
+      await waitFor(() => expect(films()).toEqual(["j1.jpg", "j2.jpg"]));
+      // March arrives ahead of the photo shown: the strip moves under it without sliding.
+      act(() => {
+        client.setQueryData(["timeline", "family", "month", "2024-03"], calendar!.items["2024-03"]);
+      });
+      await waitFor(() => expect(films()).toEqual(["m1.jpg", "m2.jpg", "j1.jpg", "j2.jpg"]));
+      expect(scrolls.length).toBeGreaterThan(1);
+      expect(new Set(scrolls)).toEqual(new Set(["instant"]));
+      fireEvent.keyDown(dialog(), { key: "ArrowRight" });
+      await waitFor(() => expect(path(router)).toBe("/photos/family/j2"));
+      expect(scrolls.at(-1)).toBe("smooth");
+    } finally {
+      if (own === undefined) delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+      else Object.defineProperty(HTMLElement.prototype, "scrollTo", own);
+    }
+  });
+
   it("leaves a film blank when its thumbnail fails to load", async () => {
     year();
     client.setQueryData(["timeline", "family", "month", "2024-03"], calendar!.items["2024-03"]);
@@ -1008,6 +1037,36 @@ describe("the rating", () => {
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]!.body.op).toBe("field.set");
     expect(posts[0]!.body.args).toEqual({ asset: "a", name: "rating", value: 3 });
+    info();
+  });
+
+  it("keeps the star pressed when a read of the asset that began before the press answers with the old rating", async () => {
+    await rated();
+    // A read of the asset on its way (as after the favourite), and the change itself, each held until released.
+    let answerRead = () => {};
+    let answerChange = () => {};
+    const read = new Promise<void>((done) => (answerRead = done));
+    const change = new Promise<void>((done) => (answerChange = done));
+    const first = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") await change;
+      else if (path.endsWith("/assets/a")) await read;
+      return first(path, init);
+    });
+    act(() => {
+      void client.invalidateQueries({ queryKey: ["asset", "a"] });
+    });
+    await waitFor(() => expect(client.getQueryState(["asset", "a"])?.fetchStatus).toBe("fetching"));
+    fireEvent.click(star("3 stars"));
+    await waitFor(() => expect(lit()).toEqual(["3 stars"]));
+    // The old read answers, unrated: what was pressed stays.
+    answerRead();
+    for (let turn = 0; turn < 5; turn++) await act(async () => {});
+    expect(lit()).toEqual(["3 stars"]);
+    held = ["a"];
+    answerChange();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(lit()).toEqual(["3 stars"]);
     info();
   });
 

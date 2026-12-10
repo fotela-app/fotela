@@ -211,7 +211,8 @@ function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
         <button
           type="button"
           onClick={() => setLive("playing")}
-          className="absolute bottom-2 left-1/2 inline-flex min-h-11 -translate-x-1/2 cursor-pointer items-center gap-2 rounded-full border border-edge bg-badge px-4 text-base text-on-badge"
+          // At the stage's left while the information card covers its right side, so that it is not under the card.
+          className="absolute bottom-2 left-1/2 inline-flex min-h-11 -translate-x-1/2 cursor-pointer items-center gap-2 rounded-full border border-edge bg-badge px-4 text-base text-on-badge max-wide:group-data-card/stage:left-2 max-wide:group-data-card/stage:translate-x-0"
         >
           <LivePhotoIcon size={20} />
           {t("viewer.playLive")}

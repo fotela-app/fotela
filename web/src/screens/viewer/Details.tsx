@@ -80,9 +80,11 @@ function Rating({ asset, slug, writer }: { asset: Asset; slug: string; writer: b
   const value = asset.rating ?? 0;
   if (!writer && value === 0) return null;
 
-  const choose = (n: number) => {
+  const choose = async (n: number) => {
     if (op.isPending) return;
     const clear = n === value;
+    // A read of the asset already on its way (after the favourite, say) would bring back the old rating.
+    await client.cancelQueries({ queryKey: ["asset", asset.id] });
     client.setQueryData<Asset>(["asset", asset.id], (now) => (now === undefined ? now : rated(now, clear ? undefined : n)));
     op.mutate(clear ? { op: "field.clear", args: { asset: asset.id, name: "rating" } } : { op: "field.set", args: { asset: asset.id, name: "rating", value: n } }, {
       // What the server holds is shown again.
@@ -119,7 +121,7 @@ function Rating({ asset, slug, writer }: { asset: Asset; slug: string; writer: b
                 aria-label={t("viewer.stars", { count: n })}
                 aria-disabled={op.isPending}
                 tabIndex={n === (value === 0 ? 1 : value) ? 0 : -1}
-                onClick={() => choose(n)}
+                onClick={() => void choose(n)}
                 onKeyDown={keys}
                 className={`inline-flex h-11 w-8 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 hover:text-ink rail:h-8 rail:w-7 ${lit(n)}`}
               >
