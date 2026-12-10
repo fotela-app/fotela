@@ -2,7 +2,7 @@
 //! nothing here selects where a file is stored.
 
 use crate::Result;
-use fotela_protocol::{LibraryId, sidecar::role};
+use fotela_protocol::{Exposure, LibraryId, sidecar::role};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// One file of an asset.
@@ -32,6 +32,7 @@ pub struct DetailRow {
     pub lon: Option<f64>,
     pub camera_make: Option<String>,
     pub camera_model: Option<String>,
+    pub exposure: Exposure,
     pub title: Option<String>,
     pub description: Option<String>,
     /// 1 to 5.
@@ -54,7 +55,9 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
             "SELECT a.asset_id, a.captured_local, a.captured_offset, a.sort_ts, a.imported_at, a.duration_ms,
                     a.width, a.height, a.orientation, a.lat, a.lon, a.camera_make, a.camera_model,
                     a.title, a.description, a.favorite, a.trashed_at, a.rotation,
-                    a.rating
+                    a.rating,
+                    a.lens_model, a.focal_length_mm, a.focal_length_35mm, a.f_number, a.exposure_time, a.iso,
+                    a.exposure_bias_ev
              FROM asset a
              WHERE a.asset_id = ?1 AND a.library_id = ?2
                AND EXISTS (SELECT 1 FROM blob b WHERE b.asset_id = a.asset_id AND b.role = ?3)",
@@ -77,6 +80,15 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
                 lon: r.get(10)?,
                 camera_make: r.get(11)?,
                 camera_model: r.get(12)?,
+                exposure: Exposure {
+                    lens_model: r.get(19)?,
+                    focal_length_mm: r.get(20)?,
+                    focal_length_35mm: u32_of(21)?,
+                    f_number: r.get(22)?,
+                    exposure_time: r.get(23)?,
+                    iso: u32_of(24)?,
+                    exposure_bias_ev: r.get(25)?,
+                },
                 title: r.get(13)?,
                 description: r.get(14)?,
                 rating: r.get(18)?,

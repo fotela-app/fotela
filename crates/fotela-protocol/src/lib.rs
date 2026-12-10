@@ -18,7 +18,7 @@ pub use backup::{BACKUP_DOC, BackupDoc, BackupTags, Part};
 pub use ids::{AccountId, AssetId, ContentHash, DeviceId, IdError, InstanceId, LibraryId, Locator, SidecarKey, Slug};
 pub use instance::{InstanceDoc, LibraryDoc, Mode};
 pub use journal::{Op, PrevSegment, Record, SegmentHeader};
-pub use sidecar::{BlobEntry, Exif, Gps, Sidecar, SidecarFile, Source, Stub};
+pub use sidecar::{BlobEntry, Exif, Exposure, Gps, Sidecar, SidecarFile, Source, Stub};
 pub use time::{LocalDateTime, Timestamp};
 pub use trash::{Leftover, Outcome, Planned, TRASH_FOLDER, TrashRun};
 
@@ -36,7 +36,9 @@ pub const FORMAT_VERSION: u32 = 1;
 ///   pictures (the Apple MakerNote) and QuickTime videos.
 /// * 4: a video's quarter turn (`exif.rotation`) is read from its track's
 ///   display matrix.
-pub const EXTRACTOR_VERSION: u32 = 4;
+/// * 5: a picture's lens and exposure (`exif.lens_model` to
+///   `exif.exposure_bias_ev`) are read from its EXIF.
+pub const EXTRACTOR_VERSION: u32 = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FormatError {

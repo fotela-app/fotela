@@ -45,13 +45,21 @@ fn no_nulls(v: &Value) {
 #[test]
 fn an_asset_answers_everything_the_index_holds() {
     let sb = Sandbox::new();
-    // Stored 400 x 200 and turned; taken at 08:00:03 in UTC+8.
+    // Stored 400 x 200 and turned; taken at 08:00:03 in UTC+8, at 3.99 mm (28 mm in 35 mm terms),
+    // f/1.8, 1/120 s, ISO 25 and -2/3 EV.
     let spec = JpegSpec {
         date_time_original: Some("2019:06:04 08:00:03"),
         offset_time_original: Some("+08:00"),
         orientation: Some(6),
         make: Some("Apple"),
         model: Some("iPhone 8"),
+        lens_model: Some("iPhone 8 back camera 3.99mm f/1.8"),
+        focal_length: Some((399, 100)),
+        focal_length_35mm: Some(28),
+        f_number: Some((9, 5)),
+        exposure_time: Some((1, 120)),
+        iso: Some(25),
+        exposure_bias: Some((-2, 3)),
         ..Default::default()
     };
     sb.write("beach.jpg", &photo_jpeg(&spec, 400, 200));
@@ -97,6 +105,13 @@ fn an_asset_answers_everything_the_index_holds() {
         "gps": {"lat": 12.5, "lon": -45.25},
         "camera_make": "Apple",
         "camera_model": "iPhone 8",
+        "lens_model": "iPhone 8 back camera 3.99mm f/1.8",
+        "focal_length_mm": 3.99,
+        "focal_length_35mm": 28,
+        "f_number": 1.8,
+        "exposure_time": "1/120",
+        "iso": 25,
+        "exposure_bias_ev": -0.67,
         "title": "Waves",
         "description": "A day",
         "rating": 4,

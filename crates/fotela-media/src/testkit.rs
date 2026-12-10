@@ -22,6 +22,14 @@ pub struct JpegSpec<'a> {
     pub gps: Option<(f64, f64)>,
     /// Apple's content identifier, in an Apple MakerNote as an iPhone writes it.
     pub content_identifier: Option<&'a str>,
+    pub lens_model: Option<&'a str>,
+    /// The rationals as written, numerator and denominator.
+    pub focal_length: Option<(u32, u32)>,
+    pub focal_length_35mm: Option<u16>,
+    pub f_number: Option<(u32, u32)>,
+    pub exposure_time: Option<(u32, u32)>,
+    pub iso: Option<u16>,
+    pub exposure_bias: Option<(i32, i32)>,
     pub payload: &'a [u8],
 }
 
@@ -30,6 +38,7 @@ const SHORT: u16 = 3;
 const LONG: u16 = 4;
 const RATIONAL: u16 = 5;
 const UNDEFINED: u16 = 7;
+const SRATIONAL: u16 = 10;
 
 struct Entry {
     tag: u16,
@@ -62,6 +71,14 @@ fn long(tag: u16, v: u32) -> Entry {
         kind: LONG,
         count: 1,
         data: v.to_le_bytes().to_vec(),
+    }
+}
+fn rational(tag: u16, kind: u16, num: [u8; 4], den: [u8; 4]) -> Entry {
+    Entry {
+        tag,
+        kind,
+        count: 1,
+        data: [num, den].concat(),
     }
 }
 fn dms(tag: u16, degrees: f64) -> Entry {
@@ -315,6 +332,27 @@ fn exif_tiff_with(spec: &JpegSpec, extra: Vec<Entry>) -> Option<Vec<u8>> {
     }
     if let Some(v) = spec.content_identifier {
         exif.push(apple_maker_note(v));
+    }
+    if let Some(v) = spec.lens_model {
+        exif.push(ascii(0xA434, v));
+    }
+    for (tag, value) in [
+        (0x920A, spec.focal_length),
+        (0x829D, spec.f_number),
+        (0x829A, spec.exposure_time),
+    ] {
+        if let Some((n, d)) = value {
+            exif.push(rational(tag, RATIONAL, n.to_le_bytes(), d.to_le_bytes()));
+        }
+    }
+    if let Some(v) = spec.focal_length_35mm {
+        exif.push(short(0xA405, v));
+    }
+    if let Some(v) = spec.iso {
+        exif.push(short(0x8827, v));
+    }
+    if let Some((n, d)) = spec.exposure_bias {
+        exif.push(rational(0x9204, SRATIONAL, n.to_le_bytes(), d.to_le_bytes()));
     }
     if let Some((w, h)) = spec.dimensions {
         exif.push(long(0xA002, w));

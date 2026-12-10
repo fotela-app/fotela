@@ -3,6 +3,7 @@
 use crate::view::version_of;
 use crate::{Result, Viewer};
 use fotela_index as index;
+use fotela_protocol::Exposure;
 use fotela_protocol::sidecar::role;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -49,6 +50,9 @@ pub struct AssetDetail {
     pub camera_make: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_model: Option<String>,
+    /// `lens_model` to `exposure_bias_ev`, each when known, as the sidecar has them.
+    #[serde(flatten)]
+    pub exposure: Exposure,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -114,6 +118,7 @@ pub(crate) fn detail_of(row: index::DetailRow) -> AssetDetail {
         gps: row.lat.zip(row.lon).map(|(lat, lon)| Gps { lat, lon }),
         camera_make: row.camera_make,
         camera_model: row.camera_model,
+        exposure: row.exposure,
         title: row.title,
         description: row.description,
         rating: row.rating,

@@ -119,6 +119,17 @@ three times changes nothing" both depend on it):
   scales or turns by anything other than a quarter. It comes after `content_identifier`, last in
   `exif`, so every sidecar written before keeps its bytes. `width` / `height` of a video stay the
   stored size; the size it is shown at is turned by this value.
+- The lens and exposure of a picture (from extractor 5) follow `rotation`, last in `exif`, in this
+  order, each only when the file's EXIF has it: `lens_model` (LensModel, a string),
+  `focal_length_mm` (FocalLength, the physical focal length, not the 35 mm equivalent),
+  `focal_length_35mm` (FocalLengthIn35mmFilm, the 35 mm equivalent as the file states it, an
+  integer: 26 for an iPhone's 4.25 mm), `f_number` (FNumber), `exposure_time` (ExposureTime,
+  seconds as the file's fraction in lowest terms: `"1/500"`, `"2"` for whole seconds, `"13/10"`),
+  `iso` (PhotographicSensitivity, an integer) and `exposure_bias_ev` (ExposureBiasValue).
+  `focal_length_mm`, `f_number` and `exposure_bias_ev` are rounded to 2 decimals (an iPhone's
+  f/1.78 and 6.86 mm stay as written; −1/3 EV is `-0.33`), and `-0.0` is written `0.0`. Zero
+  means unknown, so the key is left out, for all but the bias: `0.0` EV is a fact. Videos have
+  none of them. A sidecar written before keeps its bytes.
 - `width` / `height` are the stored pixel size (not turned for orientation). From extractor 2,
   for JPEG, PNG, GIF and WebP they are read from the file header (without decoding pixels), and
   when they differ from EXIF the header wins. HEIC, AVIF, DNG (the whole sensor) and video still

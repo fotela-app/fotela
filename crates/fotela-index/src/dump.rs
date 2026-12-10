@@ -21,7 +21,8 @@ const TABLES: &[(&str, &str)] = &[
         "SELECT asset_id, library_id, sidecar_key, imported_at, captured_local, captured_offset, sort_ts,
                 width, height, orientation, duration_ms, lat, lon, camera_make, camera_model,
                 title, description, favorite, trashed_at, content_identifier, rotation,
-                rating
+                rating, lens_model, focal_length_mm, focal_length_35mm, f_number, exposure_time, iso,
+                exposure_bias_ev
          FROM asset ORDER BY asset_id",
     ),
     (
