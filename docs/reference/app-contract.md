@@ -258,10 +258,13 @@ and `favorite`. `thumb: false` means no thumbnail can be made of this type: do n
 **An asset in full** has every field of a timeline item and also `sort_ts`, `imported_at`,
 `albums` (album ids), `tags`, `favorite` (always present here), `files` (`role`, `mime`, `size`,
 `content_hash`, `name`), and when known `captured_offset_min`, `width`, `height`,
-`orientation`, `gps` (`lat`, `lon`), `camera_make`, `camera_model`, `title`, `description`,
-`rating` (an integer from 1 to 5, set with `field.set` and taken back with `field.clear`),
-`trashed_at` and `copy` (a full-size JPEG copy can be made, see below). An asset that was merged
-into another answers as the one it was merged into. When its library has faces on, and the
+`orientation`, `gps` (`lat`, `lon`), `camera_make`, `camera_model`, `lens_model`,
+`focal_length_mm` (the lens's own, not the 35 mm equivalent), `focal_length_35mm` (the 35 mm
+equivalent the file states, whole millimetres: 26 for an iPhone's 4.25 mm), `f_number`,
+`exposure_time` (a string of seconds: `"1/500"`, `"2"`, `"13/10"`), `iso`, `exposure_bias_ev`,
+`title`, `description`, `rating` (an integer from 1 to 5, set with `field.set` and taken back
+with `field.clear`), `trashed_at` and `copy` (a full-size JPEG copy can be made, see below). An
+asset that was merged into another answers as the one it was merged into. When its library has faces on, and the
 account is not one the asset is only shown to, it has `faces`: `[{"box", "person_id"?, "name"?,
 "state"}]`, `state` being `assigned`, `suggested` or `unknown`. A face nobody decided about that
 is too small or too uncertain to ask about (someone far away in the background, say) is not

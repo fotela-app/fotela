@@ -21,7 +21,7 @@ use crate::{Instance, Result, failpoint};
 use fotela_index as index;
 use fotela_media::Sniff;
 use fotela_protocol::sidecar::role;
-use fotela_protocol::{EXTRACTOR_VERSION, Exif, SidecarFile, SidecarKey};
+use fotela_protocol::{EXTRACTOR_VERSION, Exif, Exposure, SidecarFile, SidecarKey};
 use fotela_store::DocScope;
 use std::io::{Read, Seek, SeekFrom};
 
@@ -58,6 +58,8 @@ pub struct ReextractReport {
     pub identifier_filled: u64,
     /// Of those: a video that gained its rotation.
     pub rotation_filled: u64,
+    /// Of those: a picture that gained its lens and exposure.
+    pub exposure_filled: u64,
     /// Would have changed in a way this version is not meant to change.
     pub held: Vec<Held>,
     /// The original or the sidecar could not be read, or the original no
@@ -73,7 +75,9 @@ pub struct ReextractReport {
 /// * from 1 or 2 (what version 3 brought): the content identifier, and only
 ///   from none to a value;
 /// * from 1, 2 or 3 (what version 4 brought): a video's rotation, and only
-///   from none to a value.
+///   from none to a value;
+/// * from 1 to 4 (what version 5 brought): a picture's lens and exposure, and
+///   only where it had none of them.
 fn may_change(from: u32, old: &Exif, new: &Exif) -> std::result::Result<(), Vec<&'static str>> {
     let mut a = old.clone();
     let mut b = new.clone();
@@ -95,6 +99,10 @@ fn may_change(from: u32, old: &Exif, new: &Exif) -> std::result::Result<(), Vec<
         changed.push("rotation");
     }
     (a.rotation, b.rotation) = (None, None);
+    if old.exposure != Exposure::default() && old.exposure != new.exposure {
+        changed.push("lens and exposure");
+    }
+    (a.exposure, b.exposure) = (Exposure::default(), Exposure::default());
     if a.captured_local != b.captured_local {
         changed.push("captured_local");
     }
@@ -268,6 +276,9 @@ impl Instance {
             if sidecar.exif.rotation.is_none() && exif.rotation.is_some() {
                 report.rotation_filled += 1;
             }
+            if sidecar.exif.exposure == Exposure::default() && exif.exposure != Exposure::default() {
+                report.exposure_filled += 1;
+            }
             if !apply {
                 continue;
             }
@@ -406,5 +417,52 @@ mod tests {
             ..turned(90)
         };
         assert_eq!(may_change(3, &clip, &longer), Err(vec!["duration_ms"]));
+    }
+
+    #[test]
+    fn from_version_4_only_lens_and_exposure_may_appear() {
+        let photo = Exif {
+            width: Some(64),
+            height: Some(48),
+            ..dated()
+        };
+        let shot = |iso: u32| Exif {
+            exposure: Exposure {
+                lens_model: Some("RF35mm F1.8 MACRO IS STM".into()),
+                f_number: Some(4.0),
+                iso: Some(iso),
+                ..Default::default()
+            },
+            ..photo.clone()
+        };
+        let mut equivalent = shot(100);
+        equivalent.exposure.focal_length_35mm = Some(56);
+        for from in [1, 2, 3, 4] {
+            assert_eq!(may_change(from, &photo, &photo), Ok(()), "from {from}");
+            assert_eq!(may_change(from, &photo, &shot(100)), Ok(()), "from {from}");
+            assert_eq!(may_change(from, &photo, &equivalent), Ok(()), "from {from}");
+            assert_eq!(may_change(from, &shot(100), &shot(100)), Ok(()), "from {from}");
+            // The seven keys come as one: a sidecar that has some keeps them, even to gain another.
+            assert_eq!(
+                may_change(from, &shot(100), &equivalent),
+                Err(vec!["lens and exposure"]),
+                "from {from}"
+            );
+            assert_eq!(
+                may_change(from, &shot(100), &photo),
+                Err(vec!["lens and exposure"]),
+                "from {from}"
+            );
+            assert_eq!(
+                may_change(from, &shot(100), &shot(200)),
+                Err(vec!["lens and exposure"]),
+                "from {from}"
+            );
+        }
+        let turned = Exif {
+            orientation: Some(1),
+            ..shot(100)
+        };
+        assert_eq!(may_change(4, &photo, &turned), Err(vec!["orientation"]));
     }
 }

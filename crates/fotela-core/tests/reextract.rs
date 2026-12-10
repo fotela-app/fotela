@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use fotela_core::VerifyOptions;
 use fotela_media::testkit::{CLIP_ONE_SECOND, CLIP_QUARTERS_SIDEWAYS, JpegSpec, MovSpec, mov, photo_jpeg, picture_png};
-use fotela_protocol::{EXTRACTOR_VERSION, LocalDateTime, Op, SidecarFile};
+use fotela_protocol::{EXTRACTOR_VERSION, Exposure, LocalDateTime, Op, SidecarFile};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
@@ -74,10 +74,10 @@ fn sizes(sb: &Sandbox) -> Vec<(Option<u32>, Option<u32>, u32)> {
 fn a_new_import_records_the_header_size_and_the_current_extractor() {
     let sb = Sandbox::new();
     small_library(&sb);
-    assert_eq!(EXTRACTOR_VERSION, 4);
+    assert_eq!(EXTRACTOR_VERSION, 5);
     assert_eq!(
         sizes(&sb),
-        vec![(Some(20), Some(10), 4), (Some(40), Some(30), 4), (Some(64), Some(48), 4)]
+        vec![(Some(20), Some(10), 5), (Some(40), Some(30), 5), (Some(64), Some(48), 5)]
     );
 }
 
@@ -113,7 +113,7 @@ fn reextract_fills_in_sizes_and_changes_nothing_else_about_a_sidecar() {
     assert_eq!((report.rewritten, report.size_filled, report.size_corrected), (3, 3, 0));
     assert_eq!(
         sizes(&sb),
-        vec![(Some(20), Some(10), 4), (Some(40), Some(30), 4), (Some(64), Some(48), 4)]
+        vec![(Some(20), Some(10), 5), (Some(40), Some(30), 5), (Some(64), Some(48), 5)]
     );
 
     // Taking width, height and extractor out again gives the old bytes back.
@@ -276,7 +276,7 @@ fn a_new_import_records_the_content_identifier_of_a_picture_and_of_a_video() {
     let sb = Sandbox::new();
     library_with_identifiers(&sb);
     let id = Some(IDENTIFIER.to_owned());
-    assert_eq!(identifiers(&sb), vec![(None, 4), (id.clone(), 4), (id, 4)]);
+    assert_eq!(identifiers(&sb), vec![(None, 5), (id.clone(), 5), (id, 5)]);
     // Different names, so the import did not pair them: two assets carry it.
     assert_eq!(sb.asset_ids().len(), 3);
     assert_eq!(sb.open().dump().unwrap().matches(IDENTIFIER).count(), 2);
@@ -309,7 +309,7 @@ fn reextract_from_version_2_adds_the_identifier_and_changes_nothing_else() {
     );
     assert!(report.held.is_empty() && report.unreadable.is_empty(), "{report:?}");
     let id = Some(IDENTIFIER.to_owned());
-    assert_eq!(identifiers(&sb), vec![(None, 4), (id.clone(), 4), (id, 4)]);
+    assert_eq!(identifiers(&sb), vec![(None, 5), (id.clone(), 5), (id, 5)]);
 
     // Taking the identifier and the version out again gives the old bytes back.
     for (rel, bytes) in read_all(&sb) {
@@ -348,7 +348,7 @@ fn a_version_1_sidecar_gets_its_size_and_its_identifier_in_one_run() {
     );
     assert!(report.held.is_empty(), "{report:?}");
     let id = Some(IDENTIFIER.to_owned());
-    assert_eq!(identifiers(&sb), vec![(None, 4), (id.clone(), 4), (id, 4)]);
+    assert_eq!(identifiers(&sb), vec![(None, 5), (id.clone(), 5), (id, 5)]);
     let sized = sizes(&sb).into_iter().filter(|(w, _, _)| w.is_some()).count();
     assert_eq!(sized, 2, "the two pictures have their size again");
 }
@@ -418,7 +418,7 @@ fn a_new_import_records_the_rotation_of_a_video_filmed_upright_and_of_no_other()
     sb.open().import("family", &sb.src()).unwrap();
     let (turned, versions) = rotations(&sb);
     assert_eq!(turned, BTreeMap::from([("sideways.mov".to_owned(), 270)]));
-    assert_eq!(versions, vec![4, 4, 4]);
+    assert_eq!(versions, vec![5, 5, 5]);
 }
 
 #[test]
@@ -469,7 +469,7 @@ fn reextract_from_version_3_adds_a_videos_rotation_and_changes_nothing_else() {
     assert!(report.held.is_empty() && report.unreadable.is_empty(), "{report:?}");
     let (turned, versions) = rotations(&sb);
     assert_eq!(turned, BTreeMap::from([("sideways.mov".to_owned(), 270)]));
-    assert_eq!(versions, vec![4, 4, 4]);
+    assert_eq!(versions, vec![5, 5, 5]);
 
     // Taking the rotation and the version out again gives the old bytes back.
     for (rel, bytes) in read_all(&sb) {
@@ -478,6 +478,129 @@ fn reextract_from_version_3_adds_a_videos_rotation_and_changes_nothing_else() {
         };
         s.extractor = 3;
         s.exif.rotation = None;
+        assert_eq!(s.to_bytes(), before[&rel], "{rel}");
+    }
+}
+
+/// A camera's photo with its lens and exposure, a photo without them, and a screenshot.
+fn shot_library(sb: &Sandbox) {
+    let camera = JpegSpec {
+        date_time_original: Some("2019:06:12 08:31:00"),
+        lens_model: Some("RF35mm F1.8 MACRO IS STM"),
+        focal_length: Some((35, 1)),
+        focal_length_35mm: Some(35),
+        f_number: Some((40, 10)),
+        exposure_time: Some((10, 5000)),
+        iso: Some(100),
+        exposure_bias: Some((0, 1)),
+        ..Default::default()
+    };
+    let plain = JpegSpec {
+        date_time_original: Some("2019:06:13 08:31:00"),
+        ..Default::default()
+    };
+    sb.write("camera.jpg", &photo_jpeg(&camera, 64, 48));
+    sb.write("plain.jpg", &photo_jpeg(&plain, 40, 30));
+    sb.write("c.png", &picture_png(b"c", 20, 10));
+    sb.open().import("family", &sb.src()).unwrap();
+}
+
+/// The lens and exposure of each asset that has them, by original name, and every extractor
+/// version.
+fn exposures(sb: &Sandbox) -> (BTreeMap<String, Exposure>, Vec<u32>) {
+    let mut shots = BTreeMap::new();
+    let mut versions = Vec::new();
+    for (_, bytes) in read_all(sb) {
+        let SidecarFile::Asset(s) = SidecarFile::parse(&bytes).unwrap() else {
+            continue;
+        };
+        versions.push(s.extractor);
+        if s.exif.exposure != Exposure::default() {
+            shots.insert(s.blobs[0].original_name.clone().unwrap_or_default(), s.exif.exposure);
+        }
+    }
+    (shots, versions)
+}
+
+fn camera_shot() -> BTreeMap<String, Exposure> {
+    BTreeMap::from([(
+        "camera.jpg".to_owned(),
+        Exposure {
+            lens_model: Some("RF35mm F1.8 MACRO IS STM".into()),
+            focal_length_mm: Some(35.0),
+            focal_length_35mm: Some(35),
+            f_number: Some(4.0),
+            exposure_time: Some("1/500".into()),
+            iso: Some(100),
+            exposure_bias_ev: Some(0.0),
+        },
+    )])
+}
+
+#[test]
+fn a_new_import_records_the_lens_and_exposure_of_a_picture_that_has_them() {
+    let sb = Sandbox::new();
+    shot_library(&sb);
+    let (shots, versions) = exposures(&sb);
+    assert_eq!(shots, camera_shot());
+    assert_eq!(versions, vec![5, 5, 5]);
+}
+
+#[test]
+fn reextract_from_version_4_adds_lens_and_exposure_and_changes_nothing_else() {
+    let sb = Sandbox::new();
+    shot_library(&sb);
+    for rel in sb.sidecars() {
+        let path = assets_dir(&sb).join(&rel);
+        let SidecarFile::Asset(mut s) = SidecarFile::parse(&fs::read(&path).unwrap()).unwrap() else {
+            continue;
+        };
+        s.extractor = 4;
+        s.exif.exposure = Exposure::default();
+        fs::write(&path, s.to_bytes()).unwrap();
+    }
+    sb.open().rebuild_index().unwrap();
+    let before = read_all(&sb);
+    let row = "\"RF35mm F1.8 MACRO IS STM\",35.0,35,4.0,\"1/500\",100,0.0]";
+    assert!(!sb.open().dump().unwrap().contains(row));
+
+    let dry = sb.open().reextract("family", false).unwrap();
+    assert_eq!((dry.rewritten, dry.exposure_filled), (3, 1), "{dry:?}");
+    assert_eq!(read_all(&sb), before);
+
+    let report = sb.open().reextract("family", true).unwrap();
+    assert_eq!(
+        (
+            report.rewritten,
+            report.exposure_filled,
+            report.size_filled,
+            report.size_corrected,
+            report.identifier_filled,
+            report.rotation_filled
+        ),
+        (3, 1, 0, 0, 0, 0),
+        "{report:?}"
+    );
+    assert!(report.held.is_empty() && report.unreadable.is_empty(), "{report:?}");
+    let (shots, versions) = exposures(&sb);
+    assert_eq!(shots, camera_shot());
+    assert_eq!(versions, vec![5, 5, 5]);
+
+    // The live index holds them, as a rebuilt one does.
+    let live = sb.open().dump().unwrap();
+    assert!(live.contains(row), "{live}");
+    let mut inst = sb.open();
+    inst.rebuild_index().unwrap();
+    assert_eq!(inst.dump().unwrap(), live);
+    drop(inst);
+
+    // Taking them and the version out again gives the old bytes back.
+    for (rel, bytes) in read_all(&sb) {
+        let SidecarFile::Asset(mut s) = SidecarFile::parse(&bytes).unwrap() else {
+            unreachable!()
+        };
+        s.extractor = 4;
+        s.exif.exposure = Exposure::default();
         assert_eq!(s.to_bytes(), before[&rel], "{rel}");
     }
 }

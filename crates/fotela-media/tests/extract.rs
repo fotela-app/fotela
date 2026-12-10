@@ -1,6 +1,6 @@
 use fotela_media::testkit::{JpegSpec, MovSpec, dng, jpeg, mov, photo_jpeg, png};
 use fotela_media::{Class, Sniff, extract, sniff};
-use fotela_protocol::{Exif, LocalDateTime};
+use fotela_protocol::{Exif, Exposure, LocalDateTime};
 use std::io::Cursor;
 use std::path::PathBuf;
 
@@ -487,4 +487,162 @@ fn an_identifier_that_is_not_a_uuid_is_ignored() {
         }));
         assert_eq!(video.content_identifier, None, "{bad:?}");
     }
+}
+
+/// A camera's JPEG: 35 mm (a full-frame sensor, so 35 mm equivalent too), f/4, 1/500 s, ISO 100,
+/// no bias.
+fn camera_spec() -> JpegSpec<'static> {
+    JpegSpec {
+        date_time_original: Some("2019:06:12 08:31:00"),
+        make: Some("Canon"),
+        model: Some("Canon EOS R6"),
+        lens_model: Some("RF35mm F1.8 MACRO IS STM"),
+        focal_length: Some((35, 1)),
+        focal_length_35mm: Some(35),
+        f_number: Some((40, 10)),
+        exposure_time: Some((1, 500)),
+        iso: Some(100),
+        exposure_bias: Some((0, 1)),
+        ..Default::default()
+    }
+}
+
+fn camera_exposure() -> Exposure {
+    Exposure {
+        lens_model: Some("RF35mm F1.8 MACRO IS STM".into()),
+        focal_length_mm: Some(35.0),
+        focal_length_35mm: Some(35),
+        f_number: Some(4.0),
+        exposure_time: Some("1/500".into()),
+        iso: Some(100),
+        exposure_bias_ev: Some(0.0),
+    }
+}
+
+#[test]
+fn a_jpeg_carries_its_lens_and_exposure() {
+    let (_, exif) = probe(&jpeg(&camera_spec()));
+    assert_eq!(exif.exposure, camera_exposure());
+    let (_, exif) = probe(&photo_jpeg(&camera_spec(), 64, 48));
+    assert_eq!(exif.exposure, camera_exposure());
+}
+
+#[test]
+fn a_dng_carries_its_lens_and_exposure() {
+    let spec = JpegSpec {
+        payload: &[0x5a; 300_000],
+        ..camera_spec()
+    };
+    for filler in [0, 200] {
+        let (kind, exif) = probe(&dng(&spec, filler));
+        assert_eq!(ext(kind), "dng");
+        assert_eq!(exif.exposure, camera_exposure(), "{filler} filler tags");
+    }
+}
+
+#[test]
+fn a_heic_carries_its_lens_and_exposure() {
+    // `exposure.heic` is `camera_spec` as a decodable JPEG, converted by `sips` (README.md).
+    let (kind, exif) = probe(&fixture("exposure.heic"));
+    assert_eq!(ext(kind), "heic");
+    assert_eq!(exif.camera_model.as_deref(), Some("Canon EOS R6"));
+    assert_eq!(exif.exposure, camera_exposure());
+}
+
+#[test]
+fn a_file_without_lens_or_exposure_has_none() {
+    let plain = [
+        jpeg(&JpegSpec {
+            date_time_original: Some("2019:06:12 08:31:00"),
+            make: Some("Apple"),
+            model: Some("iPhone 8"),
+            ..Default::default()
+        }),
+        fixture("exif.jpg"),
+        fixture("exif.heic"),
+        fixture("clip.mov"),
+        png(b"p"),
+    ];
+    for bytes in plain {
+        assert_eq!(probe(&bytes).1.exposure, Exposure::default());
+    }
+}
+
+#[test]
+fn exposure_numbers_are_kept_as_a_phone_writes_them() {
+    // An iPhone's main camera: 6.86 mm (24 mm in 35 mm terms) at f/1.78, written as these
+    // rationals.
+    let (_, exif) = probe(&jpeg(&JpegSpec {
+        focal_length: Some((343, 50)),
+        focal_length_35mm: Some(24),
+        f_number: Some((1_244_236, 699_009)),
+        exposure_time: Some((1, 121)),
+        iso: Some(32),
+        exposure_bias: Some((-1, 3)),
+        ..Default::default()
+    }));
+    assert_eq!(
+        exif.exposure,
+        Exposure {
+            focal_length_mm: Some(6.86),
+            focal_length_35mm: Some(24),
+            f_number: Some(1.78),
+            exposure_time: Some("1/121".into()),
+            iso: Some(32),
+            exposure_bias_ev: Some(-0.33),
+            ..Exposure::default()
+        }
+    );
+}
+
+#[test]
+fn an_exposure_time_is_the_written_fraction_in_lowest_terms() {
+    for ((n, d), expected) in [
+        ((1, 500), Some("1/500")),
+        ((10, 5000), Some("1/500")),
+        ((2, 1), Some("2")),
+        ((20, 10), Some("2")),
+        ((25, 10), Some("5/2")),
+        ((13, 10), Some("13/10")),
+        ((0, 1), None),
+        ((1, 0), None),
+    ] {
+        let (_, exif) = probe(&jpeg(&JpegSpec {
+            exposure_time: Some((n, d)),
+            ..Default::default()
+        }));
+        assert_eq!(exif.exposure.exposure_time.as_deref(), expected, "{n}/{d}");
+    }
+}
+
+#[test]
+fn zero_means_unknown_except_for_the_exposure_bias() {
+    // A manual lens writes 0 for what it cannot know.
+    let (_, exif) = probe(&jpeg(&JpegSpec {
+        lens_model: Some("  "),
+        focal_length: Some((0, 1)),
+        focal_length_35mm: Some(0),
+        f_number: Some((0, 1)),
+        exposure_time: Some((0, 1)),
+        iso: Some(0),
+        exposure_bias: Some((0, 1)),
+        ..Default::default()
+    }));
+    assert_eq!(
+        exif.exposure,
+        Exposure {
+            exposure_bias_ev: Some(0.0),
+            ..Exposure::default()
+        }
+    );
+    // A zero denominator is no number at all; a bias that rounds to zero is a positive zero.
+    let (_, exif) = probe(&jpeg(&JpegSpec {
+        focal_length: Some((35, 0)),
+        f_number: Some((4, 0)),
+        exposure_bias: Some((-1, 300)),
+        ..Default::default()
+    }));
+    let bias = exif.exposure.exposure_bias_ev.unwrap();
+    assert!(bias == 0.0 && bias.is_sign_positive(), "{bias}");
+    assert_eq!((exif.exposure.focal_length_mm, exif.exposure.f_number), (None, None));
 }

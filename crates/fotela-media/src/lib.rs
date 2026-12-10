@@ -34,7 +34,7 @@ pub use thumb::{Stored, THUMB_VERSION, ThumbError, Thumbnail, can_copy, can_thum
 pub use video::{VideoDecoder, video_decoder};
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDateTime, Timelike};
-use fotela_protocol::{Exif, Gps, LocalDateTime};
+use fotela_protocol::{Exif, Exposure, Gps, LocalDateTime};
 use nom_exif::{EntryValue, ExifDateTime, ExifTag, MediaParser, MediaSource, TrackInfoTag};
 use std::io::{Read, Seek, SeekFrom};
 
@@ -189,7 +189,53 @@ fn extract_image<R: Read + Seek>(reader: &mut R) -> Exif {
         Some(EntryValue::Undefined(note) | EntryValue::U8Array(note)) => apple_content_identifier(note),
         _ => None,
     };
+    out.exposure = exposure(&exif);
     out
+}
+
+/// The lens and exposure, each only when the file has it. Zero means unknown (a manual lens
+/// writes 0 for its focal length and f-number); only the exposure bias may be 0.
+fn exposure(exif: &nom_exif::Exif) -> Exposure {
+    let number = |tag| exif.get(tag)?.try_as_float().and_then(Exposure::rounded);
+    let positive = |tag| number(tag).filter(|v| *v > 0.0);
+    let whole = |tag| {
+        match exif.get(tag)? {
+            EntryValue::U16Array(values) => values.first().map(|v| u32::from(*v)),
+            v => v.try_as_integer().and_then(|n| u32::try_from(n).ok()),
+        }
+        .filter(|n| *n > 0)
+    };
+    Exposure {
+        lens_model: text(exif.get(ExifTag::LensModel)),
+        focal_length_mm: positive(ExifTag::FocalLength),
+        focal_length_35mm: whole(ExifTag::FocalLengthIn35mmFilm),
+        f_number: positive(ExifTag::FNumber),
+        exposure_time: exif.get(ExifTag::ExposureTime).and_then(fraction),
+        iso: whole(ExifTag::ISOSpeedRatings),
+        exposure_bias_ev: number(ExifTag::ExposureBiasValue),
+    }
+}
+
+/// A positive EXIF rational as a fraction in lowest terms: `10/5000` is `"1/500"`, `20/10` is
+/// `"2"`.
+fn fraction(v: &EntryValue) -> Option<String> {
+    let (n, d) = match v {
+        EntryValue::URational(r) => (u64::from(r.numerator()), u64::from(r.denominator())),
+        EntryValue::IRational(r) => (u64::try_from(r.numerator()).ok()?, u64::try_from(r.denominator()).ok()?),
+        _ => return None,
+    };
+    if n == 0 || d == 0 {
+        return None;
+    }
+    let gcd = {
+        let (mut a, mut b) = (n, d);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    let (n, d) = (n / gcd, d / gcd);
+    Some(if d == 1 { n.to_string() } else { format!("{n}/{d}") })
 }
 
 /// A content identifier is kept only in the shape Apple writes it, a UUID

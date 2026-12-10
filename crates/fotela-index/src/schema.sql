@@ -21,6 +21,9 @@ CREATE TABLE asset (
   duration_ms INTEGER,
   lat REAL, lon REAL,
   camera_make TEXT, camera_model TEXT,
+  -- a picture's lens and exposure, as its sidecar has them
+  lens_model TEXT, focal_length_mm REAL, focal_length_35mm INTEGER, f_number REAL, exposure_time TEXT,
+  iso INTEGER, exposure_bias_ev REAL,
   content_identifier TEXT,                     -- Apple's, shared by the halves of a Live Photo
   title TEXT, description TEXT,
   favorite    INTEGER NOT NULL DEFAULT 0,

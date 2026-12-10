@@ -768,6 +768,13 @@ fn version_1_answers_have_exactly_these_fields() {
                 model: Some("iPhone 8"),
                 orientation: Some(6),
                 gps: Some((48.5, 11.25)),
+                lens_model: Some("iPhone 8 back camera 3.99mm f/1.8"),
+                focal_length: Some((399, 100)),
+                focal_length_35mm: Some(28),
+                f_number: Some((9, 5)),
+                exposure_time: Some((1, 120)),
+                iso: Some(25),
+                exposure_bias: Some((-2, 3)),
                 payload: b"full",
                 ..Default::default()
             },
@@ -851,9 +858,11 @@ fn version_1_answers_have_exactly_these_fields() {
     const UNDATED: &str = "items: array; items[].duration_ms: number; items[].id: string; items[].mime: string; \
          items[].name: string; items[].thumb: bool; items[].version: string";
     const FULL: &str = "albums: array; albums[]: string; aspect: number; camera_make: string; camera_model: string; captured: string; \
-         captured_offset_min: number; description: string; favorite: bool; files: array; files[].content_hash: string; \
-         files[].mime: string; files[].name: string; files[].role: string; files[].size: number; gps.lat: number; \
-         gps.lon: number; height: number; id: string; imported_at: string; mime: string; name: string; \
+         captured_offset_min: number; description: string; exposure_bias_ev: number; exposure_time: string; \
+         f_number: number; favorite: bool; files: array; files[].content_hash: string; \
+         files[].mime: string; files[].name: string; files[].role: string; files[].size: number; \
+         focal_length_35mm: number; focal_length_mm: number; gps.lat: number; gps.lon: number; height: number; id: string; imported_at: string; \
+         iso: number; lens_model: string; mime: string; name: string; \
          orientation: number; rating: number; sort_ts: number; tags: array; tags[]: string; thumb: bool; title: string; \
          trashed_at: string; version: string; width: number";
     const LIVE: &str = "albums: array; captured: string; favorite: bool; files: array; files[].content_hash: string; \

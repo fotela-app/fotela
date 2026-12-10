@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 /// Bump on any schema change, and on any change to what a journal record does to the index:
 /// a build that skips a record must not keep an index made by one that applied it. A mismatch
 /// means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 13;
+pub const SCHEMA_VERSION: i32 = 14;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {
@@ -258,13 +258,19 @@ pub fn put_sidecar(conn: &Connection, lib: &LibraryId, key: &SidecarKey, file: &
     conn.prepare_cached(
         "INSERT INTO asset (asset_id, library_id, sidecar_key, imported_at, sort_ts,
                             width, height, orientation, duration_ms, camera_make, camera_model,
-                            content_identifier, rotation)
-         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                            content_identifier, rotation,
+                            lens_model, focal_length_mm, focal_length_35mm, f_number, exposure_time, iso,
+                            exposure_bias_ev)
+         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
          ON CONFLICT (asset_id) DO UPDATE SET
            imported_at = excluded.imported_at, width = excluded.width, height = excluded.height,
            orientation = excluded.orientation, duration_ms = excluded.duration_ms,
            camera_make = excluded.camera_make, camera_model = excluded.camera_model,
-           content_identifier = excluded.content_identifier, rotation = excluded.rotation",
+           content_identifier = excluded.content_identifier, rotation = excluded.rotation,
+           lens_model = excluded.lens_model, focal_length_mm = excluded.focal_length_mm,
+           focal_length_35mm = excluded.focal_length_35mm, f_number = excluded.f_number,
+           exposure_time = excluded.exposure_time, iso = excluded.iso,
+           exposure_bias_ev = excluded.exposure_bias_ev",
     )?
     .execute(params![
         id,
@@ -279,6 +285,13 @@ pub fn put_sidecar(conn: &Connection, lib: &LibraryId, key: &SidecarKey, file: &
         e.camera_model,
         e.content_identifier,
         e.rotation,
+        e.exposure.lens_model,
+        e.exposure.focal_length_mm,
+        e.exposure.focal_length_35mm,
+        e.exposure.f_number,
+        e.exposure.exposure_time,
+        e.exposure.iso,
+        e.exposure.exposure_bias_ev,
     ])?;
 
     conn.prepare_cached("DELETE FROM blob WHERE asset_id = ?1")?.execute([id])?;

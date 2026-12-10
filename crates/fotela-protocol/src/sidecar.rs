@@ -83,6 +83,42 @@ pub struct Exif {
     /// is needed, or the matrix is not a plain quarter turn. A picture's turn is `orientation`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<u16>,
+    /// Of a picture (from extractor 5). Its keys follow `rotation`, last in `exif`.
+    #[serde(flatten)]
+    pub exposure: Exposure,
+}
+
+/// How a picture was taken, from its EXIF. Each key is written only when the file has it; zero
+/// means unknown for all but the bias. Fractional numbers are rounded to 2 decimals (an iPhone's
+/// f/1.78 and 6.86 mm stay as written); the exposure time is the file's fraction in lowest terms.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Exposure {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens_model: Option<String>,
+    /// The physical focal length, not the 35 mm equivalent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focal_length_mm: Option<f64>,
+    /// The 35 mm equivalent, whole millimetres, as the file states it: 26 for an iPhone's 4.25 mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focal_length_35mm: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f_number: Option<f64>,
+    /// Seconds: `"1/500"`, `"2"`, `"13/10"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iso: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure_bias_ev: Option<f64>,
+}
+
+impl Exposure {
+    /// Round to the 2 decimals the format stores. `None` for a value that is not finite; `-0.0`
+    /// becomes `0.0`.
+    pub fn rounded(v: f64) -> Option<f64> {
+        let r = (v * 100.0).round() / 100.0;
+        r.is_finite().then_some(r + 0.0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -365,6 +401,117 @@ mod tests {
             without.contains("\"content_identifier\": \"5A1B2C3D-0000-4000-8000-123456789ABC\"\n  },"),
             "{without}"
         );
+    }
+
+    #[test]
+    fn lens_and_exposure_are_written_last_in_exif_and_only_when_present() {
+        // Added to sidecar v1 with extractor 5: new optional keys, after every key written
+        // before them. If this test fails, the on-disk format changed.
+        let mut sidecar = sample();
+        sidecar.exif.content_identifier = Some("5A1B2C3D-0000-4000-8000-123456789ABC".into());
+        sidecar.exif.rotation = Some(90);
+        sidecar.exif.exposure = Exposure {
+            lens_model: Some("iPhone 8 back camera 3.99mm f/1.8".into()),
+            focal_length_mm: Some(3.99),
+            focal_length_35mm: Some(28),
+            f_number: Some(1.8),
+            exposure_time: Some("1/500".into()),
+            iso: Some(20),
+            exposure_bias_ev: Some(0.0),
+        };
+        let expected = r#"{
+  "v": 1,
+  "asset_id": "01JDXK3M8Q4T7W2N5R9B6C0FHZ",
+  "imported_at": "2026-11-25T08:12:44Z",
+  "extractor": 1,
+  "blobs": [
+    {
+      "role": "primary",
+      "content_hash": "abababababababababababababababababababababababababababababababab",
+      "size": 2481923,
+      "mime": "image/heic",
+      "locator": "p:2019/06/20190612-083100-abababab.heic",
+      "original_name": "IMG_1234.HEIC"
+    }
+  ],
+  "exif": {
+    "captured_local": "2019-06-12T08:31:00",
+    "captured_offset_min": 480,
+    "gps": {
+      "lat": 22.2783,
+      "lon": 114.1747,
+      "alt": 12.0
+    },
+    "content_identifier": "5A1B2C3D-0000-4000-8000-123456789ABC",
+    "rotation": 90,
+    "lens_model": "iPhone 8 back camera 3.99mm f/1.8",
+    "focal_length_mm": 3.99,
+    "focal_length_35mm": 28,
+    "f_number": 1.8,
+    "exposure_time": "1/500",
+    "iso": 20,
+    "exposure_bias_ev": 0.0
+  },
+  "sources": [
+    {
+      "kind": "dir",
+      "at": "2026-11-25T08:12:44Z"
+    }
+  ]
+}
+"#;
+        let bytes = sidecar.to_bytes();
+        assert_eq!(String::from_utf8(bytes.clone()).unwrap(), expected);
+        let SidecarFile::Asset(parsed) = SidecarFile::parse(&bytes).unwrap() else {
+            panic!()
+        };
+        assert_eq!(parsed.exif, sidecar.exif);
+        assert_eq!(parsed.to_bytes(), bytes);
+
+        // Each key stands alone: one known fact is written as that one key.
+        sidecar.exif.exposure = Exposure {
+            iso: Some(100),
+            ..Exposure::default()
+        };
+        let text = String::from_utf8(sidecar.to_bytes()).unwrap();
+        assert!(text.contains("    \"rotation\": 90,\n    \"iso\": 100\n  },"), "{text}");
+        for key in [
+            "lens_model",
+            "focal_length_mm",
+            "focal_length_35mm",
+            "f_number",
+            "exposure_time",
+            "exposure_bias_ev",
+        ] {
+            assert!(!text.contains(key), "{key} in {text}");
+        }
+
+        // Without them the bytes are those written before extractor 5, and `null` is absent.
+        sidecar.exif.exposure = Exposure::default();
+        let without = String::from_utf8(sidecar.to_bytes()).unwrap();
+        assert!(without.contains("    \"rotation\": 90\n  },"), "{without}");
+        let json = r#"{"v":1,"asset_id":"01JDXK3M8Q4T7W2N5R9B6C0FHZ","imported_at":"2026-11-25T08:12:44Z",
+            "extractor":4,
+            "blobs":[{"role":"primary","content_hash":"abababababababababababababababababababababababababababababababab",
+                      "size":1,"mime":"image/jpeg","locator":"p:undated/abababababab.jpg"}],
+            "exif":{"lens_model":null,"focal_length_35mm":null,"f_number":null,"iso":null,"exposure_bias_ev":null}}"#;
+        let SidecarFile::Asset(s) = SidecarFile::parse(json.as_bytes()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(s.exif, Exif::default());
+    }
+
+    #[test]
+    fn exposure_numbers_keep_two_decimals_and_no_negative_zero() {
+        assert_eq!(Exposure::rounded(1_244_236.0 / 699_009.0), Some(1.78));
+        assert_eq!(Exposure::rounded(343.0 / 50.0), Some(6.86));
+        assert_eq!(Exposure::rounded(35.0), Some(35.0));
+        assert_eq!(Exposure::rounded(-1.0 / 3.0), Some(-0.33));
+        assert_eq!(Exposure::rounded(2.0 / 3.0), Some(0.67));
+        let tiny = Exposure::rounded(-0.004).unwrap();
+        assert!(tiny == 0.0 && tiny.is_sign_positive(), "{tiny}");
+        assert_eq!(Exposure::rounded(f64::NAN), None);
+        assert_eq!(Exposure::rounded(f64::INFINITY), None);
     }
 
     #[test]
