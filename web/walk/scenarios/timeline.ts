@@ -1,12 +1,13 @@
 // The dated timeline over a large synthetic library: bounded tiles, jumps, nothing moving, zones, the viewer, reload, touch, keys.
 import { common as commonWords } from "../../src/i18n/en/common.ts";
+import { organise as organiseWords } from "../../src/i18n/en/organise.ts";
 import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
 import type { Item } from "../../src/api/shapes.ts";
 import type { RecordingPage } from "../browser.ts";
 import { NotTested, type Report } from "../report.ts";
 import { makeLarge } from "../server.ts";
-import { type Client, client, type Ctx, browse, pageOf, quiet, scenarios, serve, succeeded, until } from "../walks.ts";
+import { type Client, client, type Ctx, browse, pageOf, quiet, say, scenarios, serve, succeeded, until } from "../walks.ts";
 
 const SLUG = "big";
 const TILES = "[data-asset]";
@@ -314,22 +315,17 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           if (pair === null) throw new Error("the library has no pair at a month's end in neighbouring months");
           const page = await open("zones at a month's end");
           await openAt(page, server.url, pair.lateMonth, pair.late.id);
-          // A day's heading is drawn over the top of its first row: a tile's day is the last heading in the document that
-          // starts above the tile, or on the tile's own top at or left of it.
+          // The days' headings are drawn nowhere and read by a screen reader just before each day's first photo: a tile's
+          // day is the last heading before it in the document.
           const headingOf = (id: string) =>
-            page.evaluate(
-              ([, wanted]) => {
-                const tile = document.querySelector<HTMLElement>(`[data-asset="${wanted}"]`);
-                if (tile === null) return null;
-                const at = tile.getBoundingClientRect();
-                const heads = Array.from(document.querySelectorAll<HTMLElement>("h2")).filter((one) => {
-                  const box = one.getBoundingClientRect();
-                  return box.top < at.top - 1 || (Math.abs(box.top - at.top) <= 1 && box.left <= at.left + 1);
-                });
-                return heads.at(-1)?.querySelector("time")?.getAttribute("datetime") ?? null;
-              },
-              [TILES, id] as const,
-            );
+            page.evaluate((wanted) => {
+              const tile = document.querySelector<HTMLElement>(`[data-asset="${wanted}"]`);
+              if (tile === null) return null;
+              const heads = Array.from(document.querySelectorAll<HTMLElement>("h2")).filter(
+                (one) => (one.compareDocumentPosition(tile) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+              );
+              return heads.at(-1)?.querySelector("time")?.getAttribute("datetime") ?? null;
+            }, id);
           await page.locator(`[data-asset="${pair.early.id}"]`).waitFor({ timeout: 15000 });
           const lateHeading = await headingOf(pair.late.id);
           const earlyHeading = await headingOf(pair.early.id);
@@ -387,7 +383,7 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           const order = [...items.slice(start), ...next].map((item) => item.id);
           const page = await open("close the viewer");
           await openAt(page, server.url, months[at]!.month, order[0]!);
-          await page.locator(`[data-asset="${order[0]}"]`).click();
+          await page.locator(`[data-asset="${order[0]}"]`).dblclick();
           await dialog(page).waitFor({ state: "visible" });
           for (let step = 1; step <= 4; step++) {
             await page.keyboard.press("ArrowRight");
@@ -452,6 +448,11 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
       [
         "Where the page is, while it scrolls",
         async () => {
+          // The day of every photo, from the server: the page draws none.
+          const dayOf = new Map<string, string>();
+          for (const items of await Promise.all(months.map((one) => monthItems(api, one.month)))) {
+            for (const item of items) if (item.captured !== undefined) dayOf.set(item.id, item.captured.slice(0, 10));
+          }
           const page = await open("where the page is");
           await page.goto(`${server.url}/photos/${SLUG}`);
           await page.locator(TILES).first().waitFor();
@@ -459,23 +460,22 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           const grid = await page.locator(TILES).first().boundingBox();
           if (grid === null) throw new Error("the first tile has no box");
           await page.mouse.move(grid.x + 20, grid.y + 20);
-          // What the scrubber's label, the toolbar with the dates in view, and the days of the photos in view show.
-          const look = () =>
-            page.evaluate(() => {
+          // What the scrubber's label, the toolbar with the dates in view, and the photos in view show.
+          const look = async () => {
+            const now = await page.evaluate(() => {
               const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
               const toolbar = document.querySelector<HTMLElement>("[data-toolbar]");
               const range = document.querySelector<HTMLElement>("[data-range]");
               const line = toolbar?.getBoundingClientRect().bottom ?? bar;
               const label = document.querySelector('[role="slider"]')?.querySelector<HTMLElement>(":scope > span:last-child") ?? null;
-              // The days of the photos seen under the toolbar, and of those within a gap of its edges.
-              const seen = new Set<string>();
-              const near = new Set<string>();
+              // The photos seen under the toolbar, and those within a gap of its edges.
+              const seen: string[] = [];
+              const near: string[] = [];
               for (const one of Array.from(document.querySelectorAll<HTMLElement>("[data-asset]"))) {
                 const rect = one.getBoundingClientRect();
-                const day = one.closest<HTMLElement>("[data-day]")?.dataset["day"]?.slice(0, 10);
-                if (day === undefined) continue;
-                if (rect.bottom > line + 1 && rect.top < window.innerHeight - 1) seen.add(day);
-                if (rect.bottom > line - 16 && rect.top < window.innerHeight + 16) near.add(day);
+                const id = one.dataset["asset"]!;
+                if (rect.bottom > line + 1 && rect.top < window.innerHeight - 1) seen.push(id);
+                if (rect.bottom > line - 16 && rect.top < window.innerHeight + 16) near.push(id);
               }
               const box = range?.getBoundingClientRect();
               // What is drawn at the start of the heading's text: the heading, not a photo passing under the toolbar.
@@ -496,11 +496,13 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
                         covered: hit !== null && toolbar !== null && !toolbar.contains(hit),
                       },
                 label: label === null ? null : { text: label.textContent ?? "", opacity: Number(getComputedStyle(label).opacity) },
-                seen: [...seen].sort(),
-                near: [...near],
-                clipped: Array.from(document.querySelectorAll<HTMLElement>("h2[data-day]")).filter((one) => getComputedStyle(one).clipPath !== "none").length,
+                seen,
+                near,
               };
             });
+            const days = (ids: string[]) => [...new Set(ids.map((id) => dayOf.get(id) ?? `${id} of no day`))].sort();
+            return { ...now, seen: days(now.seen), near: days(now.near) };
+          };
           const numbers = (text: string): string[] => [...(text.match(/\b\d{1,4}\b/g) ?? [])];
           const dayOfMonth = (day: string) => String(Number(day.slice(8, 10)));
           let checked = 0;
@@ -531,7 +533,6 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
             for (const part of [dayOfMonth(oldest), dayOfMonth(newest), oldest.slice(0, 4), newest.slice(0, 4)]) {
               if (!said.includes(part)) throw new Error(`the dates read "${text}", which does not say ${part} of ${oldest} to ${newest} ${where}`);
             }
-            if (now.clipped > 0) throw new Error(`${now.clipped} days' headings are clipped ${where}: none is drawn elsewhere`);
             // The scrubber's label is shown, and names a day of the photos at the top.
             if (now.label === null || now.label.opacity < 0.99) throw new Error(`the scrubber's label is ${JSON.stringify(now.label)} while the page moves`);
             const named = numbers(now.label.text);
@@ -673,29 +674,40 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           }, 30000);
           await settle(page);
           // Open a photo with a tap, close it with its button; open another and go back with the browser.
-          // The first tile in view whose middle is the photo: on a short row the day's check, under the heading, can cover
-          // the middle of the day's first tile, and a tap there selects the day instead.
-          const tapAt = async () => {
-            for (const one of await visibleTiles(page, 90)) {
-              const x = one.left + one.width / 2;
-              const y = one.top + one.height / 2;
-              const photo = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-asset]")?.getAttribute("data-asset") ?? null, [x, y] as const);
-              if (photo !== one.id) continue;
-              await page.touchscreen.tap(x, y);
-              return one.id;
-            }
-            throw new Error("no tile in view has its middle uncovered to tap");
-          };
-          const first = await tapAt();
+          // The first tap is at a photo's top left corner, where its check is drawn once anything is selected: while
+          // nothing is, the check takes no tap, and the tap opens the photo.
+          const corners = async () =>
+            (await visibleTiles(page, 90)).map((one) => ({ id: one.id, x: one.left + 22, y: one.top + 22 }));
+          const [corner] = await corners();
+          if (corner === undefined) throw new Error("no tile in view to tap at its corner");
+          const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-asset]")?.getAttribute("data-asset") ?? null, [corner.x, corner.y] as const);
+          if (under !== corner.id) throw new Error(`the corner of ${corner.id} takes a tap: ${under} is under it`);
+          await page.touchscreen.tap(corner.x, corner.y);
           await dialog(page).waitFor({ state: "visible" });
+          if (!new URL(page.url()).pathname.endsWith(`/${under}`)) throw new Error(`a tap at the corner of ${under} opened ${page.url()}`);
           await dialog(page).getByRole("button", { name: commonWords.close }).click();
           await dialog(page).waitFor({ state: "hidden" });
-          await page.locator(`[data-asset="${first}"]`).waitFor();
+          await page.locator(`[data-asset="${under}"]`).waitFor();
           await settle(page);
-          await tapAt();
+          const [middle] = await visibleTiles(page, 90);
+          if (middle === undefined) throw new Error("no tile in view to tap");
+          await page.touchscreen.tap(middle.left + middle.width / 2, middle.top + middle.height / 2);
           await dialog(page).waitFor({ state: "visible" });
           await page.goBack();
           await dialog(page).waitFor({ state: "hidden" });
+          await settle(page);
+          // A long press at a photo's corner selects that photo, and only it: its check takes taps from then on, but not
+          // the end of that touch.
+          const [pressed] = await corners();
+          if (pressed === undefined) throw new Error("no tile in view to hold on");
+          await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: pressed.x, y: pressed.y }] });
+          await sleep(700);
+          await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await page.getByText(say(organiseWords.selected, { count: 1 }), { exact: true }).waitFor();
+          await sleep(300);
+          await page.getByText(say(organiseWords.selected, { count: 1 }), { exact: true }).waitFor({ timeout: 1000 });
+          await page.getByRole("button", { name: organiseWords.clear }).click();
+          await page.getByText(say(organiseWords.selected, { count: 1 }), { exact: true }).waitFor({ state: "hidden" });
           if (!/^\/photos\/[^/]+$/.test(new URL(page.url()).pathname)) throw new Error(`going back left ${page.url()}`);
           clean(page);
         },
@@ -733,6 +745,18 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           await page.keyboard.press("Escape");
           await dialog(page).waitFor({ state: "hidden" });
           await until("the focus to be back on the tile", async () => ((await focused()) === opened ? true : undefined));
+          // The tile Tab comes back to, 20 px of it under the toolbar, is scrolled by the browser to clear the toolbar.
+          const line = () => page.evaluate(() => document.querySelector("[data-toolbar]")!.getBoundingClientRect().bottom);
+          const topOf = (id: string | null) => page.evaluate((one) => document.querySelector(`[data-asset="${one}"]`)!.getBoundingClientRect().top, id);
+          await page.getByRole("slider", { name: timelineWords.size }).focus();
+          await page.evaluate((by) => window.scrollBy({ top: by, behavior: "instant" }), (await topOf(opened)) - ((await line()) - 20));
+          await settle(page);
+          if ((await topOf(opened)) >= (await line())) throw new Error("the tile is not under the toolbar to begin with");
+          await page.keyboard.press("Tab");
+          await until("the focus to come back to the tile", async () => ((await focused()) === opened ? true : undefined));
+          await settle(page);
+          const under = (await line()) - (await topOf(opened));
+          if (under > 1) throw new Error(`the tile Tab reached is ${under} px under the toolbar`);
           clean(page);
         },
       ],

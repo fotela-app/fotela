@@ -1,16 +1,16 @@
 import { useQueries, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 import { Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { monthQuery, useMonths } from "../../api/queries";
 import type { Item, TimelinePage } from "../../api/shapes";
 import { t } from "../../i18n";
 import { selection, useScope } from "../../organise/selection";
 import { ErrorText, errorMessage } from "../../shell/ErrorText";
-import { Button, CheckIcon } from "../../ui";
+import { Button } from "../../ui";
 import { groupByDay } from "./groups";
 import { move, page, selectionKey } from "./keys";
-import { estimateHeight, layoutDays, optionsFor, type Band, type Layout } from "./layout";
+import { estimateHeight, layoutDays, optionsFor, type Band, type Day, type Layout } from "./layout";
 import {
   addressWriter,
   anchorOf,
@@ -39,9 +39,8 @@ import {
 import { idsAcross, monthsBetween } from "./monthRange";
 import { RangeHeading } from "./RangeHeading";
 import { Scrubber } from "./Scrubber";
-import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "./heading";
 import { useSize } from "./size";
-import { Skeleton, Tile } from "./Tile";
+import { seenFrom, Skeleton, Tile } from "./Tile";
 import { Toolbar } from "./Toolbar";
 
 /** The room a phone's tabs take at the bottom of the window. */
@@ -58,17 +57,18 @@ function useOpenAsset(): string | undefined {
   });
 }
 
-/** A month laid out, kept for as long as its items, the width, the row height and its heading's year are the same. */
+/**
+ * A month laid out, kept for as long as its items, the width, the row height and whether its first day's name has the
+ * year are the same. Its photos are one run, its days sharing rows; `starts` holds each day by the id of its first photo.
+ */
 type Laid = {
   items: Item[];
   width: number;
   rowHeight: number;
   withYear: boolean;
-  writer: boolean;
   layout: Layout;
   byId: ReadonlyMap<string, Item>;
-  /** The ids of each day, by the key of its heading. */
-  days: ReadonlyMap<string, readonly string[]>;
+  starts: ReadonlyMap<string, Day>;
 };
 
 const isPaged = (data: unknown): data is InfiniteData<TimelinePage> =>
@@ -98,41 +98,17 @@ function onlyAbove(before: readonly Slot[], after: readonly Slot[], scrollY: num
   });
 }
 
-/** The check of a day, in its heading: pressed when every photo of the day is selected; pressing selects them all, or clears them. */
-function DayCheck({ ids, items, label }: { ids: readonly string[]; items: ReadonlyMap<string, Item>; label: string }) {
-  const all = useSyncExternalStore(selection.subscribe, () => ids.length > 0 && ids.every((id) => selection.has(id)));
-  return (
-    <button
-      type="button"
-      tabIndex={-1}
-      aria-pressed={all}
-      aria-label={t(all ? "timeline.unselectDay" : "timeline.selectDay", { day: label })}
-      onClick={() => {
-        // The keys of the grid answer the tile focused, which a click here would otherwise leave: the day's first that
-        // is in the document.
-        const day = new Set(ids);
-        const first = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).find((one) => day.has(one.dataset["asset"] ?? ""));
-        first?.focus({ preventScroll: true });
-        if (all) selection.unselect(ids);
-        else selection.select(ids, ids.flatMap((id) => items.get(id) ?? []));
-      }}
-      // The heading lets pointers through to the photos; its check takes them.
-      className="pointer-events-auto flex size-11 shrink-0 items-center justify-center"
-    >
-      <span
-        className={`flex size-6 items-center justify-center rounded-full border-2 border-on-badge ${all ? "bg-accent text-on-accent" : "bg-badge/40"}`}
-      >
-        {all ? <CheckIcon size={14} /> : null}
-      </span>
-    </button>
-  );
-}
+const NONE: ReadonlyMap<string, never> = new Map<string, never>();
 
-/** One band: its day headings and its tiles, placed from the layout. It changes only when its month is laid out again. */
+/**
+ * One band: its tiles, placed from the layout, each day's heading just before the day's first photo. The headings are
+ * for screen readers, drawn nowhere (the dates in view are above the photos): in the document they are the timeline's
+ * structure, a day at a time. It changes only when its month is laid out again.
+ */
 const BandView = memo(function BandView({
   band,
   items,
-  days,
+  starts,
   slug,
   tabStop,
   selectable,
@@ -140,46 +116,39 @@ const BandView = memo(function BandView({
 }: {
   band: Band;
   items: ReadonlyMap<string, Item>;
-  /** The ids of each day of the month, by the key of its heading. */
-  days: ReadonlyMap<string, readonly string[]>;
+  starts: ReadonlyMap<string, Day>;
   slug: string;
   /** The tile of this band that Tab stops at, if it is in this band. */
   tabStop: string | undefined;
-  /** The scope is a writer's: each tile and each day has a check. */
+  /** The scope is a writer's: each tile has a check. */
   selectable: boolean;
   /** Stable across renders, so that the band stays memoised. */
   onPick: (id: string, how: { shift: boolean }) => void;
 }) {
-  return (
-    <>
-      {band.headings.map((heading) => (
-        <DayHeading
-          key={heading.key}
-          heading={heading}
-          check={selectable ? <DayCheck ids={days.get(heading.key) ?? []} items={items} label={heading.label} /> : undefined}
-        >
-          <time dateTime={heading.key.slice(0, 10)}>{heading.label}</time>
-        </DayHeading>
-      ))}
-      {band.cells.map((cell) => {
-        const item = items.get(cell.id);
-        return item === undefined ? null : (
-          <Tile
-            key={cell.id}
-            item={item}
-            slug={slug}
-            undated={false}
-            box={cell}
-            tabIndex={cell.id === tabStop ? 0 : -1}
-            selectable={selectable}
-            check={selectable ? checkPlace(band, cell, days) : "top"}
-            day={dayKeyOf(band, cell)}
-            onPick={onPick}
-          />
-        );
-      })}
-    </>
-  );
+  return band.cells.map((cell) => {
+    const item = items.get(cell.id);
+    if (item === undefined) return null;
+    const day = starts.get(cell.id);
+    return (
+      <Fragment key={cell.id}>
+        {day?.label == null ? null : (
+          // Where its photo is, for a screen reader that shows or scrolls to what it reads.
+          <h2 className="sr-only scroll-mt-(--seen) scroll-mb-20" style={{ left: cell.x, top: cell.y }}>
+            <time dateTime={day.key.slice(0, 10)}>{day.label}</time>
+          </h2>
+        )}
+        <Tile
+          item={item}
+          slug={slug}
+          undated={false}
+          box={cell}
+          tabIndex={cell.id === tabStop ? 0 : -1}
+          selectable={selectable}
+          onPick={onPick}
+        />
+      </Fragment>
+    );
+  });
 });
 
 /** A month that could not be read: why, and reading it again. */
@@ -245,7 +214,7 @@ function Rows({
 
   // Isolated: nothing drawn in the rows, whatever its layer, comes over the toolbar they pass under.
   return (
-    <div ref={setElement} className="relative isolate" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
+    <div ref={setElement} className="relative isolate" style={{ height: virtualizer.getTotalSize() }}>
       {virtuals.map((virtual) => {
         const row = rows[virtual.index];
         if (row === undefined) return null;
@@ -255,8 +224,8 @@ function Rows({
             <div key={virtual.key} className="absolute inset-x-0 top-0" style={style}>
               <BandView
                 band={row.band}
-                items={laid.get(row.month)?.byId ?? new Map()}
-                days={laid.get(row.month)?.days ?? new Map()}
+                items={laid.get(row.month)?.byId ?? NONE}
+                starts={laid.get(row.month)?.starts ?? NONE}
                 slug={slug}
                 tabStop={row.band.cells.some((cell) => cell.id === tabStop) ? tabStop : undefined}
                 selectable={writer}
@@ -287,10 +256,11 @@ function Rows({
 }
 
 /**
- * The dated timeline: every month of the library in one scroll, newest first, in justified rows under a heading per
- * day. Months are read when they come near the window; one not read yet holds its estimated height. Nothing on
- * screen moves when a month arrives: a month wholly above the window waits for scrolling to stop, and then its
- * height and the scroll position change in the same frame. The place is kept in the address.
+ * The dated timeline: every month of the library in one scroll, newest first, each month's photos in justified rows
+ * that its days share, with no date drawn between them: the dates in view are named above the photos. Months are read
+ * when they come near the window; one not read yet holds its estimated height. Nothing on screen moves when a month
+ * arrives: a month wholly above the window waits for scrolling to stop, and then its height and the scroll position
+ * change in the same frame. The place is kept in the address.
  */
 export function Dated({ slug }: { slug: string }) {
   const months = useMonths(slug);
@@ -342,25 +312,12 @@ export function Dated({ slug }: { slug: string }) {
           one.items !== items ||
           one.width !== width ||
           one.rowHeight !== options.rowHeight ||
-          one.withYear !== withYear ||
-          one.writer !== writer
+          one.withYear !== withYear
         ) {
-          // A writer's heading has its check before the text.
-          const days = groupByDay(items, withYear).map((day) => ({
-            ...day,
-            labelWidth: day.label === null ? 0 : measureLabel(day.label, writer),
-          }));
-          const layout = layoutDays(days, options);
-          one = {
-            items,
-            width,
-            rowHeight: options.rowHeight,
-            withYear,
-            writer,
-            layout,
-            byId: new Map(items.map((item) => [item.id, item])),
-            days: new Map(days.map((day) => [day.key, day.pieces.map((piece) => piece.id)])),
-          };
+          const days = groupByDay(items, withYear);
+          const layout = layoutDays([{ key: month, label: null, pieces: days.flatMap((day) => day.pieces) }], options);
+          const starts = new Map(days.map((day) => [day.pieces[0]!.id, day]));
+          one = { items, width, rowHeight: options.rowHeight, withYear, layout, byId: new Map(items.map((item) => [item.id, item])), starts };
           laid.set(month, one);
         }
         entries.push({ month, height: one.layout.height, applied: true });
@@ -368,7 +325,7 @@ export function Dated({ slug }: { slug: string }) {
     }
     const slots = slotsOf(entries);
     return { slots, rows: rowsOf(slots, (month) => laid.get(month)?.layout.bands), rowHeight: options.rowHeight };
-  }, [width, size, list, applied, writer, laid]);
+  }, [width, size, list, applied, laid]);
 
   // What handlers outside React's renders read: the latest of these.
   const now = useRef({ slots, rows, margin, top, list, applied, open, element, writer });
@@ -900,7 +857,7 @@ export function Dated({ slug }: { slug: string }) {
             <Skeleton scrubber />
           )
         ) : list.length === 0 ? null : (
-          <div className="px-1 rail:pr-14">
+          <div className="px-1 rail:pr-14" style={seenFrom(top)}>
             <Rows
               rows={rows}
               margin={margin}

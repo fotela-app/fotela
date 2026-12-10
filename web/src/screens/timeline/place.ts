@@ -198,57 +198,39 @@ export function placeAt(rows: readonly Row[], scrollY: number, top = BAR): Place
   return { month: anchor.month };
 }
 
-/** Where the headings of a band are drawn in the list; null for a band without one, or a month not laid out. */
-const headingTop = (row: Row): number | null => {
-  const first = row.band?.headings[0];
-  return first === undefined ? null : row.start + first.y;
-};
+/** The date of a cell: its photo's day (`YYYY-MM-DD`), else its row's month. */
+const dateOf = (row: Row, cell: { day?: string } | undefined): string => cell?.day ?? row.month;
 
 /**
- * Where the day (or the short days sharing a row) whose photos are at `line` begins: the index in `rows` of the band
- * holding its heading. Days share a row only when each fits in it (`layoutDays`), so none of them goes on below it:
- * the line in a later row is always in a day of its own. Null where no day is: above the first heading, or in a month
- * not laid out.
+ * The newest date seen from `line` down: the day of the first photo of the first row whose photos reach below it (the
+ * photos run newest first, across each row and down), or the month of a month not laid out there. Past the photos of
+ * the last row, that row's first. Null for an empty list.
  */
-export function dayStartAt(rows: readonly Row[], line: number): number | null {
-  const at = rowAt(rows, line);
-  if (rows[at]?.band == null) return null;
-  for (let index = at; index >= 0; index--) {
-    const row = rows[index]!;
-    if (row.band === null) return null;
-    const top = headingTop(row);
-    if (top !== null && top <= line) return index;
-  }
-  return null;
-}
-
-/** The day of a band's heading: `YYYY-MM-DD`, from its key. */
-const dayOf = (heading: { key: string }): string => heading.key.slice(0, 10);
-
-/** What is at `line`: its day (`YYYY-MM-DD`, from the day's heading) where the month is laid out, else its month. */
 export function dateAt(rows: readonly Row[], line: number): string | null {
-  const row = rows[Math.min(rowAt(rows, line), rows.length - 1)];
-  if (row === undefined) return null;
-  const start = row.band === null ? null : dayStartAt(rows, line);
-  const heading = start === null ? undefined : rows[start]!.band?.headings[0];
-  return heading === undefined ? row.month : dayOf(heading);
+  for (let index = rowAt(rows, line); index < rows.length; index++) {
+    const row = rows[index]!;
+    const first = row.band?.cells[0];
+    if (first === undefined) return row.month;
+    // A line in the gap under a row is past its photos: the next row's first is the newest seen.
+    if (row.start + first.y + first.height > line) return dateOf(row, first);
+  }
+  const last = rows.at(-1);
+  return last === undefined ? null : dateOf(last, last.band?.cells[0]);
 }
 
 /**
  * The dates seen from `top` down to `bottom`, two lines of the list: the newest at the top and the oldest at the
- * bottom (the list is newest first), each a day (`YYYY-MM-DD`) where its month is laid out and the month (`YYYY-MM`)
- * where it is not. A top in the space above a day's heading is that day, whose photos are just below it; a bottom in
- * a row of short days is the last of them; a bottom past the end is the last day. Null for an empty list.
+ * bottom (the list is newest first). The newest is `dateAt` the top; the oldest is the day of the last photo of the last
+ * row that starts above the bottom (a row spans the width, so its last photo is seen with it), or the month of a month
+ * not laid out there. A bottom past the end is the last row's. Null for an empty list.
  */
 export function datesBetween(rows: readonly Row[], top: number, bottom: number): { newest: string; oldest: string } | null {
-  const last = rows.at(-1);
-  if (last === undefined) return null;
-  const first = rows[Math.min(rowAt(rows, top), rows.length - 1)]!;
-  const heading = first.band?.headings[0];
-  const newest = heading !== undefined && first.start + heading.y > top ? dayOf(heading) : dateAt(rows, top)!;
-  const end = Math.min(bottom, last.start + last.size - 1);
-  const start = dayStartAt(rows, end);
-  const oldest = start === null ? dateAt(rows, end)! : dayOf(rows[start]!.band!.headings.at(-1)!);
+  const newest = dateAt(rows, top);
+  if (newest === null) return null;
+  let index = Math.min(rowAt(rows, bottom), rows.length - 1);
+  if (index > 0 && rows[index]!.start >= bottom) index--;
+  const row = rows[index]!;
+  const oldest = row.band === null ? row.month : dateOf(row, row.band.cells.at(-1));
   return { newest, oldest };
 }
 

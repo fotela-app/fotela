@@ -32,8 +32,8 @@ export function groupByDay(items: Item[], withYear: boolean): Day[] {
   let month: string | null = null;
   for (const item of items) {
     const captured = item.captured ?? "";
-    const piece = item.aspect === undefined ? { id: item.id } : { id: item.id, aspect: item.aspect };
     const today = captured.slice(0, 10);
+    const piece = item.aspect === undefined ? { id: item.id, day: today } : { id: item.id, aspect: item.aspect, day: today };
     const last = days.at(-1);
     if (last !== undefined && today === date) {
       last.pieces.push(piece);

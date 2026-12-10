@@ -16,7 +16,7 @@ type Month = { month: string; count: number };
 
 /** The check button of the tile of this asset: a sibling of the tile's link, in the tile's wrapper. */
 const tileOf = (page: RecordingPage, id: string) => page.locator(`[data-asset="${id}"]`);
-/** Starts a selection with a tile: x on the focused tile (a one-photo day's tile has no check of its own, its day's heading has). */
+/** Starts a selection with a tile: x on the focused tile. */
 const startWith = async (page: RecordingPage, tile: ReturnType<RecordingPage["locator"]>) => {
   await tile.focus();
   await page.keyboard.press("x");
@@ -111,7 +111,7 @@ async function large(report: Report, ctx: Ctx): Promise<void> {
             60000,
           );
           await quiet(page);
-          // While anything is selected a click on a tile picks it; with Shift, the range from the anchor.
+          // A click on a tile picks it; with Shift, the range from the anchor.
           await page.locator(TILES).last().click({ modifiers: ["Shift"] });
           await selectedText(page, dated).waitFor({ timeout: 120000 });
           source = (await page.locator(`${TILES} img`).first().getAttribute("src")) ?? "";

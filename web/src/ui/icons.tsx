@@ -172,10 +172,25 @@ export function TrashIcon({ size = 20 }: { size?: number }) {
   );
 }
 
-export function HeartIcon({ size = 20 }: { size?: number }) {
+/** `filled`: the heart of a favourite, filled with the current colour. */
+export function HeartIcon({ size = 20, filled = false }: { size?: number; filled?: boolean }) {
   return (
     <Icon size={size} {...LINE}>
-      <path d="M20.8 5.9a5 5 0 0 0-7.1 0L12 7.6l-1.7-1.7a5 5 0 1 0-7.1 7.1L12 21.7l8.8-8.7a5 5 0 0 0 0-7.1Z" />
+      <path
+        d="M20.8 5.9a5 5 0 0 0-7.1 0L12 7.6l-1.7-1.7a5 5 0 1 0-7.1 7.1L12 21.7l8.8-8.7a5 5 0 0 0 0-7.1Z"
+        fill={filled ? "currentColor" : "none"}
+      />
+    </Icon>
+  );
+}
+
+/** Three dots in a row: more actions, in a menu. */
+export function EllipsisIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <circle cx="5.2" cy="12" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="18.8" cy="12" r="1.5" fill="currentColor" stroke="none" />
     </Icon>
   );
 }

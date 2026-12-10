@@ -79,31 +79,32 @@ describe("selectionKey", () => {
   });
 
   it("toggles with x in either case", () => {
-    expect(selectionKey(key("x"), false)).toBe("toggle");
-    expect(selectionKey(key("X", { shiftKey: true }), false)).toBe("toggle");
-    expect(selectionKey(key("X"), false)).toBe("toggle");
+    expect(selectionKey(key("x"))).toBe("toggle");
+    expect(selectionKey(key("X", { shiftKey: true }))).toBe("toggle");
+    expect(selectionKey(key("X"))).toBe("toggle");
   });
 
-  it("toggles with Space only while something is selected", () => {
+  it("toggles with Space whether or not anything is selected, as a click does", () => {
     expect(selectionKey(key(" "), true)).toBe("toggle");
-    expect(selectionKey(key(" "), false)).toBeNull();
+    expect(selectionKey(key(" "), false)).toBe("toggle");
+    expect(selectionKey(key(" "))).toBe("toggle");
   });
 
   it("extends with Shift and a moving key", () => {
-    expect(selectionKey(key("ArrowDown", { shiftKey: true }), false)).toBe("extend");
-    expect(selectionKey(key("PageUp", { shiftKey: true }), false)).toBe("extend");
-    expect(selectionKey(key("End", { shiftKey: true }), true)).toBe("extend");
+    expect(selectionKey(key("ArrowDown", { shiftKey: true }))).toBe("extend");
+    expect(selectionKey(key("PageUp", { shiftKey: true }))).toBe("extend");
+    expect(selectionKey(key("End", { shiftKey: true }))).toBe("extend");
   });
 
   it("selects all with Ctrl+A or Cmd+A", () => {
-    expect(selectionKey(key("a", { ctrlKey: true }), false)).toBe("all");
-    expect(selectionKey(key("a", { metaKey: true }), false)).toBe("all");
+    expect(selectionKey(key("a", { ctrlKey: true }))).toBe("all");
+    expect(selectionKey(key("a", { metaKey: true }))).toBe("all");
   });
 
-  it("answers null with Alt and for keys that are not the selection's", () => {
-    expect(selectionKey(key("x", { altKey: true }), false)).toBeNull();
-    expect(selectionKey(key("Enter", { shiftKey: true }), false)).toBeNull();
-    expect(selectionKey(key("Enter"), true)).toBeNull();
-    expect(selectionKey(key("ArrowDown"), true)).toBeNull();
+  it("answers null with Alt and for keys that are not the selection's, Enter among them", () => {
+    expect(selectionKey(key("x", { altKey: true }))).toBeNull();
+    expect(selectionKey(key("Enter", { shiftKey: true }))).toBeNull();
+    expect(selectionKey(key("Enter"))).toBeNull();
+    expect(selectionKey(key("ArrowDown"))).toBeNull();
   });
 });

@@ -104,7 +104,7 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             await tiles(page).first().waitFor();
             const designed = await byDesign(ctx);
             // A photo is open.
-            await tiles(page).first().click();
+            await tiles(page).first().dblclick();
             await page.getByRole("dialog", { name: "Photo" }).waitFor();
             await quiet(page);
             const cookie = (await page.context().cookies()).map((one) => `${one.name}=${one.value}`).join("; ");

@@ -10,7 +10,6 @@ import {
   idleTracker,
   monthToShow,
   parsePlace,
-  dayStartAt,
   datesBetween,
   photoAt,
   photoToKeep,
@@ -36,8 +35,17 @@ const band = (key: string, top: number, ids: string[], heading = false): Band =>
   key,
   top,
   height: (heading ? 40 : 0) + 100,
-  headings: heading ? [{ key, label: key, x: 0, y: 40, width: 300, labelWidth: 0 }] : [],
+  heading: heading ? { key, label: key, x: 0, y: 40, width: 300, labelWidth: 0 } : null,
   cells: ids.map((id, index) => ({ id, x: index * 100, y: heading ? 40 : 0, width: 100, height: 97 })),
+});
+
+/** A band of the dated timeline: one row 100 px high of photos 97 high, each `[id, day]`, with no heading. */
+const dated = (key: string, top: number, photos: [string, string][]): Band => ({
+  key,
+  top,
+  height: 100,
+  heading: null,
+  cells: photos.map(([id, day], index) => ({ id, x: index * 100, y: 0, width: 100, height: 97, day })),
 });
 
 describe("which months are read", () => {
@@ -263,62 +271,51 @@ describe("the place in the address", () => {
 });
 
 describe("what is at the top of the window", () => {
-  // March: the 9th over two bands (its heading at 40), the 2nd from 240 (its heading at 280); February not read, from 380.
+  // March is one run of rows that its days share: the 9th, the 9th and the 8th from 0; the 8th and the 2nd from 100; the
+  // 2nd from 200. February is not read, from 300.
   const slots = slotsOf([
-    { month: "2024-03", height: 380, applied: true },
+    { month: "2024-03", height: 300, applied: true },
     { month: "2024-02", height: 1000, applied: false },
   ]);
   const bands = new Map([
-    ["2024-03", [band("2024-03-09/0", 0, ["a", "b"], true), band("2024-03-09/1", 140, ["c"]), band("2024-03-02/0", 240, ["d"], true)]],
+    [
+      "2024-03",
+      [
+        dated("2024-03/0", 0, [["a", "2024-03-09"], ["b", "2024-03-09"], ["c", "2024-03-08"]]),
+        dated("2024-03/1", 100, [["d", "2024-03-08"], ["e", "2024-03-02"]]),
+        dated("2024-03/2", 200, [["f", "2024-03-02"]]),
+      ],
+    ],
   ]);
   const rows = rowsOf(slots, (month) => bands.get(month));
+  const march = rowsOf(slotsOf([{ month: "2024-03", height: 300, applied: true }]), (month) => bands.get(month));
 
-  it("finds where the day whose photos are at the line begins, from its heading until the next day's", () => {
-    expect(dayStartAt(rows, 39)).toBeNull();
-    expect(dayStartAt(rows, 40)).toBe(0);
-    // On the day's second band, and in the space above the next day's heading: still the 9th.
-    expect(dayStartAt(rows, 200)).toBe(0);
-    expect(dayStartAt(rows, 279)).toBe(0);
-    expect(dayStartAt(rows, 280)).toBe(2);
-    // February is not read.
-    expect(dayStartAt(rows, 380)).toBeNull();
-    expect(dayStartAt(rows, 5000)).toBeNull();
-  });
-
-  it("names the newest day at the top and the oldest at the bottom, a month where it is not read", () => {
-    // The top in the space above the 9th's heading is the 9th, whose photos are just below.
-    expect(datesBetween(rows, 0, 200)).toEqual({ newest: "2024-03-09", oldest: "2024-03-09" });
-    expect(datesBetween(rows, 100, 300)).toEqual({ newest: "2024-03-09", oldest: "2024-03-02" });
-    // The bottom in the space above the 2nd's heading: the 9th's photos are the last seen.
-    expect(datesBetween(rows, 100, 270)).toEqual({ newest: "2024-03-09", oldest: "2024-03-09" });
-    expect(datesBetween(rows, 300, 900)).toEqual({ newest: "2024-03-02", oldest: "2024-02" });
-    expect(datesBetween(rows, 400, 900)).toEqual({ newest: "2024-02", oldest: "2024-02" });
-    expect(datesBetween([], 0, 900)).toBeNull();
-    // A list shorter than the window ends with its last day.
-    const march = rowsOf(slotsOf([{ month: "2024-03", height: 380, applied: true }]), (month) => bands.get(month));
-    expect(datesBetween(march, 0, 5000)).toEqual({ newest: "2024-03-09", oldest: "2024-03-02" });
-  });
-
-  it("is a day where its month is laid out, and the month where it is not", () => {
-    expect(dateAt(rows, 0)).toBe("2024-03");
-    expect(dateAt(rows, 200)).toBe("2024-03-09");
-    expect(dateAt(rows, 300)).toBe("2024-03-02");
+  it("is the day of the first photo of the row at the line, and the month where the month is not read", () => {
+    expect(dateAt(rows, 0)).toBe("2024-03-09");
+    expect(dateAt(rows, 96)).toBe("2024-03-09");
+    // In the gap under the first row its photos are above the line: the next row's first is the newest seen.
+    expect(dateAt(rows, 98)).toBe("2024-03-08");
+    expect(dateAt(rows, 150)).toBe("2024-03-08");
+    expect(dateAt(rows, 250)).toBe("2024-03-02");
     expect(dateAt(rows, 400)).toBe("2024-02");
-    // Past the end, the last month; nothing in an empty list.
+    // Past the end, the last row's: its month, or its first photo's day; nothing in an empty list.
     expect(dateAt(rows, 5000)).toBe("2024-02");
+    expect(dateAt(march, 5000)).toBe("2024-03-02");
     expect(dateAt([], 0)).toBeNull();
   });
 
-  it("names the newest of short days sharing a row at the top, and the oldest at the bottom", () => {
-    // The 9th and the 8th share the first row of March, one row each; the 7th from 140.
-    const shared = band("2024-03-09/0", 0, ["a", "b"], true);
-    shared.headings.push({ key: "2024-03-08/0", label: "8", x: 400, y: 40, width: 100, labelWidth: 0 });
-    const days = new Map([["2024-03", [shared, band("2024-03-07/0", 140, ["c"], true)]]]);
-    const both = rowsOf(slotsOf([{ month: "2024-03", height: 280, applied: true }]), (month) => days.get(month));
-    expect(dayStartAt(both, 60)).toBe(0);
-    expect(dateAt(both, 60)).toBe("2024-03-09");
-    expect(dateAt(both, 200)).toBe("2024-03-07");
-    expect(datesBetween(both, 60, 120)).toEqual({ newest: "2024-03-09", oldest: "2024-03-08" });
+  it("names the newest day at the top and the oldest at the bottom: the first photo of the row at the top, the last of the row at the bottom", () => {
+    // The 9th and the 8th share the first row: seen to its bottom, both are named.
+    expect(datesBetween(rows, 0, 50)).toEqual({ newest: "2024-03-09", oldest: "2024-03-08" });
+    expect(datesBetween(rows, 50, 150)).toEqual({ newest: "2024-03-09", oldest: "2024-03-02" });
+    expect(datesBetween(rows, 98, 199)).toEqual({ newest: "2024-03-08", oldest: "2024-03-02" });
+    // A row that starts at the bottom is not seen.
+    expect(datesBetween(rows, 0, 100)).toEqual({ newest: "2024-03-09", oldest: "2024-03-08" });
+    expect(datesBetween(rows, 150, 900)).toEqual({ newest: "2024-03-08", oldest: "2024-02" });
+    expect(datesBetween(rows, 400, 900)).toEqual({ newest: "2024-02", oldest: "2024-02" });
+    expect(datesBetween([], 0, 900)).toBeNull();
+    // A list shorter than the window ends with its last photo.
+    expect(datesBetween(march, 0, 5000)).toEqual({ newest: "2024-03-09", oldest: "2024-03-02" });
   });
 });
 

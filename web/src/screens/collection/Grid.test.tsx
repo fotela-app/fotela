@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../../api/queries";
 import { t } from "../../i18n";
 import { selection } from "../../organise/selection";
+import { doubleClick, mouseClick } from "../timeline/clicks.test-utils";
 import { BAR } from "../timeline/place";
 import { Grid } from "./Grid";
 
@@ -42,6 +43,7 @@ function start(writer: boolean) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return router;
 }
 
 beforeEach(() => {
@@ -140,11 +142,43 @@ describe("the collection grid", () => {
     expect(calls.some((call) => call.includes("/assets/ids?favorite=1"))).toBe(true);
   });
 
-  it("gives a reader no checks", async () => {
+  it("gives a reader no checks, and a click of the mouse opens the collection's viewer", async () => {
     pages = { "": { items: [entry("a", "2024-05-02T10:00:00")], more: false } };
-    start(false);
+    const router = start(false);
     await waitFor(() => expect(tiles()).toEqual(["a"]));
     expect(within(document.body).queryAllByRole("button", { pressed: false })).toHaveLength(0);
+    mouseClick(document.querySelector<HTMLElement>("[data-asset='a']")!);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/favorites/family/a"));
+  });
+
+  it("picks a photo with a click of the mouse and opens the collection's viewer with a double-click, the selection as it was", async () => {
+    pages = { "": { items: [entry("a", "2024-05-02T10:00:00"), entry("b", "2024-05-01T10:00:00")], more: false } };
+    const router = start(true);
+    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
+    const tile = (id: string) => document.querySelector<HTMLElement>(`[data-asset='${id}']`)!;
+    expect(mouseClick(tile("a"))).toBe(false);
+    expect(selection.ids()).toEqual(["a"]);
+    doubleClick(tile("b"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/favorites/family/b"));
+    expect(selection.ids()).toEqual(["a"]);
+  });
+
+  it("takes a photo moved to the trash with its tile's menu out of the collection at once: one asset.trash for that one id", async () => {
+    pages = { "": { items: [entry("a", "2024-05-02T10:00:00"), entry("b", "2024-05-01T10:00:00")], more: false } };
+    const posts: { op: string; args: Record<string, unknown> }[] = [];
+    const ok = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (path, init) => {
+      if (init?.method !== "POST") return ok(path);
+      posts.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ seq: 1, op_id: "o", duplicate: false }));
+    });
+    start(true);
+    await waitFor(() => expect(tiles()).toEqual(["a", "b"]));
+    fireEvent.pointerMove(document.querySelector<HTMLElement>("[data-asset='b']")!.parentElement!, { pointerType: "mouse" });
+    fireEvent.click(screen.getByRole("button", { name: /^More actions for / }));
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Move to trash" }));
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    expect(posts).toMatchObject([{ op: "asset.trash", args: { assets: ["b"] } }]);
   });
 
   it("says what an empty collection says", async () => {

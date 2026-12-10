@@ -12,6 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient, listenForFocus } from "../../api/queries";
 import { formatMoment, t } from "../../i18n";
 import { selection } from "../../organise/selection";
+import { useEscapeClears } from "../../organise/SelectionBar";
+import { doubleClick, mouseClick, tap } from "./clicks.test-utils";
 import { BAR } from "./place";
 import { Undated } from "./Undated";
 
@@ -56,12 +58,24 @@ function serve() {
 const timelineCalls = () => calls.filter((call) => call.includes("/timeline"));
 
 let client: QueryClient;
-function start(at = "/no-date/family", scrollRestoration = false) {
+// The page frame's Escape, which clears the selection.
+function EscapeClears() {
+  useEscapeClears();
+  return null;
+}
+
+/** `frame`: the page frame's Escape beside the grid. */
+function start(at = "/no-date/family", scrollRestoration = false, frame = false) {
   const root = createRootRoute({ component: Outlet });
   const noDate = createRoute({
     getParentRoute: () => root,
     path: "/no-date/$slug",
-    component: () => <Undated slug="family" />,
+    component: () => (
+      <>
+        {frame ? <EscapeClears /> : null}
+        <Undated slug="family" />
+      </>
+    ),
   });
   const asset = createRoute({ getParentRoute: () => noDate, path: "$assetId", component: () => <p>the viewer</p> });
   const router = createRouter({
@@ -649,77 +663,123 @@ describe("the undated timeline", () => {
       expect(selection.count()).toBe(0);
     });
 
-    it("selects another tile instead of opening the viewer while something is selected", async () => {
+    it("picks a tile with a click of the mouse, and a second click puts it back, without opening the viewer", async () => {
       asWriter();
       three();
       const router = start();
       await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
-      fireEvent.click(check("a.jpg"));
-      expect(fireEvent.click(screen.getByRole("link", { name: "JPEG, b.jpg" }))).toBe(false);
-      expect(selection.ids()).toEqual(["a", "b"]);
+      expect(mouseClick(link("b"))).toBe(false);
+      expect(selection.ids()).toEqual(["b"]);
+      expect(check("b.jpg").getAttribute("aria-pressed")).toBe("true");
+      expect(mouseClick(link("c"))).toBe(false);
+      expect(selection.ids()).toEqual(["b", "c"]);
+      // Later, not a double-click: a click on its own again.
+      expect(mouseClick(link("b"))).toBe(false);
+      expect(selection.ids()).toEqual(["c"]);
       await settle();
       expect(router.state.location.pathname).toBe("/no-date/family");
     });
 
-    it("selects the range between the anchor and a Shift-click", async () => {
+    it("opens the viewer with a double-click and leaves the selection, its anchor too, as it was before the first click", async () => {
       asWriter();
       three();
       const router = start();
       await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
-      fireEvent.click(check("a.jpg"));
-      expect(fireEvent.click(screen.getByRole("link", { name: "JPEG, c.jpg" }), { shiftKey: true })).toBe(false);
+      mouseClick(link("a"));
+      expect(doubleClick(link("b"))).toBe(false);
+      await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/b"));
+      expect(selection.ids()).toEqual(["a"]);
+      expect(selection.anchor()).toBe("a");
+    });
+
+    it("opens a picked tile with a double-click and keeps it picked", async () => {
+      asWriter();
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      mouseClick(link("b"));
+      mouseClick(link("a"));
+      doubleClick(link("b"));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/b"));
+      expect(selection.ids().sort()).toEqual(["a", "b"]);
+      expect(selection.anchor()).toBe("a");
+    });
+
+    it("selects the range between the anchor and a Shift-click, and a Shift double-click does not open the viewer", async () => {
+      asWriter();
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      mouseClick(link("a"));
+      expect(mouseClick(link("c"), { shiftKey: true })).toBe(false);
       expect(selection.ids()).toEqual(["a", "b", "c"]);
       expect(selection.anchor()).toBe("a");
+      // The second click of the pair: the browser would open a window with Shift, and the range stays.
+      expect(mouseClick(link("c"), { shiftKey: true }, 2)).toBe(false);
+      expect(selection.ids()).toEqual(["a", "b", "c"]);
       await settle();
       expect(router.state.location.pathname).toBe("/no-date/family");
     });
 
-    it("leaves a Ctrl-click or Cmd-click on a tile to the browser while something is selected", async () => {
+    it("leaves a Ctrl-click or Cmd-click on a tile to the browser, selected or not", async () => {
       asWriter();
       three();
       start();
       await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
-      fireEvent.click(check("a.jpg"));
       // The router does not open a new tab itself: it lets the browser do it, and so does the tile.
-      expect(fireEvent.click(link("b"), { ctrlKey: true })).toBe(true);
-      expect(fireEvent.click(link("c"), { metaKey: true })).toBe(true);
+      expect(mouseClick(link("b"), { metaKey: true })).toBe(true);
+      expect(selection.count()).toBe(0);
+      mouseClick(link("a"));
+      expect(mouseClick(link("b"), { ctrlKey: true })).toBe(true);
+      expect(mouseClick(link("c"), { metaKey: true })).toBe(true);
       expect(selection.ids()).toEqual(["a"]);
     });
 
-    it("toggles the focused tile with x, and with Space only while something is selected", async () => {
+    it("toggles the focused tile with x and with Space, whether or not anything is selected", async () => {
       asWriter();
       three();
-      start();
+      const router = start();
       await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
       link("b").focus();
-      fireEvent.keyDown(link("b"), { key: "x" });
+      fireEvent.keyDown(link("b"), { key: " " });
       expect(selection.ids()).toEqual(["b"]);
+      fireEvent.keyDown(link("b"), { key: "x" });
+      expect(selection.count()).toBe(0);
+      fireEvent.keyDown(link("b"), { key: "x" });
       fireEvent.keyDown(link("b"), { key: " " });
       expect(selection.count()).toBe(0);
+      await settle();
+      expect(router.state.location.pathname).toBe("/no-date/family");
     });
 
-    it("opens the viewer with Space when nothing is selected", async () => {
+    it("opens the viewer with Enter, whatever is selected, and keeps the selection", async () => {
       asWriter();
       three();
       const router = start();
       await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
-      link("b").focus();
-      fireEvent.keyDown(link("b"), { key: " " });
-      await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/b"));
-      expect(selection.count()).toBe(0);
-    });
-
-    it("opens the viewer with Enter while something is selected, and leaves the tile unmarked so that the next click picks", async () => {
-      asWriter();
-      three();
-      const router = start();
-      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
-      fireEvent.click(check("a.jpg"));
+      mouseClick(link("a"));
       link("b").focus();
       fireEvent.keyDown(link("b"), { key: "Enter" });
       await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/b"));
       expect(selection.ids()).toEqual(["a"]);
-      expect(link("b").dataset["open"]).toBeUndefined();
+    });
+
+    it("opens the viewer with a tap while nothing is selected, and picks with a tap while something is", async () => {
+      asWriter();
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      fireEvent.click(check("a.jpg"));
+      expect(tap(link("b"))).toBe(false);
+      expect(selection.ids()).toEqual(["a", "b"]);
+      tap(link("a"));
+      tap(link("b"));
+      expect(selection.count()).toBe(0);
+      await settle();
+      expect(router.state.location.pathname).toBe("/no-date/family");
+      tap(link("c"));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/c"));
+      expect(selection.count()).toBe(0);
     });
 
     it("focuses the tile again when the viewer closes", async () => {
@@ -780,10 +840,43 @@ describe("the undated timeline", () => {
       fireEvent.pointerDown(link("b"), { pointerType: "touch", clientX: 10, clientY: 10 });
       await waitFor(() => expect(selection.ids()).toEqual(["b"]), { timeout: 1500 });
       fireEvent.pointerUp(link("b"), { pointerType: "touch" });
-      expect(fireEvent.click(link("b"))).toBe(false);
+      expect(fireEvent.click(link("b"), { detail: 1 })).toBe(false);
       await settle();
       expect(router.state.location.pathname).toBe("/no-date/family");
       expect(selection.ids()).toEqual(["b"]);
+    });
+
+    it("does not let the click that ends a long press on a photo toggle its check, which takes taps once anything is selected", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      fireEvent.pointerDown(link("b"), { pointerType: "touch", clientX: 10, clientY: 10 });
+      await waitFor(() => expect(selection.ids()).toEqual(["b"]), { timeout: 1500 });
+      fireEvent.pointerUp(link("b"), { pointerType: "touch" });
+      // The finger was on the check's corner: where the click lands once the check takes taps.
+      fireEvent.click(within(link("b").parentElement!).getByRole("button", { name: /^Select / }), { detail: 1 });
+      expect(selection.ids()).toEqual(["b"]);
+      // A tap that begins on the check is its own.
+      tap(within(link("b").parentElement!).getByRole("button", { name: /^Select / }));
+      expect(selection.ids()).toEqual([]);
+    });
+
+    it("does nothing with a click whose press began on another photo, as when the page moves under a long press", async () => {
+      asWriter();
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      fireEvent.pointerDown(link("b"), { pointerType: "touch", clientX: 10, clientY: 10 });
+      await waitFor(() => expect(selection.ids()).toEqual(["b"]), { timeout: 1500 });
+      fireEvent.pointerUp(link("b"), { pointerType: "touch" });
+      expect(fireEvent.click(link("a"), { detail: 1 })).toBe(false);
+      await settle();
+      expect(selection.ids()).toEqual(["b"]);
+      expect(router.state.location.pathname).toBe("/no-date/family");
+      // The next tap on it is its own.
+      tap(link("a"));
+      expect(selection.ids().sort()).toEqual(["a", "b"]);
     });
 
     it("does not select when the finger moves more than 10 px before the long press", async () => {
@@ -816,7 +909,7 @@ describe("the undated timeline", () => {
       expect(calls.some((call) => call.includes("/assets/ids?undated=1"))).toBe(true);
     });
 
-    it("gives a reader no check, and a click opens the viewer", async () => {
+    it("gives a reader no check, and a click of the mouse opens the viewer", async () => {
       selection.setScope({ key: "no-date:family", slug: "family", writer: false });
       three();
       const router = start();
@@ -825,8 +918,9 @@ describe("the undated timeline", () => {
       link("a").focus();
       fireEvent.keyDown(link("a"), { key: "x" });
       expect(selection.count()).toBe(0);
-      fireEvent.click(screen.getByRole("link", { name: "JPEG, a.jpg" }));
+      mouseClick(screen.getByRole("link", { name: "JPEG, a.jpg" }));
       await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/a"));
+      expect(selection.count()).toBe(0);
     });
 
     it("marks a favourite with a heart and says so in the tile's name", async () => {
@@ -835,6 +929,261 @@ describe("the undated timeline", () => {
       await waitFor(() => expect(tiles()).toEqual(["a"]));
       const tile = screen.getByRole("link", { name: "JPEG, a.jpg, favourite" });
       expect(within(tile).getByRole("img", { name: "Favourite" })).toBeTruthy();
+    });
+  });
+
+  describe("the heart and the menu of a tile", () => {
+    const asWriter = () => selection.setScope({ key: "no-date:family", slug: "family", writer: true });
+    const three = () => {
+      pages = {
+        "": {
+          body: { items: [entry({ id: "a", name: "a.jpg" }), entry({ id: "b", name: "b.jpg" }), entry({ id: "c", name: "c.jpg" })], more: false },
+        },
+      };
+    };
+    const link = (id: string) => document.querySelector<HTMLElement>(`[data-asset=${id}]`)!;
+    /** The mouse moved over a tile. */
+    const hover = (id: string) => fireEvent.pointerMove(link(id).parentElement!, { pointerType: "mouse" });
+    /** The `···` of a tile; of the one the mouse is over, unless `id` says which. */
+    const more = (id?: string) => (id === undefined ? screen : within(link(id).parentElement!)).getByRole("button", { name: /^More actions for / });
+    const items = () => within(screen.getByRole("menu")).getAllByRole("menuitem");
+    const item = (name: string) => within(screen.getByRole("menu")).getByRole("menuitem", { name });
+    let posts: { path: string; body: { op: string; args: Record<string, unknown> } }[] = [];
+    /** The server takes operations too, and answers each as recorded. */
+    const takeOps = () => {
+      posts = [];
+      const ok = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (path, init) => {
+        if (init?.method === "POST") {
+          posts.push({ path: String(path), body: JSON.parse(String(init.body)) });
+          return new Response(JSON.stringify({ seq: posts.length, op_id: "o", duplicate: false }));
+        }
+        return ok(path);
+      });
+    };
+
+    it("shows a writer the heart and More actions while the mouse is over the tile, beside its link, and takes them away after", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      expect(screen.queryByRole("button", { name: /^More actions for / })).toBeNull();
+      hover("b");
+      expect(screen.getByRole("button", { name: /^Favourite / }).getAttribute("aria-pressed")).toBe("false");
+      expect(more().closest("[data-asset]")).toBeNull();
+      expect(more().tabIndex).toBe(-1);
+      fireEvent.pointerLeave(link("b").parentElement!, { pointerType: "mouse" });
+      expect(screen.queryByRole("button", { name: /^More actions for / })).toBeNull();
+      // A finger over a tile is no hover.
+      fireEvent.pointerMove(link("c").parentElement!, { pointerType: "touch" });
+      expect(screen.queryByRole("button", { name: /^More actions for / })).toBeNull();
+    });
+
+    it("gives no tools to the photos that scroll past under a mouse held still, and gives them to the one where the scroll comes to rest", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      // What the browser sends as the photos pass under a pointer that does not move: each is entered, not moved over.
+      const enter = (id: string) => {
+        fireEvent.pointerOver(link(id), { pointerType: "mouse" });
+        fireEvent.pointerEnter(link(id).parentElement!, { pointerType: "mouse" });
+      };
+      enter("a");
+      expect(screen.queryByRole("button", { name: /^More actions for / })).toBeNull();
+      fireEvent.pointerLeave(link("a").parentElement!, { pointerType: "mouse" });
+      enter("b");
+      await waitFor(() => expect(more("b")).toBeTruthy());
+      expect(within(link("a").parentElement!).queryByRole("button", { name: /^More actions for / })).toBeNull();
+    });
+
+    it("brings the tools at once when the mouse moves over a photo", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      hover("c");
+      expect(more("c")).toBeTruthy();
+    });
+
+    it("names the heart and the menu after their photo, so that they are never taken for the selection's Favourite", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      mouseClick(link("a"));
+      hover("b");
+      // One button is called Favourite: the toolbar's, which acts on what is selected.
+      expect(screen.getAllByRole("button", { name: "Favourite" })).toHaveLength(1);
+      expect(within(link("b").parentElement!).getByRole("button", { name: /^Favourite .*b\.jpg/ })).toBeTruthy();
+      fireEvent.click(more("b"));
+      expect(screen.getByRole("menu", { name: /^More actions for .*b\.jpg/ })).toBeTruthy();
+    });
+
+    it("gives a reader no heart and no menu, under the mouse or from the keys", async () => {
+      selection.setScope({ key: "no-date:family", slug: "family", writer: false });
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      fireEvent.pointerMove(link("b"), { pointerType: "mouse" });
+      act(() => link("b").focus());
+      fireEvent.keyDown(link("b"), { key: "F10", shiftKey: true });
+      expect(screen.queryByRole("button", { name: /^More actions for / })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Favourite / })).toBeNull();
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    it("favourites the photo with the heart: one favorite.set for that one id, without picking or opening it", async () => {
+      asWriter();
+      three();
+      takeOps();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      hover("b");
+      fireEvent.click(screen.getByRole("button", { name: /^Favourite / }));
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]!.path).toBe("/api/v1/libraries/family/ops");
+      expect(posts[0]!.body).toMatchObject({ op: "favorite.set", args: { assets: ["b"], value: true } });
+      expect(selection.count()).toBe(0);
+      expect(router.state.location.pathname).toBe("/no-date/family");
+    });
+
+    it("opens a menu of Open, Favourite, Download and Move to trash whose items the arrows move between, and Escape closes it, back on the tile, the selection kept", async () => {
+      asWriter();
+      three();
+      start("/no-date/family", false, true);
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      mouseClick(link("a"));
+      hover("b");
+      fireEvent.click(more());
+      expect(more().getAttribute("aria-expanded")).toBe("true");
+      expect(items().map((one) => one.textContent)).toEqual(["Open", "Favourite", "Download the original", "Move to trash"]);
+      expect(document.activeElement).toBe(items()[0]);
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(items()[1]);
+      fireEvent.keyDown(document.activeElement!, { key: "End" });
+      expect(document.activeElement).toBe(items()[3]);
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(items()[0]);
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(items()[3]);
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(link("b"));
+      // The frame takes Escape to clear the selection: not this one.
+      expect(selection.ids()).toEqual(["a"]);
+    });
+
+    it("opens the menu with Shift+F10 or the menu key on the focused tile", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      act(() => link("b").focus());
+      fireEvent.keyDown(link("b"), { key: "F10", shiftKey: true });
+      expect(document.activeElement).toBe(items()[0]);
+      fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(link("b"));
+      fireEvent.keyDown(link("b"), { key: "ContextMenu" });
+      expect(screen.getByRole("menu")).toBeTruthy();
+    });
+
+    it("closes the menu when the page scrolls or the mouse presses elsewhere", async () => {
+      asWriter();
+      three();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      hover("b");
+      fireEvent.click(more());
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+      });
+      expect(screen.queryByRole("menu")).toBeNull();
+      fireEvent.click(more());
+      fireEvent.pointerDown(link("c"), { pointerType: "mouse" });
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    it("opens the viewer with Open, and keeps the selection", async () => {
+      asWriter();
+      three();
+      const router = start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      mouseClick(link("a"));
+      hover("b");
+      fireEvent.click(more());
+      fireEvent.click(item("Open"));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/no-date/family/b"));
+      expect(selection.ids()).toEqual(["a"]);
+    });
+
+    it("favourites with the menu's Favourite: one favorite.set for that one id", async () => {
+      asWriter();
+      three();
+      takeOps();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      hover("c");
+      fireEvent.click(more());
+      fireEvent.click(item("Favourite"));
+      expect(screen.queryByRole("menu")).toBeNull();
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]!.body).toMatchObject({ op: "favorite.set", args: { assets: ["c"], value: true } });
+    });
+
+    it("offers the original to download, and a JPEG copy of a HEIC photo", async () => {
+      asWriter();
+      pages = {
+        "": { body: { items: [entry({ id: "a", name: "a.jpg" }), entry({ id: "h", name: "h.heic", mime: "image/heic" })], more: false } },
+      };
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "h"]));
+      hover("a");
+      fireEvent.click(more());
+      expect(item("Download the original").getAttribute("href")).toBe("/o/a");
+      expect(item("Download the original").getAttribute("download")).toBe("a.jpg");
+      expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: /JPEG/ })).toBeNull();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      hover("h");
+      fireEvent.click(more("h"));
+      expect(item("Download a JPEG copy").getAttribute("href")).toBe("/api/v1/assets/h/jpeg");
+    });
+
+    it("moves the photo to the trash with the menu: one asset.trash for that one id, and the tile leaves the grid and the selection", async () => {
+      asWriter();
+      three();
+      takeOps();
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      mouseClick(link("b"));
+      mouseClick(link("c"));
+      hover("b");
+      fireEvent.click(more());
+      fireEvent.click(item("Move to trash"));
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]!.path).toBe("/api/v1/libraries/family/ops");
+      expect(posts[0]!.body).toMatchObject({ op: "asset.trash", args: { assets: ["b"] } });
+      await waitFor(() => expect(tiles()).toEqual(["a", "c"]));
+      expect(selection.ids()).toEqual(["c"]);
+    });
+
+    it("says why an action failed, and keeps saying it after the mouse leaves the tile, until it is dismissed", async () => {
+      asWriter();
+      three();
+      const ok = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (path, init) =>
+        init?.method === "POST" ? new Response(JSON.stringify({ error: "That photo is not in the library." }), { status: 409 }) : ok(path),
+      );
+      start();
+      await waitFor(() => expect(tiles()).toEqual(["a", "b", "c"]));
+      hover("b");
+      fireEvent.click(screen.getByRole("button", { name: /^Favourite / }));
+      expect(await screen.findByRole("alert")).toBeTruthy();
+      fireEvent.pointerLeave(link("b").parentElement!, { pointerType: "mouse" });
+      expect(screen.getByRole("alert").textContent).toContain("That photo is not in the library.");
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     });
   });
 });

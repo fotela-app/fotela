@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../../api/queries";
 import { formatDates, formatDayHeading, t } from "../../i18n";
 import { selection } from "../../organise/selection";
+import { doubleClick, mouseClick } from "./clicks.test-utils";
 import { Dated } from "./Dated";
 import { BAR, parsePlace } from "./place";
 
@@ -119,8 +120,21 @@ const checkOf = (id: string) => document.querySelector<HTMLElement>(`[data-asset
 
 describe("selecting in the dated timeline", () => {
   const asWriter = () => selection.setScope({ key: "photos:family", slug: "family", writer: true });
+  const tile = (id: string) => document.querySelector<HTMLElement>(`[data-asset="${id}"]`)!;
 
-  it("selects every photo of a day with the check of its heading, focusing the day's first photo, and clears them when it is pressed again", async () => {
+  it("picks a photo with a click of the mouse and opens one with a double-click, leaving the selection as it was", async () => {
+    asWriter();
+    const router = start();
+    await waitFor(() => expect(tiles()).toHaveLength(12));
+    expect(mouseClick(tile("m202412n0"))).toBe(false);
+    expect(selection.ids()).toEqual(["m202412n0"]);
+    doubleClick(tile("m202412n1"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/photos/family/m202412n1"));
+    expect(selection.ids()).toEqual(["m202412n0"]);
+    expect(selection.anchor()).toBe("m202412n0");
+  });
+
+  it("gives every tile its check at the top left, shown under the pointer, the first photo of a day too", async () => {
     months = [{ month: "2024-12", count: 3 }];
     items = {
       "2024-12": [
@@ -132,19 +146,18 @@ describe("selecting in the dated timeline", () => {
     asWriter();
     start();
     await waitFor(() => expect(tiles()).toEqual(["a0", "a1", "b0"]));
-    const day = screen.getByRole("button", { name: `Select ${formatDayHeading("2024-12-02T10:00:00", true)}` });
-    expect(day.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(day);
-    expect(selection.ids().sort()).toEqual(["a0", "a1"]);
-    // The keys answer the day's first photo, not the check.
-    expect(document.activeElement?.getAttribute("data-asset")).toBe("a0");
-    const pressed = screen.getByRole("button", { name: `Clear ${formatDayHeading("2024-12-02T10:00:00", true)}` });
-    expect(pressed.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(pressed);
-    expect(selection.count()).toBe(0);
+    for (const id of ["a0", "a1", "b0"]) {
+      const check = tile(id).parentElement!.querySelector<HTMLElement>("button[aria-pressed]")!;
+      expect(check.className).toContain("top-0");
+      expect(check.firstElementChild!.className).toContain("group-hover:opacity-100");
+    }
+    const check = tile("b0").parentElement!.querySelector<HTMLElement>("button[aria-pressed]")!;
+    fireEvent.click(check);
+    expect(selection.ids()).toEqual(["b0"]);
+    await waitFor(() => expect(check.firstElementChild!.className).toContain("bg-accent"));
   });
 
-  it("gives a reader no check, on a tile or on a day", async () => {
+  it("gives a reader no check on a tile", async () => {
     selection.setScope({ key: "photos:family", slug: "family", writer: false });
     start();
     await waitFor(() => expect(tiles()).toHaveLength(12));
@@ -275,10 +288,59 @@ describe("selecting in the dated timeline", () => {
   });
 });
 
+describe("the days of a month", () => {
+  beforeEach(() => {
+    months = [{ month: "2024-12", count: 3 }];
+    items = {
+      "2024-12": [
+        entry({ id: "a0", captured: "2024-12-02T10:00:00" }),
+        entry({ id: "a1", captured: "2024-12-02T09:00:00" }),
+        entry({ id: "b0", captured: "2024-12-01T09:00:00" }),
+      ],
+    };
+  });
+  const box = (id: string) => {
+    const style = document.querySelector<HTMLElement>(`[data-asset="${id}"]`)!.style;
+    return { left: parseFloat(style.left), top: parseFloat(style.top), width: parseFloat(style.width) };
+  };
+
+  it("share its rows, one day's photos 4 px after the other's, with no heading drawn over or between them", async () => {
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a0", "a1", "b0"]));
+    const [a0, a1, b0] = [box("a0"), box("a1"), box("b0")];
+    expect([a0.top, a1.top, b0.top]).toEqual([0, 0, 0]);
+    expect(a1.left).toBe(a0.left + a0.width + 4);
+    expect(b0.left).toBe(a1.left + a1.width + 4);
+    // Each band is one row of photos and the gap under it: nothing else takes room.
+    const band = document.querySelector<HTMLElement>("[data-asset]")!.closest<HTMLElement>("[style*=translateY]")!;
+    expect(band.style.height).toBe("164px");
+    for (const heading of screen.getAllByRole("heading", { level: 2 })) expect(heading.className).toContain("sr-only");
+  });
+
+  it("are named for a screen reader by a heading just before each day's first photo, the year on the month's first", async () => {
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a0", "a1", "b0"]));
+    const band = document.querySelector<HTMLElement>("[data-asset]")!.closest<HTMLElement>("[style*=translateY]")!;
+    const read = Array.from(band.querySelectorAll<HTMLElement>("h2, [data-asset]")).map((one) =>
+      one.tagName === "H2" ? `h2 ${one.textContent} ${one.querySelector("time")?.getAttribute("datetime")}` : one.dataset["asset"],
+    );
+    expect(read).toEqual([
+      `h2 ${formatDayHeading("2024-12-02T10:00:00", true)} 2024-12-02`,
+      "a0",
+      "a1",
+      `h2 ${formatDayHeading("2024-12-01T09:00:00", false)} 2024-12-01`,
+      "b0",
+    ]);
+    // Each where its photo is, for a screen reader that shows what it reads.
+    const second = screen.getAllByRole("heading", { level: 2 })[1]!;
+    expect([parseFloat(second.style.left), parseFloat(second.style.top)]).toEqual([box("b0").left, box("b0").top]);
+  });
+});
+
 describe("the dates in view, above the photos", () => {
-  // Three months of four photos on their 1st, at 1000 px: one band each, 175 px high (12 above the heading's row,
-  // 160 of photos, 3 below), December from 0, November from 175, October from 350; each heading 12 px into its band.
-  // The window is 200 px high; the photos are seen from the line under the bar (BAR: happy-dom gives the toolbar no height).
+  // Three months of four photos on their 1st, at 1000 px: one band each, 164 px high (160 of photos, 4 below), December
+  // from 0, November from 164, October from 328. The window is 200 px high; the photos are seen from the line under the
+  // bar (BAR: happy-dom gives the toolbar no height).
   const range = () => document.querySelector<HTMLElement>("[data-range]");
   beforeEach(() => {
     Object.defineProperty(window, "innerHeight", { value: 200, configurable: true });
@@ -287,17 +349,17 @@ describe("the dates in view, above the photos", () => {
   it("names the newest day at the top of the window and the oldest at its bottom, and follows the page as it scrolls", async () => {
     start();
     await waitFor(() => expect(tiles()).toHaveLength(12));
-    // At the top: December's photos at the line, November's heading (187) above the bottom (200).
+    // At the top: December's photos at the line, November's from 164, above the bottom (200).
     await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-11-01", "2024-12-01")));
-    // From 140: the line at 196 and the bottom at 340, both in November.
-    act(() => moveTo(140));
+    // From 120: the line at 176, past December's photos, and the bottom at 320, both in November.
+    act(() => moveTo(120));
     await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-11-01", "2024-11-01")));
-    // From 200: the bottom at 400 is past October's heading (362).
+    // From 200: the bottom at 400 is past October's start (328).
     act(() => moveTo(200));
     await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-10-01", "2024-11-01")));
   });
 
-  it("is not a heading, nor read again when it changes: the days' own headings are the structure", async () => {
+  it("is not a heading, nor read again when it changes: the days' own headings, drawn nowhere, are the structure", async () => {
     start();
     await waitFor(() => expect(tiles()).toHaveLength(12));
     expect(range()!.tagName).toBe("P");

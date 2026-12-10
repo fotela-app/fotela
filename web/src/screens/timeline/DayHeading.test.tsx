@@ -39,6 +39,12 @@ describe("a day's heading over the photos", () => {
     expect([hidden("a"), hidden("b")]).toEqual([true, true]);
   });
 
+  it("holds its text and no control", () => {
+    grid();
+    const day = screen.getByRole("heading", { name: "a" });
+    expect(day.querySelectorAll("button, input, a, [tabindex]").length).toBe(0);
+  });
+
   it("is shown while a photo of its day holds the focus", () => {
     grid();
     fireEvent.focusIn(screen.getByText("a1"));

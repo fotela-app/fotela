@@ -71,7 +71,7 @@ async function everyScreen(page: RecordingPage, origin: string, each: (screen: s
   await page.goto(`${origin}/`);
   await waitForAccount(page, "Anna");
   await next("the timeline", async () => {}, () => tile.waitFor());
-  await next("the viewer", () => tile.click(), () => page.getByRole("dialog", { name: viewerWords.photo }).waitFor());
+  await next("the viewer", () => tile.dblclick(), () => page.getByRole("dialog", { name: viewerWords.photo }).waitFor());
   await next(
     "the details",
     () => page.getByRole("dialog", { name: viewerWords.photo }).getByRole("button", { name: viewerWords.details }).click(),
@@ -366,7 +366,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
             const ids = (await timelineOf(client(server.url), SLUG, false)).map((one) => one.id);
             const page = await pageOf(browser, server.url, "the viewer's keys");
             await page.goto(`${server.url}/photos/${SLUG}`);
-            await page.locator(`[data-asset="${ids[0]}"]`).click();
+            await page.locator(`[data-asset="${ids[0]}"]`).dblclick();
             const dialog = page.getByRole("dialog", { name: viewerWords.photo });
             await dialog.waitFor();
             const at = () => new URL(page.url()).pathname;
@@ -424,7 +424,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
             const dialog = page.getByRole("dialog", { name: viewerWords.photo });
             for (const [how, steps] of [["at once", 0], ["after stepping 30 photos on", 30]] as const) {
               await scrollTo(page, 0);
-              await page.locator(`[data-asset="${ids[0]}"]`).click();
+              await page.locator(`[data-asset="${ids[0]}"]`).dblclick();
               await dialog.waitFor();
               for (let step = 1; step <= steps; step++) {
                 await page.keyboard.press("ArrowRight");

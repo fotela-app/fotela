@@ -11,6 +11,7 @@ export {
   CloseIcon,
   DetailsIcon,
   DownloadIcon,
+  EllipsisIcon,
   FaceBoxIcon,
   HeartIcon,
   LivePhotoIcon,
