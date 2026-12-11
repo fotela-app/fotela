@@ -74,8 +74,11 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
           try {
             const designed = await byDesign(ctx);
             const page = await pageOf(browser, server.url, "no accounts");
-            // Whatever the address, the first-run wizard, with no photo in it before there is an administrator.
+            // A server that has photos and no account shows them as before, and offers the first-run wizard, which has
+            // no photo in it before there is an administrator.
             await page.goto(`${server.url}/photos/${SLUG}`);
+            await tiles(page).first().waitFor();
+            await page.getByRole("link", { name: shellWords.setUp }).click();
             await page.getByRole("heading", { name: welcomeWords.accountTitle }).waitFor();
             await quiet(page);
             if ((await photosIn(page)) !== 0) throw new Error("a photo is in the document of the wizard");

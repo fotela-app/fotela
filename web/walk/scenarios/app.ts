@@ -506,7 +506,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
             const designed = await byDesign(ctx);
             // A server without accounts: the first-run wizard, and nothing else.
             const plain = await pageOf(browser, server.url, "without accounts");
-            await plain.goto(`${server.url}/`);
+            await plain.goto(`${server.url}/?welcome=`);
             await plain.getByRole("heading", { name: welcomeWords.accountTitle }).waitFor();
             await quiet(plain);
             await offered(plain, "the first-run wizard");

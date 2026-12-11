@@ -173,7 +173,7 @@ const blocked = new WeakMap<RecordingPage, (route: Route) => unknown>();
 
 const screens: Screen[] = [
   // The first-run wizard: its first step wherever a server with no account is opened, and its others at their addresses.
-  { name: "the first-run wizard, the administrator", needs: "no accounts", open: (page, world) => at(page, world, "/photos/family", 'main input[name="login"]') },
+  { name: "the first-run wizard, the administrator", needs: "no accounts", open: (page, world) => at(page, world, "/?welcome=", 'main input[name="login"]') },
   {
     name: "the first-run wizard, the library",
     needs: "no library",

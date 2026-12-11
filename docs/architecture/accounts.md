@@ -50,7 +50,7 @@ OpenSpec change `accounts-and-auth` (2026-11-28), plan §3.16. `serve` knows who
 
 | State | A request with no session | The actor that its write operations record |
 |---|---|---|
-| No account at all | As before, anyone may (the page shows only its first-run wizard; under `--no-login`, the libraries and "Set up accounts") | `web` |
+| No account at all | As before, anyone may (on a new server, with no photos yet, the page shows only its first-run wizard; one with photos shows them and offers "Set up accounts"; under `--no-login`, the libraries and "Set up accounts") | `web` |
 | There are accounts | 401 | — |
 | There are accounts, and it was started with `serve --no-login` | Taken as the administrator | `web` |
 
@@ -85,7 +85,7 @@ Every route, together with what it needs, is written in one table in `serve.rs` 
 ### 27.5 Command line and web page
 
 - `fotela account create <login> [--name <display name>] [--admin]`: the password is read from the first line of standard input (no dependency was added for "do not echo"; when run on a terminal it says that the input is visible), and `fotela account list`. Like the other commands, it cannot be used while the server is running. Everything else is done on the web page.
-- The page (§32) first asks `GET /api/v1/session`. With no account and login on it shows only the first-run wizard, whose first step creates the first administrator (§32.13 in [the web page](web-page.md)); with no account under `--no-login` it shows the libraries and offers "Set up accounts", which leads to the wizard; with accounts and nobody logged in it shows only the login form; any request that gets 401 resets every query and goes back to the login form. After login it offers "Change password" and "Log out"; an administrator also has "Accounts" in the settings, where he can add accounts and change the name, the role, disable, reset the password, and choose "No access / Reader / Writer / Owner" for each library. Under `--no-login` it shows "Login is off". React puts text that others filled in into the page as text.
+- The page (§32) first asks `GET /api/v1/session`. With no account, login on and no photos yet it shows only the first-run wizard, whose first step creates the first administrator (§32.13 in [the web page](web-page.md)); with no account and photos already there it shows them and offers "Set up accounts", which leads to the wizard; with no account under `--no-login` it shows the libraries and offers "Set up accounts", which leads to the wizard; with accounts and nobody logged in it shows only the login form; any request that gets 401 resets every query and goes back to the login form. After login it offers "Change password" and "Log out"; an administrator also has "Accounts" in the settings, where he can add accounts and change the name, the role, disable, reset the password, and choose "No access / Reader / Writer / Owner" for each library. Under `--no-login` it shows "Login is off". React puts text that others filled in into the page as text.
 
 ### 27.6 Verification
 

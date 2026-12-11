@@ -1,7 +1,7 @@
 import { Navigate, Outlet, useRouterState } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { ApiError } from "../api/client";
-import { useLoggedOut, useSession } from "../api/queries";
+import { useLibraries, useLoggedOut, useSession } from "../api/queries";
 import { language, t } from "../i18n";
 import { Login } from "../screens/Login";
 import { BackupLine } from "./BackupLine";
@@ -15,6 +15,9 @@ export function Root() {
   useLoggedOut();
   const session = useSession();
   const administrator = useAdministrator();
+  // Only a server with no account, login on and no photos yet is sent to the wizard; the libraries say which.
+  const unclaimed = session.data?.setup === true && !session.data.no_login;
+  const libraries = useLibraries({ enabled: unclaimed });
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const welcome = useRouterState({ select: (state) => state.location.pathname === "/" && state.location.search.welcome !== undefined });
   useEffect(() => {
@@ -34,8 +37,13 @@ export function Root() {
     );
   }
   const { account, setup, no_login: noLogin } = session.data;
-  // A server with no account and login on is set up first, whatever the address.
-  if (setup && !noLogin && !welcome) return <Navigate to="/" search={{ welcome: "" }} replace />;
+  // A new server, with no account, login on and no photos, is set up first, whatever the address. One that already
+  // has photos shows them as before, with the top bar's offer to set up accounts.
+  if (unclaimed && !welcome) {
+    if (libraries.isPending) return <LoadingPage />;
+    const empty = libraries.data?.every((one) => one.dated + one.undated + one.trashed === 0) ?? false;
+    if (empty) return <Navigate to="/" search={{ welcome: "" }} replace />;
+  }
   // The address stays, so that after logging in the person is where they wanted to be.
   if (!account && !setup && !noLogin) return <Login />;
   if (pathname === "/login") return <Navigate to="/" replace />;
