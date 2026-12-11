@@ -189,7 +189,7 @@ describe("the first-run wizard", () => {
 
   it("refuses a folder name the server would not take, and suggests none for a name it cannot spell", async () => {
     const server = fake({ account: anna });
-    open("/?welcome", server);
+    open("/welcome", server);
     await heading("Name your library");
     expect(screen.getByText("Step 1 of 2")).toBeTruthy();
     fill("Name", "家庭照片");
@@ -204,23 +204,23 @@ describe("the first-run wizard", () => {
 
   it("opens at the step the address names, and never at one whose work the server already has", async () => {
     const server = fake({ account: anna, libraries: [{ slug: "family", name: "Family" }] });
-    open("/?welcome=account&library=family", server);
+    open("/welcome?step=account&library=family", server);
     await heading("Bring your photos in");
     expect(screen.getByText("Step 1 of 1")).toBeTruthy();
     cleanup();
     // A reload of the run that began with three steps: its count is kept.
-    open("/?welcome=photos&library=family&of=3", server);
+    open("/welcome?step=photos&library=family&of=3", server);
     await heading("Bring your photos in");
     expect(screen.getByText("Step 3 of 3")).toBeTruthy();
     cleanup();
-    open("/?welcome=done&library=family", server);
+    open("/welcome?step=done&library=family", server);
     await heading("fotela is ready");
     expect(summary("Library")).toBe("Family");
   });
 
   it("sends a person who may not set the server up from the wizard to the start", async () => {
     const server = fake({ account: { ...anna, role: "member" }, libraries: [{ slug: "family", name: "Family" }] });
-    const router = open("/?welcome=photos", server);
+    const router = open("/welcome?step=photos", server);
     await screen.findByText("timeline family");
     expect(router.state.location.pathname).toBe("/photos/family");
     expect(screen.queryByRole("heading", { name: "Bring your photos in" })).toBeNull();

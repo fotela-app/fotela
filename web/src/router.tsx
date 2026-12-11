@@ -56,16 +56,7 @@ function LibraryGate({ slug, children }: { slug?: string; children: (library: Li
 
 const rootRoute = createRootRoute({ component: Root });
 
-/**
- * With `?welcome=`, the first-run wizard (Root lets only those who may set the server up see it). Otherwise a library
- * to start in; with none, the albums shown to the account if there are any, else the way to make a library.
- */
-function IndexPage() {
-  const { welcome, of } = indexRoute.useSearch();
-  if (welcome !== undefined) return <Welcome asked={welcome === "" ? undefined : welcome} of={of} />;
-  return <StartPage />;
-}
-
+/** A library to start in; with none, the albums shown to the account if there are any, else the way to make a library. */
 function StartPage() {
   const libraries = useLibraries();
   const shared = useShared({ enabled: libraries.data?.length === 0 });
@@ -76,12 +67,17 @@ function StartPage() {
   return <LibraryGate>{(library) => <Navigate to="/photos/$slug" params={{ slug: library.slug }} replace />}</LibraryGate>;
 }
 
-const indexRoute = createRoute({
+const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: StartPage });
+
+// The first-run wizard. Root lets only those who may set the server up see it.
+const welcomeRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/",
-  // The wizard is on this address, which the server already answers, rather than on one of its own.
+  path: "/welcome",
   validateSearch: welcomeSearch,
-  component: IndexPage,
+  component: function WelcomePage() {
+    const { step, of } = welcomeRoute.useSearch();
+    return <Welcome asked={step} of={of} />;
+  },
 });
 
 // Root shows the form and sends the person on; the route has nothing of its own.
@@ -309,6 +305,7 @@ const settingsRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
+  welcomeRoute,
   loginRoute,
   moreRoute,
   photosRoute.addChildren([photoRoute]),

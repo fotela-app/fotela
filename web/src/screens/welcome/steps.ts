@@ -61,18 +61,17 @@ export function positionOf(plan: readonly Step[], step: Step, of: number | undef
 }
 
 /**
- * `?welcome=<step>` on the index address: the wizard, at that step; `?welcome=` alone, or a step it does not know, is
- * the wizard at the first step its run takes. `?library=` is the library it is about, `?of=` how many steps its run
- * began with.
+ * `/welcome?step=<step>`: the wizard, at that step; `/welcome` alone, or a step it does not know, is the wizard at the
+ * first step its run takes. `?library=` is the library it is about, `?of=` how many steps its run began with.
  */
-export type WelcomeSearch = { welcome?: Step | ""; library?: string; of?: number };
+export type WelcomeSearch = { step?: Step; library?: string; of?: number };
 
 export function welcomeSearch(search: Record<string, unknown>): WelcomeSearch {
-  const asked = search["welcome"];
+  const asked = STEPS.find((step) => step === search["step"]);
   const library = search["library"];
   const of = search["of"];
   return {
-    ...(asked === undefined ? {} : { welcome: STEPS.find((step) => step === asked) ?? "" }),
+    ...(asked === undefined ? {} : { step: asked }),
     ...(typeof library === "string" ? { library } : {}),
     ...(typeof of === "number" && Number.isInteger(of) && of >= 1 && of < STEPS.length ? { of } : {}),
   };

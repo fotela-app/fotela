@@ -173,17 +173,17 @@ const blocked = new WeakMap<RecordingPage, (route: Route) => unknown>();
 
 const screens: Screen[] = [
   // The first-run wizard: its first step wherever a server with no account is opened, and its others at their addresses.
-  { name: "the first-run wizard, the administrator", needs: "no accounts", open: (page, world) => at(page, world, "/?welcome=", 'main input[name="login"]') },
+  { name: "the first-run wizard, the administrator", needs: "no accounts", open: (page, world) => at(page, world, "/welcome", 'main input[name="login"]') },
   {
     name: "the first-run wizard, the library",
     needs: "no library",
     async open(page, world) {
-      await page.goto(`${world.emptyOrigin}/?welcome=library`);
+      await page.goto(`${world.emptyOrigin}/welcome?step=library`);
       await page.locator('main input[name="folder"]').waitFor();
     },
   },
-  { name: "the first-run wizard, the photos", needs: "session", open: (page, world) => at(page, world, "/?welcome=photos&library=family", 'main input[type="radio"]') },
-  { name: "the first-run wizard, the end", needs: "session", open: (page, world) => at(page, world, "/?welcome=done&library=family", "main dl") },
+  { name: "the first-run wizard, the photos", needs: "session", open: (page, world) => at(page, world, "/welcome?step=photos&library=family", 'main input[type="radio"]') },
+  { name: "the first-run wizard, the end", needs: "session", open: (page, world) => at(page, world, "/welcome?step=done&library=family", "main dl") },
   {
     name: "the login form",
     needs: "no session",

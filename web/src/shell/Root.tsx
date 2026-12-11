@@ -19,7 +19,7 @@ export function Root() {
   const unclaimed = session.data?.setup === true && !session.data.no_login;
   const libraries = useLibraries({ enabled: unclaimed });
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const welcome = useRouterState({ select: (state) => state.location.pathname === "/" && state.location.search.welcome !== undefined });
+  const welcome = pathname === "/welcome";
   useEffect(() => {
     document.documentElement.lang = language;
     document.title = t("common.product");
@@ -42,7 +42,7 @@ export function Root() {
   if (unclaimed && !welcome) {
     if (libraries.isPending) return <LoadingPage />;
     const empty = libraries.data?.every((one) => one.dated + one.undated + one.trashed === 0) ?? false;
-    if (empty) return <Navigate to="/" search={{ welcome: "" }} replace />;
+    if (empty) return <Navigate to="/welcome" replace />;
   }
   // The address stays, so that after logging in the person is where they wanted to be.
   if (!account && !setup && !noLogin) return <Login />;

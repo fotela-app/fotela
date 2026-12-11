@@ -40,8 +40,7 @@ export function TopBar() {
         </Link>
       ) : session?.setup ? (
         <Link
-          to="/"
-          search={{ welcome: "" }}
+          to="/welcome"
           className="inline-flex min-h-11 min-w-0 items-center justify-center rounded border border-edge bg-surface px-4 text-ink hover:bg-hover"
         >
           {t("shell.setUp")}

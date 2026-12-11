@@ -107,7 +107,7 @@ describe("who is asked for what", () => {
     const empty = { ...lib("family"), dated: 0, undated: 0 };
     const { router } = open("/photos/family", world({ session: { setup: true, no_login: false }, libraries: [empty] }));
     await screen.findByRole("heading", { name: "Create the first administrator" });
-    expect(router.state.location.pathname).toBe("/");
+    expect(router.state.location.pathname).toBe("/welcome");
     expect(screen.queryByText(/timeline family/)).toBeNull();
     expect(screen.queryByRole("navigation", { name: "Views" })).toBeNull();
   });
@@ -115,13 +115,13 @@ describe("who is asked for what", () => {
   it("shows the photos as before, and a way to the wizard, on a server with photos and no account yet", async () => {
     open("/photos/family", world({ session: { setup: true, no_login: false } }));
     await screen.findByText(/timeline family dated/);
-    expect(screen.getByRole("link", { name: "Set up accounts" }).getAttribute("href")).toBe("/?welcome=");
+    expect(screen.getByRole("link", { name: "Set up accounts" }).getAttribute("href")).toBe("/welcome");
   });
 
   it("shows the timeline and a way to the wizard while no account exists and login is off", async () => {
     open("/photos/family", world({ session: { setup: true, no_login: true } }));
     await screen.findByText(/timeline family dated/);
-    expect(screen.getByRole("link", { name: "Set up accounts" }).getAttribute("href")).toBe("/?welcome=");
+    expect(screen.getByRole("link", { name: "Set up accounts" }).getAttribute("href")).toBe("/welcome");
   });
 
   it("says that login is off and offers Accounts when there is no login", async () => {

@@ -45,8 +45,9 @@ use tokio::sync::Semaphore;
 
 /// The page's own addresses: its router decides in the browser what each of
 /// them shows, so all are answered with the one document.
-const PAGE_PATHS: [&str; 25] = [
+const PAGE_PATHS: [&str; 26] = [
     "/",
+    "/welcome",
     "/login",
     "/more",
     "/photos/{slug}",

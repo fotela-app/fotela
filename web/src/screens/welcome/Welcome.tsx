@@ -1,4 +1,4 @@
-// The first-run wizard (`/?welcome=<step>`): from a new server to the photos in the page, one step at a time, as a
+// The first-run wizard (`/welcome?step=<step>`): from a new server to the photos in the page, one step at a time, as a
 // page of its own outside the frame. The steps, and which a run takes, are in `steps.ts`.
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
@@ -35,8 +35,8 @@ export function Welcome({ asked, of }: { asked: Step | undefined; of: number | u
   // On to the run's next step, in place of this address: no step is gone back to, as each one before has written.
   const next = (slug = library?.slug) =>
     void navigate({
-      to: "/",
-      search: { welcome: plan[plan.indexOf(step) + 1] ?? "done", ...(slug === undefined ? {} : { library: slug }), of: m },
+      to: "/welcome",
+      search: { step: plan[plan.indexOf(step) + 1] ?? "done", ...(slug === undefined ? {} : { library: slug }), of: m },
       replace: true,
     });
 
