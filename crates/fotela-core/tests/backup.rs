@@ -3,7 +3,7 @@
 //! that push need restic; without it they say `NOT TESTED` (and fail when
 //! `FOTELA_TEST_BACKUP=works`).
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::backup::{self, Report};
 use fotela_core::trash;

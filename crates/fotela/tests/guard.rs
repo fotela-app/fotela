@@ -1,7 +1,7 @@
 //! The route table and the one guard: what each route of `fotela serve`
 //! needs, and what a request without a session gets once an account exists.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, photo_jpeg};
 

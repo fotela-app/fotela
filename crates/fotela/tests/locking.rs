@@ -2,7 +2,7 @@
 //! on a network filesystem is locked, and where its cache goes. The network
 //! filesystem is pretended with `FOTELA_DEBUG_FSTYPE`.
 
-mod common;
+use crate::common;
 use common::*;
 use std::ffi::OsStr;
 use std::path::Path;

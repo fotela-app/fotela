@@ -2,7 +2,7 @@
 //! and leaves the user's file alone. And the index of such a library comes
 //! back from `meta/` with the folder gone.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Instance, ScanOptions, ScanReport, ThumbSize, Viewer};
 use fotela_media::testkit::{JpegSpec, photo_jpeg};

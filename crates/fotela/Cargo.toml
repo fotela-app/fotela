@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+# The tests are one program (tests/integration.rs), and the few below of their own.
+autotests = false
 
 [dependencies]
 fotela-core.workspace = true
@@ -31,3 +33,22 @@ sysinfo = { workspace = true, features = ["disk"] }
 [dev-dependencies]
 fotela-media = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+# CI runs it once more with a release build, alone.
+[[test]]
+name = "smoke"
+path = "tests/smoke.rs"
+
+# The page-only CI run runs it with `embedding`, without the rest.
+[[test]]
+name = "page"
+path = "tests/page.rs"
+
+# The page-only CI run runs it with `page`, without the rest.
+[[test]]
+name = "embedding"
+path = "tests/embedding.rs"

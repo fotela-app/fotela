@@ -1,6 +1,6 @@
 //! `fotela reextract`: the real binary, its report and its exit codes.
 
-mod common;
+use crate::common;
 use common::*;
 
 fn sidecar_bytes(cli: &Cli) -> Vec<Vec<u8>> {

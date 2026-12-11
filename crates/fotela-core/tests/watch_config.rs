@@ -1,7 +1,7 @@
 //! The list of watched folders: remembered, written as documented, and
 //! refused for every folder that would be dangerous to watch.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::watch::config::Named;
 use fotela_core::{Error, Instance, Resolved};

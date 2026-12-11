@@ -1,7 +1,7 @@
 //! The trash: trashing and restoring, listing, and emptying it in small jobs
 //! with a record of each run.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::trash::{self, RETENTION_DAYS};
 use fotela_core::{Clock, Env, Instance, ScanOptions, ThumbSize, VerifyOptions, Viewer};

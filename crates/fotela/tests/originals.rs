@@ -1,6 +1,6 @@
 //! `GET /o/<asset_id>`: the original as stored, in whole or in part.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{CLIP_QUARTERS_SIDEWAYS, JpegSpec, photo_jpeg};
 

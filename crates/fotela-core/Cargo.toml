@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+# The tests are one program (tests/integration.rs), and the few below of their own.
+autotests = false
 
 [dependencies]
 fotela-protocol.workspace = true
@@ -30,3 +32,12 @@ walkdir.workspace = true
 rusqlite.workspace = true
 fotela-media = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+# Its long property run is made with a release build (`--release -- --ignored`).
+[[test]]
+name = "equivalence"
+path = "tests/equivalence.rs"

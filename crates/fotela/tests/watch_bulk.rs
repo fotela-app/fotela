@@ -1,6 +1,6 @@
 //! `fotela watch run` against many files, with the process killed in the middle.
 
-mod common;
+use crate::common;
 use common::*;
 
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov};

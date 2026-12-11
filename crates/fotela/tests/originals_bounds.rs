@@ -1,7 +1,7 @@
 //! What serving an original must not do: change the data directory, hold up
 //! thumbnails while a download stalls, or keep a whole file in memory.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{CLIP_QUARTERS_SIDEWAYS, JpegSpec, jpeg, photo_jpeg};
 use std::io::{Read, Write};

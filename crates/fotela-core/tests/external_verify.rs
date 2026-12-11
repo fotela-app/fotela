@@ -1,7 +1,7 @@
 //! `verify` of an external library: what the user did to the folder is
 //! reported as that, and verify writes nothing, in the folder or outside it.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{ScanOptions, VerifyOptions, VerifyReport};
 use std::fs;

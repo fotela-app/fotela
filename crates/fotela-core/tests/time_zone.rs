@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::time_zone::{self, TimeZoneReport};
 use fotela_core::{Error, Instance};

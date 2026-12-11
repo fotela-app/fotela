@@ -1,6 +1,6 @@
 //! `fotela device list | revoke` as a user meets it.
 
-mod common;
+use crate::common;
 use common::*;
 
 const PASSWORD: &str = "correct horse\n";

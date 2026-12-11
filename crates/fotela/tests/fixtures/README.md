@@ -9,7 +9,7 @@ The truth files of a small synthetic data directory: `instance.json`, `originals
 Made once, on 2026-11-28 (UTC, as in the journal; 2026-11-27 local), on macOS (arm64, APFS) by the release binary built from `e2794bb`:
 
 ```sh
-FOTELA_MAKE_FIXTURE=<an empty folder> cargo test --release -p fotela --test fixture -- --ignored
+FOTELA_MAKE_FIXTURE=<an empty folder> cargo test --release -p fotela --test integration fixture:: -- --ignored
 ```
 
 `make_the_fixture` in `../fixture.rs` is the record of how. The asset ids and the journal's times

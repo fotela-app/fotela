@@ -1,7 +1,7 @@
 //! `POST /api/v1/libraries/<slug>/batch`: one operation on many assets, recorded through the
 //! real binary.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, jpeg};
 use serde_json::{Value, json};

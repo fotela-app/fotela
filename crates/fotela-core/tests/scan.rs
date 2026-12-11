@@ -1,7 +1,7 @@
 //! `scan`, the importer of an external library: what it makes of a folder,
 //! and that it leaves the folder exactly as it was.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Error, Instance, ScanOptions, ScanReport, ThumbSize, Viewer};
 use fotela_media::testkit::{JpegSpec, photo_jpeg};

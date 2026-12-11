@@ -6,7 +6,7 @@
 //! index from it and serves it. It is never made again: see
 //! `fixtures/README.md`.
 
-mod common;
+use crate::common;
 use common::*;
 use std::path::{Path, PathBuf};
 
@@ -98,7 +98,7 @@ fn a_data_directory_made_on_macos_verifies_rebuilds_and_serves_here() {
 }
 
 /// How the fixture was made. Not run by anything: the fixture is made once.
-/// `FOTELA_MAKE_FIXTURE=<empty dir> cargo test --release -p fotela --test fixture -- --ignored`
+/// `FOTELA_MAKE_FIXTURE=<empty dir> cargo test --release -p fotela --test integration fixture:: -- --ignored`
 #[test]
 #[ignore]
 fn make_the_fixture() {

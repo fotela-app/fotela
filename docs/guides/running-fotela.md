@@ -84,7 +84,7 @@ is used only after it finds the faces in four known photographs and tells their 
 administrator turned them on for. The tests that run it:
 
 ```sh
-FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test --workspace   # or -p fotela-media faces, -p fotela-core --test face_detection, -p fotela --test faces
+FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test --workspace   # or -p fotela-media faces, -p fotela-core --test integration face_detection::, -p fotela --test integration faces::
 ```
 
 `serve` listens on the loopback interface unless told otherwise. While it runs it holds the data directory alone, so

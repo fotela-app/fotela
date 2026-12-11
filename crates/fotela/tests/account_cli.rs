@@ -1,6 +1,6 @@
 //! `fotela account create | list` as a user meets it.
 
-mod common;
+use crate::common;
 use common::*;
 
 /// The accounts document as it is on disk.

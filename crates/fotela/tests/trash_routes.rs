@@ -1,6 +1,6 @@
 //! Reading the trash over HTTP: the list, the thumbnails of what is in it, and who may see either.
 
-mod common;
+use crate::common;
 
 use common::*;
 use fotela_media::testkit::{JpegSpec, photo_jpeg};

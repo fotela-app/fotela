@@ -1,6 +1,6 @@
 //! What the `accounts` specification promises, asked of the real binary from the outside.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, MovSpec, mov, photo_jpeg};
 use serde_json::{Value, json};

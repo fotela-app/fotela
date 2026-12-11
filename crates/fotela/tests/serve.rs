@@ -1,6 +1,6 @@
 //! `fotela serve` as a browser meets it: the real binary, real sockets.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, photo_jpeg, picture_png, raw_dng};
 

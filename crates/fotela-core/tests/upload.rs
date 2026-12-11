@@ -1,6 +1,6 @@
 //! Importing uploads (OpenSpec `upload-api`, brief 02).
 
-mod common;
+use crate::common;
 
 use common::*;
 use fotela_core::Instance;

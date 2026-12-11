@@ -1,6 +1,6 @@
 //! `fotela serve` imports from the watched folders while it runs and says how each is doing.
 
-mod common;
+use crate::common;
 use common::*;
 
 use fotela_media::testkit::{JpegSpec, jpeg};

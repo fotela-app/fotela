@@ -7,7 +7,7 @@
 //! do: without it, a helper that does not work prints NOT TESTED; with
 //! `included=works` or `sface=works`, it fails them.
 
-mod common;
+use crate::common;
 
 use common::*;
 use fotela_media::faces::{DIR_ENV, FaceHelper, KNOWN_FACES, helper_in};

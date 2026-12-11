@@ -1,8 +1,8 @@
 ---
 title: Testing
 status: current
-last_reviewed: 2026-12-05
-applies_to: [crates/fotela-core/tests/, crates/fotela/tests/, crates/fotela-store/tests/, crates/fotela-media/tests/, crates/fotela-protocol/src/, web/walk/]
+last_reviewed: 2026-12-11
+applies_to: [crates/*/tests/integration.rs, crates/fotela-core/tests/, crates/fotela/tests/, crates/fotela-store/tests/, crates/fotela-media/tests/, crates/fotela-protocol/src/, web/walk/]
 ---
 
 # Testing
@@ -23,6 +23,8 @@ The commands to run are in `CLAUDE.md` ("Commands"). This guide says what each k
 | `crates/fotela-raw/tests/` | The DNG helper program |
 | `web/src/**/*.test.ts(x)` | The page's logic and components (vitest in a fake browser, `npm test`) |
 | `web/walk/` | The walk: a real browser on the real binary (the server, the routes and the page, below) |
+
+Each crate's files under `tests/` are one test program, `tests/integration.rs`, which declares each of them as a module (`mod view;`), and `Cargo.toml` says `autotests = false`. With a program for each file, cargo linked the crate and all its dependencies once a file, 137 test programs in all, which was most of a CI build; now there are 41. A test's name in the program starts with its file (`view::thumbnails_come_out_upright`): `cargo test -p fotela-core --test integration view::` runs one file. A few files stay programs of their own, each a `[[test]]` in its crate's `Cargo.toml` with the reason: `smoke` (run again with a release build), `page` and `embedding` (run alone when only `web/` changed), and `equivalence` (its long run is a release build). A new file is a `mod` line in `integration.rs`: `crates/fotela/tests/test_programs.rs` fails while a file is in neither.
 
 `fotela-media` has a `testkit` feature (`crates/fotela-media/src/testkit.rs`) that builds tiny synthetic JPEG, PNG, MOV and MP4 files, plus the HEIC and video clips used by the thumbnail tests (`testkit::CLIP_*`). They carry real, standard-conforming metadata but, apart from the builders meant for thumbnail tests, no decodable pixels, which is all importing needs. `crates/fotela/examples/sample_photos.rs` makes a synthetic library for the walk. Nothing in the repository comes from a camera or a phone: real photos find bugs that synthetic files do not, so decoding is also checked by hand against a private acceptance library, which is never committed.
 

@@ -3,7 +3,7 @@
 //! case by default and could not even set the scene.
 #![cfg(target_os = "linux")]
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov};
 

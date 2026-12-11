@@ -13,7 +13,7 @@
 //! Linux only, like the script: elsewhere there is no mount to run them on.
 #![cfg(target_os = "linux")]
 
-mod common;
+use crate::common;
 
 use common::Server;
 use fotela_media::testkit::{JpegSpec, jpeg};

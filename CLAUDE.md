@@ -18,8 +18,8 @@ export PATH="$HOME/.cargo/bin:$PATH"     # cargo is not on the default PATH on t
 cargo build --release
 cargo test --workspace                                              # about 1530 tests, a few minutes with restic
 cargo nextest run --workspace                                       # the same, all test programs at once, as CI runs them (brew install cargo-nextest; settings in .config/nextest.toml)
-cargo test -p fotela-core --test view                               # one integration test file
-cargo test -p fotela-core --test view thumbnails_come_out_upright   # one test by name
+cargo test -p fotela-core --test integration view::                 # one integration test file (each crate's are one program, tests/integration.rs)
+cargo test -p fotela-core --test integration view::thumbnails_come_out_upright   # one test by name
 cargo test -p fotela-media heif -- --nocapture                      # unit tests of one module
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
@@ -105,5 +105,5 @@ Layers: `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `
 - **Real photos find bugs synthetic files do not.** The acceptance library at `~/workspace/fotela-acceptance/` is private: never commit it, never copy it out, and do not pull its pictures into the conversation. Check decoding numerically instead (methods in `HANDOFF.md`). The Takeout source on the user's Unraid is read-only and must not be imported wholesale.
 - **`crates/fotela/tests/fixtures/plain-v1/` is never regenerated or reformatted.** It is a data directory written once on macOS, checked in byte for byte (`.gitattributes` marks it `-text`), and read by every platform's tests; if a change cannot read it, the change is wrong. A new format feature gets a new folder beside it.
 - **SQLite gets its path through `for_sqlite`** (`fotela-index/src/lib.rs`): on Windows SQLite refuses an ordinary path over 260 characters, which the standard library does not. A new place that opens a database file must use it.
-- **Test style**: test names are sentences stating the property. A test for one platform is gated with `cfg`, never skipped at run time. Tests that depend on an external tool report what they actually exercised; a skip must not read as a pass.
+- **Test style**: each crate's integration tests are one program: a new file under `tests/` is a `mod` line in that crate's `tests/integration.rs` (`test_programs.rs` fails otherwise). Test names are sentences stating the property. A test for one platform is gated with `cfg`, never skipped at run time. Tests that depend on an external tool report what they actually exercised; a skip must not read as a pass.
 - Commit when it makes sense, without asking: a coherent piece of work whose checks pass. On `main`, branch first. Do not push unless asked.

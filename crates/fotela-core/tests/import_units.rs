@@ -1,7 +1,7 @@
 //! `Instance::import_units`: importing chosen files and learning what became
 //! of each.
 
-mod common;
+use crate::common;
 
 use common::*;
 use fotela_core::{Error, FileOutcome};

@@ -2,7 +2,7 @@
 //! one place (a cache switched on or off, two caches, two computers) trusts
 //! only the index its last writer kept up to date, and rebuilds any other.
 
-mod common;
+use crate::common;
 
 use common::{Sandbox, env, folder_snapshot, photo};
 use fotela_core::{Env, Instance, StorageOptions, VerifyOptions, Viewer};

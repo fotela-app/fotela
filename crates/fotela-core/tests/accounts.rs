@@ -1,7 +1,7 @@
 //! The account document: its rules, what survives a change, and that only a
 //! document that can be read counts as one.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::accounts::{
     ACCOUNTS_SHOWN, AccountChange, MAX_DEVICES, NewAccount, NewDevice, PasswordCost, Refusal, device_token_hash, device_views,

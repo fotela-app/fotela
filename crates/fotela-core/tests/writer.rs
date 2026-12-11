@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Error, Instance, Writer};
 use fotela_protocol::Op;

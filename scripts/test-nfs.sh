@@ -9,7 +9,7 @@
 # flush means the data is on the server's disk), mounts it twice with
 # `hard,vers=4.1,actimeo=1` (the second with `nosharecache`, so with caches
 # of its own: a stand-in for a second computer), runs
-# `cargo test -p fotela --test nfs` with FOTELA_TEST_NFS=works, and then
+# `cargo test -p fotela --test integration nfs::` with FOTELA_TEST_NFS=works, and then
 # unmounts, unexports and removes everything it made, whatever happened.
 #
 # Both mounts are in one kernel, so they share one NFS client identity: this
@@ -68,7 +68,7 @@ findmnt -n -o TARGET,FSTYPE,OPTIONS "$B"
 
 set +e
 FOTELA_TEST_NFS=works FOTELA_TEST_NFS_DIR="$A" FOTELA_TEST_NFS_DIR_B="$B" \
-  cargo test -p fotela --test nfs -- "$@"
+  cargo test -p fotela --test integration nfs:: -- "$@"
 status=$?
 set -e
 exit "$status"

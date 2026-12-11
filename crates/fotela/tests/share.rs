@@ -1,6 +1,6 @@
 //! Several accounts on one library, and an album shown to an account outside it, asked of the real `fotela serve`.
 
-mod common;
+use crate::common;
 
 use common::*;
 use fotela_media::testkit::{JpegSpec, photo_jpeg};

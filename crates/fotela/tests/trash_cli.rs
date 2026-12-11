@@ -1,6 +1,6 @@
 //! `fotela trash`, `fotela restore`: the real binary, its output and its exit codes.
 
-mod common;
+use crate::common;
 use common::*;
 use std::collections::BTreeMap;
 

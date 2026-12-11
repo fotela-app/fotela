@@ -1,6 +1,6 @@
 //! `fotela watch` as a user meets it.
 
-mod common;
+use crate::common;
 use common::*;
 
 use std::ffi::OsStr;

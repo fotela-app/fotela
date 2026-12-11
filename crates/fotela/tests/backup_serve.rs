@@ -3,7 +3,7 @@
 //! tests that make a backup need restic; without it they say `NOT TESTED` (and
 //! fail when `FOTELA_TEST_BACKUP=works`).
 
-mod common;
+use crate::common;
 
 use common::*;
 use fotela_media::testkit::{JpegSpec, jpeg};

@@ -2,7 +2,7 @@
 //! page save it: the file written whole, its head comment and the keys this
 //! version does not know kept.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Error, ServeSettings};
 use std::fs;

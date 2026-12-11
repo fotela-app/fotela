@@ -1,6 +1,6 @@
 //! Logging a device in with the password, listing and revoking devices, against the real binary.
 
-mod common;
+use crate::common;
 use common::*;
 use serde_json::{Value, json};
 use std::ffi::OsStr;

@@ -4,7 +4,7 @@
 //! check for restic need it; without it they say `NOT TESTED` (and fail when
 //! `FOTELA_TEST_BACKUP=works`). The ones that never reach restic always run.
 
-mod common;
+use crate::common;
 
 use common::*;
 use serde_json::{Value, json};
