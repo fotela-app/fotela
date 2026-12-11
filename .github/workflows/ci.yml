@@ -36,10 +36,16 @@ concurrency:
 #                                 the walk holds the server's answers to it
 #
 # The legs run side by side, so the slowest one is how long a run takes: the
-# walk has two jobs of its own rather than following the Linux tests, the tests
-# run with cargo-nextest (the tests of every test program at once, where
-# `cargo test` runs one program after another), and macOS and Windows, the
-# slower runners, each run half of the tests on each of two runners.
+# walk has two jobs of its own rather than following the Linux tests, and the
+# tests run with cargo-nextest (the tests of every test program at once, where
+# `cargo test` runs one program after another).
+#
+# The tests run on Linux every time: x86_64, and arm64, which is what the Docker
+# image runs on an ARM server and on a Mac with Apple silicon. macOS and Windows
+# are tested weekly and when a run is asked for by hand, in two halves on two
+# runners each (the slower runners): fotela has no Windows release (on Windows
+# it runs in Docker), and the macOS archive is tested in full again by every
+# release (release.yml).
 # A pull request is looked at as a whole, so a last push of a document still
 # runs what the rest of it needs. A merge to main that has exactly the files
 # its pull request passed with is not tested again (scripts/ci-tested.sh).
@@ -58,6 +64,7 @@ jobs:
     outputs:
       code: ${{ steps.decide.outputs.code }}
       backend: ${{ steps.decide.outputs.backend }}
+      platforms: ${{ steps.platforms.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -91,6 +98,24 @@ jobs:
           fi
           cat "$RUNNER_TEMP/decided"
           cat "$RUNNER_TEMP/decided" >>"$GITHUB_OUTPUT"
+      # The `test` legs, as said at the top. `partition`: which part of the tests
+      # a leg runs (nextest's `count`, the tests of each program dealt out in
+      # turn), none for all of them. Of two halves one has the format and clippy
+      # checks, the other the release build, so that they take about as long.
+      - id: platforms
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          legs='{"name":"linux","runs-on":"ubuntu-24.04","lint":true,"smoke":true,"doc":true}'
+          legs="$legs"',{"name":"linux arm64","runs-on":"ubuntu-24.04-arm"}'
+          case $EVENT in
+            schedule|workflow_dispatch)
+              for os in macos:macos-15 windows:windows-2025; do
+                legs="$legs"',{"name":"'"${os%%:*}"' 1/2","runs-on":"'"${os#*:}"'","partition":"count:1/2","lint":true}'
+                legs="$legs"',{"name":"'"${os%%:*}"' 2/2","runs-on":"'"${os#*:}"'","partition":"count:2/2","smoke":true}'
+              done ;;
+          esac
+          echo "matrix={\"include\":[$legs]}" | tee -a "$GITHUB_OUTPUT"
 
   # The front end is built and checked once; the test legs embed what comes out
   # of here. Package install scripts never run.
@@ -129,34 +154,8 @@ jobs:
       FOTELA_TEST_WEB: works
     strategy:
       fail-fast: false
-      # `partition`: which part of the tests the leg runs (nextest's `count`,
-      # the tests of each program dealt out in turn), none for all of them.
-      # macOS and Windows, the slower runners, run in two halves each: one has
-      # the format and clippy checks, the other the release build, so that
-      # they take about as long.
-      matrix:
-        include:
-          - name: linux
-            runs-on: ubuntu-24.04
-            lint: true
-            smoke: true
-            doc: true
-          - name: macos 1/2
-            runs-on: macos-15
-            partition: count:1/2
-            lint: true
-          - name: macos 2/2
-            runs-on: macos-15
-            partition: count:2/2
-            smoke: true
-          - name: windows 1/2
-            runs-on: windows-2025
-            partition: count:1/2
-            lint: true
-          - name: windows 2/2
-            runs-on: windows-2025
-            partition: count:2/2
-            smoke: true
+      # Which legs: the `platforms` step of `changes`.
+      matrix: ${{ fromJSON(needs.changes.outputs.platforms) }}
     runs-on: ${{ matrix.runs-on }}
     steps:
       - uses: actions/checkout@v7

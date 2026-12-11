@@ -9,7 +9,7 @@ applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml]
 
 There are two ways to install a released fotela: `install.sh`, which installs it for one person on
 Linux or macOS and runs it in the background, and the Docker image, for a NAS or a server that
-runs containers. Both use the release archives that `.github/workflows/release.yml` builds and
+runs containers, and for Windows, which has no release of its own. Both use the release archives that `.github/workflows/release.yml` builds and
 checks ([CI and releases](ci-and-releases.md)). Neither builds anything on the user's machine.
 
 **Not verified yet:** there is no published release, so the download from GitHub and the image
