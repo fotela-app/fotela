@@ -7,7 +7,7 @@ import type { Item } from "../../src/api/shapes.ts";
 import type { RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
 import { makeLarge } from "../server.ts";
-import { byDesign, type Client, client, type Ctx, browse, fotela, freshData, pageOf, quiet, say, scenarios, serve, timelineOf, until } from "../walks.ts";
+import { byDesign, type Client, client, type Ctx, browse, LOGIN_OFF, fotela, freshData, pageOf, quiet, say, scenarios, serve, timelineOf, until } from "../walks.ts";
 
 const TILES = "[data-asset]";
 const MINIMUM = 5100;
@@ -46,7 +46,7 @@ async function large(report: Report, ctx: Ctx): Promise<void> {
   const data = makeLarge(ctx.dir, ctx.options.bin, count);
   report.note(`a library of ${count} photos made and imported in ${Math.round((performance.now() - made) / 1000)} s`);
   const before = journalSeq(ctx, data, "big");
-  let server = await serve(ctx, data);
+  let server = await serve(ctx, data, LOGIN_OFF);
   const browser = await browse(ctx);
   try {
     const months = ((await client(server.url).get("/api/v1/libraries/big/months")).body as { months: Month[] }).months;
@@ -149,7 +149,7 @@ async function large(report: Report, ctx: Ctx): Promise<void> {
           try {
             grew = journalSeq(ctx, data, "big") - before;
           } finally {
-            server = await serve(ctx, data);
+            server = await serve(ctx, data, LOGIN_OFF);
           }
           if (grew !== chunks) throw new Error(`the journal grew by ${grew}, not by ${chunks} (the resent chunk must record nothing)`);
         },
@@ -182,7 +182,7 @@ async function large(report: Report, ctx: Ctx): Promise<void> {
 }
 
 async function small(report: Report, ctx: Ctx): Promise<void> {
-  const server = await serve(ctx, freshData(ctx));
+  const server = await serve(ctx, freshData(ctx), LOGIN_OFF);
   const browser = await browse(ctx);
   try {
     const api = client(server.url);

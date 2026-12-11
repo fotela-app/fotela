@@ -15,6 +15,7 @@ import {
   type Ctx,
   freshData,
   itemNamed,
+  LOGIN_OFF,
   pageOf,
   quiet,
   say,
@@ -63,7 +64,7 @@ export async function zones(report: Report, ctx: Ctx): Promise<void> {
         "Preview first",
         async () => {
           const data = freshData(ctx);
-          const server = await serve(ctx, data);
+          const server = await serve(ctx, data, LOGIN_OFF);
           try {
             const designed = await byDesign(ctx);
             const page = await pageOf(browser, server.url, "preview first");
@@ -90,7 +91,7 @@ export async function zones(report: Report, ctx: Ctx): Promise<void> {
       [
         "A month converted in the page",
         async () => {
-          const server = await serve(ctx, freshData(ctx));
+          const server = await serve(ctx, freshData(ctx), LOGIN_OFF);
           try {
             const designed = await byDesign(ctx);
             const api = client(server.url);
@@ -124,7 +125,7 @@ export async function zones(report: Report, ctx: Ctx): Promise<void> {
       [
         "A library with no flagged assets",
         async () => {
-          const server = await serve(ctx, freshData(ctx));
+          const server = await serve(ctx, freshData(ctx), LOGIN_OFF);
           try {
             const designed = await byDesign(ctx);
             const page = await pageOf(browser, server.url, "nothing flagged");
@@ -154,7 +155,7 @@ export async function zones(report: Report, ctx: Ctx): Promise<void> {
       [
         "A zone that does not exist",
         async () => {
-          const server = await serve(ctx, freshData(ctx));
+          const server = await serve(ctx, freshData(ctx), LOGIN_OFF);
           try {
             const designed = await byDesign(ctx);
             const bad = "Not/AZone";

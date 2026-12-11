@@ -14,6 +14,7 @@ import {
   type Ctx,
   freshData,
   itemNamed,
+  LOGIN_OFF,
   pageOf,
   PASSWORD,
   quiet,
@@ -54,7 +55,7 @@ export async function trash(report: Report, ctx: Ctx): Promise<void> {
   const designed = await byDesign(ctx);
   /** A server on a fresh copy of the data, for one scenario. */
   const withServer = async (run: (origin: string) => Promise<void>): Promise<void> => {
-    const server = await serve(ctx, freshData(ctx));
+    const server = await serve(ctx, freshData(ctx), LOGIN_OFF);
     try {
       await run(server.url);
     } finally {

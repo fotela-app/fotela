@@ -21,6 +21,7 @@ import {
   expectBuiltPage,
   focusPage,
   freshData,
+  LOGIN_OFF,
   pageOf,
   quiet,
   say,
@@ -107,7 +108,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
             if (done.error) throw done.error;
             if (done.status !== 0) throw new Error(`fotela ${args.join(" ")} exited ${done.status}\n${done.stdout}${done.stderr}`);
           }
-          const child: ChildProcess = spawn(bin, ["serve", "--port", "0", "--json"], { env, cwd: folder, stdio: ["ignore", "pipe", "pipe"] });
+          const child: ChildProcess = spawn(bin, ["serve", "--port", "0", "--json", ...LOGIN_OFF], { env, cwd: folder, stdio: ["ignore", "pipe", "pipe"] });
           const gone = new Promise<void>((resolve) => child.once("close", () => resolve()));
           try {
             const url = await new Promise<string>((resolve, reject) => {
@@ -173,7 +174,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
       [
         "Reloading after an upgrade",
         async () => {
-          const server = await serve(ctx, freshData(ctx));
+          const server = await serve(ctx, freshData(ctx), LOGIN_OFF);
           try {
             const designed = await byDesign(ctx);
             const document = await fetch(`${server.url}/`);
@@ -217,7 +218,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
       [
         "Photos arrived meanwhile",
         async () => {
-          const server = await serve(ctx, freshData(ctx));
+          const server = await serve(ctx, freshData(ctx), LOGIN_OFF);
           try {
             const designed = await byDesign(ctx);
             const api = client(server.url);
@@ -297,7 +298,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
       [
         "The timelines",
         async () => {
-          const server = await serve(ctx, freshData(ctx));
+          const server = await serve(ctx, freshData(ctx), LOGIN_OFF);
           try {
             const designed = await byDesign(ctx);
             const api = client(server.url);
@@ -360,7 +361,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
       [
         "The viewer's keys",
         async () => {
-          const server = await serve(ctx, freshData(ctx));
+          const server = await serve(ctx, freshData(ctx), LOGIN_OFF);
           try {
             const designed = await byDesign(ctx);
             const ids = (await timelineOf(client(server.url), SLUG, false)).map((one) => one.id);
@@ -400,7 +401,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
       [
         "Closing puts the focus on the tile",
         async () => {
-          const server = await serve(ctx, freshData(ctx));
+          const server = await serve(ctx, freshData(ctx), LOGIN_OFF);
           try {
             const designed = await byDesign(ctx);
             const ids = (await timelineOf(client(server.url), SLUG, false)).map((one) => one.id);
@@ -451,7 +452,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
         "Unreachable",
         async () => {
           const data = freshData(ctx);
-          let server = await serve(ctx, data);
+          let server = await serve(ctx, data, LOGIN_OFF);
           try {
             const designed = await byDesign(ctx);
             const port = Number(new URL(server.url).port);
@@ -470,7 +471,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
             page.recorder.clear();
             server = await until("the server to start again on the same port", async () => {
               try {
-                return await serve(ctx, data, [], port);
+                return await serve(ctx, data, LOGIN_OFF, port);
               } catch {
                 return undefined;
               }
