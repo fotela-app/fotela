@@ -253,8 +253,19 @@ export const asset = object({
   "gps?": object({ lat: num, lon: num }),
   "camera_make?": str,
   "camera_model?": str,
+  "lens_model?": str,
+  /** The physical length; `focal_length_35mm` is the 35 mm equivalent, which many cameras do not write. */
+  "focal_length_mm?": num,
+  "focal_length_35mm?": num,
+  "f_number?": num,
+  /** Seconds as the file writes them: "1/500", "2", "747943/1000000000". */
+  "exposure_time?": str,
+  "iso?": num,
+  "exposure_bias_ev?": num,
   "title?": str,
   "description?": str,
+  /** 1 to 5; absent when not rated. */
+  "rating?": num,
   "trashed_at?": str,
 });
 export type Asset = Infer<typeof asset>;

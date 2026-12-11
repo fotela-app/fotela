@@ -87,6 +87,34 @@ export function MoreIcon({ size = 20 }: { size?: number }) {
   );
 }
 
+/** Three dots in a row: more actions. */
+export function DotsIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <circle cx="5.2" cy="12" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="18.8" cy="12" r="1.5" fill="currentColor" stroke="none" />
+    </Icon>
+  );
+}
+
+/** A star of a rating: an outline, or `filled`. */
+export function StarIcon({ size = 20, filled = false }: { size?: number; filled?: boolean }) {
+  return (
+    <Icon size={size} viewBox="0 0 24 24" strokeWidth={1.5}>
+      <path d="m12 3.6 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.9-5.2 2.9 1-5.9-4.3-4.1 5.9-.8Z" fill={filled ? "currentColor" : "none"} />
+    </Icon>
+  );
+}
+
+export function FileIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M6.4 3.6h7.2l4 4v12.8H6.4ZM13.4 3.6v4.2h4.2" />
+    </Icon>
+  );
+}
+
 export function BackIcon({ size = 20 }: { size?: number }) {
   return (
     <Icon size={size}>

@@ -37,6 +37,8 @@ let opAnswer: { status: number; body: unknown } = { status: 200, body: { seq: 1,
 let opAnswers: { status: number; body: unknown }[] = [];
 let onPost: ((body: { op: string; args: Record<string, unknown> }) => void) | null = null;
 let albumList: { album_id: string; title: string; count: number }[] = [];
+// Assets whose read is never answered.
+let held: string[] = [];
 const listed = (): { id: string; captured?: string }[] =>
   (calendar ? Object.values(calendar.items).flat() : (pages[""]?.items ?? [])) as { id: string; captured?: string }[];
 const monthOf = (one: { captured?: string }) => (one.captured ?? "").slice(0, 7);
@@ -77,6 +79,7 @@ function serve() {
         return new Response(JSON.stringify({ items: list, more: false }));
       }
       const id = url.pathname.split("/").at(-1) ?? "";
+      if (held.includes(id)) return new Promise<Response>(() => {});
       const known = listed().find((one) => one.id === id);
       const found = assets[id] ?? (known ? { body: fullAsset(known as Entry) } : undefined);
       if (!found) return new Response(JSON.stringify({ error: "no such asset" }), { status: 404 });
@@ -124,6 +127,15 @@ const gone = () => waitFor(() => expect(screen.queryByRole("dialog", { hidden: t
 const ready = (name: "Next" | "Previous") =>
   waitFor(() => expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(false));
 const videoOf = () => dialog().querySelector("video");
+const card = () => screen.getByRole("complementary", { name: "Info" });
+const info = () => fireEvent.click(screen.getByRole("button", { name: "Info" }));
+// What the card's lists name, in order.
+const terms = () => Array.from(card().querySelectorAll("dt")).map((dt) => dt.textContent);
+/** Chooses `name` in the toolbar's menu of more actions. */
+const fromMenu = async (name: string, role: "menuitem" | "menuitemcheckbox" = "menuitem") => {
+  fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
+  fireEvent.click(within(screen.getByRole("menu", { name: "More actions" })).getByRole(role, { name }));
+};
 
 beforeEach(() => {
   calls = [];
@@ -133,6 +145,7 @@ beforeEach(() => {
   opAnswers = [];
   onPost = null;
   albumList = [];
+  held = [];
   pages = {};
   calendar = null;
   assets = {};
@@ -164,7 +177,10 @@ describe("the viewer shows each kind of asset", () => {
     expect(screen.queryByRole("button", { name: "Play live photo" })).toBeNull();
     expect(screen.getByText("Saturday, 2 March 2024").tagName).toBe("TIME");
     expect(screen.getByText("10:30").tagName).toBe("TIME");
-    expect(dialog().querySelector("p [translate=no]")?.textContent).toBe("beach.jpg");
+    // With no title of its own, the photo is titled by its file's name.
+    const title = screen.getByRole("heading", { level: 1 });
+    expect(title.textContent).toBe("beach.jpg");
+    expect(title.getAttribute("translate")).toBe("no");
   });
 
   it("says there is no date for an asset without one", async () => {
@@ -184,7 +200,10 @@ describe("the viewer shows each kind of asset", () => {
     expect(video.getAttribute("preload")).toBe("metadata");
     expect(video.autoplay).toBe(false);
     expect(video.getAttribute("aria-label")).toBe("clip.mp4");
-    expect(screen.getByText("1:05")).toBeTruthy();
+    info();
+    expect(await within(card()).findByText("1:05")).toBeTruthy();
+    expect(within(card()).getByText("MP4").getAttribute("translate")).toBe("no");
+    info();
   });
 
   it("shows the still frame, a sentence and a download link when a video cannot be played", async () => {
@@ -230,17 +249,24 @@ describe("the viewer shows each kind of asset", () => {
     expect((dialog() as HTMLDialogElement).open).toBe(true);
   });
 
-  it("leaves the top bar of a phone to the date: its actions are in the row of the arrows, the menu opening upwards", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+  it("has one toolbar at every width: back, the title, then info, favourite, download, trash and more, whose menus open downwards", async () => {
     one({ id: "h", mime: "image/heic", name: "h.heic" });
     start("/photos/family/h");
     await screen.findByRole("img", { name: "h.heic" });
+    await screen.findByRole("button", { name: "Move to trash" });
     const header = dialog().querySelector("header")!;
-    expect([...header.querySelectorAll("button, a")].map((el) => el.getAttribute("title") ?? el.getAttribute("aria-label"))).toEqual(["Close", "Details"]);
-    const arrows = screen.getByRole("button", { name: "Previous" }).parentElement!;
-    for (const name of ["Favourite", "Add to album", "Move to trash", "Download"]) expect(within(arrows).getByRole("button", { name })).toBeTruthy();
-    fireEvent.click(within(arrows).getByRole("button", { name: "Download" }));
-    expect(screen.getByRole("menu").className).toContain("bottom-full");
+    expect([...header.querySelectorAll("button, a")].map((el) => el.getAttribute("title") ?? el.getAttribute("aria-label"))).toEqual([
+      "Back",
+      "Info",
+      "Favourite",
+      "Download",
+      "Move to trash",
+      "More actions",
+    ]);
+    fireEvent.click(within(header).getByRole("button", { name: "Download" }));
+    expect(screen.getByRole("menu").className).toContain("top-full");
+    fireEvent.click(within(header).getByRole("button", { name: "More actions" }));
+    expect(within(screen.getByRole("menu", { name: "More actions" })).getAllByRole("menuitem").map((one) => one.textContent)).toEqual(["Add to album", "Add a tag"]);
   });
 
   it("closes the download menu on a press outside it", async () => {
@@ -505,12 +531,21 @@ describe("next and previous", () => {
     expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("shows an item of the loaded pages at once, without reading the asset", async () => {
+  it("shows an item of the loaded pages at once, titled by its file, while its asset is still being read", async () => {
     one({ id: "a", name: "a.jpg" });
     loaded();
+    held = ["a"];
     start("/photos/family/a");
     await screen.findByRole("img", { name: "a.jpg" });
-    expect(calls.some((call) => call.includes("/assets/"))).toBe(false);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("a.jpg");
+    expect(calls).toContain("/api/v1/assets/a");
+  });
+
+  it("is titled by the photo's own title once its asset is read", async () => {
+    one({ id: "a", name: "a.jpg" });
+    assets = { a: { body: fullAsset({ id: "a", name: "a.jpg" }, { title: "Low tide" }) } };
+    start("/photos/family/a");
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Low tide"));
   });
 });
 
@@ -668,6 +703,73 @@ describe("next and previous across months", () => {
     expect(path(router)).toBe("/photos/family/m1");
   });
 
+  it("says where the photo is among all, counted from the newest across the months", async () => {
+    year();
+    start("/photos/family/j1");
+    await screen.findByRole("img", { name: "j1.jpg" });
+    await waitFor(() => expect(screen.getByText("3 of 4")).toBeTruthy());
+  });
+
+  it("has a filmstrip that runs across the loaded months, opens the photo pressed in another month, and rings the one shown", async () => {
+    year();
+    client.setQueryData(["timeline", "family", "month", "2024-03"], calendar!.items["2024-03"]);
+    client.setQueryData(["timeline", "family", "month", "2024-01"], calendar!.items["2024-01"]);
+    const router = start("/photos/family/m2");
+    await screen.findByRole("img", { name: "m2.jpg" });
+    const strip = screen.getByRole("navigation", { name: "Photos in this view" });
+    const films = () => within(strip).getAllByRole("button");
+    await waitFor(() => expect(films().map((one) => one.getAttribute("aria-label"))).toEqual(["m1.jpg", "m2.jpg", "j1.jpg", "j2.jpg"]));
+    expect(films().map((one) => one.getAttribute("aria-current"))).toEqual([null, "true", null, null]);
+    expect(within(strip).getByRole("button", { name: "j1.jpg" }).querySelector("img")?.getAttribute("src")).toBe("/t/j1/256?v=v1");
+    fireEvent.click(within(strip).getByRole("button", { name: "j1.jpg" }));
+    await waitFor(() => expect(path(router)).toBe("/photos/family/j1"));
+    await screen.findByRole("img", { name: "j1.jpg" });
+    expect(films().map((one) => one.getAttribute("aria-current"))).toEqual([null, null, "true", null]);
+    // The arrows step across the same boundary: back to the last of March.
+    fireEvent.keyDown(dialog(), { key: "ArrowLeft" });
+    await waitFor(() => expect(path(router)).toBe("/photos/family/m2"));
+    expect(within(strip).getByRole("button", { name: "m2.jpg" }).getAttribute("aria-current")).toBe("true");
+  });
+
+  it("scrolls the filmstrip smoothly to another photo, and at once when months come in around the same one", async () => {
+    year();
+    client.setQueryData(["timeline", "family", "month", "2024-01"], calendar!.items["2024-01"]);
+    hold("2024-03");
+    const scrolls: (ScrollBehavior | undefined)[] = [];
+    const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollTo");
+    Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: (options: ScrollToOptions) => void scrolls.push(options.behavior) });
+    try {
+      const router = start("/photos/family/j1");
+      await screen.findByRole("img", { name: "j1.jpg" });
+      const strip = screen.getByRole("navigation", { name: "Photos in this view" });
+      const films = () => within(strip).getAllByRole("button").map((one) => one.getAttribute("aria-label"));
+      await waitFor(() => expect(films()).toEqual(["j1.jpg", "j2.jpg"]));
+      // March arrives ahead of the photo shown: the strip moves under it without sliding.
+      act(() => {
+        client.setQueryData(["timeline", "family", "month", "2024-03"], calendar!.items["2024-03"]);
+      });
+      await waitFor(() => expect(films()).toEqual(["m1.jpg", "m2.jpg", "j1.jpg", "j2.jpg"]));
+      expect(scrolls.length).toBeGreaterThan(1);
+      expect(new Set(scrolls)).toEqual(new Set(["instant"]));
+      fireEvent.keyDown(dialog(), { key: "ArrowRight" });
+      await waitFor(() => expect(path(router)).toBe("/photos/family/j2"));
+      expect(scrolls.at(-1)).toBe("smooth");
+    } finally {
+      if (own === undefined) delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+      else Object.defineProperty(HTMLElement.prototype, "scrollTo", own);
+    }
+  });
+
+  it("leaves a film blank when its thumbnail fails to load", async () => {
+    year();
+    client.setQueryData(["timeline", "family", "month", "2024-03"], calendar!.items["2024-03"]);
+    start("/photos/family/m1");
+    await screen.findByRole("img", { name: "m1.jpg" });
+    const film = within(screen.getByRole("navigation", { name: "Photos in this view" })).getByRole("button", { name: "m2.jpg" });
+    fireEvent.error(film.querySelector("img")!);
+    expect(film.querySelector("img")).toBeNull();
+  });
+
   it("does not open anything when the month next was waiting for arrives after the viewer closed", async () => {
     year();
     const held = hold("2024-01");
@@ -675,7 +777,7 @@ describe("next and previous across months", () => {
     await screen.findByRole("img", { name: "m2.jpg" });
     await ready("Next");
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await gone();
     held.release();
     await act(async () => {});
@@ -710,11 +812,11 @@ describe("next and previous across months", () => {
 });
 
 describe("what is not there, and what fails", () => {
-  it("says there is nothing at the address, with a close button, on a 404", async () => {
+  it("says there is nothing at the address, with a back button, on a 404", async () => {
     pages = { "": { items: [], more: false } };
     start("/photos/family/nope");
     expect(await screen.findByText("There is nothing at this address.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
   });
 
   it("shows the error and a way to try again on another failure, and loading before", async () => {
@@ -773,15 +875,15 @@ describe("closing", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByRole("img", { name: "b.jpg" });
     expect(router.state.location.state.fromTimeline).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await gone();
     expect(path(router)).toBe("/photos/family");
   });
 });
 
-describe("the details", () => {
-  it("are closed at first, read when opened, and show only what is known, and stay open for the next asset", async () => {
-    one({ id: "a", name: "a.jpg", captured: "2024-03-02T10:30:00" });
+describe("the information card", () => {
+  it("is closed at first, opens with Info, shows only what is known, and stays open for the next asset", async () => {
+    pages = { "": { items: [entry({ id: "a", name: "a.jpg" }), entry({ id: "b", name: "b.jpg" })], more: false } };
     loaded();
     assets = {
       a: {
@@ -797,43 +899,259 @@ describe("the details", () => {
     };
     start("/photos/family/a");
     await screen.findByRole("img", { name: "a.jpg" });
-    expect(calls.some((call) => call.includes("/assets/"))).toBe(false);
-    const toggle = screen.getByRole("button", { name: "Details" });
+    expect(screen.queryByRole("complementary")).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Info" });
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
-    const list = await waitFor(() => {
-      const found = dialog().querySelector("dl");
-      expect(found).not.toBeNull();
-      return found!;
-    });
-    const terms = Array.from(list.querySelectorAll("dt")).map((dt) => dt.textContent);
-    expect(terms).toEqual(["Taken", "Camera", "File", "Type", "Library", "Place", "Tags", "Favourite", "Other files"]);
-    expect(within(list).getByText("UTC+2")).toBeTruthy();
-    expect(within(list).getByText("4,000 × 3,000")).toBeTruthy();
-    expect(within(list).getByText("a.mov")).toBeTruthy();
-    expect(within(list).getByText("beach").getAttribute("translate")).toBe("no");
-    await waitFor(() => expect(within(list).getByText("Family")).toBeTruthy());
+    await waitFor(() => expect(terms()).toContain("Taken"));
+    await waitFor(() => expect(terms()).toContain("Library"));
+    expect(terms()).toEqual(["Taken", "File", "Other files", "Camera", "Type", "Size", "Place", "Tags", "Library", "Favourite"]);
+    const shown = card();
+    expect(within(shown).getByText("UTC+2")).toBeTruthy();
+    expect(within(shown).getByText("Fuji X100")).toBeTruthy();
+    expect(within(shown).getByText("JPEG").getAttribute("translate")).toBe("no");
+    expect(within(shown).getByText("12 MP")).toBeTruthy();
+    expect(within(shown).getByText("4,000 × 3,000")).toBeTruthy();
+    expect(within(shown).getByText("a.mov")).toBeTruthy();
+    expect(within(shown).getByText("beach").getAttribute("translate")).toBe("no");
+    expect(within(shown).getByText("Family")).toBeTruthy();
+    // Nothing of the exposure is known: no strip.
+    expect(terms()).not.toContain("Exposure");
+    await ready("Next");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("img", { name: "b.jpg" });
+    expect(screen.getByRole("button", { name: "Info" }).getAttribute("aria-pressed")).toBe("true");
+    expect(card()).toBeTruthy();
     // Remembered for the session: closed by hand for the following tests.
-    fireEvent.click(toggle);
-    expect(dialog().querySelector("dl")).toBeNull();
+    fireEvent.click(within(card()).getByRole("button", { name: "Close info" }));
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(screen.getByRole("button", { name: "Info" }).getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("leave out a line for what is absent", async () => {
+  it("leaves out a line for what is absent", async () => {
     // A writer is shown the tags row to add to; a reader sees only what is there.
     level = "reader";
     pages = { "": { items: [bare({ id: "a", name: "a.jpg" })], more: false } };
     assets = { a: { body: { ...fullAsset({ id: "a", name: "a.jpg" }), captured: undefined } } };
     start("/no-date/family/a", undefined, false, true);
     await screen.findByRole("img", { name: "a.jpg" });
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
-    await waitFor(() => expect(dialog().querySelector("dl")).not.toBeNull());
-    const terms = Array.from(dialog().querySelectorAll("dt")).map((dt) => dt.textContent);
-    expect(terms).toContain("File");
-    for (const absent of ["Taken", "Place", "Description", "Title", "Favourite", "Other files"]) expect(terms).not.toContain(absent);
-    expect(terms).not.toContain("Camera");
-    expect(terms).not.toContain("Tags");
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    info();
+    await waitFor(() => expect(terms()).toContain("File"));
+    for (const absent of ["Taken", "Place", "Description", "Title", "Favourite", "Other files", "Lens", "Exposure"]) expect(terms()).not.toContain(absent);
+    expect(terms()).not.toContain("Camera");
+    expect(terms()).not.toContain("Tags");
+    // A reader sees no stars for a photo that is not rated, and no way to add a caption.
+    expect(within(card()).queryByText("Rating")).toBeNull();
+    expect(within(card()).queryByRole("button", { name: "Add a title or caption" })).toBeNull();
+    info();
+  });
+
+  it("shows the exposure as the file gives it: ISO, the 35 mm focal length, a third of a stop, the aperture and the shutter", async () => {
+    one({ id: "a", name: "a.jpg" });
+    assets = {
+      a: {
+        body: fullAsset(
+          { id: "a", name: "a.jpg" },
+          { camera_make: "Apple", camera_model: "iPhone 15", focal_length_mm: 4.25, focal_length_35mm: 26, f_number: 1.78, exposure_time: "747943/1000000000", iso: 64, exposure_bias_ev: -0.33 },
+        ),
+      },
+    };
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    info();
+    await waitFor(() => expect(terms()).toContain("Exposure"));
+    const cells = Array.from(card().querySelectorAll("dd > ul > li")).map((li) => li.textContent);
+    expect(cells).toEqual(["ISO 64", "26 mm", "−⅓ ev", "ƒ/1.78", "1/1337 s"]);
+    // No lens named: the lens line is the focal length and the aperture.
+    expect(within(card()).getByText("26 mm · ƒ/1.78")).toBeTruthy();
+    info();
+  });
+
+  it("names the lens when the file does, and gives the physical focal length when there is no 35 mm one", async () => {
+    one({ id: "a", name: "a.jpg" });
+    assets = { a: { body: fullAsset({ id: "a", name: "a.jpg" }, { lens_model: "XF23mmF2 R WR", focal_length_mm: 23 }) } };
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    info();
+    const lens = await within(card()).findByText("XF23mmF2 R WR");
+    expect(lens.getAttribute("translate")).toBe("no");
+    expect(Array.from(card().querySelectorAll("dd > ul > li")).map((li) => li.textContent)).toEqual(["23 mm"]);
+    info();
+  });
+
+  it("opens and closes with the I key, and not while a field has the focus", async () => {
+    one({ id: "a", name: "a.jpg" });
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    await waitFor(() => expect(calls.some((c) => c.endsWith("/libraries"))).toBe(true));
+    fireEvent.keyDown(dialog(), { key: "i" });
+    expect(card()).toBeTruthy();
+    const field = await within(card()).findByLabelText("Add a tag");
+    fireEvent.keyDown(field, { key: "i" });
+    expect(screen.queryByRole("complementary")).not.toBeNull();
+    fireEvent.keyDown(dialog(), { key: "I" });
+    expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("opens with its tag field in the focus when Add a tag is chosen from the menu", async () => {
+    one({ id: "a", name: "a.jpg" });
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    await fromMenu("Add a tag");
+    await waitFor(() => expect(document.activeElement).toBe(within(card()).getByLabelText("Add a tag")));
+    info();
+  });
+});
+
+describe("the rating", () => {
+  const rated = async (rating?: number) => {
+    one({ id: "a", name: "a.jpg" });
+    loaded();
+    assets = { a: { body: fullAsset({ id: "a", name: "a.jpg" }, rating === undefined ? {} : { rating }) } };
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    await waitFor(() => expect(calls.some((c) => c.endsWith("/libraries"))).toBe(true));
+    info();
+    await waitFor(() => expect(terms()).toContain("File"));
+  };
+  const star = (name: string) => within(card()).getByRole("button", { name });
+  const lit = () => within(card()).queryAllByRole("button", { pressed: true }).map((one) => one.getAttribute("aria-label"));
+
+  it("is set by a writer with field.set, and the star is lit before the server has answered", async () => {
+    await rated();
+    expect(lit()).toEqual([]);
+    // The asset read again after the change is not answered: what is lit is what was pressed.
+    held = ["a"];
+    let release = () => {};
+    const gate = new Promise<void>((done) => (release = done));
+    const first = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") await gate;
+      return first(path, init);
+    });
+    fireEvent.click(star("3 stars"));
+    await waitFor(() => expect(lit()).toEqual(["3 stars"]));
+    expect(posts).toHaveLength(0);
+    release();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body.op).toBe("field.set");
+    expect(posts[0]!.body.args).toEqual({ asset: "a", name: "rating", value: 3 });
+    info();
+  });
+
+  it("keeps the star pressed when a read of the asset that began before the press answers with the old rating", async () => {
+    await rated();
+    // A read of the asset on its way (as after the favourite), and the change itself, each held until released.
+    let answerRead = () => {};
+    let answerChange = () => {};
+    const read = new Promise<void>((done) => (answerRead = done));
+    const change = new Promise<void>((done) => (answerChange = done));
+    const first = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") await change;
+      else if (path.endsWith("/assets/a")) await read;
+      return first(path, init);
+    });
+    act(() => {
+      void client.invalidateQueries({ queryKey: ["asset", "a"] });
+    });
+    await waitFor(() => expect(client.getQueryState(["asset", "a"])?.fetchStatus).toBe("fetching"));
+    fireEvent.click(star("3 stars"));
+    await waitFor(() => expect(lit()).toEqual(["3 stars"]));
+    // The old read answers, unrated: what was pressed stays.
+    answerRead();
+    for (let turn = 0; turn < 5; turn++) await act(async () => {});
+    expect(lit()).toEqual(["3 stars"]);
+    held = ["a"];
+    answerChange();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(lit()).toEqual(["3 stars"]);
+    info();
+  });
+
+  it("is cleared with field.clear when the lit star is pressed again", async () => {
+    await rated(4);
+    await waitFor(() => expect(lit()).toEqual(["4 stars"]));
+    held = ["a"];
+    fireEvent.click(star("4 stars"));
+    await waitFor(() => expect(lit()).toEqual([]));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body.op).toBe("field.clear");
+    expect(posts[0]!.body.args).toEqual({ asset: "a", name: "rating" });
+    info();
+  });
+
+  it("goes back to what the server holds when setting it fails, and says why", async () => {
+    await rated(2);
+    opAnswer = { status: 403, body: { error: "not allowed" } };
+    fireEvent.click(star("5 stars"));
+    expect((await within(card()).findByRole("alert")).textContent).toContain("not allowed");
+    await waitFor(() => expect(lit()).toEqual(["2 stars"]));
+    info();
+  });
+
+  it("is one stop of Tab, whose arrows move between the stars and do not step to another photo", async () => {
+    pages = { "": { items: [entry({ id: "a", name: "a.jpg" }), entry({ id: "b", name: "b.jpg" })], more: false } };
+    loaded();
+    assets = { a: { body: fullAsset({ id: "a", name: "a.jpg" }, { rating: 2 }) } };
+    const router = start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    await ready("Next");
+    info();
+    await waitFor(() => expect(lit()).toEqual(["2 stars"]));
+    const stars = ["1 star", "2 stars", "3 stars", "4 stars", "5 stars"].map(star);
+    expect(stars.map((one) => one.tabIndex)).toEqual([-1, 0, -1, -1, -1]);
+    stars[1]!.focus();
+    fireEvent.keyDown(stars[1]!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(stars[2]);
+    fireEvent.keyDown(stars[2]!, { key: "End" });
+    expect(document.activeElement).toBe(stars[4]);
+    fireEvent.keyDown(stars[4]!, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(stars[3]);
+    await act(async () => {});
+    expect(path(router)).toBe("/photos/family/a");
+    expect(posts).toHaveLength(0);
+    info();
+  });
+
+  it("is shown to a reader as stars that cannot be pressed", async () => {
+    level = "reader";
+    await rated(4);
+    await within(card()).findByText("Rated 4 of 5");
+    expect(within(card()).queryAllByRole("button", { name: /star/ })).toHaveLength(0);
+    info();
+  });
+
+  it("is not shown to a reader when the photo has none", async () => {
+    level = "reader";
+    await rated();
+    await waitFor(() => expect(terms()).toContain("Library"));
+    expect(within(card()).queryByText("Rating")).toBeNull();
+    info();
+  });
+});
+
+describe("the keys", () => {
+  it("make a photo a favourite with F, for a writer", async () => {
+    one({ id: "a", name: "a.jpg" });
+    start("/photos/family/a");
+    await screen.findByRole("button", { name: "Favourite" });
+    fireEvent.keyDown(dialog(), { key: "f" });
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body.op).toBe("favorite.set");
+    expect(posts[0]!.body.args).toEqual({ assets: ["a"], value: true });
+  });
+
+  it("do nothing with F for a reader", async () => {
+    level = "reader";
+    one({ id: "a", name: "a.jpg" });
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    await waitFor(() => expect(calls.some((c) => c.endsWith("/libraries"))).toBe(true));
+    fireEvent.keyDown(dialog(), { key: "f" });
+    await act(async () => {});
+    expect(posts).toHaveLength(0);
   });
 });
 
@@ -847,7 +1165,7 @@ describe("the viewer moves a picture to the trash", () => {
     level = "reader";
     three();
     start("/photos/family/b");
-    await screen.findByRole("button", { name: "Details" });
+    await screen.findByRole("button", { name: "Info" });
     await waitFor(() => expect(calls.some((c) => c.endsWith("/libraries"))).toBe(true));
     expect(screen.queryByRole("button", { name: "Move to trash" })).toBeNull();
   });
@@ -921,10 +1239,10 @@ describe("the viewer changes one photo", () => {
     await waitFor(() => expect(calls.some((c) => c.endsWith("/libraries"))).toBe(true));
   };
   const details = async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
-    await waitFor(() => expect(dialog().querySelector("dl")).not.toBeNull());
+    info();
+    await waitFor(() => expect(terms()).toContain("File"));
   };
-  const closeDetails = () => fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  const closeDetails = info;
 
   it("sends favorite.set with true from a writer's toggle and then shows it pressed once the asset is read again", async () => {
     await open();
@@ -947,9 +1265,11 @@ describe("the viewer changes one photo", () => {
     // The library's name is shown once /libraries has answered: the level is known.
     await screen.findByText("Family");
     expect(screen.queryByRole("button", { name: "Favourite" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add to album" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remove tag beach" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryAllByRole("button", { name: /^Edit/ })).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Add a title or caption" })).toBeNull();
     expect(screen.queryByLabelText("Add a tag")).toBeNull();
     closeDetails();
   });
@@ -978,7 +1298,7 @@ describe("the viewer changes one photo", () => {
   it("sends one field.set for the title only when only the title changed", async () => {
     await open({ title: "Old", description: "Same" });
     await details();
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit the title and caption" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "New" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(posts).toHaveLength(1));
@@ -992,7 +1312,7 @@ describe("the viewer changes one photo", () => {
   it("sends field.clear for an emptied description", async () => {
     await open({ description: "Words" });
     await details();
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit the title and caption" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Description" }), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(posts).toHaveLength(1));
@@ -1004,7 +1324,7 @@ describe("the viewer changes one photo", () => {
   it("sends field.set for a new capture time with the asset's offset kept", async () => {
     await open({ captured_offset_min: 120 });
     await details();
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit the date and time" }));
     expect(screen.getByText("UTC+2")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Taken"), { target: { value: "2024-03-03T08:15:00" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -1016,7 +1336,7 @@ describe("the viewer changes one photo", () => {
   it("sends field.set for a new capture time with no offset when the asset has none", async () => {
     await open();
     await details();
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit the date and time" }));
     expect(screen.getByText("Time zone not known")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Taken"), { target: { value: "2024-03-03T08:15" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -1028,7 +1348,7 @@ describe("the viewer changes one photo", () => {
   it("leaves the capture time unchanged when its field is emptied", async () => {
     await open({ title: "Old" });
     await details();
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit the date and time" }));
     fireEvent.change(screen.getByLabelText("Taken"), { target: { value: "" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "New" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -1040,7 +1360,7 @@ describe("the viewer changes one photo", () => {
   it("does not resend a field that was not touched even when it has spaces around it", async () => {
     await open({ title: " Old ", description: "Words" });
     await details();
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit the title and caption" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Description" }), { target: { value: "Other words" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
@@ -1058,7 +1378,7 @@ describe("the viewer changes one photo", () => {
       }
     };
     await details();
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit the title and caption" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "New" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Description" }), { target: { value: "Other words" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -1091,7 +1411,7 @@ describe("the viewer changes one photo", () => {
     const router = start("/photos/family/a");
     await screen.findByRole("img", { name: "a.jpg" });
     await ready("Next");
-    fireEvent.click(await screen.findByRole("button", { name: "Add to album" }));
+    await fromMenu("Add to album");
     const trip = await screen.findByRole("button", { name: /Trip/ });
     fireEvent.keyDown(trip, { key: "ArrowRight" });
     await act(async () => {
@@ -1107,7 +1427,7 @@ describe("the viewer changes one photo", () => {
 
   it("closes only the album dialog on Escape, not the viewer", async () => {
     await open();
-    fireEvent.click(await screen.findByRole("button", { name: "Add to album" }));
+    await fromMenu("Add to album");
     const chooser = await screen.findByRole("dialog", { name: "Add to album" });
     fireEvent(chooser, new Event("cancel", { cancelable: true }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add to album" })).toBeNull());
@@ -1119,7 +1439,7 @@ describe("the viewer changes one photo", () => {
     opAnswer = { status: 403, body: { error: "not allowed" } };
     await open({ title: "Old" });
     await details();
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit the title and caption" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "New" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect((await screen.findByRole("alert")).textContent).toContain("not allowed");

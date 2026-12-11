@@ -177,7 +177,7 @@ describe("the collection screens", () => {
     fireEvent.click(next);
     await waitFor(() => expect(router.state.location.pathname).toBe("/tag/family/t3"));
     await waitFor(() => expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/tag/family"));
     expect(router.state.location.search).toEqual({ name: TAG });
     // The tile of the photo last shown has the focus again.
@@ -201,7 +201,7 @@ describe("the collection screens", () => {
 
   it("closes a viewer opened at its own address to the tag's grid, the tag kept", async () => {
     start(`/tag/family/t2?name=${encodeURIComponent(TAG)}`);
-    fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Back" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/tag/family"));
     expect(router.state.location.search).toEqual({ name: TAG });
     await waitFor(() => expect(tiles()).toEqual(["t1", "t2", "t3"]));
@@ -278,7 +278,7 @@ describe("the collection addresses of the page", () => {
 
   it("open a tag's photo at its address and close to the tag's grid with the name kept", async () => {
     mount(`/tag/family/t2?name=${encodeURIComponent(TAG)}`);
-    fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Back" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/tag/family"));
     expect(router.state.location.search).toEqual({ name: TAG });
     await waitFor(() => expect(tiles()).toEqual(["t1", "t2", "t3"]));
@@ -299,7 +299,7 @@ describe("the collection addresses of the page", () => {
 
   it("open a favourite at its address and close to the favourites' grid", async () => {
     mount("/favorites/family/f1");
-    fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Back" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/favorites/family"));
     await waitFor(() => expect(tiles()).toEqual(["f1"]));
   });

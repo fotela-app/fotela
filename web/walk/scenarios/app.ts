@@ -73,11 +73,11 @@ async function everyScreen(page: RecordingPage, origin: string, each: (screen: s
   await next("the timeline", async () => {}, () => tile.waitFor());
   await next("the viewer", () => tile.dblclick(), () => page.getByRole("dialog", { name: viewerWords.photo }).waitFor());
   await next(
-    "the details",
-    () => page.getByRole("dialog", { name: viewerWords.photo }).getByRole("button", { name: viewerWords.details }).click(),
-    () => page.getByRole("dialog", { name: viewerWords.photo }).getByText(viewerWords.file).waitFor(),
+    "the information card",
+    () => page.getByRole("dialog", { name: viewerWords.photo }).getByRole("button", { name: viewerWords.info }).click(),
+    () => page.getByRole("dialog", { name: viewerWords.photo }).getByRole("complementary", { name: viewerWords.info }).getByText(viewerWords.rating).waitFor(),
   );
-  await next("the timeline again", () => page.getByRole("button", { name: common.close }).click(), () => tile.waitFor());
+  await next("the timeline again", () => page.getByRole("button", { name: viewerWords.back }).click(), () => tile.waitFor());
   await next("your account", () => me.click(), () => page.getByRole("heading", { name: "Your account" }).waitFor());
   await next("the devices", () => settings.getByRole("link", { name: shellWords.devices }).click(), () => page.getByRole("heading", { name: devicesWords.title }).waitFor());
   await next("the time zones", () => settings.getByRole("link", { name: shellWords.timeZones }).click(), () => page.getByRole("heading", { name: zonesWords.title }).waitFor());
@@ -431,7 +431,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
                 await page.waitForURL((url) => url.pathname === `/photos/${SLUG}/${ids[step]}`);
               }
               const wanted = ids[steps] ?? "";
-              await page.getByRole("button", { name: common.close }).click();
+              await page.getByRole("button", { name: viewerWords.back }).click();
               await dialog.waitFor({ state: "detached" });
               const placed = await until(`the focus to come back to the tile (${how})`, async () => {
                 const now = await focusAndPlace(wanted);

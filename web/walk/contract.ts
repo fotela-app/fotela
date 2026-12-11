@@ -241,6 +241,13 @@ async function organiseChecks(report: Report, api: Api): Promise<void> {
     expectShape("tags", shapes.tags, tags);
     if (!tags.tags.some((one) => one.name === "contract" && one.count === 1)) throw new Error("the tag is not listed with its one photo");
   });
+  // No sample is rated (the files' own ratings are not read): the one rating is set here, so the field is met present.
+  await report.check("a rating set with field.set is on the asset, which fits its shape", async () => {
+    await op("field.set", { asset: photo, name: "rating", value: 4 });
+    const rated = (await ok(api.get(`/api/v1/assets/${encodeURIComponent(photo)}`), "rated asset")) as shapes.Asset;
+    expectShape("rated asset", shapes.asset, rated);
+    if (rated.rating !== 4) throw new Error(`the asset's rating is ${String(rated.rating)}, not 4`);
+  });
   await report.check("the assets and the ids of an album fit their shapes", async () => {
     const page = (await ok(api.get(`/api/v1/libraries/family/assets?album=${album}`), "assets of an album")) as Page;
     expectShape("assets of an album", shapes.timelinePage, page);

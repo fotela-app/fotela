@@ -1,4 +1,4 @@
-// The faces of the photo in the viewer: the people named in it under it, boxes over it on request, and from the boxes
+// The faces of the photo in the viewer: the people named in it in the information card, boxes over it on request, and from the boxes
 // the same questions as the review ("Is this Mum?", "Who is this?") for whoever may answer them. Answers go through the
 // outbox, and the asset's faces change on screen at once.
 import { useQueryClient } from "@tanstack/react-query";
@@ -10,7 +10,6 @@ import { recordsOf, type Answer } from "../../faces/answers";
 import { FaceCrop } from "../../faces/FaceCrop";
 import { useOutbox } from "../../faces/outbox";
 import { PersonPicker } from "../../faces/PersonPicker";
-import { Unsaved } from "../../faces/Unsaved";
 import { t } from "../../i18n";
 import { Button, Dialog } from "../../ui";
 
@@ -102,33 +101,32 @@ export function FaceQuestion({ slug, asset, face, onClose }: { slug: string; ass
 }
 
 /**
- * Under the photo: the people named in it, each linked to their person, and whether the answers about its faces were
- * saved. A face not named yet is asked about from its box over the photo, not here; with none named there is no list.
+ * In the information card: the people named in the photo, each linked to their person. A face not named yet is asked
+ * about from its box over the photo, not here; with none named there is no list.
  */
-export function FacesRow({ slug, asset, faces }: { slug: string; asset: string; faces: readonly AssetFace[] }) {
+export function NamedPeople({ slug, asset, faces }: { slug: string; asset: string; faces: readonly AssetFace[] }) {
   const named = faces.filter((face) => face.state === "assigned" && face.person_id !== undefined);
+  if (named.length === 0) return null;
   return (
-    <div className="flex min-w-0 flex-col gap-2 px-4 pb-2 empty:hidden">
-      <Unsaved />
-      {named.length > 0 ? (
-        <section aria-label={t("faces.viewerPeople")} className="flex min-w-0 items-center gap-2 overflow-x-auto">
-          <h2 className="sr-only">{t("faces.viewerPeople")}</h2>
-          {named.map((face) => (
+    <section aria-label={t("faces.viewerPeople")} className="flex min-w-0 flex-col gap-1.5 px-3 py-2">
+      <h3 className="m-0 text-xs font-normal text-muted">{t("faces.viewerPeople")}</h3>
+      <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+        {named.map((face) => (
+          <li key={face.box.join(",")} className="min-w-0">
             <Link
-              key={face.box.join(",")}
               to="/people/$slug/$personId"
               params={{ slug, personId: face.person_id ?? "" }}
-              className="flex min-h-11 min-w-0 flex-none items-center gap-2 rounded-full bg-badge py-1 pr-3 pl-1 text-on-badge hover:underline"
+              className="flex min-h-11 min-w-0 items-center gap-2 rounded-full bg-tint py-1 pr-3 pl-1 text-tint-ink hover:underline rail:min-h-9"
             >
-              <FaceCrop face={{ asset, box: face.box }} size={32} />
-              <span translate="no" className="break-words">
+              <FaceCrop face={{ asset, box: face.box }} size={28} />
+              <span translate="no" className="min-w-0 break-words">
                 {face.name}
               </span>
             </Link>
-          ))}
-        </section>
-      ) : null}
-    </div>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
