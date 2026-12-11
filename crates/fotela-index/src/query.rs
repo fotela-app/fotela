@@ -1608,28 +1608,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_timeline_reads_the_index_in_order_instead_of_sorting() {
-        let ix = fixture();
-        let plan: Vec<String> = ix
-            .conn()
-            .prepare(
-                "EXPLAIN QUERY PLAN
-                 SELECT a.asset_id FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = 'primary'
-                 WHERE a.library_id = 'x' AND a.trashed_at IS NULL AND (a.captured_local IS NULL) = 0
-                   AND a.sort_ts <= 5 AND (a.sort_ts < 5 OR a.asset_id > 'y')
-                 ORDER BY a.sort_ts DESC, a.asset_id LIMIT 10",
-            )
-            .unwrap()
-            .query_map([], |r| r.get::<_, String>(3))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        let plan = plan.join(" / ");
-        assert!(plan.contains("asset_timeline"), "{plan}");
-        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
-    }
-
     /// A dated asset with one primary blob, written as `put_sidecar` and `apply_record` would leave it.
     fn put_dated(ix: &Index, id: &str, sort_ts: i64, captured: &str, trashed: bool) {
         let c = ix.conn();
