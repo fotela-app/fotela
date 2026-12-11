@@ -36,10 +36,10 @@ concurrency:
 #                                 the walk holds the server's answers to it
 #
 # The legs run side by side, so the slowest one is how long a run takes: the
-# walk has a job of its own rather than following the Linux tests, the tests
+# walk has two jobs of its own rather than following the Linux tests, the tests
 # run with cargo-nextest (the tests of every test program at once, where
-# `cargo test` runs one program after another), and Windows, the slowest
-# platform, is split in two halves of the tests on two runners.
+# `cargo test` runs one program after another), and macOS and Windows, the
+# slower runners, each run half of the tests on each of two runners.
 # A pull request is looked at as a whole, so a last push of a document still
 # runs what the rest of it needs. A merge to main that has exactly the files
 # its pull request passed with is not tested again (scripts/ci-tested.sh).
@@ -131,8 +131,9 @@ jobs:
       fail-fast: false
       # `partition`: which part of the tests the leg runs (nextest's `count`,
       # the tests of each program dealt out in turn), none for all of them.
-      # Of the two Windows halves one has the format and clippy checks, the
-      # other the release build, so that they take about as long.
+      # macOS and Windows, the slower runners, run in two halves each: one has
+      # the format and clippy checks, the other the release build, so that
+      # they take about as long.
       matrix:
         include:
           - name: linux
@@ -140,9 +141,13 @@ jobs:
             lint: true
             smoke: true
             doc: true
-          - name: macos
+          - name: macos 1/2
             runs-on: macos-15
+            partition: count:1/2
             lint: true
+          - name: macos 2/2
+            runs-on: macos-15
+            partition: count:2/2
             smoke: true
           - name: windows 1/2
             runs-on: windows-2025
@@ -206,11 +211,24 @@ jobs:
         run: cargo test --release -p fotela --test smoke
 
   # The page in a real browser, on a debug build of its own, beside the tests
-  # rather than after them. A change of the page alone also runs here what of
-  # the binary has to do with the page (the `test` legs run it otherwise).
+  # rather than after them, in two legs: the two longest walks (the timeline's
+  # 3000 photos, and finding faces) in one, everything else in the other, so
+  # that a walk added later is walked there. A change of the page alone also
+  # runs, in the first leg, what of the binary has to do with the page (the
+  # `test` legs run it otherwise).
   walk:
+    name: walk (${{ matrix.name }})
     needs: [changes, web]
     if: needs.changes.outputs.code != 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: timeline and faces
+            walks: --only timeline,faces
+            page-tests: true
+          - name: the rest
+            walks: --except timeline,faces
     runs-on: ubuntu-24.04
     env:
       FOTELA_REQUIRE_WEB: 1
@@ -237,7 +255,7 @@ jobs:
       - run: cargo build -p fotela -p fotela-raw -p fotela-faces
       - name: fetch the face models
         run: sh scripts/fetch-face-models.sh target/debug
-      - if: needs.changes.outputs.backend == 'false'
+      - if: matrix.page-tests && needs.changes.outputs.backend == 'false'
         run: cargo test -p fotela --bin fotela --test page --test embedding
       # The walk prints whether the browser plays H.264 and which branch it
       # tested. The faces walk needs the models fetched above (YuNet and SFace,
@@ -251,7 +269,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx playwright-core install --with-deps chromium-headless-shell
-          node walk/run.ts --bin "$GITHUB_WORKSPACE/target/debug/fotela"
+          node walk/run.ts --bin "$GITHUB_WORKSPACE/target/debug/fotela" ${{ matrix.walks }}
 
   # The licence and advisory check.
   deny:
