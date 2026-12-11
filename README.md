@@ -38,7 +38,7 @@ account. Run it again to upgrade. To remove fotela and keep your photos:
 curl -fsSL https://raw.githubusercontent.com/fotela-app/fotela/main/install.sh | sh -s -- --uninstall
 ```
 
-With Docker, take [`docker/compose.yaml`](docker/compose.yaml) and run, once:
+On Windows, and on a NAS or a server that runs containers, use Docker. Take [`docker/compose.yaml`](docker/compose.yaml) and run, once:
 
 ```sh
 docker compose run --rm fotela init /data

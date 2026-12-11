@@ -16,7 +16,8 @@ export PATH="$HOME/.cargo/bin:$PATH"     # cargo is not on the default PATH on t
 
 (cd web && npm ci --ignore-scripts && npm run build)                # the page (Node 24); without it cargo builds a stand-in page
 cargo build --release
-cargo test --workspace                                              # about 1670 tests, a few minutes with restic
+cargo test --workspace                                              # about 1530 tests, a few minutes with restic
+cargo nextest run --workspace                                       # the same, all test programs at once, as CI runs them (brew install cargo-nextest; settings in .config/nextest.toml)
 cargo test -p fotela-core --test view                               # one integration test file
 cargo test -p fotela-core --test view thumbnails_come_out_upright   # one test by name
 cargo test -p fotela-media heif -- --nocapture                      # unit tests of one module
@@ -50,7 +51,7 @@ npm run check          # types, lint, no string outside the catalogue; check:fil
 npm test               # vitest; npx vitest run src/screens/Viewer.test.tsx for one file
 npm run licences       # every package: what ships keeps to deny.toml, build tools to a list of their own
 npm run build          # into web/dist/page, which cargo embeds: build fotela again after it
-node walk/run.ts --bin ../target/debug/fotela --channel chrome [--only viewer|trash|organise|backup|login|accounts|zones|devices|app|console|faces|language|layout|contract]   # a real browser on the real binary, about 4 min
+node walk/run.ts --bin ../target/debug/fotela --channel chrome [--only|--except viewer,trash,organise,backup,login,accounts,zones,devices,app,console,faces,language,layout,timeline,contract]   # a real browser on the real binary; --only/--except take names separated by commas
 FOTELA_REQUIRE_WEB=1 cargo build                       # fails when the page was not built (releases, CI)
 FOTELA_TEST_WEB=works cargo test -p fotela --test page # fails when the stand-in is embedded; without it those tests say NOT TESTED
 ```

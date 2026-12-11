@@ -124,7 +124,9 @@ export function makeData(dir: string, bin: string): string {
 /** A new data directory under `dir` with one library, `big`, of `count` made-up photos (the example program's, built in release); its path. */
 export function makeLarge(dir: string, bin: string, count: number): string {
   const folder = join(dir, "large");
-  const said = run("cargo", ["run", "--release", "-q", "-p", "fotela", "--example", "large_library", "--", folder, String(count)], environment({}), repoRoot);
+  // A debug build, as the binary walked is: it writes the same bytes as a release build, 5200 photos in
+  // about 3 s, and a release build of fotela took more than two minutes of the walk in CI.
+  const said = run("cargo", ["run", "-q", "-p", "fotela", "--example", "large_library", "--", folder, String(count)], environment({}), repoRoot);
   const wrote = JSON.parse(said.trim().split("\n").at(-1) ?? "") as { photos: number; clips: number };
   if (wrote.photos !== count) throw new Error(`the example wrote ${wrote.photos} photos, not ${count}`);
   const data = mkdtempSync(join(dir, "big-data-"));

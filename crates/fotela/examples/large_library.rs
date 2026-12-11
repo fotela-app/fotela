@@ -2,7 +2,8 @@
 //! camera roll, so that the virtualised timeline can be tried at a large count. No real photo is
 //! used, and the same count always gives the same bytes.
 //!
-//! `cargo run --release -p fotela --example large_library -- <folder> <count>` creates `<folder>`;
+//! `cargo run -p fotela --example large_library -- <folder> <count>` creates `<folder>` (a debug build
+//! writes the same bytes as a release one, 5200 photos in about 3 s);
 //! an existing non-empty one is refused. It prints one JSON line with what it wrote.
 
 use fotela_media::testkit::{CLIP_CODECS, CLIP_ONE_SECOND, CLIP_QUARTERS_SIDEWAYS, JpegSpec, photo_jpeg};

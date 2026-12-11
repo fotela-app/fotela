@@ -25,7 +25,7 @@ import { viewer } from "./scenarios/viewer.ts";
 import { zones } from "./scenarios/zones.ts";
 
 /** What a scenario group is given. */
-export type Ctx = { dir: string; options: { bin: string; only?: string; headed: boolean; channel?: string } };
+export type Ctx = { dir: string; options: { bin: string; only?: string[]; except?: string[]; headed: boolean; channel?: string } };
 
 export type Walk = { name: string; run(report: Report, dir: string, options: Ctx["options"]): Promise<void> };
 

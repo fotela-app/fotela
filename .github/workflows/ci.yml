@@ -30,9 +30,22 @@ concurrency:
 # What a change cannot affect is not run (scripts/ci-changes.sh decides, from
 # the files it touches; what it does not know runs everything):
 #   documents and OpenSpec only   nothing but the decision
-#   the page (web/) only          the page's checks, and `page` on Linux
+#   the page (web/) only          the page's checks, and `walk` with the
+#                                 binary's page tests, on Linux
 #   anything else                 everything: the page is in the binary, and
 #                                 the walk holds the server's answers to it
+#
+# The legs run side by side, so the slowest one is how long a run takes: the
+# walk has two jobs of its own rather than following the Linux tests, and the
+# tests run with cargo-nextest (the tests of every test program at once, where
+# `cargo test` runs one program after another).
+#
+# The tests run on Linux every time: x86_64, and arm64, which is what the Docker
+# image runs on an ARM server and on a Mac with Apple silicon. macOS and Windows
+# are tested weekly and when a run is asked for by hand, in two halves on two
+# runners each (the slower runners): fotela has no Windows release (on Windows
+# it runs in Docker), and the macOS archive is tested in full again by every
+# release (release.yml).
 # A pull request is looked at as a whole, so a last push of a document still
 # runs what the rest of it needs. A merge to main that has exactly the files
 # its pull request passed with is not tested again (scripts/ci-tested.sh).
@@ -51,6 +64,7 @@ jobs:
     outputs:
       code: ${{ steps.decide.outputs.code }}
       backend: ${{ steps.decide.outputs.backend }}
+      platforms: ${{ steps.platforms.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -84,6 +98,24 @@ jobs:
           fi
           cat "$RUNNER_TEMP/decided"
           cat "$RUNNER_TEMP/decided" >>"$GITHUB_OUTPUT"
+      # The `test` legs, as said at the top. `partition`: which part of the tests
+      # a leg runs (nextest's `count`, the tests of each program dealt out in
+      # turn), none for all of them. Of two halves one has the format and clippy
+      # checks, the other the release build, so that they take about as long.
+      - id: platforms
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          legs='{"name":"linux","runs-on":"ubuntu-24.04","lint":true,"smoke":true,"doc":true}'
+          legs="$legs"',{"name":"linux arm64","runs-on":"ubuntu-24.04-arm"}'
+          case $EVENT in
+            schedule|workflow_dispatch)
+              for os in macos:macos-15 windows:windows-2025; do
+                legs="$legs"',{"name":"'"${os%%:*}"' 1/2","runs-on":"'"${os#*:}"'","partition":"count:1/2","lint":true}'
+                legs="$legs"',{"name":"'"${os%%:*}"' 2/2","runs-on":"'"${os#*:}"'","partition":"count:2/2","smoke":true}'
+              done ;;
+          esac
+          echo "matrix={\"include\":[$legs]}" | tee -a "$GITHUB_OUTPUT"
 
   # The front end is built and checked once; the test legs embed what comes out
   # of here. Package install scripts never run.
@@ -112,7 +144,7 @@ jobs:
           retention-days: 1
 
   test:
-    name: test (${{ matrix.os }})
+    name: test (${{ matrix.name }})
     needs: [changes, web]
     if: needs.changes.outputs.backend != 'false'
     # The page that was just built is what the tests must find: without it the
@@ -122,20 +154,19 @@ jobs:
       FOTELA_TEST_WEB: works
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runs-on: ubuntu-24.04
-          - os: macos
-            runs-on: macos-15
-          - os: windows
-            runs-on: windows-2025
+      # Which legs: the `platforms` step of `changes`.
+      matrix: ${{ fromJSON(needs.changes.outputs.platforms) }}
     runs-on: ${{ matrix.runs-on }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # A test tool, not part of what ships; its settings are in
+      # .config/nextest.toml.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       # cargo's registry and dependencies, kept between runs. Saved only on
       # main (the weekly run, runs by hand, and a merge that was not tested
       # before), whose cache every pull request can read; the workspace's own
@@ -147,8 +178,10 @@ jobs:
         with:
           name: page
           path: web/dist/page
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - if: matrix.lint
+        run: cargo fmt --all --check
+      - if: matrix.lint
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # The backup program that ships (the official restic, pinned by checksum):
       # the backup tests must find it working. On Windows the script runs in
       # the bash that comes with Git.
@@ -159,42 +192,42 @@ jobs:
           dir=$(cd target/backup-tool/fotela-backup && (pwd -W 2>/dev/null || pwd))
           echo "FOTELA_BACKUP_TOOL_DIR=$dir" >> "$GITHUB_ENV"
           echo "FOTELA_TEST_BACKUP=works" >> "$GITHUB_ENV"
-      # Every test binary runs even after one fails, so one run shows
-      # everything a platform gets wrong.
+      # Every test runs even after one fails, so one run shows everything a
+      # platform gets wrong (the `ci` profile; it also stops a test that hangs).
       # The RAW helper (fotela-raw) is built by the same cargo run, so the
       # DNG tests must find it working: a skip here would be a failure.
-      - run: cargo test --workspace --no-fail-fast
+      - run: cargo nextest run --workspace --profile ci ${{ matrix.partition && format('--partition {0}', matrix.partition) || '' }}
         env:
           FOTELA_TEST_RAW: works
+      # nextest does not run doc tests. There are none yet; this keeps the first
+      # one from going unrun.
+      - if: matrix.doc
+        run: cargo test --doc --workspace
       # Everything above ran the debug build. This is the one place a release
       # build is run: a whole first use (import, verify, rebuild, serve) of
       # the binary as it would be shipped.
-      - run: cargo test --release -p fotela --test smoke
-      # The page in a real browser, on the debug build the tests above made. The
-      # walk prints whether that browser plays H.264 and which branch it tested.
-      - if: matrix.os == 'linux'
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      # The face models the faces walk needs (YuNet and SFace, pinned by
-      # checksum), beside the fotela-faces the tests above built. EdgeFace has
-      # no release to fetch yet, and the walk does not use it.
-      - name: fetch the face models
-        if: matrix.os == 'linux'
-        run: sh scripts/fetch-face-models.sh target/debug
-      - name: walk the page
-        if: matrix.os == 'linux'
-        working-directory: web
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npx playwright-core install --with-deps chromium-headless-shell
-          node walk/run.ts --bin "$GITHUB_WORKSPACE/target/debug/fotela"
+      - if: matrix.smoke
+        run: cargo test --release -p fotela --test smoke
 
-  # A change of the page alone: what of the binary has to do with the page, and
-  # the walk, on one platform.
-  page:
+  # The page in a real browser, on a debug build of its own, beside the tests
+  # rather than after them, in two legs: the two longest walks (the timeline's
+  # 3000 photos, and finding faces) in one, everything else in the other, so
+  # that a walk added later is walked there. A change of the page alone also
+  # runs, in the first leg, what of the binary has to do with the page (the
+  # `test` legs run it otherwise).
+  walk:
+    name: walk (${{ matrix.name }})
     needs: [changes, web]
-    if: needs.changes.outputs.backend == 'false'
+    if: needs.changes.outputs.code != 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: timeline and faces
+            walks: --only timeline,faces
+            page-tests: true
+          - name: the rest
+            walks: --except timeline,faces
     runs-on: ubuntu-24.04
     env:
       FOTELA_REQUIRE_WEB: 1
@@ -218,10 +251,18 @@ jobs:
           sh scripts/fetch-restic.sh target/backup-tool
           echo "FOTELA_BACKUP_TOOL_DIR=$PWD/target/backup-tool/fotela-backup" >> "$GITHUB_ENV"
           echo "FOTELA_TEST_BACKUP=works" >> "$GITHUB_ENV"
-      - run: cargo build -p fotela -p fotela-raw -p fotela-faces
+      # The large libraries of the timeline and organise walks are written by the
+      # `large_library` example, built here with the rest (naming a target
+      # replaces cargo's default ones, so `--bins` names the programs).
+      - run: cargo build -p fotela -p fotela-raw -p fotela-faces --bins --example large_library
       - name: fetch the face models
         run: sh scripts/fetch-face-models.sh target/debug
-      - run: cargo test -p fotela --bin fotela --test page --test embedding
+      - if: matrix.page-tests && needs.changes.outputs.backend == 'false'
+        run: cargo test -p fotela --bin fotela --test page --test embedding
+      # The walk prints whether the browser plays H.264 and which branch it
+      # tested. The faces walk needs the models fetched above (YuNet and SFace,
+      # pinned by checksum); EdgeFace has no release to fetch yet, and the walk
+      # does not use it.
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -230,7 +271,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx playwright-core install --with-deps chromium-headless-shell
-          node walk/run.ts --bin "$GITHUB_WORKSPACE/target/debug/fotela"
+          node walk/run.ts --bin "$GITHUB_WORKSPACE/target/debug/fotela" ${{ matrix.walks }}
 
   # The licence and advisory check.
   deny:
