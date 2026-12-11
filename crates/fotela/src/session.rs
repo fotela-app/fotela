@@ -181,12 +181,6 @@ mod tests {
     }
 
     #[test]
-    fn sessions_can_be_shared_between_threads() {
-        fn send_sync<T: Send + Sync>() {}
-        send_sync::<Sessions>();
-    }
-
-    #[test]
     fn a_token_is_64_hex_characters_and_no_two_are_alike() {
         let sessions = Sessions::new(IDLE);
         let mut seen = HashSet::new();

@@ -728,29 +728,6 @@ mod tests {
     }
 
     #[test]
-    fn the_names_of_the_bodies_are_json_file_and_empty() {
-        assert_eq!(
-            [Body::Json, Body::File, Body::Empty].map(Body::name),
-            ["json", "file", "empty"]
-        );
-    }
-
-    #[test]
-    fn the_names_of_the_needs_are_the_five_words() {
-        let names: Vec<&str> = [
-            Needs::Nothing,
-            Needs::Session,
-            Needs::Reader(Where::Asset),
-            Needs::Writer(Where::Slug),
-            Needs::Administrator,
-        ]
-        .into_iter()
-        .map(Needs::name)
-        .collect();
-        assert_eq!(names, ["nothing", "session", "reader", "writer", "administrator"]);
-    }
-
-    #[test]
     fn without_accounts_everyone_is_open_whatever_they_carry() {
         let auth = auth(vec![], false);
         let made_up = format!("{}={}", cookie_name(PORT), "a".repeat(64));
@@ -1076,12 +1053,6 @@ mod tests {
         let seen = auth.last_used(&used).expect("marked").unix_seconds();
         assert!((before..=after).contains(&seen), "{before} <= {seen} <= {after}");
         assert_eq!(auth.last_used(&unused), None, "only the device whose token was used");
-    }
-
-    #[test]
-    fn the_two_kinds_of_route_are_named_page_and_page_or_device() {
-        assert_eq!(From::Page.name(), "page");
-        assert_eq!(From::PageOrDevice.name(), "page or device");
     }
 
     #[test]

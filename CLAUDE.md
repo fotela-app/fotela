@@ -16,7 +16,7 @@ export PATH="$HOME/.cargo/bin:$PATH"     # cargo is not on the default PATH on t
 
 (cd web && npm ci --ignore-scripts && npm run build)                # the page (Node 24); without it cargo builds a stand-in page
 cargo build --release
-cargo test --workspace                                              # about 1530 tests, a few minutes with restic
+cargo test --workspace                                              # about 1670 tests, a few minutes with restic
 cargo test -p fotela-core --test view                               # one integration test file
 cargo test -p fotela-core --test view thumbnails_come_out_upright   # one test by name
 cargo test -p fotela-media heif -- --nocapture                      # unit tests of one module
