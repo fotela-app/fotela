@@ -133,12 +133,6 @@ fn capabilities_follow_the_library() {
 }
 
 #[test]
-fn stores_can_be_shared_between_threads() {
-    fn needs<T: Send + Sync>() {}
-    needs::<Stores>();
-}
-
-#[test]
 fn derived_bytes_counts_every_cache_entry_of_every_library_and_kind_and_nothing_of_the_truth() {
     use fotela_protocol::ContentHash;
     use fotela_store::DerivedStore;

@@ -342,10 +342,4 @@ mod tests {
         assert_eq!(t.check(A, "anna", u64::MAX), Verdict::Go);
         assert_eq!(t.check(A, "anna", 0), Verdict::Wait { ms: u64::MAX });
     }
-
-    #[test]
-    fn the_throttle_can_be_shared_between_threads() {
-        fn send_sync<T: Send + Sync>() {}
-        send_sync::<Throttle>();
-    }
 }

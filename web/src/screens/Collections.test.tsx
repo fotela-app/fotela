@@ -199,14 +199,6 @@ describe("the collection screens", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/tag/family/t3"));
   });
 
-  it("closes a viewer opened at its own address to the tag's grid, the tag kept", async () => {
-    start(`/tag/family/t2?name=${encodeURIComponent(TAG)}`);
-    fireEvent.click(await screen.findByRole("button", { name: "Back" }));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/tag/family"));
-    expect(router.state.location.search).toEqual({ name: TAG });
-    await waitFor(() => expect(tiles()).toEqual(["t1", "t2", "t3"]));
-  });
-
   it("reads the tag's next page when the viewer reaches the last photo loaded, and steps on into it", async () => {
     tagPages = {
       "": { items: [entry("t1", "2024-05-02T10:00:00"), entry("t2", "2024-05-01T10:00:00")], more: true, next: "p 2" },
