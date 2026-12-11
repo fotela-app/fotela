@@ -1,7 +1,7 @@
 //! Removing a file from a watched folder: only once the library provably
 //! holds it, and only if it is still the file that was listed.
 
-mod common;
+use crate::common;
 
 use common::*;
 use fotela_core::watch::Entry;

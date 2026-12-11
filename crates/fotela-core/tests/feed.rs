@@ -1,7 +1,7 @@
 //! Positions in the changes feed (design doc §31): which ones an index can
 //! still be asked to continue from after it was closed, rebuilt or replaced.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Instance, MergePair};
 use fotela_index::{Index, can_continue, changes_after, feed_head, newest_open};

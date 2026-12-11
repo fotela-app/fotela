@@ -1,6 +1,6 @@
 //! Sweeping uploads left in staging (OpenSpec `upload-api`, brief 03).
 
-mod common;
+use crate::common;
 
 use common::*;
 use fotela_core::Instance;

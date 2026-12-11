@@ -1,6 +1,6 @@
 //! The page can play the video half of a Live Photo.
 
-mod common;
+use crate::common;
 use common::*;
 
 #[test]

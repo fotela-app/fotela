@@ -3,7 +3,7 @@
 //! what a server does when its lease is taken, a takeover after a crash, and
 //! what Ctrl-C and SIGTERM release.
 
-mod common;
+use crate::common;
 
 use fotela_media::testkit::{JpegSpec, jpeg};
 use std::io::{BufRead, BufReader, Read};

@@ -1085,7 +1085,7 @@ fn params_are_known_for_sface_and_edgeface_only() {
 /// and the second pass compares many groups. Run in release, on a quiet
 /// machine:
 ///
-///   cargo test --release -p fotela-core --test faces -- --ignored --nocapture
+///   cargo test --release -p fotela-core --test integration faces:: -- --ignored --nocapture
 #[test]
 #[ignore]
 fn large_libraries_are_grouped_by_identity_and_suggested_rightly() {

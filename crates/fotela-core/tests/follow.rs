@@ -3,7 +3,7 @@
 //! that reads everything. What "everything" is comes from the asset and album
 //! tables and `Viewer::asset`, not from the feed.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Changes, Error, Instance, MergePair, Viewer};
 use fotela_index::Index;

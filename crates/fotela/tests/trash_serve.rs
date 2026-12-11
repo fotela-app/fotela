@@ -1,6 +1,6 @@
 //! `serve --empty-trash`: the real server empties what has been in the trash long enough, and only when asked.
 
-mod common;
+use crate::common;
 
 use common::*;
 use fotela_media::testkit::{JpegSpec, photo_jpeg};

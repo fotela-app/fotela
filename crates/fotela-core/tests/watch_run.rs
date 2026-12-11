@@ -1,7 +1,7 @@
 //! The watcher thread and the one-shot scan. Every test passes by the
 //! periodic scan alone: none depends on a notification arriving.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::watch::FolderStatus;
 use fotela_core::watch::config::Named;

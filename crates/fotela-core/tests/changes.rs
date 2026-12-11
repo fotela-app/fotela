@@ -1,6 +1,6 @@
 //! `Viewer::changes` (design doc §31): what changed after a position, as it is now.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Changes, ChangesPage, Error, Instance, MergePair, Viewer, feed_view};
 use fotela_protocol::Op;

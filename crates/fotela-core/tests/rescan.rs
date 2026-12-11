@@ -2,7 +2,7 @@
 //! (moved, renamed, edited, deleted, put back) and what becomes of the
 //! assets. The folder itself is never changed by any of it.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Instance, MergePair, ScanOptions, ScanReport};
 use fotela_media::testkit::{JpegSpec, photo_jpeg};

@@ -1,6 +1,6 @@
 //! What the login throttle counts a request under behind a reverse proxy, and how many logins may wait to be checked.
 
-mod common;
+use crate::common;
 use common::*;
 use std::ffi::OsStr;
 

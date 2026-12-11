@@ -2,7 +2,7 @@
 //! U3 and D8): `fotela listen set` and `show`, `serve` reading it when it is
 //! given no listening flag, and a flag winning over it.
 
-mod common;
+use crate::common;
 use common::*;
 use serde_json::{Value, json};
 use std::ffi::OsStr;

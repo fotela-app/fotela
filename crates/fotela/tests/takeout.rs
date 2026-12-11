@@ -1,6 +1,6 @@
 //! `fotela takeout` and `fotela time-zone`: the real binary.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, jpeg};
 use std::io::{BufRead, BufReader, Read};

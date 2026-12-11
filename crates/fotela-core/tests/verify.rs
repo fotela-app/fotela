@@ -1,6 +1,6 @@
 //! `verify` must notice every kind of damage, and must never change anything.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{VerifyOptions, VerifyReport};
 use fotela_protocol::Op;

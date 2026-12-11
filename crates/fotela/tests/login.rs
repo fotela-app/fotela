@@ -1,7 +1,7 @@
 //! Logging in and out of `fotela serve`, the first administrator, changing
 //! one's own password, and how guessing is slowed.
 
-mod common;
+use crate::common;
 use common::*;
 use std::ffi::OsStr;
 use std::time::Duration;

@@ -6,7 +6,7 @@
 //! *order* of operations leaves recoverable states. They cannot show that
 //! each flush really reached the disk.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov};
 

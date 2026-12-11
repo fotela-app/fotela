@@ -3,9 +3,9 @@
 
 #[path = "../examples/sample_photos.rs"]
 #[allow(dead_code)]
-mod sample_photos;
+mod example;
 
-mod common;
+use crate::common;
 use common::*;
 
 use std::collections::BTreeSet;
@@ -17,7 +17,7 @@ fn samples_library() -> Cli {
         dir: tempfile::tempdir().unwrap(),
     };
     let samples = cli.dir.path().join("samples");
-    sample_photos::write_all(&samples).unwrap();
+    example::write_all(&samples).unwrap();
     cli.run(&["init", cli.data().to_str().unwrap()]).ok();
     cli.run(&["library", "create", "samples"]).ok();
     for folder in ["family", "flagged"] {
@@ -116,9 +116,9 @@ fn the_sample_library_shows_every_kind_of_file_on_the_timeline() {
 fn writing_the_samples_twice_gives_the_same_bytes() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
-    let counts = sample_photos::write_all(first.path()).unwrap();
-    sample_photos::write_all(second.path()).unwrap();
-    assert_eq!(counts, sample_photos::Counts { family: 612, flagged: 2 });
+    let counts = example::write_all(first.path()).unwrap();
+    example::write_all(second.path()).unwrap();
+    assert_eq!(counts, example::Counts { family: 612, flagged: 2 });
     let files = list(first.path());
     assert_eq!(files, list(second.path()));
     for rel in files {

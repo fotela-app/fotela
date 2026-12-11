@@ -2,7 +2,7 @@
 //! restic; without it they say `NOT TESTED` (and fail when
 //! `FOTELA_TEST_BACKUP=works`).
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::backup::{self, RestoreOptions};
 use fotela_core::{Env, Instance, StorageOptions};

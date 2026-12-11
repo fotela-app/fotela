@@ -1,7 +1,7 @@
 //! The time-zone routes of `fotela serve`: the same conversion as `fotela time-zone`, through the
 //! real binary.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, jpeg};
 

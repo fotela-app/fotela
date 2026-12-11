@@ -1,7 +1,7 @@
 //! Reading a Takeout folder into a library: what is recorded, what is kept,
 //! and that nothing is written without being asked.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::Viewer;
 use fotela_core::takeout::{self, TIME_ZONE_UNKNOWN, TakeoutReport};

@@ -1,6 +1,6 @@
 //! `fotela library create --external` and `fotela scan`, through the real binary.
 
-mod common;
+use crate::common;
 
 use common::Cli;
 use std::path::Path;

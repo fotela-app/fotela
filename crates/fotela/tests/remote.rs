@@ -1,6 +1,6 @@
 //! A server reached by another name through a reverse proxy, with devices: what it answers and what it leaks.
 
-mod common;
+use crate::common;
 use common::*;
 use serde_json::{Value, json};
 use std::ffi::OsStr;

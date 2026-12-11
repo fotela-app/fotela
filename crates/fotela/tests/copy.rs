@@ -1,6 +1,6 @@
 //! The full-size JPEG copy of a HEIC or DNG photo, as the server answers it.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, display_p3_heic, raw_dng};
 

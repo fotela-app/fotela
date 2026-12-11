@@ -316,11 +316,15 @@ mod stand_in {
 
     #[test]
     fn nothing_of_the_parent_environment_reaches_restic_and_the_password_is_not_an_argument() {
-        const NAME: &str = "stand_in::nothing_of_the_parent_environment_reaches_restic_and_the_password_is_not_an_argument";
+        // This test's name in the test program: its module path without the program's name.
+        let name = format!(
+            "{}::nothing_of_the_parent_environment_reaches_restic_and_the_password_is_not_an_argument",
+            module_path!().split_once("::").expect("a module of the test program").1
+        );
         if std::env::var_os("RESTIC_REPOSITORY").is_none() {
             // Again in a process of its own: setting variables here would race with the other tests.
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([NAME, "--exact", "--nocapture"])
+                .args([name.as_str(), "--exact", "--nocapture"])
                 .env("RESTIC_REPOSITORY", "nonsense-repo")
                 .env("RESTIC_PASSWORD", "nonsense-password")
                 .env("RESTIC_PASSWORD_FILE", "nonsense-file")

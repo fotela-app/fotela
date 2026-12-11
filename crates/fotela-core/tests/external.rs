@@ -2,7 +2,7 @@
 //! is still there after a restart, and nothing that writes originals will
 //! touch it.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::watch::config::Named;
 use fotela_core::{Error, ExternalFolder, Instance, Resolved, Viewer};

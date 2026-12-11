@@ -3,7 +3,7 @@
 //! index is rebuilt after a takeover, and what a process that lost its lease
 //! still writes. The lease lifetime is shortened to a fraction of a second.
 
-mod common;
+use crate::common;
 
 use common::{env, photo};
 use fotela_core::watch::Entry;

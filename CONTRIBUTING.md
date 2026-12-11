@@ -47,8 +47,8 @@ and without it those tests print `NOT TESTED`. CI runs them, so a change to back
 To run one test file, or one test:
 
 ```sh
-cargo test -p fotela-core --test view
-cargo test -p fotela-core --test view thumbnails_come_out_upright
+cargo test -p fotela-core --test integration view::
+cargo test -p fotela-core --test integration view::thumbnails_come_out_upright
 (cd web && npx vitest run src/screens/Viewer.test.tsx)
 ```
 

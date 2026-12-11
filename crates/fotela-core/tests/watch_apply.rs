@@ -1,7 +1,7 @@
 //! Importing a batch of ready files from a watched folder: what becomes of
 //! each file, what is remembered, and what the switch removes.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::watch::{Entry, WatchFolder};
 use fotela_core::{Error, Instance};

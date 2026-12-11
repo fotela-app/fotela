@@ -1,7 +1,7 @@
 //! The read-only viewer: what a server shows, and that showing it leaves
 //! the truth files and the index exactly as they were.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Collection, Error, Instance, ThumbSize, Viewer};
 use fotela_media::testkit::{JpegSpec, photo_jpeg, picture_png};

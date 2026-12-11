@@ -1,6 +1,6 @@
 //! The addresses under `/api/v1` that clients not shipped with the server use.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, photo_jpeg};
 use serde_json::{Value, json};

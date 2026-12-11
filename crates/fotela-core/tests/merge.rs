@@ -2,7 +2,7 @@
 //! rewritten, nothing else moves, and what a person decided about either
 //! half ends up on the asset that is kept.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Error, Instance, MergePair, VerifyOptions};
 use fotela_protocol::Op;

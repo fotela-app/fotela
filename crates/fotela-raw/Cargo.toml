@@ -8,6 +8,8 @@ rust-version.workspace = true
 # (LGPL-2.1) statically and is distributed under the terms in NOTICE.
 license.workspace = true
 publish.workspace = true
+# The tests are one program (tests/integration.rs), and the few below of their own.
+autotests = false
 
 # A program only: there is no library target, so no other crate can link it,
 # and rawler stays out of every executable but this one (deny.toml bans it
@@ -19,3 +21,7 @@ rawler = { version = "0.8", default-features = false }
 
 [dev-dependencies]
 fotela-media = { workspace = true, features = ["testkit"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

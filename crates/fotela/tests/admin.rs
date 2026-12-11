@@ -1,6 +1,6 @@
 //! The administrator's account routes of `fotela serve`, against the real binary.
 
-mod common;
+use crate::common;
 use common::*;
 use std::ffi::OsStr;
 

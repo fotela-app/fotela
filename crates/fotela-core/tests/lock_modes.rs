@@ -1,7 +1,7 @@
 //! How a data directory is kept to one writer: which lock mode a place gets,
 //! the file that records it, and the check that a network mount behaves.
 
-mod common;
+use crate::common;
 
 use common::{Sandbox, env, folder_snapshot};
 use fotela_core::{Env, Instance, LockChoice, StorageOptions};

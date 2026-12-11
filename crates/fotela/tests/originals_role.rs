@@ -1,6 +1,6 @@
 //! `GET /o/<asset_id>?role=`: a named file of an asset, under the rules the primary is served under.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{MovSpec, mov};
 

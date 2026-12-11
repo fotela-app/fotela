@@ -1,7 +1,7 @@
 //! `POST /api/v1/libraries/<slug>/ops`: what the page changes, recorded through
 //! the real binary.
 
-mod common;
+use crate::common;
 use common::*;
 
 const OP_ID: &str = "01JDXM00000000000000000000";

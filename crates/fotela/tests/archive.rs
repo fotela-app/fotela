@@ -1,6 +1,6 @@
 //! Taking an album whole (`GET /api/v1/albums/{album_id}/archive`), asked of the real `fotela serve`.
 
-mod common;
+use crate::common;
 
 use common::*;
 use fotela_media::testkit::{JpegSpec, photo_jpeg};

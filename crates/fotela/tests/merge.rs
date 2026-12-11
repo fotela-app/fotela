@@ -1,6 +1,6 @@
 //! `fotela merge`: the real binary, its output and its exit codes.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{MovSpec, mov};
 use serde_json::Value;

@@ -1,7 +1,7 @@
 //! `fotela serve --listen`: the names the server answers to, who may reach it,
 //! and the cookie an https page is given.
 
-mod common;
+use crate::common;
 use common::*;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};

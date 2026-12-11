@@ -1,6 +1,6 @@
 //! `fotela repair --pair-live-photos`: the real binary, its output and its exit codes.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov};
 

@@ -1,7 +1,7 @@
 //! `fotela reextract`: older sidecars get the current extractor's facts,
 //! and nothing else about them or the library changes.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::VerifyOptions;
 use fotela_media::testkit::{CLIP_ONE_SECOND, CLIP_QUARTERS_SIDEWAYS, JpegSpec, MovSpec, mov, photo_jpeg, picture_png};

@@ -1,6 +1,6 @@
 // Instance::submit_batch: one list operation on up to 1,000 assets, what is
 // gone left out and named, recorded once per op_id (web-organise D1, D2).
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Batched, Error, MAX_BATCH, VerifyOptions};
 use fotela_protocol::Op;

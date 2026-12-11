@@ -7,7 +7,7 @@
 //! `fotela-media`'s do: without it, a missing helper prints NOT TESTED; with
 //! `included=works` or `sface=works`, it fails them.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::faces::{LibraryFaces, Looked, Params, PhotoFaces, face_jpeg, kind};
 use fotela_core::{IndexReader, Instance, ThumbSize, Viewer, trash};

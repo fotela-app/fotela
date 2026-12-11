@@ -2,7 +2,7 @@
 //! with a file's bytes, and an external library whose folder is away shows
 //! only what is cached.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Instance, MergePair, ScanOptions, ThumbSize, Viewer};
 use fotela_media::testkit::{JpegSpec, photo_jpeg};

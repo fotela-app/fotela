@@ -6,7 +6,7 @@
 //! The one rule with no exception: a file is imported with its own content
 //! or named in the report, never imported as another file.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_media::testkit::{JpegSpec, jpeg};
 #[cfg(windows)]

@@ -1,6 +1,6 @@
 //! One asset with everything the index holds about it (`Viewer::asset`).
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{MergePair, Viewer};
 use fotela_media::testkit::{JpegSpec, photo_jpeg};

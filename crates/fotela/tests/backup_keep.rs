@@ -9,7 +9,7 @@
 //! older time (tags and contents stay as fotela wrote them). Pushes are all
 //! made first, because a push does not care about times (it goes by backup id).
 
-mod common;
+use crate::common;
 use common::*;
 use serde_json::Value;
 use std::collections::BTreeSet;

@@ -2,7 +2,7 @@
 //! cache folder under the instance id; and that neither may be on a network
 //! file system.
 
-mod common;
+use crate::common;
 
 use common::{Sandbox, env, photo};
 use fotela_core::{Env, Instance, LockChoice, StorageOptions, VerifyOptions, Viewer};

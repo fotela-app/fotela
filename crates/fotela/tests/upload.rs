@@ -1,6 +1,6 @@
 //! Uploads to the real `fotela serve`, over real sockets, with real photo files.
 
-mod common;
+use crate::common;
 
 use common::*;
 use fotela_media::testkit::{JpegSpec, MovSpec, mov, photo_jpeg};

@@ -1,7 +1,7 @@
 //! `pair_live_photos`: pictures and videos imported apart that carry the same
 //! Apple content identifier become one asset; every other group is left alone.
 
-mod common;
+use crate::common;
 use common::*;
 use fotela_core::{Instance, PairReport, VerifyOptions};
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov};
