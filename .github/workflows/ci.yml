@@ -252,8 +252,9 @@ jobs:
           echo "FOTELA_BACKUP_TOOL_DIR=$PWD/target/backup-tool/fotela-backup" >> "$GITHUB_ENV"
           echo "FOTELA_TEST_BACKUP=works" >> "$GITHUB_ENV"
       # The large libraries of the timeline and organise walks are written by the
-      # `large_library` example, built here with the rest.
-      - run: cargo build -p fotela -p fotela-raw -p fotela-faces --example large_library
+      # `large_library` example, built here with the rest (naming a target
+      # replaces cargo's default ones, so `--bins` names the programs).
+      - run: cargo build -p fotela -p fotela-raw -p fotela-faces --bins --example large_library
       - name: fetch the face models
         run: sh scripts/fetch-face-models.sh target/debug
       - if: matrix.page-tests && needs.changes.outputs.backend == 'false'
