@@ -11,7 +11,6 @@ import { createAppRouter } from "../router";
 const boom = vi.hoisted(() => ({ on: false }));
 
 vi.mock("../screens/Login", () => ({ Login: () => <main>login form</main> }));
-vi.mock("../screens/SetUpDialog", () => ({ SetUpDialog: () => <p>set up dialog</p> }));
 vi.mock("../screens/Account", () => ({ Account: () => <main>account screen</main> }));
 vi.mock("../screens/Timeline", async () => {
   const { Outlet } = await import("@tanstack/react-router");
@@ -104,11 +103,18 @@ describe("who is asked for what", () => {
     expect(router.state.location.pathname).toBe("/no-date/family");
   });
 
-  it("shows the timeline and the set-up button while accounts are being set up", async () => {
-    open("/", world({ session: { setup: true, no_login: false } }));
+  it("shows only the first-run wizard, whatever the address, while no account exists and login is on", async () => {
+    const { router } = open("/photos/family", world({ session: { setup: true, no_login: false } }));
+    await screen.findByRole("heading", { name: "Create the first administrator" });
+    expect(router.state.location.pathname).toBe("/");
+    expect(screen.queryByText(/timeline family/)).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Views" })).toBeNull();
+  });
+
+  it("shows the timeline and a way to the wizard while no account exists and login is off", async () => {
+    open("/photos/family", world({ session: { setup: true, no_login: true } }));
     await screen.findByText(/timeline family dated/);
-    fireEvent.click(screen.getByRole("button", { name: "Set up accounts" }));
-    expect(screen.getByText("set up dialog")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Set up accounts" }).getAttribute("href")).toBe("/?welcome=");
   });
 
   it("says that login is off and offers Accounts when there is no login", async () => {
@@ -314,7 +320,7 @@ describe("the frame", () => {
   });
 
   it("leads to the settings from the sidebar when there is no account, and from the top bar when there is one", async () => {
-    for (const session of [{ setup: true, no_login: false }, { setup: false, no_login: true }]) {
+    for (const session of [{ setup: true, no_login: true }, { setup: false, no_login: true }]) {
       open("/photos/family", world({ session, flagged: { months: [{ month: "2020-01", count: 1 }], other: 0 } }));
       await screen.findByText(/timeline family/);
       const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;

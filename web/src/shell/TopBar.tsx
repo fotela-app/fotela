@@ -1,9 +1,7 @@
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
 import { useSession } from "../api/queries";
-import { SetUpDialog } from "../screens/SetUpDialog";
 import { t } from "../i18n";
-import { Button, Mark } from "../ui";
+import { Mark } from "../ui";
 import { firstLetter } from "./LibraryPicker";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
@@ -14,7 +12,6 @@ import { useCurrentLibrary } from "./useCurrentLibrary";
 export function TopBar() {
   const session = useSession().data;
   const library = useCurrentLibrary();
-  const [settingUp, setSettingUp] = useState(false);
   const account = session?.account;
   return (
     <header className="sticky top-0 z-20 flex h-14 items-center gap-3 bg-surface pr-2.75">
@@ -42,11 +39,16 @@ export function TopBar() {
           </span>
         </Link>
       ) : session?.setup ? (
-        <Button className="min-w-0" onClick={() => setSettingUp(true)}>{t("shell.setUp")}</Button>
+        <Link
+          to="/"
+          search={{ welcome: "" }}
+          className="inline-flex min-h-11 min-w-0 items-center justify-center rounded border border-edge bg-surface px-4 text-ink hover:bg-hover"
+        >
+          {t("shell.setUp")}
+        </Link>
       ) : session?.no_login ? (
         <span className="min-w-0 break-words text-muted">{t("shell.loginOff")}</span>
       ) : null}
-      {settingUp ? <SetUpDialog onClose={() => setSettingUp(false)} /> : null}
     </header>
   );
 }

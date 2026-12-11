@@ -1,8 +1,13 @@
 // Who is there: no account, no session, a session that ends, another person on the same page.
+import { mkdtempSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { account as accountWords } from "../../src/i18n/en/account.ts";
 import { accounts as accountsWords } from "../../src/i18n/en/accounts.ts";
+import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
 import { login as words } from "../../src/i18n/en/login.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
+import { watched as watchedWords } from "../../src/i18n/en/watched.ts";
+import { welcome as welcomeWords } from "../../src/i18n/en/welcome.ts";
 import { LOGGED_OUT, type RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
 import {
@@ -67,24 +72,42 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
         async () => {
           const server = await serve(ctx, freshData(ctx));
           try {
-            const page = await pageOf(browser, server.url, "no accounts");
-            await page.goto(`${server.url}/`);
-            await tiles(page).first().waitFor();
-            // A thumbnail still asked for when the first account is made is refused, and rightly so.
-            await quiet(page);
             const designed = await byDesign(ctx);
-            await page.getByRole("button", { name: shellWords.setUp }).click();
-            const dialog = page.getByRole("dialog", { name: words.setUpTitle });
-            await dialog.getByLabel(words.login, { exact: true }).fill("anna");
-            await dialog.getByLabel(words.name, { exact: true }).fill("Anna");
-            await dialog.getByLabel(words.password, { exact: true }).fill(PASSWORD);
-            await dialog.getByRole("button", { name: words.createAdministrator }).click();
-            await waitForAccount(page, "Anna");
-            await dialog.waitFor({ state: "detached" });
-            await tiles(page).first().waitFor();
-            if ((await page.getByRole("button", { name: shellWords.setUp }).count()) !== 0) throw new Error("the set-up control is still offered");
+            const page = await pageOf(browser, server.url, "no accounts");
+            // Whatever the address, the first-run wizard, with no photo in it before there is an administrator.
+            await page.goto(`${server.url}/photos/${SLUG}`);
+            await page.getByRole("heading", { name: welcomeWords.accountTitle }).waitFor();
+            await quiet(page);
+            if ((await photosIn(page)) !== 0) throw new Error("a photo is in the document of the wizard");
+            if ((await page.getByRole("navigation", { name: shellWords.views }).count()) !== 0) throw new Error("the frame is shown with the wizard");
+            await page.getByText(say(welcomeWords.stepOf, { n: 1, m: 2 })).waitFor();
+            await page.getByLabel(words.login, { exact: true }).fill("anna");
+            await page.getByLabel(words.name, { exact: true }).fill("Anna");
+            await page.getByLabel(words.password, { exact: true }).fill(PASSWORD);
+            await page.getByRole("button", { name: words.createAdministrator }).click();
+            // The data has a library already: its step is passed over.
+            await page.getByRole("heading", { name: welcomeWords.photosTitle }).waitFor();
+            await page.getByText(say(welcomeWords.stepOf, { n: 2, m: 2 })).waitFor();
             const session = (await (await page.request.get(`${server.url}/api/v1/session`)).json()) as { account?: { login: string; role: string } };
             if (session.account?.login !== "anna" || session.account.role !== "administrator") throw new Error(`the session is ${JSON.stringify(session)}`);
+            // The address holds the step: a reload is where it was.
+            await page.reload();
+            await page.getByRole("heading", { name: welcomeWords.photosTitle }).waitFor();
+            await page.getByText(say(welcomeWords.stepOf, { n: 2, m: 2 })).waitFor();
+            // As the server records it: on macOS the temporary folder is under /private.
+            const folder = realpathSync(mkdtempSync(join(ctx.dir, "watched-")));
+            await page.getByLabel(watchedWords.dir, { exact: true }).fill(folder);
+            await page.getByLabel(jobsWords.yourPassword, { exact: true }).fill(PASSWORD);
+            await page.getByRole("button", { name: welcomeWords.next }).click();
+            await page.getByRole("heading", { name: welcomeWords.doneTitle }).waitFor();
+            await page.getByText(folder, { exact: true }).waitFor();
+            const watched = (await (await page.request.get(`${server.url}/api/watch`)).json()) as { folders: { dir: string; library: string; delete_after_import: boolean }[] };
+            const added = watched.folders.find((one) => one.dir === folder);
+            if (added?.library !== SLUG || added.delete_after_import) throw new Error(`the watched folders are ${JSON.stringify(watched)}`);
+            await page.getByRole("link", { name: welcomeWords.open }).click();
+            await waitForAccount(page, "Anna");
+            await tiles(page).first().waitFor();
+            if ((await page.getByRole("link", { name: shellWords.setUp }).count()) !== 0) throw new Error("the set-up control is still offered");
             page.expectClean(designed);
           } finally {
             await server.stop();

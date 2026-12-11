@@ -6,14 +6,17 @@ import { language, t } from "../i18n";
 import { Login } from "../screens/Login";
 import { BackupLine } from "./BackupLine";
 import { Frame } from "./Frame";
+import { useAdministrator } from "./SettingsFrame";
 import { SideNav } from "./SideNav";
 import { ErrorPage, LoadingPage, UnreachablePage } from "./states";
 
-/** Decides what is shown: nothing, the login form, or the frame with the screen of the address. */
+/** Decides what is shown: nothing, the login form, the first-run wizard, or the frame with the screen of the address. */
 export function Root() {
   useLoggedOut();
   const session = useSession();
+  const administrator = useAdministrator();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const welcome = useRouterState({ select: (state) => state.location.pathname === "/" && state.location.search.welcome !== undefined });
   useEffect(() => {
     document.documentElement.lang = language;
     document.title = t("common.product");
@@ -31,9 +34,14 @@ export function Root() {
     );
   }
   const { account, setup, no_login: noLogin } = session.data;
+  // A server with no account and login on is set up first, whatever the address.
+  if (setup && !noLogin && !welcome) return <Navigate to="/" search={{ welcome: "" }} replace />;
   // The address stays, so that after logging in the person is where they wanted to be.
   if (!account && !setup && !noLogin) return <Login />;
   if (pathname === "/login") return <Navigate to="/" replace />;
+  // The wizard is a page of its own, for whoever may set the server up, and stays one element while the account it
+  // makes changes who that is. Anyone else is sent to the start.
+  if (welcome) return setup || administrator ? <Outlet /> : <Navigate to="/" replace />;
   return (
     <Frame
       nav={

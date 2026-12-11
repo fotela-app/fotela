@@ -29,6 +29,7 @@ import {
   freshData,
   fotela,
   itemNamed,
+  LOGIN_OFF,
   PASSWORD,
   pageOf,
   quiet,
@@ -171,15 +172,18 @@ const viewing = (name: string, wait: (page: RecordingPage) => Promise<void>): Sc
 const blocked = new WeakMap<RecordingPage, (route: Route) => unknown>();
 
 const screens: Screen[] = [
+  // The first-run wizard: its first step wherever a server with no account is opened, and its others at their addresses.
+  { name: "the first-run wizard, the administrator", needs: "no accounts", open: (page, world) => at(page, world, "/photos/family", 'main input[name="login"]') },
   {
-    name: "the set-up dialog",
-    needs: "no accounts",
+    name: "the first-run wizard, the library",
+    needs: "no library",
     async open(page, world) {
-      await at(page, world, "/", TILE);
-      await page.locator("header button").click();
-      await page.locator(DIALOG).waitFor();
+      await page.goto(`${world.emptyOrigin}/?welcome=library`);
+      await page.locator('main input[name="folder"]').waitFor();
     },
   },
+  { name: "the first-run wizard, the photos", needs: "session", open: (page, world) => at(page, world, "/?welcome=photos&library=family", 'main input[type="radio"]') },
+  { name: "the first-run wizard, the end", needs: "session", open: (page, world) => at(page, world, "/?welcome=done&library=family", "main dl") },
   {
     name: "the login form",
     needs: "no session",
@@ -369,7 +373,8 @@ const screens: Screen[] = [
     needs: "no library",
     async open(page, world) {
       await page.goto(`${world.emptyOrigin}/`);
-      await page.locator("main h1").waitFor();
+      // The command that makes a library: what this screen alone has.
+      await page.locator("main code").waitFor();
     },
   },
 ];
@@ -394,8 +399,11 @@ export async function visitScreens(
   const server = await serveSaved(ctx, freshData(ctx));
   const emptyData = mkdtempSync(join(ctx.dir, "empty-"));
   fotela(ctx, emptyData, ["init", emptyData]);
-  const empty = await serve(ctx, emptyData);
+  // Login off and an account: an administrator without a session, who gets the page for no library rather than the
+  // wizard's first step.
+  const empty = await serve(ctx, emptyData, LOGIN_OFF);
   try {
+    await setUpAdministrator(empty.url);
     const origin = server.url;
     const world: World = { origin, alias: `http://nas.test:${new URL(origin).port}`, emptyOrigin: empty.url, address: {} };
     const phase = async (needs: Need, session?: Client): Promise<void> => {

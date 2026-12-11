@@ -115,6 +115,23 @@ export function FileIcon({ size = 20 }: { size?: number }) {
   );
 }
 
+export function FolderIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M3.5 7.5a2 2 0 0 1 2-2h3.8l2 2h7.2a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+    </Icon>
+  );
+}
+
+export function LaterIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </Icon>
+  );
+}
+
 export function BackIcon({ size = 20 }: { size?: number }) {
   return (
     <Icon size={size}>

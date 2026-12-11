@@ -6,7 +6,6 @@ import { createQueryClient } from "../api/queries";
 import { createAppRouter } from "../router";
 
 vi.mock("../screens/Login", () => ({ Login: () => <main>login form</main> }));
-vi.mock("../screens/SetUpDialog", () => ({ SetUpDialog: () => <p>set up dialog</p> }));
 vi.mock("../screens/Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
 vi.mock("../screens/Viewer", () => ({ Viewer: () => <p>viewer</p> }));
 

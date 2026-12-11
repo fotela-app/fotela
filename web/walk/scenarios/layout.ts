@@ -225,15 +225,15 @@ function inspect(arg: { width: number }): Inspection {
   const targets: string[] = [];
   if (arg.width <= 400) {
     for (const element of pressable) {
-      // A box that is a link in a sentence is as high as the line; a checkbox is pressed through its label.
+      // A box that is a link in a sentence is as high as the line; a checkbox or a radio button is pressed through its label.
       const parent = element.parentElement;
       if (element.tagName === "A" && getComputedStyle(element).display === "inline" && parent !== null && ownText(parent)) continue;
-      const box = element instanceof HTMLInputElement && element.type === "checkbox" && element.labels?.[0] ? element.labels[0] : element;
+      const box = element instanceof HTMLInputElement && ["checkbox", "radio"].includes(element.type) && element.labels?.[0] ? element.labels[0] : element;
       const height = box.getBoundingClientRect().height;
       if (height < 43.9) targets.push(`${describe(element)} is ${Math.round(height * 10) / 10} px high`);
     }
     // iOS zooms the page in on a field whose text is smaller than this, and leaves it so.
-    for (const field of Array.from(document.querySelectorAll("input:not([type=checkbox]), select, textarea"))) {
+    for (const field of Array.from(document.querySelectorAll("input:not([type=checkbox]):not([type=radio]), select, textarea"))) {
       const text = parseFloat(getComputedStyle(field).fontSize);
       if (shown(field) && text < 16) targets.push(`${describe(field)} has text of ${text} px`);
     }
@@ -280,12 +280,19 @@ function prepareTab(): { count: number; modal: boolean } {
     const style = getComputedStyle(element);
     return [style.outlineStyle, style.outlineWidth, style.boxShadow, style.backgroundColor, style.borderTopColor, style.textDecorationLine, style.color, style.opacity].join("|");
   };
+  // A group of radio buttons is one stop for Tab, at the one chosen; the arrow keys go between them.
+  const arrowed = (element: Element) =>
+    element instanceof HTMLInputElement &&
+    element.type === "radio" &&
+    !element.checked &&
+    (element.form ?? document).querySelector(`input[type="radio"][name="${CSS.escape(element.name)}"]:checked`) !== null;
   const list = Array.from(document.querySelectorAll(INTERACTIVE)).filter(
     (element) =>
       element.checkVisibility({ visibilityProperty: true }) &&
       (modal !== null ? modal.contains(element) : element.closest("[inert]") === null) &&
       (element as HTMLElement).tabIndex >= 0 &&
-      !(element as HTMLInputElement).disabled,
+      !(element as HTMLInputElement).disabled &&
+      !arrowed(element),
   );
   const walking: Walking = { list, before: list.map(look), tiles: list.flatMap((element, index) => (element.hasAttribute("data-asset") ? [index] : [])) };
   (window as unknown as { __walk: Walking & { look: typeof look } }).__walk = { ...walking, look };

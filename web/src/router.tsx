@@ -33,6 +33,8 @@ import { Trash } from "./screens/Trash";
 import { Timeline } from "./screens/Timeline";
 import { parsePlace, type Place } from "./screens/timeline/place";
 import { Viewer } from "./screens/Viewer";
+import { welcomeSearch } from "./screens/welcome/steps";
+import { Welcome } from "./screens/welcome/Welcome";
 import { More } from "./shell/More";
 import { Root } from "./shell/Root";
 import { SettingsFrame } from "./shell/SettingsFrame";
@@ -54,8 +56,17 @@ function LibraryGate({ slug, children }: { slug?: string; children: (library: Li
 
 const rootRoute = createRootRoute({ component: Root });
 
-/** A library to start in; with none, the albums shown to the account if there are any, else the way to make a library. */
+/**
+ * With `?welcome=`, the first-run wizard (Root lets only those who may set the server up see it). Otherwise a library
+ * to start in; with none, the albums shown to the account if there are any, else the way to make a library.
+ */
 function IndexPage() {
+  const { welcome, of } = indexRoute.useSearch();
+  if (welcome !== undefined) return <Welcome asked={welcome === "" ? undefined : welcome} of={of} />;
+  return <StartPage />;
+}
+
+function StartPage() {
   const libraries = useLibraries();
   const shared = useShared({ enabled: libraries.data?.length === 0 });
   if (libraries.data?.length === 0) {
@@ -68,6 +79,8 @@ function IndexPage() {
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
+  // The wizard is on this address, which the server already answers, rather than on one of its own.
+  validateSearch: welcomeSearch,
   component: IndexPage,
 });
 

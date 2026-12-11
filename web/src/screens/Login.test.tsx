@@ -3,7 +3,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
 import { Login, crossesInTheClear } from "./Login";
-import { SetUpDialog } from "./SetUpDialog";
 
 type Call = { url: string; method: string; body: unknown };
 
@@ -98,37 +97,5 @@ describe("the login form", () => {
     const field = screen.getByLabelText("Password");
     expect(field.getAttribute("type")).toBe("password");
     expect(field.getAttribute("autocomplete")).toBe("current-password");
-  });
-});
-
-describe("the set-up dialog", () => {
-  it("posts exactly the login, name and password to the set-up route and closes", async () => {
-    const calls = stub(() => new Response(null, { status: 204 }));
-    const onClose = vi.fn();
-    render(wrap(createQueryClient(), <SetUpDialog onClose={onClose} />));
-    fill("Login", " root ");
-    fill("Name", " Root Person ");
-    fill("Password", "long enough password");
-    fireEvent.click(screen.getByRole("button", { name: "Create administrator" }));
-    await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(calls[0]).toEqual({
-      url: "/api/setup",
-      method: "POST",
-      body: { login: "root", name: "Root Person", password: "long enough password" },
-    });
-  });
-
-  it("empties the password and shows the server's sentence on failure", async () => {
-    stub(() => new Response(JSON.stringify({ error: "Accounts exist already." }), { status: 409 }));
-    const onClose = vi.fn();
-    render(wrap(createQueryClient(), <SetUpDialog onClose={onClose} />));
-    fill("Login", "root");
-    fill("Name", "Root");
-    fill("Password", "long enough password");
-    fireEvent.click(screen.getByRole("button", { name: "Create administrator" }));
-    await screen.findByText("Accounts exist already.");
-    expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("");
-    expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("Password").getAttribute("autocomplete")).toBe("new-password");
   });
 });

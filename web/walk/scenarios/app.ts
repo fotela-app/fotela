@@ -10,6 +10,7 @@ import { shell as shellWords } from "../../src/i18n/en/shell.ts";
 import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
 import { zones as zonesWords } from "../../src/i18n/en/zones.ts";
+import { welcome as welcomeWords } from "../../src/i18n/en/welcome.ts";
 import type { RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
 import { announcementReader } from "../server.ts";
@@ -503,15 +504,12 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
           const server = await serve(ctx, freshData(ctx));
           try {
             const designed = await byDesign(ctx);
-            // A server without accounts: the timeline, and the form that sets them up.
+            // A server without accounts: the first-run wizard, and nothing else.
             const plain = await pageOf(browser, server.url, "without accounts");
             await plain.goto(`${server.url}/`);
-            await plain.locator(ON_THE_SCREEN).first().waitFor();
+            await plain.getByRole("heading", { name: welcomeWords.accountTitle }).waitFor();
             await quiet(plain);
-            await offered(plain, "the timeline without accounts");
-            await plain.getByRole("button", { name: shellWords.setUp }).click();
-            await plain.getByRole("dialog", { name: loginWords.setUpTitle }).waitFor();
-            await offered(plain, "the form that sets up accounts");
+            await offered(plain, "the first-run wizard");
             plain.expectClean(designed);
             // With accounts: the login form, then every screen.
             const anna = await setUpAdministrator(server.url);
@@ -526,7 +524,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
               names.push(screen);
               await offered(page, screen);
             });
-            report.note(`no such view on ${names.length + 3} screens`);
+            report.note(`no such view on ${names.length + 2} screens`);
             page.expectClean(designed);
             nobody.expectClean(designed);
           } finally {
