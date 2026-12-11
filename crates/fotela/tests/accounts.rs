@@ -1081,6 +1081,7 @@ fn what_each_route_needs_is_exactly_this() {
     listed.sort();
     let mut expected = vec![
         "GET / nothing from page body empty",
+        "GET /welcome nothing from page body empty",
         "GET /login nothing from page body empty",
         "GET /more nothing from page body empty",
         "GET /photos/{slug} nothing from page body empty",

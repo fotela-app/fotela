@@ -12,9 +12,10 @@ import {
   type Client,
   client,
   type Ctx,
-  freshData,
   fotela,
+  freshData,
   itemNamed,
+  LOGIN_OFF,
   noThumbnail,
   pageOf,
   scenarios,
@@ -89,7 +90,7 @@ export async function viewer(report: Report, ctx: Ctx): Promise<void> {
   copyFileSync(join(repoRoot, "crates", "fotela-media", "assets", HEIC), join(heicFolder, HEIC));
   fotela(ctx, data, ["import", heicFolder, "--library", "family"]);
 
-  const server = await serve(ctx, data);
+  const server = await serve(ctx, data, LOGIN_OFF);
   const browser = await browse(ctx);
   const api: Client = client(server.url);
   const slug = "family";

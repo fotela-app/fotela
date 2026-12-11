@@ -6,7 +6,7 @@ import type { Item } from "../../src/api/shapes.ts";
 import type { RecordingPage } from "../browser.ts";
 import { NotTested, type Report } from "../report.ts";
 import { makeLarge } from "../server.ts";
-import { type Client, client, type Ctx, browse, pageOf, quiet, say, scenarios, serve, succeeded, until } from "../walks.ts";
+import { type Client, client, type Ctx, browse, LOGIN_OFF, pageOf, quiet, say, scenarios, serve, succeeded, until } from "../walks.ts";
 
 const SLUG = "big";
 const TILES = "[data-asset]";
@@ -107,7 +107,7 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
   const made = performance.now();
   const data = makeLarge(ctx.dir, ctx.options.bin, count);
   report.note(`a library of ${count} photos made and imported in ${Math.round((performance.now() - made) / 1000)} s`);
-  const server = await serve(ctx, data);
+  const server = await serve(ctx, data, LOGIN_OFF);
   const browser = await browse(ctx);
   const api = client(server.url);
   const months = await monthsOf(api);

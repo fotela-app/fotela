@@ -8,7 +8,6 @@ import { createAppRouter } from "../router";
 import { accountChange } from "./accountChange";
 
 vi.mock("../screens/Login", () => ({ Login: () => <main>login form</main> }));
-vi.mock("../screens/SetUpDialog", () => ({ SetUpDialog: () => <p>set up dialog</p> }));
 vi.mock("../screens/Account", () => ({ Account: () => <main>account screen</main> }));
 vi.mock("../screens/Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
 vi.mock("../screens/Viewer", () => ({ Viewer: () => <p>viewer</p> }));

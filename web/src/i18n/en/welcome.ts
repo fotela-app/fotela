@@ -1,0 +1,40 @@
+// The first-run wizard: from a new server to the photos in the page.
+export const welcome = {
+  stepOf: "Step {n} of {m}",
+  allSet: "All set",
+  next: "Continue",
+  // The account.
+  accountTitle: "Create the first administrator",
+  accountLead: "Only someone at this computer can do this. From then on everyone logs in, on this computer too.",
+  accountLeadLoginOff: "Only someone at this computer can do this. Login is off for now (--no-login); once fotela runs without it, everyone logs in, on this computer too.",
+  passwordHint: "At least 8 characters.",
+  loginEmpty: "Type a login.",
+  nameEmpty: "Type a name.",
+  passwordShort: "Use at least 8 characters.",
+  // The library.
+  libraryTitle: "Name your library",
+  libraryLead: "A library holds one household's photos. Most people need one.",
+  libraryName: "Name",
+  folder: "Folder name",
+  folderHint: "Your photos are stored under this folder, so its name can't change later. Use a to z, 0 to 9 and -, at most 32.",
+  folderEmpty: "Type a folder name.",
+  folderBad: "Use only a to z, 0 to 9 and -, at most 32.",
+  // Where the photos come from.
+  photosTitle: "Bring your photos in",
+  photosLead: "Choose how to start. You can change it later in Settings.",
+  sources: "Where photos come from",
+  watch: "Watch a folder",
+  watchHint: "Such as the folder your phone syncs into. New photos come in by themselves.",
+  later: "Not now",
+  laterHint: "Add photos later in Settings, under Watched folders.",
+  passwordAgainHint: "Asked again because fotela will read files outside its own folder.",
+  // The end.
+  doneTitle: "fotela is ready",
+  doneLead: "You can change any of this later in Settings.",
+  address: "Address",
+  photosFrom: "Photos come from",
+  nothingYet: "Nothing yet",
+  backupNone: "Not set up.",
+  backupSetUp: "Set up a backup",
+  open: "Open your library",
+} as const;

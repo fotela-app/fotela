@@ -33,6 +33,8 @@ import { Trash } from "./screens/Trash";
 import { Timeline } from "./screens/Timeline";
 import { parsePlace, type Place } from "./screens/timeline/place";
 import { Viewer } from "./screens/Viewer";
+import { welcomeSearch } from "./screens/welcome/steps";
+import { Welcome } from "./screens/welcome/Welcome";
 import { More } from "./shell/More";
 import { Root } from "./shell/Root";
 import { SettingsFrame } from "./shell/SettingsFrame";
@@ -55,7 +57,7 @@ function LibraryGate({ slug, children }: { slug?: string; children: (library: Li
 const rootRoute = createRootRoute({ component: Root });
 
 /** A library to start in; with none, the albums shown to the account if there are any, else the way to make a library. */
-function IndexPage() {
+function StartPage() {
   const libraries = useLibraries();
   const shared = useShared({ enabled: libraries.data?.length === 0 });
   if (libraries.data?.length === 0) {
@@ -65,10 +67,17 @@ function IndexPage() {
   return <LibraryGate>{(library) => <Navigate to="/photos/$slug" params={{ slug: library.slug }} replace />}</LibraryGate>;
 }
 
-const indexRoute = createRoute({
+const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: StartPage });
+
+// The first-run wizard. Root lets only those who may set the server up see it.
+const welcomeRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/",
-  component: IndexPage,
+  path: "/welcome",
+  validateSearch: welcomeSearch,
+  component: function WelcomePage() {
+    const { step, of } = welcomeRoute.useSearch();
+    return <Welcome asked={step} of={of} />;
+  },
 });
 
 // Root shows the form and sends the person on; the route has nothing of its own.
@@ -296,6 +305,7 @@ const settingsRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
+  welcomeRoute,
   loginRoute,
   moreRoute,
   photosRoute.addChildren([photoRoute]),

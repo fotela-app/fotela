@@ -198,6 +198,13 @@ export async function expectBuiltPage(origin: string): Promise<void> {
   if (!/<meta name="fotela-page" content="built"/.test(text)) throw new Error("`/` is not the page of the build (no meta fotela-page)");
 }
 
+/**
+ * The arguments of a server whose page nobody in particular looks at. With login on and no account, the page is the
+ * first-run wizard and nothing else; with login off it shows the libraries to anyone at this computer, as it showed
+ * them on a server with no account before the wizard.
+ */
+export const LOGIN_OFF = ["--no-login"];
+
 /** Starts the server on a data directory, after seeing that it carries the real page; `port` null: where `config.toml` says. */
 export async function serve(ctx: Ctx, data: string, args: string[] = [], port: number | null = 0): Promise<Running> {
   const server = await start(data, ctx.options.bin, args, port);
