@@ -262,10 +262,17 @@ describe("the states", () => {
     expect(router.state.location.pathname).toBe("/photos/family");
   });
 
-  it("says how to create a library when there is none", async () => {
+  it("leads an administrator with no library to the first-run wizard", async () => {
+    open("/", world({ session: { setup: false, no_login: false, account: admin }, libraries: [] }));
+    await screen.findByText("There is no library yet.");
+    expect(screen.getByRole("link", { name: "Set up a library" }).getAttribute("href")).toBe("/welcome");
+  });
+
+  it("tells a member with no library that an administrator can give them one, and offers no set-up", async () => {
     open("/", world({ libraries: [] }));
     await screen.findByText("There is no library yet.");
-    expect(screen.getByText("fotela library create <name>").getAttribute("translate")).toBe("no");
+    screen.getByText("An administrator can give you one.");
+    expect(screen.queryByRole("link", { name: "Set up a library" })).toBeNull();
   });
 
   it("brings the login form back after a 401 from a later request, at the same address", async () => {

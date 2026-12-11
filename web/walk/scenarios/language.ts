@@ -373,8 +373,8 @@ const screens: Screen[] = [
     needs: "no library",
     async open(page, world) {
       await page.goto(`${world.emptyOrigin}/`);
-      // The command that makes a library: what this screen alone has.
-      await page.locator("main code").waitFor();
+      // The way to the wizard: what this screen alone has.
+      await page.locator('main a[href="/welcome"]').waitFor();
     },
   },
 ];
