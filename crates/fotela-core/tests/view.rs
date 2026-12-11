@@ -316,6 +316,11 @@ fn the_trash_is_listed_in_pages_and_its_thumbnails_are_made_only_for_trashed_ass
 
     let report = v.hashes("family", std::slice::from_ref(&hash)).unwrap();
     assert_eq!((report.trashed.len(), report.missing.len(), report.purged.len()), (1, 0, 0));
+    assert!(
+        report.found.is_empty(),
+        "content in the trash is not found: {:?}",
+        report.found
+    );
 
     // Photos with a real picture are the first three only when they are the newest.
     let thumb = v.trashed_thumbnail(&ids[0], ThumbSize::Tile).unwrap();

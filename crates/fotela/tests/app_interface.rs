@@ -115,7 +115,7 @@ fn what_is_supported_is_said_without_logging_in() {
         json!({
             "versions": [1],
             "limits": { "timeline": 500, "changes": 500 },
-            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server"],
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found"],
         })
     );
     assert_eq!(reply.header("cache-control"), Some("no-store"));

@@ -44,7 +44,7 @@ A client follows four rules:
 
 ```json
 { "versions": [1], "limits": { "timeline": 500, "changes": 500 },
-  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server"] }
+  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found"] }
 ```
 
 It does not give the software version, the libraries or the accounts. A feature word appears
@@ -53,7 +53,8 @@ the albums, tags, favourites, collections and `/batch`; `sharing` the albums sho
 library (`/api/v1/shared`, `/api/v1/people`, `/api/v1/albums/…`, and the operations
 `album.share`, `album.grant`, `album.revoke`); `archive` an album as a ZIP; `jpeg` the JPEG
 copy; `faces` people and faces (the face routes below, `person=`, the asset's `faces`, and
-`/t/{asset_id}/face`); `server` the server's resources for an administrator (below).
+`/t/{asset_id}/face`); `server` the server's resources for an administrator (below); `found`
+the asset ids in the answer of `has` (below).
 
 **TLS.** `serve` does no TLS. A reverse proxy in front of it does. Use Caddy or Tailscale serve
 for phones; both forward the upload `104`. nginx turns the `104` into a final answer, so Apple's
@@ -165,7 +166,7 @@ resumable upload draft.
 
 | Route | Needs | Answer |
 |---|---|---|
-| `POST /api/v1/libraries/{slug}/has` | writer | `{"hashes": [...]}` (1 to 1000 content hashes) in; `{"missing": [...], "purged": [...], "trashed": [...]}` out |
+| `POST /api/v1/libraries/{slug}/has` | writer | `{"hashes": [...]}` (1 to 1000 content hashes) in; `{"missing": [...], "purged": [...], "trashed": [...], "found": {"<hash>": "<asset_id>"}}` out |
 | `OPTIONS /api/v1/libraries/{slug}/uploads` | nothing | 200 with `Upload-Limit: 107374182400` (a bare number, as Apple's article writes it) |
 | `POST /api/v1/libraries/{slug}/uploads` | writer | See below |
 | `HEAD` or `GET /api/v1/uploads/{id}` | the account that created it | 204 with `Upload-Offset`, `Upload-Complete`, and `Upload-Length` when known |
@@ -174,7 +175,10 @@ resumable upload draft.
 
 **Ask first.** Send the content hashes to `has` and upload only what is `missing`. Never
 upload what is `purged`: a person deleted it for good, and the server refuses it (422). What is
-`trashed` comes back out of the trash when it is uploaded again.
+`trashed` comes back out of the trash when it is uploaded again. What the library has is in
+`found`, each hash with the asset that holds it, the one an upload of it would name in
+`Fotela-Asset`: a phone that finds its photo already there learns which asset it is without
+sending it.
 
 **Request headers.**
 
