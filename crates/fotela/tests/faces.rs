@@ -687,3 +687,29 @@ fn the_command_line_finds_faces_says_how_far_it_came_and_clears_them() {
         .json();
     assert_eq!(status["looked_at"], 0, "{status}");
 }
+
+/// install.sh links `fotela` into a folder on `PATH`; macOS then reports the
+/// link as the executable, and the face helper and its models beside the real
+/// file must still be found, by `faces status` as by `serve`.
+#[cfg(unix)]
+#[test]
+fn a_fotela_started_through_a_symbolic_link_finds_the_face_helper_beside_the_real_file() {
+    let real = std::path::Path::new(env!("CARGO_BIN_EXE_fotela"));
+    if let Err(why) = helper_in(None, Some(real)).unwrap().works() {
+        eprintln!("fotela-faces beside the fotela binary: NOT TESTED ({why})");
+        return;
+    }
+    let cli = world();
+    let link = cli.data().with_file_name("linked-fotela");
+    std::os::unix::fs::symlink(real, &link).unwrap();
+    let out = std::process::Command::new(&link)
+        .args(["--json", "faces", "status", "--library", "family"])
+        .env("FOTELA_DATA", cli.data())
+        .env_remove(DIR_ENV)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["model"], "sface", "{status}");
+    assert!(status["version"].is_string(), "{status}");
+}

@@ -6,7 +6,8 @@
 Unpacks the archive into an empty folder, then with only what is inside it:
 the version is the one named; a new data directory takes a JPEG, a HEIC, a
 DNG and a video; `serve` says that every helper is the included one and
-serves a thumbnail of each of the four; verify --full passes. Decoders found
+serves a thumbnail of each of the four; the face helper passes its check with
+SFace; EdgeFace is not in the archive; verify --full passes. Decoders found
 on PATH do not count: each must be "(included)". Exits 1 with the reason on
 the first thing that is wrong.
 """
@@ -49,6 +50,14 @@ def run(exe, *args, env):
     if done.returncode != 0:
         fail(f"fotela {' '.join(args)} exited {done.returncode}:\n{done.stdout}{done.stderr}")
     return done.stdout
+
+
+def faces_work(exe, env):
+    """Fail unless the face helper beside `exe` passes its check with SFace."""
+    status = json.loads(run(exe, "--json", "faces", "status", "--library", "family", env=env))
+    if status.get("model") != "sface" or not status.get("version"):
+        fail(f"{exe}: the face helper does not work as shipped: {status}")
+    print(f"faces: {status['model']} {status['version']}")
 
 
 def get(url):
@@ -114,9 +123,19 @@ def main():
         for need in ["fotela", "fotela-raw", "README.txt", "licenses/LICENSE",
                      "licenses/fotela-raw-LICENSE-LGPL-2.1",
                      "licenses/fotela-raw-NOTICE", "fotela-heif/MANIFEST.txt",
-                     "fotela-video/MANIFEST.txt", "fotela-backup/MANIFEST.txt"]:
+                     "fotela-video/MANIFEST.txt", "fotela-backup/MANIFEST.txt",
+                     "fotela-faces", "fotela-face-models/MANIFEST.txt",
+                     "fotela-face-models/face_detection_yunet_2026may.onnx",
+                     "fotela-face-models/face_recognition_sface_2021dec.onnx",
+                     "fotela-face-models/licenses/LICENSE-YuNet",
+                     "fotela-face-models/licenses/LICENSE-SFace"]:
             if not (folder / need).is_file():
                 fail(f"{need} is missing")
+        # EdgeFace is for personal, non-commercial use only: never in a release.
+        for banned in ["fotela-face-models/edgeface_base.onnx",
+                       "fotela-face-models/licenses/NOTICE-EdgeFace"]:
+            if (folder / banned).exists():
+                fail(f"{banned} must not ship in a release")
         exe = folder / "fotela"
 
         # Nothing from the build: no FOTELA_* variable, no cargo.
@@ -136,6 +155,7 @@ def main():
         run(exe, "init", str(data), env=env)
         run(exe, "library", "create", "family", env=env)
         print(run(exe, "import", str(source), "--library", "family", env=env).strip())
+        faces_work(exe, env)
 
         server, log, url, said = start(exe, env, work / "serve.log")
         try:
@@ -166,6 +186,7 @@ def main():
         linked.parent.mkdir()
         linked.symlink_to(exe)
         stop(*start(linked, env, work / "linked.log")[:2])
+        faces_work(linked, env)
 
         run(exe, "verify", "--full", env=env)
         print(f"{archive.name}: works as shipped")

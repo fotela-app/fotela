@@ -5,7 +5,7 @@
 
 use crate::{Failure, env, print};
 use clap::Subcommand;
-use fotela_core::faces::{DIR_ENV, FaceEngine, FaceModel, LibraryFaces, Looked, helper_in};
+use fotela_core::faces::{FaceEngine, FaceModel, LibraryFaces, Looked, this_helper};
 use fotela_core::{Instance, Viewer};
 use serde::Serialize;
 use std::io::IsTerminal;
@@ -78,8 +78,7 @@ fn model_of(recorded: Option<&str>) -> Result<FaceModel, Failure> {
 
 /// The helper beside this program, checked (about a second).
 fn engine() -> Result<FaceEngine, String> {
-    let exe = std::env::current_exe().ok();
-    helper_in(std::env::var_os(DIR_ENV).as_deref(), exe.as_deref())
+    this_helper()
         .ok_or_else(|| "there is no folder to look for fotela-faces in".to_owned())?
         .works()
 }

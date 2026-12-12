@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fetch the face models that ship next to the fotela executable.
 #
-#   scripts/fetch-face-models.sh <output-dir>
+#   scripts/fetch-face-models.sh <output-dir> [--no-edgeface]
 #
 # Produces <output-dir>/fotela-face-models/:
 #
@@ -25,6 +25,10 @@
 # the script still exits 0: fotela recognises faces with SFace without it.
 # scripts/convert-edgeface.sh makes the file here and runs this script again.
 #
+# With --no-edgeface EdgeFace is never fetched, and one already in
+# <output-dir>/fotela-face-models/ is removed: the release archives ship
+# YuNet and SFace only (scripts/package-release.sh).
+#
 # Needs: curl, and sha256sum or shasum. Downloads are kept in
 # $FOTELA_FACE_MODELS_WORK when that is set, or else in
 # <output-dir>/.face-models/, and are not downloaded again. Tried on macOS 27
@@ -34,7 +38,13 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/face-models/pins.sh"
 
-[ $# -eq 1 ] || { echo "usage: $0 <output-dir>" >&2; exit 2; }
+NO_EDGEFACE=no
+case $# in
+  1) ;;
+  2) [ "$2" = --no-edgeface ] || { echo "usage: $0 <output-dir> [--no-edgeface]" >&2; exit 2; }
+     NO_EDGEFACE=yes ;;
+  *) echo "usage: $0 <output-dir> [--no-edgeface]" >&2; exit 2 ;;
+esac
 mkdir -p "$1"
 DEST=$(cd "$1" && pwd)
 OUT=$DEST/fotela-face-models
@@ -92,7 +102,10 @@ put "$SFACE_FILE" "$SFACE_SHA256"
 cp "$HERE/face-models/LICENSE-YuNet" "$HERE/face-models/LICENSE-SFace" "$OUT/licenses/"
 
 EDGEFACE=yes
-if ! matches "$OUT/$EDGEFACE_FILE" "$EDGEFACE_SHA256"; then
+if [ $NO_EDGEFACE = yes ]; then
+  EDGEFACE=no
+  rm -f "$OUT/$EDGEFACE_FILE"
+elif ! matches "$OUT/$EDGEFACE_FILE" "$EDGEFACE_SHA256"; then
   if fetch "$EDGEFACE_FILE" "$EDGEFACE_URL" "$EDGEFACE_SHA256"; then
     put "$EDGEFACE_FILE" "$EDGEFACE_SHA256"
   else
@@ -109,10 +122,12 @@ if [ $EDGEFACE = yes ]; then
 else
   rm -f "$OUT/licenses/NOTICE-EdgeFace"
   EDGEFACE_LINE="  EdgeFace-base is not included: fotela recognises faces with SFace."
-  {
-    echo "EdgeFace-base was not fetched: $EDGEFACE_URL is not published yet."
-    echo "Make it with: scripts/convert-edgeface.sh $DEST"
-  } >&2
+  if [ $NO_EDGEFACE = no ]; then
+    {
+      echo "EdgeFace-base was not fetched: $EDGEFACE_URL is not published yet."
+      echo "Make it with: scripts/convert-edgeface.sh $DEST"
+    } >&2
+  fi
 fi
 
 cat >"$OUT/MANIFEST.txt" <<MANIFEST
