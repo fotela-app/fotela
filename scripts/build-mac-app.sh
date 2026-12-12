@@ -10,10 +10,11 @@
 # Contents/Resources/licenses/. Signed ad hoc only and not notarised: there
 # is no Developer ID yet.
 #
-# Needs what package-release.sh needs, Node 24 (the page), python3, and the
-# Tauri CLI: cargo install tauri-cli --version '^2' --locked. The HEIC and
-# video decoders are taken from target/release when both are there (see
-# docs/guides/running-fotela.md), and built otherwise.
+# Needs what package-release.sh needs, Node 24 (the page) and python3. The
+# Tauri CLI (cargo tauri) is installed with cargo when it is missing, at the
+# version the app was checked with. The HEIC and video decoders are taken
+# from target/release when both are there (see docs/guides/running-fotela.md),
+# and built otherwise.
 #
 # Produces, under apps/mac/target/release/bundle/:
 #   macos/Fotela.app
@@ -28,6 +29,7 @@ APP=$ROOT/apps/mac
 STAGE=$APP/target/stage
 BUNDLE=$APP/target/release/bundle
 
+cargo tauri --version >/dev/null 2>&1 || cargo install tauri-cli --version 2.13.0 --locked
 (cd "$ROOT/web" && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
 (cd "$ROOT" && FOTELA_REQUIRE_WEB=1 cargo build --release --locked -p fotela -p fotela-raw)
 
