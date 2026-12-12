@@ -1,8 +1,11 @@
 //! The Mac app's shell: the first window, the menu bar icon and its menu,
-//! start at login, and quitting. What it shows comes from the launcher
-//! (`fotela_mac`), which has no Tauri in it.
+//! start at login, updating (`updating.rs`) and quitting. What it shows comes
+//! from the launcher (`fotela_mac`), which has no Tauri in it.
+
+mod updating;
 
 use fotela_mac::places::{self, BUNDLE_ID, Places};
+use fotela_mac::update::{Phase, ThisCopy, Updates};
 use fotela_mac::{Launcher, State};
 use nix::sys::signal::{SigSet, Signal};
 use serde::Serialize;
@@ -26,7 +29,13 @@ struct Shell {
     home: PathBuf,
     /// Whether "Start at login" may add a login item (`Places::may_start_at_login`).
     login_items: bool,
+    updates: Updates,
+    copy: ThisCopy,
 }
+
+/// "Check for updates…", the same item in every menu made. Its text changes
+/// in place while a download goes on: a new menu closes the one that is open.
+struct UpdatesItem<R: Runtime>(MenuItem<R>);
 
 fn main() {
     let at_login = std::env::args().any(|a| a == AT_LOGIN);
@@ -43,6 +52,7 @@ fn main() {
         )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![first_window, pick_folder, start])
         .setup(move |app| {
             quit_on(sigterm, app.handle().clone());
@@ -89,9 +99,9 @@ fn setup(app: &mut tauri::App, at_login: bool) -> Result<(), Box<dyn std::error:
     let home = app.path().home_dir()?;
     let exe = std::env::current_exe()?.canonicalize()?;
     // A development run has no resources of its own: FOTELA_MAC_FOTELA names fotela.
-    let resources = match exe.to_string_lossy().contains(".app/Contents/MacOS/") {
-        true => Some(app.path().resource_dir()?),
-        false => None,
+    let resources = match places::bundle_of(&exe) {
+        Some(_) => Some(app.path().resource_dir()?),
+        None => None,
     };
     let places = Places::new(&home, resources.as_deref(), |name| std::env::var(name).ok())?;
     let login_items = places.may_start_at_login(&exe, cfg!(debug_assertions));
@@ -101,10 +111,24 @@ fn setup(app: &mut tauri::App, at_login: bool) -> Result<(), Box<dyn std::error:
         let _ = handle.run_on_main_thread(move || refresh(&app));
     });
     let first_run = launcher.state() == State::FirstRun;
+    let handle = app.handle().clone();
+    let updates = Updates::new(move |_| {
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || show_phase(&app));
+    });
+    app.manage(UpdatesItem(MenuItem::with_id(
+        app,
+        "updates",
+        Phase::Idle.item(),
+        true,
+        None::<&str>,
+    )?));
     app.manage(Shell {
         launcher,
         home,
         login_items,
+        updates,
+        copy: ThisCopy::of(&exe),
     });
 
     TrayIconBuilder::with_id(TRAY)
@@ -174,7 +198,7 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let open = item("open", "Open fotela", state.url().is_some())?;
     let finder = item("folder", "Show photos folder in Finder", folder.is_some_and(|f| f.is_dir()))?;
     let start_at_login = CheckMenuItem::with_id(app, "login", "Start at login", shell.login_items, login, None::<&str>)?;
-    let updates = item("updates", "Check for updates…", true)?;
+    let updates = app.state::<UpdatesItem<R>>();
     let quit = item("quit", "Quit fotela", true)?;
     let note = item(
         "note",
@@ -197,7 +221,7 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         &finder,
         &b,
         &start_at_login,
-        &updates,
+        &updates.0,
         &c,
         &quit,
         &note,
@@ -209,6 +233,14 @@ fn refresh<R: Runtime>(app: &AppHandle<R>) {
     if let (Some(tray), Ok(menu)) = (app.tray_by_id(TRAY), menu(app)) {
         let _ = tray.set_menu(Some(menu));
     }
+}
+
+/// What the menu says of an update under way.
+fn show_phase(app: &AppHandle) {
+    let phase = app.state::<Shell>().updates.phase();
+    let item = app.state::<UpdatesItem<tauri::Wry>>();
+    let _ = item.0.set_text(phase.item());
+    let _ = item.0.set_enabled(phase.may_check());
 }
 
 fn on_menu(app: &AppHandle, event: MenuEvent) {
@@ -232,9 +264,7 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
             };
             refresh(app);
         }
-        "updates" => {
-            let _ = app.opener().open_url(RELEASES, None::<&str>);
-        }
+        "updates" => updating::check(app),
         "again" => {
             let app = app.clone();
             std::thread::spawn(move || app.state::<Shell>().launcher.start());
@@ -337,6 +367,7 @@ mod tests {
     /// and one window of each label.
     fn app(places: Places) -> (tauri::App<MockRuntime>, Vec<tauri::WebviewWindow<MockRuntime>>) {
         let app = mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
             .invoke_handler(tauri::generate_handler![first_window, pick_folder, start])
             .build(context())
             .unwrap();
@@ -344,6 +375,8 @@ mod tests {
             launcher: Launcher::new(places, |_| {}),
             home: "/Users/anna".into(),
             login_items: false,
+            updates: Updates::new(|_| {}),
+            copy: ThisCopy::NotAnApp,
         });
         let windows = [WELCOME, "other"]
             .map(|label| WebviewWindowBuilder::new(&app, label, Default::default()).build().unwrap())
@@ -404,6 +437,11 @@ mod tests {
         ] {
             let refusal = call(other, cmd, body).unwrap_err();
             assert!(refusal.contains("not allowed"), "{cmd}: {refusal}");
+        }
+        // An update begins in the menu only.
+        for window in [welcome, other] {
+            let refusal = call(window, "plugin:updater|check", serde_json::json!({})).unwrap_err();
+            assert!(refusal.contains("not allowed"), "{refusal}");
         }
         let _ = std::fs::remove_dir_all(&scratch);
     }

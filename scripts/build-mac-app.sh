@@ -19,6 +19,11 @@
 # Produces, under apps/mac/target/release/bundle/:
 #   macos/Fotela.app
 #   dmg/Fotela_<version>_aarch64.dmg
+# and, when TAURI_SIGNING_PRIVATE_KEY holds the update key or the path of its
+# file (TAURI_SIGNING_PRIVATE_KEY_PASSWORD its password, if it has one), what
+# an installed app updates itself from, both attached to the release:
+#   macos/Fotela.app.tar.gz
+#   latest.json
 set -eu
 
 [ $# -eq 1 ] || { echo "usage: $0 <version>" >&2; exit 2; }
@@ -95,10 +100,12 @@ for licence, (name, files) in TEXTS.items():
 EOF
 rm "$STAGE/metadata.json"
 
+if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then UPDATES=true; else UPDATES=false; fi
 cat >"$STAGE/tauri.json" <<EOF
 {
   "version": "$VERSION",
   "bundle": {
+    "createUpdaterArtifacts": $UPDATES,
     "resources": {
       "$FOLDER/": "fotela/",
       "$STAGE/licenses/": "licenses/"
@@ -113,3 +120,12 @@ rm -rf "$BUNDLE"
 codesign --verify --deep --strict "$BUNDLE/macos/Fotela.app"
 echo "$BUNDLE/macos/Fotela.app"
 ls "$BUNDLE"/dmg/*.dmg
+
+if [ "$UPDATES" = false ]; then
+  echo "TAURI_SIGNING_PRIVATE_KEY is not set: no update archive, so no installed app can update to this build" >&2
+  exit 0
+fi
+python3 -I "$ROOT/scripts/mac-update-manifest.py" "$VERSION" "$BUNDLE/macos/Fotela.app.tar.gz" \
+  "$APP/tauri.conf.json" "$BUNDLE/latest.json"
+echo "$BUNDLE/macos/Fotela.app.tar.gz"
+echo "$BUNDLE/latest.json"

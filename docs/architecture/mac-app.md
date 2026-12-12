@@ -1,8 +1,8 @@
 ---
 title: The Mac app
 status: current
-last_reviewed: 2026-12-11
-applies_to: [apps/mac/, scripts/build-mac-app.sh]
+last_reviewed: 2026-12-12
+applies_to: [apps/mac/, scripts/build-mac-app.sh, scripts/mac-update-manifest.py]
 ---
 
 # The Mac app
@@ -28,9 +28,9 @@ executable, the Docker image and the Linux and Windows legs of CI never compile 
 - **The menu bar icon.** Its menu has, from the top: the state ("fotela is running", "Waiting for
   ~/Fotela", fotela's refusal, "fotela is stopped"); **Try again**, only while waiting or refused;
   **Open fotela**; **Show photos folder in Finder**; **Start at login** (a checkmark); **Check for
-  updates…**, which opens the releases page on GitHub; **Quit fotela**; and the note "Quitting
-  stops the server. Phones can't back up until fotela runs again." The app has no Dock icon once
-  the first window is gone.
+  updates…**, which installs a newer version when there is one ([Updating](#updating)); **Quit
+  fotela**; and the note "Quitting stops the server. Phones can't back up until fotela runs
+  again." The app has no Dock icon once the first window is gone.
 - **Later launches** start `serve` on the saved folder. A launch by the person also opens the page;
   a launch by the login item does not. If the folder is not there, or holds no data directory (an
   unplugged drive), the app waits: it creates nothing and starts nothing, and **Try again** looks
@@ -44,9 +44,11 @@ The app is in two parts, so that the part with the decisions is tested against t
 without a window:
 
 - **The core** (`src/lib.rs` and its modules, no Tauri): `Settings`, `Places`, the launcher's
-  `State` and `Launcher`, and `Server`. `tests/launcher.rs` drives it.
-- **The shell** (`src/main.rs`): the first window, the tray icon and its menu, start at login, the
-  ways to quit. It asks the core what to show and tells it what the person chose.
+  `State` and `Launcher`, `Server`, and how far an update is (`Updates`, `Phase`).
+  `tests/launcher.rs` drives it.
+- **The shell** (`src/main.rs`, and `src/updating.rs` for updates): the first window, the tray
+  icon and its menu, start at login, the ways to quit. It asks the core what to show and tells it
+  what the person chose.
 
 ### The state
 
@@ -103,6 +105,34 @@ The shell stops `serve` in Tauri's `RunEvent::Exit`, which every way out reaches
 shutting down. SIGTERM to the app (from `kill`, or from launchd ending the login item) is caught
 by a thread of its own and quits the same way. The window closing does not quit once Start has
 run: `RunEvent::ExitRequested` is prevented unless the state is still `FirstRun`.
+
+## Updating
+
+**Check for updates…** is the only thing that makes the app connect to the internet. It never looks
+at launch or on a timer, because fotela makes no outbound connection by default. A click does this,
+with `tauri-plugin-updater` called from Rust only (no window may call it):
+
+1. Read `latest.json` of the newest release on GitHub
+   (`releases/latest/download/latest.json`; a draft or a pre-release is never the newest).
+2. If its version is not newer, say so. If it is, ask: **Install and restart** or **Not now**.
+3. Download the archive and check its signature, while `serve` goes on. The menu item shows the
+   percentage.
+4. Stop `serve`, put the new app in the old one's place, and open it again
+   (`Launcher::replace_app`, then `request_restart`, which reaches `RunEvent::Exit`). `serve` stops
+   first because it runs its helpers by path: it would go on with those of another version. If the
+   app cannot be replaced, `serve` starts again.
+
+Whatever fails is said in one sentence, with a button that opens the releases page. A copy that runs
+from its disk image, or that macOS runs from a read-only place until it is moved (a download), cannot
+be replaced and says to move it to Applications. A development run opens the releases page.
+
+**What is trusted.** The app installs only an archive signed with the update key, whose public
+half is `plugins.updater.pubkey` in `tauri.conf.json`. The signature also names the version
+(`requireSignedVersion`), so an old archive cannot be offered as a new one. This signature is not
+Apple's: it works without a Developer ID. An installed app trusts the key it was built with, so
+**losing the private key, or changing it, means no installed app can update itself** and each
+person must download the next version by hand. **`pubkey` is empty until the maintainer makes the
+key:** until then an app refuses every update.
 
 ## Where things are
 
@@ -164,6 +194,12 @@ their source is on crates.io, and their licence texts, read from the crates as d
 app is signed ad hoc (`signingIdentity: "-"`) and not notarised. The disk image is made with
 `CI=true`, which keeps Tauri's script from asking Finder to arrange its window.
 
+With the update key in `TAURI_SIGNING_PRIVATE_KEY`, it also makes what an installed app updates
+itself from: `Fotela.app.tar.gz`, signed, and `latest.json`, written by
+`scripts/mac-update-manifest.py`. That script refuses a signature made with another key than
+`pubkey`, or for another version. How they are released is in
+[CI and releases](../guides/ci-and-releases.md#the-mac-app).
+
 The executable is `Contents/MacOS/fotela-mac`, the crate's name: named `Fotela`, it would collide
 with the `fotela/` folder that Tauri's build copies beside it in `target/release`, on a
 case-insensitive disk.
@@ -185,7 +221,8 @@ an exception that reaches only the app (accepted by the user on 2026-12-11): `op
 (MPL-2.0, through `dirs`, in the app), `cssparser`, `cssparser-macros`, `selectors` and
 `dtoa-short` (MPL-2.0, through `tauri-utils`, used while the app is built and not in it), and
 `brotli` ("BSD-3-Clause AND MIT", which packs the window's files into the app and unpacks them
-when it runs). MPL-2.0 stays off the allow-list, so the next MPL crate is still looked at. CI runs
+when it runs). The updater uses macOS's own TLS (`native-tls`) and needs no exception; its default,
+rustls, would. MPL-2.0 stays off the allow-list, so the next MPL crate is still looked at. CI runs
 this check on Linux in the `deny` job ([CI and releases](../guides/ci-and-releases.md)).
 
 ## Tests
@@ -202,18 +239,27 @@ folder is under the system's temporary folder. They check that the first start m
 and serves the folder; that a later start on a missing folder, or on one with no data directory,
 waits and creates nothing; that a second server on the same port, and a data directory another
 fotela holds, are refused with fotela's own sentence; that a refused folder leaves no settings;
-that a server that ends by itself is reported and can be started again; and that stopping leaves
-no process; and that without `FOTELA_MAC_PORT` the app gives `serve` no listening flag, so it
-listens where its data directory says.
+that a server that ends by itself is reported and can be started again; that stopping leaves no
+process; that `serve` is stopped before the app is replaced and runs again when that fails; that
+there is one update at a time; and that without `FOTELA_MAC_PORT` the app gives `serve` no
+listening flag, so it listens where its data directory says.
 
 ## Not done, not verified
 
 - **Not done:** a Developer ID signature and notarisation, so Gatekeeper stops a copy downloaded
-  from the internet; a macOS job in CI (the app is built and tested on a Mac by hand);
-  an Intel build; any update check beyond the link to the releases page. When an administrator
-  changes where `serve` listens on the page, `serve` binds the new address while it runs, and the
-  app does not hear of it: **Open fotela** opens the old address until the app is opened again.
-  The menu does not look again by itself while it waits for a folder either: **Try again** does.
+  from the internet; a macOS job in CI (the app is built and tested on a Mac by hand); an Intel
+  build; the update key, and so any update that installs; an automatic check. When an
+  administrator changes where `serve` listens on the page, `serve` binds the new address while it
+  runs, and the app does not hear of it: **Open fotela** opens the old address until the app is
+  opened again. The menu does not look again by itself while it waits for a folder either: **Try
+  again** does.
+- **Updating, not verified:** an update that installs, the restart after it, the password macOS asks
+  for when the person may not write to the app's folder, whether macOS's App Management protection
+  asks or refuses when the app replaces itself in Applications, and whether permissions already
+  given (Documents, an external drive) are asked for again, since each ad hoc build is a different
+  program to macOS. The dialogs have not been seen. Checked on 2026-12-12: the tests below, and the
+  plugin against a local server (no file, a broken answer, a stalled download, an archive whose
+  signature is not accepted), each of which ended in its sentence.
 - **Not verified:** the first window and the menu driven by a person (built and checked from the
   outside only, on 2026-12-11: opened with overrides on a data directory made by `fotela init`, it
   served it where the data directory said, the default browser connected, and

@@ -7,6 +7,7 @@ pub mod launcher;
 pub mod places;
 pub mod server;
 pub mod settings;
+pub mod update;
 
 pub use launcher::{Launcher, State};
 pub use places::Places;

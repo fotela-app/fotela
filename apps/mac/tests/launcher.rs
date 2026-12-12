@@ -7,6 +7,7 @@
 //! own settings, photos, login items or port 8470 is touched.
 
 use fotela_mac::places::{Places, free_bytes, size_text};
+use fotela_mac::update::{Phase, ThisCopy, Updates};
 use fotela_mac::{Launcher, Settings, State};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -347,6 +348,210 @@ fn a_launcher_that_goes_away_stops_its_server() {
     drop(launcher);
 
     assert!(!is_running(pid), "fotela serve ({pid}) outlived its launcher");
+}
+
+#[test]
+fn the_server_is_stopped_before_the_app_is_replaced_and_none_starts_after() {
+    let scratch = Scratch::new("replaced");
+    let launcher = launcher(scratch.places(0));
+    launcher.first_start(&scratch.0.join("Photos")).expect("serves");
+    let pid = launcher.pid().unwrap();
+    let mut ran = false;
+
+    let replaced = launcher.replace_app(|| {
+        ran = true;
+        assert!(!is_running(pid), "fotela serve ({pid}) runs while its program is replaced");
+        assert_eq!(launcher.state(), State::Stopped);
+        Ok(())
+    });
+
+    assert_eq!(replaced, Ok(()));
+    assert!(ran);
+    // The program at the old one's place is another version now.
+    assert_eq!(launcher.start(), State::Stopped);
+    assert_eq!(launcher.pid(), None);
+}
+
+#[test]
+fn when_replacing_the_app_fails_the_server_runs_again_and_the_reason_is_returned() {
+    let scratch = Scratch::new("replace-fails");
+    let launcher = launcher(scratch.places(0));
+    launcher.first_start(&scratch.0.join("Photos")).expect("serves");
+    let pid = launcher.pid().unwrap();
+
+    let replaced = launcher.replace_app(|| {
+        assert!(!is_running(pid), "fotela serve ({pid}) runs while its program is replaced");
+        Err("no space left".into())
+    });
+
+    assert_eq!(replaced, Err("no space left".into()));
+    let url = launcher.state().url().expect("serves again").to_owned();
+    assert_eq!(status_line(&url), "HTTP/1.1 200 OK");
+    assert_ne!(launcher.pid(), Some(pid));
+}
+
+#[test]
+fn a_server_that_has_not_answered_yet_is_stopped_too_before_the_app_is_replaced() {
+    let scratch = Scratch::new("replace-starting");
+    let places = scratch.places(0);
+    let data = scratch.0.join("Photos");
+    let made = std::process::Command::new(fotela()).arg("init").arg(&data).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    Settings { data_dir: data }.save(&places.settings_dir).unwrap();
+    let launcher = launcher(places);
+
+    std::thread::scope(|threads| {
+        threads.spawn(|| launcher.start());
+        let pid = loop {
+            if let Some(pid) = launcher.pid() {
+                break pid;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let replaced = launcher.replace_app(|| {
+            assert!(!is_running(pid), "fotela serve ({pid}) runs while its program is replaced");
+            Ok(())
+        });
+        assert_eq!(replaced, Ok(()));
+    });
+
+    assert_eq!(launcher.state(), State::Stopped);
+    assert_eq!(launcher.pid(), None);
+}
+
+#[test]
+fn replacing_the_app_before_the_first_start_starts_nothing_and_the_first_window_stays() {
+    let scratch = Scratch::new("replace-first-run");
+    let launcher = launcher(scratch.places(0));
+    let chosen = scratch.0.join("Photos");
+
+    for result in [Err("no space left".to_owned()), Ok(())] {
+        let replaced = launcher.replace_app(|| {
+            assert!(launcher.first_start(&chosen).is_err(), "Start waits for the update");
+            assert!(!chosen.exists());
+            result.clone()
+        });
+
+        assert_eq!(replaced, result);
+        assert_eq!(launcher.state(), State::FirstRun);
+        assert_eq!(launcher.pid(), None);
+    }
+}
+
+#[test]
+fn try_again_starts_nothing_while_the_app_is_being_replaced() {
+    let scratch = Scratch::new("replace-try-again");
+    let places = scratch.places(0);
+    let data = scratch.0.join("Photos");
+    Settings { data_dir: data.clone() }.save(&places.settings_dir).unwrap();
+    let launcher = launcher(places);
+    assert_eq!(launcher.start(), State::Waiting { data_dir: data.clone() });
+
+    let replaced = launcher.replace_app(|| {
+        // The drive is plugged in again just now.
+        let made = std::process::Command::new(fotela()).arg("init").arg(&data).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        launcher.start();
+        assert_eq!(launcher.pid(), None);
+        Err("no space left".into())
+    });
+
+    assert_eq!(replaced, Err("no space left".into()));
+    assert_eq!(launcher.pid(), None, "none ran, so none is started");
+    assert!(launcher.start().url().is_some(), "and now it may");
+}
+
+#[test]
+fn a_second_update_is_refused_until_the_first_has_ended() {
+    let updates = Updates::new(|_| {});
+
+    let first = updates.begin().expect("none is under way");
+    assert!(updates.begin().is_none());
+    first.now(Phase::Installing { version: "0.2.0".into() });
+    assert!(updates.begin().is_none());
+    drop(first);
+
+    assert_eq!(updates.phase(), Phase::Idle);
+    assert!(updates.begin().is_some());
+}
+
+#[test]
+fn the_menu_says_how_far_an_update_is_and_can_be_clicked_only_when_there_is_none() {
+    let said: Vec<(String, bool)> = [
+        Phase::Idle,
+        Phase::Checking,
+        Phase::downloading("0.2.0", 0, None),
+        Phase::downloading("0.2.0", 0, Some(0)),
+        Phase::downloading("0.2.0", 0, Some(120_000_000)),
+        Phase::downloading("0.2.0", 48_900_000, Some(120_000_000)),
+        Phase::downloading("0.2.0", 120_000_000, Some(120_000_000)),
+        Phase::downloading("0.2.0", 120_000_001, Some(120_000_000)),
+        Phase::Installing { version: "0.2.0".into() },
+    ]
+    .iter()
+    .map(|p| (p.item(), p.may_check()))
+    .collect();
+
+    let expected: Vec<(String, bool)> = [
+        ("Check for updates…", true),
+        ("Checking for updates…", false),
+        ("Downloading fotela 0.2.0…", false),
+        ("Downloading fotela 0.2.0…", false),
+        ("Downloading fotela 0.2.0… 0%", false),
+        ("Downloading fotela 0.2.0… 40%", false),
+        ("Downloading fotela 0.2.0… 100%", false),
+        ("Downloading fotela 0.2.0… 100%", false),
+        ("Installing fotela 0.2.0…", false),
+    ]
+    .iter()
+    .map(|(text, may)| (text.to_string(), *may))
+    .collect();
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn a_download_is_told_once_per_whole_percent() {
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let updates = Updates::new({
+        let heard = heard.clone();
+        move |phase| heard.lock().unwrap().push(phase.item())
+    });
+
+    let under_way = updates.begin().unwrap();
+    for got in 0..=20 {
+        under_way.now(Phase::downloading("0.2.0", got, Some(1000)));
+    }
+    drop(under_way);
+
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [
+            "Checking for updates…",
+            "Downloading fotela 0.2.0… 0%",
+            "Downloading fotela 0.2.0… 1%",
+            "Downloading fotela 0.2.0… 2%",
+            "Check for updates…",
+        ]
+    );
+}
+
+#[test]
+fn only_an_app_on_a_disk_that_can_be_written_can_be_replaced() {
+    let scratch = Scratch::new("this-copy");
+    let installed = scratch.0.join("Fotela.app/Contents/MacOS/fotela-mac");
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    std::fs::write(&installed, "").unwrap();
+    assert_eq!(ThisCopy::of(&installed), ThisCopy::Replaceable);
+
+    // An app on a read-only volume, as a disk image is: macOS's own.
+    let calculator = Path::new("/System/Applications/Calculator.app/Contents/MacOS/Calculator");
+    assert!(calculator.is_file());
+    assert_eq!(ThisCopy::of(calculator), ThisCopy::ReadOnly);
+
+    let development = scratch.0.join("target/debug/fotela-mac");
+    std::fs::create_dir_all(development.parent().unwrap()).unwrap();
+    std::fs::write(&development, "").unwrap();
+    assert_eq!(ThisCopy::of(&development), ThisCopy::NotAnApp);
 }
 
 #[test]

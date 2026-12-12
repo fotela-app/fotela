@@ -1,8 +1,8 @@
 ---
 title: CI and releases
 status: current
-last_reviewed: 2026-12-11
-applies_to: [.github/workflows/ci.yml, .config/nextest.toml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/package-release.sh, scripts/check-release.py, scripts/build-mac-app.sh, docker/Dockerfile]
+last_reviewed: 2026-12-12
+applies_to: [.github/workflows/ci.yml, .config/nextest.toml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/package-release.sh, scripts/check-release.py, scripts/build-mac-app.sh, scripts/mac-update-manifest.py, docker/Dockerfile]
 ---
 
 # CI and releases
@@ -23,3 +23,20 @@ Locally, after a release build and the three helper scripts in [Running fotela](
 scripts/package-release.sh <version> macos-arm64 dist --bundles target/release   # the folder and .tar.gz that ship (linux-x86_64, linux-arm64, macos-arm64)
 python3 -I scripts/check-release.py dist/fotela-<version>-macos-arm64.tar.gz <version>   # unpack it and use it as a person would: every helper must be "(included)"
 ```
+
+## The Mac app
+
+The release workflow does not build the Mac app. On an Apple silicon Mac, at the release's tag:
+
+```sh
+TAURI_SIGNING_PRIVATE_KEY=<the key file's path> sh scripts/build-mac-app.sh <version>
+```
+
+Attach `Fotela_<version>_aarch64.dmg`, `Fotela.app.tar.gz` and `latest.json` to the draft before
+publishing it. **Every release marked latest needs `latest.json`**: installed apps read it from the
+latest release, and without it every check for updates fails with a sentence.
+
+The update key is made once, by the maintainer, with
+`cargo tauri signer generate -w <path outside the repository>`. Its public half goes into `pubkey`
+in `apps/mac/tauri.conf.json`. Keep the private half, and a copy of it, out of the repository: what
+happens when it is lost is in [the Mac app](../architecture/mac-app.md#updating).

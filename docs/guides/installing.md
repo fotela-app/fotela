@@ -1,7 +1,7 @@
 ---
 title: Installing fotela
 status: current
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml, scripts/build-mac-app.sh]
 ---
 
@@ -165,6 +165,9 @@ and, for the decoders, what the release needs (the helpers built under `target/r
   line can use while the app is quit. The app's settings are in
   `~/Library/Application Support/app.fotela.mac/`, the server's log in
   `~/Library/Logs/Fotela/serve.log`, the login item in `~/Library/LaunchAgents/app.fotela.mac.plist`.
+- **Updating.** **Check for updates…** in its menu looks for a newer release, asks, and installs it.
+  It looks only when it is clicked ([how](../architecture/mac-app.md#updating)). No release carries
+  an update yet.
 - **Removing it.** Quit it from its menu, uncheck **Start at login** first (or delete the login
   item's file), and move Fotela.app to the Bin. The photos stay in their folder.
 - **Not verified yet:** no Mac app has been released or downloaded; the window and the menu have

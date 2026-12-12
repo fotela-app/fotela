@@ -6,6 +6,7 @@
 //!                                 └─▶ Starting ─▶ Running, or Refused { sentence }
 //! Running ── serve ends by itself ─▶ Refused { sentence }
 //! any ── stop() ─▶ Stopped
+//! Running ── replace_app() ─▶ Stopped, and Starting again if that fails
 //! ```
 //!
 //! `fotela init` runs only from `first_start`, on the folder the person chose;
@@ -84,6 +85,9 @@ struct Now {
     settings: Option<Settings>,
     /// The server started last, while it may still run.
     server: Option<Arc<Server>>,
+    /// The app is being replaced, or was: no server starts, because it would
+    /// go on with the helpers of another version.
+    replacing: bool,
 }
 
 impl Inner {
@@ -128,6 +132,7 @@ impl Launcher {
                     state,
                     settings,
                     server: None,
+                    replacing: false,
                 }),
                 told: Box::new(told),
             }),
@@ -153,6 +158,9 @@ impl Launcher {
     pub fn first_start(&self, chosen: &Path) -> Result<String, String> {
         if let Some(url) = self.state().url() {
             return Ok(url.to_owned());
+        }
+        if self.inner.now.lock().unwrap().replacing {
+            return Err("fotela is being updated; try again in a moment".into());
         }
         if !chosen.join("instance.json").is_file() {
             // `fotela init` makes missing parents: a folder on a drive that
@@ -181,14 +189,15 @@ impl Launcher {
     }
 
     /// Serve the saved folder: a later launch, or "Try again". Never makes
-    /// anything. Blocks until it serves, waits or is refused.
+    /// anything. Blocks until it serves, waits or is refused. Does nothing
+    /// while the app is being replaced.
     pub fn start(&self) -> State {
         let server = {
             let mut now = self.inner.now.lock().unwrap();
             let Some(settings) = &now.settings else {
                 return now.state.clone();
             };
-            if matches!(now.state, State::Starting | State::Running { .. }) {
+            if now.replacing || matches!(now.state, State::Starting | State::Running { .. }) {
                 return now.state.clone();
             }
             let data_dir = settings.data_dir.clone();
@@ -241,6 +250,30 @@ impl Launcher {
         if let Some(server) = server {
             server.stop();
         }
+    }
+
+    /// Run `replace`, which puts another version in this app's place, while
+    /// no server runs: one that starts or runs is stopped first. When
+    /// `replace` fails that server is started again, and its error returned.
+    /// After it succeeds nothing starts in this process any more: the app
+    /// must be opened again.
+    pub fn replace_app(&self, replace: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let served = {
+            let mut now = self.inner.now.lock().unwrap();
+            now.replacing = true;
+            now.server.is_some()
+        };
+        if served {
+            self.stop();
+        }
+        let replaced = replace();
+        if replaced.is_err() {
+            self.inner.now.lock().unwrap().replacing = false;
+            if served {
+                self.start();
+            }
+        }
+        replaced
     }
 }
 

@@ -79,6 +79,12 @@ impl Places {
     }
 }
 
+/// The `.app` folder whose executable is `exe`; none for a development run.
+pub fn bundle_of(exe: &Path) -> Option<&Path> {
+    let contents = exe.parent().filter(|dir| dir.ends_with("Contents/MacOS"))?.parent()?;
+    contents.parent().filter(|app| app.extension().is_some_and(|e| e == "app"))
+}
+
 /// `path` as a person reads it: the home folder as `~`.
 pub fn shown(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {

@@ -22,5 +22,12 @@
       "minimumSystemVersion": "13.0",
       "signingIdentity": "-"
     }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/fotela-app/fotela/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "pubkey": ""
+    }
   }
 }
