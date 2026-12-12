@@ -1,6 +1,5 @@
 {
   "productName": "Fotela",
-  "mainBinaryName": "Fotela",
   "version": "0.0.1",
   "identifier": "app.fotela.mac",
   "build": {
