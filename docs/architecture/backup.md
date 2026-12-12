@@ -1,7 +1,7 @@
 ---
 title: Backup
 status: current
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-11
 applies_to: [crates/fotela-core/src/backup/, crates/fotela-store/src/backup/, crates/fotela/src/backup.rs]
 ---
 
@@ -33,7 +33,7 @@ The order (`set.rs`, `fotela-core/src/backup/push.rs`): copy the cut in the writ
 
 Originals do not change, so every one that restic read (new or changed) is checked again against the sidecar's hash; those that are missing or have the wrong size are known before the push. So **the first backup reads every original twice**. A sidecar, a sealed journal segment, or a whole library that the last *complete* backup has and that is now absent, with no purge record to explain it, also counts as gone (without this check, a photo whose sidecar was lost would quietly disappear from the backups). If there is any of these, this backup is *incomplete*; it is still made, and the exit code is 1. The cure: put it back from the backup, or `fotela rebuild` and then `fotela repair --adopt-orphans` (importing again alone does not work, because the index still knows it); `backup push --accept-gone` accepts the loss of this time.
 
-`backup prune` without `--apply` only says what it would do, and `serve` never deletes. What may be deleted: backups at least 30 days older than the newest. The newest and the newest complete one are always kept; **when the newest is incomplete, the last complete one and everything after it are not deleted, and when there is no complete one, nothing is deleted** (otherwise photos imported after the last complete backup and lost after that would be deleted together with the incomplete backups). A snapshot dated earlier than its parent snapshot (the clock went backwards), a time that cannot be read, two instances' backups in one folder: nothing is deleted.
+`backup prune` without `--apply` only says what it would do, and `serve` never deletes. What may be deleted: backups more than 30 days older than the newest. The newest and the newest complete one are always kept; **when the newest is incomplete, the last complete one and everything after it are not deleted, and when there is no complete one, nothing is deleted** (otherwise photos imported after the last complete backup and lost after that would be deleted together with the incomplete backups). A snapshot dated earlier than its parent snapshot (the clock went backwards), a time that cannot be read, two instances' backups in one folder: nothing is deleted.
 
 ### 34.4 Commands, routes, page
 

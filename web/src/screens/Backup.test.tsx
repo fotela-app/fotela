@@ -66,7 +66,8 @@ describe("the backup screen", () => {
     open({ state: { supported: false, settable: false, external_libraries: [] } });
     expect(await screen.findByText("This build of fotela came without restic, so it cannot make backups.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Set the folder|Back up now|Change the folder/ })).toBeNull();
-    expect(screen.queryByText(/A backup is a copy/)).toBeNull();
+    expect(screen.queryByText(/A backup is a second copy/)).toBeNull();
+    expect(screen.queryByRole("heading", { name: "How backups work" })).toBeNull();
   });
 
   it("shows a failure also when no folder is known", async () => {
@@ -83,11 +84,23 @@ describe("the backup screen", () => {
   it("explains what a backup is and offers to set the folder when none is set", async () => {
     open();
     expect(await screen.findByRole("button", { name: "Set the folder" })).toBeTruthy();
-    const lead = screen.getByText(/A backup is a copy/).textContent ?? "";
+    const lead = screen.getByText(/A backup is a second copy/).textContent ?? "";
     expect(lead).toContain("fotela or restic, not with a file manager");
-    expect(lead).toContain("made when someone presses the button");
-    expect(lead).toContain("fotela backup prune");
     expect(screen.queryByRole("button", { name: "Back up now" })).toBeNull();
+  });
+
+  it.each([
+    ["no folder is set", base],
+    ["a folder is set", folderSet],
+  ])("says when a backup is made, where it cannot go, how long it is kept and how to restore it when %s", async (_, state) => {
+    open({ state });
+    const section = (await screen.findByRole("heading", { name: "How backups work" })).closest("section")!;
+    const answer = (term: string) => within(section).getByText(term, { selector: "dt" }).nextElementSibling?.textContent ?? "";
+    expect(answer("When")).toContain("There is no schedule");
+    expect(answer("Network and cloud")).toContain("cannot send a backup to SFTP, S3 or cloud storage");
+    expect(answer("How long backups are kept")).toContain("more than 30 days older than the newest");
+    expect(answer("How long backups are kept")).toContain("fotela backup prune --from <backup folder> --apply");
+    expect(answer("Getting photos back")).toContain("fotela backup restore --from <backup folder> <new folder>");
   });
 
   it("shows the folder, its password and the two buttons when a folder is set", async () => {

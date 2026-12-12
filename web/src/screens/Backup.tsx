@@ -4,7 +4,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
 import { useBackup, useLibraries, useSession, useSetBackupFolder, useStartBackup } from "../api/queries";
 import type { Backup as BackupAnswer, Library } from "../api/shapes";
-import { formatBytes, formatInstant, t } from "../i18n";
+import { formatBytes, formatInstant, type MessageKey, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { useAdministrator } from "../shell/SettingsFrame";
 import { LoadingPage, NotFound, UnreachablePage } from "../shell/states";
@@ -211,6 +211,42 @@ function Last({ last, libraries }: { last: NonNullable<BackupAnswer["last"]>; li
   );
 }
 
+/** A command is the same in every language, so it is here and not in the catalogue. */
+const HOW = [
+  { term: "backup.howWhen", text: "backup.howWhenText" },
+  { term: "backup.howWhere", text: "backup.howWhereText" },
+  { term: "backup.howNetwork", text: "backup.howNetworkText" },
+  { term: "backup.howCopied", text: "backup.howCopiedText" },
+  { term: "backup.howEach", text: "backup.howEachText" },
+  { term: "backup.howKept", text: "backup.howKeptText", command: "fotela backup prune --from <backup folder> --apply" },
+  { term: "backup.howRestore", text: "backup.howRestoreText", command: "fotela backup restore --from <backup folder> <new folder>" },
+  { term: "backup.howPassword", text: "backup.howPasswordText" },
+  { term: "backup.howTrash", text: "backup.howTrashText" },
+] as const satisfies readonly { term: MessageKey; text: MessageKey; command?: string }[];
+
+function HowItWorks() {
+  return (
+    <section className="flex min-w-0 max-w-160 flex-col gap-2">
+      <h2 className="text-lg font-semibold">{t("backup.how")}</h2>
+      <dl className="flex flex-col gap-3">
+        {HOW.map((row) => (
+          <div key={row.term} className="flex min-w-0 flex-col gap-0.5">
+            <dt className="text-sm text-muted">{t(row.term)}</dt>
+            <dd className="min-w-0 break-words">
+              {t(row.text)}
+              {"command" in row ? (
+                <code translate="no" lang="en" className="mt-1 block break-words">
+                  {row.command}
+                </code>
+              ) : null}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 export function Backup() {
   const administrator = useAdministrator();
   const session = useSession();
@@ -313,6 +349,7 @@ export function Backup() {
           {answer.last !== undefined ? <Last last={answer.last} libraries={known} /> : null}
         </>
       )}
+      <HowItWorks />
       {changing ? <FolderDialog current={answer} onClose={() => setChanging(false)} /> : null}
     </main>
   );
