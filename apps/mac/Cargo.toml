@@ -8,6 +8,10 @@ rust-version = "1.91"
 license = "AGPL-3.0-only"
 publish = false
 
+[dev-dependencies]
+# The first window's commands through the IPC, with their capability (src/main.rs).
+tauri = { version = "2", features = ["test"] }
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

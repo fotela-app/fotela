@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Welcome to fotela</title>
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="welcome.css">
+<script src="welcome.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <svg width="40" height="40" viewBox="0 0 32 32" aria-hidden="true">
+      <defs>
+        <linearGradient id="g0" gradientUnits="userSpaceOnUse" x1="5" y1="5" x2="18" y2="12"><stop offset="0" stop-color="#e49a80"/><stop offset="1" stop-color="#d9734e"/></linearGradient>
+        <linearGradient id="g1" gradientUnits="userSpaceOnUse" x1="5" y1="5" x2="18" y2="12"><stop offset="0" stop-color="#eac67d"/><stop offset="1" stop-color="#e2b04a"/></linearGradient>
+        <linearGradient id="g2" gradientUnits="userSpaceOnUse" x1="5" y1="5" x2="18" y2="12"><stop offset="0" stop-color="#a3c5ae"/><stop offset="1" stop-color="#7fae8f"/></linearGradient>
+        <linearGradient id="g3" gradientUnits="userSpaceOnUse" x1="5" y1="5" x2="18" y2="12"><stop offset="0" stop-color="#89a3c6"/><stop offset="1" stop-color="#5b7fb0"/></linearGradient>
+        <path id="blade" d="M5.7 11.6C5.7 8 8.8 5.7 13.4 5.7C16.2 5.7 18.3 7 18.3 9C18.3 11 16.6 12.3 14.2 12.3H6.4C6 12.3 5.7 12 5.7 11.6Z"/>
+      </defs>
+      <use href="#blade" fill="url(#g0)"/>
+      <use href="#blade" fill="url(#g1)" transform="rotate(90 16 16)"/>
+      <use href="#blade" fill="url(#g2)" transform="rotate(180 16 16)"/>
+      <use href="#blade" fill="url(#g3)" transform="rotate(270 16 16)"/>
+    </svg>
+    <div>
+      <h1>Welcome to fotela</h1>
+      <p class="muted">Your photos stay on this Mac. Nothing is sent anywhere.</p>
+    </div>
+  </header>
+
+  <section class="where">
+    <label for="folder">Where should fotela keep your photos?</label>
+    <div class="row">
+      <output id="folder"></output>
+      <button type="button" id="change">Change…</button>
+    </div>
+    <p class="note">Choose an external drive if this Mac is short of space. If it is unplugged later, fotela waits for it and never starts an empty library somewhere else.</p>
+  </section>
+
+  <p class="panel"><span id="free"></span>Your photos are kept as ordinary files you can always open in Finder.</p>
+
+  <p id="refusal" role="alert" hidden></p>
+
+  <div class="actions">
+    <button type="button" id="start" class="primary">Start fotela</button>
+  </div>
+</main>
+</body>
+</html>
