@@ -153,9 +153,10 @@ calls them through Tauri's IPC with the capability as built.
 
 ## The bundle
 
-`scripts/build-mac-app.sh <version>` builds the page and the release `fotela` and `fotela-raw`,
-packs the folder that the `macos-arm64` archive ships with `scripts/package-release.sh` (the HEIC
-and video decoders, restic, fotela's licences), and runs `cargo tauri build`. Tauri's bundler puts
+`scripts/build-mac-app.sh <version>` builds the page and the release `fotela`,
+`fotela-raw` and `fotela-faces`, packs the folder that the `macos-arm64` archive ships with
+`scripts/package-release.sh` (the HEIC and video decoders, restic, the face models YuNet and SFace,
+fotela's licences), and runs `cargo tauri build`. Tauri's bundler puts
 that folder, unchanged, in `Contents/Resources/fotela/`, where `fotela` finds its helpers beside
 itself as it does in the archive, and the app's own licences in `Contents/Resources/licenses/`:
 fotela's `LICENSE` and `NOTICE.txt`, which names the six crates below with their versions, where
@@ -208,8 +209,7 @@ listens where its data directory says.
 ## Not done, not verified
 
 - **Not done:** a Developer ID signature and notarisation, so Gatekeeper stops a copy downloaded
-  from the internet; a macOS job in CI (the app is built and tested on a Mac by hand); the face
-  helper and its models in the bundle (the `macos-arm64` archive has neither, so People is off);
+  from the internet; a macOS job in CI (the app is built and tested on a Mac by hand);
   an Intel build; any update check beyond the link to the releases page. When an administrator
   changes where `serve` listens on the page, `serve` binds the new address while it runs, and the
   app does not hear of it: **Open fotela** opens the old address until the app is opened again.

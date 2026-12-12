@@ -3,8 +3,8 @@
 #
 #   scripts/build-mac-app.sh <version>
 #
-# Builds the page and the release fotela and fotela-raw, packs them with the
-# helpers into the folder the macos-arm64 archive ships (package-release.sh),
+# Builds the page and the release fotela, fotela-raw and fotela-faces, packs
+# them with the helpers and face models into the folder the macos-arm64 archive ships (package-release.sh),
 # and builds the app (apps/mac) around that folder with Tauri's bundler: the
 # folder goes in Contents/Resources/fotela/, the app's own licences in
 # Contents/Resources/licenses/. Signed ad hoc only and not notarised: there
@@ -31,7 +31,7 @@ BUNDLE=$APP/target/release/bundle
 
 cargo tauri --version >/dev/null 2>&1 || cargo install tauri-cli --version 2.13.0 --locked
 (cd "$ROOT/web" && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
-(cd "$ROOT" && FOTELA_REQUIRE_WEB=1 cargo build --release --locked -p fotela -p fotela-raw)
+(cd "$ROOT" && FOTELA_REQUIRE_WEB=1 cargo build --release --locked -p fotela -p fotela-raw -p fotela-faces)
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE/licenses"
@@ -39,7 +39,7 @@ set --
 if [ -f "$ROOT/target/release/fotela-heif/MANIFEST.txt" ] && [ -f "$ROOT/target/release/fotela-video/MANIFEST.txt" ]; then
   set -- --bundles "$ROOT/target/release"
 fi
-FOTELA_RESTIC_WORK=$APP/target/restic-work \
+FOTELA_RESTIC_WORK=$APP/target/restic-work FOTELA_FACE_MODELS_WORK=$APP/target/face-models-work \
   sh "$ROOT/scripts/package-release.sh" "$VERSION" macos-arm64 "$STAGE" "$@" >/dev/null
 FOLDER=$STAGE/fotela-$VERSION-macos-arm64
 rm "$FOLDER.tar.gz"

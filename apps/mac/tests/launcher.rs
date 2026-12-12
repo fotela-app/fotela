@@ -8,6 +8,8 @@
 
 use fotela_mac::places::{Places, free_bytes, size_text};
 use fotela_mac::{Launcher, Settings, State};
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -85,8 +87,8 @@ fn port_of(url: &str) -> u16 {
 }
 
 fn is_running(pid: u32) -> bool {
-    // SAFETY: signal 0 only asks whether the process exists.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    // No signal: only asks whether the process exists.
+    kill(Pid::from_raw(pid as i32), None).is_ok()
 }
 
 fn gone_within(pid: u32, limit: Duration) -> bool {
@@ -320,8 +322,7 @@ fn a_server_that_ends_by_itself_is_reported_and_can_be_started_again() {
     launcher.first_start(&scratch.0.join("Photos")).expect("serves");
     let pid = launcher.pid().unwrap();
 
-    // SAFETY: a plain syscall on the server this test started.
-    unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
     assert!(gone_within(pid, Duration::from_secs(5)));
     let deadline = Instant::now() + Duration::from_secs(5);
     while !launcher.state().may_try_again() && Instant::now() < deadline {

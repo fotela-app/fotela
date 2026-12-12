@@ -91,17 +91,9 @@ pub fn shown(path: &Path, home: &Path) -> String {
 /// The bytes free for this user on the disk that holds `path`, or would hold
 /// it: a folder not made yet is measured at its nearest parent that exists.
 pub fn free_bytes(path: &Path) -> std::io::Result<u64> {
-    use std::os::unix::ffi::OsStrExt;
     let existing = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/"));
-    let c_path = std::ffi::CString::new(existing.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `c_path` is a valid C string and `stats` is written by statvfs before it is read.
-    if unsafe { libc::statvfs(c_path.as_ptr(), stats.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: statvfs returned 0, so it filled `stats`.
-    let stats = unsafe { stats.assume_init() };
-    Ok(stats.f_bavail as u64 * stats.f_frsize)
+    let stats = nix::sys::statvfs::statvfs(existing)?;
+    Ok(stats.blocks_available() as u64 * stats.fragment_size())
 }
 
 /// A size as Finder says it: powers of 1000, whole numbers from 10 up.

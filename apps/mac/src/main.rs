@@ -4,6 +4,7 @@
 
 use fotela_mac::places::{self, BUNDLE_ID, Places};
 use fotela_mac::{Launcher, State};
+use nix::sys::signal::{SigSet, Signal};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -60,24 +61,19 @@ fn main() {
 /// Block SIGTERM in this thread and every thread started after it, so that
 /// only `quit_on` receives it. Programs started from here get an empty mask
 /// (the standard library resets it).
-fn block_sigterm() -> libc::sigset_t {
-    // SAFETY: plain calls on a set owned here.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
-    }
+fn block_sigterm() -> SigSet {
+    let mut set = SigSet::empty();
+    set.add(Signal::SIGTERM);
+    let _ = set.thread_block();
+    set
 }
 
 /// SIGTERM (`kill`, or launchd ending the login item at log out) quits as
 /// the menu does, so `serve` stops with the app.
-fn quit_on(set: libc::sigset_t, app: AppHandle) {
+fn quit_on(set: SigSet, app: AppHandle) {
     std::thread::spawn(move || {
-        let mut signal = 0;
-        // SAFETY: waits for a signal of `set`, blocked in every thread.
-        if unsafe { libc::sigwait(&set, &mut signal) } == 0 {
+        // `set` is blocked in every thread.
+        if set.wait().is_ok() {
             app.exit(0);
         }
     });

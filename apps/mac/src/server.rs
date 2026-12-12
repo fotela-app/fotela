@@ -2,6 +2,8 @@
 //! `serve.log`, and what it says there tells when it serves and why it
 //! stopped.
 
+use nix::sys::signal::{Signal, kill, killpg};
+use nix::unistd::Pid;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -145,8 +147,8 @@ impl Server {
     /// Stop it: SIGTERM, and SIGKILL after ten seconds.
     pub fn stop(&self) -> Ended {
         if self.ended().is_none() {
-            // SAFETY: a plain syscall on our own child, which has not been reaped.
-            unsafe { libc::kill(self.pid() as libc::pid_t, libc::SIGTERM) };
+            // Our own child, which has not been reaped.
+            let _ = kill(Pid::from_raw(self.pid() as i32), Signal::SIGTERM);
             let deadline = Instant::now() + STOP_WITHIN;
             while self.ended().is_none() && Instant::now() < deadline {
                 std::thread::sleep(POLL);
@@ -168,8 +170,8 @@ impl Server {
             let status = child.try_wait().ok().flatten()?;
             // The group is named by the child's pid (`process_group(0)`); it
             // was reaped just now, so the number is not anyone else's yet.
-            // SAFETY: a plain syscall; ESRCH when the group is empty is fine.
-            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM) };
+            // ESRCH when the group is empty is fine.
+            let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGTERM);
             // Its pipes close when it exits, unless something it started
             // still holds them: then the readers are left to finish alone.
             let deadline = Instant::now() + Duration::from_secs(1);
