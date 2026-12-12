@@ -7,15 +7,16 @@ mod updating;
 use fotela_mac::places::{self, BUNDLE_ID, Places};
 use fotela_mac::update::{Phase, ThisCopy, Updates};
 use fotela_mac::{Launcher, State};
-use nix::sys::signal::{SigSet, Signal};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use tauri::async_runtime::{block_on, spawn};
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{ActivationPolicy, AppHandle, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
+use tokio::signal::unix::{SignalKind, signal};
 
 const WELCOME: &str = "welcome";
 const TRAY: &str = "fotela";
@@ -39,7 +40,6 @@ struct UpdatesItem<R: Runtime>(MenuItem<R>);
 
 fn main() {
     let at_login = std::env::args().any(|a| a == AT_LOGIN);
-    let sigterm = block_sigterm();
     let app = tauri::Builder::default()
         // First: a second launch hands over to the first and exits here.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| surface(app)))
@@ -55,7 +55,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![first_window, pick_folder, start])
         .setup(move |app| {
-            quit_on(sigterm, app.handle().clone());
+            quit_on_sigterm(app.handle().clone())?;
             setup(app, at_login)
         })
         .build(context());
@@ -68,25 +68,17 @@ fn main() {
     }
 }
 
-/// Block SIGTERM in this thread and every thread started after it, so that
-/// only `quit_on` receives it. Programs started from here get an empty mask
-/// (the standard library resets it).
-fn block_sigterm() -> SigSet {
-    let mut set = SigSet::empty();
-    set.add(Signal::SIGTERM);
-    let _ = set.thread_block();
-    set
-}
-
 /// SIGTERM (`kill`, or launchd ending the login item at log out) quits as
-/// the menu does, so `serve` stops with the app.
-fn quit_on(set: SigSet, app: AppHandle) {
-    std::thread::spawn(move || {
-        // `set` is blocked in every thread.
-        if set.wait().is_ok() {
-            app.exit(0);
-        }
+/// the menu does, so `serve` stops with the app. Caught with a handler, not
+/// blocked: a program started from here inherits a blocked signal, and
+/// `serve` would not hear it either.
+fn quit_on_sigterm(app: AppHandle) -> std::io::Result<()> {
+    let mut sigterm = block_on(async { signal(SignalKind::terminate()) })?;
+    spawn(async move {
+        sigterm.recv().await;
+        app.exit(0);
     });
+    Ok(())
 }
 
 /// What tauri.conf.json, capabilities/ and ui/ make, compiled in: once per

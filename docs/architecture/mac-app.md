@@ -103,8 +103,10 @@ is stopped, and so is the server of a `Launcher` that is dropped.
 The shell stops `serve` in Tauri's `RunEvent::Exit`, which every way out reaches: **Quit fotela**
 (`AppHandle::exit`), Cmd-Q and a quit Apple Event (`applicationWillTerminate`), logging out and
 shutting down. SIGTERM to the app (from `kill`, or from launchd ending the login item) is caught
-by a thread of its own and quits the same way. The window closing does not quit once Start has
-run: `RunEvent::ExitRequested` is prevented unless the state is still `FirstRun`.
+by a handler and quits the same way. It must not be blocked instead: a program started by the app
+inherits a blocked signal, and `serve` would then stop only by SIGKILL, ten seconds later. The
+window closing does not quit once Start has run: `RunEvent::ExitRequested` is prevented unless the
+state is still `FirstRun`.
 
 ## Updating
 
