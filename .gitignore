@@ -1,4 +1,7 @@
 /target
+# The Mac app's own workspace (apps/mac): its build, and the schemas Tauri's build writes.
+/apps/mac/target
+/apps/mac/gen
 /web/node_modules
 /web/src/generated
 
