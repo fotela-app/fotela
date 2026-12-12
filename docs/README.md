@@ -41,6 +41,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [watched-folders.md](architecture/watched-folders.md): importing what a sync tool drops into a folder (§26).
 - [trash.md](architecture/trash.md): the trash, emptying it, and leftovers (§33).
 - [backup.md](architecture/backup.md): backups with restic, pruning and restore (§34).
+- [mac-app.md](architecture/mac-app.md): Fotela.app, which asks where the photos go, runs `fotela serve` from the menu bar and stops it when it quits; its states, its bundle and the six crates allowed for it alone.
 
 ## Reference: exact formats and values
 

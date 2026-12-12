@@ -32,6 +32,8 @@ concurrency:
 #   documents and OpenSpec only   nothing but the decision
 #   the page (web/) only          the page's checks, and `walk` with the
 #                                 binary's page tests, on Linux
+#   the Mac app (apps/mac) only   the licence and advisory check (`deny`); the
+#                                 app itself is built on a Mac only
 #   anything else                 everything: the page is in the binary, and
 #                                 the walk holds the server's answers to it
 #
@@ -64,6 +66,7 @@ jobs:
     outputs:
       code: ${{ steps.decide.outputs.code }}
       backend: ${{ steps.decide.outputs.backend }}
+      licences: ${{ steps.decide.outputs.licences }}
       platforms: ${{ steps.platforms.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
@@ -92,7 +95,7 @@ jobs:
           # Not through a pipe, which would hide a failure. (Below, only a
           # plain `false` leaves anything out.)
           if [ "$EVENT" = push ] && sh scripts/ci-tested.sh; then
-            printf 'code=false\nbackend=false\n' >"$RUNNER_TEMP/decided"
+            printf 'code=false\nbackend=false\nlicences=false\n' >"$RUNNER_TEMP/decided"
           else
             sh scripts/ci-changes.sh <"$RUNNER_TEMP/changed" >"$RUNNER_TEMP/decided"
           fi
@@ -273,11 +276,16 @@ jobs:
           npx playwright-core install --with-deps chromium-headless-shell
           node walk/run.ts --bin "$GITHUB_WORKSPACE/target/debug/fotela" ${{ matrix.walks }}
 
-  # The licence and advisory check.
+  # The licence and advisory check, with deny.toml at the top: the workspace,
+  # then the Mac app (apps/mac, a workspace of its own) as built for macOS.
   deny:
     needs: changes
-    if: needs.changes.outputs.backend != 'false'
+    if: needs.changes.outputs.licences != 'false'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: apps/mac/Cargo.toml
+          arguments: --target aarch64-apple-darwin
