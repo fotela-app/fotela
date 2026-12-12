@@ -15,6 +15,9 @@ autotests = false
 # and rawler stays out of every executable but this one (deny.toml bans it
 # anywhere else).
 
+[lints]
+workspace = true
+
 [dependencies]
 image.workspace = true
 rawler = { version = "0.8", default-features = false }

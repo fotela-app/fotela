@@ -9,6 +9,9 @@ publish.workspace = true
 # The tests are one program (tests/integration.rs), and the few below of their own.
 autotests = false
 
+[lints]
+workspace = true
+
 [features]
 # Exposes the black-box conformance suite so other implementations can run it.
 conformance = []

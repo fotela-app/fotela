@@ -9,6 +9,9 @@ publish.workspace = true
 # The tests are one program (tests/integration.rs), and the few below of their own.
 autotests = false
 
+[lints]
+workspace = true
+
 [features]
 # Builders for small synthetic media files, used by tests across the workspace.
 testkit = []

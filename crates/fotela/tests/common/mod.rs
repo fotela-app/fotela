@@ -1,5 +1,5 @@
 //! Drive the real binary.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test program uses a part of it")]
 
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
 use std::io::{BufRead, BufReader, Read, Write};

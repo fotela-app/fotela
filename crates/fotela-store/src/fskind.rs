@@ -51,7 +51,7 @@ fn kind(family: FsFamily, name: &str) -> FsKind {
 }
 
 /// The Linux `f_type` magic numbers, as a table. Compiled everywhere so it can be tested everywhere.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "called on Linux only, tested everywhere")]
 fn from_linux_magic(magic: u32) -> FsKind {
     match magic {
         0x6969 => kind(FsFamily::Nfs, "nfs"),
@@ -80,7 +80,7 @@ fn from_linux_magic(magic: u32) -> FsKind {
 
 /// The macOS decision: a type name we do not know that is not mounted
 /// `MNT_LOCAL` is some network file system.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "called on macOS only, tested everywhere")]
 fn from_apple(name: &str, flags: u32) -> FsKind {
     let found = FsKind::from_name(name);
     if found.family == FsFamily::Local && (flags & 0x0000_1000) == 0 {

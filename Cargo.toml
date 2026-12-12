@@ -48,5 +48,13 @@ walkdir = "2"
 # Taking an album whole (`fotela/src/archive.rs`): stored entries only, so no compression codec.
 zip = { version = "9", default-features = false }
 
+# Every crate takes these (`[lints] workspace = true`; a new crate must too).
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# An `#[allow]` says why: `#[allow(lint, reason = "...")]`.
+allow_attributes_without_reason = "deny"
+
 [profile.release]
 debug = "line-tables-only"

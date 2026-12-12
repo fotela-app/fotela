@@ -242,8 +242,10 @@ fn check_reports_a_damaged_pack() {
             #[cfg(not(unix))]
             {
                 let mut permissions = std::fs::metadata(entry.path()).unwrap().permissions();
-                // The lint is about Unix, where this would be world-writable.
-                #[allow(clippy::permissions_set_readonly_false)]
+                #[allow(
+                    clippy::permissions_set_readonly_false,
+                    reason = "the lint is about Unix, where this would be world-writable"
+                )]
                 permissions.set_readonly(false);
                 std::fs::set_permissions(entry.path(), permissions).unwrap();
             }
