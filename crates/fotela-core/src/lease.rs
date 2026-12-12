@@ -290,7 +290,10 @@ pub(crate) struct Taken {
 /// Take the lease of the data directory at `dir` (for messages): watch the
 /// newest record, refuse when it is held, otherwise create the next epoch and
 /// start the heartbeat and the watchdog.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the clock, the files and the pace are passed in so that tests can replace them"
+)]
 pub(crate) fn acquire(
     dir: &Path,
     io: Arc<dyn LeaseIo>,

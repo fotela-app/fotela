@@ -1,6 +1,6 @@
 //! Shared test scaffolding: a deterministic environment and a sandbox with a
 //! data directory and a source directory.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test program uses a part of it")]
 
 use fotela_core::{Clock, Env, ExternalFolder, IdSource, Instance, Resolved, Tuning};
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};

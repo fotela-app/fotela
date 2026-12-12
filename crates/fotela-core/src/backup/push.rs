@@ -71,7 +71,7 @@ pub struct Begun {
     accept_gone: bool,
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "never called: that it compiles is the check")]
 fn begun_can_go_to_another_thread() {
     fn send<T: Send>() {}
     send::<Begun>();

@@ -271,7 +271,10 @@ impl Repo {
     /// is written to standard input as NUL-separated names. A watcher thread
     /// kills the child when `stop` is set, the time is up, or the caller is
     /// gone, so a silent child can be stopped too.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one private function that every restic command goes through"
+    )]
     fn run(
         &self,
         what: &'static str,

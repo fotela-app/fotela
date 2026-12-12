@@ -9,6 +9,9 @@ publish.workspace = true
 # The tests are one program (tests/integration.rs), and the few below of their own.
 autotests = false
 
+[lints]
+workspace = true
+
 [dependencies]
 fotela-protocol.workspace = true
 fotela-store.workspace = true

@@ -2,7 +2,7 @@
 //! every kind of file the page must show is on the timeline.
 
 #[path = "../examples/sample_photos.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "an example's `main` is not called from here")]
 mod example;
 
 use crate::common;
