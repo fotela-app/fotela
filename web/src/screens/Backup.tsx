@@ -1,15 +1,31 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
 import { useBackup, useLibraries, useSession, useSetBackupFolder, useStartBackup } from "../api/queries";
 import type { Backup as BackupAnswer, Library } from "../api/shapes";
-import { formatBytes, formatInstant, type MessageKey, t } from "../i18n";
+import { formatAgo, formatBytes, formatInstant, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { useAdministrator } from "../shell/SettingsFrame";
 import { LoadingPage, NotFound, UnreachablePage } from "../shell/states";
 import { useCurrentLibrary } from "../shell/useCurrentLibrary";
-import { Button, Dialog, Field, inputClass } from "../ui";
+import {
+  AlertIcon,
+  BusyIcon,
+  Button,
+  CheckIcon,
+  ChevronDownIcon,
+  CloudIcon,
+  Dialog,
+  DriveIcon,
+  Field,
+  FolderIcon,
+  inputClass,
+  LaterIcon,
+  LockIcon,
+  PhotosIcon,
+  AlbumIcon,
+} from "../ui";
 
 const PASSWORD_MIN = 8;
 
@@ -125,31 +141,36 @@ function FolderDialog({ current, onClose }: { current: BackupAnswer; onClose: ()
   );
 }
 
-const stepName = (step: string): string =>
-  step === "external" ? t("backup.stepExternal") : step === "cut" ? t("backup.stepCut") : t("backup.stepFiles");
+type Status =
+  | { kind: "running"; done: number; total: number }
+  | { kind: "failed"; time: string; message: string }
+  | { kind: "none"; settable: boolean }
+  | { kind: "notYet" }
+  | { kind: "incomplete"; time: string; count: number }
+  | { kind: "done"; time: string };
 
-function Progress({ running }: { running: NonNullable<BackupAnswer["running"]> }) {
-  const known = running.bytes_total > 0;
-  return (
-    <section className="flex min-w-0 flex-col gap-2">
-      <h2 className="text-lg font-semibold">{t("backup.running")}</h2>
-      <p>{stepName(running.step)}</p>
-      <progress
-        aria-label={t("backup.progressName")}
-        className="w-full accent-accent"
-        {...(known ? { value: Math.min(running.bytes_done, running.bytes_total), max: running.bytes_total } : {})}
-      />
-      {known ? (
-        <p className="text-sm text-muted">
-          <span data-format>{t("backup.progressOf", { done: formatBytes(running.bytes_done), total: formatBytes(running.bytes_total) })}</span>
-        </p>
-      ) : null}
-    </section>
-  );
+/** As the sidebar's line (`BackupLine`), but a failure is shown also when no folder is known: `backup.json` could not be read. */
+function statusOf(answer: BackupAnswer): Status {
+  const { running, failed, last } = answer;
+  if (running !== undefined) return { kind: "running", done: running.bytes_done, total: running.bytes_total };
+  if (failed !== undefined) return { kind: "failed", time: failed.time, message: failed.message };
+  if (answer.dir === undefined) return { kind: "none", settable: answer.settable };
+  if (last === undefined) return { kind: "notYet" };
+  if (last.complete) return { kind: "done", time: last.time };
+  return { kind: "incomplete", time: last.time, count: last.problem_count ?? last.problems?.length ?? 0 };
 }
 
-const wrongText = (wrong: string): string =>
-  wrong === "missing" ? t("backup.wrongMissing") : wrong === "damaged" ? t("backup.wrongDamaged") : wrong === "unreadable" ? t("backup.wrongUnreadable") : wrong;
+const MUTED = "bg-field text-muted";
+const TINT = "bg-tint text-tint-ink";
+const DANGER = "bg-danger text-bg";
+const LOOK = {
+  running: { title: "backup.running", badge: TINT, Icon: BusyIcon },
+  failed: { title: "backup.failed", badge: DANGER, Icon: AlertIcon },
+  none: { title: "backup.none", badge: MUTED, Icon: DriveIcon },
+  notYet: { title: "backup.notYet", badge: MUTED, Icon: DriveIcon },
+  incomplete: { title: "backup.incomplete", badge: DANGER, Icon: AlertIcon },
+  done: { title: "backup.complete", badge: TINT, Icon: CheckIcon },
+} as const;
 
 function Moment({ iso }: { iso: string }) {
   return (
@@ -159,91 +180,242 @@ function Moment({ iso }: { iso: string }) {
   );
 }
 
-function LibraryName({ slug, libraries }: { slug: string; libraries: Library[] }) {
-  return <span translate="no">{libraries.find((library) => library.slug === slug)?.name ?? slug}</span>;
+/** "2 hours ago", said again each minute. */
+function Ago({ iso }: { iso: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <time dateTime={iso} title={formatInstant(iso)}>
+      {formatAgo(iso, now)}
+    </time>
+  );
 }
 
-function Last({ last, libraries }: { last: NonNullable<BackupAnswer["last"]>; libraries: Library[] }) {
-  const problems = last.problems ?? [];
-  const count = last.problem_count ?? problems.length;
-  const left = last.not_covered ?? [];
+/** The browser's own bar takes its colours from the system; this one has the theme's. Without a value only the track shows: the badge turns. */
+const bar =
+  "my-1 block h-2 w-full appearance-none overflow-hidden rounded-full border-0 bg-line [&::-webkit-progress-bar]:bg-line [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent [&:indeterminate::-moz-progress-bar]:bg-transparent";
+
+function StatusLine({ status }: { status: Status }) {
+  switch (status.kind) {
+    case "running": {
+      const known = status.total > 0;
+      return (
+        <>
+          <progress
+            aria-label={t("backup.progressName")}
+            className={bar}
+            {...(known ? { value: Math.min(status.done, status.total), max: status.total } : {})}
+          />
+          {known ? (
+            <p className="text-muted" data-format>
+              {t("backup.progressOf", { done: formatBytes(status.done), total: formatBytes(status.total) })}
+            </p>
+          ) : null}
+        </>
+      );
+    }
+    case "failed":
+      return (
+        <>
+          <p className="text-muted">
+            <Moment iso={status.time} />
+          </p>
+          <p lang="en" translate="no" className="break-words text-danger">
+            {status.message}
+          </p>
+        </>
+      );
+    case "none":
+      return status.settable ? null : <p className="text-muted">{t("backup.needLogin")}</p>;
+    case "notYet":
+      return null;
+    case "incomplete":
+      return <p className="text-muted">{status.count > 0 ? t("backup.notCopied", { count: status.count }) : <Moment iso={status.time} />}</p>;
+    case "done":
+      return (
+        <p className="text-muted">
+          <Ago iso={status.time} />
+        </p>
+      );
+  }
+}
+
+const card = "min-w-0 rounded-lg border border-line bg-surface";
+
+function StatusCard({ status, error, children }: { status: Status; error: unknown; children: ReactNode }) {
+  const { title, badge, Icon } = LOOK[status.kind];
   return (
-    <section className="flex min-w-0 flex-col gap-2">
-      <h2 className="text-lg font-semibold">{t("backup.last")}</h2>
-      <p>
-        {t("backup.lastWhen")} <Moment iso={last.time} />
-      </p>
-      <p>{last.complete ? t("backup.complete") : t("backup.incomplete")}</p>
-      {left.length > 0 ? (
-        <div>
-          <p>{t("backup.notCovered")}</p>
-          <ul className="list-disc pl-6">
-            {left.map((slug) => (
-              <li key={slug} className="break-words">
-                <LibraryName slug={slug} libraries={libraries} />
-              </li>
-            ))}
-          </ul>
+    <section className={`${card} flex flex-col gap-4 p-4`}>
+      <div className="flex min-w-0 flex-col gap-4 rail:flex-row rail:items-center">
+        <div className="flex min-w-0 flex-1 items-center gap-4">
+          <span className={`flex size-12 flex-none items-center justify-center rounded-full ${badge}`}>
+            <Icon size={24} />
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <h2 className="text-lg font-semibold">{t(title)}</h2>
+            <StatusLine status={status} />
+          </div>
         </div>
-      ) : null}
-      {problems.length > 0 ? (
-        <div className="flex min-w-0 flex-col gap-2">
-          <h3 className="font-semibold">{t("backup.problems")}</h3>
-          {count > problems.length ? <p className="text-muted">{t("backup.problemsShown", { shown: problems.length, count })}</p> : null}
-          <ul className="flex flex-col">
-            {problems.map((problem, index) => (
-              <li key={index} className="flex min-w-0 flex-col gap-0.5 border-b border-line py-2">
-                {problem.library !== undefined ? (
-                  <span className="text-sm text-muted">
-                    <LibraryName slug={problem.library} libraries={libraries} />
-                  </span>
-                ) : null}
-                <span translate="no" className="break-all">
-                  {problem.file}
-                </span>
-                <span>{wrongText(problem.wrong)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
+        {children}
+      </div>
+      <ErrorText error={error} />
     </section>
   );
 }
 
-/** A command is the same in every language, so it is here and not in the catalogue. */
-const HOW = [
-  { term: "backup.howWhen", text: "backup.howWhenText" },
-  { term: "backup.howWhere", text: "backup.howWhereText" },
-  { term: "backup.howNetwork", text: "backup.howNetworkText" },
-  { term: "backup.howCopied", text: "backup.howCopiedText" },
-  { term: "backup.howEach", text: "backup.howEachText" },
-  { term: "backup.howKept", text: "backup.howKeptText", command: "fotela backup prune --from <backup folder> --apply" },
-  { term: "backup.howRestore", text: "backup.howRestoreText", command: "fotela backup restore --from <backup folder> <new folder>" },
-  { term: "backup.howPassword", text: "backup.howPasswordText" },
-  { term: "backup.howTrash", text: "backup.howTrashText" },
-] as const satisfies readonly { term: MessageKey; text: MessageKey; command?: string }[];
-
-function HowItWorks() {
+function Row({ icon, label, children }: { icon: ReactNode; label: string; children: ReactNode }) {
   return (
-    <section className="flex min-w-0 max-w-160 flex-col gap-2">
-      <h2 className="text-lg font-semibold">{t("backup.how")}</h2>
-      <dl className="flex flex-col gap-3">
-        {HOW.map((row) => (
-          <div key={row.term} className="flex min-w-0 flex-col gap-0.5">
-            <dt className="text-sm text-muted">{t(row.term)}</dt>
-            <dd className="min-w-0 break-words">
-              {t(row.text)}
-              {"command" in row ? (
-                <code translate="no" lang="en" className="mt-1 block break-words">
-                  {row.command}
-                </code>
-              ) : null}
-            </dd>
-          </div>
+    <div className="flex min-h-11 min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line px-4 py-2 last:border-b-0">
+      <dt className="flex items-center gap-3">
+        <span className="flex-none text-muted">{icon}</span>
+        {label}
+      </dt>
+      <dd className="flex min-w-0 grow items-center justify-end gap-1">{children}</dd>
+    </div>
+  );
+}
+
+function Settings({ answer, onChange }: { answer: BackupAnswer; onChange: () => void }) {
+  const set = answer.dir !== undefined;
+  return (
+    <dl className={card}>
+      <Row icon={<FolderIcon />} label={t("backup.folder")}>
+        {set ? (
+          <span translate="no" className="min-w-0 break-all">
+            {answer.dir}
+          </span>
+        ) : (
+          t("backup.folderKinds")
+        )}
+        {set && answer.settable && answer.running === undefined ? (
+          <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-4 flex-none" onClick={onChange}>
+            {t("backup.change")}
+          </Button>
+        ) : null}
+      </Row>
+      <Row icon={<CloudIcon />} label={t("backup.remote")}>
+        {t("backup.remoteNone")}
+      </Row>
+      <Row icon={<LaterIcon />} label={t("backup.schedule")}>
+        {t("backup.scheduleNone")}
+      </Row>
+      {set ? (
+        <Row icon={<LockIcon />} label={t("backup.password")}>
+          {answer.password === true ? t("backup.on") : t("backup.off")}
+        </Row>
+      ) : null}
+      {set && answer.external_libraries.length > 0 ? (
+        <Row icon={<PhotosIcon />} label={t("backup.externalLibraries")}>
+          {answer.external === true ? t("backup.included") : t("backup.notIncluded")}
+        </Row>
+      ) : null}
+      <Row icon={<AlbumIcon />} label={t("backup.oldBackups")}>
+        {t("backup.kept")}
+      </Row>
+    </dl>
+  );
+}
+
+function Disclosure({ summary, children }: { summary: string; children: ReactNode }) {
+  return (
+    <details className="group min-w-0">
+      <summary className="flex min-h-11 items-center gap-2 [&::-webkit-details-marker]:hidden">
+        <span className="text-muted group-open:rotate-180">
+          <ChevronDownIcon size={16} />
+        </span>
+        {summary}
+      </summary>
+      {children}
+    </details>
+  );
+}
+
+const wrongText = (wrong: string): string =>
+  wrong === "missing" ? t("backup.wrongMissing") : wrong === "damaged" ? t("backup.wrongDamaged") : wrong === "unreadable" ? t("backup.wrongUnreadable") : wrong;
+
+function LibraryName({ slug, libraries }: { slug: string; libraries: Library[] }) {
+  return <span translate="no">{libraries.find((library) => library.slug === slug)?.name ?? slug}</span>;
+}
+
+function Problems({ last, libraries }: { last: NonNullable<BackupAnswer["last"]>; libraries: Library[] }) {
+  const problems = last.problems ?? [];
+  const count = last.problem_count ?? problems.length;
+  if (problems.length === 0) return null;
+  return (
+    <Disclosure summary={t("backup.showFiles")}>
+      {count > problems.length ? <p className="text-muted">{t("backup.problemsShown", { shown: problems.length, count })}</p> : null}
+      <ul className="flex flex-col">
+        {problems.map((problem, index) => (
+          <li key={index} className="flex min-w-0 flex-col gap-0.5 border-b border-line py-2">
+            {problem.library !== undefined ? (
+              <span className="text-sm text-muted">
+                <LibraryName slug={problem.library} libraries={libraries} />
+              </span>
+            ) : null}
+            <span translate="no" className="break-all">
+              {problem.file}
+            </span>
+            <span>{wrongText(problem.wrong)}</span>
+          </li>
         ))}
+      </ul>
+    </Disclosure>
+  );
+}
+
+function LeftOut({ slugs, libraries }: { slugs: string[]; libraries: Library[] }) {
+  return (
+    <p className="break-words">
+      {t("backup.notCovered")}{" "}
+      {slugs.map((slug, index) => (
+        <span key={slug}>
+          {index > 0 ? ", " : null}
+          <LibraryName slug={slug} libraries={libraries} />
+        </span>
+      ))}
+    </p>
+  );
+}
+
+/** What a shell still reads inside double quotes. */
+const UNSAFE = /["$`!]/;
+
+/** A command is the same in every language, so it is here and not in the catalogue. */
+function commandsFor(dir: string, answer: BackupAnswer): { restore: string; prune: string } {
+  const from = `--from "${UNSAFE.test(dir) ? "<backup folder>" : dir}"`;
+  const password = answer.password === true ? " --password-stdin" : "";
+  const external = answer.external === true && answer.external_libraries.length > 0 ? ' --external-to "<folder>"' : "";
+  return {
+    restore: `fotela backup restore ${from} "<new folder>"${password}${external}`,
+    prune: `fotela backup prune ${from} --apply${password}`,
+  };
+}
+
+function Command({ label, command }: { label: string; command: string }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <dt>{label}</dt>
+      <dd className="min-w-0">
+        <code translate="no" lang="en" className="block rounded bg-field px-3 py-2 break-words select-all">
+          {command}
+        </code>
+      </dd>
+    </div>
+  );
+}
+
+function Commands({ dir, answer }: { dir: string; answer: BackupAnswer }) {
+  const { restore, prune } = commandsFor(dir, answer);
+  return (
+    <Disclosure summary={t("backup.commands")}>
+      <dl className="flex flex-col gap-4 pt-1">
+        <Command label={t("backup.restore")} command={restore} />
+        <Command label={t("backup.prune")} command={prune} />
       </dl>
-    </section>
+    </Disclosure>
   );
 }
 
@@ -296,60 +468,27 @@ export function Backup() {
       </main>
     );
   }
-  const running = answer.running;
+  const { dir, last } = answer;
+  const left = answer.external === true ? (last?.not_covered ?? []) : [];
+  const wide = "w-full rail:w-auto";
   return (
-    <main className="flex min-w-0 flex-col gap-4">
+    <main className="flex min-w-0 max-w-160 flex-col gap-4">
       <h1>{t("backup.title")}</h1>
-      <p className="max-w-160 text-muted">{t("backup.lead")}</p>
-      {answer.failed !== undefined ? (
-        <section className="flex min-w-0 flex-col gap-2">
-          <h2 className="text-lg font-semibold">{t("backup.failed")}</h2>
-          <p>
-            {t("backup.failedWhen")} <Moment iso={answer.failed.time} />
-          </p>
-          <p className="break-words text-danger">
-            <span lang="en" translate="no">
-              {answer.failed.message}
-            </span>
-          </p>
-        </section>
-      ) : null}
-      {answer.dir === undefined ? (
-        answer.settable ? (
-          <div>
-            <Button variant="go" onClick={() => setChanging(true)}>
-              {t("backup.setFolder")}
-            </Button>
-          </div>
-        ) : (
-          <p>{t("backup.needLogin")}</p>
-        )
-      ) : (
-        <>
-          <dl className="flex flex-col gap-3">
-            <div>
-              <dt className="text-sm text-muted">{t("backup.folder")}</dt>
-              <dd translate="no" className="break-all">
-                {answer.dir}
-              </dd>
-            </div>
-          </dl>
-          <p>{answer.password === true ? t("backup.hasPassword") : t("backup.noPassword")}</p>
-          {answer.external_libraries.length > 0 ? <p>{answer.external === true ? t("backup.externalIncluded") : t("backup.externalLeftOut")}</p> : null}
-          {running !== undefined ? <Progress running={running} /> : null}
-          <ErrorText error={start.error} />
-          {running === undefined ? (
-            <div className="flex flex-wrap gap-3">
-              <Button variant="go" disabled={start.isPending} onClick={() => start.mutate()}>
-                {t("backup.backUpNow")}
-              </Button>
-              {answer.settable ? <Button onClick={() => setChanging(true)}>{t("backup.changeFolder")}</Button> : null}
-            </div>
-          ) : null}
-          {answer.last !== undefined ? <Last last={answer.last} libraries={known} /> : null}
-        </>
-      )}
-      <HowItWorks />
+      <StatusCard status={statusOf(answer)} error={start.error}>
+        {answer.running !== undefined ? null : dir !== undefined ? (
+          <Button variant="go" className={wide} disabled={start.isPending} onClick={() => start.mutate()}>
+            {t("backup.backUpNow")}
+          </Button>
+        ) : answer.settable ? (
+          <Button variant="go" className={wide} onClick={() => setChanging(true)}>
+            {t("backup.setFolder")}
+          </Button>
+        ) : null}
+      </StatusCard>
+      {last !== undefined ? <Problems last={last} libraries={known} /> : null}
+      {left.length > 0 ? <LeftOut slugs={left} libraries={known} /> : null}
+      <Settings answer={answer} onChange={() => setChanging(true)} />
+      {dir !== undefined ? <Commands dir={dir} answer={answer} /> : null}
       {changing ? <FolderDialog current={answer} onClose={() => setChanging(false)} /> : null}
     </main>
   );

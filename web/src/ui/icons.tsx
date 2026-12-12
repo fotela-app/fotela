@@ -316,3 +316,39 @@ export function FaceBoxIcon({ size = 20 }: { size?: number }) {
     </Icon>
   );
 }
+
+export function DriveIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M3.5 13.5 6 6.2a2 2 0 0 1 1.9-1.4h8.2A2 2 0 0 1 18 6.2l2.5 7.3" />
+      <rect x="3.5" y="13.5" width="17" height="6" rx="2" />
+      <path d="M7.2 16.5h.1M10.4 16.5h.1" />
+    </Icon>
+  );
+}
+
+export function CloudIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M7.5 18.5a4 4 0 0 1-.5-8 5.2 5.2 0 0 1 10-.6 4.3 4.3 0 0 1-.5 8.6Z" />
+    </Icon>
+  );
+}
+
+export function LockIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <rect x="5" y="10.5" width="14" height="9.5" rx="2" />
+      <path d="M8.2 10.5V7.8a3.8 3.8 0 0 1 7.6 0v2.7" />
+    </Icon>
+  );
+}
+
+/** Something went wrong: an exclamation mark in a triangle. */
+export function AlertIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M10.3 4.9 3.2 17.2a2 2 0 0 0 1.7 3h14.2a2 2 0 0 0 1.7-3L13.7 4.9a2 2 0 0 0-3.4 0ZM12 9.5v4.2M12 16.8v.1" />
+    </Icon>
+  );
+}
