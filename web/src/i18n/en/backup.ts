@@ -55,7 +55,7 @@ export const backup = {
   howEach: "Each backup",
   howEachText: "The first backup copies everything. Later ones add only what is new or changed. fotela can be used while a backup runs.",
   howKept: "How long backups are kept",
-  howKeptText: "Until someone removes them on the server. This command removes backups more than 30 days older than the newest, and always keeps the newest complete one:",
+  howKeptText: "Until someone removes them on the server. This command removes backups more than 30 days older than the newest, and always keeps the newest complete one. Without --apply it only says what it would remove:",
   howRestore: "Getting photos back",
   howRestoreText: "On the server, with a command. It puts the newest backup into a new folder and changes nothing in this library. The files of external libraries come back only with --external-to and a folder for them:",
   howPassword: "Password",

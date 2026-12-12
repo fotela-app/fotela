@@ -300,7 +300,7 @@ export function Backup() {
   return (
     <main className="flex min-w-0 flex-col gap-4">
       <h1>{t("backup.title")}</h1>
-      <p className="text-muted">{t("backup.lead")}</p>
+      <p className="max-w-160 text-muted">{t("backup.lead")}</p>
       {answer.failed !== undefined ? (
         <section className="flex min-w-0 flex-col gap-2">
           <h2 className="text-lg font-semibold">{t("backup.failed")}</h2>
