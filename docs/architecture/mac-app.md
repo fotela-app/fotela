@@ -210,7 +210,10 @@ listens where its data directory says.
 - **Not done:** a Developer ID signature and notarisation, so Gatekeeper stops a copy downloaded
   from the internet; a macOS job in CI (the app is built and tested on a Mac by hand); the face
   helper and its models in the bundle (the `macos-arm64` archive has neither, so People is off);
-  an Intel build; any update check beyond the link to the releases page.
+  an Intel build; any update check beyond the link to the releases page. When an administrator
+  changes where `serve` listens on the page, `serve` binds the new address while it runs, and the
+  app does not hear of it: **Open fotela** opens the old address until the app is opened again.
+  The menu does not look again by itself while it waits for a folder either: **Try again** does.
 - **Not verified:** the first window and the menu driven by a person (built and checked from the
   outside only, on 2026-12-11: opened with overrides on a data directory made by `fotela init`, it
   served it where the data directory said, the default browser connected, and

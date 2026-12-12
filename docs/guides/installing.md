@@ -134,7 +134,8 @@ the package private on `ghcr.io`, and someone must make it public once.
 
 ## The Mac app
 
-Fotela.app is for a person who never opens a terminal (Apple silicon, macOS 13 or later). They
+Fotela.app is for a person who never opens a terminal (Apple silicon; the app asks for macOS 13
+or later, and was run on macOS 27 only). They
 open the disk image, drag Fotela into Applications and open it. The app asks once where the photos
 go (`~/Fotela` unless they choose another folder), makes it a data directory, starts `fotela serve`
 and opens the page, whose first-run wizard creates the administrator's account. From then on the app
@@ -153,9 +154,10 @@ and, for the decoders, what the release needs (the helpers built under `target/r
 [running fotela](running-fotela.md) says, or built by the script); it installs Tauri's command line
 (`cargo tauri`) with cargo when that is missing.
 
-- **Signing.** The app is signed ad hoc only, without a Developer ID, and not notarised. A copy
-  downloaded from the internet is stopped by Gatekeeper the first time: the person must open it
-  with Control-click, then Open, or allow it under System Settings, Privacy & Security.
+- **Signing.** The app is signed ad hoc only, without a Developer ID, and not notarised. macOS
+  stops a copy downloaded from the internet the first time it is opened, and the person must
+  allow it under System Settings, Privacy & Security (Open Anyway). This was not tried: no copy
+  has been downloaded.
 - **With `install.sh`.** Use one or the other on a Mac. Both serve on port 8470: while the launchd
   agent of `install.sh` runs, the app shows fotela's own sentence ("cannot serve on
   127.0.0.1:8470: Address already in use") in its menu, with **Try again**.
