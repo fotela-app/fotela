@@ -386,7 +386,7 @@ mod tests {
         let places = Places {
             settings_dir: scratch.join("settings"),
             default_data_dir: "/Users/anna/Fotela".into(),
-            port: 0,
+            port: Some(0),
             log_dir: scratch.join("logs"),
             fotela,
             overridden: true,

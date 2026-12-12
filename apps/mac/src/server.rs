@@ -56,18 +56,17 @@ pub struct Server {
 }
 
 impl Server {
-    /// Start `fotela serve --data <data_dir> --port <port>`, its output
-    /// appended to `<log_dir>/serve.log`. It runs in a process group of its
-    /// own, so that what it starts (restic, the decoders) stops with it.
-    pub fn spawn(fotela: &Path, data_dir: &Path, port: u16, log_dir: &Path) -> io::Result<Server> {
+    /// Start `fotela serve --data <data_dir>`, with `--port <port>` when one
+    /// is given, its output appended to `<log_dir>/serve.log`. It runs in a
+    /// process group of its own, so that what it starts (restic, the
+    /// decoders) stops with it.
+    pub fn spawn(fotela: &Path, data_dir: &Path, port: Option<u16>, log_dir: &Path) -> io::Result<Server> {
         let (log, file) = open_log(log_dir)?;
         let mut command = Command::new(fotela);
-        command
-            .arg("serve")
-            .arg("--data")
-            .arg(data_dir)
-            .arg("--port")
-            .arg(port.to_string());
+        command.arg("serve").arg("--data").arg(data_dir);
+        if let Some(port) = port {
+            command.arg("--port").arg(port.to_string());
+        }
         writeln!(&*file.lock().unwrap(), "== {command:?}")?;
         let mut child = command
             .stdin(Stdio::null())

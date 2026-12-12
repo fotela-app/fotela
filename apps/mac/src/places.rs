@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 /// item, so it never changes: an app with another one would not find the
 /// photos it was given.
 pub const BUNDLE_ID: &str = "app.fotela.mac";
-pub const DEFAULT_PORT: u16 = 8470;
 
 /// The environment variables that replace a place.
 pub const OVERRIDES: [&str; 5] = [
@@ -25,8 +24,12 @@ pub struct Places {
     pub settings_dir: PathBuf,
     /// The folder the first window offers. `~/Fotela`, or `FOTELA_MAC_DATA`.
     pub default_data_dir: PathBuf,
-    /// Where `fotela serve` listens, on this computer only. 8470, or `FOTELA_MAC_PORT`.
-    pub port: u16,
+    /// `--port` for `fotela serve` (this computer only), from
+    /// `FOTELA_MAC_PORT`. Without it `serve` listens where its data directory
+    /// says (an administrator changes that on the page), else on
+    /// 127.0.0.1:8470: a port given on the command line could not be changed
+    /// there, and a phone could never reach the Mac.
+    pub port: Option<u16>,
     /// Holds `serve.log`. `~/Library/Logs/Fotela`, or `FOTELA_MAC_LOGS`.
     pub log_dir: PathBuf,
     /// The `fotela` program: in the app's resources, or `FOTELA_MAC_FOTELA`.
@@ -41,12 +44,12 @@ impl Places {
     /// its variable in `var` when set.
     pub fn new(home: &Path, resources: Option<&Path>, var: impl Fn(&str) -> Option<String>) -> Result<Places, String> {
         let path = |name: &str, default: PathBuf| var(name).map(PathBuf::from).unwrap_or(default);
-        let port = match var("FOTELA_MAC_PORT") {
-            Some(text) => text
-                .parse::<u16>()
-                .map_err(|_| format!("FOTELA_MAC_PORT is not a port: {text}"))?,
-            None => DEFAULT_PORT,
-        };
+        let port = var("FOTELA_MAC_PORT")
+            .map(|text| {
+                text.parse::<u16>()
+                    .map_err(|_| format!("FOTELA_MAC_PORT is not a port: {text}"))
+            })
+            .transpose()?;
         let fotela = match (var("FOTELA_MAC_FOTELA"), resources) {
             (Some(given), _) => PathBuf::from(given),
             (None, Some(resources)) => resources.join("fotela").join("fotela"),

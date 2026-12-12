@@ -42,7 +42,7 @@ impl Scratch {
         Places {
             settings_dir: self.0.join("settings"),
             default_data_dir: self.0.join("Fotela"),
-            port,
+            port: Some(port),
             log_dir: self.0.join("logs"),
             fotela: fotela(),
             overridden: true,
@@ -284,6 +284,36 @@ fn a_chosen_folder_that_is_already_a_data_directory_is_served_as_it_is() {
 }
 
 #[test]
+fn without_a_port_override_serve_listens_where_its_data_directory_says_so_the_page_can_change_it() {
+    let scratch = Scratch::new("saved-listening");
+    let data = scratch.0.join("Photos");
+    let made = std::process::Command::new(fotela()).arg("init").arg(&data).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    // What an administrator's change on the page saves: here, a port free now.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let saved = std::process::Command::new(fotela())
+        .args(["listen", "set", "--port", &port.to_string(), "--data"])
+        .arg(&data)
+        .output()
+        .unwrap();
+    assert!(saved.status.success(), "{saved:?}");
+    let launcher = launcher(Places {
+        port: None,
+        ..scratch.places(0)
+    });
+
+    let url = launcher.first_start(&data).expect("serves");
+
+    assert_eq!(url, format!("http://127.0.0.1:{port}"));
+    let log = std::fs::read_to_string(scratch.0.join("logs/serve.log")).unwrap();
+    assert!(!log.contains("--port"), "{log}");
+}
+
+#[test]
 fn a_server_that_ends_by_itself_is_reported_and_can_be_started_again() {
     let scratch = Scratch::new("ends-by-itself");
     let launcher = launcher(scratch.places(0));
@@ -386,7 +416,7 @@ fn each_place_has_an_override_and_any_override_keeps_the_login_items_alone() {
         Places {
             settings_dir: home.join("Library/Application Support/app.fotela.mac"),
             default_data_dir: home.join("Fotela"),
-            port: 8470,
+            port: None,
             log_dir: home.join("Library/Logs/Fotela"),
             fotela: resources.join("fotela/fotela"),
             overridden: false,
@@ -404,7 +434,7 @@ fn each_place_has_an_override_and_any_override_keeps_the_login_items_alone() {
         Places {
             settings_dir: "/tmp/FOTELA_MAC_SETTINGS".into(),
             default_data_dir: "/tmp/FOTELA_MAC_DATA".into(),
-            port: 18470,
+            port: Some(18470),
             log_dir: "/tmp/FOTELA_MAC_LOGS".into(),
             fotela: "/tmp/FOTELA_MAC_FOTELA".into(),
             overridden: true,
