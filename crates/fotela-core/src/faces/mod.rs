@@ -28,7 +28,7 @@ pub use shown::{AssetFaces, FaceState, Person, ShownFace, face_jpeg, shown_faces
 
 /// The helper and its models, for those above this crate.
 pub use fotela_index::{FaceDecision, FaceDecisions, FaceSettings, Verdict};
-pub use fotela_media::faces::{DIR_ENV, FaceEngine, FaceHelper, FaceModel, helper_in};
+pub use fotela_media::faces::{DIR_ENV, FaceEngine, FaceHelper, FaceModel, helper_in, this_helper};
 
 use fotela_protocol::journal::FaceRef;
 

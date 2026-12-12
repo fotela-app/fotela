@@ -24,8 +24,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::faces::{
-    AssetFaces, DIR_ENV, FaceDecision, FaceDecisions, FaceEngine, FaceHelper, FaceModel, FaceSettings, Group, LibraryFaces,
-    Looked, Person, Proposal, Verdict, face_jpeg, helper_in, shown_faces,
+    AssetFaces, FaceDecision, FaceDecisions, FaceEngine, FaceHelper, FaceModel, FaceSettings, Group, LibraryFaces, Looked,
+    Person, Proposal, Verdict, face_jpeg, shown_faces, this_helper,
 };
 use fotela_core::{Error, IndexReader, ThumbSize, Viewer};
 use fotela_protocol::journal::{FaceBox, FaceRef};
@@ -145,7 +145,7 @@ impl FaceDesk {
     /// checked by [`start`], not here.
     pub(crate) fn new() -> FaceDesk {
         FaceDesk {
-            helper: helper_in(std::env::var_os(DIR_ENV).as_deref(), std::env::current_exe().ok().as_deref()),
+            helper: this_helper(),
             engine: RwLock::new(Engine::Checking),
             published: RwLock::new(HashMap::new()),
             woken: Mutex::new(false),

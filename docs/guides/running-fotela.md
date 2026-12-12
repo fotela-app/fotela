@@ -1,7 +1,7 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-11
 applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs]
 ---
 
@@ -65,6 +65,8 @@ scripts/fetch-restic.sh target/release           # creates target/release/fotela
 scripts/fetch-face-models.sh target/release      # creates target/release/fotela-face-models/ (YuNet, SFace and, once published, EdgeFace; pinned by SHA-256)
 scripts/convert-edgeface.sh target/release       # makes EdgeFace's file from Idiap's checkpoint instead (needs uv), then runs the fetch
 ```
+
+`--no-edgeface` leaves EdgeFace out, as the release archives do.
 
 A helper is used only after it decodes a test picture correctly: `ffmpeg` 7.1, for one, returns
 only a corner of an iPhone photo and is refused. Until then, or with no helper installed, the page

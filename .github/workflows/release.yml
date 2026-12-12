@@ -15,6 +15,8 @@ on:
       - scripts/build-heif-bundle.sh
       - scripts/build-video-bundle.sh
       - scripts/fetch-restic.sh
+      - scripts/fetch-face-models.sh
+      - scripts/face-models/**
       - docker/Dockerfile
   workflow_dispatch:
 
@@ -122,12 +124,21 @@ jobs:
         run: |
           sh scripts/build-heif-bundle.sh bundles
           sh scripts/build-video-bundle.sh bundles
-      - run: cargo build --release --locked -p fotela -p fotela-raw
+      # The face models: YuNet and SFace, pinned by checksum in
+      # scripts/face-models/pins.sh, the same on every platform.
+      - uses: actions/cache@v6
+        with:
+          path: face-models-work
+          key: face-models-${{ hashFiles('scripts/face-models/pins.sh', 'scripts/fetch-face-models.sh') }}
+      - run: cargo build --release --locked -p fotela -p fotela-raw -p fotela-faces
       - run: sh scripts/package-release.sh "$VERSION" "$TARGET" dist --bundles bundles
+        env:
+          FOTELA_FACE_MODELS_WORK: ${{ github.workspace }}/face-models-work
       - name: check the archive as shipped
         run: python3 -I scripts/check-release.py "dist/fotela-$VERSION-$TARGET.tar.gz" "$VERSION"
-      # The whole test suite once more, with the decoders, the RAW helper and
-      # restic taken from the folder that ships: each must be found working.
+      # The whole test suite once more, with the decoders, the RAW helper, the
+      # face helper and restic taken from the folder that ships: each must be
+      # found working.
       - name: test with the shipped helpers
         run: |
           shipped=$PWD/dist/fotela-$VERSION-$TARGET
@@ -135,10 +146,12 @@ jobs:
           FOTELA_VIDEO_DIR=$shipped/fotela-video \
           FOTELA_RAW_DIR=$shipped \
           FOTELA_BACKUP_TOOL_DIR=$shipped/fotela-backup \
+          FOTELA_FACES_DIR=$shipped \
           FOTELA_TEST_HEIF=included=works \
           FOTELA_TEST_VIDEO=included=works \
           FOTELA_TEST_RAW=works \
           FOTELA_TEST_BACKUP=works \
+          FOTELA_TEST_FACES=sface=works \
           FOTELA_TEST_WEB=works \
             cargo test --release --locked --workspace --no-fail-fast
       - uses: actions/upload-artifact@v7
@@ -186,6 +199,10 @@ jobs:
           docker volume create check
           docker run --rm -v check:/data fotela:check init /data
           docker run --rm -v check:/data fotela:check library create photos
+          # The face helper and SFace, as shipped: "version" only when it passed its check.
+          docker run --rm -v check:/data fotela:check --json faces status --library photos | tee faces.json
+          jq -e '.model == "sface" and (.version | type == "string")' faces.json >/dev/null \
+            || { echo "::error::the image's face helper does not work with SFace"; exit 1; }
           echo 'a long enough password' | docker run --rm -i -v check:/data fotela:check account create admin --admin
           docker run -d --name check -p 8470:8470 -v check:/data fotela:check
           for _ in $(seq 30); do curl -fs -o /dev/null http://localhost:8470/ && break; sleep 1; done

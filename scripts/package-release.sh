@@ -5,14 +5,16 @@
 #
 # <target> is linux-x86_64, linux-arm64 or macos-arm64: the machine this runs
 # on, which is the one the archive is for (nothing is cross-compiled). Needs
-# `cargo build --release -p fotela -p fotela-raw` done first, with the page
-# built (FOTELA_REQUIRE_WEB=1). Produces
+# `cargo build --release -p fotela -p fotela-raw -p fotela-faces` done first,
+# with the page built (FOTELA_REQUIRE_WEB=1). Produces
 #
 #   <out-dir>/fotela-<version>-<target>/
 #     fotela, fotela-raw       the program and its RAW helper
+#     fotela-faces             the face helper
 #     fotela-heif/             the HEIC decoder (scripts/build-heif-bundle.sh)
 #     fotela-video/            the video decoder (scripts/build-video-bundle.sh)
 #     fotela-backup/           restic (scripts/fetch-restic.sh)
+#     fotela-face-models/      YuNet and SFace (scripts/fetch-face-models.sh --no-edgeface)
 #     licenses/                fotela's own licences, and fotela-raw's LGPL notice
 #     README.txt
 #   <out-dir>/fotela-<version>-<target>.tar.gz
@@ -48,7 +50,7 @@ STAGE=$OUTDIR/$NAME
 rm -rf "$STAGE" "$STAGE.tar.gz"
 mkdir -p "$STAGE/licenses"
 
-for exe in fotela fotela-raw; do
+for exe in fotela fotela-raw fotela-faces; do
   [ -f "$BIN/$exe" ] || { echo "$BIN/$exe is missing: build it first" >&2; exit 1; }
   cp "$BIN/$exe" "$STAGE/$exe"
   strip "$STAGE/$exe"
@@ -65,7 +67,11 @@ else
 fi
 # The downloaded archive is kept outside the folder that ships.
 FOTELA_RESTIC_WORK=${FOTELA_RESTIC_WORK:-$OUTDIR/.restic-work} \
-  sh "$ROOT/scripts/fetch-restic.sh" "$STAGE" --target "$restic"
+  sh "$ROOT/scripts/fetch-restic.sh" "$STAGE" --target "$restic" >/dev/null
+# YuNet and SFace only: EdgeFace is for personal, non-commercial use and
+# does not ship in a release. The download is kept outside the folder.
+FOTELA_FACE_MODELS_WORK=${FOTELA_FACE_MODELS_WORK:-$OUTDIR/.face-models-work} \
+  sh "$ROOT/scripts/fetch-face-models.sh" "$STAGE" --no-edgeface >/dev/null
 
 # AGPL-3.0 section 6: whoever gets the binaries can get the source they were
 # built from. README.txt names that commit.
@@ -83,9 +89,11 @@ together: fotela looks for its helpers next to itself.
 
   fotela          the program: command line and web server
   fotela-raw      develops DNG photos (a separate program; LGPL-2.1, see licenses/)
+  fotela-faces    finds faces and tells people apart (a separate program)
   fotela-heif/    decodes HEIC photos (see its MANIFEST.txt)
   fotela-video/   takes a frame of a video for its thumbnail (see its MANIFEST.txt)
   fotela-backup/  restic, which makes backups (see its MANIFEST.txt)
+  fotela-face-models/  the models fotela-faces runs: YuNet and SFace (see its MANIFEST.txt)
   licenses/       fotela's licence (AGPL-3.0-only) and notices
 
 First use:

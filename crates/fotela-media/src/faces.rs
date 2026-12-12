@@ -716,17 +716,19 @@ pub fn helper_in(set: Option<&OsStr>, exe: Option<&Path>) -> Option<FaceHelper> 
     crate::raw::helper_folder(set, exe).map(|dir| FaceHelper::in_folder(&dir))
 }
 
-/// The engine this process uses: the helper of [`helper_in`], if it
+/// The helper this program uses: in `FOTELA_FACES_DIR`, or else beside the
+/// running program after symbolic links, so that a `fotela` linked onto PATH
+/// (as `install.sh` does) finds the helper and models beside the real file.
+pub fn this_helper() -> Option<FaceHelper> {
+    helper_in(std::env::var_os(DIR_ENV).as_deref(), crate::running_exe().as_deref())
+}
+
+/// The engine this process uses: [`this_helper`], if it
 /// [`works`](FaceHelper::works). Found once, on first use, which runs it on
 /// every known picture with every model (about a second).
 pub fn face_engine() -> Option<&'static FaceEngine> {
     static CHOSEN: OnceLock<Option<FaceEngine>> = OnceLock::new();
-    CHOSEN
-        .get_or_init(|| {
-            let helper = helper_in(std::env::var_os(DIR_ENV).as_deref(), crate::running_exe().as_deref())?;
-            helper.works().ok()
-        })
-        .as_ref()
+    CHOSEN.get_or_init(|| this_helper()?.works().ok()).as_ref()
 }
 
 #[cfg(test)]
@@ -759,10 +761,6 @@ mod tests {
             }
         }
         said
-    }
-
-    fn this_helper() -> Option<FaceHelper> {
-        helper_in(std::env::var_os(DIR_ENV).as_deref(), crate::running_exe().as_deref())
     }
 
     /// The models that pass on this machine. Panics when the environment was

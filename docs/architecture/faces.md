@@ -1,7 +1,7 @@
 ---
 title: Faces
 status: current
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-11
 applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-core/examples/face_proposal.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
 ---
 
@@ -306,10 +306,16 @@ The models are in a folder of their own, not in a `fotela-faces/` folder like `f
 When it is set and not empty it is the only place looked in (pointing it at an empty folder is how
 "no faces" is arranged); otherwise it is the executable's folder after symbolic links, with
 cargo's `deps/` and `build/<package>/<hash>/out/` taken as `target/<profile>/`
-(`raw::helper_folder`, shared by both helpers).
+(`raw::helper_folder`, shared by both helpers). `faces::this_helper`
+(`crates/fotela-media/src/faces.rs`) is that lookup, and `serve`, the `faces` commands and the
+engine all use it, so a `fotela` linked onto `PATH` (as `install.sh` links it) finds the helper
+beside the real file.
 
-`scripts/package-release.sh` does not ship the helper or the models yet; nor does the Docker
-image.
+Every release archive ships `fotela-faces` and `fotela-face-models/` with YuNet and SFace, and so
+does the Docker image, which is the Linux archive's folder. EdgeFace never ships in a release
+(`scripts/package-release.sh` runs the fetch with `--no-edgeface`): it is for personal,
+non-commercial use, and is to become a download an administrator chooses (not built yet).
+`scripts/check-release.py` requires the helper to pass its check with SFace.
 
 ## The models and their licences
 
@@ -329,11 +335,12 @@ model files are data the helper reads, not Rust dependencies, so `cargo deny` do
 
 `scripts/fetch-face-models.sh <dir>` installs into `<dir>/fotela-face-models/`. It downloads YuNet
 and SFace from the OpenCV zoo's git-lfs media URLs at a pinned commit, and EdgeFace from a
-`fotela-app` GitHub release. Every file is checked against its SHA-256 before it is put in place;
-a wrong file is deleted and the script fails. The release asset does not exist yet (publishing it
-is the user's step): until it does, the script says so, installs YuNet and SFace, and exits 0,
-because SFace alone is a working install. A file already there with the right hash is not fetched
-again.
+`fotela-app` GitHub release. With `--no-edgeface` EdgeFace is never fetched, and one already there
+is removed; the release archives are built this way. Every file is checked against its SHA-256
+before it is put in place; a wrong file is deleted and the script fails. The release asset does not
+exist yet (publishing it is the user's step): until it does, the script says so, installs YuNet and
+SFace, and exits 0, because SFace alone is a working install. A file already there with the right
+hash is not fetched again.
 
 `scripts/convert-edgeface.sh <dir>` makes the EdgeFace file from source instead. It downloads
 Idiap's repository at a pinned commit, checks the checkpoint's SHA-256, creates a Python 3.12
