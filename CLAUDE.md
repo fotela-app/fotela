@@ -91,6 +91,7 @@ Layers: `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `
 | Windows, Linux, case-insensitive file systems | `docs/architecture/platforms.md` |
 | `install.sh`, the Docker image, the Mac app's disk image | `docs/guides/installing.md` |
 | The Mac app (`apps/mac/`, its own Cargo workspace), `scripts/build-mac-app.sh` | `docs/architecture/mac-app.md` |
+| Version numbers: what a release may change, pre-releases, the format and interface versions | `docs/reference/versions.md` |
 | Tests: the original strategy (P0) and its harnesses | `docs/guides/testing.md`; the current conventions are under "Test style" below |
 
 ## Rules specific to this project
