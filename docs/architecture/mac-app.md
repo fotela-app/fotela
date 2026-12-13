@@ -250,18 +250,24 @@ listening flag, so it listens where its data directory says.
 
 - **Not done:** a Developer ID signature and notarisation, so Gatekeeper stops a copy downloaded
   from the internet; a macOS job in CI (the app is built and tested on a Mac by hand); an Intel
-  build; the update key, and so any update that installs; an automatic check. When an
+  build; the update key, so no published release can be installed by an update yet; an automatic
+  check. When an
   administrator changes where `serve` listens on the page, `serve` binds the new address while it
   runs, and the app does not hear of it: **Open fotela** opens the old address until the app is
   opened again. The menu does not look again by itself while it waits for a folder either: **Try
   again** does.
-- **Updating, not verified:** an update that installs, the restart after it, the password macOS asks
-  for when the person may not write to the app's folder, whether macOS's App Management protection
-  asks or refuses when the app replaces itself in Applications, and whether permissions already
-  given (Documents, an external drive) are asked for again, since each ad hoc build is a different
-  program to macOS. The dialogs have not been seen. Checked on 2026-12-12: the tests below, and the
-  plugin against a local server (no file, a broken answer, a stalled download, an archive whose
+- **Updating, tried once:** on 2026-12-12 a copy of 0.0.1 outside Applications, signed with a
+  throwaway key and pointed at a local server, was updated by a person's click: it fetched
+  `latest.json` and the archive, replaced itself with 0.0.2 and opened again with one app and one
+  `serve` on the same data directory and port; the page answered, `codesign --verify --deep
+  --strict` passed and the copy carried no quarantine. Also checked that day: the tests below, and
+  the plugin against a local server (no file, a broken answer, a stalled download, an archive whose
   signature is not accepted), each of which ended in its sentence.
+- **Updating, not verified:** the password macOS asks for when the person may not write to the
+  app's folder, whether macOS's App Management protection asks or refuses when the app replaces
+  itself in Applications, whether permissions already given (Documents, an external drive) are
+  asked for again, since each ad hoc build is a different program to macOS, and the real GitHub
+  path (no release carries `latest.json` yet).
 - **Not verified:** the first window and the menu driven by a person (built and checked from the
   outside only, on 2026-12-11: opened with overrides on a data directory made by `fotela init`, it
   served it where the data directory said, the default browser connected, and
