@@ -38,7 +38,7 @@ executable, the Docker image and the Linux and Windows legs of CI never compile 
 - **Folders in the page.** The page's folder fields (a watched folder, the backup folder, an external
   library's folder) have a **Choose…** button on the Mac that runs fotela, which opens macOS's own folder
   dialog. `serve` opens it, not the app: the page runs in the default browser, which has no way to the
-  app ([serve](serve.md), "The folder dialog").
+  app ([serve](serve.md), "The folder dialog"). Tried with `fotela serve` run by hand, not yet under the app.
 - **A second launch** while the app runs (from Finder or the Dock) opens fotela in the browser, or
   brings the first window forward while that is open.
 

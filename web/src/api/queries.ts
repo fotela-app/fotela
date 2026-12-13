@@ -436,14 +436,21 @@ export function useFolderDialogHere(): boolean {
     queryFn: () => getJson("/api/admin/server", serverState),
     select: (state) => state.folder_dialog,
   });
-  return here.data === true;
+  return here.data === true && LOOPBACK.test(location.hostname);
 }
 
-/** Opens the system's folder dialog on the computer the server runs on; the answer is the folder chosen, or null. */
+// The server checks the request's `Origin`; a proxy on the server's computer may still give the GET a loopback `Host`.
+const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+
+/**
+ * Opens the system's folder dialog on the computer the server runs on; the answer is the folder chosen, or null.
+ * Aborting the request closes the dialog.
+ */
 export function useFolderDialog() {
   return useMutation({
     gcTime: 0,
-    mutationFn: (asked: { prompt: string; start?: string }) => sendJson("POST", "/api/admin/folder-dialog", asked, folderChosen),
+    mutationFn: ({ signal, ...asked }: { prompt: string; start?: string; signal: AbortSignal }) =>
+      sendJson("POST", "/api/admin/folder-dialog", asked, folderChosen, signal),
   });
 }
 

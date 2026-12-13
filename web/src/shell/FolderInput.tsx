@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useFolderDialog, useFolderDialogHere } from "../api/queries";
 import { t } from "../i18n";
 import { Button, inputClass } from "../ui";
@@ -6,7 +7,8 @@ import { ErrorText } from "./ErrorText";
 /**
  * A folder on the computer the server runs on, for an administrator: its path typed, or, when this page is open on
  * that computer and its system has a folder dialog (`folder_dialog` of `GET /api/admin/server`), chosen with that
- * dialog, which opens on this screen and starts at the folder typed. Choosing only fills the field.
+ * dialog, which opens on this screen and starts at the folder typed. Choosing only fills the field. The browser keeps
+ * the keyboard while the dialog is open, so the page says to click it; leaving the form closes the dialog.
  */
 export function FolderInput({
   value,
@@ -26,13 +28,18 @@ export function FolderInput({
 }) {
   const here = useFolderDialogHere();
   const choose = useFolderDialog();
+  const asking = useRef<AbortController | null>(null);
+  useEffect(() => () => asking.current?.abort(), []);
   const start = value.trim();
-  const open = () =>
-    choose.mutate(start === "" ? { prompt } : { prompt, start }, {
+  const open = () => {
+    const controller = new AbortController();
+    asking.current = controller;
+    choose.mutate(start === "" ? { prompt, signal: controller.signal } : { prompt, start, signal: controller.signal }, {
       onSuccess: (answer) => {
         if (answer?.dir != null) onChange(answer.dir);
       },
     });
+  };
   return (
     <>
       <div className="flex min-w-0 gap-2">
@@ -53,6 +60,7 @@ export function FolderInput({
           </Button>
         ) : null}
       </div>
+      {choose.isPending ? <output className="text-sm text-muted">{t("common.folderDialogOpen")}</output> : null}
       <ErrorText error={choose.error} />
     </>
   );

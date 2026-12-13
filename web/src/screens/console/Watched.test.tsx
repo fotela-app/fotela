@@ -238,6 +238,34 @@ describe("choosing the folder with the system's dialog", () => {
     expect(await within(dialog).findByText("a folder dialog is open already")).toBeTruthy();
   });
 
+  it("says the dialog waits for a click, and closes it when the form is left", async () => {
+    const abort = vi.spyOn(AbortController.prototype, "abort");
+    openAt(PATH, {
+      ...watching,
+      "GET /api/admin/server": { body: serverState({ folder_dialog: true }) },
+      "POST /api/admin/folder-dialog": () => new Promise(() => {}),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Choose…" }));
+    expect((await within(dialog).findByRole("status")).textContent).toBe("The folder dialog is open on this Mac. Click it to choose a folder.");
+    expect(abort).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(abort).toHaveBeenCalledOnce();
+    abort.mockRestore();
+  });
+
+  it("is not offered to a page reached by another name, whatever the server says", async () => {
+    vi.stubGlobal("location", { ...window.location, hostname: "photos.example.org" });
+    const { reads } = openAt(PATH, { ...watching, "GET /api/admin/server": { body: serverState({ folder_dialog: true }) } });
+    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(reads["/api/admin/server"]).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(within(dialog).queryByRole("button", { name: "Choose…" })).toBeNull();
+  });
+
   it("is not offered elsewhere: the path is typed", async () => {
     openAt(PATH, { ...watching, "GET /api/admin/server": { body: serverState({ folder_dialog: false }) } });
     fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));

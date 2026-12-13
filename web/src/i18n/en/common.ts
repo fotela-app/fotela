@@ -8,4 +8,5 @@ export const common = {
   notFound: "There is nothing at this address.",
   photos: { one: "{count} photo", other: "{count} photos" },
   chooseFolder: "Choose…",
+  folderDialogOpen: "The folder dialog is open on this Mac. Click it to choose a folder.",
 } as const;
