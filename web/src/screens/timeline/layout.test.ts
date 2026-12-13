@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Day, estimateHeight, layoutDays, optionsFor, sizeOf } from "./layout";
+import { type Day, estimateHeight, layoutDays, layoutFlowing, optionsFor, sizeOf } from "./layout";
 
 const wide = optionsFor(1200);
 const pieces = (n: number, aspect?: number) =>
@@ -188,13 +188,62 @@ describe("justified rows", () => {
   });
 });
 
+describe("months flowing into each other", () => {
+  const month = (key: string, n: number, aspect = 1.5) => pieces(n, aspect).map((piece) => ({ ...piece, id: `${key}-${piece.id}` }));
+  const widthOf = (band: { cells: { x: number; width: number }[] }) => band.cells.at(-1)!.x + band.cells.at(-1)!.width;
+
+  it("gives a month's short last row to the next month, whose first rows take it in full", () => {
+    const first = layoutFlowing("a", month("a", 7), [], false, wide);
+    expect(first.carried.length).toBeGreaterThan(0);
+    for (const band of first.layout.bands) expect(widthOf(band)).toBe(wide.width);
+    const second = layoutFlowing("b", month("b", 9), first.carried, true, wide);
+    expect(second.layout.bands[0]!.cells[0]!.id).toBe(first.carried[0]!.id);
+    for (const band of second.layout.bands.slice(0, -1)) expect(widthOf(band)).toBe(wide.width);
+    const shown = [...first.layout.bands, ...second.layout.bands].flatMap((band) => band.cells.map((cell) => cell.id));
+    expect(shown).toEqual([...month("a", 7), ...month("b", 9)].map((piece) => piece.id));
+  });
+
+  it("keeps the last row of the timeline short, and a month's own when the next is not laid out", () => {
+    const alone = layoutFlowing("a", month("a", 7), [], true, wide);
+    expect(alone.carried).toEqual([]);
+    expect(alone.layout).toEqual(layoutDays([{ key: "a", label: null, pieces: month("a", 7) }], wide));
+    expect(alone.layout.bands.at(-1)!.cells[0]!.height).toBe(wide.rowHeight);
+  });
+
+  it("carries a month smaller than a row on to the next, joined with what it was given", () => {
+    const first = layoutFlowing("a", month("a", 5), [], false, wide);
+    const tiny = layoutFlowing("b", month("b", 1), first.carried, false, wide);
+    expect(tiny.layout.bands).toEqual([]);
+    expect(tiny.carried.map((piece) => piece.id)).toEqual([...first.carried.map((piece) => piece.id), "b-p0"]);
+    const third = layoutFlowing("c", month("c", 20), tiny.carried, true, wide);
+    expect(widthOf(third.layout.bands[0]!)).toBe(wide.width);
+  });
+
+  it("changes only a month's first and last rows with what the months around it hold", () => {
+    const own = layoutFlowing("b", month("b", 40), [], true, wide).layout.bands;
+    const given = layoutFlowing("b", month("b", 40), month("a", 2), false, wide).layout.bands;
+    const ids = (bands: typeof own) => bands.map((band) => band.cells.map((cell) => cell.id).join());
+    expect(ids(given).slice(-ids(own).length + 2, -1)).toEqual(ids(own).slice(2, -1));
+  });
+
+  it("keeps the joined rows near the target height, a lone portrait among wide ones too", () => {
+    for (const carried of [month("a", 1, 0.67), month("a", 3, 1.5), month("a", 5, 1)]) {
+      for (const band of layoutFlowing("b", month("b", 12, 1.5), carried, true, wide).layout.bands.slice(0, -1)) {
+        const height = band.cells[0]!.height;
+        expect(height).toBeGreaterThan(wide.rowHeight * 0.65);
+        expect(height).toBeLessThan(wide.rowHeight * 1.5);
+      }
+    }
+  });
+});
+
 describe("the size of the rows", () => {
   const SIZES = [0.6, 1, 1.8];
 
   it("multiplies the width's own row height, on the slider's steps and within its range, and leaves a phone's alone", () => {
     expect(SIZES.map((size) => optionsFor(1200, size).rowHeight)).toEqual([120, 200, 360]);
     expect(SIZES.map((size) => optionsFor(800, size).rowHeight)).toEqual([96, 160, 288]);
-    expect(SIZES.map((size) => optionsFor(375, size).rowHeight)).toEqual([120, 120, 120]);
+    expect(SIZES.map((size) => optionsFor(375, size).rowHeight)).toEqual([144, 144, 144]);
     expect(optionsFor(1200, 5).rowHeight).toBe(360);
     expect(optionsFor(1200, 0.1).rowHeight).toBe(120);
     expect(optionsFor(1200, 1.24).rowHeight).toBe(240);

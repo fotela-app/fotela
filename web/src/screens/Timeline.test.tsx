@@ -469,8 +469,9 @@ describe("the dated timeline", () => {
     act(() => client.setQueryData(["timeline", "family", "month", "2024-10"], [...items["2024-10"]!]));
     await new Promise((done) => setTimeout(done, 50));
     release();
-    // From the second tile of the last band down to November's tile nearest it, the second.
-    await waitFor(() => expect(document.activeElement).toBe(tile("m202411n1")));
+    // December's last two join November's first row, nine across; under the second of them is the second tile of
+    // November's next row, seven across.
+    await waitFor(() => expect(document.activeElement).toBe(tile("m202411n8")));
   });
 
   /** December laid out, November failing (`late`: only after the key), ArrowDown from December's last band. */

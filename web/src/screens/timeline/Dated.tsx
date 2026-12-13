@@ -10,7 +10,7 @@ import { ErrorText, errorMessage } from "../../shell/ErrorText";
 import { Button } from "../../ui";
 import { groupByDay } from "./groups";
 import { move, page, selectionKey } from "./keys";
-import { estimateHeight, layoutDays, optionsFor, type Band, type Day, type Layout } from "./layout";
+import { estimateHeight, GUTTER_SCRUBBED, layoutFlowing, optionsFor, type Band, type Day, type Layout, type Piece } from "./layout";
 import {
   addressWriter,
   anchorOf,
@@ -58,18 +58,27 @@ function useOpenAsset(): string | undefined {
 }
 
 /**
- * A month laid out, kept for as long as its items, the width, the row height and whether its first day's name has the
- * year are the same. Its photos are one run, its days sharing rows; `starts` holds each day by the id of its first photo.
+ * A month laid out, kept for as long as its items, the width, the row height, whether its first day's name has the
+ * year, the pieces the month before gave it and whether the month after is laid out are the same. Its photos are one
+ * run, its days sharing rows, flowing on from the month before and into the next (`layoutFlowing`): `carried` are the
+ * pieces of its short last row given to the next month. `byId` and `starts` (each day by the id of its first photo)
+ * hold the pieces it was given too, so that the bands it draws find them.
  */
 type Laid = {
   items: Item[];
   width: number;
   rowHeight: number;
   withYear: boolean;
+  given: string;
+  last: boolean;
   layout: Layout;
+  carried: Piece[];
   byId: ReadonlyMap<string, Item>;
   starts: ReadonlyMap<string, Day>;
 };
+
+/** The pieces given to a month, as a key: the same ids and shapes lay it out the same. */
+const givenKey = (pieces: readonly Piece[]): string => pieces.map((piece) => `${piece.id}:${piece.aspect ?? ""}`).join(",");
 
 const isPaged = (data: unknown): data is InfiniteData<TimelinePage> =>
   typeof data === "object" && data !== null && Array.isArray((data as { pages?: unknown }).pages);
@@ -299,28 +308,45 @@ export function Dated({ slug }: { slug: string }) {
     const options = optionsFor(width, size);
     const entries: { month: string; height: number; applied: boolean }[] = [];
     if (width > 0 && list !== undefined) {
+      // The month laid out just before, whose short last row this one is given; none after a month not laid out.
+      let before: Laid | undefined;
       list.forEach(({ month, count }, index) => {
         const items = applied.get(month);
         if (items === undefined) {
           entries.push({ month, height: estimateHeight(count, options), applied: false });
+          before = undefined;
           return;
         }
         const withYear = index === 0 || list[index - 1]!.month.slice(0, 4) !== month.slice(0, 4);
+        const carried = before?.carried ?? [];
+        const given = givenKey(carried);
+        const next = list[index + 1];
+        const last = next === undefined || !applied.has(next.month);
         let one = laid.get(month);
         if (
           one === undefined ||
           one.items !== items ||
           one.width !== width ||
           one.rowHeight !== options.rowHeight ||
-          one.withYear !== withYear
+          one.withYear !== withYear ||
+          one.given !== given ||
+          one.last !== last
         ) {
           const days = groupByDay(items, withYear);
-          const layout = layoutDays([{ key: month, label: null, pieces: days.flatMap((day) => day.pieces) }], options);
+          const flowing = layoutFlowing(month, days.flatMap((day) => day.pieces), carried, last, options);
+          const byId = new Map(items.map((item) => [item.id, item]));
           const starts = new Map(days.map((day) => [day.pieces[0]!.id, day]));
-          one = { items, width, rowHeight: options.rowHeight, withYear, layout, byId: new Map(items.map((item) => [item.id, item])), starts };
+          for (const piece of carried) {
+            const item = before?.byId.get(piece.id);
+            if (item !== undefined) byId.set(piece.id, item);
+            const day = before?.starts.get(piece.id);
+            if (day !== undefined) starts.set(piece.id, day);
+          }
+          one = { items, width, rowHeight: options.rowHeight, withYear, given, last, layout: flowing.layout, carried: flowing.carried, byId, starts };
           laid.set(month, one);
         }
         entries.push({ month, height: one.layout.height, applied: true });
+        before = one;
       });
     }
     const slots = slotsOf(entries);
@@ -844,7 +870,7 @@ export function Dated({ slug }: { slug: string }) {
     <main>
       <h1 className="sr-only">{t("shell.photos")}</h1>
       <div inert={open !== undefined}>
-        <Toolbar slug={slug} sized={list !== undefined && list.length > 0} gutter="px-1 rail:pr-14" onTop={setTop}>
+        <Toolbar slug={slug} sized={list !== undefined && list.length > 0} gutter={GUTTER_SCRUBBED} onTop={setTop}>
           {list?.length === 0 ? null : <RangeHeading rows={rows} margin={margin} top={top} />}
         </Toolbar>
         {list === undefined ? (
@@ -857,7 +883,7 @@ export function Dated({ slug }: { slug: string }) {
             <Skeleton scrubber />
           )
         ) : list.length === 0 ? null : (
-          <div className="px-1 rail:pr-14" style={seenFrom(top)}>
+          <div className={GUTTER_SCRUBBED} style={seenFrom(top)}>
             <Rows
               rows={rows}
               margin={margin}
