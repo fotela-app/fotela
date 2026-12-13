@@ -31,6 +31,9 @@ VERSION=$1
 [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || { echo "the Mac app is built on a Mac with Apple silicon" >&2; exit 2; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=$ROOT/apps/mac
+# About fotela shows the app's version: it must be the fotela inside it.
+CRATE=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/Cargo.toml" | head -n 1)
+[ "${VERSION%%-*}" = "$CRATE" ] || { echo "the version is $VERSION, Cargo.toml says $CRATE" >&2; exit 2; }
 STAGE=$APP/target/stage
 BUNDLE=$APP/target/release/bundle
 

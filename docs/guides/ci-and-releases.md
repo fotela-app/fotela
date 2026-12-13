@@ -32,6 +32,10 @@ The release workflow does not build the Mac app. On an Apple silicon Mac, at the
 TAURI_SIGNING_PRIVATE_KEY=<the key file's path> sh scripts/build-mac-app.sh <version>
 ```
 
+The version must be the one in `Cargo.toml` (a suffix such as `-beta.1` aside), or the script
+stops: the app's version, shown by **About fotela** and compared by updates, is the fotela it
+carries.
+
 Attach `Fotela_<version>_aarch64.dmg`, `Fotela.app.tar.gz` and `latest.json` to the draft before
 publishing it. **Every release marked latest needs `latest.json`**: installed apps read it from the
 latest release, and without it every check for updates fails with a sentence.

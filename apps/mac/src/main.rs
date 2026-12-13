@@ -10,7 +10,7 @@ use fotela_mac::{Launcher, State};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::async_runtime::{block_on, spawn};
-use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tauri::menu::{AboutMetadata, CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{ActivationPolicy, AppHandle, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
@@ -190,6 +190,16 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let open = item("open", "Open fotela", state.url().is_some())?;
     let finder = item("folder", "Show photos folder in Finder", folder.is_some_and(|f| f.is_dir()))?;
     let start_at_login = CheckMenuItem::with_id(app, "login", "Start at login", shell.login_items, login, None::<&str>)?;
+    // macOS's own About panel: the icon, the version and the copyright come
+    // from the bundle's Info.plist.
+    let about = PredefinedMenuItem::about(
+        app,
+        Some("About fotela"),
+        Some(AboutMetadata {
+            name: Some("fotela".into()),
+            ..Default::default()
+        }),
+    )?;
     let updates = app.state::<UpdatesItem<R>>();
     let quit = item("quit", "Quit fotela", true)?;
     let note = item(
@@ -213,6 +223,7 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         &finder,
         &b,
         &start_at_login,
+        &about,
         &updates.0,
         &c,
         &quit,

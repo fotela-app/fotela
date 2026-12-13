@@ -27,8 +27,8 @@ executable, the Docker image and the Linux and Windows legs of CI never compile 
   sentence and Start can be pressed again. Closing the window before Start quits the app.
 - **The menu bar icon.** Its menu has, from the top: the state ("fotela is running", "Waiting for
   ~/Fotela", fotela's refusal, "fotela is stopped"); **Try again**, only while waiting or refused;
-  **Open fotela**; **Show photos folder in Finder**; **Start at login** (a checkmark); **Check for
-  updates…**, which installs a newer version when there is one ([Updating](#updating)); **Quit
+  **Open fotela**; **Show photos folder in Finder**; **Start at login** (a checkmark); **About fotela**, macOS's About panel with
+  the app's icon, version and copyright from its `Info.plist`; **Check for updates…**, which installs a newer version when there is one ([Updating](#updating)); **Quit
   fotela**; and the note "Quitting stops the server. Phones can't back up until fotela runs
   again." The app has no Dock icon once the first window is gone.
 - **Later launches** start `serve` on the saved folder. A launch by the person also opens the page;
