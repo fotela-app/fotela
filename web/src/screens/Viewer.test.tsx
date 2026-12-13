@@ -485,6 +485,11 @@ describe("next and previous", () => {
     await screen.findByRole("img", { name: "beach.jpg" });
     expect(screen.getByText("2 Mar 2024").tagName).toBe("TIME");
     expect(screen.queryByText(/10:30/)).toBeNull();
+    // Four actions in the bar, as the mockup's phone: Download is the first item of the menu of more.
+    expect(screen.queryByRole("link", { name: "Download" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const original = screen.getByRole("menuitem", { name: "Download the original" });
+    expect(original.getAttribute("href")).toBe("/o/a");
   });
 
   it("does not step with the arrow keys from inside a video, or from a field", async () => {

@@ -12,7 +12,7 @@ import { AlbumDialog } from "../organise/AlbumDialog";
 import { AlbumIcon, BackIcon, Button, CheckIcon, DetailsIcon, DotsIcon, FaceBoxIcon, HeartIcon, IconButton, NextIcon, TagIcon, TrashIcon } from "../ui";
 import type { Address } from "./timeline/Tile";
 import { InfoCard } from "./viewer/Details";
-import { Download } from "./viewer/Download";
+import { Download, DownloadEntries } from "./viewer/Download";
 import { positionOf } from "./viewer/facts";
 import { FaceBoxes, FaceQuestion, shownFaces } from "./viewer/Faces";
 import { Filmstrip } from "./viewer/Filmstrip";
@@ -434,17 +434,19 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
               <span className="sr-only">{favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}</span>
             </button>
           ) : null}
-          {item !== undefined ? <Download item={item} className={TOOL} /> : null}
+          {item !== undefined && wide ? <Download item={item} className={TOOL} /> : null}
           {mayWrite ? (
             <button type="button" title={t("viewer.moveToTrash")} aria-disabled={trash.isPending} onClick={moveToTrash} className={TOOL}>
               <TrashIcon size={19} />
               <span className="sr-only">{t("viewer.moveToTrash")}</span>
             </button>
           ) : null}
-          {more.album || more.tag || more.faces ? (
+          {/* On a phone Download is in this menu, so that the bar has four actions as the mockup's. */}
+          {more.album || more.tag || more.faces || (item !== undefined && !wide) ? (
             <Menu label={t("viewer.more")} icon={<DotsIcon size={19} />} className={TOOL}>
               {(done) => (
                 <>
+                  {item !== undefined && !wide ? <DownloadEntries item={item} close={done} inMore /> : null}
                   {more.album ? (
                     <button
                       type="button"

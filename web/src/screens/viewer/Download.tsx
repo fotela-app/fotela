@@ -25,23 +25,33 @@ export function Download({ item, className }: { item: Item; className: string })
   }
   return (
     <Menu label={t("viewer.download")} icon={<DownloadIcon size={20} />} className={className}>
-      {(close) => (
-        <>
-          <OriginalLink item={item} className={menuEntry} role="menuitem" onClick={close}>
-            {t("viewer.originalOf", { type: typeLabel(item) ?? "" })}
-          </OriginalLink>
-          <a
-            role="menuitem"
-            href={`/api/v1/assets/${encodeURIComponent(item.id)}/jpeg`}
-            download=""
-            title={t("viewer.jpegCopyTitle")}
-            onClick={close}
-            className={menuEntry}
-          >
-            {t("viewer.jpegCopy")}
-          </a>
-        </>
-      )}
+      {(close) => <DownloadEntries item={item} close={close} />}
     </Menu>
+  );
+}
+
+/**
+ * The original, and the JPEG copy where there is one, as items of a menu: Download's own, or (`inMore`) the first items
+ * of the toolbar's `···` menu on a phone, whose bar keeps four actions as the mockup's.
+ */
+export function DownloadEntries({ item, close, inMore = false }: { item: Item; close: () => void; inMore?: boolean }) {
+  return (
+    <>
+      <OriginalLink item={item} className={menuEntry} role="menuitem" onClick={close}>
+        {inMore ? t("viewer.downloadOriginal") : t("viewer.originalOf", { type: typeLabel(item) ?? "" })}
+      </OriginalLink>
+      {hasCopy(item) ? (
+        <a
+          role="menuitem"
+          href={`/api/v1/assets/${encodeURIComponent(item.id)}/jpeg`}
+          download=""
+          title={t("viewer.jpegCopyTitle")}
+          onClick={close}
+          className={menuEntry}
+        >
+          {t("viewer.jpegCopy")}
+        </a>
+      ) : null}
+    </>
   );
 }
