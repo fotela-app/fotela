@@ -260,10 +260,12 @@ pub(crate) struct Started {
 /// are the setting in force at the next start; while a change waits to be
 /// kept, `pending` is that change: `{listen, origins, trust_proxy,
 /// seconds_left, here}`, `here` saying whether this page, where it is, can
-/// keep it.
+/// keep it. `folder_dialog`: whether this page may open the system's folder
+/// dialog (`POST /api/admin/folder-dialog`): it is on this computer, and the
+/// system has one.
 pub(crate) async fn server(
     State(app): State<Arc<App>>,
-    ConnectInfo(Peer { local, .. }): ConnectInfo<Peer>,
+    ConnectInfo(Peer { addr, local, .. }): ConnectInfo<Peer>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, Failure> {
     let libraries = blocking(&app, |v| v.library_counts()).await?;
@@ -304,6 +306,7 @@ pub(crate) async fn server(
         "recovery": s.recovery,
         "resources": resources,
         "libraries": libraries,
+        "folder_dialog": crate::folder_dialog::available() && crate::auth::on_this_computer(addr.ip(), &headers),
     });
     if let Some(pending) = &now.pending {
         let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());

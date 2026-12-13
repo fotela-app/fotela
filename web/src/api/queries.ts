@@ -21,6 +21,7 @@ import {
   jobs,
   moved,
   serverState,
+  folderChosen,
   trashPlan,
   watchSetting,
   watchState,
@@ -421,6 +422,28 @@ export function useServerState({ enabled = true, every }: Options & { every?: nu
     enabled,
     refetchInterval: every ?? false,
     queryFn: () => getJson("/api/admin/server", serverState),
+  });
+}
+
+/**
+ * Whether this page may open the system's folder dialog: it is open on the computer the server runs on, and that
+ * computer has one. It does not change while the page is open, so the server's state already read is enough.
+ */
+export function useFolderDialogHere(): boolean {
+  const here = useQuery({
+    queryKey: ["admin", "server"],
+    staleTime: Infinity,
+    queryFn: () => getJson("/api/admin/server", serverState),
+    select: (state) => state.folder_dialog,
+  });
+  return here.data === true;
+}
+
+/** Opens the system's folder dialog on the computer the server runs on; the answer is the folder chosen, or null. */
+export function useFolderDialog() {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (asked: { prompt: string; start?: string }) => sendJson("POST", "/api/admin/folder-dialog", asked, folderChosen),
   });
 }
 

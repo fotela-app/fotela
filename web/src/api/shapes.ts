@@ -383,7 +383,8 @@ export type Resources = Infer<typeof resources>;
 
 /**
  * `GET /api/admin/server`. A helper is the program found, or null when there is none. `listen`, `origins` and
- * `trust_proxy` are the setting in force at the next start; `pending` a change that waits to be kept.
+ * `trust_proxy` are the setting in force at the next start; `pending` a change that waits to be kept. `folder_dialog`:
+ * this page is open on the computer the server runs on, whose system has a folder dialog the server can open.
  */
 export const serverState = object({
   version: str,
@@ -401,8 +402,12 @@ export const serverState = object({
   resources,
   libraries: list(libraryCounts),
   "pending?": pendingListening,
+  folder_dialog: bool,
 });
 export type ServerState = Infer<typeof serverState>;
+
+/** `POST /api/admin/folder-dialog`: the folder chosen, or null when the person cancelled. */
+export const folderChosen = object({ dir: orNull(str) });
 
 const verifyFinding = object({ library: str, kind: str, subject: str, detail: str, level: str });
 export type VerifyFinding = Infer<typeof verifyFinding>;

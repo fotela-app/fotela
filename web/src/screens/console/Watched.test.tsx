@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fill, member, openAt, refusal } from "./world.test-helper";
+import { fill, member, openAt, refusal, serverState } from "./world.test-helper";
 
 vi.mock("../Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -197,5 +197,52 @@ describe("the watched folders section", () => {
   it("leaves the section when the server answers 403", async () => {
     const { router } = openAt(PATH, { "GET /api/watch": refusal(403, "no") });
     await waitFor(() => expect(router.state.location.pathname).toBe("/photos/family"));
+  });
+});
+
+describe("choosing the folder with the system's dialog", () => {
+  const watching = { "GET /api/watch": { body: { folders: [] } } };
+
+  it("is offered on the computer fotela runs on: the dialog starts at the folder typed and what is chosen fills the field", async () => {
+    const { sent } = openAt(PATH, {
+      ...watching,
+      "GET /api/admin/server": { body: serverState({ folder_dialog: true }) },
+      "POST /api/admin/folder-dialog": { body: { dir: "/Volumes/Photo Drive" } },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
+    const dialog = await screen.findByRole("dialog");
+    fill(dialog, "Folder on the server", " /Volumes ");
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Choose…" }));
+    await waitFor(() => expect((within(dialog).getByLabelText("Folder on the server") as HTMLInputElement).value).toBe("/Volumes/Photo Drive"));
+    expect(sent).toEqual([
+      { url: "/api/admin/folder-dialog", method: "POST", body: { prompt: "Choose the folder whose photos fotela imports.", start: "/Volumes" } },
+    ]);
+  });
+
+  it("leaves the field as it was when the dialog is cancelled, and says why when it cannot open", async () => {
+    let answer: { status?: number; body: unknown } = { body: { dir: null } };
+    openAt(PATH, {
+      ...watching,
+      "GET /api/admin/server": { body: serverState({ folder_dialog: true }) },
+      "POST /api/admin/folder-dialog": () => answer,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
+    const dialog = await screen.findByRole("dialog");
+    fill(dialog, "Folder on the server", "/mnt/phone");
+    const choose = await within(dialog).findByRole("button", { name: "Choose…" });
+    fireEvent.click(choose);
+    await waitFor(() => expect(choose.hasAttribute("disabled")).toBe(false));
+    expect((within(dialog).getByLabelText("Folder on the server") as HTMLInputElement).value).toBe("/mnt/phone");
+    answer = { status: 409, body: { error: "a folder dialog is open already", code: "conflict" } };
+    fireEvent.click(choose);
+    expect(await within(dialog).findByText("a folder dialog is open already")).toBeTruthy();
+  });
+
+  it("is not offered elsewhere: the path is typed", async () => {
+    openAt(PATH, { ...watching, "GET /api/admin/server": { body: serverState({ folder_dialog: false }) } });
+    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Folder on the server")).toBeTruthy();
+    await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Choose…" })).toBeNull());
   });
 });

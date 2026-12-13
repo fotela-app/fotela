@@ -25,6 +25,7 @@ mod devices;
 mod external;
 mod faces;
 mod fixture;
+mod folder_dialog;
 mod guard;
 mod lease;
 mod listen;

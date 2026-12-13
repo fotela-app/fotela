@@ -1,7 +1,7 @@
 ---
 title: The Mac app
 status: current
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 applies_to: [apps/mac/, scripts/build-mac-app.sh, scripts/mac-update-manifest.py]
 ---
 
@@ -35,6 +35,10 @@ executable, the Docker image and the Linux and Windows legs of CI never compile 
   a launch by the login item does not. If the folder is not there, or holds no data directory (an
   unplugged drive), the app waits: it creates nothing and starts nothing, and **Try again** looks
   again. It never makes a new, empty library somewhere else.
+- **Folders in the page.** The page's folder fields (a watched folder, the backup folder, an external
+  library's folder) have a **Choose…** button on the Mac that runs fotela, which opens macOS's own folder
+  dialog. `serve` opens it, not the app: the page runs in the default browser, which has no way to the
+  app ([serve](serve.md), "The folder dialog").
 - **A second launch** while the app runs (from Finder or the Dock) opens fotela in the browser, or
   brings the first window forward while that is open.
 

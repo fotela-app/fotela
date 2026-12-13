@@ -7,4 +7,5 @@ export const common = {
   unexpected: "Something went wrong on this page.",
   notFound: "There is nothing at this address.",
   photos: { one: "{count} photo", other: "{count} photos" },
+  chooseFolder: "Choose…",
 } as const;

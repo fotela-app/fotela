@@ -4,6 +4,7 @@ import { useChangeWatch, useLibraries, useWatch } from "../../api/queries";
 import type { Library, Skipped, WatchedFolder, WatchState } from "../../api/shapes";
 import { t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
+import { FolderInput } from "../../shell/FolderInput";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { Button, Dialog, Field, inputClass } from "../../ui";
 import { ConsolePage, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useLoginOff, wrongPassword } from "./parts";
@@ -57,16 +58,7 @@ function AddDialog({ libraries, onClose, onSaved }: { libraries: Library[]; onCl
       <form onSubmit={submit} noValidate className="mt-4 flex flex-col gap-4">
         <Field label={t("watched.dir")} hint={t("watched.dirHint")} error={problem?.field === "dir" ? problem.text : null}>
           {(props) => (
-            <input
-              {...props}
-              translate="no"
-              className={inputClass}
-              value={dir}
-              onChange={(event) => setDir(event.target.value)}
-              autoCapitalize="none"
-              autoComplete="off"
-              spellCheck={false}
-            />
+            <FolderInput {...props} value={dir} onChange={setDir} prompt={t("watched.dirPrompt")} />
           )}
         </Field>
         <Field label={t("watched.library")}>

@@ -6,6 +6,7 @@ import { useBackup, useLibraries, useSession, useSetBackupFolder, useStartBackup
 import type { Backup as BackupAnswer, Library } from "../api/shapes";
 import { formatAgo, formatBytes, formatInstant, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
+import { FolderInput } from "../shell/FolderInput";
 import { useAdministrator } from "../shell/SettingsFrame";
 import { LoadingPage, NotFound, UnreachablePage } from "../shell/states";
 import { useCurrentLibrary } from "../shell/useCurrentLibrary";
@@ -81,16 +82,7 @@ function FolderDialog({ current, onClose }: { current: BackupAnswer; onClose: ()
       <form onSubmit={submit} noValidate className="mt-4 flex flex-col gap-4">
         <Field label={t("backup.dir")} hint={t("backup.dirHint")} error={errorOf("dir")}>
           {(props) => (
-            <input
-              {...props}
-              translate="no"
-              className={inputClass}
-              value={dir}
-              onChange={(event) => setDir(event.target.value)}
-              autoCapitalize="none"
-              autoComplete="off"
-              spellCheck={false}
-            />
+            <FolderInput {...props} value={dir} onChange={setDir} prompt={t("backup.dirPrompt")} />
           )}
         </Field>
         {current.external_libraries.length > 0 ? (

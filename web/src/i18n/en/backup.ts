@@ -41,6 +41,7 @@ export const backup = {
   dialogTitle: "Backup folder",
   dir: "Folder on the server",
   dirHint: "An empty folder, best on another drive.",
+  dirPrompt: "Choose the folder backups go to: an empty one, best on another drive.",
   includeExternal: "Include external libraries",
   backupPassword: "Backup password (optional)",
   backupPasswordHint: "If you lose it, the backup cannot be opened.",

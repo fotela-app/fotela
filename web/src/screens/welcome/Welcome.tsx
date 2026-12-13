@@ -6,6 +6,7 @@ import { useBackup, useChangeWatch, useCreateLibrary, useLibraries, useSession, 
 import type { Library } from "../../api/shapes";
 import { formatNumber, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
+import { FolderInput } from "../../shell/FolderInput";
 import { ErrorPage, LoadingPage } from "../../shell/states";
 import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
 import { Button, Field, FolderIcon, inputClass, LaterIcon, Mark } from "../../ui";
@@ -273,17 +274,7 @@ function PhotosStep({ library, onDone }: { library: Library; onDone: (dir: strin
         <>
           <Field label={t("watched.dir")} hint={t("watched.dirHint")} error={errorOf(problem, "dir")}>
             {(props) => (
-              <input
-                {...props}
-                name="dir"
-                translate="no"
-                className={inputClass}
-                autoCapitalize="none"
-                autoComplete="off"
-                spellCheck={false}
-                value={dir}
-                onChange={(event) => setDir(event.target.value)}
-              />
+              <FolderInput {...props} name="dir" value={dir} onChange={setDir} prompt={t("watched.dirPrompt")} />
             )}
           </Field>
           <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={errorOf(problem, "own")} hint={t("welcome.passwordAgainHint")} />

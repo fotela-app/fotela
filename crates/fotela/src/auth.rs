@@ -97,6 +97,9 @@ pub enum From {
     Page,
     /// As `Page`, and also a request with no `Origin` header at all and no token: how a device logs in.
     PageOrDevice,
+    /// As `Page`, and only from the computer the server runs on, through no proxy
+    /// ([`on_this_computer`]): how a folder dialog is opened on that computer's screen.
+    ThisComputer,
 }
 
 impl From {
@@ -104,7 +107,47 @@ impl From {
         match self {
             From::Page => "page",
             From::PageOrDevice => "page or device",
+            From::ThisComputer => "this computer",
         }
+    }
+}
+
+/// Whether a request is from the computer the server runs on: it came from a loopback address,
+/// the page it is from (or the name it was sent to) is a loopback host, and it went through no
+/// proxy.
+/// A proxy on the same computer connects from a loopback address too, so a request that names
+/// one (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`) is not from here,
+/// whatever `trust_proxy` says. The page is the `Origin`, which the browser sets: a page reached
+/// through a name of the network has that name there, even when the connection is loopback. A
+/// browser sends no `Origin` with a `GET` of its own server, nor does a program with a token;
+/// then the `Host` stands for it. A change from a page always has its `Origin` (the guard wants it).
+pub fn on_this_computer(peer: std::net::IpAddr, headers: &HeaderMap) -> bool {
+    const PROXIES: [&str; 4] = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip"];
+    if !peer.to_canonical().is_loopback() || PROXIES.iter().any(|name| headers.contains_key(*name)) {
+        return false;
+    }
+    let one = |name| {
+        let mut values = headers.get_all(name).iter();
+        match (values.next(), values.next()) {
+            (Some(value), None) => Some(value.to_str().ok()),
+            (None, _) => None,
+            (Some(_), Some(_)) => Some(None),
+        }
+    };
+    let authority = match one(header::ORIGIN) {
+        Some(origin) => origin.and_then(|o| o.strip_prefix("http://").or_else(|| o.strip_prefix("https://"))),
+        None => one(header::HOST).flatten(),
+    };
+    let host = authority.and_then(|rest| match rest.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map(|(inside, _)| inside),
+        None => rest.split(':').next(),
+    });
+    match host {
+        Some(host) if host.eq_ignore_ascii_case("localhost") => true,
+        Some(host) => host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback()),
+        None => false,
     }
 }
 
@@ -1060,5 +1103,65 @@ mod tests {
         let auth = auth(vec![], false);
         assert_eq!(auth.library("trips").map(|l| l.library_id), Some(library_id(2)));
         assert!(auth.library("nowhere").is_none());
+    }
+
+    #[test]
+    fn only_a_browser_on_this_computer_without_a_proxy_is_on_this_computer() {
+        let here = |peer: &str, lines: &[(&str, &str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in lines {
+                headers.append(
+                    axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                    value.parse().unwrap(),
+                );
+            }
+            on_this_computer(peer.parse().unwrap(), &headers)
+        };
+        for origin in [
+            "http://127.0.0.1:8470",
+            "http://localhost:5173",
+            "http://LOCALHOST",
+            "http://[::1]:8470",
+            "https://127.0.0.2",
+        ] {
+            assert!(here("127.0.0.1", &[("origin", origin)]), "{origin}");
+            assert!(here("::1", &[("origin", origin)]), "{origin}");
+            assert!(here("::ffff:127.0.0.1", &[("origin", origin)]), "{origin}");
+        }
+        // Another computer, even with a loopback Origin.
+        assert!(!here("192.168.1.20", &[("origin", "http://127.0.0.1:8470")]));
+        // A loopback connection from a page reached by a name of the network: a proxy here, or a tunnel.
+        for origin in [
+            "http://192.168.1.10:8470",
+            "https://photos.example.org",
+            "http://localhost.example.org",
+            "null",
+            "file://",
+        ] {
+            assert!(!here("127.0.0.1", &[("origin", origin)]), "{origin}");
+        }
+        for proxy in ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip"] {
+            assert!(
+                !here("127.0.0.1", &[("origin", "http://127.0.0.1:8470"), (proxy, "127.0.0.1")]),
+                "{proxy}"
+            );
+        }
+        assert!(!here("127.0.0.1", &[]));
+        assert!(!here(
+            "127.0.0.1",
+            &[("origin", "http://127.0.0.1"), ("origin", "http://127.0.0.1")]
+        ));
+        // A GET carries no Origin: the Host stands for it, and the Origin wins when there is one.
+        assert!(here("127.0.0.1", &[("host", "127.0.0.1:8470")]));
+        assert!(here("::1", &[("host", "localhost:8470")]));
+        assert!(!here("127.0.0.1", &[("host", "photos.example.org")]));
+        assert!(!here(
+            "127.0.0.1",
+            &[("host", "127.0.0.1:8470"), ("origin", "https://photos.example.org")]
+        ));
+        assert!(!here(
+            "127.0.0.1",
+            &[("host", "127.0.0.1:8470"), ("x-forwarded-for", "192.168.1.20")]
+        ));
     }
 }

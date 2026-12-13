@@ -23,6 +23,7 @@ export const watched = {
   dialogTitle: "Watch a folder",
   dir: "Folder on the server",
   dirHint: "Type the path of a folder on the computer fotela runs on.",
+  dirPrompt: "Choose the folder whose photos fotela imports.",
   library: "Library",
   deleteLabel: "Delete files from the folder once they are in the library",
   deleteHint: "A file is deleted only after its copy in the library has been read back and matches.",

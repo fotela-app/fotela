@@ -13,6 +13,7 @@ mod devices;
 mod embedded;
 mod faces;
 mod faces_cli;
+mod folder_dialog;
 mod interface;
 mod interim;
 mod libraries;

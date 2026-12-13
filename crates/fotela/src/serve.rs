@@ -158,6 +158,8 @@ pub(crate) struct App {
     pub(crate) trash_retention_s: u64,
     /// The faces found in the background, and the latest proposal of each library.
     pub(crate) faces: crate::faces::FaceDesk,
+    /// Whether a folder dialog is open on this computer: one at a time.
+    pub(crate) folder_dialog: crate::folder_dialog::Desk,
     /// The machine and the server's use of it, as last sampled.
     pub(crate) resources: crate::resources::Resources,
 }
@@ -1099,7 +1101,10 @@ fn way_in(app: &Arc<App>, request: &Request, reach: &Reach, port: u16, changes: 
         )),
         auth::Carried::Token(token) => match app.auth.device(token) {
             None => Err(Failure(StatusCode::UNAUTHORIZED, "log in first".into())),
-            Some(device) => match changes.then(|| refuse_body(app, request)).flatten() {
+            Some(device) => match changes
+                .then(|| refuse_elsewhere(app, request).or_else(|| refuse_body(app, request)))
+                .flatten()
+            {
                 Some(refusal) => Err(refusal),
                 None => Ok(Some(device)),
             },
@@ -1110,11 +1115,23 @@ fn way_in(app: &Arc<App>, request: &Request, reach: &Reach, port: u16, changes: 
             let refusal = if for_devices && !headers.contains_key(header::ORIGIN) {
                 refuse_body(app, request)
             } else {
-                refuse_foreign_page(reach, headers).or_else(|| refuse_body(app, request))
+                refuse_foreign_page(reach, headers)
+                    .or_else(|| refuse_elsewhere(app, request))
+                    .or_else(|| refuse_body(app, request))
             };
             refusal.map_or(Ok(None), Err)
         }
     }
+}
+
+/// Why a change to a route for this computer ([`auth::From::ThisComputer`]) is refused, if it
+/// is: it is not from the computer the server runs on ([`auth::on_this_computer`]). A token is
+/// checked first and is then answered as its account's session would be.
+fn refuse_elsewhere(app: &Arc<App>, request: &Request) -> Option<Failure> {
+    let here_only = route_of(app, request).is_some_and(|r| r.from == auth::From::ThisComputer);
+    let peer = request.extensions().get::<ConnectInfo<Peer>>().map(|c| c.0.addr.ip());
+    let here = peer.is_some_and(|peer| auth::on_this_computer(peer, request.headers()));
+    (here_only && !here).then(|| Failure(StatusCode::FORBIDDEN, "only the computer fotela runs on can do this".into()))
 }
 
 /// Every route, what it needs, and what answers it. The router is built from
@@ -1138,6 +1155,12 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
     let for_devices = |method, path, needs, handler| {
         let mut route = entry(method, path, needs, handler);
         route.0.from = auth::From::PageOrDevice;
+        route
+    };
+    // A route only this computer may call.
+    let here_only = |method, path, needs, handler| {
+        let mut route = entry(method, path, needs, handler);
+        route.0.from = auth::From::ThisComputer;
         route
     };
     let mut table: Vec<_> = PAGE_PATHS
@@ -1181,6 +1204,12 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             "/api/admin/libraries/{slug}/faces",
             Administrator,
             post(crate::faces::set),
+        ),
+        here_only(
+            "POST",
+            "/api/admin/folder-dialog",
+            Administrator,
+            post(crate::folder_dialog::choose),
         ),
         entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
         entry("POST", "/api/admin/listen", Administrator, post(crate::listening::change)),
@@ -1486,6 +1515,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             feed_view: fotela_core::feed_view(),
             trash_retention_s: trash_timing.2,
             faces: crate::faces::FaceDesk::new(),
+            folder_dialog: Default::default(),
             resources,
         });
         upload::sweep_every(app.writer.clone(), sweep_every_ms);
@@ -1838,6 +1868,7 @@ pub(crate) mod tests {
                 feed_view: String::from("test"),
                 trash_retention_s: 30 * 86_400,
                 faces: crate::faces::FaceDesk::new(),
+                folder_dialog: Default::default(),
                 resources: crate::resources::Resources::new(data.to_path_buf()),
             });
             runtime.block_on(async { app.listeners.begin(Serving::start(&app, listener)).await });
@@ -2470,7 +2501,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 92 * 4 + 92 * 3);
+        assert_eq!(cases, 93 * 4 + 93 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2526,8 +2557,11 @@ pub(crate) mod tests {
         let mut for_devices = 0;
         for route in &lib.app.routes {
             let device_route = route.from == auth::From::PageOrDevice;
-            if !device_route {
-                assert_eq!(route.from, auth::From::Page, "{} {}", route.method, route.path);
+            if !device_route && route.from != auth::From::Page {
+                assert_eq!(
+                    (route.from, route.path),
+                    (auth::From::ThisComputer, "/api/admin/folder-dialog")
+                );
             }
             if route.method == "GET" {
                 continue;
@@ -2556,7 +2590,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (26, 2));
+        assert_eq!((changes, for_devices), (27, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2684,6 +2718,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 92);
+        assert_eq!(listed.len(), 93);
     }
 }
