@@ -1,6 +1,6 @@
 {
   "productName": "Fotela",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "identifier": "app.fotela.mac",
   "build": {
     "frontendDist": "ui"

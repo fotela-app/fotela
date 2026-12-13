@@ -143,7 +143,7 @@ lives in the menu bar, starts at login, and stops `fotela serve` when it quits. 
 [the Mac app](../architecture/mac-app.md).
 
 ```sh
-sh scripts/build-mac-app.sh 0.0.1      # on an Apple silicon Mac, from the top of the repository
+sh scripts/build-mac-app.sh 0.1.0      # on an Apple silicon Mac, from the top of the repository
 ```
 
 The script builds the page and the release programs, packs the same folder as the `macos-arm64`

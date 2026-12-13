@@ -1,6 +1,6 @@
 ---
 title: Version numbers
-status: draft
+status: current
 last_reviewed: 2026-12-12
 applies_to: [Cargo.toml, .github/workflows/release.yml, scripts/build-mac-app.sh, apps/mac/tauri.conf.json, crates/fotela-protocol/src/lib.rs, crates/fotela-protocol/src/instance.rs, crates/fotela-index/src/lib.rs]
 ---
@@ -19,7 +19,7 @@ Everything that ships in a release carries this number. The formats and the inte
 version numbers of their own (see [The other version numbers](#the-other-version-numbers)), and
 a release names any of them that changed.
 
-This doc is a **draft**: the user has not agreed to it yet.
+The user agreed to these rules on 2026-12-12.
 
 ## Where the number is
 
@@ -31,8 +31,8 @@ This doc is a **draft**: the user has not agreed to it yet.
   `:<version>`.
 - **The Mac app** gets it from `scripts/build-mac-app.sh <version>`, which refuses a version
   whose `MAJOR.MINOR.PATCH` is not the one in `Cargo.toml`. **About fotela** shows it, and updates
-  compare it. The `0.0.1` in `apps/mac/tauri.conf.json` and `apps/mac/Cargo.toml` is only for
-  development builds.
+  compare it. The version in `apps/mac/tauri.conf.json` and `apps/mac/Cargo.toml` is only for
+  development builds, and is kept equal to `Cargo.toml`'s.
 - **Bundled programs** (`heif-dec`, ffmpeg, restic, the face models) keep their upstream
   versions. The `MANIFEST.txt` in each helper's folder of an archive names them.
 - **The phone apps** (`fotela-apps`) have their own versions. They never look at the server's
@@ -81,9 +81,10 @@ MAJOR's job and the PATCH does the MINOR's. So a release that breaks something i
 and a release with new features and fixes is `0.y.(z+1)`. The data rules hold in `0.x` too: the
 on-disk format has been frozen since P0, whatever the version says.
 
-1.0.0 is the user's decision. A reasonable point is the release where both of these are true:
-the app contract's promise is in force (it starts with the first phone app release), and a person
-can install fotela without a terminal on every platform it supports.
+1.0.0 is the first release where both of these are true (the user's decision, 2026-12-12):
+
+- The app contract's promise is in force. It starts with the first phone app release.
+- A person can install fotela without a terminal on every platform it supports.
 
 ## Releases between releases
 
@@ -120,8 +121,8 @@ notes. None of them goes down.
 - `fotela --version` prints `Cargo.toml`'s version as it is: a development build does not say
   `-dev`, only its archive's name does.
 - No test checks that a release can go back to the one before it.
-- The first release has not been made. `Cargo.toml` still says `0.0.1`. By the rule above,
-  `main` should name the first public release, for example `0.1.0`, before it is tagged.
+- The first release has not been made. It is `0.1.0`, which `Cargo.toml` names (decided
+  2026-12-12).
 
 ## Options not chosen
 
