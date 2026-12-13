@@ -317,6 +317,12 @@ async function consoleChecks(report: Report, api: Api, dir: string, password: st
     expectShape("server state", shapes.serverState, await ok(api.get("/api/admin/server"), "server"));
     expectShape("jobs (idle)", shapes.jobs, await ok(api.get("/api/admin/jobs"), "jobs"));
   });
+  await report.check("the server's folders, where it starts and in a folder it made, fit their shape", async () => {
+    expectShape("folders (start)", shapes.folderListing, await ok(api.get("/api/admin/folders"), "folders"));
+    const listed = await ok(api.get(`/api/admin/folders?path=${encodeURIComponent(dir)}`), "folders of the walk");
+    expectShape("folders", shapes.folderListing, listed);
+    if (!(listed as shapes.FolderListing).folders.some((folder) => folder.name === "samples")) throw new Error(`the walk's folder lists no samples: ${JSON.stringify(listed)}`);
+  });
   await report.check("a library of each kind is made, and a scan, a verify and emptying the trash end as jobs that fit their shape", async () => {
     expectShape("new library", shapes.createdLibrary, await ok(api.post("/api/admin/libraries", { slug: "contract-plain" }), "new library"));
     const folder = mkdtempSync(join(dir, "contract-external-"));

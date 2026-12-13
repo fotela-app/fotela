@@ -2,6 +2,7 @@
 import {
   focusManager,
   type InfiniteData,
+  keepPreviousData,
   QueryClient,
   useInfiniteQuery,
   useMutation,
@@ -22,6 +23,7 @@ import {
   moved,
   serverState,
   folderChosen,
+  folderListing,
   trashPlan,
   watchSetting,
   watchState,
@@ -441,6 +443,17 @@ export function useFolderDialogHere(): boolean {
 
 // The server checks the request's `Origin`; a proxy on the server's computer may still give the GET a loopback `Host`.
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+
+/** The subfolders of `path` on the server (or of where it starts, without one), for the folder browser. */
+export function useFolders(path: string | undefined) {
+  return useQuery({
+    queryKey: ["admin", "folders", path ?? ""],
+    gcTime: 0,
+    placeholderData: keepPreviousData,
+    queryFn: () =>
+      getJson(path === undefined ? "/api/admin/folders" : `/api/admin/folders?path=${encodeURIComponent(path)}`, folderListing),
+  });
+}
 
 /**
  * Opens the system's folder dialog on the computer the server runs on; the answer is the folder chosen, or null.

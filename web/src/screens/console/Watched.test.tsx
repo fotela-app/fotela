@@ -200,77 +200,138 @@ describe("the watched folders section", () => {
   });
 });
 
-describe("choosing the folder with the system's dialog", () => {
+describe("choosing the folder among the server's folders", () => {
   const watching = { "GET /api/watch": { body: { folders: [] } } };
+  const listing = (path: string, parent: string | null, names: string[], more: Record<string, unknown> = {}) => ({
+    body: { path, parent, folders: names.map((name) => ({ name, path: `${path === "/" ? "" : path}/${name}` })), roots: ["/"], truncated: false, problem: null, ...more },
+  });
+  const at = (path: string) => `GET /api/admin/folders?path=${encodeURIComponent(path)}`;
+  const field = (form: HTMLElement) => within(form).getByLabelText("Folder on the server") as HTMLInputElement;
 
-  it("is offered on the computer fotela runs on: the dialog starts at the folder typed and what is chosen fills the field", async () => {
+  async function openForm() {
+    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
+    return screen.findByRole("dialog", { name: "Watch a folder" });
+  }
+
+  it("starts at the folder typed, goes in and up, and the folder chosen fills the field", async () => {
+    const { reads } = openAt(PATH, {
+      ...watching,
+      [at("/Volumes")]: listing("/Volumes", "/", ["Photo Drive", "Backup"]),
+      [at("/Volumes/Photo Drive")]: listing("/Volumes/Photo Drive", "/Volumes", []),
+    });
+    const form = await openForm();
+    fireEvent.change(field(form), { target: { value: " /Volumes " } });
+    fireEvent.click(within(form).getByRole("button", { name: "Choose…" }));
+    const browser = await screen.findByRole("dialog", { name: "Choose a folder" });
+    expect(within(browser).getByText("Choose the folder whose photos fotela imports.")).toBeTruthy();
+    expect(await within(browser).findByText("/Volumes")).toBeTruthy();
+    fireEvent.click(within(browser).getByRole("button", { name: "Photo Drive" }));
+    expect(await within(browser).findByText("No folders here.")).toBeTruthy();
+    expect(within(browser).getByText("/Volumes/Photo Drive")).toBeTruthy();
+    fireEvent.click(within(browser).getByRole("button", { name: "Up one folder" }));
+    expect(await within(browser).findByRole("button", { name: "Backup" })).toBeTruthy();
+    fireEvent.click(within(browser).getByRole("button", { name: "Photo Drive" }));
+    await within(browser).findByText("No folders here.");
+    fireEvent.click(within(browser).getByRole("button", { name: "Choose this folder" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Choose a folder" })).toBeNull());
+    expect(field(form).value).toBe("/Volumes/Photo Drive");
+    expect(screen.getByRole("dialog", { name: "Watch a folder" })).toBeTruthy();
+    expect(reads["/api/admin/folders?path=%2FVolumes"]).toBeGreaterThanOrEqual(1);
+  });
+
+  it("starts where the server says without a folder typed, leaves the field as it was on Cancel, and says why a folder cannot be read", async () => {
+    openAt(PATH, {
+      ...watching,
+      "GET /api/admin/folders": listing("/root", "/", ["shut"]),
+      [at("/root/shut")]: listing("/root/shut", "/root", [], { problem: "Permission denied (os error 13)" }),
+    });
+    const form = await openForm();
+    fireEvent.click(within(form).getByRole("button", { name: "Choose…" }));
+    const browser = await screen.findByRole("dialog", { name: "Choose a folder" });
+    fireEvent.click(await within(browser).findByRole("button", { name: "shut" }));
+    expect(await within(browser).findByText("Permission denied (os error 13)")).toBeTruthy();
+    expect(within(browser).getByText("This folder cannot be read:")).toBeTruthy();
+    fireEvent.click(within(browser).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Choose a folder" })).toBeNull());
+    expect(field(form).value).toBe("");
+  });
+
+  it("offers each drive when the server has several, and says when not every folder is shown", async () => {
+    openAt(PATH, {
+      ...watching,
+      [at("C:\\")]: { body: { path: "C:\\", parent: null, folders: [{ name: "Users", path: "C:\\Users" }], roots: ["C:\\", "D:\\"], truncated: true, problem: null } },
+      [at("D:\\")]: { body: { path: "D:\\", parent: null, folders: [], roots: ["C:\\", "D:\\"], truncated: false, problem: null } },
+    });
+    const form = await openForm();
+    fireEvent.change(field(form), { target: { value: "C:\\" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Choose…" }));
+    const browser = await screen.findByRole("dialog", { name: "Choose a folder" });
+    expect(await within(browser).findByText("Not every folder is shown: there are too many. Type the path instead.")).toBeTruthy();
+    expect(within(browser).queryByRole("button", { name: "Up one folder" })).toBeNull();
+    const drives = within(browser).getByRole("group", { name: "Drives" });
+    expect(within(drives).getByRole("button", { name: "C:\\" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(drives).getByRole("button", { name: "D:\\" }));
+    expect(await within(browser).findByText("No folders here.")).toBeTruthy();
+  });
+
+  it("offers macOS's own dialog on the Mac the server runs on: it starts at the folder shown and what is chosen fills the field", async () => {
     const { sent } = openAt(PATH, {
       ...watching,
       "GET /api/admin/server": { body: serverState({ folder_dialog: true }) },
+      [at("/Volumes")]: listing("/Volumes", "/", []),
       "POST /api/admin/folder-dialog": { body: { dir: "/Volumes/Photo Drive" } },
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
-    const dialog = await screen.findByRole("dialog");
-    fill(dialog, "Folder on the server", " /Volumes ");
-    fireEvent.click(await within(dialog).findByRole("button", { name: "Choose…" }));
-    await waitFor(() => expect((within(dialog).getByLabelText("Folder on the server") as HTMLInputElement).value).toBe("/Volumes/Photo Drive"));
+    const form = await openForm();
+    fireEvent.change(field(form), { target: { value: "/Volumes" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Choose…" }));
+    const browser = await screen.findByRole("dialog", { name: "Choose a folder" });
+    await within(browser).findByText("No folders here.");
+    fireEvent.click(await within(browser).findByRole("button", { name: "Use the Mac's dialog…" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Choose a folder" })).toBeNull());
+    expect(field(form).value).toBe("/Volumes/Photo Drive");
     expect(sent).toEqual([
       { url: "/api/admin/folder-dialog", method: "POST", body: { prompt: "Choose the folder whose photos fotela imports.", start: "/Volumes" } },
     ]);
   });
 
-  it("leaves the field as it was when the dialog is cancelled, and says why when it cannot open", async () => {
-    let answer: { status?: number; body: unknown } = { body: { dir: null } };
-    openAt(PATH, {
-      ...watching,
-      "GET /api/admin/server": { body: serverState({ folder_dialog: true }) },
-      "POST /api/admin/folder-dialog": () => answer,
-    });
-    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
-    const dialog = await screen.findByRole("dialog");
-    fill(dialog, "Folder on the server", "/mnt/phone");
-    const choose = await within(dialog).findByRole("button", { name: "Choose…" });
-    fireEvent.click(choose);
-    await waitFor(() => expect(choose.hasAttribute("disabled")).toBe(false));
-    expect((within(dialog).getByLabelText("Folder on the server") as HTMLInputElement).value).toBe("/mnt/phone");
-    answer = { status: 409, body: { error: "a folder dialog is open already", code: "conflict" } };
-    fireEvent.click(choose);
-    expect(await within(dialog).findByText("a folder dialog is open already")).toBeTruthy();
-  });
-
-  it("says the dialog waits for a click, and closes it when the form is left", async () => {
+  it("says macOS's dialog waits for a click, and closes it when the folder browser is closed", async () => {
     const abort = vi.spyOn(AbortController.prototype, "abort");
     openAt(PATH, {
       ...watching,
       "GET /api/admin/server": { body: serverState({ folder_dialog: true }) },
+      "GET /api/admin/folders": listing("/Users", "/", []),
       "POST /api/admin/folder-dialog": () => new Promise(() => {}),
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(await within(dialog).findByRole("button", { name: "Choose…" }));
-    expect((await within(dialog).findByRole("status")).textContent).toBe("The folder dialog is open on this Mac. Click it to choose a folder.");
+    const form = await openForm();
+    fireEvent.click(within(form).getByRole("button", { name: "Choose…" }));
+    const browser = await screen.findByRole("dialog", { name: "Choose a folder" });
+    fireEvent.click(await within(browser).findByRole("button", { name: "Use the Mac's dialog…" }));
+    expect((await within(browser).findByRole("status")).textContent).toBe("The folder dialog is open on this Mac. Click it to choose a folder.");
     expect(abort).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(within(browser).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Choose a folder" })).toBeNull());
     expect(abort).toHaveBeenCalledOnce();
     abort.mockRestore();
   });
 
-  it("is not offered to a page reached by another name, whatever the server says", async () => {
-    vi.stubGlobal("location", { ...window.location, hostname: "photos.example.org" });
-    const { reads } = openAt(PATH, { ...watching, "GET /api/admin/server": { body: serverState({ folder_dialog: true }) } });
-    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
-    const dialog = await screen.findByRole("dialog");
-    await waitFor(() => expect(reads["/api/admin/server"]).toBe(1));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(within(dialog).queryByRole("button", { name: "Choose…" })).toBeNull();
-  });
-
-  it("is not offered elsewhere: the path is typed", async () => {
-    openAt(PATH, { ...watching, "GET /api/admin/server": { body: serverState({ folder_dialog: false }) } });
-    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByLabelText("Folder on the server")).toBeTruthy();
-    await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Choose…" })).toBeNull());
-  });
+  for (const [why, hostname, here] of [
+    ["the server is elsewhere or not a Mac", "localhost", false],
+    ["the page is reached by another name", "photos.example.org", true],
+  ] as const) {
+    it(`does not offer macOS's dialog when ${why}`, async () => {
+      vi.stubGlobal("location", { ...window.location, hostname });
+      const { reads } = openAt(PATH, {
+        ...watching,
+        "GET /api/admin/server": { body: serverState({ folder_dialog: here }) },
+        "GET /api/admin/folders": listing("/srv", "/", ["photos"]),
+      });
+      const form = await openForm();
+      fireEvent.click(within(form).getByRole("button", { name: "Choose…" }));
+      const browser = await screen.findByRole("dialog", { name: "Choose a folder" });
+      await within(browser).findByRole("button", { name: "photos" });
+      await waitFor(() => expect(reads["/api/admin/server"]).toBe(1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(within(browser).queryByRole("button", { name: "Use the Mac's dialog…" })).toBeNull();
+    });
+  }
 });

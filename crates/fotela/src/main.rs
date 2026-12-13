@@ -14,6 +14,7 @@ mod embedded;
 mod faces;
 mod faces_cli;
 mod folder_dialog;
+mod folders;
 mod interface;
 mod interim;
 mod libraries;

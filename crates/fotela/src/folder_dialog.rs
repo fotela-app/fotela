@@ -1,8 +1,8 @@
 //! `POST /api/admin/folder-dialog`: the system's own folder dialog, opened on the computer
-//! fotela runs on, for the page's folder fields (a watched folder, the backup folder, an
-//! external library's folder). A browser gives a page no path of the computer it runs on, so
-//! `serve` opens the dialog and answers the path chosen. Only a request from that computer may
-//! ask ([`crate::auth::From::ThisComputer`]): the dialog opens on its screen.
+//! fotela runs on, offered by the page's folder browser ([`crate::folders`]) for its folder
+//! fields (a watched folder, the backup folder, an external library's folder). `serve` opens the
+//! dialog and answers the path chosen. Only a request from that computer may ask
+//! ([`crate::auth::From::ThisComputer`]): the dialog opens on its screen.
 //!
 //! On macOS the dialog is AppleScript's `choose folder`, run by `/usr/bin/osascript`, part of
 //! the system. `FOTELA_FOLDER_DIALOG` names another program to run in its place, on any
@@ -62,7 +62,7 @@ fn program() -> Option<(OsString, Vec<OsString>)> {
 }
 
 /// Whether this server can open a folder dialog: what `GET /api/admin/server` says to a page on
-/// this computer, so that it shows its Choose buttons.
+/// this computer, so that its folder browser offers the dialog.
 pub(crate) fn available() -> bool {
     program().is_some()
 }

@@ -406,6 +406,21 @@ export const serverState = object({
 });
 export type ServerState = Infer<typeof serverState>;
 
+/**
+ * `GET /api/admin/folders`: the subfolders of a folder on the server (of the nearest one above it that is there), the
+ * folder above it (null at a root), the roots (`/`, or each drive on Windows), whether there were too many to list, and
+ * why it could not be read.
+ */
+export const folderListing = object({
+  path: str,
+  parent: orNull(str),
+  folders: list(object({ name: str, path: str })),
+  roots: list(str),
+  truncated: bool,
+  problem: orNull(str),
+});
+export type FolderListing = Infer<typeof folderListing>;
+
 /** `POST /api/admin/folder-dialog`: the folder chosen, or null when the person cancelled. */
 export const folderChosen = object({ dir: orNull(str) });
 

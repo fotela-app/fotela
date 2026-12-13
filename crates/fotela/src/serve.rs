@@ -1205,6 +1205,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Administrator,
             post(crate::faces::set),
         ),
+        entry("GET", "/api/admin/folders", Administrator, get(crate::folders::list)),
         here_only(
             "POST",
             "/api/admin/folder-dialog",
@@ -2501,7 +2502,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 93 * 4 + 93 * 3);
+        assert_eq!(cases, 94 * 4 + 94 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2718,6 +2719,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 93);
+        assert_eq!(listed.len(), 94);
     }
 }

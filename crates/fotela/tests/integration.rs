@@ -26,6 +26,7 @@ mod external;
 mod faces;
 mod fixture;
 mod folder_dialog;
+mod folders;
 mod guard;
 mod lease;
 mod listen;
