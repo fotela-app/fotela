@@ -203,7 +203,10 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
           await page.goto(`${server.url}${addressOf(SLUG, williams)}`);
           // A face not named yet is asked about from its box; the People list in the information card has only the named.
           const row = page.getByRole("region", { name: facesWords.viewerPeople });
-          await page.getByRole("dialog", { name: viewerWords.photo }).getByRole("button", { name: viewerWords.info, exact: true }).click();
+          // The card is open at first on a wide window; pressed only when it is not.
+          const toggle = page.getByRole("dialog", { name: viewerWords.photo }).getByRole("button", { name: viewerWords.info, exact: true });
+          await toggle.waitFor();
+          if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
           await showFaces(page);
           await page.getByRole("button", { name: facesWords.nameFace }).first().click();
           const asking = page.getByRole("dialog", { name: facesWords.whoIsThis });

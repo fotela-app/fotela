@@ -76,7 +76,11 @@ async function everyScreen(page: RecordingPage, origin: string, each: (screen: s
   await next("the viewer", () => tile.dblclick(), () => page.getByRole("dialog", { name: viewerWords.photo }).waitFor());
   await next(
     "the information card",
-    () => page.getByRole("dialog", { name: viewerWords.photo }).getByRole("button", { name: viewerWords.info }).click(),
+    // Open at first on a wide window (821 px and more): pressed only when it is not.
+    async () => {
+      const toggle = page.getByRole("dialog", { name: viewerWords.photo }).getByRole("button", { name: viewerWords.info });
+      if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+    },
     () => page.getByRole("dialog", { name: viewerWords.photo }).getByRole("complementary", { name: viewerWords.info }).getByText(viewerWords.rating).waitFor(),
   );
   await next("the timeline again", () => page.getByRole("button", { name: viewerWords.back }).click(), () => tile.waitFor());

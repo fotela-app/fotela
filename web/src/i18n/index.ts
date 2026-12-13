@@ -3,6 +3,27 @@ import type { Messages } from "./en/index";
 
 export const language: string = catalogue.language;
 
+/**
+ * The locale dates and times are written in: the reader's first preferred locale in the catalogue's own language (an
+ * American reader of the English page sees "November 8, 2026, 5:12 PM"), else the catalogue's. Only the order and the
+ * clock change: the words stay the catalogue's (decided by the user on 2026-12-12).
+ */
+export function dateLanguageFor(preferred: readonly string[] | undefined, catalogueLanguage: string): string {
+  const base = (tag: string) => tag.split("-")[0]!.toLowerCase();
+  for (const tag of preferred ?? []) {
+    if (base(tag) !== base(catalogueLanguage)) continue;
+    try {
+      const [canonical] = Intl.getCanonicalLocales(tag);
+      if (canonical !== undefined && canonical.includes("-")) return canonical;
+    } catch {
+      // Not a locale: the next one.
+    }
+  }
+  return catalogueLanguage;
+}
+
+export const dateLanguage: string = dateLanguageFor(globalThis.navigator?.languages, language);
+
 type Area = keyof Messages & string;
 type Plural = { readonly other: string };
 type Message = string | Plural;
@@ -21,14 +42,15 @@ export type ArgsOf<K extends MessageKey> = [Placeholders<K>] extends [never] ? [
 
 const numberFormat = new Intl.NumberFormat(language);
 const pluralRules = new Intl.PluralRules(language);
-const monthFormat = new Intl.DateTimeFormat(language, { month: "long", year: "numeric", timeZone: "UTC" });
-const momentFormat = new Intl.DateTimeFormat(language, { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
-const dayFormat = new Intl.DateTimeFormat(language, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-const timeFormat = new Intl.DateTimeFormat(language, { timeStyle: "short", timeZone: "UTC" });
-const dayHeadingFormat = new Intl.DateTimeFormat(language, { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
-const dayHeadingYearFormat = new Intl.DateTimeFormat(language, { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const datesFormat = new Intl.DateTimeFormat(language, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-const instantFormat = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
+const monthFormat = new Intl.DateTimeFormat(dateLanguage, { month: "long", year: "numeric", timeZone: "UTC" });
+const momentFormat = new Intl.DateTimeFormat(dateLanguage, { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
+const dayFormat = new Intl.DateTimeFormat(dateLanguage, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+const timeFormat = new Intl.DateTimeFormat(dateLanguage, { timeStyle: "short", timeZone: "UTC" });
+const dayHeadingFormat = new Intl.DateTimeFormat(dateLanguage, { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+const dayHeadingYearFormat = new Intl.DateTimeFormat(dateLanguage, { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const shortDayFormat = new Intl.DateTimeFormat(dateLanguage, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const datesFormat = new Intl.DateTimeFormat(dateLanguage, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+const instantFormat = new Intl.DateTimeFormat(dateLanguage, { dateStyle: "medium", timeStyle: "short" });
 const coordinateFormat = new Intl.NumberFormat(language, { maximumFractionDigits: 5 });
 const digitsFormat = new Intl.NumberFormat(language, { useGrouping: false });
 const measureFormat = new Intl.NumberFormat(language, { useGrouping: false, maximumFractionDigits: 2 });
@@ -56,7 +78,7 @@ const AGO_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
 ];
 
 /** The objects the formatters use, so a test can see that they write in UTC. */
-export const formatObjects = { monthFormat, momentFormat, dayFormat, timeFormat, instantFormat, dayHeadingFormat, dayHeadingYearFormat, datesFormat } as const;
+export const formatObjects = { monthFormat, momentFormat, dayFormat, shortDayFormat, timeFormat, instantFormat, dayHeadingFormat, dayHeadingYearFormat, datesFormat } as const;
 
 export function t<K extends MessageKey>(key: K, ...args: ArgsOf<K>): string {
   const dot = key.indexOf(".");
@@ -96,6 +118,8 @@ export const formatMonth = (captured: string): string | null => wall(monthFormat
 export const formatMoment = (captured: string): string | null => wall(momentFormat, captured);
 export const formatDay = (captured: string): string | null => wall(dayFormat, captured);
 export const formatTime = (captured: string): string | null => wall(timeFormat, captured);
+/** The day in short, for a phone's narrow lines: "21 Nov 2026" (en-GB), "Nov 21, 2026" (en-US). */
+export const formatShortDay = (captured: string): string | null => wall(shortDayFormat, captured);
 export const formatDayHeading = (captured: string, withYear: boolean): string | null => wall(withYear ? dayHeadingYearFormat : dayHeadingFormat, captured);
 
 /**

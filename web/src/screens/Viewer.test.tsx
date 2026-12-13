@@ -1,10 +1,10 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
-import { Viewer } from "./Viewer";
+import { swipeStep, Viewer } from "./Viewer";
 import "./timeline/Tile";
 
 type Entry = { id: string; mime?: string; captured?: string; name?: string; thumb?: boolean; duration_ms?: number; live_video?: boolean };
@@ -138,6 +138,10 @@ const fromMenu = async (name: string, role: "menuitem" | "menuitemcheckbox" = "m
 };
 
 beforeEach(() => {
+  // A window wider than a phone's but without room for the card beside the photo, and no choice kept: the card is
+  // closed at first.
+  window.sessionStorage.clear();
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(min-width: 600px)", media: query, addEventListener() {}, removeEventListener() {} }));
   calls = [];
   posts = [];
   level = "admin";
@@ -175,8 +179,8 @@ describe("the viewer shows each kind of asset", () => {
     expect(link.getAttribute("href")).toBe("/o/a");
     expect(link.getAttribute("download")).toBe("beach.jpg");
     expect(screen.queryByRole("button", { name: "Play live photo" })).toBeNull();
-    expect(screen.getByText("Saturday, 2 March 2024").tagName).toBe("TIME");
-    expect(screen.getByText("10:30").tagName).toBe("TIME");
+    // The day and the time on one line, as the mockup's toolbar has them.
+    expect(screen.getByText("2 March 2024 at 10:30").tagName).toBe("TIME");
     // With no title of its own, the photo is titled by its file's name.
     const title = screen.getByRole("heading", { level: 1 });
     expect(title.textContent).toBe("beach.jpg");
@@ -343,7 +347,7 @@ describe("a Live Photo", () => {
     expect(video.controls).toBe(false);
     expect(video.getAttribute("preload")).toBe("auto");
     expect(video.muted).toBe(false);
-    expect(dialog().querySelector("img")).toBeNull();
+    expect(dialog().querySelector("[data-stage] img")).toBeNull();
     expect(screen.queryByRole("button", { name: "Play live photo" })).toBeNull();
     fireEvent.ended(video);
     expect(await screen.findByRole("img", { name: "p.heic" })).toBeTruthy();
@@ -439,6 +443,48 @@ describe("next and previous", () => {
     fireEvent.keyDown(dialog(), { key: "ArrowLeft" });
     await screen.findByRole("img", { name: "a.jpg" });
     expect(router.history.length).toBe(length);
+  });
+
+  it("steps with a finger swiped sideways across the photo, and not with a short or mostly upright one", async () => {
+    three();
+    const router = start("/photos/family/b");
+    await screen.findByRole("img", { name: "b.jpg" });
+    await ready("Next");
+    const stage = dialog().querySelector("[data-stage]")!.parentElement!;
+    const swipe = (dx: number, dy: number) => {
+      fireEvent.pointerDown(stage, { pointerType: "touch", clientX: 200, clientY: 300 });
+      fireEvent.pointerUp(stage, { pointerType: "touch", clientX: 200 + dx, clientY: 300 + dy });
+    };
+    swipe(-30, 0);
+    swipe(-80, 90);
+    await act(async () => {});
+    expect(path(router)).toBe("/photos/family/b");
+    swipe(-120, 10);
+    await screen.findByRole("img", { name: "c.jpg" });
+    swipe(120, -10);
+    await screen.findByRole("img", { name: "b.jpg" });
+    // A mouse dragged across does not step.
+    fireEvent.pointerDown(stage, { pointerType: "mouse", clientX: 200, clientY: 300 });
+    fireEvent.pointerUp(stage, { pointerType: "mouse", clientX: 50, clientY: 300 });
+    await act(async () => {});
+    expect(path(router)).toBe("/photos/family/b");
+  });
+
+  it("reads a swipe as a step only when it is long enough and mostly sideways", () => {
+    expect(swipeStep(-48, 0)).toBe(1);
+    expect(swipeStep(48, 0)).toBe(-1);
+    expect(swipeStep(-47, 0)).toBe(0);
+    expect(swipeStep(-90, 61)).toBe(0);
+    expect(swipeStep(-90, 59)).toBe(1);
+  });
+
+  it("names the day in short on a phone, with no time, beside where the photo is", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+    one({ id: "a", name: "beach.jpg", captured: "2024-03-02T10:30:00" });
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "beach.jpg" });
+    expect(screen.getByText("2 Mar 2024").tagName).toBe("TIME");
+    expect(screen.queryByText(/10:30/)).toBeNull();
   });
 
   it("does not step with the arrow keys from inside a video, or from a field", async () => {
@@ -882,6 +928,19 @@ describe("closing", () => {
 });
 
 describe("the information card", () => {
+  it("is open at first where there is room beside the photo, and a choice made is kept for the session", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(min-width: 821px)", media: query, addEventListener() {}, removeEventListener() {} }));
+    one({ id: "a", name: "a.jpg" });
+    start("/photos/family/a");
+    expect(await screen.findByRole("complementary", { name: "Info" })).toBeTruthy();
+    info();
+    expect(screen.queryByRole("complementary", { name: "Info" })).toBeNull();
+    expect(window.sessionStorage.getItem("fotela.viewer.info")).toBe("closed");
+    cleanup();
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    expect(screen.queryByRole("complementary", { name: "Info" })).toBeNull();
+  });
   it("is closed at first, opens with Info, shows only what is known, and stays open for the next asset", async () => {
     pages = { "": { items: [entry({ id: "a", name: "a.jpg" }), entry({ id: "b", name: "b.jpg" })], more: false } };
     loaded();

@@ -66,7 +66,7 @@ export function LibraryList({ libraries, current, onPick }: { libraries: Library
  * The library shown, at the left of the toolbar above the photos. With two libraries or more it is a button that opens
  * their list under it (a disclosure of links: Escape, a press elsewhere or a choice closes it); with one, its name.
  * `short` (while the toolbar also holds the selection) leaves the name out below 1100 px: the button keeps it as its
- * name for a screen reader, and the one library's label goes.
+ * name for a screen reader, and the one library's label goes. On a phone the button never shows the name.
  */
 export function LibraryPill({ slug, short = false }: { slug: string; short?: boolean }) {
   const libraries = useLibraries().data ?? [];
@@ -98,8 +98,9 @@ export function LibraryPill({ slug, short = false }: { slug: string; short?: boo
     };
   }, [open]);
   if (current === undefined) return null;
-  const name = (
-    <span translate="no" className={`min-w-0 break-words${short ? " hidden wide:inline" : ""}`}>
+  // On a phone the button is its icon and chevron alone, as the mockup's (its label names the library).
+  const name = (hidden: string) => (
+    <span translate="no" className={`min-w-0 break-words${short ? " hidden wide:inline" : hidden}`}>
       {current.name}
     </span>
   );
@@ -107,7 +108,7 @@ export function LibraryPill({ slug, short = false }: { slug: string; short?: boo
     return (
       <p className={`m-0 min-w-0 items-center gap-2.25 px-1 font-semibold [&>svg]:text-muted ${short ? "hidden wide:flex" : "flex"}`}>
         <PhotosIcon size={18} />
-        {name}
+        {name("")}
       </p>
     );
   }
@@ -124,7 +125,7 @@ export function LibraryPill({ slug, short = false }: { slug: string; short?: boo
         className="flex min-h-11 max-w-65 min-w-0 items-center gap-2.25 rounded-xl bg-field py-1 pr-2.5 pl-3 text-left font-semibold hover:bg-hover rail:min-h-8.5 [&>svg]:text-muted"
       >
         <PhotosIcon size={18} />
-        {name}
+        {name(" hidden rail:inline")}
         <ChevronDownIcon size={14} />
       </button>
       <div
