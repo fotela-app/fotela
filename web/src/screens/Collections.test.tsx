@@ -72,6 +72,9 @@ function start(at: string) {
 }
 
 beforeEach(() => {
+  // These step through a collection's photos with the Info card closed (it opens at first on a wide window, and this
+  // made-up server answers no asset detail for it).
+  window.sessionStorage.setItem("fotela.viewer.info", "closed");
   calls = [];
   trashed = [];
   level = "owner";

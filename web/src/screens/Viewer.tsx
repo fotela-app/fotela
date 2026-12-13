@@ -70,7 +70,7 @@ const BETWEEN = "\u00a0· ";
 function When({ captured, position, wide }: { captured: string | undefined; position: { n: number; total: number } | null; wide: boolean }) {
   const when = captured === undefined ? null : wide ? formatMoment(captured) : formatShortDay(captured);
   return (
-    <p className="m-0 text-xs text-muted">
+    <p className="m-0 text-xs">
       {captured === undefined || when === null ? <span>{t("viewer.noDate")}</span> : <time dateTime={captured}>{when}</time>}
       {position !== null ? (
         <>

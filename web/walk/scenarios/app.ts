@@ -78,7 +78,7 @@ async function everyScreen(page: RecordingPage, origin: string, each: (screen: s
     "the information card",
     // Open at first on a wide window (821 px and more): pressed only when it is not.
     async () => {
-      const toggle = page.getByRole("dialog", { name: viewerWords.photo }).getByRole("button", { name: viewerWords.info });
+      const toggle = page.getByRole("dialog", { name: viewerWords.photo }).getByRole("button", { name: viewerWords.info, exact: true });
       if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
     },
     () => page.getByRole("dialog", { name: viewerWords.photo }).getByRole("complementary", { name: viewerWords.info }).getByText(viewerWords.rating).waitFor(),
