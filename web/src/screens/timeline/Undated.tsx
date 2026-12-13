@@ -8,7 +8,7 @@ import { selectAll, selection, useScope } from "../../organise/selection";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button } from "../../ui";
 import { move, page, selectionKey } from "./keys";
-import { layoutDays, optionsFor, type Band } from "./layout";
+import { GUTTER, layoutDays, optionsFor, type Band } from "./layout";
 import { BAR, photoToKeep, scrollBefore, scrollToKeep, tileBox, type Kept, type Row } from "./place";
 import { rangeBetween } from "./range";
 import { useSize } from "./size";
@@ -432,7 +432,7 @@ export function Undated({ slug }: { slug: string }) {
     <main>
       <h1 className="sr-only">{t("shell.noDate")}</h1>
       <div inert={open !== undefined}>
-        <Toolbar slug={slug} sized={loaded > 0} gutter="px-1" onTop={setTop} />
+        <Toolbar slug={slug} sized={loaded > 0} gutter={GUTTER} onTop={setTop} />
         {data === undefined ? (
           query.isError ? (
             <div className="flex flex-col items-start gap-4 p-4">
@@ -443,7 +443,7 @@ export function Undated({ slug }: { slug: string }) {
             <Skeleton />
           )
         ) : loaded === 0 ? null : (
-          <div className="px-1" style={seenFrom(top)}>
+          <div className={GUTTER} style={seenFrom(top)}>
             <div ref={setElement} className="relative isolate" style={{ height: virtualizer.getTotalSize() }}>
               {virtuals.map((virtual) => {
                 const row = rows[virtual.index];

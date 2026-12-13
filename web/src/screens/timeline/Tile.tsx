@@ -5,7 +5,7 @@ import { formatDuration, formatMoment, t } from "../../i18n";
 import { selection, useIsSelected } from "../../organise/selection";
 import { CheckIcon, LivePhotoIcon } from "../../ui";
 import { typeLabel } from "./groups";
-import { layoutDays, optionsFor } from "./layout";
+import { GUTTER, GUTTER_SCRUBBED, layoutDays, optionsFor } from "./layout";
 import { TileTools, TOOL, toolsFor } from "./TileTools";
 
 declare module "@tanstack/history" {
@@ -391,7 +391,7 @@ export function Skeleton({ scrubber = false }: { scrubber?: boolean }) {
     width > 0 ? layoutDays([{ key: "skeleton", label: null, pieces: SKELETON_PIECES }], optionsFor(width)).bands.slice(0, SKELETON_BANDS) : [];
   const height = bands.reduce((sum, band) => sum + band.height, 0);
   return (
-    <div aria-busy="true" className={scrubber ? "px-1 rail:pr-14" : "px-1"}>
+    <div aria-busy="true" className={scrubber ? GUTTER_SCRUBBED : GUTTER}>
       <span className="sr-only">{t("common.loading")}</span>
       <div ref={setElement} className="relative" style={{ height }}>
         {bands.flatMap((band) =>

@@ -9,7 +9,7 @@ import { ErrorText } from "../../shell/ErrorText";
 import { Button } from "../../ui";
 import { groupByDay } from "../timeline/groups";
 import { move, page, selectionKey } from "../timeline/keys";
-import { layoutDays, optionsFor, type Band } from "../timeline/layout";
+import { GUTTER, layoutDays, optionsFor, type Band } from "../timeline/layout";
 import { BAR, photoToKeep, scrollBefore, scrollToKeep, tileBox, type Kept, type Row } from "../timeline/place";
 import { rangeBetween } from "../timeline/range";
 import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "../timeline/heading";
@@ -466,7 +466,7 @@ export function Grid({
 
   return (
     <main>
-      <Toolbar slug={slug} sized={loaded > 0} gutter="px-1" onTop={setTop} />
+      <Toolbar slug={slug} sized={loaded > 0} gutter={GUTTER} onTop={setTop} />
       {title}
       <div inert={open !== undefined}>
         {data === undefined ? (
@@ -479,7 +479,7 @@ export function Grid({
             <Skeleton />
           )
         ) : loaded === 0 ? null : (
-          <div className="px-1" style={seenFrom(top)}>
+          <div className={GUTTER} style={seenFrom(top)}>
             <div ref={setElement} className="relative isolate" style={{ height: virtualizer.getTotalSize() }} {...dayHover}>
               {virtuals.map((virtual) => {
                 const row = rows[virtual.index];

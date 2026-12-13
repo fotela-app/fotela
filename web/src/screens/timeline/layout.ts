@@ -33,6 +33,13 @@ export type Band = {
 };
 export type Layout = { height: number; bands: Band[] };
 
+/**
+ * The room around the photos, as in the mockup: 24 px from 600 px (the scrubber's room at the right where there is
+ * one), 14 px on a phone. One string per kind, so the toolbar above lines up with the photos under it.
+ */
+export const GUTTER = "px-3.5 rail:px-6";
+export const GUTTER_SCRUBBED = "px-3.5 rail:pl-6 rail:pr-14";
+
 /** The size slider's range: a factor of the width's own row height. The phone (under 600 px) keeps 1. */
 export const SIZE = { min: 0.6, max: 1.8, step: 0.1 } as const;
 
@@ -47,7 +54,8 @@ export function sizeOf(value: unknown): number {
  * the estimate of a month not laid out both take the row height from here, so they never disagree.
  */
 export function optionsFor(width: number, size = 1): Options {
-  const base = width < 600 ? 120 : width < 1100 ? 160 : 200;
+  // A phone's rows hold two photos of the usual shapes (3:2, 4:3): two of them at this height reach the width.
+  const base = width < 600 ? Math.max(80, Math.round(width / 2.6)) : width < 1100 ? 160 : 200;
   const rowHeight = width < 600 ? base : Math.round(base * sizeOf(size));
   return {
     width,
@@ -64,6 +72,10 @@ const aspectOf = (piece: Piece): number => {
 };
 
 type Placed = { id: string; aspect: number; day?: string };
+const placed = (piece: Piece): Placed => {
+  const aspect = aspectOf(piece);
+  return piece.day === undefined ? { id: piece.id, aspect } : { id: piece.id, aspect, day: piece.day };
+};
 type Row = {
   pieces: Placed[];
   height: number;
@@ -84,7 +96,7 @@ function rowsOf(pieces: Piece[], options: Options): Row[] {
       current = [];
       sum = 0;
     }
-    current.push(piece.day === undefined ? { id: piece.id, aspect } : { id: piece.id, aspect, day: piece.day });
+    current.push(placed(piece));
     sum += aspect;
     if (sum * rowHeight + gap * (current.length - 1) >= width) {
       rows.push({
@@ -154,6 +166,59 @@ export function layoutDays(days: Day[], options: Options): Layout {
     });
   }
   return { height, bands };
+}
+
+/**
+ * The pieces of a short row carried over and the first row of what follows, as one full row or two: whichever keeps
+ * the rows' heights nearest the target (by ratio). Still short when together they do not reach the width.
+ */
+function joined(carried: Placed[], first: Row, options: Options): Row[] {
+  const { width, rowHeight, gap } = options;
+  const pieces = [...carried, ...first.pieces];
+  const sumOf = (some: Placed[]) => some.reduce((sum, p) => sum + p.aspect, 0);
+  const full = (some: Placed[]): Row => ({ pieces: some, height: (width - gap * (some.length - 1)) / sumOf(some), full: true });
+  if (sumOf(pieces) * rowHeight + gap * (pieces.length - 1) < width) return [{ pieces, height: rowHeight, full: false }];
+  const off = (row: Row) => Math.abs(Math.log(row.height / rowHeight));
+  let best: Row[] = [full(pieces)];
+  let worst = off(best[0]!);
+  for (let split = 1; split < pieces.length; split++) {
+    const two = [full(pieces.slice(0, split)), full(pieces.slice(split))];
+    const how = Math.max(off(two[0]!), off(two[1]!));
+    if (how < worst) {
+      best = two;
+      worst = how;
+    }
+  }
+  return best;
+}
+
+/** One month of the dated timeline laid out: its bands, and the pieces of its short last row given to the next month. */
+export type Flowing = { layout: Layout; carried: Piece[] };
+
+/**
+ * A month of the dated timeline, its rows flowing on from the month before and into the one after, so that the
+ * timeline is one grid: `carried` (the short last row of the month before, when that one is laid out) joins this
+ * month's first row, and this month's own short last row is given to the next month unless `last` (the next month is
+ * not laid out, or there is none), when it stays short. The rows in between are this month's own, broken as if it
+ * stood alone: what the months around it hold changes only its first and last rows.
+ */
+export function layoutFlowing(key: string, pieces: Piece[], carried: readonly Piece[], last: boolean, options: Options): Flowing {
+  const { gap } = options;
+  const rows = rowsOf(pieces, options);
+  if (carried.length > 0) {
+    const first = rows.shift() ?? { pieces: [], height: options.rowHeight, full: false };
+    rows.unshift(...joined(carried.map(placed), first, options));
+  }
+  let given: Piece[] = [];
+  if (!last && rows.length > 0 && !rows.at(-1)!.full) given = rows.pop()!.pieces;
+  const bands: Band[] = [];
+  let height = 0;
+  rows.forEach((row, index) => {
+    const band: Band = { key: `${key}/${index}`, top: height, height: Math.round(row.height) + gap, heading: null, cells: cellsOf(row, 0, gap) };
+    bands.push(band);
+    height += band.height;
+  });
+  return { layout: { height, bands }, carried: given };
 }
 
 /** What a month not laid out is taken to hold: pictures 1.4 wide for 1 high. */

@@ -281,10 +281,12 @@ describe("selecting in the dated timeline", () => {
     await new Promise((done) => setTimeout(done, 50));
     expect(selection.count()).toBe(0);
     release();
-    // From the second tile of December's last band down to November's tile nearest it, the second.
-    await waitFor(() => expect(selection.ids().sort()).toEqual(["m202411n0", "m202411n1", "m202412n29"]));
+    // December's last two join November's first row, nine across; under the second of them is the second tile of
+    // November's next row, seven across: the range runs from December's last to it.
+    const range = ["m202412n29", ...Array.from({ length: 9 }, (_, n) => `m202411n${n}`)];
+    await waitFor(() => expect(selection.ids().sort()).toEqual(range.sort()));
     expect(selection.anchor()).toBe("m202412n29");
-    await waitFor(() => expect(document.activeElement?.getAttribute("data-asset")).toBe("m202411n1"));
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-asset")).toBe("m202411n8"));
   });
 });
 
@@ -338,9 +340,10 @@ describe("the days of a month", () => {
 });
 
 describe("the dates in view, above the photos", () => {
-  // Three months of four photos on their 1st, at 1000 px: one band each, 164 px high (160 of photos, 4 below), December
-  // from 0, November from 164, October from 328. The window is 200 px high; the photos are seen from the line under the
-  // bar (BAR: happy-dom gives the toolbar no height).
+  // Three months of four square photos on their 1st, at 1000 px. The rows flow across the months: December's four
+  // and November's share one row of eight, 126 px high (122 of photos, 4 below), from 0; October's four are the
+  // timeline's last row, short, from 126 to 290. The window is 200 px high; the photos are seen from the line under
+  // the bar (BAR: happy-dom gives the toolbar no height).
   const range = () => document.querySelector<HTMLElement>("[data-range]");
   beforeEach(() => {
     Object.defineProperty(window, "innerHeight", { value: 200, configurable: true });
@@ -349,14 +352,14 @@ describe("the dates in view, above the photos", () => {
   it("names the newest day at the top of the window and the oldest at its bottom, and follows the page as it scrolls", async () => {
     start();
     await waitFor(() => expect(tiles()).toHaveLength(12));
-    // At the top: December's photos at the line, November's from 164, above the bottom (200).
-    await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-11-01", "2024-12-01")));
-    // From 120: the line at 176, past December's photos, and the bottom at 320, both in November.
-    act(() => moveTo(120));
-    await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-11-01", "2024-11-01")));
-    // From 200: the bottom at 400 is past October's start (328).
-    act(() => moveTo(200));
-    await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-10-01", "2024-11-01")));
+    // At the top: the shared row's first photo, December's, at the line (56), and October's row above the bottom (200).
+    await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-10-01", "2024-12-01")));
+    // From 80: the line at 136, past the shared row's photos (122), and the bottom at 280, both in October.
+    act(() => moveTo(80));
+    await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-10-01", "2024-10-01")));
+    // Back to the top.
+    act(() => moveTo(0));
+    await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-10-01", "2024-12-01")));
   });
 
   it("is not a heading, nor read again when it changes: the days' own headings, drawn nowhere, are the structure", async () => {
@@ -394,38 +397,45 @@ describe("the size of the photos", () => {
     window.localStorage.clear();
   });
 
+  // The first photo of the row holding a month's first: the rows flow across the months, so it may be the month
+  // before's (at the usual size December's last five share a row of six, 163 px, with November's first).
+  const rowStart = (id = "m202411n0") => tiles().find((one) => one !== undefined && seen(one).top === seen(id).top)!;
+
   it("lays the rows out again at the size chosen, kept in the browser, with the photo at the top of the window still there", async () => {
     library(3, 12);
     start();
     await waitFor(() => expect(tiles()).toContain("m202411n0"));
-    // November's first row at the line under the bar.
-    act(() => moveTo(seen("m202411n0").top + window.scrollY - BAR));
-    await waitFor(() => expect(seen("m202411n0").top).toBe(BAR));
-    const before = seen("m202411n0");
+    const first = rowStart();
+    // That row at the line under the bar.
+    act(() => moveTo(seen(first).top + window.scrollY - BAR));
+    await waitFor(() => expect(seen(first).top).toBe(BAR));
+    const before = seen(first);
     act(() => {
       fireEvent.change(slider(), { target: { value: "1.8" } });
     });
-    // Rows of 160 px at 1000 px, justified (seven photos to a row): 288 at 1.8 (three or four).
-    await waitFor(() => expect(seen("m202411n0").height).toBeGreaterThan(before.height * 1.6));
+    // Rows of 160 px at 1000 px, justified (six or seven photos to a row): 288 at 1.8 (four, 247 px).
+    await waitFor(() => expect(seen(first).height).toBeGreaterThan(before.height * 1.4));
     expect(window.localStorage.getItem("fotela.size")).toBe("1.8");
     // Moved by less than a row: it is still the photo at the top.
-    expect(Math.abs(seen("m202411n0").top - before.top)).toBeLessThan(seen("m202411n0").height);
+    expect(Math.abs(seen(first).top - before.top)).toBeLessThan(seen(first).height);
     expect(slider()).toHaveProperty("value", "1.8");
   });
 
   it("keeps the photo seen at the top in place through a drag of the slider, a sliver of the row above it showing", async () => {
-    library(3, 12);
+    // Two months above it, so that at every size there are rows enough above it to keep it where it is.
+    library(4, 12);
     start();
-    await waitFor(() => expect(tiles()).toContain("m202411n0"));
-    // November's first row 20 px under the line: of the row above, only its last few px show under the bar.
-    act(() => moveTo(seen("m202411n0").top + window.scrollY - BAR - 20));
-    await waitFor(() => expect(seen("m202411n0").top).toBe(BAR + 20));
+    await waitFor(() => expect(tiles()).toContain("m202410n0"));
+    const first = rowStart("m202410n0");
+    // That row 20 px under the line: of the row above, only its last few px show under the bar.
+    act(() => moveTo(seen(first).top + window.scrollY - BAR - 20));
+    await waitFor(() => expect(seen(first).top).toBe(BAR + 20));
     for (const value of ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.4", "1", "0.8", "0.6"]) {
       act(() => {
         fireEvent.change(slider(), { target: { value } });
       });
       await waitFor(() => expect(slider()).toHaveProperty("value", value));
-      expect(seen("m202411n0").top).toBeCloseTo(BAR + 20, 0);
+      expect(seen(first).top).toBeCloseTo(BAR + 20, 0);
     }
   });
 

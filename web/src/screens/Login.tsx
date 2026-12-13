@@ -3,7 +3,7 @@ import { useLogIn } from "../api/queries";
 import { ApiError } from "../api/client";
 import { t } from "../i18n";
 import { errorMessage } from "../shell/ErrorText";
-import { Button, Field, inputClass, Notice } from "../ui";
+import { Button, Field, inputClass, Mark, Notice } from "../ui";
 
 /** Whether a password sent from a page at this address crosses the network unencrypted. */
 export function crossesInTheClear(protocol: string, hostname: string): boolean {
@@ -41,7 +41,8 @@ export function Login() {
   return (
     <main className="flex min-h-dvh w-full justify-center px-4 pt-16 rail:items-center rail:pt-0">
       <div className="flex w-full max-w-90 min-w-0 flex-col gap-6">
-        <h1 translate="no" className="text-3xl font-semibold">
+        <h1 translate="no" className="flex items-center gap-3 text-3xl font-bold tracking-[-0.015em]">
+          <Mark size={32} />
           {t("common.product")}
         </h1>
         <form onSubmit={submit} className="flex flex-col gap-4">

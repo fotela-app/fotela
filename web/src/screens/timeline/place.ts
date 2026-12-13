@@ -234,11 +234,14 @@ export function datesBetween(rows: readonly Row[], top: number, bottom: number):
   return { newest, oldest };
 }
 
-/** Where the band holding `asset`, or the month's first band, starts; null while the month is not laid out. */
+/**
+ * Where the band holding `asset`, or the month's first band, starts; null while the month is not laid out. The band
+ * holding the asset may be the next month's, which a month's short last row flows into.
+ */
 export function bandTop(rows: readonly Row[], month: string, asset?: string): number | null {
   const own = rows.filter((row) => row.month === month);
   if (own.length === 0 || own[0]!.band === null) return null;
-  const holding = asset === undefined ? undefined : own.find((row) => row.band?.cells.some((cell) => cell.id === asset));
+  const holding = asset === undefined ? undefined : rows.find((row) => row.band?.cells.some((cell) => cell.id === asset));
   return (holding ?? own[0]!).start;
 }
 

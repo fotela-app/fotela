@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   formatAgo, formatBytes, formatDates, formatDay, formatMemory, formatPercent, formatDuration, formatInstant, formatMoment, formatMonth, formatNumber, formatObjects,
-  formatOffset, formatTime, language, t, wallClock,
+  dateLanguage, dateLanguageFor, formatOffset, formatTime, language, t, wallClock,
 } from "./index";
 import { catalogue as english } from "./en/index";
 import { catalogue as pseudo } from "./pseudo";
@@ -86,6 +86,15 @@ describe("date formatters", () => {
     expect(formatMoment("2024-03-31T23:30:00")).toContain("23:30");
     expect(formatTime("2024-03-31T23:30:00")).toBe("23:30");
     expect(formatDay("2024-03-31T23:30:00")).toContain("31");
+  });
+  it("writes dates in the reader's own locale of the catalogue's language, and in the catalogue's otherwise", () => {
+    expect(dateLanguageFor(["en-US", "en"], "en-GB")).toBe("en-US");
+    expect(dateLanguageFor(["fr-FR", "en-AU"], "en-GB")).toBe("en-AU");
+    expect(dateLanguageFor(["en", "fr-FR"], "en-GB")).toBe("en-GB");
+    expect(dateLanguageFor(["zh-CN"], "en-GB")).toBe("en-GB");
+    expect(dateLanguageFor(["en-us-x-nonsense!"], "en-GB")).toBe("en-GB");
+    expect(dateLanguageFor(undefined, "en-GB")).toBe("en-GB");
+    expect(dateLanguage).toBe("en-GB"); // the tests' reader (`test-setup.ts`)
   });
   it("answers null for text that is not a date", () => {
     for (const f of [formatMonth, formatMoment, formatDay, formatTime]) {

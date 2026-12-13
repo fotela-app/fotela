@@ -11,12 +11,12 @@ export const navLink =
 export const navActive = { className: "bg-tint text-tint-ink font-semibold" };
 export const navInactive = { className: "hover:bg-hover" };
 
-/** What a row shows besides its icon, from 1100 px: the name, and a count when it has one. */
+/** What a row shows besides its icon, from 1100 px: the name, and a count when it has one that is not 0 (as the mockup's rows). */
 function Label({ name, count }: { name: string; count?: number }) {
   return (
     <>
       <span className="hidden min-w-0 flex-1 break-words wide:block">{name}</span>
-      {count === undefined ? null : (
+      {count === undefined || count === 0 ? null : (
         <span data-format className="hidden text-xs text-muted group-aria-[current=page]:text-tint-ink wide:block">
           {formatNumber(count)}
         </span>

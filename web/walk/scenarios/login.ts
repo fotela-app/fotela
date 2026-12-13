@@ -152,6 +152,8 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
               ...designed,
               ...LOGGED_OUT,
               { path: /^\/api\/v1\/assets\/[^/]+$/, status: 401 },
+              // The viewer's Info card, open at first on a wide window, reads the library's tags and albums.
+              { path: /^\/api\/v1\/libraries\/[^/]+\/(tags|albums)$/, status: 401 },
               { path: /^\/t\/[^/]+\/(256|1440)$/, status: 401 },
             ]);
           } finally {

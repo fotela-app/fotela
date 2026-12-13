@@ -5,13 +5,14 @@ import { monthQuery, useAsset, useCollection, type CollectionFilter, useFacesOn,
 import { ApiError } from "../api/client";
 import type { AssetFace, Item, TimelinePage } from "../api/shapes";
 import { Unsaved } from "../faces/Unsaved";
-import { formatDay, formatTime, t } from "../i18n";
+import { formatMoment, formatShortDay, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
+import { useWide } from "../shell/useWide";
 import { AlbumDialog } from "../organise/AlbumDialog";
 import { AlbumIcon, BackIcon, Button, CheckIcon, DetailsIcon, DotsIcon, FaceBoxIcon, HeartIcon, IconButton, NextIcon, TagIcon, TrashIcon } from "../ui";
 import type { Address } from "./timeline/Tile";
 import { InfoCard } from "./viewer/Details";
-import { Download } from "./viewer/Download";
+import { Download, DownloadEntries } from "./viewer/Download";
 import { positionOf } from "./viewer/facts";
 import { FaceBoxes, FaceQuestion, shownFaces } from "./viewer/Faces";
 import { Filmstrip } from "./viewer/Filmstrip";
@@ -19,8 +20,28 @@ import { Menu, menuEntry } from "./viewer/Menu";
 import { acrossMonths, neighbours, stripAcross } from "./viewer/neighbours";
 import { isVideo, Stage } from "./viewer/Stage";
 
-// Whether the information card is open, and the faces' boxes drawn, is remembered for the session.
-let infoOpen = false;
+// Whether the information card is open is remembered for the session (`sessionStorage`); until it is opened or closed,
+// it is open where there is room for it beside the photo (821 px and wider, as the mockup has it). The faces' boxes are
+// remembered while the page is open.
+const INFO_KEY = "fotela.viewer.info";
+const CARD_ROOM = "(min-width: 821px)";
+function infoAtFirst(): boolean {
+  let kept: string | null = null;
+  try {
+    kept = window.sessionStorage.getItem(INFO_KEY);
+  } catch {
+    // No storage (a private window may refuse it): as if never chosen.
+  }
+  if (kept === "open" || kept === "closed") return kept === "open";
+  return typeof window.matchMedia === "function" && window.matchMedia(CARD_ROOM).matches;
+}
+function keepInfo(open: boolean) {
+  try {
+    window.sessionStorage.setItem(INFO_KEY, open ? "open" : "closed");
+  } catch {
+    // Not kept: the next photo page opens as at first.
+  }
+}
 let boxesShown = false;
 
 const AHEAD = 12;
@@ -42,25 +63,15 @@ function keepsKeys(target: EventTarget | null): boolean {
 /** Between the parts of the date line: held to the part before it, so that a line never begins with it. */
 const BETWEEN = "\u00a0· ";
 
-/** Under the title: the day and the time it was taken, and in the dated timeline where it is among all. */
-function When({ captured, position }: { captured: string | undefined; position: { n: number; total: number } | null }) {
-  const day = captured === undefined ? null : formatDay(captured);
-  const time = captured === undefined ? null : formatTime(captured);
+/**
+ * Under the title: when it was taken ("21 November 2026 at 10:35"; on a phone the day alone, "21 Nov 2026"), and in the
+ * dated timeline where it is among all, on one line as the mockup has it.
+ */
+function When({ captured, position, wide }: { captured: string | undefined; position: { n: number; total: number } | null; wide: boolean }) {
+  const when = captured === undefined ? null : wide ? formatMoment(captured) : formatShortDay(captured);
   return (
     <p className="m-0 text-xs">
-      {captured === undefined || day === null ? (
-        <span>{t("viewer.noDate")}</span>
-      ) : (
-        <>
-          <time dateTime={captured}>{day}</time>
-          {time !== null ? (
-            <>
-              {BETWEEN}
-              <time dateTime={captured}>{time}</time>
-            </>
-          ) : null}
-        </>
-      )}
+      {captured === undefined || when === null ? <span>{t("viewer.noDate")}</span> : <time dateTime={captured}>{when}</time>}
       {position !== null ? (
         <>
           {BETWEEN}
@@ -69,6 +80,12 @@ function When({ captured, position }: { captured: string | undefined; position: 
       ) : null}
     </p>
   );
+}
+
+/** A swipe's step: 1 (next) for a finger moved left, -1 for right, when it went at least 48 px and mostly sideways; else 0. */
+export function swipeStep(dx: number, dy: number): -1 | 0 | 1 {
+  if (Math.abs(dx) < 48 || Math.abs(dx) < 1.5 * Math.abs(dy)) return 0;
+  return dx < 0 ? 1 : -1;
 }
 
 /** What the viewer steps through: the dated months, the cursor list of the undated, or a collection's. */
@@ -97,6 +114,8 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
   const navigate = useNavigate();
   const fromTimeline = useRouterState({ select: (state) => state.location.state.fromTimeline === true });
   const client = useQueryClient();
+  const wide = useWide();
+  const swipe = useRef<{ x: number; y: number } | null>(null);
   // Listed: pages of a cursor list. Dated: whole months, which the timeline may or may not have loaded.
   const timeline = useTimeline(slug, undated, { enabled: undated });
   const collection = useCollection(slug, source.kind === "collection" ? source.filter : { undated: true }, { enabled: source.kind === "collection" });
@@ -155,9 +174,9 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
     return () => element.close();
   }, []);
 
-  const [info, setInfo] = useState(infoOpen);
+  const [info, setInfo] = useState(infoAtFirst);
   const showInfo = (open: boolean) => {
-    infoOpen = open;
+    keepInfo(open);
     setInfo(open);
   };
   // Asked from the menu: the card opens with its tag field in the focus.
@@ -393,7 +412,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
           <h1 translate={heading === undefined ? undefined : "no"} className="m-0 text-base font-semibold break-words">
             {heading ?? (item !== undefined && isVideo(item) ? t("viewer.video") : t("viewer.photo"))}
           </h1>
-          {item !== undefined ? <When captured={item.captured} position={where} /> : null}
+          {item !== undefined ? <When captured={item.captured} position={where} wide={wide} /> : null}
         </div>
         <div className="flex min-w-0 items-center justify-end gap-0.5">
           {shared || item === undefined ? null : (
@@ -415,17 +434,19 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
               <span className="sr-only">{favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}</span>
             </button>
           ) : null}
-          {item !== undefined ? <Download item={item} className={TOOL} /> : null}
+          {item !== undefined && wide ? <Download item={item} className={TOOL} /> : null}
           {mayWrite ? (
             <button type="button" title={t("viewer.moveToTrash")} aria-disabled={trash.isPending} onClick={moveToTrash} className={TOOL}>
               <TrashIcon size={19} />
               <span className="sr-only">{t("viewer.moveToTrash")}</span>
             </button>
           ) : null}
-          {more.album || more.tag || more.faces ? (
+          {/* On a phone Download is in this menu, so that the bar has four actions as the mockup's. */}
+          {more.album || more.tag || more.faces || (item !== undefined && !wide) ? (
             <Menu label={t("viewer.more")} icon={<DotsIcon size={19} />} className={TOOL}>
               {(done) => (
                 <>
+                  {item !== undefined && !wide ? <DownloadEntries item={item} close={done} inMore /> : null}
                   {more.album ? (
                     <button
                       type="button"
@@ -494,7 +515,25 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
         {trash.isError || restore.isError ? <ErrorText error={trash.error ?? restore.error} /> : null}
         {facesOn && !shared ? <Unsaved /> : null}
       </div>
-      <div data-card={card || undefined} className="group/stage relative min-h-0 flex-1">
+      <div
+        data-card={card || undefined}
+        // A finger swiped sideways across the photo steps to the next or the previous one (the phone has no arrows).
+        onPointerDown={(event) => {
+          swipe.current = event.pointerType === "touch" ? { x: event.clientX, y: event.clientY } : null;
+        }}
+        onPointerCancel={() => {
+          swipe.current = null;
+        }}
+        onPointerUp={(event) => {
+          const from = swipe.current;
+          swipe.current = null;
+          if (from === null || event.pointerType !== "touch") return;
+          const step = swipeStep(event.clientX - from.x, event.clientY - from.y);
+          if (step === 1 && canNext) void stepTo(1);
+          if (step === -1 && canPrevious) void stepTo(-1);
+        }}
+        className="group/stage relative min-h-0 flex-1 touch-pan-y touch-pinch-zoom"
+      >
         {item === undefined ? (
           <div className="p-4">{body}</div>
         ) : (
@@ -511,7 +550,8 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
             />
           </div>
         )}
-        <div className={`pointer-events-none absolute inset-y-0 left-0 flex items-center justify-between px-2.5 ${card ? "right-[360px] max-rail:hidden" : "right-0"}`}>
+        {/* On a phone's touch screen the arrows give way to a swipe, as in the mockup. */}
+        <div className={`pointer-events-none absolute inset-y-0 left-0 flex items-center justify-between px-2.5 pointer-coarse:max-rail:hidden ${card ? "right-[360px] max-rail:hidden" : "right-0"}`}>
           <button type="button" aria-label={t("viewer.previous")} title={t("viewer.previous")} disabled={!canPrevious} onClick={() => void stepTo(-1)} className={NAV}>
             <BackIcon size={22} />
           </button>
