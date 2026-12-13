@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "fotela"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "axum",
  "blake3",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "argon2",
  "blake3",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-faces"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "serde",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-index"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "fotela-protocol",
  "rusqlite",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-media"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "fotela-media",
@@ -805,7 +805,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-protocol"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-raw"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "fotela-media",
  "image",
@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-store"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "fotela-protocol",

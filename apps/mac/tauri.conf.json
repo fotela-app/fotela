@@ -1,0 +1,33 @@
+{
+  "productName": "Fotela",
+  "version": "0.1.0",
+  "identifier": "app.fotela.mac",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "category": "public.app-category.photography",
+    "copyright": "Copyright (C) 2026 The fotela authors",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.png"],
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "signingIdentity": "-"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/fotela-app/fotela/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "pubkey": ""
+    }
+  }
+}

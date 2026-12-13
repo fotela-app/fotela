@@ -1,8 +1,8 @@
 ---
 title: Installing fotela
 status: current
-last_reviewed: 2026-12-04
-applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml]
+last_reviewed: 2026-12-12
+applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml, scripts/build-mac-app.sh]
 ---
 
 # Installing fotela
@@ -11,6 +11,8 @@ There are two ways to install a released fotela: `install.sh`, which installs it
 Linux or macOS and runs it in the background, and the Docker image, for a NAS or a server that
 runs containers, and for Windows, which has no release of its own. Both use the release archives that `.github/workflows/release.yml` builds and
 checks ([CI and releases](ci-and-releases.md)). Neither builds anything on the user's machine.
+A third, for a person on a Mac who does not use a terminal, is [the Mac app](#the-mac-app), which
+is built by hand and not released yet.
 
 **Not verified yet:** there is no published release, so the download from GitHub and the image
 on `ghcr.io` have not been used for real. Everything else on this page was run on 2026-12-03 with
@@ -129,3 +131,45 @@ docker compose up -d
 A tag `v<version>` pushes `:<version>`, and `:latest` unless the version is a prerelease. This
 happens when the tag is pushed, before a person publishes the draft release. The first push makes
 the package private on `ghcr.io`, and someone must make it public once.
+
+## The Mac app
+
+Fotela.app is for a person who never opens a terminal (Apple silicon; the app asks for macOS 13
+or later, and was run on macOS 27 only). They
+open the disk image, drag Fotela into Applications and open it. The app asks once where the photos
+go (`~/Fotela` unless they choose another folder), makes it a data directory, starts `fotela serve`
+and opens the page, whose first-run wizard creates the administrator's account. From then on the app
+lives in the menu bar, starts at login, and stops `fotela serve` when it quits. How it works:
+[the Mac app](../architecture/mac-app.md).
+
+```sh
+sh scripts/build-mac-app.sh 0.1.0      # on an Apple silicon Mac, from the top of the repository
+```
+
+The script builds the page and the release programs, packs the same folder as the `macos-arm64`
+archive (`fotela`, `fotela-raw`, the HEIC and video decoders, restic and their licences) into the
+app, and writes `apps/mac/target/release/bundle/macos/Fotela.app` and
+`apps/mac/target/release/bundle/dmg/Fotela_<version>_aarch64.dmg`. It needs Node 24 for the page
+and, for the decoders, what the release needs (the helpers built under `target/release` as
+[running fotela](running-fotela.md) says, or built by the script); it installs Tauri's command line
+(`cargo tauri`) with cargo when that is missing.
+
+- **Signing.** The app is signed ad hoc only, without a Developer ID, and not notarised. macOS
+  stops a copy downloaded from the internet the first time it is opened, and the person must
+  allow it under System Settings, Privacy & Security (Open Anyway). This was not tried: no copy
+  has been downloaded.
+- **With `install.sh`.** Use one or the other on a Mac. Both serve on port 8470: while the launchd
+  agent of `install.sh` runs, the app shows fotela's own sentence ("cannot serve on
+  127.0.0.1:8470: Address already in use") in its menu, with **Try again**.
+- **Where it keeps things.** The chosen folder is a plain fotela data directory, which the command
+  line can use while the app is quit. The app's settings are in
+  `~/Library/Application Support/app.fotela.mac/`, the server's log in
+  `~/Library/Logs/Fotela/serve.log`, the login item in `~/Library/LaunchAgents/app.fotela.mac.plist`.
+- **Updating.** **Check for updates…** in its menu looks for a newer release, asks, and installs it.
+  It looks only when it is clicked ([how](../architecture/mac-app.md#updating)). No release carries
+  an update yet.
+- **Removing it.** Quit it from its menu, uncheck **Start at login** first (or delete the login
+  item's file), and move Fotela.app to the Bin. The photos stay in their folder.
+- **Not verified yet:** no Mac app has been released or downloaded; the window and the menu have
+  not been used by a person; the login item at a real login has not been tried. What was checked
+  on 2026-12-11 is in [the Mac app](../architecture/mac-app.md#not-done-not-verified).

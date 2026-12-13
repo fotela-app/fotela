@@ -1,7 +1,7 @@
 ---
 title: Dependencies
 status: current
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-11
 applies_to: [Cargo.toml, deny.toml]
 ---
 
@@ -50,6 +50,12 @@ including the LLVM exception, CC0-1.0, Unlicense, Zlib, Unicode-3.0), except the
 - `inotify`, `inotify-sys` (reached only through `notify`, on Linux): ISC.
 - `rawler`: LGPL-2.1. A ban rule in `deny.toml` lets only `fotela-raw` depend on it, so no LGPL
   code is linked into the `fotela` executable (plan D16).
+
+The Mac app (`apps/mac/`, a Cargo workspace of its own) is checked against the same `deny.toml`.
+Six crates that Tauri brings to it alone are allowed by name: `option-ext`, `cssparser`,
+`cssparser-macros`, `selectors` and `dtoa-short` (MPL-2.0), and `brotli` (BSD-3-Clause AND MIT).
+None of them is a dependency of `fotela`; where each is used, and the notice that ships with the
+app, are in [the Mac app](../architecture/mac-app.md#licences). MPL-2.0 is not on the allow-list.
 
 A second ban rule lets only `fotela-faces` depend on `tract-onnx`. Its licences need no exception,
 but a model that crashes or takes too much memory must end the helper, never `serve`.

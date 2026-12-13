@@ -65,6 +65,44 @@ allow = ["ISC"]
 crate = "inotify-sys"
 allow = ["ISC"]
 
+# The Mac app (apps/mac, a Cargo workspace of its own, checked with
+# `cargo deny --manifest-path apps/mac/Cargo.toml --target aarch64-apple-darwin
+# check`). These six reach only the app, through Tauri, and nothing of the
+# fotela executable. MPL-2.0 is file-level copyleft: the crates are used
+# unchanged and their source is on crates.io, which the app's licences
+# folder says. Allowed per crate rather than on the list above, so that the
+# next MPL crate is still looked at. Accepted by the user on 2026-12-11.
+# option-ext: through dirs, which Tauri uses at run time.
+[[licenses.exceptions]]
+crate = "option-ext"
+allow = ["MPL-2.0"]
+
+# cssparser, cssparser-macros, selectors and dtoa-short: through tauri-utils,
+# which parses the window's HTML while the app is built; none of the four is
+# in the app itself.
+[[licenses.exceptions]]
+crate = "cssparser"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "cssparser-macros"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "selectors"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "dtoa-short"
+allow = ["MPL-2.0"]
+
+# "BSD-3-Clause AND MIT": through tauri-codegen and tauri-utils, which
+# compress the window's files into the app and unpack them when it runs.
+# Permissive, attribution only.
+[[licenses.exceptions]]
+crate = "brotli"
+allow = ["BSD-3-Clause"]
+
 [bans]
 multiple-versions = "warn"
 # LGPL code never goes into the fotela executable (plan D16): rawler may be a

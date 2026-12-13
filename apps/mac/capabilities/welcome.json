@@ -1,0 +1,7 @@
+{
+  "identifier": "welcome",
+  "description": "The first window asks where the photos go and starts fotela: its three commands, nothing of any plugin, and no remote page.",
+  "local": true,
+  "windows": ["welcome"],
+  "permissions": ["allow-first-window", "allow-pick-folder", "allow-start"]
+}

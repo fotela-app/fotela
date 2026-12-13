@@ -319,7 +319,7 @@ How: [the version 1 interface](../architecture/app-interface.md) §31.1 to §31.
 | `GET /api/v1/server` | administrator | The server's version, how long it has run, the machine's and its own use of it, and each library's counts |
 
 ```json
-{ "version": "0.0.1", "uptime_seconds": 1234,
+{ "version": "0.1.0", "uptime_seconds": 1234,
   "resources": {
     "cpu_cores": 10, "load_average": [1.2, 0.9, 0.7], "process_cpu_percent": 3.5,
     "memory_total": 34359738368, "memory_available": 12345678901, "process_memory": 123456789,
