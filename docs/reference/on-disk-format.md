@@ -245,7 +245,7 @@ meta/<slug>/journal/
 | `op_id` | An idempotency id (a ULID) made by the client. An `op_id` is appended at most once |
 | `op` / `args` | See the table below |
 
-**Operations** (from P0, apart from the three album-sharing operations added in `share-albums` and the ten people and faces operations added in `face-clustering`, both 2026-12)
+**Operations** (from P0, apart from the three album-sharing operations added in `share-albums`, the three added in `family-and-friends` (`album.grant_group`, `album.revoke_group`, `album.leave`, 2026-12) and the ten people and faces operations added in `face-clustering`, both 2026-12)
 
 | op | args | Meaning |
 |---|---|---|
@@ -257,6 +257,9 @@ meta/<slug>/journal/
 | `album.share` | `album_id`, `shared` | Switch showing the album to the accounts named on it on or off. The list is kept either way (added in `share-albums`) |
 | `album.grant` | `album_id`, `account_id`, `level` | Name an account the album is shown to while sharing is on. `level` is `reader`, the only level so far; a record with another level is skipped on replay (added in `share-albums`) |
 | `album.revoke` | `album_id`, `account_id` | Take an account off the album (added in `share-albums`) |
+| `album.grant_group` | `album_id`, `group_id`, `level` | Name a group of the account document (§5.5) the album is shown to, while sharing is on, to each of its members. `level` is `reader`; a record with another level, or a `group_id` that is not a group id, is skipped on replay. Who is in the group is read when a request is answered, not when the record is written (added in `family-and-friends`) |
+| `album.revoke_group` | `album_id`, `group_id` | Take a group off the album (added in `family-and-friends`) |
+| `album.leave` | `album_id`, `account_id` | The account stops being shown the album, whatever grant shows it, until an `album.grant` names it again. The server sends it only for the account that asks, through the album's own leave route; the write route refuses it (added in `family-and-friends`) |
 | `field.set` / `field.clear` | `asset`, `name`, `value` | The user overrides a field; `clear` falls back to the EXIF value. The fields are in the table below |
 | `asset.trash` / `asset.restore` | `assets[]` | Into and out of the trash |
 | `asset.purge` | `asset`, `content_hashes[]` | Permanent deletion, see §6.5 |
@@ -297,6 +300,7 @@ Other details:
   with the binary of `main` at 83dfe98). It does so on an index of its own: `SCHEMA_VERSION`
   went from 12 to 13 with the field, so each build rebuilds an index the other made rather than
   keep one that holds, or lacks, the ratings.
+- `album.grant_group` and `album.revoke_group` behave as `album.grant` and `album.revoke` do, for a group: `album.grant_group` of a group already named, and `album.revoke_group` of one that is not, change nothing. A live submission through the write route is refused unless a group has that id, while replay keeps any well-formed one, because the group may have been removed since. `album.leave` of an account that already left changes nothing; `album.grant` of that account undoes it. A build older than `family-and-friends` skips the three, so it shows an album to no one through a group and to a person who left it as it did before they left. The grants of a group on a *library* are not operations: they are in the account document (§5.5), and a grant there may carry `since`.
 - `album.grant` of an account already named, and `album.revoke` of one that is not, change
   nothing. A grant names an account by its id; a live submission is refused unless an enabled
   account has that id, while replay keeps a grant whatever became of the account (a disabled
