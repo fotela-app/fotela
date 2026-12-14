@@ -109,6 +109,9 @@ pub struct Tuning {
     pub guest_uploads_at_once: u64,
     /// At most this many files an hour from one guest (read by the server).
     pub guest_files_per_hour: u64,
+    /// A guest's staged upload that has gone this long without a byte is over: it counts for
+    /// nothing, cannot be taken up again, and the next sweep removes it.
+    pub guest_idle_ms: u64,
     /// `serve --empty-trash` waits this long after start before its first emptying.
     pub trash_empty_first_ms: u64,
     /// ... and empties the trash this often after that.
@@ -154,6 +157,7 @@ impl Default for Tuning {
             guest_floor_percent: 5,
             guest_uploads_at_once: 4,
             guest_files_per_hour: 120,
+            guest_idle_ms: 15 * 60 * 1000,
             trash_empty_first_ms: 60_000,
             trash_empty_every_ms: 24 * 3600 * 1000,
             trash_retention_s: 30 * 24 * 3600,

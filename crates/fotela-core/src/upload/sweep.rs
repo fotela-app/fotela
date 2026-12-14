@@ -100,7 +100,7 @@ impl Instance {
                             .push(format!("upload {id}: its bytes cannot be cut back: {e}"));
                         continue;
                     }
-                    if now_ms - state.updated_ms >= abandon {
+                    if now_ms - state.updated_ms >= abandon || super::guest_upload_over(state, tuning, now_ms) {
                         match area.remove(&lib, id) {
                             Ok(()) => report.removed += 1,
                             Err(e) => report.problems.push(format!("upload {id}: cannot be removed: {e}")),

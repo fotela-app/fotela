@@ -532,6 +532,7 @@ fn env() -> Result<Env, Failure> {
                 "guest_floor_percent" => t.guest_floor_percent = number,
                 "guest_uploads_at_once" => t.guest_uploads_at_once = number,
                 "guest_files_per_hour" => t.guest_files_per_hour = number,
+                "guest_idle_ms" => t.guest_idle_ms = number,
                 _ => return Err(bad()),
             }
         }

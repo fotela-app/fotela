@@ -123,10 +123,14 @@ impl Viewer {
     }
 }
 
-/// How long a guest's staged upload may go without a byte and still hold the room it said it
-/// would need. Past it, only what arrived counts: an upload begun and left (or begun to fill the
-/// link, or the disk floor, for the week the sweep keeps it) holds nothing it did not send.
-pub const GUEST_IDLE_MS: i64 = 15 * 60 * 1000;
+/// Whether a guest's staged upload has gone `guest_idle_ms` without a byte at `now_ms`. Then the
+/// upload is over: it counts for nothing against the link or the disk floor, a guest cannot go on
+/// with it, and the next sweep removes it. So an upload begun and left (or begun to hold a link's
+/// room, or the disk floor) holds nothing for long, and one taken up again cannot slip past the
+/// limits it was judged by when it began.
+pub fn guest_upload_over(state: &UploadState, tuning: &Tuning, now_ms: i64) -> bool {
+    state.guest.is_some() && now_ms.saturating_sub(state.updated_ms) > tuning.guest_idle_ms as i64
+}
 
 fn room(
     conn: &rusqlite::Connection,
@@ -144,15 +148,10 @@ fn room(
         if let Ok(Some(state)) = area.state(lib, &entry.id)
             && let Some(guest) = &state.guest
         {
-            let idle = now_ms.saturating_sub(state.updated_ms) > GUEST_IDLE_MS;
-            if idle && state.offset == 0 {
+            if guest_upload_over(&state, tuning, now_ms) {
                 continue;
             }
-            let whole = if idle {
-                state.offset
-            } else {
-                state.length.unwrap_or(state.offset)
-            };
+            let whole = state.length.unwrap_or(state.offset);
             coming = coming.saturating_add(whole.saturating_sub(state.offset));
             if guest.link_id == link_id {
                 files += 1;

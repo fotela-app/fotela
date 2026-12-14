@@ -1266,3 +1266,33 @@ fn a_guest_upload_being_received_holds_the_addresss_place_until_its_body_is_in()
     });
     assert_eq!(w.mine(&cookie).len(), 2);
 }
+
+#[test]
+fn a_guests_upload_left_too_long_is_over_holds_no_room_and_cannot_be_taken_up_again() {
+    let bytes = photo("left and taken up");
+    // The link takes the bytes of one such file and no more.
+    let tuning = format!(
+        "guest_idle_ms=1500,upload_sweep_every_ms=3600000,guest_bytes_per_link={}",
+        bytes.len() + bytes.len() / 2
+    );
+    let w = world(false, &tuning, json!({ "review": false }));
+    let cookie = w.guest("Rose");
+    let half = bytes.len() / 2;
+    let begun = w.begin(&cookie, "left.jpg", "Rose", &bytes, half);
+    assert_eq!(begun.status, 201, "{}", text(&begun));
+    let path = path_of(begun.header("location").unwrap());
+    // While it is under way it holds the room it said it needs.
+    let other = photo("another one");
+    let refused = w.upload(&cookie, "other.jpg", "Rose", &other, &[]);
+    assert_eq!(refused.status, 403, "{}", text(&refused));
+
+    // No sweep runs in this test: what follows is the upload being over, not being gone.
+    std::thread::sleep(std::time::Duration::from_millis(2000));
+    let staged = w.staged();
+    assert!(!staged.is_empty(), "still staged");
+    let late = w.patch(&cookie, &path, half, &bytes[half..]);
+    assert_eq!(late.status, 404, "{}", text(&late));
+    assert_eq!(w.staged(), staged, "the late bytes were not taken");
+    let sent = w.upload(&cookie, "other.jpg", "Rose", &other, &[]);
+    assert_eq!(sent.status, 201, "{}", text(&sent));
+}

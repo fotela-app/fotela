@@ -1191,6 +1191,11 @@ async fn append_inner(
     };
     let claim = claim(app, &id).await?;
     let (lib, state) = find(app, &id).await?;
+    // A guest's upload left without a byte for long is over: taken up again, it would pass the
+    // limits it was judged by when it began. The sweep removes it.
+    if fotela_core::upload::guest_upload_over(&state, &app.receiving.tuning, now_ms()) {
+        return Err(Failure(StatusCode::NOT_FOUND, "not found".into()));
+    }
     if state.complete {
         return Err(Failure(
             StatusCode::CONFLICT,

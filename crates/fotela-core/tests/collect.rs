@@ -512,10 +512,36 @@ fn bytes_a_guest_of_any_link_has_yet_to_send_are_spoken_for_against_the_floor() 
     desk.create(&family(&inst), &UploadId::from_bytes(&[9; 16]), &st).unwrap();
     assert_eq!(room(&inst, &sb, &tuning, Some(10)), Err(GuestRefusal::LowSpace));
     // Left without a byte, it holds nothing.
-    let later = NOW_MS + fotela_core::upload::GUEST_IDLE_MS + 1;
+    let later = NOW_MS + tuning.guest_idle_ms as i64 + 1;
     let viewer = Viewer::beside(&inst).unwrap();
     let judged = viewer
         .guest_room(&desk, &tuning, &family(&inst), LINK, Some(10), later)
         .unwrap();
     assert_eq!(judged, Ok(()));
+}
+
+#[test]
+fn the_sweep_removes_a_guests_upload_left_too_long_and_keeps_an_accounts_as_old() {
+    let (sb, inst, _) = setup(false);
+    let desk = inst.upload_desk();
+    let lib = family(&inst);
+    let begun = (T0 - 1000) * 1000;
+    let mut theirs = state("IMG_7.JPG", 1000, begun);
+    theirs.guest = Some(mark());
+    desk.create(&lib, &UploadId::from_bytes(&[7; 16]), &theirs).unwrap();
+    desk.create(&lib, &UploadId::from_bytes(&[8; 16]), &state("IMG_8.JPG", 1000, begun))
+        .unwrap();
+    let idle = Tuning::default().guest_idle_ms as i64;
+    // Not yet over: both stay.
+    inst.sweep_uploads(begun + idle, false).unwrap();
+    // Two files each: the bytes and the state.
+    assert_eq!(staging(&sb).len(), 4, "{:?}", staging(&sb));
+    let report = inst.sweep_uploads(begun + idle + 1, false).unwrap();
+    assert_eq!(report.removed, 1, "{report:?}");
+    let left = staging(&sb);
+    assert!(
+        left.iter().all(|f| f.contains(&UploadId::from_bytes(&[8; 16]).to_string())),
+        "{left:?}"
+    );
+    assert!(!left.is_empty());
 }
