@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ApiError } from "../../api/client";
 import { useInvitation, useWithdrawInvitation } from "../../api/queries";
-import { formatDay, t } from "../../i18n";
+import { formatEndDay, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog } from "../../ui";
 import { QrCode } from "../../ui/QrCode";
@@ -54,7 +54,7 @@ export function InvitationPanel({ linkId, onClose }: { linkId: string; onClose: 
           <QrCode text={link} label={t("invite.qrLabel")} />
         </div>
         <LinkBox link={link} />
-        <p className="text-muted">{ends ? t("invite.worksUntil", { date: formatDay(ends) ?? ends }) : t("invite.worksOnce")}</p>
+        <p className="text-muted">{ends ? t("invite.worksUntil", { date: formatEndDay(ends) ?? ends }) : t("invite.worksOnce")}</p>
         <div className="flex flex-wrap justify-end gap-3">
           <Button variant="bad" onClick={() => setAsking(true)}>
             {t("invite.takeBack")}

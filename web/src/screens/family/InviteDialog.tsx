@@ -1,24 +1,19 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { type InvitationRequest, useFamily, useGroups, useLibraries, useMakeInvitation, useOwnMember } from "../../api/queries";
-import { formatDay, t } from "../../i18n";
+import { formatEndDay, t } from "../../i18n";
+import { endAfterDays, startOfLocalDay, tomorrowDay } from "../../sharing/ends";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, Field, inputClass } from "../../ui";
 import { QrCode } from "../../ui/QrCode";
 import { LinkBox, linkFor } from "./LinkBox";
 import { firstOther, othersOf, useHasAccount } from "./RelateForm";
 
-const DAY = 86_400_000;
-
-/** The 00:00 UTC that starts the day after `ms`, written as the server reads it. */
-const nextMidnight = (ms: number): string => new Date((Math.floor(ms / DAY) + 1) * DAY).toISOString().replace(".000Z", "Z");
-
 type End = "never" | "week" | "month" | "date";
 
 function accountEnds(end: End, date: string): string | undefined {
-  const now = Date.now();
-  if (end === "week") return nextMidnight(now + 7 * DAY);
-  if (end === "month") return nextMidnight(now + 30 * DAY);
-  if (end === "date" && date !== "") return `${date}T00:00:00Z`;
+  if (end === "week") return endAfterDays(7);
+  if (end === "month") return endAfterDays(30);
+  if (end === "date" && date !== "") return startOfLocalDay(date);
   return undefined;
 }
 
@@ -42,7 +37,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
   const hasAccount = useHasAccount();
   const [picked, setOf] = useState<string | null>(null);
   const of = picked ?? firstOther(hasAccount, othersOf(family.data));
-  const [tomorrow] = useState(() => new Date(Date.now() + DAY).toISOString().slice(0, 10));
+  const [tomorrow] = useState(() => tomorrowDay());
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -84,7 +79,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
           <h3 className="break-words font-semibold">{t("invite.ready", { name: made.invitation.name })}</h3>
           <p>{t("invite.readyLead")}</p>
           <LinkBox link={link} />
-          <p className="text-muted">{ends ? t("invite.readyNote", { date: formatDay(ends) ?? ends }) : t("invite.worksOnce")}</p>
+          <p className="text-muted">{ends ? t("invite.readyNote", { date: formatEndDay(ends) ?? ends }) : t("invite.worksOnce")}</p>
           <div className="flex flex-wrap justify-end gap-3">
             <Button variant="go" onClick={onClose}>
               {t("invite.done")}
