@@ -70,7 +70,7 @@ async function read<S extends Shape>(url: string, shape: S, init?: RequestInit):
 export function enter(token: string, name: string): Promise<Entered> {
   return read("/c/guest", entered, {
     method: "POST",
-    headers: { "X-Fotela-Link": token, "Content-Type": "application/json" },
+    headers: { "X-Fotela-Link": token, "Content-Type": "application/json", "X-Fotela-Request": "1" },
     body: JSON.stringify({ name }),
   });
 }
@@ -161,6 +161,8 @@ function post(file: File, guestName: string, onProgress: (percent: number) => vo
   return new Promise((resolve) => {
     const request = new XMLHttpRequest();
     request.open("POST", "/c/uploads");
+    // The server takes a change without a session only from a page that says it is one (as the page's own requests do).
+    request.setRequestHeader("X-Fotela-Request", "1");
     request.setRequestHeader("Fotela-Name", encodeURIComponent(file.name));
     request.setRequestHeader("Fotela-Guest-Name", encodeURIComponent(guestName));
     request.setRequestHeader("Upload-Complete", "?1");

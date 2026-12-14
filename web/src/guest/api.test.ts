@@ -52,6 +52,8 @@ describe("the guest's requests", () => {
     expect(calls[0]?.url).toBe("/c/guest");
     expect(calls[0]?.url).not.toContain("fc1_secret");
     expect((calls[0]!.init!.headers as Record<string, string>)["X-Fotela-Link"]).toBe("fc1_secret");
+    // Without it the server refuses a change that has no session (not_from_page).
+    expect((calls[0]!.init!.headers as Record<string, string>)["X-Fotela-Request"]).toBe("1");
     expect(calls[0]?.init?.body).toBe(JSON.stringify({ name: "Rose" }));
   });
 
@@ -67,6 +69,7 @@ describe("the guest's requests", () => {
     expect(request.sent.headers["Fotela-Name"]).toBe(encodeURIComponent("Åke's day.heic"));
     expect(request.sent.headers["Fotela-Guest-Name"]).toBe(encodeURIComponent("Zoë / Rose"));
     expect(request.sent.headers["Upload-Complete"]).toBe("?1");
+    expect(request.sent.headers["X-Fotela-Request"]).toBe("1");
     expect(request.sent.body).toBe(file);
     request.upload.onprogress?.({ lengthComputable: true, loaded: 5, total: 10 });
     request.onload?.();
