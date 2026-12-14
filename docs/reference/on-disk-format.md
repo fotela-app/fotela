@@ -40,6 +40,7 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
     .merging                    state: marker, a merge is in progress, names which pairs, see §23
   meta/system/accounts.json     truth: accounts, per-library grants, devices and groups, see §27 and §28
   meta/system/links.json        truth: invitations and reset links, see §5.5
+  meta/system/family.json       truth: the family's members and the facts between them, see §5.5
   meta/audit/                   reserved for an audit log; nothing writes it yet
   db/                           cache
     index.db                    the index
@@ -267,6 +268,8 @@ meta/<slug>/journal/
 | `person.rename` | `person_id`, `name` | |
 | `person.merge` | `person_id`, `into` | Move every decision about `person_id` to `into`. From then on `person_id` stands for `into` |
 | `person.delete` | `person_id` | Forget the person and every decision about them |
+| `person.link` | `person_id`, `member_id` | This person is that member of the family (`family.json`, §5.5). A person has one member at most; a later `person.link` replaces it, and `person.merge` keeps the survivor's and takes the merged person's when the survivor has none. A `member_id` that is no ULID is skipped on replay; whether the member is in `family.json` is not checked on replay, because it may have been removed since (the server checks when it is sent) (added in `family-and-friends`) |
+| `person.unlink` | `person_id` | This person is no member of the family (added in `family-and-friends`) |
 | `face.assign` | `person_id`, `faces[]` | These faces are this person. A face is one person's at most, so this takes the face from anyone else |
 | `face.reject` | `person_id`, `faces[]` | These faces are not this person. Replaces an assignment of the face to this person |
 | `face.clear` | `person_id`, `faces[]` | Take back this person's assignment or rejection of these faces |
@@ -367,9 +370,9 @@ than a minute. Even then it can only be a cache (in `db/` or `derived/`, checked
 hashes of the segment chain, and deleting it only makes things slower), not truth, and every
 segment file is still kept.
 
-### 5.5 The account document and `links.json`
+### 5.5 The account document, `links.json` and `family.json`
 
-Both are in `meta/system/`, rewritten whole on every change, never in the index, and have the byte rules of the sidecar: UTF-8, two-space pretty printing, keys in the order of the struct, one newline at the end, unknown keys kept and written after the known ones (sorted). Both refuse a document whose `v` is not 1 and are never taken as empty when they cannot be read. Golden tests pin them (`fotela-protocol/src/accounts.rs`, `links.rs`). They only grow: what [accounts](../architecture/accounts.md) describes is how they are used.
+All three are in `meta/system/`, rewritten whole on every change, never in the index, and have the byte rules of the sidecar: UTF-8, two-space pretty printing, keys in the order of the struct, one newline at the end, unknown keys kept and written after the known ones (sorted). The three refuse a document whose `v` is not 1 and are never taken as empty when they cannot be read. Golden tests pin them (`fotela-protocol/src/accounts.rs`, `links.rs`, `family.rs`). They only grow: what [accounts](../architecture/accounts.md) describes is how they are used.
 
 **`accounts.json`** (`{"v", "accounts", "devices"?, "groups"?}`). Each key added by `family-and-friends` is written after the keys that were there, and left out while empty, absent or false, so that a document that uses none is byte for byte what an older build wrote, and an older build keeps the keys it does not know when it writes the document back:
 
@@ -383,5 +386,8 @@ Both are in `meta/system/`, rewritten whole on every change, never in the index,
 - A reset link has no token in the document, only `hash`, `blake3:` and 64 lower-case hexadecimal characters of the BLAKE3 hash of its token (`fr1_` and 64 hex), as a device's token is kept. Nothing in the document, a log, an error or the journal ever holds a reset token.
 - `ends` is when the link stops working; `used` and `withdrawn` are when it was used and when an administrator took it back. A link that was used, taken back or ended stays 30 days and is then dropped. An account that carries an invitation's id in `invitation` makes the invitation count as used, whatever the document says.
 - `library_id` is the library made for an invitation with `own_library`, written before the account, so that a crash in joining finds it again.
+- `relation` is `{kind, of}` on an invitation: the person who joins is `kind` of the member `of` (`parent`: the person joining is that member's parent). `kind` is one of the five of `family.json`; `of` is a member id. Joining writes the member and the fact from it ([family](../architecture/family.md)). Keys it does not know are kept.
+
+**`family.json`** (`{"v", "members", "relations"}`, never taken as empty when it cannot be read, as the other two). Added by `family-and-friends`; a data directory without it has no members and no facts. `members` is a list of `{member_id, name, account_id?, gender?, memorial?, rename?, picture?}` in this order, each key after `name` left out while absent or false, and in the order members were made. `member_id` is a ULID. `account_id` is the account the member is. `gender` is `female` or `male`. `memorial` is true for a member no longer living. `rename` is `self`: only the member's own account and an administrator rename the people in photos linked to the member. `picture` is `{library_id, asset_id, box}`, a face named as `face.assign` names one (`box` is `[x, y, w, h]` in 1/10000 of the picture). `relations` is a list of `{kind, a, b}`: `a` is `kind` to `b`. `kind` is free text, so that a kind a later build adds is kept: `parent` (`a` is `b`'s parent), and the symmetric `partner`, `sibling`, `friend` and `relative`, stored with the smaller member id as `a`. What one member is to another is worked out from the facts and not stored. Keys unknown to the build are kept at each level and written after the known ones, sorted. A `v` newer than 1 is refused.
 
 ---

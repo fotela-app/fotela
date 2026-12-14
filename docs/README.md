@@ -25,6 +25,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [serve.md](architecture/serve.md): the server, its routes, thumbnails and originals (§16).
 - [serve-writes.md](architecture/serve-writes.md): how `serve` writes the journal through the writer thread (§22).
 - [accounts.md](architecture/accounts.md): accounts, login, sessions, per-library grants, removal and ends, invitations and reset links (§27).
+- [family.md](architecture/family.md): the family document (members and facts), who reads and changes what, joining with a relation, and people in photos linked to a member.
 - [listening-and-devices.md](architecture/listening-and-devices.md): listening beyond this computer, origins, proxies and device tokens; the saved setting and changing it from the page (§28).
 - [uploads.md](architecture/uploads.md): the resumable upload API and Live Photo pairs (§30).
 - [app-interface.md](architecture/app-interface.md): the version 1 interface and the changes feed (§31).
