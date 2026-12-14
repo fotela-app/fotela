@@ -1130,3 +1130,108 @@ fn an_import_of_a_trashed_file_killed_before_the_restore_leaves_it_in_the_trash(
     );
     assert_clean(&cli, "op.validated");
 }
+
+const JOIN_POINTS: [&str; 3] = ["join.library_made", "join.library_recorded", "join.account_written"];
+
+#[test]
+fn every_failpoint_of_joining_is_one_these_tests_kill_at() {
+    let named: Vec<&str> = fotela_core::failpoint::ALL
+        .iter()
+        .copied()
+        .filter(|name| name.starts_with("join."))
+        .collect();
+    assert_eq!(named, JOIN_POINTS);
+}
+
+/// Cheap hashes, and wrong links never slowed.
+const JOIN_TUNING: &str = "batch_files=4,durable=0,password_memory_kib=64,password_passes=1,\
+                           login_delay_after=1000,login_lock_after=1000";
+const ANNA: &str = "anna's long password";
+const BEN: &str = "ben's long password";
+
+fn join_server(cli: &Cli, failpoint: Option<&str>) -> Server {
+    let mut env = vec![("FOTELA_DEBUG_TUNING", std::ffi::OsStr::new(JOIN_TUNING))];
+    if let Some(point) = failpoint {
+        env.push(("FOTELA_FAILPOINT", std::ffi::OsStr::new(point)));
+    }
+    Server::start_listening(cli, &["--listen", "127.0.0.1:0"], &env)
+}
+
+fn join_again(server: &Server, token: &str) -> Option<Reply> {
+    let body = serde_json::json!({ "token": token, "login": "ben.k", "name": "Ben K", "password": BEN }).to_string();
+    // A server that dies mid-request closes the connection without an answer.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.post("/api/join", &body, &[]))).ok()
+}
+
+#[test]
+fn a_server_killed_at_each_step_of_joining_leaves_one_account_owning_one_library() {
+    for point in JOIN_POINTS {
+        let cli = Cli::new();
+        cli.run_with_input(&["account", "create", "anna", "--admin"], &format!("{ANNA}\n"))
+            .ok();
+        let mut server = join_server(&cli, Some(point));
+        let anna = server.login("anna", ANNA);
+        let cookie = [("Cookie", anna.as_str())];
+        let body = serde_json::json!({ "name": "Ben", "role": "member" }).to_string();
+        let made = server.post("/api/v1/invitations", &body, &cookie);
+        assert_eq!(made.status, 201, "{point}");
+        let made = made.json();
+        let token = made["token"].as_str().unwrap().to_owned();
+        let id = made["invitation"]["link_id"].as_str().unwrap().to_owned();
+
+        assert!(join_again(&server, &token).is_none(), "{point}: the server answered");
+        assert_eq!(server.child.wait().unwrap().code(), Some(EXIT_FAILPOINT), "{point}");
+        drop(server);
+
+        let server = join_server(&cli, None);
+        let anna = server.login("anna", ANNA);
+        let cookie = [("Cookie", anna.as_str())];
+        let second = join_again(&server, &token).expect("an answer");
+        if point == "join.account_written" {
+            // The account carries the invitation: it was used, and the first password is his.
+            assert_eq!(second.status, 404, "{point}");
+            let body = serde_json::json!({ "login": "ben.k", "password": BEN }).to_string();
+            assert_eq!(server.post("/api/v1/session", &body, &[]).status, 200, "{point}");
+        } else {
+            assert_eq!(second.status, 201, "{point}: {}", String::from_utf8_lossy(&second.body));
+        }
+        assert_eq!(join_again(&server, &token).expect("an answer").status, 404, "{point}");
+        let read = server.request(&format!("/api/v1/invitations/{id}"), &cookie).json();
+        assert_eq!(read["invitation"]["state"], "used", "{point}");
+
+        let accounts = server.request("/api/v1/accounts", &cookie).json();
+        let bens: Vec<&serde_json::Value> = accounts["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["login"] == "ben.k" && a["removed"] != true)
+            .collect();
+        assert_eq!(bens.len(), 1, "{point}: {accounts}");
+        let grants = bens[0]["grants"].as_array().unwrap();
+        assert_eq!(grants.len(), 1, "{point}: {grants:?}");
+        assert_eq!(grants[0]["level"], "owner", "{point}");
+        let own = grants[0]["library"].as_str().unwrap().to_owned();
+
+        let libraries = server.request("/api/v1/libraries", &cookie).json();
+        let all = libraries["libraries"].as_array().unwrap();
+        let named: Vec<&str> = all.iter().filter_map(|l| l["slug"].as_str()).collect();
+        assert!(named.contains(&own.as_str()), "{point}: {named:?}");
+        let theirs = all.iter().find(|l| l["slug"] == own.as_str()).unwrap();
+        assert_eq!(theirs["name"], "Ben K", "{point}");
+        // `family`, his, and at most one left empty by a crash before it was recorded.
+        let most = if point == "join.library_made" { 3 } else { 2 };
+        assert!(all.len() <= most && all.len() >= 2, "{point}: {named:?}");
+        // No other account was given his library.
+        for other in accounts["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["login"] != "ben.k")
+        {
+            let theirs = other["grants"].as_array().map(Vec::as_slice).unwrap_or_default();
+            assert!(!theirs.iter().any(|g| g["library"] == own.as_str()), "{point}: {other}");
+        }
+        drop(server);
+        assert_clean(&cli, point);
+    }
+}
