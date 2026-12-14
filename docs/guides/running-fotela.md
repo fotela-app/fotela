@@ -1,7 +1,7 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-14
 applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs]
 ---
 
@@ -26,6 +26,7 @@ target/release/fotela backup set <dir> [--external] [--password-stdin]   # where
 target/release/fotela backup list|verify [--full]|prune [--apply] --from <dir>   # the backup folder alone, also while a server runs; `backup restore --from <dir> <new-data-dir> [--at ID] [--external-to DIR] [--full]`
 target/release/fotela serve [--no-login] # where `listen set` saved, else http://127.0.0.1:8470; the only process using the data directory while it runs; --no-login lets anyone on this computer in as the administrator for that run
 target/release/fotela serve --listen 0.0.0.0:8470 --origin http://nas.local:8470   # for this run, whatever is saved (`--port N` for this computer only): reachable from other devices it needs an account and every name it is reached by; behind a reverse proxy: --listen 127.0.0.1:8470 --origin https://photos.example --trust-proxy 127.0.0.1
+target/release/fotela serve --share-listen 0.0.0.0:8471 --share-origin https://share.example   # a second address for people with a collect link and no account: the guest routes are served there and nothing else, and not at the main address; needs an account, a port of its own and, unless it is this computer's own, --share-origin; for this run (saved from the page: `share_listen` and `share_origins` in the `[serve]` table of config.toml, used at start when no flag is given)
 target/release/fotela listen set --listen 0.0.0.0:8470 --origin http://nas.local:8470   # save it in config.toml, for every start without a listening flag (`--port N`, or the flags above); `listen show` says what is saved; only while no server runs (while `serve` runs, an administrator does it from the page, which keeps the change from the new address or sees it go back after two minutes)
 target/release/fotela device list [--login anna]   # the devices (phone apps) logged in to accounts; also `device revoke <device_id>`; only while no server runs
 echo 'the password' | target/release/fotela account create anna --admin [--name Anna]   # an account (the first must be an administrator); also `account list`; only while no server runs
@@ -94,5 +95,6 @@ every command that opens it for writing refuses to start, dry runs included; the
 instead. The commands above marked "only while no server runs" are the same rule, and they name the
 settings a running server reads once, at start, but for the watched folders and where it listens,
 which an administrator can also change from the page while it runs.
+The share address is saved only from the page (an administrator's change of where it listens, kept from the new address within two minutes); `listen set` leaves the one saved as it is, and a `--share-listen` flag is not changed from the page. See [listening](../architecture/listening-and-devices.md) §28.10.
 
 Packaging the archive that ships, and checking it, are in [CI and releases](ci-and-releases.md).
