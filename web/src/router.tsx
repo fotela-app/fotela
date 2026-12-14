@@ -65,7 +65,7 @@ function StartPage() {
   const shared = useShared({ enabled: libraries.data?.length === 0 });
   if (libraries.data?.length === 0) {
     if (shared.data === undefined && !shared.isError) return <LoadingPage />;
-    if (shared.data !== undefined && shared.data.length > 0) return <Navigate to="/shared" replace />;
+    if (shared.data !== undefined && shared.data.albums.length > 0) return <Navigate to="/shared" replace />;
   }
   return <LibraryGate>{(library) => <Navigate to="/photos/$slug" params={{ slug: library.slug }} replace />}</LibraryGate>;
 }

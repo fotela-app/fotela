@@ -7,7 +7,7 @@ import { Button } from "../ui";
 /** The albums shown to this account, across libraries: cover, title and count, each opening the album by its id. */
 export function Shared() {
   const query = useShared();
-  const albums = query.data;
+  const albums = query.data?.albums;
   return (
     <main className="mx-auto flex max-w-6xl flex-col gap-4 p-4">
       <h1 className="m-0 text-2xl font-semibold">{t("shell.shared")}</h1>

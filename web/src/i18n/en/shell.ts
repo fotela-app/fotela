@@ -1,6 +1,6 @@
 export const shell = {
   photos: "Photos", favourites: "Favourites", albums: "Albums", tags: "Tags", noDate: "No date", trash: "Trash", more: "More", shared: "Shared with me", libraries: "Libraries", showing: "Showing",
-  library: "Library", sharedAlbums: "Shared albums",
+  library: "Library", sharedNew: "Something new", shareLibrary: "Share this library", leaveLibrary: "Leave this library",
   // The sidebar's sections.
   photosSection: "Photos", collections: "Collections", sharing: "Sharing",
   // The line at the foot of the sidebar, for administrators; "Backed up" is followed by a time such as "2 hours ago".

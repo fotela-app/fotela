@@ -330,6 +330,15 @@ export type Family = Infer<typeof family>;
 export const group = object({ group_id: str, name: str, members: list(object({ account_id: str, name: str })) });
 export type Group = Infer<typeof group>;
 export const groups = object({ groups: list(group) });
+/** `GET`/`POST /api/v1/libraries/{slug}/access`: who has the library by a grant of their own. No logins. */
+export const access = object({
+  accounts: list(object({ account_id: str, name: str, level: str })),
+  groups: list(object({ group_id: str, name: str, level: str })),
+});
+export type Access = Infer<typeof access>;
+/** `POST /api/admin/groups` and `POST /api/admin/groups/{id}`. */
+export const oneGroup = object({ group });
+export type SharedWithMe = Infer<typeof shownAlbums>;
 /** `POST /api/join/look`: the name the invitation carries. */
 export const joinLook = object({ name: str });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  backup, bool, family, groups, invitation, jobs, joinLook, list, madeInvitation, mismatch, num, object, oneInvitation, orNull, resetLink, serverState, str,
+  access, backup, bool, family, groups, invitation, jobs, joinLook, list, madeInvitation, mismatch, num, object, oneGroup, oneInvitation, orNull, resetLink, serverState, str,
 } from "./shapes.ts";
 import type { Infer } from "./shapes.ts";
 
@@ -157,6 +157,20 @@ describe("the shapes of family and friends", () => {
   it("accepts the groups with members and with none", () => {
     expect(mismatch(groups, { groups: [{ group_id: "G1", name: "Cousins", members: [{ account_id: "A1", name: "Anna" }] }] })).toBeNull();
     expect(mismatch(groups, { groups: [{ group_id: "G2", name: "Empty", members: [] }] })).toBeNull();
+  });
+
+  it("accepts who has a library by a grant of their own, with both lists filled and both empty", () => {
+    expect(
+      mismatch(access, {
+        accounts: [{ account_id: "A1", name: "Anna", level: "owner" }],
+        groups: [{ group_id: "G1", name: "Cousins", level: "reader" }],
+      }),
+    ).toBeNull();
+    expect(mismatch(access, { accounts: [], groups: [] })).toBeNull();
+  });
+
+  it("accepts one group as it is made or changed", () => {
+    expect(mismatch(oneGroup, { group: { group_id: "G1", name: "Cousins", members: [{ account_id: "A1", name: "Anna" }] } })).toBeNull();
   });
 
   it("accepts the name an invitation carries", () => {

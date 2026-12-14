@@ -61,7 +61,7 @@ beforeEach(() => {
       if (url.pathname === "/api/v1/session") return json({ setup: false, no_login: false, account: { account_id: "A", login: "anna", name: "Anna", role: "member" } });
       if (url.pathname === "/api/v1/libraries") return json({ libraries: libraryList });
       if (url.pathname.startsWith("/api/v1/libraries/")) return json({ error: "none" }, 404);
-      if (url.pathname === "/api/v1/shared") return json({ albums: sharedList });
+      if (url.pathname === "/api/v1/shared") return json({ albums: sharedList.map((album) => ({ ...album, new: false })), libraries: [] });
       const one = sharedList.find((album) => url.pathname === `/api/v1/albums/${album.album_id}`);
       if (one) return json({ ...one, shared: false, people: [] });
       if (url.pathname === "/api/v1/albums/A/assets") return json({ items: [entry("p1", "2024-05-02T10:00:00"), entry("p2", "2024-05-01T10:00:00")], more: false });
@@ -147,14 +147,12 @@ describe("the shared screens", () => {
     await screen.findByRole("heading", { name: "More" });
     await waitFor(() => expect(reads).toContain("/api/v1/shared"));
     expect(screen.queryAllByRole("link", { name: "Shared with me" })).toEqual([]);
-    expect(screen.queryAllByRole("link", { name: "Shared albums" })).toEqual([]);
     cleanup();
     client = createQueryClient();
     sharedList = [{ album_id: "A", title: "Holiday", count: 2 }];
     start("/more");
-    // More's entry, and the sidebar's.
+    // More's entry, and the sidebar's, by the same name.
     expect((await screen.findAllByRole("link", { name: "Shared with me" })).length).toBeGreaterThan(0);
-    expect((await screen.findAllByRole("link", { name: "Shared albums" })).length).toBeGreaterThan(0);
   });
 
   it("shows the no-library page when there is neither a library nor a shared album", async () => {

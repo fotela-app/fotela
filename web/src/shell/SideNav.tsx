@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { useFacesOn, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
 import { AlbumIcon, FamilyIcon, HeartIcon, MoreIcon, NoDateIcon, PeopleIcon, TagIcon, PhotosIcon, SharedIcon, TrashIcon } from "../ui";
@@ -40,7 +40,11 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
 export function SideNav() {
   const session = useSession().data;
   const current = useCurrentLibrary();
-  const shared = (useShared().data?.length ?? 0) > 0;
+  const sharedAnswer = useShared().data;
+  const shared = (sharedAnswer?.albums.length ?? 0) + (sharedAnswer?.libraries.length ?? 0) > 0;
+  // Said as the link's description, so that its name stays "Shared with me".
+  const freshId = useId();
+  const fresh = sharedAnswer !== undefined && (sharedAnswer.albums.some((a) => a.new) || sharedAnswer.libraries.some((l) => l.new));
   const administrator = useAdministrator();
   // The address of one person is not under the family's own either.
   const onFamily = useRouterState({ select: (state) => state.location.pathname.startsWith("/family") });
@@ -165,14 +169,23 @@ export function SideNav() {
           {shared ? (
             <Link
               to="/shared"
-              aria-label={t("shell.sharedAlbums")}
-              title={t("shell.sharedAlbums")}
+              aria-describedby={fresh ? freshId : undefined}
+              aria-label={t("shell.shared")}
+              title={t("shell.shared")}
               className={navLink}
               activeProps={navActive}
               inactiveProps={navInactive}
             >
               <SharedIcon />
-              <Label name={t("shell.sharedAlbums")} />
+              <Label name={t("shell.shared")} />
+              {fresh ? (
+                <>
+                  <span aria-hidden="true" className="size-2 flex-none rounded-full bg-accent" />
+                  <span id={freshId} aria-hidden="true" className="sr-only">
+                    {t("shell.sharedNew")}
+                  </span>
+                </>
+              ) : null}
             </Link>
           ) : null}
         </Section>

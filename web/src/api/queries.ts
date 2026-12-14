@@ -13,6 +13,7 @@ import { useEffect, useRef } from "react";
 import { opId } from "./opId.ts";
 import { ApiError, getJson, onLoggedOut, sendJson } from "./client.ts";
 import {
+  access,
   albums,
   people,
   asset,
@@ -21,6 +22,7 @@ import {
   createdLibrary,
   jobs,
   moved,
+  oneGroup,
   serverState,
   folderChosen,
   folderListing,
@@ -270,7 +272,93 @@ export function useShared({ enabled = true }: Options = {}) {
     queryKey: ["shared"],
     enabled,
     queryFn: () => getJson("/api/v1/shared", shownAlbums),
-    select: (answer) => answer.albums,
+  });
+}
+
+/** Says the account has looked at what is shared with it: nothing is new after. */
+export function useSharedSeen() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => sendJson("POST", "/api/v1/shared/seen", {}, null),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["shared"] }),
+  });
+}
+
+/** Who has the library by a grant of their own. */
+export function useLibraryAccess(slug: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["access", slug],
+    enabled,
+    queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/access`, access),
+  });
+}
+
+export function useChangeLibraryAccess(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (change: { account_id: string; level: string | null } | { group_id: string; level: string | null }) =>
+      sendJson("POST", `/api/v1/libraries/${enc(slug)}/access`, change, access),
+    onSuccess: (answer) => {
+      client.setQueryData(["access", slug], answer);
+      return client.invalidateQueries({ queryKey: ["shared"] });
+    },
+  });
+}
+
+export function useLeaveLibrary() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (slug: string) => sendJson("POST", `/api/v1/libraries/${enc(slug)}/leave`, {}, null),
+    onSuccess: () =>
+      Promise.all([client.invalidateQueries({ queryKey: ["libraries"] }), client.invalidateQueries({ queryKey: ["shared"] })]),
+  });
+}
+
+export function useLeaveAlbum() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (albumId: string) => sendJson("POST", `/api/v1/albums/${enc(albumId)}/leave`, {}, null),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["shared"] }),
+  });
+}
+
+export function useMakeGroup() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, members }: { name: string; members: string[] }) =>
+      sendJson("POST", "/api/admin/groups", { name, members }, oneGroup),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["groups"] }),
+  });
+}
+
+export function useChangeGroup() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, name, members }: { id: string; name?: string; members?: string[] }) =>
+      sendJson("POST", `/api/admin/groups/${enc(id)}`, {
+        ...(name === undefined ? {} : { name }),
+        ...(members === undefined ? {} : { members }),
+      }, oneGroup),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["groups"] }),
+        client.invalidateQueries({ queryKey: ["access"] }),
+        client.invalidateQueries({ queryKey: ["albums"] }),
+      ]),
+  });
+}
+
+export function useRemoveGroup() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => sendJson("POST", `/api/admin/groups/${enc(id)}/remove`, {}, null),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["groups"] }),
+        client.invalidateQueries({ queryKey: ["access"] }),
+        client.invalidateQueries({ queryKey: ["albums"] }),
+        client.invalidateQueries({ queryKey: ["invitations"] }),
+      ]),
   });
 }
 

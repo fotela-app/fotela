@@ -41,6 +41,8 @@ type World = {
   flagged: unknown;
   libraryStatus: number;
   shared: unknown[];
+  /** The libraries shared with the account, in `GET /api/v1/shared`. */
+  sharedLibraries?: unknown[];
   /** `GET …/faces`; none is a 404, faces off. */
   faces?: unknown;
   /** `GET /api/backup`; none is a 404. */
@@ -68,7 +70,7 @@ function open(path: string, w: World) {
       if (url === "/api/v1/session") return json(w.session);
       if (url === "/api/v1/libraries") return w.libraryStatus === 200 ? json({ libraries: w.libraries }) : json({ error: "no" }, w.libraryStatus);
       if (url.endsWith("/time-zone")) return json(w.flagged);
-      if (url === "/api/v1/shared") return json({ albums: w.shared });
+      if (url === "/api/v1/shared") return json({ albums: w.shared, libraries: w.sharedLibraries ?? [] });
       if (url.endsWith("/faces") && w.faces !== undefined) return json(w.faces);
       if (url === "/api/backup" && w.backup !== undefined) return json(w.backup);
       return json({ error: "unknown" }, 404);
@@ -386,25 +388,47 @@ describe("the sidebar", () => {
 
   it("is in three sections under their labels, Photos, Collections and Sharing, with the counts of the library, no date and the trash", async () => {
     const trashed = { ...lib("family"), trashed: 7 };
-    open("/photos/family", world({ libraries: [trashed], shared: [{ album_id: "A", title: "Holiday", count: 2 }], faces: facesOn() }));
+    open("/photos/family", world({ libraries: [trashed], shared: [{ album_id: "A", title: "Holiday", count: 2, new: false }], faces: facesOn() }));
     await screen.findByText(/timeline family/);
     const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
-    await within(nav).findByRole("link", { name: "Shared albums" });
+    await within(nav).findByRole("link", { name: "Shared with me" });
     await within(nav).findByRole("link", { name: "People" });
-    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "Albums", "People", "Tags", "No date", "Trash", "# Sharing", "Family & friends", "Shared albums"]);
+    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "Albums", "People", "Tags", "No date", "Trash", "# Sharing", "Family & friends", "Shared with me"]);
     expect(within(nav).getByRole("link", { name: "Library" }).textContent).toContain(formatNumber(1234));
     expect(within(nav).getByRole("link", { name: "No date" }).textContent).toContain("5");
     expect(within(nav).getByRole("link", { name: "Trash" }).textContent).toContain("7");
-    expect(within(nav).getByRole("link", { name: "Shared albums" }).getAttribute("href")).toBe("/shared");
+    expect(within(nav).getByRole("link", { name: "Shared with me" }).getAttribute("href")).toBe("/shared");
   });
 
-  it("has no shared albums row when nothing is shared, and no People where faces are off", async () => {
+  it("has no Shared with me row when nothing is shared, and no People where faces are off", async () => {
     const { calls } = open("/photos/family", world());
     await screen.findByText(/timeline family/);
     await waitFor(() => expect(calls).toContain("/api/v1/shared"));
     await waitFor(() => expect(calls).toContain("/api/v1/libraries/family/faces"));
     const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
     expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "Albums", "Tags", "No date", "Trash", "# Sharing", "Family & friends"]);
+  });
+
+  it("offers Shared with me when only a library is shared", async () => {
+    open("/photos/family", world({ sharedLibraries: [{ slug: "aunt", name: "Aunt", level: "reader", new: false }] }));
+    await screen.findByText(/timeline family/);
+    const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
+    expect((await within(nav).findByRole("link", { name: "Shared with me" })).getAttribute("href")).toBe("/shared");
+  });
+
+  it("marks Shared with me when something is new, and not otherwise", async () => {
+    open("/photos/family", world({ sharedLibraries: [{ slug: "aunt", name: "Aunt", level: "reader", new: true }] }));
+    await screen.findByText(/timeline family/);
+    const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
+    // Its name stays the same; what is new is its description.
+    const link = await within(nav).findByRole("link", { name: "Shared with me", description: "Something new" });
+    expect(link.getAttribute("href")).toBe("/shared");
+    cleanup();
+    open("/photos/family", world({ sharedLibraries: [{ slug: "aunt", name: "Aunt", level: "reader", new: false }], shared: [{ album_id: "A", title: "Holiday", count: 2, new: false }] }));
+    await screen.findByText(/timeline family/);
+    const again = await within(screen.getAllByRole("navigation", { name: "Views" })[0]!).findByRole("link", { name: "Shared with me" });
+    expect(again.getAttribute("aria-describedby")).toBeNull();
+    expect(again.textContent).not.toContain("Something new");
   });
 
   it("offers Family & friends to an account in the side navigation and More", async () => {
