@@ -16,7 +16,7 @@
 //! says what it needs; the guard decides who may use it (`auth.rs`).
 
 use crate::admin;
-use crate::auth::{self, Access, Auth, Body as BodyKind, Decision, Identity, Needs, Route, UploadOwner, Where};
+use crate::auth::{self, Access, Auth, Body as BodyKind, Decision, GuestCheck, Identity, Needs, Route, UploadOwner, Where};
 use crate::devices;
 use crate::embedded;
 use crate::interface;
@@ -272,6 +272,10 @@ pub(crate) mod code {
     pub(crate) const SKIPPED: &str = "skipped";
     /// 503 when this build has no backup program; waiting does not help.
     pub(crate) const NO_BACKUP_TOOL: &str = "no_backup_tool";
+    /// 403 to a guest whose collect link is switched off.
+    pub(crate) const LINK_OFF: &str = "link_off";
+    /// 403 to a guest whose collect link has ended.
+    pub(crate) const LINK_ENDED: &str = "link_ended";
 
     /// The code a status gives when the place that refuses names none.
     pub(crate) fn of_status(status: StatusCode) -> &'static str {
@@ -952,9 +956,21 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
     let Some(needs) = route_of(app, &request).map(|r| r.needs) else {
         return Ok(request);
     };
+    // On a guest route only the guest cookie counts: a session or a device token is not looked at.
+    // Everywhere else the guest cookie is not looked at.
+    let guest_route = matches!(needs, Needs::CollectLink | Needs::CollectUpload);
     let identity = match device {
+        _ if guest_route => None,
         Some(device) => Some(device),
         None => app.auth.identify(request.headers(), port),
+    };
+    let guest = match auth::guest_cookie(request.headers()) {
+        Some(cookie) if guest_route => {
+            let link = cookie.0.clone();
+            let row = blocking(app, move |v| v.collect_link(&link)).await?;
+            auth::guest_check(Some(cookie), row.as_ref(), auth::now())
+        }
+        _ => GuestCheck::NoGuest,
     };
 
     // Which library the request names matters only for a member: no one is
@@ -962,7 +978,13 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
     let mut library: Option<LibraryId> = None;
     let mut upload: Option<UploadOwner> = None;
     let mut shown = false;
-    if let (Needs::Reader(Where::Upload) | Needs::Writer(Where::Upload), Some(_)) = (needs, &identity) {
+    let mut waiting = false;
+    let names_upload = match needs {
+        Needs::Reader(Where::Upload) | Needs::Writer(Where::Upload) => identity.is_some(),
+        Needs::CollectUpload => matches!(guest, GuestCheck::Guest(_)),
+        _ => false,
+    };
+    if names_upload {
         // Only its creator may touch an upload, so whoever asks is checked.
         let id = path_param(&mut request, "id").await.and_then(|id| UploadId::parse(&id));
         if let Some(id) = id {
@@ -986,7 +1008,12 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
                 .await
                 .and_then(|slug| app.auth.library(&slug).map(|l| l.library_id)),
             Where::Asset => match path_param(&mut request, "asset_id").await {
-                Some(asset_id) => blocking(app, move |v| v.library_of(&asset_id)).await?,
+                Some(asset_id) => blocking(app, move |v| v.library_and_waiting_of(&asset_id))
+                    .await?
+                    .map(|(lib, waits)| {
+                        waiting = waits;
+                        lib
+                    }),
                 None => None,
             },
             Where::Album => match path_param(&mut request, "album_id").await {
@@ -1018,7 +1045,16 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
         }
     }
 
-    match auth::decide(needs, identity.as_ref(), library.as_ref(), upload.as_ref(), shown) {
+    let decision = auth::decide_all(
+        needs,
+        identity.as_ref(),
+        &guest,
+        library.as_ref(),
+        upload.as_ref(),
+        shown,
+        waiting,
+    );
+    match decision {
         decision @ (Decision::Allow | Decision::AllowShown) => {
             let access = if decision == Decision::AllowShown {
                 Access::Shown
@@ -1029,11 +1065,22 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
             if let Some(identity) = identity {
                 request.extensions_mut().insert(identity);
             }
+            if let GuestCheck::Guest(guest) = guest {
+                request.extensions_mut().insert(guest);
+            }
             Ok(request)
         }
         Decision::Unauthorized => Err(Failure(StatusCode::UNAUTHORIZED, "log in first".into())),
         Decision::NotFound => Err(Failure(StatusCode::NOT_FOUND, "not found".into())),
         Decision::Forbidden => Err(Failure(StatusCode::FORBIDDEN, "not allowed".into())),
+        Decision::LinkOff => Err(Failure(
+            StatusCode::FORBIDDEN,
+            Message::coded(code::LINK_OFF, "this link is switched off"),
+        )),
+        Decision::LinkEnded => Err(Failure(
+            StatusCode::FORBIDDEN,
+            Message::coded(code::LINK_ENDED, "this link has ended"),
+        )),
     }
 }
 
@@ -1712,6 +1759,8 @@ pub(crate) mod tests {
             code::HASH_MISMATCH,
             code::SKIPPED,
             code::NO_BACKUP_TOOL,
+            code::LINK_OFF,
+            code::LINK_ENDED,
         ];
         let statuses = [400, 401, 403, 404, 405, 409, 410, 411, 413, 415, 429, 500, 503, 507];
         let of_status = statuses.map(|s| code::of_status(StatusCode::from_u16(s).unwrap()));

@@ -102,7 +102,10 @@ impl Viewer {
                 let (kind, asset, album) = match row.kind {
                     ChangeKind::Asset => (
                         "asset",
-                        index::asset_detail(conn, lib, &row.id)?.map(crate::detail::detail_of),
+                        // A guest's file that waits is gone until it is let in.
+                        index::asset_detail(conn, lib, &row.id)?
+                            .filter(|d| !d.waiting)
+                            .map(crate::detail::detail_of),
                         None,
                     ),
                     ChangeKind::Album => (

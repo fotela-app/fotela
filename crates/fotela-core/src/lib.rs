@@ -45,6 +45,7 @@ pub use changes::{AlbumEntry, ChangeEntry, Changes, ChangesPage, feed_view};
 pub use config::{PORT_ZERO, ServeSettings, set_serve_aside};
 pub use detail::{AlbumFile, AssetDetail};
 pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};
+pub use fotela_index::{CollectRow, GuestAsset};
 pub use fotela_store::BlobRead;
 pub use fotela_store::{FsChecks, FsFamily, FsKind};
 pub use import::{FileOutcome, ImportReport, Skipped, UnitFile};

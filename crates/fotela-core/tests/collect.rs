@@ -431,3 +431,30 @@ fn an_accounts_upload_state_is_written_byte_for_byte_as_before() {
     };
     assert!(String::from_utf8(marked.to_bytes()).unwrap().contains("\"guest\""));
 }
+
+#[test]
+fn a_waiting_file_has_no_detail_and_is_gone_from_the_changes_feed_until_it_is_let_in() {
+    let (_sb, inst, _) = setup(true);
+    let viewer = Viewer::beside(&inst).unwrap();
+    let view = fotela_core::feed_view();
+    let start = match viewer.changes("family", None, 100, &view).unwrap() {
+        fotela_core::Changes::Page(page) => page.position,
+        other => panic!("{other:?}"),
+    };
+    let (_, outcome) = guest(&inst, 1, &photo(1));
+    let asset = imported(outcome);
+    assert!(viewer.asset(&asset).unwrap().is_none(), "no detail while it waits");
+    let entry = |after: Option<&str>| match viewer.changes("family", after, 100, &view).unwrap() {
+        fotela_core::Changes::Page(page) => page.changes.into_iter().find(|c| c.id == asset),
+        other => panic!("{other:?}"),
+    };
+    assert!(entry(None).is_none(), "the whole library leaves it out");
+    let after = entry(Some(&start)).expect("it changed");
+    assert!(after.gone && after.asset.is_none());
+
+    inst.submit("family", Op::AssetRelease { asset_id: asset.clone() }, None, "anna")
+        .unwrap();
+    assert!(viewer.asset(&asset).unwrap().is_some());
+    let let_in = entry(Some(&start)).expect("it changed");
+    assert!(!let_in.gone && let_in.asset.is_some());
+}

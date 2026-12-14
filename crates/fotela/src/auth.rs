@@ -89,6 +89,12 @@ pub enum Needs {
     #[cfg_attr(not(test), allow(dead_code, reason = "the share routes are the first to need it"))]
     Owner(Where),
     Administrator,
+    /// A guest of a live collect link (the `fotela_guest` cookie), and no one else: what is
+    /// under `/c/`. On every other route a guest is no one.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the guest routes are the first to use it"))]
+    CollectLink,
+    /// As `CollectLink`, on an upload (the `id` path parameter) that guest created.
+    CollectUpload,
 }
 
 impl Needs {
@@ -101,6 +107,8 @@ impl Needs {
             Needs::Writer(_) => "writer",
             Needs::Owner(_) => "owner",
             Needs::Administrator => "administrator",
+            Needs::CollectLink => "guest",
+            Needs::CollectUpload => "guest's upload",
         }
     }
 }
@@ -238,6 +246,105 @@ pub(crate) fn as_guarded(doc: &AccountsDoc, account: &Account) -> Identity {
     Identity::Account(Arc::new(account))
 }
 
+/// The guest cookie's name; its path is `/c`.
+pub const GUEST_COOKIE: &str = "fotela_guest";
+
+/// A guest of a collect link: not an account, and nothing kept about it on the server. Made only
+/// from the [`GUEST_COOKIE`] of a request to a guest route, while its link is live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guest {
+    pub link_id: String,
+    /// The first 32 hexadecimal characters of the BLAKE3 hash of the guest's secret.
+    pub guest_id: String,
+    pub album_id: String,
+    pub library_id: LibraryId,
+    pub guests_see: bool,
+}
+
+impl Guest {
+    /// The owner an upload of this guest carries: only the same guest of the same link reaches it.
+    pub fn owner(&self) -> String {
+        format!("link:{}:{}", self.link_id, self.guest_id)
+    }
+}
+
+/// The guest id of a secret.
+pub fn guest_id_of(secret: &str) -> String {
+    blake3::hash(secret.as_bytes()).to_hex()[..32].to_owned()
+}
+
+/// A new guest secret: 64 lower-case hexadecimal characters from the system's random source.
+#[cfg_attr(not(test), allow(dead_code, reason = "the guest routes are the first to use it"))]
+pub fn new_guest_secret() -> std::io::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The cookie's value: `<link_id>.<secret>`.
+#[cfg_attr(not(test), allow(dead_code, reason = "the guest routes are the first to use it"))]
+pub fn guest_cookie_value(link_id: &str, secret: &str) -> String {
+    format!("{link_id}.{secret}")
+}
+
+/// The link and secret of the one [`GUEST_COOKIE`] a request carries, checked for form only.
+/// None, two of them, or one of another form: no guest.
+pub fn guest_cookie(headers: &HeaderMap) -> Option<(String, String)> {
+    let mut found = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .filter(|(name, _)| *name == GUEST_COOKIE)
+        .map(|(_, value)| value);
+    let (Some(value), None) = (found.next(), found.next()) else {
+        return None;
+    };
+    let (link, secret) = value.split_once('.')?;
+    let hex = |s: &str| s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    (fotela_protocol::LinkId::parse(link).is_ok() && secret.len() == 64 && hex(secret))
+        .then(|| (link.to_owned(), secret.to_owned()))
+}
+
+/// What the guard knows of a guest route's caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuestCheck {
+    /// No guest cookie, or not a guest route.
+    NoGuest,
+    /// The cookie's link is not one the index has live, or is another library's.
+    Dead,
+    Off,
+    Ended,
+    Guest(Guest),
+}
+
+/// The guest a cookie makes, judged by its link as the index has it now (`row`) at `now`.
+pub fn guest_check(cookie: Option<(String, String)>, row: Option<&fotela_core::CollectRow>, now: Timestamp) -> GuestCheck {
+    let Some((link_id, secret)) = cookie else {
+        return GuestCheck::NoGuest;
+    };
+    let Some(row) = row.filter(|r| r.link_id == link_id && !r.removed) else {
+        return GuestCheck::Dead;
+    };
+    if !row.on {
+        return GuestCheck::Off;
+    }
+    // A time that cannot be read is an end that has passed.
+    if let Some(ends) = &row.ends
+        && Timestamp::parse(ends).is_none_or(|ends| ends <= now)
+    {
+        return GuestCheck::Ended;
+    }
+    GuestCheck::Guest(Guest {
+        guest_id: guest_id_of(&secret),
+        link_id,
+        album_id: row.album_id.clone(),
+        library_id: row.library_id.clone(),
+        guests_see: row.guests_see,
+    })
+}
+
 /// The guard's answer: go on, 401, 404 or 403.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -248,6 +355,10 @@ pub enum Decision {
     Unauthorized,
     NotFound,
     Forbidden,
+    /// 403 for a guest whose link is switched off.
+    LinkOff,
+    /// 403 for a guest whose link has ended.
+    LinkEnded,
 }
 
 /// How a request that names a library was let in, put in its extensions beside the identity. A
@@ -303,6 +414,8 @@ pub fn decide(
         Needs::Reader(_) | Needs::Shown(_) => Level::Reader,
         Needs::Writer(_) => Level::Writer,
         Needs::Owner(_) => Level::Owner,
+        // Only a guest is let in, and [`decide_all`] knows guests.
+        Needs::CollectLink | Needs::CollectUpload => return Decision::Unauthorized,
     };
     // The handler answers for a library or asset that does not exist as it always has.
     if identity.is_administrator() {
@@ -315,6 +428,45 @@ pub fn decide(
         None => Decision::NotFound,
         Some(level) if level < wanted => Decision::Forbidden,
         Some(_) => Decision::Allow,
+    }
+}
+
+/// [`decide`], with what the guard knows of guests and of a guest's file that waits.
+///
+/// On `CollectLink` and `CollectUpload` only `guest` counts (`identity` is no one: a session or
+/// a device token is not looked at); on every other route a guest is no one. `waiting`: the
+/// asset an asset route names is a guest's file that no writer has let in; only a writer of its
+/// library reaches it, so that writers see it in the waiting list.
+pub fn decide_all(
+    needs: Needs,
+    identity: Option<&Identity>,
+    guest: &GuestCheck,
+    library: Option<&LibraryId>,
+    upload: Option<&UploadOwner>,
+    shown: bool,
+    waiting: bool,
+) -> Decision {
+    if let Needs::CollectLink | Needs::CollectUpload = needs {
+        let guest = match guest {
+            GuestCheck::NoGuest => return Decision::Unauthorized,
+            GuestCheck::Dead => return Decision::NotFound,
+            GuestCheck::Off => return Decision::LinkOff,
+            GuestCheck::Ended => return Decision::LinkEnded,
+            GuestCheck::Guest(guest) => guest,
+        };
+        if needs == Needs::CollectUpload && upload != Some(&UploadOwner(Some(guest.owner()))) {
+            return Decision::NotFound;
+        }
+        return Decision::Allow;
+    }
+    let decision = decide(needs, identity, library, upload, shown);
+    if !waiting || !matches!(decision, Decision::Allow | Decision::AllowShown) {
+        return decision;
+    }
+    match identity {
+        Some(who) if who.is_administrator() => decision,
+        Some(who) if decision == Decision::Allow && library.and_then(|l| who.level(l)) >= Some(Level::Writer) => decision,
+        _ => Decision::NotFound,
     }
 }
 
@@ -600,6 +752,8 @@ mod tests {
         match (needs, who) {
             (Needs::Nothing, _) => Allow,
             (_, "no one") => Unauthorized,
+            // Only a guest, which `decide` does not know.
+            (Needs::CollectLink | Needs::CollectUpload, _) => Unauthorized,
             (Needs::Session, _) => Allow,
             (Needs::Administrator, "open" | "administrator") => Allow,
             (Needs::Administrator, _) => Forbidden,
@@ -637,6 +791,8 @@ mod tests {
             Needs::Writer(Where::Slug),
             Needs::Writer(Where::Asset),
             Needs::Owner(Where::Slug),
+            Needs::CollectLink,
+            Needs::CollectUpload,
         ];
         let family = library_id(1);
         let mut cases = 0;
@@ -654,7 +810,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cases, 10 * 7 * 2 * 2);
+        assert_eq!(cases, 12 * 7 * 2 * 2);
     }
 
     #[test]
@@ -935,6 +1091,186 @@ mod tests {
             grants: account(0, Role::Member, grants).grants,
             extra: BTreeMap::new(),
         }
+    }
+
+    const LINK: &str = "01JDXT00000000000000000001";
+    const OTHER_LINK: &str = "01JDXT00000000000000000002";
+
+    fn row(link: &str, on: bool, ends: Option<&str>, removed: bool) -> fotela_core::CollectRow {
+        fotela_core::CollectRow {
+            link_id: link.into(),
+            library_id: library_id(1),
+            album_id: "01JDXA00000000000000000001".into(),
+            ends: ends.map(str::to_owned),
+            on,
+            review: true,
+            guests_see: false,
+            removed,
+            changed_at: "2026-01-01T00:00:00Z".into(),
+            changed_by: "user:x".into(),
+        }
+    }
+
+    fn secret() -> String {
+        "ab".repeat(32)
+    }
+
+    fn guest_of(link: &str) -> GuestCheck {
+        guest_check(
+            Some((link.to_owned(), secret())),
+            Some(&row(link, true, None, false)),
+            Timestamp::from_unix_seconds(1_800_000_000),
+        )
+    }
+
+    #[test]
+    fn a_guest_cookie_is_one_link_and_a_secret_of_64_lower_case_hex_or_nothing() {
+        let value = guest_cookie_value(LINK, &secret());
+        let one = cookies(&[&format!("fotela_session_8470=x; {GUEST_COOKIE}={value}")]);
+        assert_eq!(guest_cookie(&one), Some((LINK.to_owned(), secret())));
+        let two = cookies(&[&format!("{GUEST_COOKIE}={value}"), &format!("{GUEST_COOKIE}={value}")]);
+        assert_eq!(guest_cookie(&two), None, "two of them");
+        for bad in [
+            format!("{LINK}.{}", "AB".repeat(32)),
+            format!("{LINK}.{}", "ab".repeat(31)),
+            format!("not-a-link.{}", secret()),
+            LINK.to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(guest_cookie(&cookies(&[&format!("{GUEST_COOKIE}={bad}")])), None, "{bad:?}");
+        }
+        assert_eq!(guest_cookie(&HeaderMap::new()), None);
+        let made = new_guest_secret().unwrap();
+        assert_eq!(made.len(), 64);
+        assert_ne!(made, new_guest_secret().unwrap());
+        assert_eq!(guest_id_of(&secret()).len(), 32);
+        assert_ne!(guest_id_of(&secret()), guest_id_of(&made));
+    }
+
+    #[test]
+    fn a_dead_link_is_answered_three_ways_and_no_cookie_is_no_guest() {
+        let now = Timestamp::from_unix_seconds(1_800_000_000);
+        let check = |r: Option<fotela_core::CollectRow>| guest_check(Some((LINK.to_owned(), secret())), r.as_ref(), now);
+        let at = |g: &GuestCheck| decide_all(Needs::CollectLink, None, g, None, None, false, false);
+        assert_eq!(at(&check(None)), Decision::NotFound);
+        assert_eq!(at(&check(Some(row(LINK, true, None, true)))), Decision::NotFound, "removed");
+        assert_eq!(at(&check(Some(row(OTHER_LINK, true, None, false)))), Decision::NotFound);
+        assert_eq!(at(&check(Some(row(LINK, false, None, false)))), Decision::LinkOff);
+        let past = Timestamp::from_unix_seconds(1_700_000_000).to_string();
+        assert_eq!(at(&check(Some(row(LINK, true, Some(&past), false)))), Decision::LinkEnded);
+        assert_eq!(at(&check(Some(row(LINK, true, Some("garbage"), false)))), Decision::LinkEnded);
+        let later = Timestamp::from_unix_seconds(1_900_000_000).to_string();
+        assert_eq!(at(&check(Some(row(LINK, true, Some(&later), false)))), Decision::Allow);
+        assert_eq!(at(&GuestCheck::NoGuest), Decision::Unauthorized);
+        let GuestCheck::Guest(guest) = guest_of(LINK) else { panic!() };
+        assert_eq!(guest.guest_id, guest_id_of(&secret()));
+        assert_eq!(guest.library_id, library_id(1));
+    }
+
+    #[test]
+    fn a_guest_is_no_one_on_every_route_but_a_guests_and_an_account_is_no_one_on_those() {
+        let guest = guest_of(LINK);
+        let family = library_id(1);
+        let admin = Identity::Account(Arc::new(account(1, Role::Administrator, &[])));
+        for needs in [
+            Needs::Session,
+            Needs::Administrator,
+            Needs::Reader(Where::Slug),
+            Needs::Shown(Where::Asset),
+            Needs::Writer(Where::Upload),
+            Needs::Owner(Where::Slug),
+        ] {
+            assert_eq!(
+                decide_all(needs, None, &guest, Some(&family), None, true, false),
+                Decision::Unauthorized,
+                "{needs:?}"
+            );
+        }
+        assert_eq!(
+            decide_all(Needs::Nothing, None, &guest, None, None, false, false),
+            Decision::Allow
+        );
+        // An administrator, and Open, are no one on a guest route.
+        for who in [&admin, &Identity::Open] {
+            assert_eq!(
+                decide_all(Needs::CollectLink, Some(who), &GuestCheck::NoGuest, None, None, false, false),
+                Decision::Unauthorized
+            );
+        }
+    }
+
+    #[test]
+    fn a_guests_upload_is_that_guests_only_and_never_an_accounts() {
+        let GuestCheck::Guest(rose) = guest_of(LINK) else { panic!() };
+        let mine = UploadOwner(Some(rose.owner()));
+        let at =
+            |g: &GuestCheck, upload: &UploadOwner| decide_all(Needs::CollectUpload, None, g, None, Some(upload), false, false);
+        assert_eq!(at(&guest_of(LINK), &mine), Decision::Allow);
+        // Another link's guest with the same secret, and another guest of the same link.
+        assert_eq!(at(&guest_of(OTHER_LINK), &mine), Decision::NotFound);
+        let other = guest_check(
+            Some((LINK.to_owned(), "cd".repeat(32))),
+            Some(&row(LINK, true, None, false)),
+            Timestamp::from_unix_seconds(1_800_000_000),
+        );
+        assert_eq!(at(&other, &mine), Decision::NotFound);
+        assert_eq!(
+            at(&guest_of(LINK), &UploadOwner(Some("01JDXA00000000000000000009".into()))),
+            Decision::NotFound
+        );
+        assert_eq!(at(&guest_of(LINK), &UploadOwner(None)), Decision::NotFound);
+        // An account, administrators too, never reaches a guest's upload.
+        for who in [
+            Identity::Account(Arc::new(account(1, Role::Administrator, &[]))),
+            Identity::Account(Arc::new(account(2, Role::Member, &[(1, Level::Owner)]))),
+            Identity::Open,
+        ] {
+            for needs in [Needs::Reader(Where::Upload), Needs::Writer(Where::Upload)] {
+                assert_eq!(
+                    decide_all(
+                        needs,
+                        Some(&who),
+                        &GuestCheck::NoGuest,
+                        Some(&library_id(1)),
+                        Some(&mine),
+                        false,
+                        false
+                    ),
+                    Decision::NotFound
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_guests_file_that_waits_is_reached_only_by_a_writer_of_its_library() {
+        let family = library_id(1);
+        let at = |who: &Identity, needs: Needs, shown: bool| {
+            decide_all(needs, Some(who), &GuestCheck::NoGuest, Some(&family), None, shown, true)
+        };
+        let member = |level| Identity::Account(Arc::new(account(2, Role::Member, &[(1, level)])));
+        let outsider = Identity::Account(Arc::new(account(3, Role::Member, &[])));
+        let admin = Identity::Account(Arc::new(account(1, Role::Administrator, &[])));
+        let read = Needs::Reader(Where::Asset);
+        assert_eq!(at(&member(Level::Writer), read, false), Decision::Allow);
+        assert_eq!(at(&member(Level::Owner), read, false), Decision::Allow);
+        assert_eq!(at(&admin, read, false), Decision::Allow);
+        assert_eq!(at(&Identity::Open, read, false), Decision::Allow);
+        assert_eq!(at(&member(Level::Reader), read, false), Decision::NotFound);
+        assert_eq!(at(&outsider, Needs::Shown(Where::Asset), true), Decision::NotFound);
+        // Not waiting: as before.
+        assert_eq!(
+            decide_all(
+                read,
+                Some(&member(Level::Reader)),
+                &GuestCheck::NoGuest,
+                Some(&family),
+                None,
+                false,
+                false
+            ),
+            Decision::Allow
+        );
     }
 
     #[test]

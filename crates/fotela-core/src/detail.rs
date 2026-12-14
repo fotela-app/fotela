@@ -141,7 +141,10 @@ impl Viewer {
             return Ok(None);
         };
         let id = index::resolve_alias(conn, &lib, asset_id)?;
-        Ok(index::asset_detail(conn, &lib, &id)?.map(detail_of))
+        // A guest's file a writer has not let in is no one's to see yet.
+        Ok(index::asset_detail(conn, &lib, &id)?
+            .filter(|row| !row.waiting)
+            .map(detail_of))
     }
 
     /// The asset's detail as an account it is shown to sees it: `None` unless it is shown;

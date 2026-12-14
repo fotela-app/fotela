@@ -817,6 +817,50 @@ impl Viewer {
 
     /// The library `asset_id` belongs to (the id of a merged asset answers with the library of the
     /// asset it was merged into). Reads the index only: no file is opened and no decoder runs.
+    /// The collect link `link_id` as the index has it, removed or not.
+    pub fn collect_link(&self, link_id: &str) -> Result<Option<index::CollectRow>> {
+        let index = self.index.lock().unwrap();
+        Ok(index::collect_link(index.conn(), link_id)?)
+    }
+
+    /// The album's collect link that is not removed, if it has one.
+    pub fn album_collect_link(&self, album_id: &str) -> Result<Option<index::CollectRow>> {
+        let index = self.index.lock().unwrap();
+        Ok(index::album_collect_link(index.conn(), album_id)?)
+    }
+
+    /// How many files came through a collect link, and their bytes, the trash included.
+    pub fn collect_usage(&self, link_id: &str) -> Result<(u64, u64)> {
+        let index = self.index.lock().unwrap();
+        Ok(index::collect_usage(index.conn(), link_id)?)
+    }
+
+    /// The files of the album's collect links that wait for a writer, oldest first; `None` when
+    /// there is no such album.
+    pub fn waiting_in_album(&self, album_id: &str) -> Result<Option<Vec<index::GuestAsset>>> {
+        let index = self.index.lock().unwrap();
+        let Some((lib, _)) = index::album_by_id(index.conn(), album_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(index::waiting_in_album(index.conn(), &lib, album_id)?))
+    }
+
+    /// What one guest added through one link, not in the trash, oldest first.
+    pub fn guest_assets(&self, link_id: &str, guest_id: &str) -> Result<Vec<index::GuestAsset>> {
+        let index = self.index.lock().unwrap();
+        Ok(index::guest_assets(index.conn(), link_id, guest_id)?)
+    }
+
+    /// The library of `asset_id`, and whether it is a guest's file that waits for a writer.
+    pub fn library_and_waiting_of(&self, asset_id: &str) -> Result<Option<(LibraryId, bool)>> {
+        let index = self.index.lock().unwrap();
+        let Some(lib) = index::asset_library(index.conn(), asset_id)? else {
+            return Ok(None);
+        };
+        let id = index::resolve_alias(index.conn(), &lib, asset_id)?;
+        Ok(Some((lib, index::asset_waiting(index.conn(), &id)?)))
+    }
+
     pub fn library_of(&self, asset_id: &str) -> Result<Option<LibraryId>> {
         let index = self.index.lock().unwrap();
         Ok(index::asset_library(index.conn(), asset_id)?)
