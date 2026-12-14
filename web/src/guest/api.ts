@@ -100,6 +100,7 @@ export type Outcome =
   | { kind: "dropped" }
   | { kind: "failed" }
   | { kind: "reopen" }
+  | { kind: "stopped" }
   | { kind: "link"; code: "link_off" | "link_ended" | "link_gone" | "gone" };
 
 /** The most files in flight at once. */
@@ -107,11 +108,23 @@ export const AT_ONCE = 3;
 
 let running = 0;
 const queued: Array<() => void> = [];
+const live = new Set<XMLHttpRequest>();
+let stopped = false;
 
 /** Empties the queue; for tests, which leave files unanswered. */
 export function forgetQueue(): void {
   running = 0;
   queued.length = 0;
+  live.clear();
+  stopped = false;
+}
+
+/** Sends nothing more: the files in flight are cut and the ones waiting for their turn are never sent (the link stopped working). */
+export function stopSending(): void {
+  stopped = true;
+  for (const request of live) request.abort();
+  live.clear();
+  for (const go of queued.splice(0)) go();
 }
 
 function turn(): Promise<void> {
@@ -123,6 +136,7 @@ function turn(): Promise<void> {
 }
 
 function done(): void {
+  if (stopped) return;
   const next = queued.shift();
   if (next) next();
   else running -= 1;
@@ -169,10 +183,15 @@ function post(file: File, guestName: string, onProgress: (percent: number) => vo
     request.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0) onProgress(Math.min(100, Math.floor((event.loaded * 100) / event.total)));
     };
-    request.onload = () => resolve(outcomeOf(request.status, request.responseText, request.getResponseHeader("Retry-After")));
-    request.onerror = () => resolve({ kind: "dropped" });
-    request.onabort = () => resolve({ kind: "dropped" });
-    request.ontimeout = () => resolve({ kind: "dropped" });
+    const end = (outcome: Outcome) => {
+      live.delete(request);
+      resolve(outcome);
+    };
+    request.onload = () => end(outcomeOf(request.status, request.responseText, request.getResponseHeader("Retry-After")));
+    request.onerror = () => end({ kind: "dropped" });
+    request.onabort = () => end({ kind: "dropped" });
+    request.ontimeout = () => end({ kind: "dropped" });
+    live.add(request);
     request.send(file);
   });
 }
@@ -180,9 +199,13 @@ function post(file: File, guestName: string, onProgress: (percent: number) => vo
 /** Sends one file whole, after its turn (three at a time). `onProgress` is called with 0 when it starts and then with the percent sent. */
 export async function send(file: File, guestName: string, onProgress: (percent: number) => void): Promise<Outcome> {
   await turn();
+  if (stopped) return { kind: "stopped" };
   try {
     onProgress(0);
-    return await post(file, guestName, onProgress);
+    const outcome = await post(file, guestName, onProgress);
+    // The link stopped working: nothing waiting for its turn is sent.
+    if (outcome.kind === "link") stopSending();
+    return outcome;
   } finally {
     done();
   }

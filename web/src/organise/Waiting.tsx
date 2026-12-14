@@ -5,7 +5,7 @@ import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { Button } from "../ui";
 
-const MARK = "";
+const MARK = "\uE000"; // a private-use character, which no name or sentence holds
 
 type Guest = { name: string; files: WaitingFile[] };
 

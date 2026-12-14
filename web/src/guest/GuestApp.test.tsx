@@ -33,6 +33,9 @@ class FakeRequest {
   send(body: File) {
     this.file = body;
   }
+  abort() {
+    this.onabort?.();
+  }
   answer(status: number, body: unknown, retry: string | null = null) {
     this.status = status;
     this.responseText = JSON.stringify(body);
@@ -240,6 +243,28 @@ describe("the guests' page", () => {
     render(<GuestApp />);
     expect(await screen.findByRole("heading", { name: "Open the link again" })).toBeTruthy();
     expect(screen.getByText(/Open the link you were sent again/)).toBeTruthy();
+  });
+
+  it("sends nothing more once the link is switched off while files are being sent", async () => {
+    await enterAs();
+    const files = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"].map((n) => new File(["x"], n));
+    fireEvent.change(screen.getByTestId("picker"), { target: { files } });
+    await waitFor(() => expect(FakeRequest.all).toHaveLength(3));
+    FakeRequest.all[0]!.answer(403, { error: "x", code: "link_off" });
+    expect(await screen.findByRole("heading", { name: "This album is not taking photos now" })).toBeTruthy();
+    await new Promise((go) => setTimeout(go, 50));
+    expect(FakeRequest.all).toHaveLength(3);
+  });
+
+  it("shows that the link was switched off after a reload, without saying nothing was sent", async () => {
+    window.sessionStorage.setItem("fotela-guest-name", "Rose");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json(403, {}, "link_off")),
+    );
+    render(<GuestApp />);
+    expect(await screen.findByRole("heading", { name: "This album is not taking photos now" })).toBeTruthy();
+    expect(screen.queryByText("Nothing on this page was sent anywhere.")).toBeNull();
   });
 
   it("goes on as the same guest after a reload with the cookie", async () => {

@@ -100,7 +100,7 @@ function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => v
     const found =
       listen.trim() === ""
         ? { field: "listen" as const, text: t("server.listenEmpty") }
-        : shareNames.length > 0 && shareListen.trim() === ""
+        : shareNames.length > 0 && shareListen.trim() === "" && state.share_listen.value === null
           ? { field: "share" as const, text: t("server.shareNamesFirst") }
           : own === ""
             ? { field: "own" as const, text: t("jobs.yourPasswordEmpty") }
@@ -112,7 +112,8 @@ function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => v
         listen: listen.trim(),
         origins: lines(origins),
         trust_proxy: lines(proxies),
-        ...(shareChanged ? { share_listen: shareListen.trim() === "" ? null : shareListen.trim(), share_origins: shareNames } : {}),
+        // Emptied, the address is taken away with its names (names with null are refused).
+        ...(shareChanged ? (shareListen.trim() === "" ? { share_listen: null, share_origins: [] } : { share_listen: shareListen.trim(), share_origins: shareNames }) : {}),
         password: own,
       },
       {

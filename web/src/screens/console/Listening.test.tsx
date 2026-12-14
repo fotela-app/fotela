@@ -224,6 +224,16 @@ describe("the address for guests", () => {
     expect(sent[0]?.body).toEqual({ listen: "127.0.0.1:8470", origins: [], trust_proxy: [], share_listen: null, share_origins: [], password: "pw" });
   });
 
+  it("takes the address for guests away with its names when only the address is emptied", async () => {
+    const moved = { origin: "http://127.0.0.1:8470", listen: "127.0.0.1:8470", origins: [], trust_proxy: [], keep_within_s: 120 };
+    const { dialog, sent } = await open(shared, { "POST /api/admin/listen": { body: moved } });
+    fill(dialog, "Address for guests", "");
+    fill(dialog, "Your password", "pw");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save and move there" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.body).toEqual({ listen: "127.0.0.1:8470", origins: [], trust_proxy: [], share_listen: null, share_origins: [], password: "pw" });
+  });
+
   it("refuses names for guests without an address before sending", async () => {
     const { dialog, sent } = await open(none);
     fill(dialog, NAMES, "https://photos.example.org");

@@ -98,7 +98,7 @@ function WithoutAccount({ members, canAdd }: { members: FamilyMember[]; canAdd: 
   );
 }
 
-const toggle = "rounded-full border border-line px-3 min-h-9";
+const toggle = "rounded-full border border-line px-3 min-h-11";
 
 /** The group buttons above the list; pressing one shows only its members. */
 function Filters({ total, selected, onSelect, administrator }: { total: number; selected: string | null; onSelect: (id: string | null) => void; administrator: boolean }) {

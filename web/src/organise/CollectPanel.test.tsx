@@ -96,6 +96,15 @@ describe("the collect panel", () => {
     await waitFor(() => expect(posts()[1]?.body).toEqual({ on: true }));
   });
 
+  it("says a link past its end has ended and offers a new end", async () => {
+    link = { ...made(), ends: "2020-01-01T00:00:00Z" };
+    open();
+    expect(await screen.findByText("Ended")).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "In a week" }));
+    await waitFor(() => expect(typeof posts()[0]?.body?.["ends"]).toBe("string"));
+    expect(Date.parse(String(posts()[0]?.body?.["ends"]))).toBeGreaterThan(Date.now());
+  });
+
   it("changes the end and the two options", async () => {
     link = made();
     open();

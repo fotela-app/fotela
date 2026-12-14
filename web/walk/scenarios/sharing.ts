@@ -171,7 +171,8 @@ export async function sharing(report: Report, ctx: Ctx): Promise<void> {
             await member.goto(`${server.url}/shared`);
             await member.getByRole("heading", { name: sharedWords.albums }).waitFor();
             await member.getByRole("link", { name: /Summer/ }).waitFor();
-            owner.expectClean(designed);
+            // The share dialog's collect panel asks for the album's link; with none, 404 is the answer that says so.
+            owner.expectClean([...designed, { path: /^\/api\/v1\/albums\/[^/]+\/collect$/, status: 404 }]);
             member.expectClean(designed);
           } finally {
             await server.stop();

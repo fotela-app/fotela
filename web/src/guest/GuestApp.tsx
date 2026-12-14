@@ -249,6 +249,8 @@ function Add({
           case "reopen":
             onReopen();
             return;
+          case "stopped":
+            return;
           case "link":
             if (outcome.code === "link_gone") {
               change(row.key, { is: "refused", kind: "removed" });
@@ -347,11 +349,18 @@ export function GuestApp() {
     if (screen.at !== "start" || kept === null) return;
     api.mine().then(
       () => setScreen({ at: "add", name: kept, album: "", guestsSee: null }),
-      () => setScreen({ at: "reopen" }),
+      (error: unknown) => {
+        // A link that stopped says so; what was sent before the reload is not known, so "nothing was sent" is not claimed.
+        if (error instanceof api.GuestError && error.status === 404) return setScreen({ at: "closed", why: "gone", sent: true });
+        if (error instanceof api.GuestError && (error.code === "link_off" || error.code === "link_ended")) return setScreen({ at: "closed", why: error.code, sent: true });
+        setScreen({ at: "reopen" });
+      },
     );
   }, [screen.at]);
 
   const closed = useCallback((why: Closed, sent: boolean) => {
+    // A link that stopped takes nothing more: the files still to go are not sent.
+    api.stopSending();
     setScreen({ at: "closed", why, sent });
   }, []);
   const reopen = useCallback(() => setScreen({ at: "reopen" }), []);

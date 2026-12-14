@@ -290,6 +290,7 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
               { path: /^\/api\/v1\/accounts$/, status: 403 },
               { path: /^\/api\/v1\/invitations$/, status: 401 },
               { path: /^\/api\/v1\/family$/, status: 401 },
+              { path: /^\/api\/v1\/groups$/, status: 401 },
             ]);
           } finally {
             await server.stop();
