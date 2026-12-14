@@ -1,16 +1,19 @@
-import { useAlbums, useOp, usePeople } from "../api/queries";
+import { useAlbums, useGroups, useOp, usePeople } from "../api/queries";
 import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { Button, Dialog } from "../ui";
 
-/** Switch an album's sharing on or off, and name or remove the people it is shown to. */
+/** Switch an album's sharing on or off, and name or remove the people and groups it is shown to. */
 export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId: string; onClose(): void }) {
   const albums = useAlbums(slug);
   const everyone = usePeople();
+  const allGroups = useGroups();
   const op = useOp(slug);
   const album = albums.data?.find((one) => one.album_id === albumId);
   const named = album?.people ?? [];
   const others = (everyone.data ?? []).filter((one) => !named.some((there) => there.account_id === one.account_id));
+  const shownGroups = album?.groups ?? [];
+  const otherGroups = (allGroups.data ?? []).filter((one) => !shownGroups.some((there) => there.group_id === one.group_id));
 
   async function send(name: string, args: Record<string, unknown>) {
     try {
@@ -47,6 +50,23 @@ export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId:
             ))}
           </ul>
         ) : null}
+        {shownGroups.length > 0 ? (
+          <div className="flex flex-col gap-2">
+            <h3 className="m-0 text-base font-semibold">{t("collections.groupsShown")}</h3>
+            <ul className="m-0 flex list-none flex-col gap-2 p-0">
+              {shownGroups.map((one) => (
+                <li key={one.group_id} className="flex items-center justify-between gap-2">
+                  <span translate="no" className="min-w-0 break-words">
+                    {one.name}
+                  </span>
+                  <Button disabled={op.isPending} aria-label={t("collections.removeNamed", { name: one.name })} onClick={() => void send("album.revoke_group", { group_id: one.group_id })}>
+                    {t("collections.remove")}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         {others.length > 0 ? (
           <div className="flex flex-col gap-2">
             <h3 className="m-0 text-base font-semibold">{t("collections.addPerson")}</h3>
@@ -60,6 +80,27 @@ export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId:
                     disabled={op.isPending}
                     aria-label={t("collections.addNamed", { name: one.name })}
                     onClick={() => void send("album.grant", { account_id: one.account_id, level: "reader" })}
+                  >
+                    {t("collections.add")}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {otherGroups.length > 0 ? (
+          <div className="flex flex-col gap-2">
+            <h3 className="m-0 text-base font-semibold">{t("collections.addGroup")}</h3>
+            <ul className="m-0 flex list-none flex-col gap-2 p-0">
+              {otherGroups.map((one) => (
+                <li key={one.group_id} className="flex items-center justify-between gap-2">
+                  <span translate="no" className="min-w-0 break-words">
+                    {one.name}
+                  </span>
+                  <Button
+                    disabled={op.isPending}
+                    aria-label={t("collections.addNamed", { name: one.name })}
+                    onClick={() => void send("album.grant_group", { group_id: one.group_id, level: "reader" })}
                   >
                     {t("collections.add")}
                   </Button>

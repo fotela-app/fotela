@@ -7,13 +7,24 @@ import { ShareDialog } from "./ShareDialog";
 let client: QueryClient;
 let ops: { op: string; args: Record<string, unknown> }[] = [];
 let refuse = false;
-let album: { album_id: string; title: string; count: number; shared: boolean; people: { account_id: string; name: string }[] };
+let album: {
+  album_id: string;
+  title: string;
+  count: number;
+  shared: boolean;
+  people: { account_id: string; name: string }[];
+  groups: { group_id: string; name: string }[];
+};
+const allGroups = [
+  { group_id: "G1", name: "Cousins", members: [{ account_id: "B", name: "Ben" }] },
+  { group_id: "G2", name: "Book club", members: [{ account_id: "C", name: "Cleo" }] },
+];
 
 beforeEach(() => {
   ops = [];
   refuse = false;
   client = createQueryClient();
-  album = { album_id: "A1", title: "Holiday", count: 1, shared: false, people: [{ account_id: "B", name: "Ben" }] };
+  album = { album_id: "A1", title: "Holiday", count: 1, shared: false, people: [{ account_id: "B", name: "Ben" }], groups: [] };
   HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
     this.setAttribute("open", "");
   };
@@ -33,6 +44,7 @@ beforeEach(() => {
         return json({ seq: 1, op_id: "x", duplicate: false });
       }
       if (url.pathname === "/api/v1/people") return json({ people: [{ account_id: "B", name: "Ben" }, { account_id: "C", name: "Cleo" }] });
+      if (url.pathname === "/api/v1/groups") return json({ groups: allGroups });
       if (url.pathname.endsWith("/albums")) return json({ albums: [album] });
       return json({ error: "none" }, 404);
     }),
@@ -72,6 +84,20 @@ describe("the share dialog", () => {
     open();
     fireEvent.click(await screen.findByRole("button", { name: "Remove Ben" }));
     await waitFor(() => expect(ops).toEqual([{ op: "album.revoke", args: { album_id: "A1", account_id: "B" } }]));
+  });
+
+  it("lists the groups an album is shown to by name and removes one", async () => {
+    album = { ...album, groups: [{ group_id: "G1", name: "Cousins" }] };
+    open();
+    expect(await screen.findByText("Cousins")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Cousins" }));
+    await waitFor(() => expect(ops).toEqual([{ op: "album.revoke_group", args: { album_id: "A1", group_id: "G1" } }]));
+  });
+
+  it("shows an album to a group", async () => {
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Add Book club" }));
+    await waitFor(() => expect(ops).toEqual([{ op: "album.grant_group", args: { album_id: "A1", group_id: "G2", level: "reader" } }]));
   });
 
   it("shows the message of a 400 answer", async () => {
