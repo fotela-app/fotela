@@ -27,6 +27,7 @@ mod range;
 mod resources;
 mod serve;
 mod session;
+mod sharing;
 mod signals;
 mod throttle;
 mod upload;

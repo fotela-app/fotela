@@ -234,6 +234,27 @@ fn name_of(doc: &AccountsDoc, account_id: &str) -> String {
         .map_or_else(|| account_id.to_owned(), |a| a.name.clone())
 }
 
+fn group_name_of(doc: &AccountsDoc, group_id: &str) -> String {
+    doc.groups
+        .iter()
+        .find(|g| g.group_id.as_str() == group_id)
+        .map_or_else(|| group_id.to_owned(), |g| g.name.clone())
+}
+
+/// Whether something became shown after the account last looked (`seen_shared`; never looked: new).
+fn is_new(since: Option<&str>, seen: Option<fotela_protocol::Timestamp>) -> bool {
+    let Some(seen) = seen else {
+        return true;
+    };
+    match since {
+        None => false,
+        Some(since) => match fotela_protocol::Timestamp::parse(since) {
+            Some(since) => since > seen,
+            None => since > seen.to_string().as_str(),
+        },
+    }
+}
+
 /// A favourite belongs to the library's members: to an account an album is shown to, the cover and
 /// the items of the album are never favourites (`false`, as in the asset's detail; the field stays,
 /// so that the answer has the shape it always has).
@@ -253,6 +274,12 @@ fn with_sharing(doc: &AccountsDoc, album: &AlbumSummary) -> serde_json::Value {
         .people
         .iter()
         .map(|id| serde_json::json!({ "account_id": id, "name": name_of(doc, id) }))
+        .collect::<Vec<_>>()
+        .into();
+    body["groups"] = album
+        .groups
+        .iter()
+        .map(|id| serde_json::json!({ "group_id": id, "name": group_name_of(doc, id) }))
         .collect::<Vec<_>>()
         .into();
     if let (Some(at), Some(by)) = (&album.changed_at, &album.changed_by) {
@@ -277,30 +304,49 @@ pub(crate) async fn albums(State(app): State<Arc<App>>, Path(slug): Path<String>
         .into_response())
 }
 
-/// `GET /api/v1/shared`: the albums of any library shown to the one who asks. Their sharing is the
-/// members' business and is left out.
+/// `GET /api/v1/shared`: the albums of any library shown to the one who asks, each with whether it
+/// is `new` to them, and the libraries shared with them. An album's sharing is the members'
+/// business and is left out.
 pub(crate) async fn shared(State(app): State<Arc<App>>, Extension(identity): Extension<Identity>) -> Result<Response, Failure> {
-    let albums = match &identity {
+    let doc = app.auth.accounts();
+    let (shown, libraries) = match &identity {
         // An administrator reads every library already: nothing is shown to it from outside.
         Identity::Account(account) if !identity.is_administrator() => {
             let id = account.account_id.to_string();
             let groups = app.auth.groups_of(&account.account_id);
-            blocking(&app, move |v| v.shown_albums_to(&id, &groups)).await?
+            let shown = blocking(&app, move |v| v.shown_albums_to(&id, &groups)).await?;
+            let libraries = doc
+                .accounts
+                .iter()
+                .find(|a| a.account_id == account.account_id)
+                .map(|a| fotela_core::sharing::shared_libraries(&doc, a, &app.auth.libraries()))
+                .unwrap_or_default();
+            (shown, libraries)
         }
-        _ => Vec::new(),
-    }
-    .iter()
-    .map(|a| {
-        let mut body = serde_json::to_value(&a.album).expect("an album serialises");
-        if let Some(cover) = body.get_mut("cover") {
-            without_favourite(cover);
-        }
-        body
-    })
-    .collect::<Vec<_>>();
+        _ => (Vec::new(), Vec::new()),
+    };
+    let seen = match &identity {
+        Identity::Account(account) => doc
+            .accounts
+            .iter()
+            .find(|a| a.account_id == account.account_id)
+            .and_then(|a| a.seen_shared),
+        Identity::Open => None,
+    };
+    let albums = shown
+        .iter()
+        .map(|a| {
+            let mut body = serde_json::to_value(&a.album).expect("an album serialises");
+            if let Some(cover) = body.get_mut("cover") {
+                without_favourite(cover);
+            }
+            body["new"] = is_new(a.since.as_deref(), seen).into();
+            body
+        })
+        .collect::<Vec<_>>();
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "albums": albums })),
+        Json(serde_json::json!({ "albums": albums, "libraries": libraries })),
     )
         .into_response())
 }

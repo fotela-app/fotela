@@ -85,8 +85,7 @@ pub enum Needs {
     Shown(Where),
     Writer(Where),
     /// An administrator, or a member whose level on the library is `owner` (its own grant or a
-    /// group's): who may share a library. No route needs it yet.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the share routes are the first to need it"))]
+    /// group's): who may share a library.
     Owner(Where),
     Administrator,
     /// A guest of a live collect link (the `fotela_guest` cookie), and no one else: what is

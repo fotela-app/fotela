@@ -13,6 +13,8 @@ const BEN: &str = "ben's long password";
 const CLEO: &str = "cleo's long password";
 const DAN: &str = "dan's long password";
 const EVE: &str = "eve's long password";
+const FRAN: &str = "fran's long password";
+const GUS: &str = "gus's long password";
 
 /// An id no asset has.
 const GHOST: &str = "01JDXK3M8Q4T7W2N5R9B6C0FHZ";
@@ -101,16 +103,37 @@ struct People {
     ben: Person,
     cleo: Person,
     dan: Person,
+    /// Owner of `family`, and a member.
+    fran: Person,
+    /// Reader of `family` only through a group.
+    gus: Person,
     anna: Person,
 }
 
 impl People {
     /// In the order the table is read: nobody first, the administrator last.
-    fn everyone(&self) -> [&Person; 6] {
-        [&self.nobody, &self.eve, &self.ben, &self.cleo, &self.dan, &self.anna]
+    fn everyone(&self) -> [&Person; 8] {
+        [
+            &self.nobody,
+            &self.eve,
+            &self.ben,
+            &self.cleo,
+            &self.dan,
+            &self.fran,
+            &self.gus,
+            &self.anna,
+        ]
     }
     fn logged_in_again(&mut self, server: &Server) {
-        for person in [&mut self.eve, &mut self.ben, &mut self.cleo, &mut self.dan, &mut self.anna] {
+        for person in [
+            &mut self.eve,
+            &mut self.ben,
+            &mut self.cleo,
+            &mut self.dan,
+            &mut self.fran,
+            &mut self.gus,
+            &mut self.anna,
+        ] {
             person.cookie = server.login(person.login, person.password);
         }
     }
@@ -133,7 +156,8 @@ fn text(reply: &Reply) -> String {
 }
 
 /// Set up administrator `anna`; create `ben` (reader on `family`), `cleo` (writer on `family`),
-/// `dan` (owner on `trips` only) and `eve` (no grant); every one of them logged in.
+/// `dan` (owner on `trips` only), `eve` (no grant), `fran` (owner on `family`) and `gus` (reader on
+/// `family` only through the group `kin`); every one of them logged in.
 fn people(server: &Server) -> People {
     let anna = server.setup("anna", "Anna", ANNA);
     let listed = server.request("/api/v1/accounts", &with(&anna)).json();
@@ -163,6 +187,21 @@ fn people(server: &Server) -> People {
     let cleo = make("cleo", CLEO, json!([{ "library": "family", "level": "writer" }]));
     let dan = make("dan", DAN, json!([{ "library": "trips", "level": "owner" }]));
     let eve = make("eve", EVE, json!([]));
+    let fran = make("fran", FRAN, json!([{ "library": "family", "level": "owner" }]));
+    let gus = make("gus", GUS, json!([]));
+    let group = server.post(
+        "/api/admin/groups",
+        &json!({ "name": "kin", "members": [gus.id] }).to_string(),
+        &with(&anna),
+    );
+    assert_eq!(group.status, 200, "making the group: {}", text(&group));
+    let group_id = group.json()["group"]["group_id"].as_str().unwrap().to_owned();
+    let given = server.post(
+        "/api/v1/libraries/family/access",
+        &json!({ "group_id": group_id, "level": "reader" }).to_string(),
+        &with(&anna),
+    );
+    assert_eq!(given.status, 200, "giving the group family: {}", text(&given));
     People {
         nobody: Person {
             login: "nobody",
@@ -174,6 +213,8 @@ fn people(server: &Server) -> People {
         ben,
         cleo,
         dan,
+        fran,
+        gus,
         anna: Person {
             login: "anna",
             password: ANNA,
@@ -376,6 +417,7 @@ fn walk(cli: &Cli, server: &Server, people: &People) -> Vec<Seen> {
             .replace("{edge}", "256")
             .replace("{account_id}", &people.ben.id)
             .replace("{link_id}", GHOST)
+            .replace("{group_id}", GHOST)
             .replace("{device_id}", GHOST)
             .replace("{id}", NO_UPLOAD)
             .replace("{section}", "account")
@@ -431,8 +473,12 @@ fn follows_the_table(seen: &[Seen], no_login: bool) {
             ("reader" | "reader or shown", "eve" | "dan") => status == 404,
             ("reader" | "reader or shown", _) => open,
             ("writer", "eve" | "dan") => status == 404,
-            ("writer", "ben") => status == 403,
+            ("writer", "ben" | "gus") => status == 403,
             ("writer", _) => open,
+            // An owner of the library alone: dan owns another, eve none, and the rest only read or write.
+            ("owner", "eve" | "dan") => status == 404,
+            ("owner", "ben" | "cleo" | "gus") => status == 403,
+            ("owner", _) => open,
             ("administrator", "anna") => !matches!(status, 401 | 403),
             ("administrator", _) => status == 403,
             (other, _) => panic!("{} needs {other:?}", s.route),
@@ -474,7 +520,7 @@ fn every_route_answers_each_kind_of_person_as_the_table_says() {
     follows_the_table(&seen, false);
     // The walk covered every route and every kind of person.
     let routes: std::collections::BTreeSet<&str> = seen.iter().map(|s| s.route.as_str()).collect();
-    assert_eq!(seen.len(), routes.len() * 6, "{routes:?}");
+    assert_eq!(seen.len(), routes.len() * 8, "{routes:?}");
 }
 
 #[test]
@@ -1466,7 +1512,7 @@ fn an_administrators_device_token_lists_changes_and_removes_accounts() {
     let (token, _) = server.device_login("anna", ANNA, "phone");
     let listed = by_token(&server, "GET", "/api/v1/accounts", "", &token);
     assert_eq!(listed.status, 200, "{}", text(&listed));
-    assert_eq!(listed.json()["accounts"].as_array().unwrap().len(), 5);
+    assert_eq!(listed.json()["accounts"].as_array().unwrap().len(), 7);
     let path = format!("/api/v1/accounts/{}", people.ben.id);
     let changed = by_token(&server, "POST", &path, &json!({ "name": "Ben B." }).to_string(), &token);
     assert_eq!(changed.status, 200, "{}", text(&changed));
@@ -1629,6 +1675,15 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /api/v1/libraries/{slug}/people reader from page body empty",
         "GET /api/v1/assets/{asset_id} reader or shown from page body empty",
         "GET /api/v1/shared session from page body empty",
+        "POST /api/v1/shared/seen session from page body json",
+        "GET /api/v1/groups session from page body empty",
+        "POST /api/admin/groups administrator from page body json",
+        "POST /api/admin/groups/{group_id} administrator from page body json",
+        "POST /api/admin/groups/{group_id}/remove administrator from page body json",
+        "GET /api/v1/libraries/{slug}/access owner from page body empty",
+        "POST /api/v1/libraries/{slug}/access owner from page body json",
+        "POST /api/v1/libraries/{slug}/leave reader from page body json",
+        "POST /api/v1/albums/{album_id}/leave reader or shown from page body json",
         "GET /api/v1/people session from page body empty",
         "GET /api/v1/albums/{album_id} reader or shown from page body empty",
         "GET /api/v1/albums/{album_id}/assets reader or shown from page body empty",
@@ -1731,6 +1786,8 @@ fn body_for(method: &str, pattern: &str, asset: &str) -> String {
         ("POST", "/api/libraries/{slug}/time-zone") => json!({ "zone": "Europe/Berlin" }).to_string(),
         ("POST", "/api/v1/accounts/{account_id}/remove") => json!({ "new_owners": 0 }).to_string(),
         ("POST", "/api/v1/accounts/{account_id}/reset") => json!({ "walk": 0 }).to_string(),
+        // Leaving would take the walker's own access away from the routes after it.
+        ("POST", "/api/v1/libraries/{slug}/leave" | "/api/v1/albums/{album_id}/leave") => json!({ "walk": 0 }).to_string(),
         _ => "{}".to_owned(),
     }
 }
@@ -1754,6 +1811,7 @@ fn route_paths(cli: &Cli, asset: &str, account_id: &str) -> Vec<(String, String,
                 .replace("{edge}", "256")
                 .replace("{account_id}", account_id)
                 .replace("{link_id}", GHOST)
+                .replace("{group_id}", GHOST)
                 .replace("{device_id}", GHOST)
                 .replace("{id}", NO_UPLOAD)
                 .replace("{section}", "account")

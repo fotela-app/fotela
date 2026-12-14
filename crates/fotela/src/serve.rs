@@ -25,6 +25,7 @@ use crate::invitations;
 use crate::listening::{Listeners, Listening, Reach, ReachCell, Sources};
 use crate::login::{self, Login};
 use crate::range::{self, Range};
+use crate::sharing;
 use crate::upload;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
@@ -708,6 +709,7 @@ fn parse_op(body: &[u8]) -> Result<(String, Op), String> {
         Ok(None) => Err(format!("unknown operation {name:?}")),
         Err(e) => Err(e.to_string()),
         Ok(Some(Op::AssetPurge { .. })) => Err("asset.purge is not accepted here; purge from the command line".into()),
+        Ok(Some(Op::AlbumLeave { .. })) => Err("album.leave is not accepted here; leave through the album's own route".into()),
         Ok(Some(Op::FacesEnable { .. } | Op::FacesModel { .. })) => Err(format!(
             "{name} is not accepted here; an administrator turns faces on and chooses the model"
         )),
@@ -715,10 +717,21 @@ fn parse_op(body: &[u8]) -> Result<(String, Op), String> {
     }
 }
 
+/// An album can be shown to a group only while the group exists.
+fn refuse_unknown_group(app: &App, op: &Op) -> Result<(), Failure> {
+    if let Op::AlbumGrantGroup { group_id, .. } | Op::AlbumRevokeGroup { group_id, .. } = op
+        && !app.auth.accounts().groups.iter().any(|g| g.group_id.as_str() == group_id)
+    {
+        return Err(Failure(StatusCode::BAD_REQUEST, "no such group".into()));
+    }
+    Ok(())
+}
+
 /// An album can be shown only to an account that exists and can be used (not disabled, ended or
 /// removed). Replay keeps any grant; this is the live path's check of its argument, not of who
 /// may send it.
 fn refuse_unknown_account(app: &App, op: &Op) -> Result<(), Failure> {
+    refuse_unknown_group(app, op)?;
     if let Op::AlbumGrant { account_id, .. } = op {
         let now = auth::now();
         let known = app
@@ -1202,7 +1215,7 @@ fn refuse_elsewhere(app: &Arc<App>, request: &Request) -> Option<Failure> {
 /// Every route, what it needs, and what answers it. The router is built from
 /// this list and nothing else, so no route can be served without an entry.
 fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
-    use Needs::{Administrator, Nothing, Reader, Session, Shown, Writer};
+    use Needs::{Administrator, Nothing, Owner, Reader, Session, Shown, Writer};
     use Where::{Album, Asset, Slug, Upload};
     let entry = |method, path, needs, handler| {
         (
@@ -1383,6 +1396,35 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         ),
         entry("GET", "/api/v1/assets/{asset_id}", Shown(Asset), get(interface::asset)),
         entry("GET", "/api/v1/shared", Session, get(interface::shared)),
+        entry("POST", "/api/v1/shared/seen", Session, post(sharing::seen)),
+        entry("GET", "/api/v1/groups", Session, get(sharing::groups)),
+        entry("POST", "/api/admin/groups", Administrator, post(sharing::group_create)),
+        entry(
+            "POST",
+            "/api/admin/groups/{group_id}",
+            Administrator,
+            post(sharing::group_change),
+        ),
+        entry(
+            "POST",
+            "/api/admin/groups/{group_id}/remove",
+            Administrator,
+            post(sharing::group_remove),
+        ),
+        entry("GET", "/api/v1/libraries/{slug}/access", Owner(Slug), get(sharing::access)),
+        entry("POST", "/api/v1/libraries/{slug}/access", Owner(Slug), post(sharing::share)),
+        entry(
+            "POST",
+            "/api/v1/libraries/{slug}/leave",
+            Reader(Slug),
+            post(sharing::leave_library),
+        ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/leave",
+            Shown(Album),
+            post(sharing::leave_album),
+        ),
         entry("GET", "/api/v1/people", Session, get(interface::people)),
         entry("GET", "/api/v1/albums/{album_id}", Shown(Album), get(interface::album)),
         entry(
@@ -2609,7 +2651,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 105 * 4 + 105 * 3);
+        assert_eq!(cases, 114 * 4 + 114 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2698,7 +2740,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (36, 2));
+        assert_eq!((changes, for_devices), (43, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2826,6 +2868,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 105);
+        assert_eq!(listed.len(), 114);
     }
 }
