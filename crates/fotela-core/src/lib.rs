@@ -18,6 +18,7 @@ mod detail;
 mod dirlock;
 mod env;
 pub mod faces;
+pub mod family;
 pub mod failpoint;
 mod import;
 mod instance;

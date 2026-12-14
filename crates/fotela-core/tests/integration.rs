@@ -18,6 +18,7 @@ mod external_verify;
 mod external_view;
 mod face_detection;
 mod faces;
+mod family;
 mod feed;
 mod follow;
 mod import;
