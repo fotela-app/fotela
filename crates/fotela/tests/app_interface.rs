@@ -946,7 +946,7 @@ fn version_1_answers_have_exactly_these_fields() {
              albums[].count: number; albums[].cover.duration_ms: number; \
              albums[].cover.favorite: bool; albums[].cover.id: string; albums[].cover.mime: string; \
              albums[].cover.name: string; albums[].cover.thumb: bool; albums[].cover.version: string; \
-             albums[].people: array; albums[].shared: bool; albums[].title: string"
+             albums[].groups: array; albums[].people: array; albums[].shared: bool; albums[].title: string"
                 .to_owned(),
         ),
         (
@@ -1052,7 +1052,7 @@ fn version_1_answers_have_exactly_these_fields() {
          cover.thumb: bool; cover.version: string";
     let member_album = format!(
         "album_id: string; changed.at: string; changed.by: string; count: number; {COVER}; cover.favorite: bool; \
-         people: array; people[].account_id: string; people[].name: string; shared: bool; title: string"
+         groups: array; people: array; people[].account_id: string; people[].name: string; shared: bool; title: string"
     );
     // Its cover's `favorite` is written, and false: the members' favourites are theirs.
     let shown_album = format!("album_id: string; count: number; {COVER}; cover.favorite: bool; title: string");
@@ -1070,7 +1070,8 @@ fn version_1_answers_have_exactly_these_fields() {
         (
             "the albums shown to an account",
             as_cleo("/api/v1/shared"),
-            in_a_list(&shown_album),
+            // Each album says whether it is new to the account; no library is shared with Cleo.
+            format!("{}; albums[].new: bool; libraries: array", in_a_list(&shown_album)),
         ),
         (
             "a page of an album as an account it is shown to sees it",
