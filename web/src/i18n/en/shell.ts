@@ -5,7 +5,7 @@ export const shell = {
   photosSection: "Photos", collections: "Collections", sharing: "Sharing",
   // The line at the foot of the sidebar, for administrators; "Backed up" is followed by a time such as "2 hours ago".
   thisServer: "This server", backedUp: "Backed up", backupIncomplete: "Last backup not complete", noBackupYet: "Not backed up yet", noBackup: "No backup set up",
-  changeLibrary: "Library: {name}. Change library",
+  changeLibrary: "Library: {name}. Change library", libraryMenu: "Library: {name}. Share or leave",
   settings: "Settings", yourAccount: "Your account", devices: "Devices", timeZones: "Time zones",
   administratorsOnly: "Administrators only", familyAndFriends: "Family & friends", backup: "Backup", logOut: "Log out",
   server: "Server", watchedFolders: "Watched folders", maintenance: "Maintenance",

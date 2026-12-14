@@ -203,8 +203,12 @@ describe("who is asked for what", () => {
   it("names the library above the photos, offering no choice for one library and the list of them for two", async () => {
     open("/photos/family", world());
     await screen.findByText(/timeline family/);
-    expect(within(screen.getByRole("main")).getByText("Name family")).toBeTruthy();
+    // One library: no choice of library, only what its owner can do with it.
     expect(screen.queryByRole("button", { name: /Change library/ })).toBeNull();
+    const one = await screen.findByRole("button", { name: "Library: Name family. Share or leave" });
+    const actions = document.getElementById(one.getAttribute("aria-controls")!)!;
+    expect(within(actions).queryAllByRole("link")).toEqual([]);
+    expect(within(actions).getByRole("button", { hidden: true, name: "Share this library" })).toBeTruthy();
     // The sidebar lists no libraries: the pill is where one is chosen.
     expect(screen.queryByRole("heading", { name: "Libraries" })).toBeNull();
     cleanup();
