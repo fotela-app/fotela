@@ -163,3 +163,37 @@ fn a_path_with_a_backslash_and_a_quote_comes_out_as_a_valid_rust_string() {
     assert!(source.contains(&format!("include_bytes!({written})")), "{source}");
     assert_eq!(source.matches(&written).count(), 2);
 }
+
+#[test]
+fn a_missing_guests_page_gives_its_own_stand_in_under_its_own_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = table::decide_as(&dir.path().join("none"), false, &table::GUEST).unwrap();
+    assert!(source.contains("pub const GUEST_BUILT: bool = false;"), "{source}");
+    assert!(source.contains("This fotela was built without its guest page."), "{source}");
+    assert!(
+        source.contains("pub static GUEST_ASSETS: &[(&str, &str, &[u8])] = &[];"),
+        "{source}"
+    );
+    assert!(!source.contains("pub const BUILT"), "{source}");
+}
+
+#[test]
+fn a_required_guests_page_that_is_missing_fails_naming_its_document() {
+    let dir = tempfile::tempdir().unwrap();
+    built(dir.path());
+    let message = table::decide_as(dir.path(), true, &table::GUEST).unwrap_err();
+    assert!(message.contains("guest.html"), "{message}");
+}
+
+#[test]
+fn a_guests_page_is_embedded_from_its_own_document_and_a_page_document_beside_it_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("guest.html"), "<html></html>").unwrap();
+    asset(dir.path(), "guest-12345678.js");
+    let source = table::decide_as(dir.path(), true, &table::GUEST).unwrap();
+    assert!(source.contains("pub const GUEST_BUILT: bool = true;"), "{source}");
+    assert!(source.contains("\"guest-12345678.js\""), "{source}");
+    built(dir.path());
+    let message = table::decide_as(dir.path(), false, &table::GUEST).err().unwrap();
+    assert!(message.contains("index.html"), "{message}");
+}

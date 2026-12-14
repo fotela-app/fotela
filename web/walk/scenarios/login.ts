@@ -2,7 +2,7 @@
 import { mkdtempSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { account as accountWords } from "../../src/i18n/en/account.ts";
-import { accounts as accountsWords } from "../../src/i18n/en/accounts.ts";
+import { family as familyWords } from "../../src/i18n/en/family.ts";
 import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
 import { login as words } from "../../src/i18n/en/login.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
@@ -261,26 +261,36 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             const designed = await byDesign(ctx);
             await quiet(page);
             // What Anna sees: every account, and both libraries.
-            await page.goto(`${server.url}/settings/accounts`);
-            await page.getByRole("heading", { name: accountsWords.title }).waitFor();
-            await page.getByRole("button", { name: say(accountsWords.editName, { name: "Ben" }) }).waitFor();
+            await page.goto(`${server.url}/family`);
+            await page.getByRole("heading", { name: familyWords.title }).waitFor();
+            await page.getByRole("link", { name: "Ben", exact: true }).waitFor();
             const cookie = (await page.context().cookies()).map((one) => `${one.name}=${one.value}`).join("; ");
             succeeded(await client(server.url, cookie).del("/api/v1/session"), "ending Anna's session from outside");
             await focusPage(page);
             await page.getByRole("button", { name: words.logIn }).waitFor();
             await logIn(page, "ben", PASSWORD);
             await waitForAccount(page, "Ben");
+            // Still at Family & friends, where the first person was: it now shows the second one's.
+            await page.getByText(familyWords.nobody).waitFor();
+            const nothingOfTheFirst = async () => {
+              const text = await page.evaluate(() => document.body.innerText + document.title + Array.from(document.querySelectorAll("[aria-label]")).map((one) => one.getAttribute("aria-label")).join(" "));
+              for (const secret of ["Anna", "anna", "trips"]) {
+                if (text.includes(secret)) throw new Error(`"${secret}" is on the page of the second person`);
+              }
+            };
+            await nothingOfTheFirst();
+            await page.goto(`${server.url}/`);
             await tiles(page).first().waitFor();
-            const text = await page.evaluate(() => document.body.innerText + document.title + Array.from(document.querySelectorAll("[aria-label]")).map((one) => one.getAttribute("aria-label")).join(" "));
-            for (const secret of ["Anna", "anna", "trips"]) {
-              if (text.includes(secret)) throw new Error(`"${secret}" is on the page of the second person`);
-            }
-            if ((await page.getByRole("heading", { name: accountsWords.title }).count()) !== 0) throw new Error("the second person is shown the accounts");
+            await nothingOfTheFirst();
+            if ((await page.getByRole("link", { name: "Anna", exact: true }).count()) !== 0) throw new Error("the second person is shown the accounts");
             page.expectClean([
               ...designed,
               ...LOGGED_OUT,
               { path: /^\/api\/v1\/accounts$/, status: 401 },
               { path: /^\/api\/v1\/accounts$/, status: 403 },
+              { path: /^\/api\/v1\/invitations$/, status: 401 },
+              { path: /^\/api\/v1\/family$/, status: 401 },
+              { path: /^\/api\/v1\/groups$/, status: 401 },
             ]);
           } finally {
             await server.stop();
@@ -341,10 +351,9 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             await page.goto(`${server.url}/`);
             await page.getByText(shellWords.loginOff).waitFor();
             await tiles(page).first().waitFor();
-            await page.getByRole("link", { name: shellWords.more }).click();
-            await page.getByRole("link", { name: shellWords.accounts }).click();
-            await page.getByRole("heading", { name: accountsWords.title }).waitFor();
-            await page.getByRole("button", { name: say(accountsWords.editName, { name: "Anna" }) }).waitFor();
+            await page.getByRole("link", { name: shellWords.familyAndFriends }).first().click();
+            await page.getByRole("heading", { name: familyWords.title }).waitFor();
+            await page.getByRole("link", { name: "Anna", exact: true }).waitFor();
             page.expectClean(await byDesign(ctx));
           } finally {
             await server.stop();

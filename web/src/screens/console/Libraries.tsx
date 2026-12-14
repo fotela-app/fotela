@@ -1,12 +1,13 @@
 // Settings → Libraries: every library with its counts, creating one, and scanning an external one.
 import { type FormEvent, useRef, useState } from "react";
-import { useBackup, useCreateLibrary, useJobs, useScan, useServerState } from "../../api/queries";
+import { useBackup, useCreateLibrary, useLibraries, useJobs, useScan, useServerState } from "../../api/queries";
 import type { Jobs, LibraryCounts, ScanFinding } from "../../api/shapes";
 import { formatBytes, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { Button, Dialog, Field, inputClass } from "../../ui";
+import { LibraryShareDialog } from "../../sharing/LibraryShareDialog";
 import { FacesSetting } from "./Faces";
 import { Busy, ConsolePage, JobEnded, JobRunning, LibraryName, NeedsLogin, OwnPassword, PathAndReason, useLoginOff, wrongPassword } from "./parts";
 
@@ -146,6 +147,9 @@ export function Libraries() {
   const scan = useScan();
   const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState("");
+  const known = useLibraries({ enabled: administrator }).data ?? [];
+  const [sharing, setSharing] = useState<string | null>(null);
+  const shared = known.find((one) => one.slug === sharing);
   return (
     <ConsolePage title={t("libraries.title")} lead={t("libraries.lead")} query={server}>
       {(state) => (
@@ -173,10 +177,18 @@ export function Libraries() {
                     <Scan library={library} jobs={jobs} scan={scan} />
                   </>
                 ) : null}
+                {known.some((one) => one.slug === library.slug) ? (
+                  <div>
+                    <Button aria-label={t("access.title", { library: library.name })} onClick={() => setSharing(library.slug)}>
+                      {t("access.shareButton")}
+                    </Button>
+                  </div>
+                ) : null}
                 <FacesSetting slug={library.slug} name={library.name} />
               </li>
             ))}
           </ul>
+          {shared !== undefined ? <LibraryShareDialog library={shared} onClose={() => setSharing(null)} /> : null}
           {creating ? <CreateDialog onClose={() => setCreating(false)} onCreated={setNotice} /> : null}
         </>
       )}

@@ -71,7 +71,7 @@ OpenSpec change `listen-and-device-tokens` (2026-11-28), plan §3.17. `serve` ca
 | `GET /api/v1/devices` | session | page | Its own devices: id, name, creation time, and the last-used time when there is one (left out otherwise). No hash |
 | `DELETE /api/v1/devices/{device_id}` | session | page | 204. Someone else's device, one that does not exist, and something that is not an id all give the same 404. An app deleting itself with its own token is a logout |
 
-- A token also satisfies the "session" level. An administrator has no route to see someone else's devices: resetting the password stops them all.
+- A token also satisfies the "session" level. An administrator lists another account's devices with `GET /api/v1/accounts/{account_id}/devices` and stops one with `POST /api/v1/accounts/{account_id}/devices/{device_id}/remove` (`devices.rs`; on the person's page in Family & friends); resetting the password stops them all.
 - `fotela device list [--login <login name>]`, `fotela device revoke <device_id>`, usable only while no server runs, both accept `--json`. There is no command to "create a token": a program such as the planned `fotela push` goes through that route.
 - Page (§32): a "Devices" page in the settings, from `/api/v1/devices`, with a row per device, each with a "Revoke"; React puts the name into the page as text. A 401 resets every query.
 

@@ -74,7 +74,8 @@ fn addresses(asset: &str) -> Vec<String> {
                 .replace("{asset_id}", id)
                 .replace("{section}", section)
                 .replace("{album_id}", album)
-                .replace("{person_id}", album);
+                .replace("{person_id}", album)
+                .replace("{account_id}", album);
             assert!(!path.contains('{'), "{pattern}: a placeholder is left");
             all.push(path);
         }
@@ -113,10 +114,11 @@ fn the_addresses_of_the_page_and_the_route_table_are_the_same() {
         .iter()
         .map(|r| (r["method"].as_str().unwrap(), r["path"].as_str().unwrap()))
         .filter(|(_, path)| {
-            // `/c/` is the guests' JSON routes, not the page's.
-            !["/api/", "/t/", "/o/", "/c/", "/assets/", "/favicon.ico"]
-                .iter()
-                .any(|p| path.starts_with(p))
+            // `/c` is the guests' page and `/c/` its files and routes, not the page's.
+            *path != "/c"
+                && !["/api/", "/t/", "/o/", "/c/", "/assets/", "/favicon.ico"]
+                    .iter()
+                    .any(|p| path.starts_with(p))
         })
         .map(|(method, path)| {
             assert_eq!(method, "GET", "{path}");
@@ -297,4 +299,55 @@ fn the_page_takes_no_change() {
         let reply = server.post(path, &json!({}).to_string(), &[]);
         assert_eq!(reply.status, 405, "{path}");
     }
+}
+
+/// The guests' page, or `None`, saying so, when this binary was built without it.
+fn guest_document(server: &Server) -> Option<String> {
+    let reply = server.get("/c");
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("cache-control"), Some("no-cache"));
+    let html = text(&reply);
+    if html.contains("<meta name=\"fotela-page\" content=\"not built\">") {
+        let promised = std::env::var("FOTELA_TEST_WEB").is_ok_and(|v| v == "works");
+        assert!(
+            !promised,
+            "FOTELA_TEST_WEB=works, and this binary was built without the guests' page"
+        );
+        assert!(html.contains("This fotela was built without its guest page."), "{html}");
+        eprintln!("NOT TESTED: this binary was built without the guests' page (web/dist/guest)");
+        return None;
+    }
+    assert!(html.contains("<meta name=\"fotela-page\" content=\"guest\""), "{html}");
+    Some(html)
+}
+
+#[test]
+fn the_guests_page_is_its_own_document_at_c_and_its_files_are_under_c_only() {
+    let cli = Cli::new();
+    let server = Server::start(&cli);
+    let Some(html) = guest_document(&server) else { return };
+    assert_ne!(Some(html.clone()), document(&server), "the guests' page is the page");
+    assert!(!html.contains("<style") && !html.contains(" style=\""), "{html}");
+    let named = assets(&html);
+    assert!(
+        named.iter().any(|a| a.ends_with(".js")) && named.iter().any(|a| a.ends_with(".css")),
+        "{named:?}"
+    );
+    for address in &named {
+        assert!(address.starts_with("/c/assets/"), "{address}");
+        let reply = server.get(address);
+        assert_eq!(reply.status, 200, "{address}");
+        assert_eq!(
+            reply.header("cache-control"),
+            Some("private, max-age=31536000, immutable"),
+            "{address}"
+        );
+        // Its script and style are its own, not the page's, nor served where the page's are (an
+        // icon both draw is the same file in both).
+        let file = address.trim_start_matches("/c/assets/");
+        if file.ends_with(".js") || file.ends_with(".css") {
+            assert_eq!(server.get(&format!("/assets/{file}")).status, 404, "{address}");
+        }
+    }
+    assert_eq!(server.get("/c/assets/nothing-12345678.js").status, 404);
 }

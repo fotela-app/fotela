@@ -128,7 +128,8 @@ describe("the server section", () => {
     expect(within(section).getByText("127.0.0.1:8470")).toBeTruthy();
     expect(within(section).getByText("http://nas.local:8470").getAttribute("translate")).toBe("no");
     expect(within(section).getAllByText("Saved on the server.")).toHaveLength(2);
-    expect(within(section).getByText("The built-in setting.")).toBeTruthy();
+    // The proxies and the address for guests (none) are both the built-in setting.
+    expect(within(section).getAllByText("The built-in setting.")).toHaveLength(2);
   });
 
   it("is read-only and names the flag when the server was started with one", async () => {

@@ -1,6 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useLibraries } from "../api/queries";
+import { LeaveDialog } from "../sharing/LeaveDialog";
+import { LibraryShareDialog } from "../sharing/LibraryShareDialog";
 import type { Library } from "../api/shapes";
 import { t } from "../i18n";
 import { CheckIcon, ChevronDownIcon, PhotosIcon } from "../ui";
@@ -72,6 +74,7 @@ export function LibraryPill({ slug, short = false }: { slug: string; short?: boo
   const libraries = useLibraries().data ?? [];
   const current = libraries.find((library) => library.slug === slug);
   const [open, setOpen] = useState(false);
+  const [dialog, setDialog] = useState<"share" | "leave" | null>(null);
   const list = useId();
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -104,7 +107,11 @@ export function LibraryPill({ slug, short = false }: { slug: string; short?: boo
       {current.name}
     </span>
   );
-  if (libraries.length < 2) {
+  // An administrator's level is `owner` in every library, so the level alone says who may share and who may only leave.
+  const action = current.level === "owner" ? "share" : current.level === "reader" || current.level === "writer" ? "leave" : null;
+  // With one library the button offers only what can be done with it, not a choice of library.
+  const label = libraries.length < 2 ? t("shell.libraryMenu", { name: current.name }) : t("shell.changeLibrary", { name: current.name });
+  if (libraries.length < 2 && action === null) {
     return (
       <p className={`m-0 min-w-0 items-center gap-2.25 px-1 font-semibold [&>svg]:text-muted ${short ? "hidden wide:flex" : "flex"}`}>
         <PhotosIcon size={18} />
@@ -117,8 +124,8 @@ export function LibraryPill({ slug, short = false }: { slug: string; short?: boo
       <button
         ref={button}
         type="button"
-        aria-label={t("shell.changeLibrary", { name: current.name })}
-        title={t("shell.changeLibrary", { name: current.name })}
+        aria-label={label}
+        title={label}
         aria-expanded={open}
         aria-controls={list}
         onClick={() => setOpen((was) => !was)}
@@ -134,8 +141,24 @@ export function LibraryPill({ slug, short = false }: { slug: string; short?: boo
         hidden={!open}
         className="absolute top-full left-0 mt-1.5 w-max max-w-[min(20rem,calc(100vw-2rem))] min-w-56 rounded-xl border border-line bg-surface p-1.5 shadow-panel"
       >
-        <LibraryList libraries={libraries} current={current} onPick={() => setOpen(false)} />
+        {libraries.length >= 2 ? <LibraryList libraries={libraries} current={current} onPick={() => setOpen(false)} /> : null}
+        {action !== null ? (
+          <div className={libraries.length >= 2 ? "mt-1.5 border-t border-line pt-1.5" : ""}>
+            <button
+              type="button"
+              className={`${row} w-full text-left`}
+              onClick={() => {
+                setOpen(false);
+                setDialog(action);
+              }}
+            >
+              {action === "share" ? t("shell.shareLibrary") : t("shell.leaveLibrary")}
+            </button>
+          </div>
+        ) : null}
       </div>
+      {dialog === "share" ? <LibraryShareDialog library={current} onClose={() => setDialog(null)} /> : null}
+      {dialog === "leave" ? <LeaveDialog kind="library" slug={current.slug} name={current.name} onClose={() => setDialog(null)} /> : null}
     </div>
   );
 }

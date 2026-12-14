@@ -13,14 +13,18 @@ import { useEffect, useRef } from "react";
 import { opId } from "./opId.ts";
 import { ApiError, getJson, onLoggedOut, sendJson } from "./client.ts";
 import {
+  access,
   albums,
   people,
   asset,
   backup,
   begun,
+  collectAnswer,
   createdLibrary,
   jobs,
   moved,
+  movedAssets,
+  oneGroup,
   serverState,
   folderChosen,
   folderListing,
@@ -30,14 +34,23 @@ import {
   ids,
   conversion,
   devices,
+  family,
   faceQueue,
   facesState,
   namedPeople,
   flagged,
+  groups,
+  invitations,
+  joinLook,
   libraries,
   managedAccounts,
+  madeInvitation,
   months,
   oneAccount,
+  oneCollectLink,
+  oneInvitation,
+  oneMember,
+  resetLink,
   session,
   sharedAlbum,
   shownAlbums,
@@ -45,7 +58,10 @@ import {
   tags,
   timelinePage,
   trashPage,
+  waiting,
+  withdrawnInvitation,
   zoneNames,
+  type CollectAnswer,
 } from "./shapes.ts";
 import type { Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
 
@@ -262,7 +278,93 @@ export function useShared({ enabled = true }: Options = {}) {
     queryKey: ["shared"],
     enabled,
     queryFn: () => getJson("/api/v1/shared", shownAlbums),
-    select: (answer) => answer.albums,
+  });
+}
+
+/** Says the account has looked at what is shared with it: nothing is new after. */
+export function useSharedSeen() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => sendJson("POST", "/api/v1/shared/seen", {}, null),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["shared"] }),
+  });
+}
+
+/** Who has the library by a grant of their own. */
+export function useLibraryAccess(slug: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["access", slug],
+    enabled,
+    queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/access`, access),
+  });
+}
+
+export function useChangeLibraryAccess(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (change: { account_id: string; level: string | null } | { group_id: string; level: string | null }) =>
+      sendJson("POST", `/api/v1/libraries/${enc(slug)}/access`, change, access),
+    onSuccess: (answer) => {
+      client.setQueryData(["access", slug], answer);
+      return client.invalidateQueries({ queryKey: ["shared"] });
+    },
+  });
+}
+
+export function useLeaveLibrary() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (slug: string) => sendJson("POST", `/api/v1/libraries/${enc(slug)}/leave`, {}, null),
+    onSuccess: () =>
+      Promise.all([client.invalidateQueries({ queryKey: ["libraries"] }), client.invalidateQueries({ queryKey: ["shared"] })]),
+  });
+}
+
+export function useLeaveAlbum() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (albumId: string) => sendJson("POST", `/api/v1/albums/${enc(albumId)}/leave`, {}, null),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["shared"] }),
+  });
+}
+
+export function useMakeGroup() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, members }: { name: string; members: string[] }) =>
+      sendJson("POST", "/api/admin/groups", { name, members }, oneGroup),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["groups"] }),
+  });
+}
+
+export function useChangeGroup() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, name, members }: { id: string; name?: string; members?: string[] }) =>
+      sendJson("POST", `/api/admin/groups/${enc(id)}`, {
+        ...(name === undefined ? {} : { name }),
+        ...(members === undefined ? {} : { members }),
+      }, oneGroup),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["groups"] }),
+        client.invalidateQueries({ queryKey: ["access"] }),
+        client.invalidateQueries({ queryKey: ["albums"] }),
+      ]),
+  });
+}
+
+export function useRemoveGroup() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => sendJson("POST", `/api/admin/groups/${enc(id)}/remove`, {}, null),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["groups"] }),
+        client.invalidateQueries({ queryKey: ["access"] }),
+        client.invalidateQueries({ queryKey: ["albums"] }),
+        client.invalidateQueries({ queryKey: ["invitations"] }),
+      ]),
   });
 }
 
@@ -329,6 +431,52 @@ export function useAccounts({ enabled = true }: Options = {}) {
     enabled,
     queryFn: () => getJson("/api/v1/accounts", managedAccounts),
     select: (answer) => answer.accounts,
+  });
+}
+
+export function useInvitations({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["invitations"],
+    enabled,
+    queryFn: () => getJson("/api/v1/invitations", invitations),
+    select: (answer) => answer.invitations,
+  });
+}
+
+/** Not kept: the answer holds the token, which leaves the cache as soon as no panel shows it. */
+export function useInvitation(linkId: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["invitation", linkId],
+    enabled,
+    gcTime: 0,
+    staleTime: 0,
+    queryFn: () => getJson(`/api/v1/invitations/${enc(linkId)}`, oneInvitation),
+  });
+}
+
+export function useFamily({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["family"],
+    enabled,
+    queryFn: () => getJson("/api/v1/family", family),
+  });
+}
+
+export function useGroups({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["groups"],
+    enabled,
+    queryFn: () => getJson("/api/v1/groups", groups),
+    select: (answer) => answer.groups,
+  });
+}
+
+export function useAccountDevices(accountId: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["account-devices", accountId],
+    enabled,
+    queryFn: () => getJson(`/api/v1/accounts/${enc(accountId)}/devices`, devices),
+    select: (answer) => answer.devices,
   });
 }
 
@@ -597,16 +745,6 @@ export function useRevokeDevice() {
   });
 }
 
-export function useAddAccount() {
-  const client = useQueryClient();
-  return useMutation({
-    gcTime: 0,
-    mutationFn: (body: { login: string; name: string; role: string; password: string }) =>
-      sendJson("POST", "/api/v1/accounts", body, oneAccount),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["accounts"] }),
-  });
-}
-
 export function useStartBackup() {
   const client = useQueryClient();
   return useMutation({
@@ -688,7 +826,7 @@ export function useChangeWatch() {
   });
 }
 
-export type Listening = { listen: string; origins: string[]; trust_proxy: string[]; password: string };
+export type Listening = { listen: string; origins: string[]; trust_proxy: string[]; password: string; share_listen?: string | null; share_origins?: string[] };
 
 /** Where the server listens. Nothing is read again after it: the page leaves for the origin answered. */
 export function useChangeListening() {
@@ -714,6 +852,7 @@ export type AccountChange = {
   disabled?: boolean;
   password?: string;
   grants?: { library: string; level: string }[];
+  ends?: string | null;
 };
 
 export function useChangeAccount() {
@@ -722,7 +861,121 @@ export function useChangeAccount() {
     gcTime: 0,
     mutationFn: ({ id, ...fields }: { id: string } & AccountChange) =>
       sendJson("POST", `/api/v1/accounts/${enc(id)}`, fields, oneAccount),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["accounts"] }),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["accounts"] }),
+        client.invalidateQueries({ queryKey: ["family"] }),
+        client.invalidateQueries({ queryKey: ["libraries"] }),
+      ]),
+  });
+}
+
+export function useRemoveAccount() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, new_owners }: { id: string; new_owners?: { library: string; account_id: string }[] }) =>
+      sendJson("POST", `/api/v1/accounts/${enc(id)}/remove`, new_owners ? { new_owners } : {}, oneAccount),
+    onSuccess: (_answer, { id }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["accounts"] }),
+        client.invalidateQueries({ queryKey: ["libraries"] }),
+        client.invalidateQueries({ queryKey: ["family"] }),
+        client.invalidateQueries({ queryKey: ["account-devices", id] }),
+      ]),
+  });
+}
+
+export type InvitationRequest = {
+  name: string;
+  role: string;
+  grants?: { library: string; level: string }[];
+  groups?: string[];
+  own_library?: boolean;
+  ends?: string;
+  account_ends?: string;
+  relation?: { kind: string; of: string };
+};
+
+/** The answer holds the token, shown once. */
+export function useMakeInvitation() {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: InvitationRequest) => sendJson("POST", "/api/v1/invitations", body, madeInvitation),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["invitations"] }),
+  });
+}
+
+export function useWithdrawInvitation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (linkId: string) => sendJson("POST", `/api/v1/invitations/${enc(linkId)}/remove`, {}, withdrawnInvitation),
+    onSuccess: (_answer, linkId) => {
+      client.removeQueries({ queryKey: ["invitation", linkId] });
+      return client.invalidateQueries({ queryKey: ["invitations"] });
+    },
+  });
+}
+
+/** The answer holds the token, shown once. */
+export function useMakeResetLink() {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (accountId: string) => sendJson("POST", `/api/v1/accounts/${enc(accountId)}/reset`, {}, resetLink),
+  });
+}
+
+export function useRevokeAccountDevice(accountId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (deviceId: string) =>
+      sendJson("POST", `/api/v1/accounts/${enc(accountId)}/devices/${enc(deviceId)}/remove`, {}, null),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["account-devices", accountId] }),
+  });
+}
+
+export function useOwnName() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => sendJson("POST", "/api/v1/account/name", { name }, oneAccount),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["session"] }),
+        client.invalidateQueries({ queryKey: ["accounts"] }),
+        client.invalidateQueries({ queryKey: ["family"] }),
+      ]),
+  });
+}
+
+export function useLookUpInvitation() {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (token: string) => sendJson("POST", "/api/join/look", { token }, joinLook),
+  });
+}
+
+/** The answer (201) has opened a session, as a login does. */
+export function useJoin() {
+  const startOver = useStartOver();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: { token: string; login: string; name: string; password: string }) =>
+      sendJson("POST", "/api/join", body, null),
+    onSuccess: startOver,
+  });
+}
+
+export function useLookUpReset() {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (token: string) => sendJson("POST", "/api/reset/look", { token }, null),
+  });
+}
+
+export function useReset() {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: { token: string; password: string }) => sendJson("POST", "/api/reset", body, null),
   });
 }
 
@@ -846,4 +1099,164 @@ export function useOp(slug: string) {
       return refreshAfterChange(client, slug);
     },
   });
+}
+
+/** The address of a member's picture; `version` changes it when the picture may have changed (the server ignores it). */
+export function memberPicture(memberId: string, size = 160, version?: number): string {
+  return `/api/v1/members/${enc(memberId)}/picture?size=${size}${version === undefined ? "" : `&v=${version}`}`;
+}
+
+/** `POST /api/v1/family/members`: a member without an account. */
+export function useMakeMember() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { name: string; gender?: "female" | "male" }) => sendJson("POST", "/api/v1/family/members", body, oneMember),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["family"] }),
+  });
+}
+
+/** `POST /api/v1/family/members/{id}` with only the fields given; a name, a picture or who may rename shows in people and the top bar too. */
+export function useChangeMember() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      ...fields
+    }: {
+      id: string;
+      name?: string;
+      gender?: "female" | "male" | null;
+      memorial?: boolean;
+      rename_self?: boolean;
+      picture?: { library_id: string; asset_id: string; box: number[] } | null;
+    }) => sendJson("POST", `/api/v1/family/members/${enc(id)}`, fields, oneMember),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["family"] }),
+        client.invalidateQueries({ queryKey: ["faces"] }),
+        client.invalidateQueries({ queryKey: ["session"] }),
+      ]),
+  });
+}
+
+/** `POST /api/v1/family/members/{id}/remove`: the member and their facts; persons linked to them stay, unlinked. */
+export function useRemoveMember() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => sendJson("POST", `/api/v1/family/members/${enc(id)}/remove`, {}, null),
+    onSuccess: () => Promise.all([client.invalidateQueries({ queryKey: ["family"] }), client.invalidateQueries({ queryKey: ["faces"] })]),
+  });
+}
+
+/** `POST /api/v1/family/relations`: say a fact, or take it back with `remove`; either end may be `"me"`. The answer is the family. */
+export function useRelate() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ kind, a, b, remove }: { kind: "parent" | "partner" | "sibling" | "friend" | "relative"; a: string; b: string; remove?: boolean }) =>
+      sendJson("POST", "/api/v1/family/relations", remove === true ? { kind, a, b, remove: true } : { kind, a, b }, family),
+    onSuccess: (answer) => {
+      client.setQueryData(["family"], answer);
+      return Promise.all([client.invalidateQueries({ queryKey: ["faces"] }), client.invalidateQueries({ queryKey: ["accounts"] })]);
+    },
+  });
+}
+
+/** `POST /api/v1/family/me`: the account's own member, made when it has none. The answer is the family, with `me`. */
+export function useOwnMember() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => sendJson("POST", "/api/v1/family/me", {}, family),
+    onSuccess: (answer) => {
+      client.setQueryData(["family"], answer);
+    },
+  });
+}
+
+/** Not kept: the answer holds the token, which leaves the cache as soon as no panel shows it. A 404 (no link) answers null. */
+export function useCollect(albumId: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["collect", albumId],
+    enabled,
+    gcTime: 0,
+    staleTime: 0,
+    queryFn: async () => {
+      try {
+        return await getJson(`/api/v1/albums/${enc(albumId)}/collect`, collectAnswer);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return null;
+        throw error;
+      }
+    },
+  });
+}
+
+/** Makes the album's collect link; the answer holds the token and goes into the cache. */
+export function useMakeCollect(albumId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: { ends?: string | null; review?: boolean; guests_see?: boolean }) =>
+      sendJson("POST", `/api/v1/albums/${enc(albumId)}/collect`, body, collectAnswer),
+    onSuccess: (answer) => {
+      client.setQueryData(["collect", albumId], answer);
+      return client.invalidateQueries({ queryKey: ["collect", albumId] });
+    },
+  });
+}
+
+/** Changes the link; the cached link is replaced and the token and share origin stay. */
+export function useChangeCollect(albumId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ linkId, ...fields }: { linkId: string; ends?: string | null; on?: boolean; review?: boolean; guests_see?: boolean }) =>
+      sendJson("POST", `/api/v1/albums/${enc(albumId)}/collect/${enc(linkId)}`, fields, oneCollectLink),
+    onSuccess: (answer) => {
+      client.setQueryData<CollectAnswer | null>(["collect", albumId], (old) => (old && answer ? { ...old, link: answer.link } : old));
+    },
+  });
+}
+
+/** Removes the link; the cache then says there is none. */
+export function useRemoveCollect(albumId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (linkId: string) => sendJson("POST", `/api/v1/albums/${enc(albumId)}/collect/${enc(linkId)}/remove`, {}, null),
+    onSuccess: () => {
+      client.setQueryData(["collect", albumId], null);
+    },
+  });
+}
+
+/** The files guests added that wait for a writer, oldest first. */
+export function useWaiting(albumId: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["waiting", albumId],
+    enabled,
+    queryFn: () => getJson(`/api/v1/albums/${enc(albumId)}/waiting`, waiting),
+  });
+}
+
+function useMoveWaiting(slug: string, albumId: string, route: "let-in" | "leave-out") {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) => sendJson("POST", `/api/v1/albums/${enc(albumId)}/waiting/${route}`, { assets: ids }, movedAssets),
+    onSuccess: async () => {
+      await Promise.all([client.invalidateQueries({ queryKey: ["waiting", albumId] }), refreshAfterChange(client, slug)]);
+    },
+  });
+}
+
+/** Lets waiting files into the album. */
+export function useLetIn(slug: string, albumId: string) {
+  return useMoveWaiting(slug, albumId, "let-in");
+}
+
+/** Leaves waiting files out of the album. */
+export function useLeaveOut(slug: string, albumId: string) {
+  return useMoveWaiting(slug, albumId, "leave-out");
+}
+
+/** The address a guest opens: the token only in the fragment, on the share origin when there is one. */
+export function collectAddress(answer: { token: string; share_origin?: string }): string {
+  return `${answer.share_origin ?? window.location.origin}/c#${answer.token}`;
 }

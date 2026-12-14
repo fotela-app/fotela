@@ -1,13 +1,13 @@
 export const shell = {
   photos: "Photos", favourites: "Favourites", albums: "Albums", tags: "Tags", noDate: "No date", trash: "Trash", more: "More", shared: "Shared with me", libraries: "Libraries", showing: "Showing",
-  library: "Library", sharedAlbums: "Shared albums",
+  library: "Library", sharedNew: "Something new", shareLibrary: "Share this library", leaveLibrary: "Leave this library",
   // The sidebar's sections.
   photosSection: "Photos", collections: "Collections", sharing: "Sharing",
   // The line at the foot of the sidebar, for administrators; "Backed up" is followed by a time such as "2 hours ago".
   thisServer: "This server", backedUp: "Backed up", backupIncomplete: "Last backup not complete", noBackupYet: "Not backed up yet", noBackup: "No backup set up",
-  changeLibrary: "Library: {name}. Change library",
+  changeLibrary: "Library: {name}. Change library", libraryMenu: "Library: {name}. Share or leave",
   settings: "Settings", yourAccount: "Your account", devices: "Devices", timeZones: "Time zones",
-  administratorsOnly: "Administrators only", accounts: "Accounts", backup: "Backup", logOut: "Log out",
+  administratorsOnly: "Administrators only", familyAndFriends: "Family & friends", backup: "Backup", logOut: "Log out",
   server: "Server", watchedFolders: "Watched folders", maintenance: "Maintenance",
   loggedInAs: "Logged in as {name}", accountOf: "Account: {name}", setUp: "Set up accounts", loginOff: "Login is off",
   unreachableMore: "You can look at photos that are already loaded.",

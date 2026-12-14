@@ -7,6 +7,8 @@ export class ApiError extends Error {
   status: number;
   retryAfter: number | null;
   loggedOut: boolean;
+  /** The answer's `code` (docs/reference/app-contract.md), when it had one. */
+  code: string | null = null;
 
   constructor(
     message: string,
@@ -88,10 +90,13 @@ async function request(method: string, path: string, init: RequestInit): Promise
   if (response.ok) return response;
   const loggedOut = response.status === 401 && !(method === "POST" && path === "/api/v1/session");
   let message = `${response.status} ${response.statusText}`;
+  let code: string | null = null;
   try {
     const body: unknown = await response.json();
     const sentence = (body as { error?: unknown } | null)?.error;
     if (typeof sentence === "string" && sentence !== "") message = sentence;
+    const said = (body as { code?: unknown } | null)?.code;
+    if (typeof said === "string" && said !== "") code = said;
   } catch {
     // not JSON
   }
@@ -103,6 +108,7 @@ async function request(method: string, path: string, init: RequestInit): Promise
     Number.isFinite(seconds) ? seconds : null,
     loggedOut,
   );
+  error.code = code;
   if (loggedOut) for (const listener of loggedOutListeners) listener();
   throw error;
 }

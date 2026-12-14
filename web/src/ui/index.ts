@@ -28,6 +28,7 @@ export {
   NextIcon,
   NoDateIcon,
   PeopleIcon,
+  FamilyIcon,
   PhotosIcon,
   PlayIcon,
   SharedIcon,

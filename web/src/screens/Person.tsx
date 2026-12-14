@@ -1,9 +1,10 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useCallback, useState } from "react";
-import { useFaces, useOp, usePersons } from "../api/queries";
+import { Fragment, type ReactNode, useCallback, useState } from "react";
+import { useFaces, useFamily, useOp, usePersons } from "../api/queries";
 import type { NamedPerson } from "../api/shapes";
 import { checkName } from "../faces/answers";
 import { FaceCrop } from "../faces/FaceCrop";
+import { LinkMember } from "../faces/LinkMember";
 import { PersonPicker } from "../faces/PersonPicker";
 import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
@@ -11,6 +12,7 @@ import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
 import { BackIcon, Button, Dialog, NextIcon } from "../ui";
 import { TitleDialog } from "./Albums";
 import { Grid } from "./collection/Grid";
+import { relationWord } from "./family/relation";
 import { facesHidden } from "./People";
 
 /** A person's name as typed, or why it cannot be one. */
@@ -119,6 +121,60 @@ function RemovePerson({ slug, person, onLeaving, onClose }: { slug: string; pers
   );
 }
 
+/** Who the person is in Family & friends, and for a writer the way to say it again. */
+function MemberLine({ slug, person, writer }: { slug: string; person: NamedPerson; writer: boolean }) {
+  const family = useFamily();
+  const op = useOp(slug);
+  const [linking, setLinking] = useState(false);
+  const member = person.member;
+  if (member === undefined) {
+    if (!writer) return null;
+    return (
+      <div className="flex min-w-0 flex-col items-start gap-2">
+        <p className="m-0 break-words text-muted">{t("faces.notLinked")}</p>
+        <Button onClick={() => setLinking(true)}>{t("faces.linkTo")}</Button>
+        {linking ? <LinkMember slug={slug} person={person} onClose={() => setLinking(false)} /> : null}
+      </div>
+    );
+  }
+  const memorial = family.data?.members.find((one) => one.member_id === member.member_id)?.memorial === true;
+  const word = relationWord(member.relation, member.gender);
+  // An account's name is in "{name}'s account"; a member without one is named when the person in photos is called otherwise.
+  const parts: ReactNode[] = [
+    member.has_account ? t("faces.account", { name: member.name }) : null,
+    !member.has_account && member.name !== person.name ? (
+      <span key="name" translate="no">
+        {member.name}
+      </span>
+    ) : null,
+    member.has_account ? null : t("faces.noAccount"),
+    word,
+    memorial ? t("faces.inMemory") : null,
+  ].filter((part) => part !== null);
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-2">
+      <p className="m-0 break-words text-muted">
+        {parts.map((part, index) => (
+          <Fragment key={index}>
+            {index > 0 ? t("family.dot") : null}
+            {part}
+          </Fragment>
+        ))}
+      </p>
+      {writer ? (
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => setLinking(true)}>{t("faces.change")}</Button>
+          <Button disabled={op.isPending} onClick={() => op.mutate({ op: "person.unlink", args: { person_id: person.person_id } })}>
+            {t("faces.unlink")}
+          </Button>
+        </div>
+      ) : null}
+      <ErrorText error={op.error} />
+      {linking ? <LinkMember slug={slug} person={person} onClose={() => setLinking(false)} /> : null}
+    </div>
+  );
+}
+
 /** One person: their face, name and count, rename, merge and remove for a writer, and their photos in a grid that can be selected in. */
 export function Person({ slug, personId, writer }: { slug: string; personId: string; writer: boolean }) {
   const faces = useFaces(slug);
@@ -158,6 +214,7 @@ export function Person({ slug, personId, writer }: { slug: string; personId: str
           </p>
         </div>
       </div>
+      <MemberLine slug={slug} person={person} writer={writer} />
       {writer ? (
         <div className="flex flex-wrap gap-2 pt-1">
           <Button onClick={() => setDialog("rename")}>{t("faces.rename")}</Button>

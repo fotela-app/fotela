@@ -31,23 +31,10 @@ pub(crate) async fn session(State(app): State<Arc<App>>, identity: Option<Extens
 
 /// `GET /api/v1/devices`: the devices of the person who asks, never their hashes.
 pub(crate) async fn devices(State(app): State<Arc<App>>, Extension(identity): Extension<Identity>) -> Response {
-    let mut devices = Vec::new();
-    if let Identity::Account(account) = identity {
-        for d in &app.auth.accounts().devices {
-            if d.account_id != account.account_id {
-                continue;
-            }
-            let mut device = serde_json::json!({
-                "device_id": d.device_id.to_string(),
-                "name": d.name,
-                "created": d.created.to_string(),
-            });
-            if let Some(at) = app.auth.last_used(&d.device_id) {
-                device["last_used"] = at.to_string().into();
-            }
-            devices.push(device);
-        }
-    }
+    let devices = match identity {
+        Identity::Account(account) => crate::devices::device_views(&app, &account.account_id),
+        _ => Vec::new(),
+    };
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({ "devices": devices })),

@@ -41,6 +41,8 @@ type World = {
   flagged: unknown;
   libraryStatus: number;
   shared: unknown[];
+  /** The libraries shared with the account, in `GET /api/v1/shared`. */
+  sharedLibraries?: unknown[];
   /** `GET …/faces`; none is a 404, faces off. */
   faces?: unknown;
   /** `GET /api/backup`; none is a 404. */
@@ -68,7 +70,7 @@ function open(path: string, w: World) {
       if (url === "/api/v1/session") return json(w.session);
       if (url === "/api/v1/libraries") return w.libraryStatus === 200 ? json({ libraries: w.libraries }) : json({ error: "no" }, w.libraryStatus);
       if (url.endsWith("/time-zone")) return json(w.flagged);
-      if (url === "/api/v1/shared") return json({ albums: w.shared });
+      if (url === "/api/v1/shared") return json({ albums: w.shared, libraries: w.sharedLibraries ?? [] });
       if (url.endsWith("/faces") && w.faces !== undefined) return json(w.faces);
       if (url === "/api/backup" && w.backup !== undefined) return json(w.backup);
       return json({ error: "unknown" }, 404);
@@ -124,36 +126,36 @@ describe("who is asked for what", () => {
     expect(screen.getByRole("link", { name: "Set up accounts" }).getAttribute("href")).toBe("/welcome");
   });
 
-  it("says that login is off and offers Accounts when there is no login", async () => {
+  it("says that login is off and offers the console's sections when there is no login", async () => {
     open("/more", world({ session: { setup: false, no_login: true } }));
     await screen.findByText("Login is off");
-    expect(screen.getByRole("link", { name: "Accounts" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Server" })).toBeTruthy();
   });
 
-  it("does not offer Accounts to a member, and offers it to an administrator", async () => {
+  it("does not offer the Server section to a member, and offers it to an administrator", async () => {
     open("/more", world());
     await screen.findByRole("link", { name: "Your account" });
-    expect(screen.queryByRole("link", { name: "Accounts" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Server" })).toBeNull();
     expect(screen.getByRole("link", { name: "Devices" })).toBeTruthy();
     cleanup();
     open("/more", world({ session: { setup: false, no_login: false, account: admin } }));
-    expect(await screen.findByRole("link", { name: "Accounts" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "Server" })).toBeTruthy();
   });
 
-  it("offers Backup after Accounts to an administrator and not to a member", async () => {
+  it("offers Backup after Watched folders to an administrator and not to a member", async () => {
     open("/more", world());
     await screen.findByRole("link", { name: "Your account" });
     expect(screen.queryByRole("link", { name: "Backup" })).toBeNull();
     cleanup();
     open("/more", world({ session: { setup: false, no_login: false, account: admin } }));
-    const accounts = await screen.findByRole("link", { name: "Accounts" });
+    const accounts = await screen.findByRole("link", { name: "Watched folders" });
     const backup = screen.getByRole("link", { name: "Backup" });
     expect(backup.getAttribute("href")).toContain("/settings/backup");
     expect(accounts.compareDocumentPosition(backup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("offers the console's sections to an administrator, under the administrators' heading, and none to a member", async () => {
-    const names = ["Server", "Libraries", "Watched folders", "Accounts", "Backup", "Maintenance"];
+    const names = ["Server", "Libraries", "Watched folders", "Backup", "Maintenance"];
     open("/more", world());
     await screen.findByRole("link", { name: "Your account" });
     for (const name of names) expect(screen.queryByRole("link", { name })).toBeNull();
@@ -201,8 +203,12 @@ describe("who is asked for what", () => {
   it("names the library above the photos, offering no choice for one library and the list of them for two", async () => {
     open("/photos/family", world());
     await screen.findByText(/timeline family/);
-    expect(within(screen.getByRole("main")).getByText("Name family")).toBeTruthy();
+    // One library: no choice of library, only what its owner can do with it.
     expect(screen.queryByRole("button", { name: /Change library/ })).toBeNull();
+    const one = await screen.findByRole("button", { name: "Library: Name family. Share or leave" });
+    const actions = document.getElementById(one.getAttribute("aria-controls")!)!;
+    expect(within(actions).queryAllByRole("link")).toEqual([]);
+    expect(within(actions).getByRole("button", { hidden: true, name: "Share this library" })).toBeTruthy();
     // The sidebar lists no libraries: the pill is where one is chosen.
     expect(screen.queryByRole("heading", { name: "Libraries" })).toBeNull();
     cleanup();
@@ -386,25 +392,74 @@ describe("the sidebar", () => {
 
   it("is in three sections under their labels, Photos, Collections and Sharing, with the counts of the library, no date and the trash", async () => {
     const trashed = { ...lib("family"), trashed: 7 };
-    open("/photos/family", world({ libraries: [trashed], shared: [{ album_id: "A", title: "Holiday", count: 2 }], faces: facesOn() }));
+    open("/photos/family", world({ libraries: [trashed], shared: [{ album_id: "A", title: "Holiday", count: 2, new: false }], faces: facesOn() }));
     await screen.findByText(/timeline family/);
     const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
-    await within(nav).findByRole("link", { name: "Shared albums" });
+    await within(nav).findByRole("link", { name: "Shared with me" });
     await within(nav).findByRole("link", { name: "People" });
-    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "Albums", "People", "Tags", "No date", "Trash", "# Sharing", "Shared albums"]);
+    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "Albums", "People", "Tags", "No date", "Trash", "# Sharing", "Family & friends", "Shared with me"]);
     expect(within(nav).getByRole("link", { name: "Library" }).textContent).toContain(formatNumber(1234));
     expect(within(nav).getByRole("link", { name: "No date" }).textContent).toContain("5");
     expect(within(nav).getByRole("link", { name: "Trash" }).textContent).toContain("7");
-    expect(within(nav).getByRole("link", { name: "Shared albums" }).getAttribute("href")).toBe("/shared");
+    expect(within(nav).getByRole("link", { name: "Shared with me" }).getAttribute("href")).toBe("/shared");
   });
 
-  it("has no Sharing section when nothing is shared, and no People where faces are off", async () => {
+  it("has no Shared with me row when nothing is shared, and no People where faces are off", async () => {
     const { calls } = open("/photos/family", world());
     await screen.findByText(/timeline family/);
     await waitFor(() => expect(calls).toContain("/api/v1/shared"));
     await waitFor(() => expect(calls).toContain("/api/v1/libraries/family/faces"));
     const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
-    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "Albums", "Tags", "No date", "Trash"]);
+    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "Albums", "Tags", "No date", "Trash", "# Sharing", "Family & friends"]);
+  });
+
+  it("offers Shared with me when only a library is shared", async () => {
+    open("/photos/family", world({ sharedLibraries: [{ slug: "aunt", name: "Aunt", level: "reader", new: false }] }));
+    await screen.findByText(/timeline family/);
+    const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
+    expect((await within(nav).findByRole("link", { name: "Shared with me" })).getAttribute("href")).toBe("/shared");
+  });
+
+  it("marks Shared with me when something is new, and not otherwise", async () => {
+    open("/photos/family", world({ sharedLibraries: [{ slug: "aunt", name: "Aunt", level: "reader", new: true }] }));
+    await screen.findByText(/timeline family/);
+    const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
+    // Its name stays the same; what is new is its description.
+    const link = await within(nav).findByRole("link", { name: "Shared with me", description: "Something new" });
+    expect(link.getAttribute("href")).toBe("/shared");
+    cleanup();
+    open("/photos/family", world({ sharedLibraries: [{ slug: "aunt", name: "Aunt", level: "reader", new: false }], shared: [{ album_id: "A", title: "Holiday", count: 2, new: false }] }));
+    await screen.findByText(/timeline family/);
+    const again = await within(screen.getAllByRole("navigation", { name: "Views" })[0]!).findByRole("link", { name: "Shared with me" });
+    expect(again.getAttribute("aria-describedby")).toBeNull();
+    expect(again.textContent).not.toContain("Something new");
+  });
+
+  it("offers Family & friends to an account in the side navigation and More", async () => {
+    open("/photos/family", world());
+    await screen.findByText(/timeline family/);
+    const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
+    expect(within(nav).getByRole("link", { name: "Family & friends" }).getAttribute("href")).toBe("/family");
+    cleanup();
+    open("/more", world());
+    const more = await screen.findByRole("heading", { name: "More" });
+    expect(within(more.parentElement!).getByRole("link", { name: "Family & friends" }).getAttribute("href")).toBe("/family");
+  });
+});
+
+describe("the old accounts settings address", () => {
+  it("sends the old accounts settings address to Family & friends", async () => {
+    const { router } = open("/settings/accounts", world());
+    await screen.findByRole("heading", { name: "Family & friends" });
+    expect(router.state.location.pathname).toBe("/family");
+  });
+
+  it("shows the join page without a session and without the frame", async () => {
+    // With no token in the address the join page says the link does not work, without asking anything.
+    open("/join", world({ session: { setup: false, no_login: false } }));
+    expect(await screen.findByRole("heading", { name: "This link doesn't work" })).toBeTruthy();
+    expect(screen.queryByText("login form")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Views" })).toBeNull();
   });
 });
 

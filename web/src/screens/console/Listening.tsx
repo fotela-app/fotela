@@ -10,7 +10,7 @@ import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, Field, inputClass } from "../../ui";
 import { NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
 
-type Setting = ServerState["listen"] | ServerState["origins"];
+type Setting = { from: string; flag?: string };
 
 function fromText(setting: Setting): ReactNode {
   if (setting.from === "flag") return t("server.fromFlag", { flag: setting.flag ?? "" });
@@ -45,7 +45,7 @@ function Entry({ term, setting, children }: { term: string; setting: Setting; ch
 
 /** The flags the server was started with that set where it listens, in the order of the form. */
 export function flagsOf(state: ServerState): string[] {
-  const flags = [state.listen, state.origins, state.trust_proxy].flatMap((setting) => (setting.from === "flag" && setting.flag !== undefined ? [setting.flag] : []));
+  const flags = [state.listen, state.origins, state.trust_proxy, state.share_listen, state.share_origins].flatMap((setting) => (setting.from === "flag" && setting.flag !== undefined ? [setting.flag] : []));
   return [...new Set(flags)];
 }
 
@@ -87,18 +87,35 @@ function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => v
   const [listen, setListen] = useState(state.listen.value);
   const [origins, setOrigins] = useState(state.origins.value.join("\n"));
   const [proxies, setProxies] = useState(state.trust_proxy.value.join("\n"));
+  const [shareListen, setShareListen] = useState(state.share_listen.value ?? "");
+  const [shareOrigins, setShareOrigins] = useState(state.share_origins.value.join("\n"));
   const [own, setOwn] = useState("");
-  const [problem, setProblem] = useState<{ field: "listen" | "own"; text: string } | null>(null);
+  const [problem, setProblem] = useState<{ field: "listen" | "share" | "own"; text: string } | null>(null);
   const ownField = useRef<HTMLInputElement>(null);
   const portMoves = portOf(listen) !== portOf(state.listen.value);
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    const shareNames = lines(shareOrigins);
+    const shareChanged = shareListen.trim() !== (state.share_listen.value ?? "") || shareNames.join("\n") !== state.share_origins.value.join("\n");
     const found =
-      listen.trim() === "" ? { field: "listen" as const, text: t("server.listenEmpty") } : own === "" ? { field: "own" as const, text: t("jobs.yourPasswordEmpty") } : null;
+      listen.trim() === ""
+        ? { field: "listen" as const, text: t("server.listenEmpty") }
+        : shareNames.length > 0 && shareListen.trim() === "" && state.share_listen.value === null
+          ? { field: "share" as const, text: t("server.shareNamesFirst") }
+          : own === ""
+            ? { field: "own" as const, text: t("jobs.yourPasswordEmpty") }
+            : null;
     setProblem(found);
     if (found !== null) return;
     change.mutate(
-      { listen: listen.trim(), origins: lines(origins), trust_proxy: lines(proxies), password: own },
+      {
+        listen: listen.trim(),
+        origins: lines(origins),
+        trust_proxy: lines(proxies),
+        // Emptied, the address is taken away with its names (names with null are refused).
+        ...(shareChanged ? (shareListen.trim() === "" ? { share_listen: null, share_origins: [] } : { share_listen: shareListen.trim(), share_origins: shareNames }) : {}),
+        password: own,
+      },
       {
         onSuccess: (answer) => leaveFor(new URL("/settings/server", answer?.origin ?? window.location.origin).href),
         onError: (error) => {
@@ -128,6 +145,21 @@ function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => v
         </Field>
         <Lines label={t("server.originsLabel")} hint={t("server.originsHint")} value={origins} onChange={setOrigins} />
         <Lines label={t("server.proxiesLabel")} hint={t("server.proxiesHint")} value={proxies} onChange={setProxies} />
+        <Field label={t("server.shareListen")} hint={t("server.shareListenHint")} error={problem?.field === "share" ? problem.text : null}>
+          {(props) => (
+            <input
+              {...props}
+              translate="no"
+              className={inputClass}
+              value={shareListen}
+              onChange={(event) => setShareListen(event.target.value)}
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          )}
+        </Field>
+        <Lines label={t("server.shareOrigins")} hint={t("server.shareOriginsHint")} value={shareOrigins} onChange={setShareOrigins} />
         <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problem?.field === "own" ? problem.text : null} />
         <div className="flex flex-col gap-2 rounded bg-warn px-3.5 py-3 text-warn-ink">
           <p>{t("server.keepNote")}</p>
@@ -195,6 +227,20 @@ function Waiting({ pending }: { pending: PendingListening }) {
             <Values values={pending.trust_proxy} />
           </dd>
         </div>
+        {pending.share_listen !== undefined ? (
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <dt className="text-sm">{t("server.shareListen")}</dt>
+            <dd className="break-all">{pending.share_listen === null ? t("server.shareNone") : <Said>{pending.share_listen}</Said>}</dd>
+          </div>
+        ) : null}
+        {pending.share_origins !== undefined && pending.share_listen !== null ? (
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <dt className="text-sm">{t("server.shareOrigins")}</dt>
+            <dd>
+              <Values values={pending.share_origins} />
+            </dd>
+          </div>
+        ) : null}
       </dl>
       {left === 0 ? (
         <p>{t("server.keepGone")}</p>
@@ -234,9 +280,24 @@ export function Listening({ state }: { state: ServerState }) {
         <Entry term={t("server.trustProxy")} setting={state.trust_proxy}>
           <Values values={state.trust_proxy.value} />
         </Entry>
+        <Entry term={t("server.shareListen")} setting={state.share_listen}>
+          {state.share_listen.value === null ? (
+            <p>{t("server.shareNone")}</p>
+          ) : (
+            <p className="break-all">
+              <Said>{state.share_listen.value}</Said>
+            </p>
+          )}
+        </Entry>
+        {state.share_listen.value !== null ? (
+          <Entry term={t("server.shareOrigins")} setting={state.share_origins}>
+            <Values values={state.share_origins.value} />
+          </Entry>
+        ) : null}
       </dl>
+      <p className="text-sm text-muted">{t("server.shareHint")}</p>
       {state.pending !== undefined ? (
-        <Waiting key={`${state.pending.listen} ${state.pending.origins.join(" ")} ${state.pending.trust_proxy.join(" ")}`} pending={state.pending} />
+        <Waiting key={`${state.pending.listen} ${state.pending.origins.join(" ")} ${state.pending.trust_proxy.join(" ")} ${state.pending.share_listen ?? ""} ${(state.pending.share_origins ?? []).join(" ")}`} pending={state.pending} />
       ) : flags.length > 0 ? (
         <p className="rounded bg-warn px-3.5 py-3 text-warn-ink">
           {t("server.flagNote", { flags: flags.join(", ") })}

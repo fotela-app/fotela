@@ -1,0 +1,164 @@
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "@tanstack/react-router";
+import { useLookUpReset, useReset } from "../../api/queries";
+import { ApiError } from "../../api/client";
+import { t } from "../../i18n";
+import { errorMessage } from "../../shell/ErrorText";
+import { Button, Field, inputClass, Mark, Notice } from "../../ui";
+import { forgetToken, takeToken } from "./fragment";
+
+function Page({ children }: { children: React.ReactNode }) {
+  return (
+    <main className="flex min-h-dvh w-full justify-center px-4 pt-16">
+      <div className="flex w-full max-w-112 min-w-0 flex-col gap-6">
+        <Mark size={32} />
+        {children}
+      </div>
+    </main>
+  );
+}
+
+function Dead() {
+  return (
+    <div className="flex flex-col gap-2">
+      <h1 className="text-2xl font-semibold">{t("join.deadTitle")}</h1>
+      <p>{t("join.deadReset")}</p>
+    </div>
+  );
+}
+
+function answerFor(error: unknown): string {
+  if (error instanceof ApiError && error.status === 429) {
+    if (error.retryAfter === null) return t("join.tooMany");
+    return t("join.tooManyMinutes", { count: Math.max(1, Math.ceil(error.retryAfter / 60)) });
+  }
+  return errorMessage(error);
+}
+
+function Form({ token, onDead }: { token: string; onDead: () => void }) {
+  const reset = useReset();
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [againError, setAgainError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  if (done) {
+    return (
+      <div className="flex flex-col gap-4">
+        <h1 className="text-2xl font-semibold">{t("join.doneTitle")}</h1>
+        <p>{t("join.doneText")}</p>
+        <a
+          href="/login"
+          className="inline-flex min-h-11 items-center justify-center rounded border border-accent bg-accent px-4 font-semibold text-on-accent hover:brightness-110"
+        >
+          {t("join.logIn")}
+        </a>
+      </div>
+    );
+  }
+
+  const submit = (event: React.SyntheticEvent) => {
+    event.preventDefault();
+    setMessage(null);
+    setAgainError(null);
+    if (password !== again) {
+      setAgainError(t("join.passwordsDiffer"));
+      return;
+    }
+    reset.mutate(
+      { token, password },
+      {
+        onSuccess: () => {
+          forgetToken();
+          setPassword("");
+          setAgain("");
+          setDone(true);
+        },
+        onError: (error) => {
+          setPassword("");
+          setAgain("");
+          if (error instanceof ApiError && error.status === 404) onDead();
+          else setMessage(answerFor(error));
+        },
+      },
+    );
+  };
+
+  return (
+    <>
+      <h1 className="text-2xl font-semibold">{t("join.newPasswordTitle")}</h1>
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        <Field label={t("join.newPassword")} hint={t("join.newPasswordHint")}>
+          {(props) => (
+            <input
+              {...props}
+              name="password"
+              type="password"
+              className={inputClass}
+              autoComplete="new-password"
+              required
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          )}
+        </Field>
+        <Field label={t("join.newPasswordAgain")} error={againError}>
+          {(props) => (
+            <input
+              {...props}
+              name="password-again"
+              type="password"
+              className={inputClass}
+              autoComplete="new-password"
+              required
+              value={again}
+              onChange={(event) => {
+                setAgain(event.target.value);
+                setAgainError(null);
+              }}
+            />
+          )}
+        </Field>
+        <Button type="submit" variant="go" disabled={reset.isPending}>
+          {t("join.setPassword")}
+        </Button>
+        {message !== null ? (
+          <Notice tone="warn" role="alert">
+            {message}
+          </Notice>
+        ) : null}
+      </form>
+    </>
+  );
+}
+
+export function Reset() {
+  const [token] = useState(takeToken);
+  const router = useRouter({ warn: false });
+  const look = useLookUpReset();
+  const asked = useRef(false);
+  const [dead, setDead] = useState(token === "");
+
+  useEffect(() => {
+    if (router && router.state.location.hash !== "") router.history.replace(window.location.pathname);
+    if (asked.current || token === "") return;
+    asked.current = true;
+    look.mutate(token);
+    // Once per page load: the token is the only input.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const notFound = dead || (look.error instanceof ApiError && look.error.status === 404);
+  let body: React.ReactNode;
+  if (notFound) body = <Dead />;
+  else if (look.isError) {
+    body = (
+      <Notice tone="warn" role="alert">
+        {answerFor(look.error)}
+      </Notice>
+    );
+  } else if (look.isSuccess) body = <Form token={token} onDead={() => setDead(true)} />;
+  else body = <output>{t("join.checking")}</output>;
+  return <Page>{body}</Page>;
+}

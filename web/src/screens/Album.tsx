@@ -1,8 +1,9 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useState } from "react";
 import { ApiError } from "../api/client";
-import { useAlbums, useCollection, useOp } from "../api/queries";
+import { useAlbums, useCollection, useOp, useWaiting } from "../api/queries";
 import { formatInstant, language, t } from "../i18n";
+import { Waiting } from "../organise/Waiting";
 import { ShareDialog } from "../organise/ShareDialog";
 import { ErrorText } from "../shell/ErrorText";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
@@ -80,6 +81,7 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
   const [leaving, setLeaving] = useState<AlbumInfo | null>(null);
   // The grid reads the same collection: the library answers 404 for an album it does not have.
   const photos = useCollection(slug, { album: albumId }, { enabled: leaving === null });
+  const waiting = useWaiting(albumId, { enabled: writer });
   const [dialog, setDialog] = useState<"rename" | "delete" | "share" | null>(null);
   const link = useCallback((id: string) => ({ to: "/albums/$slug/$albumId/$assetId", params: { slug, albumId, assetId: id } }), [slug, albumId]);
   if (albums.data === undefined) {
@@ -105,6 +107,7 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
       </h1>
       <p data-format className="m-0 text-muted">
         {t("collections.items", { count: album.count })}
+        {writer && (waiting.data?.assets.length ?? 0) > 0 ? `${t("family.dot")}${t("collect.waitingCount", { count: waiting.data?.assets.length ?? 0 })}` : null}
       </p>
       {album.shared === true && (album.people ?? []).length > 0 ? (
         <p className="m-0 text-muted">
@@ -139,6 +142,7 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
           ) : null}
         </div>
       ) : null}
+      {writer ? <Waiting slug={slug} albumId={albumId} /> : null}
     </div>
   );
   return (

@@ -1,10 +1,11 @@
 import { Link } from "@tanstack/react-router";
+import { useId } from "react";
 import { useFacesOn, useLibraries, useLogOut, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
-import { AlbumIcon, Button, HeartIcon, NoDateIcon, PeopleIcon, TagIcon, TrashIcon } from "../ui";
+import { AlbumIcon, Button, FamilyIcon, HeartIcon, NoDateIcon, PeopleIcon, TagIcon, TrashIcon } from "../ui";
 import { LibraryList } from "./LibraryPicker";
 import { navActive, navInactive } from "./SideNav";
-import { NoticesLink, SettingsLinks } from "./SettingsFrame";
+import { NoticesLink, SettingsLinks, useAdministrator } from "./SettingsFrame";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
 /** What the bottom tabs have no room for. */
@@ -13,8 +14,13 @@ export function More() {
   const libraries = useLibraries().data ?? [];
   const current = useCurrentLibrary();
   const logOut = useLogOut();
-  const shared = (useShared().data?.length ?? 0) > 0;
+  const sharedAnswer = useShared().data;
+  const shared = (sharedAnswer?.albums.length ?? 0) + (sharedAnswer?.libraries.length ?? 0) > 0;
+  // Said as the link's description, so that its name stays "Shared with me".
+  const freshId = useId();
+  const fresh = sharedAnswer !== undefined && (sharedAnswer.albums.some((a) => a.new) || sharedAnswer.libraries.some((l) => l.new));
   const people = useFacesOn(current?.slug);
+  const administrator = useAdministrator();
   return (
     <main className="mx-auto flex max-w-xl flex-col gap-4 p-4">
       <h1>{t("shell.more")}</h1>
@@ -87,15 +93,35 @@ export function More() {
           </span>
         </Link>
       ) : null}
+      {account || administrator ? (
+        <Link
+          to="/family"
+          className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
+          activeProps={navActive}
+          inactiveProps={navInactive}
+        >
+          <FamilyIcon />
+          <span className="min-w-0 flex-1 break-words">{t("shell.familyAndFriends")}</span>
+        </Link>
+      ) : null}
       {shared ? (
         <Link
           to="/shared"
+              aria-describedby={fresh ? freshId : undefined}
           className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
           activeProps={navActive}
           inactiveProps={navInactive}
         >
           <AlbumIcon />
           <span className="min-w-0 flex-1 break-words">{t("shell.shared")}</span>
+          {fresh ? (
+            <>
+              <span aria-hidden="true" className="size-2 flex-none rounded-full bg-accent" />
+              <span id={freshId} aria-hidden="true" className="sr-only">
+                    {t("shell.sharedNew")}
+                  </span>
+            </>
+          ) : null}
         </Link>
       ) : null}
       {libraries.length >= 2 ? (

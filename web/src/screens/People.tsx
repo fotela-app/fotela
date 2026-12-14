@@ -4,6 +4,7 @@ import { useFaces, usePersons } from "../api/queries";
 import type { FacesState } from "../api/shapes";
 import { formatNumber, t } from "../i18n";
 import { FaceCrop } from "../faces/FaceCrop";
+import { relationWord } from "./family/relation";
 import { ErrorText } from "../shell/ErrorText";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
 import { Button } from "../ui";
@@ -86,6 +87,9 @@ export function People({ slug, writer }: { slug: string; writer: boolean }) {
                 <span translate="no" className="max-w-full min-w-0 break-words font-semibold group-hover:underline">
                   {person.name}
                 </span>
+                {person.member !== undefined && relationWord(person.member.relation, person.member.gender) !== null ? (
+                  <span className="max-w-full min-w-0 break-words text-sm text-muted">{relationWord(person.member.relation, person.member.gender)}</span>
+                ) : null}
                 <span data-format className="text-sm text-muted">
                   {t("faces.photos", { count: person.faces })}
                 </span>

@@ -16,7 +16,7 @@ afterEach(() => {
 const PATH = "/settings/server?library=family";
 const ORIGINS = "Names people use to reach it, one per line";
 const PROXIES = "Trusted proxies, one per line";
-const saved = serverState({ origins: { value: ["http://nas.local:8470"], from: "saved" }, trust_proxy: { value: [], from: "default" } });
+const saved = serverState({ origins: { value: ["http://nas.local:8470"], from: "saved" }, trust_proxy: { value: [], from: "default" }, share_listen: { value: null, from: "default" }, share_origins: { value: [], from: "default" } });
 
 async function openDialog(routes: Record<string, Route> = {}) {
   const opened = openAt(PATH, { "GET /api/admin/server": { body: saved }, ...routes });
@@ -111,7 +111,7 @@ describe("a change that waits to be kept", () => {
   const pending = { listen: "0.0.0.0:8471", origins: ["http://nas.local:8471"], trust_proxy: [], seconds_left: 95 };
 
   it("is kept from the new address with one press, and the state read again", async () => {
-    const kept = serverState({ listen: { value: "0.0.0.0:8471", from: "saved" }, origins: { value: ["http://nas.local:8471"], from: "saved" } });
+    const kept = serverState({ listen: { value: "0.0.0.0:8471", from: "saved" }, origins: { value: ["http://nas.local:8471"], from: "saved" }, share_listen: { value: null, from: "default" }, share_origins: { value: [], from: "default" } });
     let keptYet = false;
     const { sent, reads } = openAt(PATH, {
       "GET /api/admin/server": () => ({ body: keptYet ? kept : { ...saved, pending: { ...pending, here: true } } }),
@@ -164,5 +164,105 @@ describe("a change that waits to be kept", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("the address for guests", () => {
+  const NAMES = "Names for guests";
+  const none = { share_listen: { value: null, from: "default" }, share_origins: { value: [], from: "default" } };
+  const shared = { share_listen: { value: "0.0.0.0:8472", from: "saved" }, share_origins: { value: ["https://photos.example.org"], from: "saved" } };
+  const open = async (more: Record<string, unknown>, routes: Record<string, Route> = {}) => {
+    const opened = openAt(PATH, { "GET /api/admin/server": { body: serverState(more) }, ...routes });
+    fireEvent.click(await screen.findByRole("button", { name: "Change where it listens" }));
+    return { ...opened, dialog: await screen.findByRole("dialog", { name: "Where the server listens" }) };
+  };
+
+  it("shows the address for guests and its names, or that there is none", async () => {
+    openAt(PATH, { "GET /api/admin/server": { body: serverState(shared) } });
+    expect(await screen.findByText("0.0.0.0:8472")).toBeTruthy();
+    expect(screen.getByText("Names for guests")).toBeTruthy();
+    expect(screen.getByText("https://photos.example.org")).toBeTruthy();
+    expect(screen.getByText(/^Guests who hold a collect link come in at this address/)).toBeTruthy();
+    cleanup();
+    openAt(PATH, { "GET /api/admin/server": { body: serverState(none) } });
+    expect(await screen.findByText("None: guests use the address above.")).toBeTruthy();
+    expect(screen.queryByText("Names for guests")).toBeNull();
+  });
+
+  it("sends a new address for guests and its names with the change, and nothing of them when unchanged", async () => {
+    const moved = { origin: "http://127.0.0.1:8470", listen: "127.0.0.1:8470", origins: [], trust_proxy: [], keep_within_s: 120 };
+    const { dialog, sent } = await open(none, { "POST /api/admin/listen": { body: moved } });
+    fill(dialog, "Your password", "pw");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save and move there" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.body).toEqual({ listen: "127.0.0.1:8470", origins: [], trust_proxy: [], password: "pw" });
+    cleanup();
+    const again = await open(none, { "POST /api/admin/listen": { body: moved } });
+    fill(again.dialog, "Address for guests", " 0.0.0.0:8471 ");
+    fill(again.dialog, NAMES, "https://photos.example.org\n");
+    fill(again.dialog, "Your password", "pw");
+    fireEvent.click(within(again.dialog).getByRole("button", { name: "Save and move there" }));
+    await waitFor(() => expect(again.sent).toHaveLength(1));
+    expect(again.sent[0]?.body).toEqual({
+      listen: "127.0.0.1:8470",
+      origins: [],
+      trust_proxy: [],
+      share_listen: "0.0.0.0:8471",
+      share_origins: ["https://photos.example.org"],
+      password: "pw",
+    });
+  });
+
+  it("takes the address for guests away with null", async () => {
+    const moved = { origin: "http://127.0.0.1:8470", listen: "127.0.0.1:8470", origins: [], trust_proxy: [], keep_within_s: 120 };
+    const { dialog, sent } = await open(shared, { "POST /api/admin/listen": { body: moved } });
+    fill(dialog, "Address for guests", "");
+    fill(dialog, NAMES, "");
+    fill(dialog, "Your password", "pw");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save and move there" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.body).toEqual({ listen: "127.0.0.1:8470", origins: [], trust_proxy: [], share_listen: null, share_origins: [], password: "pw" });
+  });
+
+  it("takes the address for guests away with its names when only the address is emptied", async () => {
+    const moved = { origin: "http://127.0.0.1:8470", listen: "127.0.0.1:8470", origins: [], trust_proxy: [], keep_within_s: 120 };
+    const { dialog, sent } = await open(shared, { "POST /api/admin/listen": { body: moved } });
+    fill(dialog, "Address for guests", "");
+    fill(dialog, "Your password", "pw");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save and move there" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.body).toEqual({ listen: "127.0.0.1:8470", origins: [], trust_proxy: [], share_listen: null, share_origins: [], password: "pw" });
+  });
+
+  it("refuses names for guests without an address before sending", async () => {
+    const { dialog, sent } = await open(none);
+    fill(dialog, NAMES, "https://photos.example.org");
+    fill(dialog, "Your password", "pw");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save and move there" }));
+    expect(await within(dialog).findByText("Give the address for guests first.")).toBeTruthy();
+    expect(sent).toHaveLength(0);
+  });
+
+  it("offers no change when the address for guests was given by a flag", async () => {
+    openAt(PATH, { "GET /api/admin/server": { body: serverState({ share_listen: { value: "0.0.0.0:8472", from: "flag", flag: "--share-listen" }, share_origins: { value: [], from: "default" } }) } });
+    expect(await screen.findByText(/^The server was started with --share-listen,/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change where it listens" })).toBeNull();
+  });
+
+  it("shows the address for guests that waits to be kept", async () => {
+    const pending = {
+      listen: "0.0.0.0:8471",
+      origins: ["http://nas.local:8471"],
+      trust_proxy: [],
+      share_listen: "0.0.0.0:8473",
+      share_origins: ["https://photos.example.org"],
+      seconds_left: 95,
+      here: true,
+    };
+    openAt(PATH, { "GET /api/admin/server": { body: serverState({ ...none, pending }) } });
+    const box = await screen.findByRole("region", { name: "Keep this setting?" });
+    expect(within(box).getByText("Address for guests")).toBeTruthy();
+    expect(within(box).getByText("0.0.0.0:8473")).toBeTruthy();
+    expect(within(box).getByText("https://photos.example.org")).toBeTruthy();
   });
 });

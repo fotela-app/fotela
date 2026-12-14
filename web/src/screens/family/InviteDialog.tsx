@@ -1,0 +1,224 @@
+import { type FormEvent, useEffect, useState } from "react";
+import { type InvitationRequest, useFamily, useGroups, useLibraries, useMakeInvitation, useOwnMember } from "../../api/queries";
+import { formatDay, t } from "../../i18n";
+import { ErrorText } from "../../shell/ErrorText";
+import { Button, Dialog, Field, inputClass } from "../../ui";
+import { QrCode } from "../../ui/QrCode";
+import { LinkBox, linkFor } from "./LinkBox";
+import { firstOther, othersOf, useHasAccount } from "./RelateForm";
+
+const DAY = 86_400_000;
+
+/** The 00:00 UTC that starts the day after `ms`, written as the server reads it. */
+const nextMidnight = (ms: number): string => new Date((Math.floor(ms / DAY) + 1) * DAY).toISOString().replace(".000Z", "Z");
+
+type End = "never" | "week" | "month" | "date";
+
+function accountEnds(end: End, date: string): string | undefined {
+  const now = Date.now();
+  if (end === "week") return nextMidnight(now + 7 * DAY);
+  if (end === "month") return nextMidnight(now + 30 * DAY);
+  if (end === "date" && date !== "") return `${date}T00:00:00Z`;
+  return undefined;
+}
+
+/** Makes an invitation, then shows its link and QR code once. */
+export function InviteDialog({ onClose }: { onClose: () => void }) {
+  const make = useMakeInvitation();
+  const libraries = useLibraries();
+  const groups = useGroups();
+  const family = useFamily();
+  const ownMember = useOwnMember();
+  const { reset } = make;
+  useEffect(() => reset, [reset]);
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("member");
+  const [levels, setLevels] = useState<Record<string, string>>({});
+  const [ticked, setTicked] = useState<string[]>([]);
+  const [own, setOwn] = useState(true);
+  const [end, setEnd] = useState<End>("never");
+  const [date, setDate] = useState("");
+  const [kind, setKind] = useState("");
+  const hasAccount = useHasAccount();
+  const [picked, setOf] = useState<string | null>(null);
+  const of = picked ?? firstOther(hasAccount, othersOf(family.data));
+  const [tomorrow] = useState(() => new Date(Date.now() + DAY).toISOString().slice(0, 10));
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const body: InvitationRequest = { name: name.trim(), role, own_library: own };
+    const grants = Object.entries(levels).map(([library, level]) => ({ library, level }));
+    if (role === "member" && grants.length > 0) body.grants = grants;
+    if (ticked.length > 0) body.groups = ticked;
+    const ends = accountEnds(end, date);
+    if (ends !== undefined) body.account_ends = ends;
+    if (kind !== "" && of !== "") {
+      let target = of;
+      if (of === "me") {
+        let me = family.data?.me;
+        if (me === undefined) {
+          try {
+            me = (await ownMember.mutateAsync())?.me;
+          } catch {
+            return; // `ownMember.error` says why
+          }
+        }
+        if (me === undefined) return;
+        target = me;
+      }
+      body.relation = { kind, of: target };
+    }
+    make.mutate(body);
+  };
+
+  const made = make.data;
+  if (made !== undefined && made !== null) {
+    const link = linkFor("join", made.token);
+    const ends = made.invitation.ends;
+    return (
+      <Dialog title={t("invite.title")} onClose={onClose}>
+        <div className="mt-4 flex min-w-0 flex-col gap-4">
+          <div className="flex justify-center">
+            <QrCode text={link} label={t("invite.qrLabel")} />
+          </div>
+          <h3 className="break-words font-semibold">{t("invite.ready", { name: made.invitation.name })}</h3>
+          <p>{t("invite.readyLead")}</p>
+          <LinkBox link={link} />
+          <p className="text-muted">{ends ? t("invite.readyNote", { date: formatDay(ends) ?? ends }) : t("invite.worksOnce")}</p>
+          <div className="flex flex-wrap justify-end gap-3">
+            <Button variant="go" onClick={onClose}>
+              {t("invite.done")}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+    );
+  }
+
+  return (
+    <Dialog title={t("invite.title")} onClose={onClose}>
+      <form onSubmit={(event) => void submit(event)} className="mt-4 flex flex-col gap-4">
+        <Field label={t("invite.name")}>
+          {(props) => (
+            <input {...props} className={inputClass} value={name} onChange={(event) => setName(event.target.value)} minLength={1} maxLength={64} autoComplete="off" required />
+          )}
+        </Field>
+        <Field label={t("invite.role")} hint={t("invite.roleHint")}>
+          {(props) => (
+            <select {...props} className={inputClass} value={role} onChange={(event) => setRole(event.target.value)}>
+              <option value="member">{t("invite.member")}</option>
+              <option value="administrator">{t("invite.administrator")}</option>
+            </select>
+          )}
+        </Field>
+        {role === "administrator" ? (
+          <p className="text-muted">{t("invite.seesAll")}</p>
+        ) : (
+          <fieldset className="flex min-w-0 flex-col gap-2">
+            <legend className="font-semibold">{t("invite.libraries")}</legend>
+            {(libraries.data ?? []).map((library) => {
+              const level = levels[library.slug];
+              return (
+                <div key={library.slug} className="flex min-w-0 flex-wrap items-center gap-3">
+                  <label className="flex min-h-11 min-w-0 items-center gap-3">
+                    <input
+                      type="checkbox"
+                      className="size-5"
+                      checked={level !== undefined}
+                      onChange={(event) => {
+                        const next = { ...levels };
+                        if (event.target.checked) next[library.slug] = "reader";
+                        else delete next[library.slug];
+                        setLevels(next);
+                      }}
+                    />
+                    <span translate="no" className="break-words">
+                      {library.name}
+                    </span>
+                  </label>
+                  {level !== undefined ? (
+                    <select
+                      aria-label={t("invite.levelOf", { library: library.name })}
+                      className={`${inputClass} w-auto`}
+                      value={level}
+                      onChange={(event) => setLevels({ ...levels, [library.slug]: event.target.value })}
+                    >
+                      <option value="reader">{t("invite.canView")}</option>
+                      <option value="writer">{t("invite.canAdd")}</option>
+                    </select>
+                  ) : null}
+                </div>
+              );
+            })}
+          </fieldset>
+        )}
+        {(groups.data ?? []).length > 0 && (
+          <fieldset className="flex min-w-0 flex-col gap-2">
+            <legend className="font-semibold">{t("invite.groups")}</legend>
+            {(groups.data ?? []).map((group) => (
+              <label key={group.group_id} className="flex min-h-11 min-w-0 items-center gap-3">
+                <input
+                  type="checkbox"
+                  className="size-5"
+                  checked={ticked.includes(group.group_id)}
+                  onChange={(event) => setTicked(event.target.checked ? [...ticked, group.group_id] : ticked.filter((id) => id !== group.group_id))}
+                />
+                <span translate="no" className="break-words">
+                  {group.name}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+        <fieldset className="flex min-w-0 flex-col gap-2">
+          <legend className="font-semibold">{t("invite.relation")}</legend>
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <select aria-label={t("invite.theyAre")} className={`${inputClass} w-auto`} value={kind} onChange={(event) => setKind(event.target.value)}>
+              <option value="">{t("relate.notSet")}</option>
+              <option value="parent">{t("relate.parent")}</option>
+              <option value="partner">{t("relate.partner")}</option>
+              <option value="sibling">{t("relate.sibling")}</option>
+              <option value="relative">{t("relate.relative")}</option>
+              <option value="friend">{t("relate.friend")}</option>
+            </select>
+            <select aria-label={t("invite.ofWhom")} className={`${inputClass} w-auto`} value={of} onChange={(event) => setOf(event.target.value)}>
+              {hasAccount ? <option value="me">{t("relate.you")}</option> : null}
+              {othersOf(family.data).map((one) => (
+                <option key={one.member_id} value={one.member_id} translate="no">
+                  {one.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <p className="text-sm text-muted">{t("invite.relationHint")}</p>
+        </fieldset>
+        <label className="flex min-h-11 items-center gap-3">
+          <input type="checkbox" className="size-5" checked={own} onChange={(event) => setOwn(event.target.checked)} />
+          <span>{t("invite.ownLibrary")}</span>
+        </label>
+        <Field label={t("invite.ends")}>
+          {(props) => (
+            <select {...props} className={inputClass} value={end} onChange={(event) => setEnd(event.target.value as End)}>
+              <option value="never">{t("invite.never")}</option>
+              <option value="week">{t("invite.inAWeek")}</option>
+              <option value="month">{t("invite.inAMonth")}</option>
+              <option value="date">{t("invite.onADate")}</option>
+            </select>
+          )}
+        </Field>
+        {end === "date" ? (
+          <Field label={t("invite.endDate")}>
+            {(props) => <input {...props} type="date" className={inputClass} min={tomorrow} value={date} onChange={(event) => setDate(event.target.value)} required />}
+          </Field>
+        ) : null}
+        <ErrorText error={make.error ?? ownMember.error} />
+        <div className="flex flex-wrap justify-end gap-3">
+          <Button onClick={onClose}>{t("invite.cancel")}</Button>
+          <Button type="submit" variant="go" disabled={make.isPending}>
+            {t("invite.make")}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { backup, bool, jobs, list, mismatch, num, object, orNull, serverState, str } from "./shapes.ts";
+import {
+  access, backup, bool, collectAnswer, collectLink, movedAssets, oneCollectLink, waiting, family, groups, invitation, jobs, joinLook, list, madeInvitation, mismatch, namedPeople, oneMember, num, object, oneGroup, oneInvitation, orNull, resetLink, serverState, str,
+} from "./shapes.ts";
 import type { Infer } from "./shapes.ts";
 
 const thing = object({ id: str, "note?": str, tags: list(str), parts: list(object({ name: str, size: num })) });
@@ -111,5 +113,103 @@ describe("the console's shapes", () => {
     expect(mismatch(jobs, { running: { kind: "verify", started: "t", progress: { done: 1, total: 2 } }, last: { scan } })).toBeNull();
     expect(mismatch(jobs, { last: { verify: scan } })).toBe("last.verify.findings[0].library: missing");
     expect(mismatch(jobs, { last: { archive: end } })).toBe("last.archive: unknown");
+  });
+});
+
+const fullInvitation = {
+  link_id: "I1", name: "Anna", role: "member", created: "2026-12-01T10:00:00Z", ends: "2026-12-08T10:00:00Z", state: "live",
+  grants: [{ library: "family", level: "reader" }], groups: [{ group_id: "G1", name: "Cousins" }], own_library: true,
+  account_ends: "2027-01-01T00:00:00Z", relation: { kind: "child", of: "M1" },
+};
+const bareInvitation = {
+  link_id: "I1", name: "Anna", role: "member", created: "2026-12-01T10:00:00Z", state: "live", grants: [], groups: [], own_library: false,
+};
+
+describe("the shapes of family and friends", () => {
+  it("accepts an invitation with every optional field present and with every one absent", () => {
+    expect(mismatch(invitation, fullInvitation)).toBeNull();
+    expect(mismatch(invitation, bareInvitation)).toBeNull();
+  });
+
+  it("accepts the answer that makes an invitation, and the one that reads it, with and without the optional token", () => {
+    expect(mismatch(madeInvitation, { invitation: fullInvitation, token: "tok" })).toBeNull();
+    expect(mismatch(madeInvitation, { invitation: bareInvitation, token: "tok" })).toBeNull();
+    expect(mismatch(oneInvitation, { invitation: fullInvitation, token: "tok" })).toBeNull();
+    expect(mismatch(oneInvitation, { invitation: bareInvitation })).toBeNull();
+  });
+
+  it("accepts a reset link", () => {
+    expect(mismatch(resetLink, { token: "tok", ends: "2026-12-02T10:00:00Z" })).toBeNull();
+    expect(mismatch(resetLink, { token: "tok" })).toBe("ends: missing");
+  });
+
+  it("accepts the family with every optional field present and with every one absent", () => {
+    expect(
+      mismatch(family, {
+        me: "M1",
+        members: [{ member_id: "M1", name: "Anna", has_account: true, account_id: "A1", gender: "female", memorial: false, relation: "parent", rename_self: true, has_picture: true }],
+        relations: [{ kind: "parent", a: "M1", b: "M2" }],
+      }),
+    ).toBeNull();
+    expect(mismatch(family, { members: [{ member_id: "M2", name: "Ben", has_account: false, memorial: true, rename_self: false, has_picture: false }], relations: [] })).toBeNull();
+  });
+
+  it("accepts a named person with and without the family member it is linked to", () => {
+    const person = { person_id: "P1", name: "Anna", faces: 3 };
+    expect(mismatch(namedPeople, { people: [person], more: false })).toBeNull();
+    expect(mismatch(namedPeople, { people: [{ ...person, member: { member_id: "M1", name: "Anna", has_account: true, relation: "parent", gender: "female" } }], more: false })).toBeNull();
+    expect(mismatch(namedPeople, { people: [{ ...person, member: { member_id: "M1", name: "Anna", has_account: false } }], more: false })).toBeNull();
+    expect(mismatch(namedPeople, { people: [{ ...person, member: { member_id: "M1" } }], more: false })).not.toBeNull();
+  });
+
+  it("accepts the answer that makes or changes a member", () => {
+    const member = { member_id: "M1", name: "Anna", has_account: false, memorial: false, rename_self: false, has_picture: false };
+    expect(mismatch(oneMember, { member })).toBeNull();
+    expect(mismatch(oneMember, { member: { member_id: "M1" } })).not.toBeNull();
+  });
+
+  it("accepts the groups with members and with none", () => {
+    expect(mismatch(groups, { groups: [{ group_id: "G1", name: "Cousins", members: [{ account_id: "A1", name: "Anna" }] }] })).toBeNull();
+    expect(mismatch(groups, { groups: [{ group_id: "G2", name: "Empty", members: [] }] })).toBeNull();
+  });
+
+  it("accepts who has a library by a grant of their own, with both lists filled and both empty", () => {
+    expect(
+      mismatch(access, {
+        accounts: [{ account_id: "A1", name: "Anna", level: "owner" }],
+        groups: [{ group_id: "G1", name: "Cousins", level: "reader" }],
+      }),
+    ).toBeNull();
+    expect(mismatch(access, { accounts: [], groups: [] })).toBeNull();
+  });
+
+  it("accepts one group as it is made or changed", () => {
+    expect(mismatch(oneGroup, { group: { group_id: "G1", name: "Cousins", members: [{ account_id: "A1", name: "Anna" }] } })).toBeNull();
+  });
+
+  it("accepts the name an invitation carries", () => {
+    expect(mismatch(joinLook, { name: "Anna" })).toBeNull();
+  });
+
+  const link = { link_id: "L1", album_id: "AL1", on: true, review: false, guests_see: true, changed: "2026-12-14T10:00:00Z", files: 3 };
+
+  it("accepts a collect link with an end and one that never ends", () => {
+    expect(mismatch(collectLink, link)).toBeNull();
+    expect(mismatch(collectLink, { ...link, ends: "2027-01-01T00:00:00Z" })).toBeNull();
+    expect(mismatch(collectLink, { link_id: "L1" })).not.toBeNull();
+  });
+
+  it("accepts the collect answer with and without a share origin", () => {
+    expect(mismatch(collectAnswer, { link, token: "tok" })).toBeNull();
+    expect(mismatch(collectAnswer, { link, token: "tok", share_origin: "https://share.example" })).toBeNull();
+    expect(mismatch(collectAnswer, { link })).not.toBeNull();
+    expect(mismatch(oneCollectLink, { link })).toBeNull();
+  });
+
+  it("accepts the waiting files and the ids that moved", () => {
+    expect(mismatch(waiting, { assets: [{ id: "a1", version: "v1", guest_name: "Anna", added: "2026-12-14T10:00:00Z" }] })).toBeNull();
+    expect(mismatch(waiting, { assets: [] })).toBeNull();
+    expect(mismatch(waiting, { assets: [{ id: "a1" }] })).not.toBeNull();
+    expect(mismatch(movedAssets, { assets: ["a1", "a2"] })).toBeNull();
   });
 });

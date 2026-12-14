@@ -6,14 +6,17 @@ import { Account } from "./Account";
 
 const anna = { account_id: "A1", login: "anna", name: "Anna", role: "member" };
 
-function open(session: unknown, password: () => Response) {
+function open(session: unknown, password: () => Response, rename: () => Response = () => new Response(null, { status: 204 })) {
   const calls: { url: string; method: string; body: unknown }[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/api/v1/session" && (init?.method ?? "GET") === "GET") return new Response(JSON.stringify(session));
+      // The section "You in photos" reads these; they are not what the tests below are about.
+      if (url === "/api/v1/family" || url === "/api/v1/libraries") return new Response(null, { status: 204 });
       calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(init.body as string) : null });
       if (url === "/api/v1/account/password") return password();
+      if (url === "/api/v1/account/name") return rename();
       return new Response(null, { status: 204 });
     }),
   );
@@ -42,11 +45,54 @@ describe("the account screen", () => {
     expect(screen.queryByRole("button", { name: "Log out" })).toBeNull();
   });
 
-  it("shows the name, the login and the role", async () => {
+  it("shows the name in the form, the login and the role", async () => {
     open({ setup: false, no_login: false, account: anna }, () => new Response(null, { status: 204 }));
-    expect((await screen.findByText("Anna")).getAttribute("translate")).toBe("no");
+    await screen.findByLabelText("Your name");
+    expect((screen.getByLabelText("Your name") as HTMLInputElement).value).toBe("Anna");
     expect(screen.getByText("anna").getAttribute("translate")).toBe("no");
     expect(screen.getByText("Member")).toBeTruthy();
+  });
+
+  it("changes your own name and shows it without reloading", async () => {
+    const session = { setup: false, no_login: false, account: { ...anna } };
+    const calls = open(session, () => new Response(null, { status: 204 }), () => {
+      session.account.name = "Ann";
+      return new Response(JSON.stringify({ account: session.account }));
+    });
+    const input = (await screen.findByLabelText("Your name")) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Ann" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+    await screen.findByText("Saved.");
+    expect(calls[0]).toEqual({ url: "/api/v1/account/name", method: "POST", body: { name: "Ann" } });
+    const sessionReads = vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/v1/session");
+    expect(sessionReads.length).toBeGreaterThan(1);
+    await waitFor(() => expect((screen.getByLabelText("Your name") as HTMLInputElement).value).toBe("Ann"));
+  });
+
+  it("does not send a name that is empty or unchanged", async () => {
+    const calls = open({ setup: false, no_login: false, account: anna }, () => new Response(null, { status: 204 }));
+    const input = (await screen.findByLabelText("Your name")) as HTMLInputElement;
+    const save = screen.getByRole("button", { name: "Save name" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "   " } });
+    expect(save.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: " Anna " } });
+    expect(save.disabled).toBe(true);
+    fireEvent.submit(input.form!);
+    expect(calls.some((c) => c.url === "/api/v1/account/name")).toBe(false);
+  });
+
+  it("shows the server's refusal and keeps what was typed", async () => {
+    open(
+      { setup: false, no_login: false, account: anna },
+      () => new Response(null, { status: 204 }),
+      () => new Response(JSON.stringify({ error: "The name is too long." }), { status: 400 }),
+    );
+    const input = (await screen.findByLabelText("Your name")) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "A very long name" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+    await screen.findByText("The name is too long.");
+    expect(input.value).toBe("A very long name");
   });
 
   it("gives both password fields a type and a hint, and a hidden login for password managers", async () => {
@@ -68,7 +114,7 @@ describe("the account screen", () => {
     await screen.findByLabelText("Current password");
     fillBoth("old password", "new password");
     fireEvent.click(screen.getByRole("button", { name: "Change password" }));
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Password changed"));
+    await screen.findByText("Password changed");
     expect(calls[0]).toEqual({
       url: "/api/v1/account/password",
       method: "POST",
@@ -89,7 +135,7 @@ describe("the account screen", () => {
     await screen.findByText("The current password is wrong.");
     expect((screen.getByLabelText("Current password") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("New password") as HTMLInputElement).value).toBe("");
-    expect(screen.getByRole("status").textContent).toBe("");
+    expect(screen.queryByText("Password changed")).toBeNull();
     expect(screen.getByRole("button", { name: "Log out" })).toBeTruthy();
   });
 

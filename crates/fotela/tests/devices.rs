@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 const ANNA: &str = "anna's long password";
 const BEN: &str = "ben's long password";
 const ERROR_TEXT: &str = "wrong login name or password";
+const GHOST: &str = "01JDXK3M8Q4T7W2N5R9B6C0FHZ";
 const JSON: (&str, &str) = ("Content-Type", "application/json");
 
 /// Three failures lock a pair for ten minutes; nothing is delayed before that.
@@ -488,4 +489,68 @@ fn no_token_is_in_the_data_directory_or_in_what_the_server_printed() {
     }
     let accounts = std::fs::read(cli.data().join("meta/system/accounts.json")).unwrap();
     assert!(contains(&accounts, b"blake3:"));
+}
+
+fn devices_path(account: &str) -> String {
+    format!("/api/v1/accounts/{account}/devices")
+}
+
+fn revoke_path(account: &str, device: &str) -> String {
+    format!("/api/v1/accounts/{account}/devices/{device}/remove")
+}
+
+#[test]
+fn an_administrator_lists_and_revokes_another_accounts_device() {
+    let cli = people();
+    let ben_id = id_of(&cli, "ben");
+    let server = Server::start(&cli);
+    let (token, device_id) = server.device_login("ben", BEN, "Ben's phone");
+    let anna = server.login("anna", ANNA);
+
+    let listed = by_cookie(&server, "GET", &devices_path(&ben_id), &anna);
+    assert_eq!(listed.header("cache-control"), Some("no-store"));
+    assert_eq!(ids_of(&listed), vec![device_id.clone()]);
+    assert_eq!(devices_of(&listed)[0]["name"], "Ben's phone");
+    assert!(!contains(&listed.body, b"blake3:"), "{}", text(&listed));
+    assert_eq!(by_token(&server, "GET", "/api/v1/devices", &token).status, 200);
+
+    let revoked = server.post(&revoke_path(&ben_id, &device_id), "{}", &[("Cookie", anna.as_str())]);
+    assert_eq!(revoked.status, 204, "{}", text(&revoked));
+    assert_eq!(by_token(&server, "GET", "/api/v1/devices", &token).status, 401);
+    assert!(devices_of(&by_cookie(&server, "GET", &devices_path(&ben_id), &anna)).is_empty());
+}
+
+#[test]
+fn a_member_cannot_list_or_revoke_another_accounts_devices() {
+    let cli = people();
+    let anna_id = id_of(&cli, "anna");
+    let server = Server::start(&cli);
+    let (token, device_id) = server.device_login("anna", ANNA, "Anna's phone");
+    let ben = server.login("ben", BEN);
+
+    let listed = by_cookie(&server, "GET", &devices_path(&anna_id), &ben);
+    assert_eq!(listed.status, 403, "{}", text(&listed));
+    let revoked = server.post(&revoke_path(&anna_id, &device_id), "{}", &[("Cookie", ben.as_str())]);
+    assert_eq!(revoked.status, 403, "{}", text(&revoked));
+    assert_eq!(by_token(&server, "GET", "/api/v1/devices", &token).status, 200);
+}
+
+#[test]
+fn a_device_of_another_account_or_an_unknown_account_is_404() {
+    let cli = people();
+    let (anna_id, ben_id) = (id_of(&cli, "anna"), id_of(&cli, "ben"));
+    let server = Server::start(&cli);
+    let (token, device_id) = server.device_login("ben", BEN, "Ben's phone");
+    let anna = server.login("anna", ANNA);
+    let cookie = [("Cookie", anna.as_str())];
+
+    let wrong_owner = server.post(&revoke_path(&anna_id, &device_id), "{}", &cookie);
+    assert_eq!(wrong_owner.status, 404, "{}", text(&wrong_owner));
+    assert_eq!(by_token(&server, "GET", "/api/v1/devices", &token).status, 200);
+
+    assert_eq!(by_cookie(&server, "GET", &devices_path(GHOST), &anna).status, 404);
+    assert_eq!(by_cookie(&server, "GET", &devices_path("not-an-id"), &anna).status, 404);
+    assert_eq!(server.post(&revoke_path(GHOST, &device_id), "{}", &cookie).status, 404);
+    assert_eq!(server.post(&revoke_path(&ben_id, "not-an-id"), "{}", &cookie).status, 404);
+    assert_eq!(server.post(&revoke_path(&ben_id, GHOST), "{}", &cookie).status, 404);
 }

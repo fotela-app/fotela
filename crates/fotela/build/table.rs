@@ -19,6 +19,30 @@ pub struct Page {
 
 const STAND_IN: &str = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>fotela</title>\n<meta name=\"fotela-page\" content=\"not built\">\n</head>\n<body>\n<p>This fotela was built without its front end.</p>\n<p>To build it: run npm ci --ignore-scripts and npm run build in the web folder of the source, then build fotela again.</p>\n</body>\n</html>\n";
 
+const GUEST_STAND_IN: &str = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>fotela</title>\n<meta name=\"fotela-page\" content=\"not built\">\n</head>\n<body>\n<p>This fotela was built without its guest page.</p>\n</body>\n</html>\n";
+
+/// One of the documents the front end is built into: the page, or the guests' page.
+pub struct Front {
+    /// The document's file name in its folder.
+    pub document: &'static str,
+    /// What the generated names begin with: `BUILT`, `DOCUMENT` and `ASSETS` follow it.
+    pub prefix: &'static str,
+    stand_in: &'static str,
+}
+
+/// The page, from `web/dist/page`.
+pub const PAGE: Front = Front {
+    document: "index.html",
+    prefix: "",
+    stand_in: STAND_IN,
+};
+/// The guests' page, from `web/dist/guest`.
+pub const GUEST: Front = Front {
+    document: "guest.html",
+    prefix: "GUEST_",
+    stand_in: GUEST_STAND_IN,
+};
+
 fn content_type(extension: &str) -> Option<&'static str> {
     Some(match extension {
         "js" => "text/javascript; charset=utf-8",
@@ -48,12 +72,17 @@ fn entries(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 
 /// What is in `dist`: Ok(None) when there is no front end there.
 pub fn read(dist: &Path) -> Result<Option<Page>, String> {
-    let document = dist.join("index.html");
+    read_as(dist, &PAGE)
+}
+
+/// What is in `dist` for `front`: Ok(None) when its document is not there.
+pub fn read_as(dist: &Path, front: &Front) -> Result<Option<Page>, String> {
+    let document = dist.join(front.document);
     if !document.is_file() {
         return Ok(None);
     }
     for (name, path) in entries(dist)? {
-        let allowed = (name == "index.html" && path.is_file()) || (name == "assets" && path.is_dir());
+        let allowed = (name == front.document && path.is_file()) || (name == "assets" && path.is_dir());
         if !allowed {
             return Err(format!(
                 "{} cannot be embedded: nothing is embedded without an address",
@@ -102,14 +131,20 @@ fn absolute(path: &Path) -> PathBuf {
 
 /// The source of the generated module.
 pub fn module(page: Option<&Page>) -> String {
+    module_as(page, &PAGE)
+}
+
+/// The source of the generated module for `front`, its names beginning with its prefix.
+pub fn module_as(page: Option<&Page>, front: &Front) -> String {
+    let p = front.prefix;
     match page {
         Some(page) => {
-            let mut source = String::from("pub const BUILT: bool = true;\n");
+            let mut source = format!("pub const {p}BUILT: bool = true;\n");
             source.push_str(&format!(
-                "pub static DOCUMENT: &[u8] = include_bytes!({:?});\n",
+                "pub static {p}DOCUMENT: &[u8] = include_bytes!({:?});\n",
                 absolute(&page.document)
             ));
-            source.push_str("pub static ASSETS: &[(&str, &str, &[u8])] = &[\n");
+            source.push_str(&format!("pub static {p}ASSETS: &[(&str, &str, &[u8])] = &[\n"));
             for file in &page.assets {
                 source.push_str(&format!(
                     "    ({:?}, {:?}, include_bytes!({:?})),\n",
@@ -122,7 +157,8 @@ pub fn module(page: Option<&Page>) -> String {
             source
         }
         None => format!(
-            "pub const BUILT: bool = false;\npub static DOCUMENT: &[u8] = {STAND_IN:?}.as_bytes();\npub static ASSETS: &[(&str, &str, &[u8])] = &[];\n"
+            "pub const {p}BUILT: bool = false;\npub static {p}DOCUMENT: &[u8] = {:?}.as_bytes();\npub static {p}ASSETS: &[(&str, &str, &[u8])] = &[];\n",
+            front.stand_in
         ),
     }
 }
@@ -130,11 +166,24 @@ pub fn module(page: Option<&Page>) -> String {
 /// What the build does: the module's source, or why the build must fail.
 pub fn decide(dist: &Path, required: bool) -> Result<String, String> {
     let page = read(dist)?;
-    if page.is_none() && required {
+    refuse_missing(page.is_none() && required, &PAGE, dist)?;
+    Ok(module(page.as_ref()))
+}
+
+fn refuse_missing(missing: bool, front: &Front, dist: &Path) -> Result<(), String> {
+    if missing {
         return Err(format!(
-            "FOTELA_REQUIRE_WEB is set and there is no front end in {}: run npm ci --ignore-scripts and npm run build in web/",
+            "FOTELA_REQUIRE_WEB is set and there is no {} in {}: run npm ci --ignore-scripts and npm run build in web/",
+            front.document,
             dist.display()
         ));
     }
-    Ok(module(page.as_ref()))
+    Ok(())
+}
+
+/// What the build does for `front`: its part of the module's source, or why the build must fail.
+pub fn decide_as(dist: &Path, required: bool, front: &Front) -> Result<String, String> {
+    let page = read_as(dist, front)?;
+    refuse_missing(page.is_none() && required, front, dist)?;
+    Ok(module_as(page.as_ref(), front))
 }

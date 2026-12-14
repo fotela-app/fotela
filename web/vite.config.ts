@@ -21,9 +21,13 @@ export default defineConfig(({ mode }) => ({
       "#catalogue": here(mode === "pseudo" ? "./src/i18n/pseudo.ts" : "./src/i18n/en/index.ts"),
     },
   },
+  // The guests' page (`vite build --mode guest`) is a document of its own, served under /c: the
+  // share address serves nothing outside it.
+  base: mode === "guest" ? "/c/" : "/",
   build: {
-    outDir: mode === "pseudo" ? "dist/pseudo" : "dist/page",
+    outDir: mode === "pseudo" ? "dist/pseudo" : mode === "guest" ? "dist/guest" : "dist/page",
     emptyOutDir: true,
+    rollupOptions: mode === "guest" ? { input: here("./guest.html") } : {},
     // The server's policy allows neither inline script nor `data:`.
     assetsInlineLimit: 0,
     sourcemap: false,

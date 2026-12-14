@@ -13,6 +13,10 @@ let router: ReturnType<typeof createAppRouter>;
 let libraryList: unknown[] = [];
 let sharedList: { album_id: string; title: string; count: number; cover?: ReturnType<typeof entry> }[] = [];
 let reads: string[] = [];
+let sharedLibraries: { slug: string; name: string; level: string }[] = [];
+let newIds: Set<string> = new Set();
+let account = true;
+let seenPosts = 0;
 
 function start(at: string) {
   router = createAppRouter(createMemoryHistory({ initialEntries: [at] }));
@@ -25,6 +29,10 @@ function start(at: string) {
 
 beforeEach(() => {
   reads = [];
+  sharedLibraries = [];
+  newIds = new Set();
+  account = true;
+  seenPosts = 0;
   libraryList = [];
   client = createQueryClient();
   sharedList = [
@@ -54,14 +62,20 @@ beforeEach(() => {
   Object.defineProperty(window, "innerHeight", { value: 800, configurable: true });
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (path: string) => {
+    vi.fn(async (path: string, init?: RequestInit) => {
       const url = new URL(path, "http://x");
       const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
       reads.push(url.pathname + url.search);
+      if (url.pathname === "/api/v1/shared/seen" && init?.method === "POST") {
+        seenPosts += 1;
+        newIds = new Set();
+        return json({});
+      }
+      if (url.pathname === "/api/v1/session" && !account) return json({ setup: false, no_login: true });
       if (url.pathname === "/api/v1/session") return json({ setup: false, no_login: false, account: { account_id: "A", login: "anna", name: "Anna", role: "member" } });
       if (url.pathname === "/api/v1/libraries") return json({ libraries: libraryList });
       if (url.pathname.startsWith("/api/v1/libraries/")) return json({ error: "none" }, 404);
-      if (url.pathname === "/api/v1/shared") return json({ albums: sharedList });
+      if (url.pathname === "/api/v1/shared") return json({ albums: sharedList.map((album) => ({ ...album, new: newIds.has(album.album_id) })), libraries: sharedLibraries.map((library) => ({ ...library, new: newIds.has(library.slug) })) });
       const one = sharedList.find((album) => url.pathname === `/api/v1/albums/${album.album_id}`);
       if (one) return json({ ...one, shared: false, people: [] });
       if (url.pathname === "/api/v1/albums/A/assets") return json({ items: [entry("p1", "2024-05-02T10:00:00"), entry("p2", "2024-05-01T10:00:00")], more: false });
@@ -89,6 +103,52 @@ describe("the shared screens", () => {
     expect(link.querySelector("img")?.getAttribute("src")).toBe("/t/p1/256?v=v1");
     expect(screen.getByRole("heading", { name: "Shared with me" })).toBeTruthy();
     expect(within(screen.getByRole("link", { name: /Empty one/ })).getByText("0 items")).toBeTruthy();
+  });
+
+  it("lists shared libraries and albums and marks what is new", async () => {
+    sharedLibraries = [
+      { slug: "anna", name: "Anna's photos", level: "writer" },
+      { slug: "ben", name: "Ben's photos", level: "reader" },
+    ];
+    newIds = new Set(["ben", "A"]);
+    start("/shared");
+    const ben = (await screen.findByText("Ben's photos")).closest("li")!;
+    expect(within(ben).getByText("Can view")).toBeTruthy();
+    expect(within(ben).getByText("New")).toBeTruthy();
+    expect(within(ben).getByRole("link", { name: "Open" }).getAttribute("href")).toBe("/photos/ben");
+    const anna = screen.getByText("Anna's photos").closest("li")!;
+    expect(within(anna).getByText("Can add and organise")).toBeTruthy();
+    expect(within(anna).queryByText("New")).toBeNull();
+    expect(within(screen.getByRole("link", { name: /Holiday/ })).getByText("New")).toBeTruthy();
+    expect(within(screen.getByRole("link", { name: /Empty one/ })).queryByText("New")).toBeNull();
+    expect(screen.getByRole("button", { name: "Leave Holiday" })).toBeTruthy();
+  });
+
+  it("says it has looked once, and keeps the marks while the screen is open", async () => {
+    newIds = new Set(["A"]);
+    start("/shared");
+    await waitFor(() => expect(seenPosts).toBe(1));
+    await waitFor(() => expect(reads.filter((url) => url === "/api/v1/shared").length).toBeGreaterThan(1));
+    await waitFor(() => expect(within(screen.getByRole("link", { name: /Holiday/ })).getByText("New")).toBeTruthy());
+    expect(seenPosts).toBe(1);
+    cleanup();
+    start("/shared");
+    await screen.findByRole("link", { name: /Holiday/ });
+    expect(within(screen.getByRole("link", { name: /Holiday/ })).queryByText("New")).toBeNull();
+    expect(seenPosts).toBe(1);
+  });
+
+  it("does not say it has looked when nothing was new or there is no account", async () => {
+    start("/shared");
+    await screen.findByRole("link", { name: /Holiday/ });
+    cleanup();
+    newIds = new Set(["A"]);
+    account = false;
+    client = createQueryClient();
+    start("/shared");
+    await screen.findByRole("link", { name: /Holiday/ });
+    expect(within(screen.getByRole("link", { name: /Holiday/ })).getByText("New")).toBeTruthy();
+    expect(seenPosts).toBe(0);
   });
 
   it("says nothing is shared when the list is empty", async () => {
@@ -147,14 +207,12 @@ describe("the shared screens", () => {
     await screen.findByRole("heading", { name: "More" });
     await waitFor(() => expect(reads).toContain("/api/v1/shared"));
     expect(screen.queryAllByRole("link", { name: "Shared with me" })).toEqual([]);
-    expect(screen.queryAllByRole("link", { name: "Shared albums" })).toEqual([]);
     cleanup();
     client = createQueryClient();
     sharedList = [{ album_id: "A", title: "Holiday", count: 2 }];
     start("/more");
-    // More's entry, and the sidebar's.
+    // More's entry, and the sidebar's, by the same name.
     expect((await screen.findAllByRole("link", { name: "Shared with me" })).length).toBeGreaterThan(0);
-    expect((await screen.findAllByRole("link", { name: "Shared albums" })).length).toBeGreaterThan(0);
   });
 
   it("shows the no-library page when there is neither a library nor a shared album", async () => {

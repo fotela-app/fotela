@@ -9,7 +9,11 @@ import type { BrowserContextOptions, Request } from "playwright-core";
 import { type Allowed, type Opened, open, newPage, type RecordingPage } from "./browser.ts";
 import type { Report } from "./report.ts";
 import { makeData, type Running, savePort, start } from "./server.ts";
-import { accounts } from "./scenarios/accounts.ts";
+import { family } from "./scenarios/family.ts";
+import { people } from "./scenarios/people.ts";
+import { collect, collectShare } from "./scenarios/collect.ts";
+import { sharing } from "./scenarios/sharing.ts";
+import { join as joinWalk } from "./scenarios/join.ts";
 import { backup } from "./scenarios/backup.ts";
 import { app } from "./scenarios/app.ts";
 import { adminConsole } from "./scenarios/console.ts";
@@ -340,7 +344,12 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["trash", trash],
   ["backup", backup],
   ["login", login],
-  ["accounts", accounts],
+  ["family", family],
+  ["sharing", sharing],
+  ["people", people],
+  ["collect", collect],
+  ["collect-share", collectShare],
+  ["join", joinWalk],
   ["zones", zones],
   ["devices", devices],
   ["app", app],

@@ -1,8 +1,9 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { useFacesOn, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
-import { AlbumIcon, HeartIcon, MoreIcon, NoDateIcon, PeopleIcon, TagIcon, PhotosIcon, SharedIcon, TrashIcon } from "../ui";
+import { AlbumIcon, FamilyIcon, HeartIcon, MoreIcon, NoDateIcon, PeopleIcon, TagIcon, PhotosIcon, SharedIcon, TrashIcon } from "../ui";
+import { useAdministrator } from "./SettingsFrame";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
 /** A row: 38 px, 44 where the pointer is a finger; its icon muted, in the accent on the current row. */
@@ -39,7 +40,14 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
 export function SideNav() {
   const session = useSession().data;
   const current = useCurrentLibrary();
-  const shared = (useShared().data?.length ?? 0) > 0;
+  const sharedAnswer = useShared().data;
+  const shared = (sharedAnswer?.albums.length ?? 0) + (sharedAnswer?.libraries.length ?? 0) > 0;
+  // Said as the link's description, so that its name stays "Shared with me".
+  const freshId = useId();
+  const fresh = sharedAnswer !== undefined && (sharedAnswer.albums.some((a) => a.new) || sharedAnswer.libraries.some((l) => l.new));
+  const administrator = useAdministrator();
+  // The address of one person is not under the family's own either.
+  const onFamily = useRouterState({ select: (state) => state.location.pathname.startsWith("/family") });
   // The address of one tag is not under the tags' own, which the link's own match does not cover.
   const onTag = useRouterState({ select: (state) => state.location.pathname.startsWith("/tag/") });
   // Shown only where the library finds faces and the account may see them (a 404 says it may not).
@@ -144,19 +152,42 @@ export function SideNav() {
           </Section>
         </>
       ) : null}
-      {shared ? (
+      {shared || session?.account !== undefined || administrator ? (
         <Section label={t("shell.sharing")}>
           <Link
-            to="/shared"
-            aria-label={t("shell.sharedAlbums")}
-            title={t("shell.sharedAlbums")}
-            className={navLink}
+            to="/family"
+            aria-label={t("shell.familyAndFriends")}
+            title={t("shell.familyAndFriends")}
+            className={onFamily ? `${navLink} ${navActive.className}` : navLink}
+            aria-current={onFamily ? "page" : undefined}
             activeProps={navActive}
             inactiveProps={navInactive}
           >
-            <SharedIcon />
-            <Label name={t("shell.sharedAlbums")} />
+            <FamilyIcon />
+            <Label name={t("shell.familyAndFriends")} />
           </Link>
+          {shared ? (
+            <Link
+              to="/shared"
+              aria-describedby={fresh ? freshId : undefined}
+              aria-label={t("shell.shared")}
+              title={t("shell.shared")}
+              className={navLink}
+              activeProps={navActive}
+              inactiveProps={navInactive}
+            >
+              <SharedIcon />
+              <Label name={t("shell.shared")} />
+              {fresh ? (
+                <>
+                  <span aria-hidden="true" className="size-2 flex-none rounded-full bg-accent" />
+                  <span id={freshId} aria-hidden="true" className="sr-only">
+                    {t("shell.sharedNew")}
+                  </span>
+                </>
+              ) : null}
+            </Link>
+          ) : null}
         </Section>
       ) : null}
       {session && !session.account ? (

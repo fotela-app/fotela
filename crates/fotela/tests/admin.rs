@@ -183,7 +183,7 @@ fn a_login_name_already_taken_is_409() {
         assert_eq!(reply.status, 409, "{login}: {}", String::from_utf8_lossy(&reply.body));
         assert_eq!(
             reply.json(),
-            serde_json::json!({ "error": "that login name is taken", "code": "conflict" })
+            serde_json::json!({ "error": "that login name is taken", "code": "login_taken" })
         );
     }
     assert_eq!(accounts_file(&cli), before);

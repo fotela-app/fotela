@@ -24,5 +24,9 @@
   "/settings/{section}",
   "/shared",
   "/shared/{album_id}",
-  "/shared/{album_id}/{asset_id}"
+  "/shared/{album_id}/{asset_id}",
+  "/family",
+  "/family/{account_id}",
+  "/join",
+  "/reset"
 ]

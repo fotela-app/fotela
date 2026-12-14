@@ -1,15 +1,32 @@
-import { useState } from "react";
-import { useChangePassword, useLogOut, useSession } from "../api/queries";
+import { useEffect, useRef, useState } from "react";
+import { useChangePassword, useLogOut, useOwnName, useSession } from "../api/queries";
 import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { Button, Field, inputClass } from "../ui";
+import { YouInPhotos } from "./account/YouInPhotos";
 
 export function Account() {
   const account = useSession().data?.account;
   const changePassword = useChangePassword();
+  const rename = useOwnName();
   const logOut = useLogOut();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
+  const name = account?.name ?? "";
+  const [draft, setDraft] = useState(name);
+  const [saved, setSaved] = useState(false);
+  const editing = useRef(false);
+
+  // The field follows the session's name unless a person is typing in it.
+  useEffect(() => {
+    if (!editing.current) setDraft(name);
+  }, [name]);
+
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(false), 3000);
+    return () => clearTimeout(timer);
+  }, [saved]);
 
   if (!account) {
     return (
@@ -32,16 +49,58 @@ export function Account() {
     );
   };
 
+  const submitName = (event: React.SyntheticEvent) => {
+    event.preventDefault();
+    const trimmed = draft.trim();
+    if (!trimmed || trimmed === account.name) return;
+    rename.mutate(trimmed, { onSuccess: () => setSaved(true) });
+  };
+
   return (
     <main className="flex min-w-0 flex-col gap-6 p-4">
       <h1 className="text-2xl font-semibold">{t("account.title")}</h1>
+      <section className="flex max-w-90 min-w-0 flex-col gap-4">
+        <form onSubmit={submitName} className="flex flex-col gap-4">
+          <Field label={t("account.yourName")}>
+            {(props) => (
+              <input
+                {...props}
+                name="name"
+                type="text"
+                className={inputClass}
+                autoComplete="name"
+                maxLength={64}
+                required
+                value={draft}
+                onFocus={() => {
+                  editing.current = true;
+                }}
+                onBlur={() => {
+                  editing.current = false;
+                }}
+                onChange={(event) => {
+                  setDraft(event.target.value);
+                  rename.reset();
+                  setSaved(false);
+                }}
+              />
+            )}
+          </Field>
+          <ErrorText error={rename.error} />
+          <output className="text-muted">{saved ? t("account.nameSaved") : ""}</output>
+          <div>
+            <Button
+              type="submit"
+              variant="go"
+              disabled={!draft.trim() || draft.trim() === account.name || rename.isPending}
+            >
+              {t("account.saveName")}
+            </Button>
+          </div>
+        </form>
+      </section>
+      <YouInPhotos />
       <dl className="flex flex-col gap-3">
-        <div>
-          <dt className="text-sm text-muted">{t("account.name")}</dt>
-          <dd translate="no" className="break-words">
-            {account.name}
-          </dd>
-        </div>
         <div>
           <dt className="text-sm text-muted">{t("account.login")}</dt>
           <dd translate="no" className="break-words">

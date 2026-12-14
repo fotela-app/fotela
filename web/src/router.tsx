@@ -11,7 +11,10 @@ import type { ReactNode } from "react";
 import { useLibraries, useShared } from "./api/queries";
 import type { Library } from "./api/shapes";
 import { Account } from "./screens/Account";
-import { Accounts } from "./screens/Accounts";
+import { Family } from "./screens/family/Family";
+import { FamilyPerson } from "./screens/family/Person";
+import { Join } from "./screens/join/Join";
+import { Reset } from "./screens/join/Reset";
 import { Backup } from "./screens/Backup";
 import { Libraries } from "./screens/console/Libraries";
 import { Maintenance } from "./screens/console/Maintenance";
@@ -62,7 +65,7 @@ function StartPage() {
   const shared = useShared({ enabled: libraries.data?.length === 0 });
   if (libraries.data?.length === 0) {
     if (shared.data === undefined && !shared.isError) return <LoadingPage />;
-    if (shared.data !== undefined && shared.data.length > 0) return <Navigate to="/shared" replace />;
+    if (shared.data !== undefined && shared.data.albums.length > 0) return <Navigate to="/shared" replace />;
   }
   return <LibraryGate>{(library) => <Navigate to="/photos/$slug" params={{ slug: library.slug }} replace />}</LibraryGate>;
 }
@@ -220,6 +223,20 @@ const sharedAssetRoute = createRoute({
   },
 });
 
+const familyRoute = createRoute({ getParentRoute: () => rootRoute, path: "/family", component: Family });
+const familyPersonRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/family/$accountId",
+  component: function FamilyPersonPage() {
+    const { accountId } = familyPersonRoute.useParams();
+    return <FamilyPerson accountId={accountId} />;
+  },
+});
+
+// For someone with no session: Root shows them with no frame.
+const joinRoute = createRoute({ getParentRoute: () => rootRoute, path: "/join", component: Join });
+const resetRoute = createRoute({ getParentRoute: () => rootRoute, path: "/reset", component: Reset });
+
 const tagsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/tags/$slug",
@@ -267,7 +284,7 @@ const trashAssetRoute = createRoute({
   component: () => null,
 });
 
-const sections = ["account", "devices", "time-zones", "accounts", "backup", "server", "libraries", "watched-folders", "maintenance"];
+const sections = ["account", "devices", "time-zones", "backup", "server", "libraries", "watched-folders", "maintenance"];
 
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -276,6 +293,7 @@ const settingsRoute = createRoute({
     typeof search["library"] === "string" ? { library: search["library"] } : {},
   component: function SettingsPage() {
     const { section } = settingsRoute.useParams();
+    if (section === "accounts") return <Navigate to="/family" replace />;
     if (!sections.includes(section)) return <NotFound />;
     return (
       <SettingsFrame>
@@ -283,8 +301,6 @@ const settingsRoute = createRoute({
           <Account />
         ) : section === "devices" ? (
           <Devices />
-        ) : section === "accounts" ? (
-          <Accounts />
         ) : section === "backup" ? (
           <Backup />
         ) : section === "server" ? (
@@ -317,6 +333,10 @@ const routeTree = rootRoute.addChildren([
   reviewRoute,
   sharedRoute,
   sharedAlbumRoute.addChildren([sharedAssetRoute]),
+  familyRoute,
+  familyPersonRoute,
+  joinRoute,
+  resetRoute,
   tagsRoute,
   tagRoute.addChildren([tagAssetRoute]),
   noDateRoute.addChildren([noDateAssetRoute]),

@@ -46,8 +46,8 @@ async function showFaces(page: RecordingPage): Promise<void> {
   await viewer.getByRole("menuitemcheckbox", { name: facesWords.showFaces, exact: true }).click();
 }
 
-const SLUG = "family";
-const PHOTOS = ["williams-2004.jpg", "williams-2018.jpg", "whitson-2001.jpg", "apollo11.jpg"];
+export const SLUG = "family";
+export const PHOTOS = ["williams-2004.jpg", "williams-2018.jpg", "whitson-2001.jpg", "apollo11.jpg"];
 const NAME = "Sunita";
 
 /** Throws, naming the field, when an answer is not exactly of the page's shape for it. */
@@ -56,7 +56,7 @@ function expectShape(what: string, shape: shapes.Shape, value: unknown): void {
   if (found !== null) throw new Error(`${what}: ${found}`);
 }
 
-async function facesOf(api: Client): Promise<shapes.FacesState> {
+export async function facesOf(api: Client): Promise<shapes.FacesState> {
   const answer = await api.get(`/api/v1/libraries/${SLUG}/faces`);
   if (answer.status === 404) throw new Error("GET …/faces answered 404 to an administrator: this server has no faces");
   const state = succeeded(answer, "faces") as shapes.FacesState;
@@ -64,13 +64,13 @@ async function facesOf(api: Client): Promise<shapes.FacesState> {
   return state;
 }
 
-async function assetOf(api: Client, id: string): Promise<shapes.Asset> {
+export async function assetOf(api: Client, id: string): Promise<shapes.Asset> {
   const asset = succeeded(await api.get(`/api/v1/assets/${encodeURIComponent(id)}`), "asset") as shapes.Asset;
   expectShape("asset", shapes.asset, asset);
   return asset;
 }
 
-async function peopleOf(api: Client): Promise<shapes.NamedPerson[]> {
+export async function peopleOf(api: Client): Promise<shapes.NamedPerson[]> {
   const listed = succeeded(await api.get(`/api/v1/libraries/${SLUG}/people`), "people");
   expectShape("people", shapes.namedPeople, listed);
   return (listed as shapes.Infer<typeof shapes.namedPeople>).people;

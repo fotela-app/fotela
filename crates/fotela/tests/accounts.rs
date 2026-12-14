@@ -1572,16 +1572,23 @@ fn a_route_answered_at_the_guest_door_without_being_a_guest_route_of_the_table_f
     let cli = family_and_trips();
     let doors = crate::guest_door::start_doors(&cli, &[], &[]);
     let routes = cli.run(&["debug", "routes"]).ok().json();
+    // The guests' page and its files, and the request that makes a guest, need nothing; every other
+    // guest route needs a guest.
     let is_guest = |route: &Value| {
         matches!(route["needs"].as_str().unwrap(), "guest" | "guest's upload")
             || (route["method"] == "POST" && route["path"] == "/c/guest")
+            || (route["method"] == "GET" && (route["path"] == "/c" || route["path"] == "/c/assets/{file}"))
     };
     let mut asked = 0;
     let mut answered_at_main = 0;
     for ((method, pattern, path), route) in route_paths(&cli, GHOST, GHOST).into_iter().zip(routes.as_array().unwrap()) {
         assert_eq!(route["path"], pattern.as_str(), "the same order");
-        // The door's list is the table's guest routes: a route is under /c/ if and only if it is one.
-        assert_eq!(is_guest(route), pattern.starts_with("/c/"), "{method} {pattern}");
+        // The door's list is the table's guest routes: a route is /c or under /c/ if and only if it is one.
+        assert_eq!(
+            is_guest(route),
+            pattern == "/c" || pattern.starts_with("/c/"),
+            "{method} {pattern}"
+        );
         if is_guest(route) {
             continue;
         }
@@ -1658,6 +1665,10 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /shared nothing from page body empty",
         "GET /shared/{album_id} nothing from page body empty",
         "GET /shared/{album_id}/{asset_id} nothing from page body empty",
+        "GET /family nothing from page body empty",
+        "GET /family/{account_id} nothing from page body empty",
+        "GET /join nothing from page body empty",
+        "GET /reset nothing from page body empty",
         "GET /assets/{file} nothing from page body empty",
         "GET /favicon.ico nothing from page body empty",
         "GET /api/v1/session nothing from page body empty",
@@ -1701,6 +1712,8 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/v1/accounts/{account_id} administrator from page body json",
         "POST /api/v1/accounts/{account_id}/remove administrator from page body json",
         "POST /api/v1/accounts/{account_id}/reset administrator from page body json",
+        "GET /api/v1/accounts/{account_id}/devices administrator from page body empty",
+        "POST /api/v1/accounts/{account_id}/devices/{device_id}/remove administrator from page body json",
         "GET /api/v1/invitations administrator from page body empty",
         "POST /api/v1/invitations administrator from page body json",
         "GET /api/v1/invitations/{link_id} administrator from page body empty",
@@ -1753,12 +1766,15 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/v1/family/members/{member_id} session from page body json",
         "POST /api/v1/family/members/{member_id}/remove session from page body json",
         "POST /api/v1/family/relations session from page body json",
+        "POST /api/v1/family/me session from page body json",
         "GET /api/v1/members/{member_id}/picture session from page body empty",
         "GET /api/v1/people session from page body empty",
         "GET /api/v1/albums/{album_id} reader or shown from page body empty",
         "GET /api/v1/albums/{album_id}/assets reader or shown from page body empty",
         "GET /api/v1/albums/{album_id}/archive reader or shown from page body empty",
         "GET /api/v1/libraries/{slug}/changes reader from page body empty",
+        "GET /c nothing from page body empty",
+        "GET /c/assets/{file} nothing from page body empty",
         "POST /c/guest nothing from page body json",
         "OPTIONS /c/uploads guest from page body empty",
         "POST /c/uploads guest from page body file",

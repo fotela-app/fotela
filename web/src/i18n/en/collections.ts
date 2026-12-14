@@ -31,6 +31,8 @@ export const collections = {
   changedBy: "Changed by {by}, {when}",
   sharedMark: "Shared",
   addPerson: "Add a person",
+  addGroup: "Add a group",
+  groupsShown: "Groups",
   add: "Add",
   remove: "Remove",
   addNamed: "Add {name}",

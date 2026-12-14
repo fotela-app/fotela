@@ -110,6 +110,7 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 | 409 | `conflict` | A conflict on a route outside the promise |
 | | `no_account` | The device login, when the server has no account yet |
 | | `too_many_devices` | The device login, when the account already has 50 devices |
+| | `login_taken` | A login name an account already has (making an account, joining with an invitation) |
 | | `upload_in_use` | Another request is receiving this upload right now; retry |
 | | `upload_offset` | A `PATCH` at another offset than the upload's; `Upload-Offset` says the right one |
 | | `upload_complete` | A `PATCH` to an upload that is complete |
@@ -263,11 +264,12 @@ How: [uploads](../architecture/uploads.md).
 | `POST /api/admin/groups` | administrator | `{"name", "members": [account ids]}` → `{"group": {…}}`; 409 for a name in use |
 | `POST /api/admin/groups/{group_id}` | administrator | `{"name"?, "members"?}` → `{"group": {…}}` |
 | `POST /api/admin/groups/{group_id}/remove` | administrator | `{}` → `{}`; what the group was given goes with it |
-| `GET /api/v1/family` | session | `{"me"?: member id, absent when the account has no member, "members": [{"member_id", "name", "has_account", "gender"?, "memorial", "relation"?}], "relations": [{"kind", "a", "b"}]}`: the members this account reads (an administrator: all; otherwise its own member, everyone joined to it by `parent`, `partner`, `sibling` and `relative` facts at any distance, its direct friends, and the members linked to persons of the libraries it can read) and the facts whose two ends are both read. `relation` is what the member is to `me`: `parent`, `child`, `partner`, `sibling`, `grandparent`, `grandchild`, `parent_in_law`, `child_in_law`, `sibling_in_law`, `aunt_uncle`, `niece_nephew`, `cousin`, `relative` or `friend`, absent when none; the client chooses the words with `gender`. A member with an account has the account's name. Never a login |
+| `GET /api/v1/family` | session | `{"me"?: member id, absent when the account has no member, "members": [{"member_id", "name", "has_account", "account_id"?, "gender"?, "memorial", "rename_self", "has_picture", "relation"?}], "relations": [{"kind", "a", "b"}]}`: the members this account reads (an administrator: all; otherwise its own member, everyone joined to it by `parent`, `partner`, `sibling` and `relative` facts at any distance, its direct friends, and the members linked to persons of the libraries it can read) and the facts whose two ends are both read. `relation` is what the member is to `me`: `parent`, `child`, `partner`, `sibling`, `grandparent`, `grandchild`, `parent_in_law`, `child_in_law`, `sibling_in_law`, `aunt_uncle`, `niece_nephew`, `cousin`, `relative` or `friend`, absent when none; the client chooses the words with `gender`. A member with an account has the account's name. `account_id` is the account the member is, present while that account exists and is not removed. `rename_self` says only the member's own account may rename the persons linked to it; `has_picture` says a picture is chosen (its route may still answer 404 when that face is no longer assigned to a person linked to the member). Never a login |
 | `POST /api/v1/family/members` | session | `{"name", "gender"?: "female" or "male" or null}` → `{"member": {…}}`: a member without an account. 400 for a bad name or gender |
 | `POST /api/v1/family/members/{member_id}` | session | `{"name"?, "gender"?, "memorial"?, "rename_self"?, "picture"?}` → `{"member": {…}}`; `picture` is `{"library_id", "asset_id", "box"}` or `null`. 404 for a member this account cannot read; 403 for one that is not its own and has an account or no fact with its own member; 409 for a name given to a member with an account (the account's name is the account's); 400 for a bad value |
 | `POST /api/v1/family/members/{member_id}/remove` | session | `{}` → `{}`: a member without an account, and the facts that name it. 404, 403 as above; 409 for a member with an account |
 | `POST /api/v1/family/relations` | session | `{"kind": "parent" or "partner" or "sibling" or "friend" or "relative", "a", "b", "remove"?: bool}` → the family as `GET /api/v1/family` answers it. `a` is the parent for `parent`; either end may be `"me"`, this account's own member, made first when it has none. 403 when neither end is the account's own member and an end has an account or is not joined to it; 404 for a member that does not exist; 400 for a member related to themselves, for a member their own ancestor, for another kind, or for `"me"` without a login. A fact already there, or taken back when it is not there, is answered 200 and nothing is written |
+| `POST /api/v1/family/me` | session | `{}` → the family as `GET /api/v1/family` answers it, with `me`: makes the account's own member when it has none, and writes nothing when it has one. 400 without a login |
 | `GET /api/v1/members/{member_id}/picture` | session | `?size=` 96 to 320, default 160 → a square JPEG, `Cache-Control: private, no-store`: the face the member shows as their picture, cut as `/t/{asset_id}/face` cuts one. 404 unless this account reads the member and the member has a picture whose face is still assigned to a person linked to them; it reaches nothing else of that photo or library, which an account without a grant on the library still answers 404 |
 | `GET /api/v1/people` | session | `{"people": [{"account_id", "name"}]}`: every other account that can be used (not disabled, past its end or removed), for choosing whom to show an album to |
 | `GET /api/v1/albums/{album_id}` | reader or shown | One album, as in the library's album list, with `groups` (`[{"group_id", "name"}]`) beside `people`. An account it is only shown to gets no `shared`, `people`, `groups` or `changed` |
@@ -382,6 +384,8 @@ An administrator manages the accounts; every account changes its own name and pa
 | `POST /api/v1/accounts` | administrator | `{"login", "name", "role", "password"}` | 201 `{"account": account}` |
 | `POST /api/v1/accounts/{account_id}` | administrator | any of `{"name", "role", "disabled", "password", "grants", "ends"}` | 200 `{"account": account}`. `{}` changes nothing |
 | `POST /api/v1/accounts/{account_id}/remove` | administrator | `{"new_owners"?: [{"library", "account_id"}]}` | 200 `{"account": account}`, with `removed: true` |
+| `GET /api/v1/accounts/{account_id}/devices` | administrator | | `{"devices": [...]}`, that account's devices as `GET /api/v1/devices` answers one's own; 404 for an unknown account |
+| `POST /api/v1/accounts/{account_id}/devices/{device_id}/remove` | administrator | `{}` | 204, the device's token stops; 404 for a device that is not that account's |
 | `POST /api/v1/account/name` | session | `{"name"}` | 200 `{"account": account}`, the account that asked |
 | `POST /api/v1/account/password` | session | `{"current", "new"}` | 204. Every other session and every device token of the account stop |
 
@@ -474,6 +478,8 @@ Every answer is `Cache-Control: no-store`; thumbnails are `private, no-store`.
 
 | Route | Needs | Body | Answer |
 |---|---|---|---|
+| `GET /c` | nothing | none | the guests' page, a document of its own (`no-cache`); the link's token is in the address's fragment, which never reaches the server |
+| `GET /c/assets/{file}` | nothing | none | one of the files the guests' page names, as `/assets/{file}` for the page |
 | `POST /c/guest` | the link's token, in the header `X-Fotela-Link` | `{"name"}` | 200 `{"album", "guests_see", "name"}` and a cookie |
 | `OPTIONS /c/uploads` | a guest | none | 200, `Upload-Limit` |
 | `POST /c/uploads` | a guest | the file | as an account's upload, in the guest's terms below |

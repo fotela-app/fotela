@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import type { Route } from "playwright-core";
-import { accounts as accountsWords } from "../../src/i18n/en/accounts.ts";
+import { family as familyWords } from "../../src/i18n/en/family.ts";
 import { common } from "../../src/i18n/en/common.ts";
 import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
@@ -33,7 +33,6 @@ import {
   PASSWORD,
   pageOf,
   quiet,
-  say,
   scenarios,
   serve,
   serveSaved,
@@ -251,29 +250,29 @@ const screens: Screen[] = [
     },
   },
   {
-    name: "settings: accounts",
+    name: "family & friends",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/accounts", "main h1");
-      await page.getByRole("button", { name: named(say(accountsWords.editName, { name: "Ben" })) }).waitFor();
+      await at(page, world, "/family", "main h1");
+      await page.getByRole("main").getByRole("link", { name: "Ben", exact: true }).waitFor();
     },
   },
   {
-    name: "settings: accounts, the add dialog",
+    name: "family & friends, the invitation dialog",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/accounts", "main h1");
-      await page.getByRole("button", { name: named(accountsWords.add) }).click();
+      await at(page, world, "/family", "main h1");
+      await page.getByRole("button", { name: named(familyWords.invite) }).click();
       await page.locator(DIALOG).waitFor();
     },
   },
   {
-    name: "settings: accounts, the edit dialog",
+    name: "family & friends, one person",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/accounts", "main h1");
-      await page.getByRole("button", { name: named(say(accountsWords.editName, { name: "Ben" })) }).click();
-      await page.locator(DIALOG).waitFor();
+      await at(page, world, "/family", "main h1");
+      await page.getByRole("main").getByRole("link", { name: "Ben", exact: true }).click();
+      await page.locator("main section").first().waitFor();
     },
   },
   {

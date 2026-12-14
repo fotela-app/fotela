@@ -19,7 +19,8 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::Error;
 use fotela_core::accounts::{NewDevice, Refusal, check_device_name, device_token_hash, new_device_token};
-use fotela_protocol::DeviceId;
+use fotela_protocol::{AccountId, DeviceId};
+use serde_json::Value;
 use std::sync::Arc;
 
 fn abandoned() -> Failure {
@@ -115,6 +116,67 @@ pub(crate) async fn revoke(
         return no_such_device();
     };
     let owner = account.account_id.clone();
+    let writer = app.writer.clone();
+    let shared = app.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        writer.run(move |inst| {
+            Ok(inst.device_remove(&id, Some(&owner))?.map(|doc| {
+                shared.auth.replace(doc);
+            }))
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(Ok(()))) => no_content(None),
+        Ok(Ok(Err(Refusal::NoSuchDevice))) => no_such_device(),
+        Ok(Ok(Err(r))) => refusal(&r).into_response(),
+        Ok(Err(Error::Rejected(message))) => bad_request(message),
+        Ok(Err(e)) => fail_stop(&app, &e).into_response(),
+        Err(_) => abandoned().into_response(),
+    }
+}
+
+/// The devices of one account as the page and the apps are shown them, never their hashes.
+pub(crate) fn device_views(app: &App, account_id: &AccountId) -> Vec<Value> {
+    let mut devices = Vec::new();
+    for d in &app.auth.accounts().devices {
+        if &d.account_id != account_id {
+            continue;
+        }
+        let mut device = serde_json::json!({
+            "device_id": d.device_id.to_string(),
+            "name": d.name,
+            "created": d.created.to_string(),
+        });
+        if let Some(at) = app.auth.last_used(&d.device_id) {
+            device["last_used"] = at.to_string().into();
+        }
+        devices.push(device);
+    }
+    devices
+}
+
+fn no_such_account() -> Response {
+    Failure(StatusCode::NOT_FOUND, "no such account".into()).into_response()
+}
+
+/// `GET /api/v1/accounts/{account_id}/devices`: one account's devices, for an administrator.
+pub(crate) async fn list_of(State(app): State<Arc<App>>, Path(account_id): Path<String>) -> Response {
+    let Ok(id) = AccountId::parse(&account_id) else {
+        return no_such_account();
+    };
+    if !app.auth.accounts().accounts.iter().any(|a| a.account_id == id) {
+        return no_such_account();
+    }
+    answer(StatusCode::OK, serde_json::json!({ "devices": device_views(&app, &id) }))
+}
+
+/// `POST /api/v1/accounts/{account_id}/devices/{device_id}/remove` `{}`: end one device of an account, for an administrator.
+pub(crate) async fn revoke_of(State(app): State<Arc<App>>, Path((account_id, device_id)): Path<(String, String)>) -> Response {
+    // Not an id, no such account and a device that is not that account's: one answer.
+    let (Ok(owner), Ok(id)) = (AccountId::parse(&account_id), DeviceId::parse(&device_id)) else {
+        return no_such_device();
+    };
     let writer = app.writer.clone();
     let shared = app.clone();
     let result = tokio::task::spawn_blocking(move || {

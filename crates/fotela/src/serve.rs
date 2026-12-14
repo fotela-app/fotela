@@ -49,7 +49,7 @@ use tokio::sync::Semaphore;
 
 /// The page's own addresses: its router decides in the browser what each of
 /// them shows, so all are answered with the one document.
-const PAGE_PATHS: [&str; 26] = [
+const PAGE_PATHS: [&str; 30] = [
     "/",
     "/welcome",
     "/login",
@@ -76,6 +76,10 @@ const PAGE_PATHS: [&str; 26] = [
     "/shared",
     "/shared/{album_id}",
     "/shared/{album_id}/{asset_id}",
+    "/family",
+    "/family/{account_id}",
+    "/join",
+    "/reset",
 ];
 
 /// The address of a thumbnail or of one of the page's assets names its content,
@@ -340,6 +344,8 @@ pub(crate) mod code {
     pub(crate) const NO_ACCOUNT: &str = "no_account";
     /// 409 on the device login when the account has 50 devices already.
     pub(crate) const TOO_MANY_DEVICES: &str = "too_many_devices";
+    /// 409 when a login name is already an account's: the page tells it from the other 409s of joining.
+    pub(crate) const LOGIN_TAKEN: &str = "login_taken";
     /// 409 when another request is receiving this upload right now.
     pub(crate) const UPLOAD_IN_USE: &str = "upload_in_use";
     /// 409 on a `PATCH` to an upload that is complete.
@@ -485,6 +491,31 @@ async fn document() -> Response {
 /// nowhere else.
 async fn page_asset(Path(file): Path<String>) -> Result<Response, Failure> {
     let (content_type, bytes) = embedded::asset(&file).ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such file".into()))?;
+    Ok((
+        [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, IMMUTABLE)],
+        bytes,
+    )
+        .into_response())
+}
+
+/// The guests' page, for `/c`: a document of its own, with none of the page's screens. The link's
+/// token is in the address's fragment, which never reaches the server.
+async fn guest_document() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        embedded::GUEST_DOCUMENT,
+    )
+        .into_response()
+}
+
+/// One of the files the guests' page names, under `/c/assets/` so that the share address, which
+/// serves nothing outside `/c`, serves them.
+async fn guest_asset(Path(file): Path<String>) -> Result<Response, Failure> {
+    let (content_type, bytes) =
+        embedded::guest_asset(&file).ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such file".into()))?;
     Ok((
         [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, IMMUTABLE)],
         bytes,
@@ -1465,6 +1496,18 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Administrator,
             post(invitations::reset_create),
         ),
+        entry(
+            "GET",
+            "/api/v1/accounts/{account_id}/devices",
+            Administrator,
+            get(devices::list_of),
+        ),
+        entry(
+            "POST",
+            "/api/v1/accounts/{account_id}/devices/{device_id}/remove",
+            Administrator,
+            post(devices::revoke_of),
+        ),
         entry("GET", "/api/v1/invitations", Administrator, get(invitations::list)),
         entry("POST", "/api/v1/invitations", Administrator, post(invitations::create)),
         entry("GET", "/api/v1/invitations/{link_id}", Administrator, get(invitations::read)),
@@ -1624,6 +1667,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             post(family::member_remove),
         ),
         entry("POST", "/api/v1/family/relations", Session, post(family::relation)),
+        entry("POST", "/api/v1/family/me", Session, post(family::own)),
         entry(
             "GET",
             "/api/v1/members/{member_id}/picture",
@@ -1682,6 +1726,8 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             route
         },
         // A guest of a collect link: no session, no token; the cookie that `POST /c/guest` sets.
+        entry("GET", "/c", Nothing, get(guest_document)),
+        entry("GET", "/c/assets/{file}", Nothing, get(guest_asset)),
         entry("POST", "/c/guest", Nothing, post(crate::guest::enter)),
         {
             let mut route = entry("OPTIONS", "/c/uploads", CollectLink, options(upload::preflight));
@@ -2955,7 +3001,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 136 * 4 + 136 * 3);
+        assert_eq!(cases, 145 * 4 + 145 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3044,7 +3090,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (57, 2));
+        assert_eq!((changes, for_devices), (59, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3172,7 +3218,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 136);
+        assert_eq!(listed.len(), 145);
     }
 
     #[test]
@@ -3185,7 +3231,12 @@ pub(crate) mod tests {
             .collect();
         let guests: BTreeSet<(&str, &str)> = routes()
             .iter()
-            .filter(|r| guest_needs(r) || (r.method == "POST" && r.path == "/c/guest"))
+            .filter(|r| {
+                guest_needs(r)
+                    || (r.method == "POST" && r.path == "/c/guest")
+                    // The guests' page and its files.
+                    || (r.method == "GET" && (r.path == "/c" || r.path == "/c/assets/{file}"))
+            })
             .map(|r| (r.method, r.path))
             .collect();
         assert!(!door.is_empty());
