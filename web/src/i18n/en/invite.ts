@@ -1,2 +1,23 @@
 // Inviting someone.
-export const invite = { title: "Invite someone" } as const;
+export const invite = {
+  title: "Invite someone",
+  name: "Name", role: "Role", member: "Member", administrator: "Administrator",
+  roleHint: "An administrator runs the server: people, libraries, backup.",
+  libraries: "Libraries", seesAll: "Administrators see every library.",
+  levelOf: "Access to {library}", canView: "Can view", canAdd: "Can add and organise",
+  ownLibrary: "A library of their own, for their phone's photos",
+  ends: "Account ends", never: "Never", inAWeek: "In a week", inAMonth: "In a month", onADate: "On a date…", endDate: "Date the account ends",
+  make: "Make the invitation", cancel: "Cancel", done: "Done", copy: "Copy", copied: "Copied", loading: "Loading…",
+  qrLabel: "QR code of the invitation",
+  ready: "{name}'s invitation is ready",
+  readyLead: "They scan this with their phone, or open the link, and choose their own login and password.",
+  readyNote: "Works once, until {date}. Until it is used, they are in the list as Invited, and you can take the invitation back there.",
+  linkLabel: "The link", selectIt: "Select the link and copy it.",
+  panelTitle: "{name}'s invitation", worksUntil: "Works once, until {date}.", worksOnce: "Works once.",
+  takeBack: "Take it back", takeBackAsk: "Take back the invitation for {name}? The link stops working.",
+  noLonger: "This invitation no longer works.",
+  resetTitle: "A new password for {name}", resetMaking: "Making the link…",
+  resetLead: "Send them this link. They choose a new password there; their phone and browsers are signed out when they do.",
+  resetNote: "Works once, until {date}. Their old password keeps working until they use it.",
+  resetOnce: "This link is shown only now: it cannot be shown again.",
+} as const;
