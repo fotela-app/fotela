@@ -90,6 +90,8 @@
   --color-icon-hover: rgb(128 126 120 / 0.22);
   --color-badge: rgb(12 12 11 / 0.78);
   --color-on-badge: #ffffff;
+  --color-qr-dark: #000000;
+  --color-qr-light: #ffffff;
 }
 
 @layer base {
