@@ -16,6 +16,7 @@ mod backup_serve;
 mod batch;
 mod case;
 mod cli;
+mod collect;
 mod collect_links;
 mod common;
 mod console;
