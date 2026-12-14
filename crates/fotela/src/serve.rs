@@ -113,15 +113,6 @@ pub(crate) enum Door {
     Share,
 }
 
-/// The share address (`--share-listen`): what it answers to and its own limits, so that a flood of
-/// wrong links or uploads at one address leaves the other answering. Fixed for the run.
-pub(crate) struct Share {
-    /// The `Host` and `Origin` values this address answers to and takes changes from.
-    pub(crate) reach: Arc<Reach>,
-    /// The guests' wrong links counted at this address.
-    pub(crate) throttle: crate::throttle::Throttle,
-}
-
 /// What `serve` built at startup from the library list, `watch.json` or the
 /// address it listens on, and how each piece follows a change (OpenSpec
 /// `admin-console`, task 1.1; `docs/architecture/serve.md`):
@@ -170,8 +161,12 @@ pub(crate) struct App {
     pub(crate) started: crate::console::Started,
     /// The uploads being received now.
     pub(crate) receiving: upload::Receiving,
-    /// The share address, when there is one: the guest routes are served there alone.
-    pub(crate) share: Option<Share>,
+    /// What the share address answers to and takes changes from, when there is one: the guest
+    /// routes are served there alone. Replaced whole when it changes (`listening::change`).
+    share: RwLock<Option<Arc<Reach>>>,
+    /// The guests' wrong links counted at the share address, so that a flood of them at one
+    /// address leaves the other answering.
+    share_throttle: crate::throttle::Throttle,
     /// What each route needs: the first halves of [`table`].
     routes: Vec<Route>,
     /// The identity of what the thumbnails and the feed are made of; read once at start, as it may run decoders.
@@ -198,29 +193,56 @@ impl App {
         self.reach.now()
     }
 
-    /// The address a request came to, by the port of the connection.
     /// What a request that came to `door` is judged by: the names and pages of that address.
     fn reach_of(&self, door: Door) -> Arc<Reach> {
-        match (&self.share, door) {
-            (Some(share), Door::Share) => share.reach.clone(),
+        match (self.share(), door) {
+            (Some(share), Door::Share) => share,
             _ => self.reach(),
+        }
+    }
+
+    /// What the share address answers to now, when there is one.
+    pub(crate) fn share(&self) -> Option<Arc<Reach>> {
+        self.share.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    pub(crate) fn put_share(&self, share: Option<Arc<Reach>>) {
+        *self.share.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = share;
+    }
+
+    /// Whether the guest routes are answered at the server's own address: when there is no share
+    /// address, and while a change that adds or takes one away waits to be kept (the guests' links
+    /// work wherever they come to).
+    fn guests_at_main(&self) -> bool {
+        match (self.share(), self.reach().pending.as_ref().and_then(|p| p.share.as_ref())) {
+            (None, _) => true,
+            (Some(_), Some(change)) => change.before.is_none() || change.after.is_none(),
+            (Some(_), None) => false,
+        }
+    }
+
+    /// Whether `request` is for a route this address does not have at present: a guest route at
+    /// the server's own address while the share address has them, or anything at a share address
+    /// that was taken away. It is answered as a path no route has.
+    fn hidden(&self, request: &Request) -> bool {
+        match request.extensions().get::<Door>().copied().unwrap_or(Door::Main) {
+            Door::Main => guest_path(request.uri().path()) && !self.guests_at_main(),
+            Door::Share => self.share().is_none(),
         }
     }
 
     /// The throttle of the guests' wrong links at `door`.
     pub(crate) fn guest_throttle(&self, door: Door) -> &crate::throttle::Throttle {
-        match (&self.share, door) {
-            (Some(share), Door::Share) => &share.throttle,
+        match (self.share().is_some(), door) {
+            (true, Door::Share) => &self.share_throttle,
             _ => &self.login.throttle,
         }
     }
 
     /// The origin a collect link's address is made from when the share address has one.
     pub(crate) fn share_origin(&self) -> Option<String> {
-        self.share
-            .as_ref()
-            .and_then(|s| s.reach.setting.origins.first())
-            .map(|o| o.text.clone())
+        self.share()
+            .and_then(|share| share.setting.origins.first().map(|o| o.text.clone()))
     }
 
     /// The upload desk as it is now.
@@ -1059,6 +1081,9 @@ async fn path_param(request: &mut Request, name: &str) -> Option<String> {
 /// method, a HEAD request counted as GET. `None` when no route matches or the
 /// route does not have the method.
 fn route_of<'a>(app: &'a App, request: &Request) -> Option<&'a Route> {
+    if app.hidden(request) {
+        return None;
+    }
     let method = if request.method() == Method::HEAD {
         "GET"
     } else {
@@ -1704,10 +1729,15 @@ pub(crate) struct Serving {
 impl Serving {
     /// Serve `listener`; to be called within the server's runtime.
     pub(crate) fn start(app: &Arc<App>, listener: tokio::net::TcpListener) -> Serving {
+        Serving::start_at(app, listener, Door::Main)
+    }
+
+    /// Serve `listener` as the address of `door`.
+    fn start_at(app: &Arc<App>, listener: tokio::net::TcpListener, door: Door) -> Serving {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         // Handlers that throttle by address read it from the connection, and
         // the upload handler sends its interim response through it.
-        let served = router(app.clone(), Door::Main).into_make_service_with_connect_info::<Peer>();
+        let served = router(app.clone(), door).into_make_service_with_connect_info::<Peer>();
         tokio::spawn(async move {
             let stopped = async {
                 let _ = stopped.await;
@@ -1724,12 +1754,17 @@ impl Serving {
     }
 }
 
-/// Serve the share address: the guest routes alone, for as long as the server runs.
-fn serve_share(app: &Arc<App>, listener: tokio::net::TcpListener) {
-    let served = router(app.clone(), Door::Share).into_make_service_with_connect_info::<Peer>();
-    tokio::spawn(async move {
-        let _ = axum::serve(InterimListener::new(listener), served).await;
-    });
+/// A request for a route this address does not have at present is answered as one no route has.
+async fn hide(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    match app.hidden(&request) {
+        true => no_route().await.into_response(),
+        false => next.run(request).await,
+    }
+}
+
+/// Serve the share address: the guest routes alone, until the listener is stopped.
+pub(crate) fn serve_share(app: &Arc<App>, listener: tokio::net::TcpListener) -> Serving {
+    Serving::start_at(app, listener, Door::Share)
 }
 
 /// The path of a guest route: the guests' door has these and no other. Every entry of the table
@@ -1739,20 +1774,19 @@ pub(crate) fn guest_path(path: &str) -> bool {
 }
 
 /// The router of `door`: the share address has the guest routes alone; the server's own address
-/// has every route, and without a share address the guest routes among them.
+/// has every route, those for guests answered only while there is no share address
+/// ([`App::hidden`]), as it can come and go while the server runs.
 fn router(app: Arc<App>, door: Door) -> Router {
-    let shared = app.share.is_some();
     table()
         .into_iter()
-        .filter(|(route, _)| match door {
-            Door::Share => guest_path(route.path),
-            Door::Main => !(shared && guest_path(route.path)),
-        })
+        .filter(|(route, _)| door == Door::Main || guest_path(route.path))
         // Two entries for one path with different methods become one route.
         .fold(Router::new(), |router, (route, handler)| router.route(route.path, handler))
         // Before the guard, so that it sees these too; they answer as every other error does.
         .fallback(no_route)
         .method_not_allowed_fallback(no_method)
+        // Inside the guard: what is hidden is judged as a path no route has, after the `Host` check.
+        .layer(middleware::from_fn_with_state(app.clone(), hide))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         // Outside the guard, so that the guard and every handler know which address this is.
         .layer(Extension(door))
@@ -1767,7 +1801,7 @@ pub struct Options {
     pub from: Sources,
     /// The share address (`--share-listen`), checked, when there is one: the guest routes are
     /// served there alone and nowhere else.
-    pub share: Option<Listening>,
+    pub share: Option<(Listening, Sources)>,
     /// A request without a session is the administrator.
     pub no_login: bool,
     /// The account document as read at start.
@@ -1864,13 +1898,10 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         let bound = listener.local_addr()?;
         let reach = ReachCell::new(Reach::new(listening, bound, from));
         let share_bound = match share {
-            Some(setting) => {
+            Some((setting, from)) => {
                 let listener = tokio::net::TcpListener::bind(setting.listen).await?;
                 let at = listener.local_addr()?;
-                Some((
-                    listener,
-                    Reach::new(setting, at, Sources::flags("--share-listen", true, false)),
-                ))
+                Some((listener, Reach::new(setting, at, from)))
             }
             None => None,
         };
@@ -1883,13 +1914,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
                 .map(|(_, r)| (r.setting.listen.to_string(), r.setting.origin_texts())),
         };
         let (share_listener, share) = match share_bound {
-            Some((listener, reach)) => {
-                let share = Share {
-                    reach: Arc::new(reach),
-                    throttle: share_throttle,
-                };
-                (Some(listener), Some(share))
-            }
+            Some((listener, reach)) => (Some(listener), Some(Arc::new(reach))),
             None => (None, None),
         };
         let started = crate::console::Started {
@@ -1915,7 +1940,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             jobs,
             started,
             receiving,
-            share,
+            share: RwLock::new(share),
+            share_throttle,
             routes: routes(),
             feed_view: fotela_core::feed_view(),
             trash_retention_s: trash_timing.2,
@@ -1936,7 +1962,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         }
         app.listeners.begin(Serving::start(&app, listener)).await;
         if let Some(listener) = share_listener {
-            serve_share(&app, listener);
+            app.listeners.begin_share(serve_share(&app, listener)).await;
         }
         ready(&announcement);
         // After the server answers: the helper's check takes about a second.
@@ -2283,7 +2309,8 @@ pub(crate) mod tests {
                     recovery: Vec::new(),
                 },
                 receiving: upload::Receiving::new(&quick_env().tuning),
-                share: None,
+                share: RwLock::new(None),
+                share_throttle: crate::throttle::Throttle::new(crate::throttle::Limits::from(&quick_env().tuning)),
                 routes: routes(),
                 feed_view: String::from("test"),
                 trash_retention_s: 30 * 86_400,

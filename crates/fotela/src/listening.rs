@@ -97,7 +97,33 @@ impl Listening {
             listen: self.listen,
             origins: self.origins.iter().map(|o| o.text.clone()).collect(),
             trust_proxy: self.trust_proxy.clone(),
+            // The share address is not part of a listening setting: whoever saves one carries it over.
+            share_listen: None,
+            share_origins: Vec::new(),
         }
+    }
+
+    /// The share address `at`, checked as a guest door: the refusals of the
+    /// listening address ([`Listening::check`]), for the proxies of `main`
+    /// (a proxy in front of the server is in front of this address too), and
+    /// that it is not the address of the server itself nor reached without
+    /// a login. One check for the command line, `config.toml` and the page.
+    pub fn check_share(
+        at: SocketAddr,
+        origins: &[String],
+        main: &Listening,
+        accounts: bool,
+        no_login: bool,
+    ) -> Result<Self, String> {
+        if no_login {
+            return Err(
+                "the share address cannot be used with --no-login: the people who use it are not the administrator".into(),
+            );
+        }
+        if at.port() != 0 && at.port() == main.listen.port() {
+            return Err("the share address is the address of the server itself: give the guests a port of their own".into());
+        }
+        Listening::check(at, origins, main.trust_proxy.clone(), accounts, no_login)
     }
 
     /// The named origins' texts.
@@ -242,8 +268,22 @@ impl Reach {
             origins: both(&after.origins, &before.origins),
             host_refusal: after.host_refusal,
             proxies: both(&after.proxies, &before.proxies),
-            pending: Some(Pending { id, before, after, ends }),
+            pending: Some(Pending {
+                id,
+                before,
+                after,
+                ends,
+                share: None,
+            }),
         }
+    }
+
+    /// This, as a change that also moves the share address: `share`.
+    fn sharing(mut self, share: ShareMove) -> Self {
+        if let Some(pending) = &mut self.pending {
+            pending.share = Some(share);
+        }
+        self
     }
 
     /// Whether a page at `origin` reaches the server answering to this:
@@ -270,6 +310,31 @@ pub(crate) struct Pending {
     pub(crate) after: Arc<Reach>,
     /// When it goes back.
     ends: tokio::time::Instant,
+    /// What the change does to the share address, when it says anything of it.
+    pub(crate) share: Option<ShareMove>,
+}
+
+/// A change of the share address that waits to be kept with the listening
+/// one: what answered guests before, and what will.
+#[derive(Clone)]
+pub(crate) struct ShareMove {
+    pub(crate) before: Option<Arc<Reach>>,
+    pub(crate) after: Option<Arc<Reach>>,
+    /// Whether a listener was made for it, the one from before staying served.
+    swapped: bool,
+}
+
+impl ShareMove {
+    /// The share address as the server answers to it until the change is
+    /// kept: both, as each would, when there was one and there is one; the old
+    /// one while it is being taken away; the new one alone when it is added.
+    fn meanwhile(&self, id: u64, ends: tokio::time::Instant) -> Option<Arc<Reach>> {
+        match (&self.before, &self.after) {
+            (Some(before), Some(after)) => Some(Arc::new(Reach::trying(before.clone(), after.clone(), id, ends))),
+            (Some(before), None) => Some(before.clone()),
+            (None, after) => after.clone(),
+        }
+    }
 }
 
 impl Pending {
@@ -334,6 +399,11 @@ struct Listened {
     /// While a change that moved the address waits to be kept: the listener
     /// from before it, still served.
     before: Option<Serving>,
+    /// The share address's listener.
+    share: Option<Serving>,
+    /// While a change that moved the share address waits to be kept: the
+    /// listener from before it, still served.
+    share_before: Option<Serving>,
     /// The changes made, which number them.
     changes: u64,
 }
@@ -350,6 +420,11 @@ impl Listeners {
     /// The first listener, served from the start.
     pub(crate) async fn begin(&self, serving: Serving) {
         self.now.lock().await.serving = Some(serving);
+    }
+
+    /// The share address's listener, served from the start.
+    pub(crate) async fn begin_share(&self, serving: Serving) {
+        self.now.lock().await.share = Some(serving);
     }
 }
 
@@ -414,7 +489,9 @@ fn waiting(pending: &Pending) -> Failure {
     Failure(StatusCode::CONFLICT, refused.into())
 }
 
-/// `POST /api/admin/listen` `{"listen", "origins", "trust_proxy", "password"}`:
+/// `POST /api/admin/listen` `{"listen", "origins", "trust_proxy", "password"}`
+/// and, optionally, `"share_listen"` (an address, or `null` to take the share
+/// address away) and `"share_origins"` (absent: left as they are):
 /// listen elsewhere, as `fotela listen set` saves it, once the page keeps
 /// it. The new address is bound while the old one still serves; then the
 /// server answers to both and listens on both ([`Pending`]) until the page
@@ -424,7 +501,11 @@ fn waiting(pending: &Pending) -> Failure {
 /// another change waits (409). 200 `{"origin", "listen", "origins",
 /// "trust_proxy", "keep_within_s"}`: `origin` is where the page goes now. A
 /// session lasts unless the port changed: the cookie's name follows the port
-/// each request came to.
+/// each request came to. The share address moves with it, binding beside the
+/// old and kept or gone back with it; it is kept from a page at the new
+/// listening address, as the share address has no page. A share address given
+/// with `--share-listen` is not changed here either (409). The answer then
+/// also says `"share_listen"` (or `null`) and `"share_origins"`.
 pub(crate) async fn change(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
@@ -432,7 +513,14 @@ pub(crate) async fn change(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (listen, origins, trust_proxy, password) = match parse_change(&body) {
+    let Asked {
+        listen,
+        origins,
+        trust_proxy,
+        password,
+        share_listen,
+        share_origins,
+    } = match parse_change(&body) {
         Ok(asked) => asked,
         Err(message) => return bad_request(message),
     };
@@ -455,6 +543,10 @@ pub(crate) async fn change(
     if setting.listen.port() == 0 {
         return bad_request(fotela_core::PORT_ZERO.into());
     }
+    let share = match share_setting(&app, &setting, share_listen, share_origins, accounts) {
+        Ok(share) => share,
+        Err(failure) => return failure.into_response(),
+    };
     let refused = "log in to change where the server listens; without a login, stop the server and run `fotela listen set`";
     if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
         return refusal;
@@ -472,7 +564,7 @@ pub(crate) async fn change(
     let tried = tokio::spawn(async move {
         let _hold = hold;
         let mut listened = app.listeners.now.lock().await;
-        try_out(&app, &mut listened, setting, asked.as_deref()).await
+        try_out(&app, &mut listened, setting, share, asked.as_deref()).await
     });
     match tried.await {
         Ok(Ok(answer)) => ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(answer)).into_response(),
@@ -481,29 +573,119 @@ pub(crate) async fn change(
     }
 }
 
-fn parse_change(body: &[u8]) -> Result<(SocketAddr, Vec<String>, Vec<IpAddr>, String), String> {
+/// What a change asks for.
+struct Asked {
+    listen: SocketAddr,
+    origins: Vec<String>,
+    trust_proxy: Vec<IpAddr>,
+    password: String,
+    /// Absent: the share address is left alone; `Some(None)`: taken away.
+    share_listen: Option<Option<SocketAddr>>,
+    /// Absent: the names it has stay.
+    share_origins: Option<Vec<String>>,
+}
+
+fn parse_change(body: &[u8]) -> Result<Asked, String> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
     let object = value.as_object().ok_or("the body is not a JSON object")?;
-    only_keys(object, &["listen", "origins", "trust_proxy", "password"])?;
+    only_keys(
+        object,
+        &[
+            "listen",
+            "origins",
+            "trust_proxy",
+            "password",
+            "share_listen",
+            "share_origins",
+        ],
+    )?;
     let text = |name: &str| match object.get(name) {
         Some(serde_json::Value::String(s)) => Ok(s.clone()),
         Some(_) => Err(format!("\"{name}\" is not a string")),
         None => Err(format!("\"{name}\" is missing")),
     };
-    let texts = |name: &str| -> Result<Vec<String>, String> {
+    let list = |name: &str, items: &serde_json::Value| -> Result<Vec<String>, String> {
         let not = || format!("\"{name}\" is not a list of strings");
-        let items = object.get(name).ok_or_else(|| format!("\"{name}\" is missing"))?;
         let items = items.as_array().ok_or_else(not)?;
         items.iter().map(|i| i.as_str().map(str::to_owned).ok_or_else(not)).collect()
     };
-    let listen = text("listen")?;
-    let listen = listen
-        .parse()
-        .map_err(|_| format!("{listen:?} is not an address and port, e.g. 0.0.0.0:8470"))?;
+    let texts = |name: &str| -> Result<Vec<String>, String> {
+        list(name, object.get(name).ok_or_else(|| format!("\"{name}\" is missing"))?)
+    };
+    let address = |what: &str| -> Result<SocketAddr, String> {
+        what.parse()
+            .map_err(|_| format!("{what:?} is not an address and port, e.g. 0.0.0.0:8470"))
+    };
+    let listen = address(&text("listen")?)?;
     let trust_proxy = (texts("trust_proxy")?.iter())
         .map(|p| p.parse().map_err(|_| format!("{p:?} is not an address")))
         .collect::<Result<_, _>>()?;
-    Ok((listen, texts("origins")?, trust_proxy, text("password")?))
+    let share_listen = match object.get("share_listen") {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(serde_json::Value::String(s)) => Some(Some(address(s)?)),
+        Some(_) => return Err("\"share_listen\" is not a string or null".into()),
+    };
+    let share_origins = object.get("share_origins").map(|v| list("share_origins", v)).transpose()?;
+    Ok(Asked {
+        listen,
+        origins: texts("origins")?,
+        trust_proxy,
+        password: text("password")?,
+        share_listen,
+        share_origins,
+    })
+}
+
+/// What the request makes of the share address, checked: `None` when it says
+/// nothing of it, `Some(None)` to take it away, else the setting. `Err`: the
+/// answer. `setting`: the listening setting it comes with, the new one.
+fn share_setting(
+    app: &Arc<App>,
+    setting: &Listening,
+    listen: Option<Option<SocketAddr>>,
+    origins: Option<Vec<String>>,
+    accounts: bool,
+) -> Result<Option<Option<Listening>>, Failure> {
+    if listen.is_none() && origins.is_none() {
+        return Ok(None);
+    }
+    let now = app.share();
+    if let Some(flag) = now.as_ref().and_then(|share| share.from.flag()) {
+        let refused = format!(
+            "the server was started with {flag}, so where it serves guests is the command line's for this run; start it without --share-listen and --share-origin to change it here"
+        );
+        return Err(Failure(StatusCode::CONFLICT, refused.into()));
+    }
+    let (at, names) = match (listen, origins) {
+        (Some(None), None) => return Ok(Some(None)),
+        (Some(None), Some(names)) if names.is_empty() => return Ok(Some(None)),
+        (Some(None), Some(_)) => {
+            return Err(Failure(
+                StatusCode::BAD_REQUEST,
+                "\"share_origins\" names a share address that \"share_listen\" takes away".into(),
+            ));
+        }
+        (Some(Some(at)), names) => {
+            let kept = || now.as_ref().map(|share| share.setting.origin_texts()).unwrap_or_default();
+            (at, names.unwrap_or_else(kept))
+        }
+        (None, names) => match &now {
+            Some(share) => (share.setting.listen, names.unwrap_or_default()),
+            None => {
+                return Err(Failure(
+                    StatusCode::BAD_REQUEST,
+                    "there is no share address to give names to; send \"share_listen\" too".into(),
+                ));
+            }
+        },
+    };
+    let checked = Listening::check_share(at, &names, setting, accounts, app.auth.no_login())
+        .map_err(|why| Failure(StatusCode::BAD_REQUEST, why.into()))?;
+    if checked.listen.port() == 0 {
+        return Err(Failure(StatusCode::BAD_REQUEST, fotela_core::PORT_ZERO.into()));
+    }
+    Ok(Some(Some(checked)))
 }
 
 /// Bind, then answer to both settings and serve both listeners until the
@@ -512,6 +694,7 @@ async fn try_out(
     app: &Arc<App>,
     listened: &mut Listened,
     setting: Listening,
+    share: Option<Option<Listening>>,
     asked: Option<&str>,
 ) -> Result<serde_json::Value, Failure> {
     let before = app.reach();
@@ -528,22 +711,59 @@ async fn try_out(
         let bound = tokio::net::TcpListener::bind(listen).await;
         Some(bound.map_err(|e| Failure(StatusCode::BAD_REQUEST, bind_refusal(listen, at, &e).into()))?)
     };
+    // Both bound before anything is changed: a share address that cannot be bound changes nothing.
+    let before_share = app.share();
+    let share_listener = match &share {
+        Some(Some(new)) if before_share.as_ref().is_none_or(|old| old.setting.listen != new.listen) => {
+            let bound = tokio::net::TcpListener::bind(new.listen).await;
+            Some(bound.map_err(|e| Failure(StatusCode::BAD_REQUEST, bind_refusal(new.listen, at, &e).into()))?)
+        }
+        _ => None,
+    };
+    let share_move = share.map(|new| {
+        let swapped = share_listener.is_some();
+        let after = new.map(|new| {
+            let bound = share_listener
+                .as_ref()
+                .and_then(|l| l.local_addr().ok())
+                .unwrap_or(new.listen);
+            Arc::new(Reach::new(new, bound, Sources::all(Source::Saved)))
+        });
+        ShareMove {
+            before: before_share,
+            after,
+            swapped,
+        }
+    });
     let keep = app.listeners.keep;
-    let answer = serde_json::json!({
+    let mut answer = serde_json::json!({
         "origin": origin,
         "listen": listen.to_string(),
         "origins": after.setting.origin_texts(),
         "trust_proxy": after.setting.trust_proxy.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "keep_within_s": keep.as_secs(),
     });
+    if let Some(m) = &share_move {
+        let after = m.after.as_ref();
+        answer["share_listen"] = after.map(|r| r.setting.listen.to_string()).into();
+        answer["share_origins"] = after.map(|r| r.setting.origin_texts()).unwrap_or_default().into();
+    }
     listened.changes += 1;
     let id = listened.changes;
     let ends = tokio::time::Instant::now() + keep;
     // What the server answers to first: the first request on a new port
     // must find its name among them.
-    app.reach.put(Arc::new(Reach::trying(before, Arc::new(after), id, ends)));
+    let mut trying = Reach::trying(before, Arc::new(after), id, ends);
+    if let Some(m) = share_move {
+        app.put_share(m.meanwhile(id, ends));
+        trying = trying.sharing(m);
+    }
+    app.reach.put(Arc::new(trying));
     if let Some(listener) = listener {
         listened.before = listened.serving.replace(Serving::start(app, listener));
+    }
+    if let Some(listener) = share_listener {
+        listened.share_before = listened.share.replace(crate::serve::serve_share(app, listener));
     }
     let undoing = app.clone();
     tokio::spawn(async move {
@@ -567,6 +787,15 @@ async fn undo(app: &Arc<App>, id: u64) {
         return;
     };
     app.reach.put(pending.before.clone());
+    if let Some(m) = &pending.share {
+        app.put_share(m.before.clone());
+        if m.swapped {
+            let before = listened.share_before.take();
+            if let Some(tried) = std::mem::replace(&mut listened.share, before) {
+                tried.stop();
+            }
+        }
+    }
     if let Some(before) = listened.before.take()
         && let Some(tried) = listened.serving.replace(before)
     {
@@ -619,7 +848,22 @@ pub(crate) async fn keep(
             return Err(Failure(StatusCode::CONFLICT, refused.into()));
         }
         // Saved first: a save that fails leaves the change to go back.
-        save(&app, pending.after.setting.saved()).await?;
+        let share = pending
+            .share
+            .as_ref()
+            .map(|m| m.after.as_ref().map(|r| (r.setting.listen, r.setting.origin_texts())));
+        save(&app, pending.after.setting.saved(), share).await?;
+        if let Some(m) = &pending.share {
+            app.put_share(m.after.clone());
+            if let Some(before) = listened.share_before.take() {
+                before.stop();
+            }
+            if m.after.is_none()
+                && let Some(gone) = listened.share.take()
+            {
+                gone.stop();
+            }
+        }
         app.reach.put(pending.after.clone());
         if let Some(before) = listened.before.take() {
             before.stop();
@@ -634,14 +878,28 @@ pub(crate) async fn keep(
     }
 }
 
-/// Save `saved` as the `[serve]` table of `config.toml`, on the writer.
-async fn save(app: &Arc<App>, saved: ServeSettings) -> Result<(), Failure> {
+/// Save `saved` as the `[serve]` table of `config.toml`, on the writer, with
+/// the share address `share` says (`None`: the one the file has stays).
+async fn save(app: &Arc<App>, mut saved: ServeSettings, share: Option<Option<(SocketAddr, Vec<String>)>>) -> Result<(), Failure> {
+    if let Some(share) = &share {
+        (saved.share_listen, saved.share_origins) = match share {
+            Some((at, names)) => (Some(*at), names.clone()),
+            None => (None, Vec::new()),
+        };
+    }
+    let keeps_share = share.is_none();
     let w = app.writer.clone();
     let done = tokio::task::spawn_blocking(move || {
         w.run(move |inst| {
             // Answered whatever happens, so that the writer goes on.
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.save_serve_settings(&saved)))
-                .unwrap_or_else(|_| Err(Error::Environment("the setting could not be saved".into())));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if keeps_share && let Some(old) = inst.serve_settings()? {
+                    // Not part of this change: what the file has, not what a flag gave this run.
+                    (saved.share_listen, saved.share_origins) = (old.share_listen, old.share_origins);
+                }
+                inst.save_serve_settings(&saved)
+            }))
+            .unwrap_or_else(|_| Err(Error::Environment("the setting could not be saved".into())));
             Ok(done)
         })
     })

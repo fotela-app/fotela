@@ -1384,10 +1384,14 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let family = instance.family()?;
             let has_accounts = !accounts.accounts.is_empty();
             // A flag wins, and with one config.toml is not read: it is the way past a saved setting.
+            // The share address saved in it: read only when no listening flag is given, and used
+            // only when --share-listen is not.
+            let mut saved_share = None;
             let (setting, from) = match listening.check(has_accounts, no_login)? {
                 Some(given) => given,
                 None => match instance.serve_settings()? {
                     Some(saved) => {
+                        saved_share = saved.share_listen.map(|at| (at, saved.share_origins.clone()));
                         let checked = listening::Listening::check(
                             saved.listen,
                             &saved.origins,
@@ -1408,25 +1412,23 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     ),
                 },
             };
-            let share = match share_listen {
-                None => None,
-                Some(at) => {
-                    if no_login {
-                        return Err(Failure::Usage(
-                            "--share-listen cannot be used with --no-login: the people who use the share address are not the administrator".into(),
-                        ));
-                    }
-                    if at.port() != 0 && at.port() == setting.listen.port() {
-                        return Err(Failure::Usage(
-                            "--share-listen is the address of the server itself: give the guests a port of their own".into(),
-                        ));
-                    }
-                    let origins: Vec<String> = share_origin.into_iter().collect();
-                    // A proxy in front of the server is in front of this address too.
-                    let checked = listening::Listening::check(at, &origins, setting.trust_proxy.clone(), has_accounts, no_login)
+            let share = match (share_listen, saved_share) {
+                (Some(at), _) => {
+                    let origins: Vec<String> = share_origin.iter().cloned().collect();
+                    let from = listening::Sources::flags("--share-listen", share_origin.is_some(), false);
+                    let checked = listening::Listening::check_share(at, &origins, &setting, has_accounts, no_login)
                         .map_err(|why| Failure::Usage(format!("--share-listen: {why}")))?;
-                    Some(checked)
+                    Some((checked, from))
                 }
+                (None, Some((at, origins))) => {
+                    let checked = listening::Listening::check_share(at, &origins, &setting, has_accounts, no_login).map_err(|why| {
+                        Failure::Usage(format!(
+                            "{why}; this is the share address saved in config.toml: start with --share-listen to use another, or --port <n> to leave it out, for this run"
+                        ))
+                    })?;
+                    Some((checked, listening::Sources::all(listening::Source::Saved)))
+                }
+                (None, None) => None,
             };
             let listen = setting.listen;
             let local_only = setting.listen.ip().is_loopback() && setting.origins.is_empty();
@@ -1436,7 +1438,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 for o in setting.origins.iter().filter(|o| !o.https && !o.loopback) {
                     println!("{} is plain http: passwords and photos cross the network unencrypted", o.text);
                 }
-                for o in share.iter().flat_map(|s| &s.origins).filter(|o| !o.https && !o.loopback) {
+                for o in share.iter().flat_map(|(s, _)| &s.origins).filter(|o| !o.https && !o.loopback) {
                     println!("{} is plain http: guests' photos cross the network unencrypted", o.text);
                 }
                 for note in instance.recovery_notes() {
@@ -1532,7 +1534,12 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let inst = Instance::open(&data()?, env()?)?;
             let accounts = !inst.accounts()?.accounts.is_empty();
             let (setting, _) = asked.check(accounts, false)?.expect("an address was given");
-            inst.save_serve_settings(&setting.saved())?;
+            let mut saved = setting.saved();
+            // The share address is not part of what is set here: the one saved stays.
+            if let Some(old) = inst.serve_settings()? {
+                (saved.share_listen, saved.share_origins) = (old.share_listen, old.share_origins);
+            }
+            inst.save_serve_settings(&saved)?;
             let report = ListenReport::of(&setting, "saved");
             print(json, &report, || {
                 report.say();

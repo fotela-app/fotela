@@ -52,6 +52,12 @@ pub struct ServeSettings {
     pub origins: Vec<String>,
     /// The reverse proxies whose forwarded client address it believes.
     pub trust_proxy: Vec<IpAddr>,
+    /// The share address, where people with a collect link and no account
+    /// come in; none when the guest routes are served at `listen`.
+    pub share_listen: Option<SocketAddr>,
+    /// The names the share address is reached by, as written; empty when
+    /// there is no share address.
+    pub share_origins: Vec<String>,
 }
 
 fn damaged(why: impl std::fmt::Display) -> Error {
@@ -117,10 +123,24 @@ fn serve_of(table: &toml::Table) -> Result<Option<ServeSettings>> {
                 .map_err(|_| damaged(format!("[serve] trust_proxy holds {text:?}, which is not an address")))
         })
         .collect::<Result<_>>()?;
+    let share_listen = match serve.get("share_listen") {
+        Some(toml::Value::String(text)) => Some(
+            text.parse()
+                .map_err(|_| damaged(format!("[serve] share_listen = {text:?} is not an address and port")))?,
+        ),
+        Some(_) => return Err(damaged("[serve] share_listen is not a string")),
+        None => None,
+    };
+    let share_origins = texts("share_origins")?;
+    if share_listen.is_none() && !share_origins.is_empty() {
+        return Err(damaged("[serve] has share_origins but no share_listen"));
+    }
     Ok(Some(ServeSettings {
         listen,
         origins: texts("origins")?,
         trust_proxy,
+        share_listen,
+        share_origins,
     }))
 }
 
@@ -170,10 +190,12 @@ impl Instance {
     /// Save `settings` as the `[serve]` table of `config.toml`, the file
     /// written whole: its head comment, the other keys and the keys of
     /// `[serve]` this version does not know are kept. A port of 0 is refused
-    /// ([`PORT_ZERO`]): it would pick another port at every start.
+    /// ([`PORT_ZERO`]): it would pick another port at every start; so is a
+    /// share address of port 0. Without a share address neither share key is
+    /// written, and those a file has are removed.
     pub fn save_serve_settings(&self, settings: &ServeSettings) -> Result<()> {
         self.writable()?;
-        if settings.listen.port() == 0 {
+        if settings.listen.port() == 0 || settings.share_listen.is_some_and(|at| at.port() == 0) {
             return Err(Error::Rejected(PORT_ZERO.into()));
         }
         let bytes = self.meta().get_doc(&DocScope::Instance, CONFIG)?;
@@ -187,6 +209,16 @@ impl Instance {
             "trust_proxy".into(),
             strings(settings.trust_proxy.iter().map(IpAddr::to_string).collect()),
         );
+        match settings.share_listen {
+            Some(at) => {
+                serve.insert("share_listen".into(), toml::Value::String(at.to_string()));
+                serve.insert("share_origins".into(), strings(settings.share_origins.clone()));
+            }
+            None => {
+                serve.remove("share_listen");
+                serve.remove("share_origins");
+            }
+        }
         self.meta().put_doc(&DocScope::Instance, CONFIG, &render(&head, &table)?)?;
         Ok(())
     }
@@ -201,6 +233,8 @@ mod tests {
             listen: listen.parse().unwrap(),
             origins: origins.iter().map(|o| o.to_string()).collect(),
             trust_proxy: trust_proxy.iter().map(|p| p.parse().unwrap()).collect(),
+            share_listen: None,
+            share_origins: Vec::new(),
         }
     }
 
@@ -256,6 +290,18 @@ mod tests {
                 "config.toml cannot be read: [serve] origins holds something that is not a string",
             ),
             (
+                "[serve]\nlisten = \"127.0.0.1:1\"\nshare_listen = 9000\n",
+                "config.toml cannot be read: [serve] share_listen is not a string",
+            ),
+            (
+                "[serve]\nlisten = \"127.0.0.1:1\"\nshare_listen = \"share.local:9\"\n",
+                "config.toml cannot be read: [serve] share_listen = \"share.local:9\" is not an address and port",
+            ),
+            (
+                "[serve]\nlisten = \"127.0.0.1:1\"\nshare_origins = [\"https://s.example\"]\n",
+                "config.toml cannot be read: [serve] has share_origins but no share_listen",
+            ),
+            (
                 "[serve]\nlisten = \"127.0.0.1:1\"\ntrust_proxy = [\"proxy\"]\n",
                 "config.toml cannot be read: [serve] trust_proxy holds \"proxy\", which is not an address",
             ),
@@ -265,6 +311,17 @@ mod tests {
                 other => panic!("{text:?}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_share_address_reads_back_and_an_older_file_without_one_reads_as_before() {
+        let text =
+            "[serve]\nlisten = \"0.0.0.0:8470\"\nshare_listen = \"0.0.0.0:8471\"\nshare_origins = [\"https://share.example\"]\n";
+        let shared = read(text).unwrap().unwrap();
+        assert_eq!(shared.share_listen, Some("0.0.0.0:8471".parse().unwrap()));
+        assert_eq!(shared.share_origins, vec!["https://share.example".to_owned()]);
+        let older = read("[serve]\nlisten = \"0.0.0.0:8470\"\n").unwrap().unwrap();
+        assert_eq!((older.share_listen, older.share_origins), (None, Vec::new()));
     }
 
     #[test]
