@@ -61,7 +61,7 @@ const TABLES: &[(&str, &str)] = &[
     ),
     (
         "person",
-        "SELECT person_id, library_id, name, changed_at, changed_by FROM person ORDER BY person_id",
+        "SELECT person_id, library_id, name, changed_at, changed_by, member_id FROM person ORDER BY person_id",
     ),
     ("person_alias", "SELECT from_id, to_id FROM person_alias ORDER BY from_id"),
     (

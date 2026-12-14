@@ -6,6 +6,7 @@
 
 pub mod accounts;
 pub mod backup;
+pub mod family;
 pub mod ids;
 pub mod instance;
 pub mod journal;
@@ -16,12 +17,14 @@ pub mod trash;
 
 pub use accounts::{ACCOUNTS_VERSION, Account, AccountsDoc, Device, Grant, Group, Level, Role};
 pub use backup::{BACKUP_DOC, BackupDoc, BackupTags, Part};
+pub use family::{FAMILY_VERSION, FamilyDoc, Member, Picture, Relation};
 pub use ids::{
-    AccountId, AssetId, ContentHash, DeviceId, GroupId, IdError, InstanceId, LibraryId, LinkId, Locator, SidecarKey, Slug,
+    AccountId, AssetId, ContentHash, DeviceId, GroupId, IdError, InstanceId, LibraryId, LinkId, Locator, MemberId, SidecarKey,
+    Slug,
 };
 pub use instance::{InstanceDoc, LibraryDoc, Mode};
 pub use journal::{Op, PrevSegment, Record, SegmentHeader};
-pub use links::{LINKS_VERSION, Link, LinksDoc};
+pub use links::{LINKS_VERSION, Link, LinkRelation, LinksDoc};
 pub use sidecar::{BlobEntry, Exif, Exposure, Gps, Sidecar, SidecarFile, Source, Stub};
 pub use time::{LocalDateTime, Timestamp};
 pub use trash::{Leftover, Outcome, Planned, TRASH_FOLDER, TrashRun};

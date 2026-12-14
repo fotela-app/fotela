@@ -16,7 +16,7 @@
 //!   is taken back or is removed. A reset link is stored only as the BLAKE3
 //!   hash of its token (`hash`).
 
-use crate::{AccountId, FormatError, Grant, GroupId, LibraryId, LinkId, Role, Timestamp};
+use crate::{AccountId, FormatError, Grant, GroupId, LibraryId, LinkId, MemberId, Role, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -83,6 +83,9 @@ pub struct Link {
     /// An invitation: that library, once made.
     #[serde(default, skip_serializing_if = "no")]
     pub library_id: Option<LibraryId>,
+    /// An invitation: how the person who joins is related to a member of the family.
+    #[serde(default, skip_serializing_if = "no")]
+    pub relation: Option<LinkRelation>,
     /// An invitation: when the account it makes ends.
     #[serde(default, skip_serializing_if = "no")]
     pub account_ends: Option<Timestamp>,
@@ -110,10 +113,21 @@ impl Link {
             grants: Vec::new(),
             own_library: false,
             library_id: None,
+            relation: None,
             account_ends: None,
             extra: BTreeMap::new(),
         }
     }
+}
+
+/// The person who joins is `kind` of the member `of` (`parent`: the person
+/// joining is that member's parent). The kinds are those of `family.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkRelation {
+    pub kind: String,
+    pub of: MemberId,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 /// Never shows the token or its hash: links end up in logs and panic messages.
@@ -137,6 +151,7 @@ impl fmt::Debug for Link {
             .field("grants", &self.grants)
             .field("own_library", &self.own_library)
             .field("library_id", &self.library_id)
+            .field("relation", &self.relation)
             .field("account_ends", &self.account_ends)
             .finish_non_exhaustive()
     }
@@ -300,6 +315,23 @@ mod tests {
     fn the_document_is_written_byte_for_byte_as_pinned_and_reads_back() {
         assert_eq!(String::from_utf8(doc().to_bytes()).unwrap(), GOLDEN);
         assert_eq!(LinksDoc::parse(GOLDEN.as_bytes()).unwrap(), doc());
+    }
+
+    #[test]
+    fn an_invitations_relation_is_written_after_its_library_and_left_out_while_absent() {
+        let mut d = doc();
+        d.links[0].relation = Some(LinkRelation {
+            kind: "parent".into(),
+            of: MemberId::from_u128(5),
+            extra: BTreeMap::new(),
+        });
+        let with = GOLDEN.replace(
+            "      \"library_id\": \"00000000000000000000000008\",\n",
+            "      \"library_id\": \"00000000000000000000000008\",\n      \"relation\": {\n        \"kind\": \"parent\",\n        \"of\": \"00000000000000000000000005\"\n      },\n",
+        );
+        assert_ne!(with, GOLDEN);
+        assert_eq!(String::from_utf8(d.to_bytes()).unwrap(), with);
+        assert_eq!(LinksDoc::parse(with.as_bytes()).unwrap(), d);
     }
 
     #[test]

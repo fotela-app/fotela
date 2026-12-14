@@ -84,6 +84,7 @@ const GROUPS: [&str; 2] = ["01JDXQ00000000000000000003", "01JDXQ0000000000000000
 /// Few person ids and few boxes, so that decisions about one face by one or
 /// several people meet, and merges find both verdicts on a face.
 const PERSONS: [&str; 4] = ["anna", "bob", "cleo", "dan"];
+const MEMBERS: [&str; 2] = ["01JDXS00000000000000000001", "01JDXS00000000000000000002"];
 const BOXES: [[u16; 4]; 3] = [[0, 0, 5000, 5000], [5000, 5000, 5000, 5000], [1200, 800, 950, 1300]];
 /// The two models this build knows and one it does not, which is kept all the same.
 const FACE_MODELS: [&str; 3] = ["sface", "edgeface", "arcface-r100"];
@@ -105,7 +106,7 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String], rated: &[String]
         .iter()
         .map(|asset| json!({"asset": asset, "box": BOXES[rng.below(BOXES.len())]}))
         .collect();
-    let (name, args) = match rng.below(39) {
+    let (name, args) = match rng.below(41) {
         0 | 1 => ("tag.add", json!({"assets": some, "tag": tag})),
         2 => ("tag.remove", json!({"assets": some, "tag": tag})),
         3 => ("favorite.set", json!({"assets": some, "value": rng.below(2) == 0})),
@@ -189,6 +190,11 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String], rated: &[String]
             "album.leave",
             json!({"album_id": album, "account_id": PEOPLE[rng.below(PEOPLE.len())]}),
         ),
+        37 => (
+            "person.link",
+            json!({"person_id": person, "member_id": MEMBERS[rng.below(MEMBERS.len())]}),
+        ),
+        38 => ("person.unlink", json!({"person_id": person})),
         _ => ("asset.purge", json!({"asset": one})),
     };
     Some(Op::parse(name, &args).unwrap().unwrap())

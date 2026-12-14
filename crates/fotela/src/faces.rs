@@ -1185,6 +1185,7 @@ mod tests {
             name: id.to_uppercase(),
             faces,
             cover: None,
+            member_id: None,
         }
     }
 

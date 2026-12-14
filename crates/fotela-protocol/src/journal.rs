@@ -319,6 +319,17 @@ pub enum Op {
     PersonDelete {
         person_id: String,
     },
+    /// This person is that member of the family (`meta/system/family.json`).
+    /// A person has one member at most; the member may be one the library
+    /// cannot otherwise see. Added in family-and-friends (2026-12).
+    PersonLink {
+        person_id: String,
+        member_id: String,
+    },
+    /// This person is no member of the family.
+    PersonUnlink {
+        person_id: String,
+    },
     /// These faces are this person. A face is one person's at most.
     FaceAssign {
         person_id: String,
@@ -440,6 +451,11 @@ struct PersonName {
 #[derive(Deserialize)]
 struct PersonOnly {
     person_id: String,
+}
+#[derive(Deserialize)]
+struct PersonMember {
+    person_id: String,
+    member_id: String,
 }
 #[derive(Deserialize)]
 struct PersonInto {
@@ -620,6 +636,16 @@ impl Op {
             "person.delete" => Op::PersonDelete {
                 person_id: de::<PersonOnly>(args)?.person_id,
             },
+            "person.link" => {
+                let a: PersonMember = de(args)?;
+                Op::PersonLink {
+                    person_id: a.person_id,
+                    member_id: a.member_id,
+                }
+            }
+            "person.unlink" => Op::PersonUnlink {
+                person_id: de::<PersonOnly>(args)?.person_id,
+            },
             "face.assign" => {
                 let a: PersonFaces = de(args)?;
                 Op::FaceAssign {
@@ -692,7 +718,10 @@ impl Op {
                 id(person_id).or_else(|| name(n))
             }
             Op::PersonMerge { person_id, into } => id(person_id).or_else(|| id(into)),
-            Op::PersonDelete { person_id } => id(person_id),
+            Op::PersonDelete { person_id } | Op::PersonUnlink { person_id } => id(person_id),
+            Op::PersonLink { person_id, member_id } => {
+                id(person_id).or_else(|| (!crate::ids::is_ulid(member_id)).then(|| format!("{member_id:?} is not a member id")))
+            }
             Op::FaceAssign { person_id, faces: f }
             | Op::FaceReject { person_id, faces: f }
             | Op::FaceClear { person_id, faces: f } => id(person_id).or_else(|| faces(f)),
@@ -748,6 +777,8 @@ impl Op {
             Op::PersonRename { .. } => "person.rename",
             Op::PersonMerge { .. } => "person.merge",
             Op::PersonDelete { .. } => "person.delete",
+            Op::PersonLink { .. } => "person.link",
+            Op::PersonUnlink { .. } => "person.unlink",
             Op::FaceAssign { .. } => "face.assign",
             Op::FaceReject { .. } => "face.reject",
             Op::FaceClear { .. } => "face.clear",
@@ -792,7 +823,8 @@ impl Op {
                 json!({"person_id": person_id, "name": name})
             }
             Op::PersonMerge { person_id, into } => json!({"person_id": person_id, "into": into}),
-            Op::PersonDelete { person_id } => json!({"person_id": person_id}),
+            Op::PersonDelete { person_id } | Op::PersonUnlink { person_id } => json!({"person_id": person_id}),
+            Op::PersonLink { person_id, member_id } => json!({"person_id": person_id, "member_id": member_id}),
             Op::FaceAssign { person_id, faces } | Op::FaceReject { person_id, faces } | Op::FaceClear { person_id, faces } => {
                 json!({"person_id": person_id, "faces": faces})
             }
@@ -833,6 +865,8 @@ impl Op {
             | Op::PersonRename { .. }
             | Op::PersonMerge { .. }
             | Op::PersonDelete { .. }
+            | Op::PersonLink { .. }
+            | Op::PersonUnlink { .. }
             | Op::FacesEnable { .. }
             | Op::FacesModel { .. } => Vec::new(),
         }
@@ -979,6 +1013,11 @@ mod tests {
                 into: "Q".into(),
             },
             Op::PersonDelete { person_id: "P".into() },
+            Op::PersonLink {
+                person_id: "P".into(),
+                member_id: "01JDXS00000000000000000001".into(),
+            },
+            Op::PersonUnlink { person_id: "P".into() },
             Op::FaceAssign {
                 person_id: "P".into(),
                 faces: face(),
@@ -1439,6 +1478,51 @@ mod tests {
         assert!(Op::parse("album.grant_group", &json!({"album_id": "A", "group_id": "B"})).is_err());
         assert!(Op::parse("album.revoke_group", &json!({"album_id": "A"})).is_err());
         assert!(Op::parse("album.leave", &json!({"account_id": "B"})).is_err());
+    }
+
+    /// A person linked to a family member, and unlinked, as it is on disk (family-and-friends).
+    #[test]
+    fn the_person_link_operations_are_written_byte_for_byte_as_pinned() {
+        let record = |seq: u64, op: &Op| Record {
+            v: 1,
+            seq,
+            ts: Timestamp::parse("2026-12-14T10:00:00Z").unwrap(),
+            actor: "user:01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+            op_id: "01JDXM00000000000000000000".into(),
+            op: op.name().into(),
+            args: op.args(),
+        };
+        let pinned = [
+            (
+                Op::PersonLink {
+                    person_id: "01JDXR00000000000000000001".into(),
+                    member_id: "01JDXS00000000000000000001".into(),
+                },
+                r#"{"v":1,"seq":1,"ts":"2026-12-14T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"person.link","args":{"member_id":"01JDXS00000000000000000001","person_id":"01JDXR00000000000000000001"}}"#,
+            ),
+            (
+                Op::PersonUnlink {
+                    person_id: "01JDXR00000000000000000001".into(),
+                },
+                r#"{"v":1,"seq":2,"ts":"2026-12-14T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"person.unlink","args":{"person_id":"01JDXR00000000000000000001"}}"#,
+            ),
+        ];
+        for (n, (op, line)) in pinned.into_iter().enumerate() {
+            let r = record(n as u64 + 1, &op);
+            assert_eq!(String::from_utf8(r.to_line()).unwrap(), line);
+            assert_eq!(Record::parse(line.as_bytes()).unwrap().parsed_op().unwrap(), Some(op));
+        }
+    }
+
+    #[test]
+    fn a_person_link_without_its_member_or_with_a_member_that_is_no_ulid_is_refused() {
+        assert!(Op::parse("person.link", &json!({"person_id": "P"})).is_err());
+        assert!(Op::parse("person.unlink", &json!({})).is_err());
+        let bad = Op::PersonLink {
+            person_id: "P".into(),
+            member_id: "not-a-member".into(),
+        };
+        assert!(bad.malformed().is_some());
     }
 
     #[test]

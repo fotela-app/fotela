@@ -1062,6 +1062,8 @@ pub struct PersonRow {
     pub name: String,
     /// Faces assigned to the person on assets not in the trash.
     pub faces: u64,
+    /// The family member the person is (`person.link`).
+    pub member_id: Option<String>,
 }
 
 /// The library's people, by name case-folded (Rust `to_lowercase`), then person_id.
@@ -1070,7 +1072,8 @@ pub fn persons(conn: &Connection, lib: &LibraryId) -> Result<Vec<PersonRow>> {
         .prepare_cached(
             "SELECT p.person_id, p.name,
                     (SELECT count(*) FROM face_decision d JOIN asset a USING (asset_id)
-                     WHERE d.person_id = p.person_id AND d.verdict = 'assign' AND a.trashed_at IS NULL)
+                     WHERE d.person_id = p.person_id AND d.verdict = 'assign' AND a.trashed_at IS NULL),
+                    p.member_id
              FROM person p WHERE p.library_id = ?1",
         )?
         .query_map([lib.as_str()], |r| {
@@ -1078,6 +1081,7 @@ pub fn persons(conn: &Connection, lib: &LibraryId) -> Result<Vec<PersonRow>> {
                 person_id: r.get(0)?,
                 name: r.get(1)?,
                 faces: r.get::<_, i64>(2)? as u64,
+                member_id: r.get(3)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1088,6 +1092,25 @@ pub fn persons(conn: &Connection, lib: &LibraryId) -> Result<Vec<PersonRow>> {
             .then_with(|| a.person_id.cmp(&b.person_id))
     });
     Ok(found)
+}
+
+/// The persons linked to a family member, in every library: `(library id, person id)`,
+/// by library id, then person id.
+pub fn persons_of_member(conn: &Connection, member_id: &str) -> Result<Vec<(String, String)>> {
+    Ok(conn
+        .prepare_cached("SELECT library_id, person_id FROM person WHERE member_id = ?1 ORDER BY library_id, person_id")?
+        .query_map([member_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The family members linked to a person of the library, each once, sorted.
+pub fn members_of_library(conn: &Connection, lib: &LibraryId) -> Result<Vec<String>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT DISTINCT member_id FROM person WHERE library_id = ?1 AND member_id IS NOT NULL ORDER BY member_id",
+        )?
+        .query_map([lib.as_str()], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 /// What a person decided about a face (`face.assign`, `face.reject`).

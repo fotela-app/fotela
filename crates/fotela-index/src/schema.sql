@@ -119,14 +119,16 @@ CREATE TABLE album_left (
   PRIMARY KEY (album_id, account_id)
 ) STRICT;
 
--- the people of a library (person.create, .rename, .merge, .delete)
+-- the people of a library (person.create, .rename, .merge, .delete, .link, .unlink)
 CREATE TABLE person (
   person_id  TEXT PRIMARY KEY,
   library_id TEXT NOT NULL,
   name       TEXT NOT NULL,                    -- trimmed
   changed_at TEXT NOT NULL,                    -- ts of the last record that changed the person
-  changed_by TEXT NOT NULL                     -- its actor
+  changed_by TEXT NOT NULL,                    -- its actor
+  member_id  TEXT                              -- the family member it is (person.link), maybe one no longer in family.json
 ) STRICT;
+CREATE INDEX person_member ON person (member_id) WHERE member_id IS NOT NULL;
 -- a person merged into another (person.merge): the old id stands for to_id,
 -- always a person, so an alias is never a chain; deleting to_id removes it
 CREATE TABLE person_alias (

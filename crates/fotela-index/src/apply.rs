@@ -163,6 +163,12 @@ fn merge_person(conn: &Connection, from: &str, into: &str) -> Result<()> {
     // `from` would take them with it: an alias never names an alias.
     conn.prepare_cached("UPDATE person_alias SET to_id = ?2 WHERE to_id = ?1")?
         .execute([from, into])?;
+    // The survivor keeps its member, and takes the merged person's when it has none.
+    conn.prepare_cached(
+        "UPDATE person SET member_id = (SELECT member_id FROM person WHERE person_id = ?1)
+         WHERE person_id = ?2 AND member_id IS NULL",
+    )?
+    .execute([from, into])?;
     conn.prepare_cached("INSERT INTO person_alias (from_id, to_id) VALUES (?1, ?2)")?
         .execute([from, into])?;
     // `into` rejected a face `from` assigned: the assignment wins.
@@ -318,6 +324,8 @@ pub fn validate_op(conn: &Connection, lib: &LibraryId, op: &Op) -> Result<std::r
         }
         Op::PersonRename { person_id, .. }
         | Op::PersonDelete { person_id }
+        | Op::PersonLink { person_id, .. }
+        | Op::PersonUnlink { person_id }
         | Op::FaceAssign { person_id, .. }
         | Op::FaceReject { person_id, .. }
         | Op::FaceClear { person_id, .. } => need_person(person_id)?.map(drop),
@@ -689,6 +697,20 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
             {
                 merge_person(conn, &from, &to)?;
                 person_changed(conn, &to, record)?;
+            }
+        }
+        Op::PersonLink { person_id, member_id } => {
+            if let Some(p) = person(person_id, out)? {
+                conn.prepare_cached("UPDATE person SET member_id = ?2 WHERE person_id = ?1")?
+                    .execute([p.as_str(), member_id])?;
+                person_changed(conn, &p, record)?;
+            }
+        }
+        Op::PersonUnlink { person_id } => {
+            if let Some(p) = person(person_id, out)? {
+                conn.prepare_cached("UPDATE person SET member_id = NULL WHERE person_id = ?1")?
+                    .execute([p.as_str()])?;
+                person_changed(conn, &p, record)?;
             }
         }
         Op::PersonDelete { person_id } => {
@@ -1549,6 +1571,58 @@ mod tests {
             },
         );
         assert_eq!(names(&ix), [("anna".into(), "Annie".into(), 2)]);
+    }
+
+    #[test]
+    fn a_persons_member_is_linked_unlinked_kept_by_a_merge_and_gone_with_the_person() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        let member = |ix: &Index, p: &str| -> Option<String> {
+            ix.conn()
+                .query_row("SELECT member_id FROM person WHERE person_id = ?1", [p], |r| r.get(0))
+                .unwrap()
+        };
+        let link = |p: &str, m: &str| Op::PersonLink {
+            person_id: p.into(),
+            member_id: m.into(),
+        };
+        const HUA: &str = "01JDXS00000000000000000001";
+        const WEI: &str = "01JDXS00000000000000000002";
+        j.person("anna", "Anna");
+        j.person("bob", "Bob");
+        j.person("cy", "Cy");
+        assert_eq!(j.send("user:a", link("anna", HUA)), Applied::default());
+        assert_eq!(member(&ix, "anna").as_deref(), Some(HUA));
+        // Through an old id, as every person operation.
+        j.send("user:a", link("bob", WEI));
+        j.merge("bob", "anna");
+        assert_eq!(member(&ix, "anna").as_deref(), Some(HUA), "the survivor keeps its own");
+        j.merge("cy", "anna");
+        j.send("user:a", Op::PersonUnlink { person_id: "cy".into() });
+        assert_eq!(member(&ix, "anna"), None);
+        j.person("dan", "Dan");
+        j.send("user:a", link("dan", WEI));
+        j.merge("dan", "anna");
+        assert_eq!(
+            member(&ix, "anna").as_deref(),
+            Some(WEI),
+            "the survivor without one takes the merged one's"
+        );
+        j.send(
+            "user:a",
+            Op::PersonDelete {
+                person_id: "anna".into(),
+            },
+        );
+        assert_eq!(
+            crate::persons_of_member(ix.conn(), WEI).unwrap(),
+            Vec::<(String, String)>::new()
+        );
+        // A person that does not exist is a skipped reference; a member id that is no ULID is malformed.
+        assert_eq!(j.send("user:a", link("nobody", HUA)).skipped_refs, 1);
+        j.person("eve", "Eve");
+        assert!(j.send("user:a", link("eve", "not-a-member")).invalid);
+        assert_eq!(member(&ix, "eve"), None);
     }
 
     #[test]

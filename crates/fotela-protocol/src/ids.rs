@@ -95,6 +95,11 @@ ulid_id!(
     "group_id"
 );
 ulid_id!(
+    /// One member of the family (`meta/system/family.json`), with or without an account.
+    MemberId,
+    "member_id"
+);
+ulid_id!(
     /// One asset: what the user sees as "a photo". Generated at first import,
     /// stored in the sidecar, stable across index rebuilds.
     AssetId,
