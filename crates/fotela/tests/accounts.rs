@@ -355,7 +355,16 @@ fn walk(cli: &Cli, server: &Server, people: &People) -> Vec<Seen> {
         let pattern = route["path"].as_str().unwrap();
         let needs = route["needs"].as_str().unwrap();
         assert!(
-            ["nothing", "session", "reader", "reader or shown", "writer", "administrator"].contains(&needs),
+            [
+                "nothing",
+                "session",
+                "reader",
+                "reader or shown",
+                "writer",
+                "owner",
+                "administrator"
+            ]
+            .contains(&needs),
             "{method} {pattern} needs {needs:?}: a new kind of route must be added to this test on purpose"
         );
         let path = pattern

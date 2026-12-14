@@ -14,7 +14,8 @@ use crate::session::Sessions;
 use axum::http::HeaderMap;
 use axum::http::header;
 use fotela_core::accounts::{device_token_hash, usable};
-use fotela_protocol::{Account, AccountsDoc, DeviceId, Level, LibraryDoc, LibraryId, Role, Timestamp};
+use fotela_core::sharing::{effective_grants, groups_of};
+use fotela_protocol::{Account, AccountId, AccountsDoc, DeviceId, Level, LibraryDoc, LibraryId, Role, Timestamp};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -83,6 +84,10 @@ pub enum Needs {
     /// it (`album.share`, `album.grant`), the asset not in the trash.
     Shown(Where),
     Writer(Where),
+    /// An administrator, or a member whose level on the library is `owner` (its own grant or a
+    /// group's): who may share a library. No route needs it yet.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the share routes are the first to need it"))]
+    Owner(Where),
     Administrator,
 }
 
@@ -94,6 +99,7 @@ impl Needs {
             Needs::Reader(_) => "reader",
             Needs::Shown(_) => "reader or shown",
             Needs::Writer(_) => "writer",
+            Needs::Owner(_) => "owner",
             Needs::Administrator => "administrator",
         }
     }
@@ -200,7 +206,9 @@ impl Identity {
         }
     }
 
-    /// Open and administrators have every library as owners; a member has its grant.
+    /// Open and administrators have every library as owners; a member has its grant. The guard's
+    /// identities carry the account's effective grants (its own and its groups', design P10);
+    /// one built from the document's account alone counts its own grants only.
     pub fn level(&self, library: &LibraryId) -> Option<Level> {
         match self {
             Identity::Account(account) if account.role == Role::Member => account
@@ -220,6 +228,14 @@ impl Identity {
             Identity::Account(account) => format!("user:{}", account.account_id),
         }
     }
+}
+
+/// The identity the guard hands on for an account: with its effective grants, its own and its
+/// groups' on libraries it has not left, so that every decision counts groups.
+pub(crate) fn as_guarded(doc: &AccountsDoc, account: &Account) -> Identity {
+    let mut account = account.clone();
+    account.grants = effective_grants(doc, &account);
+    Identity::Account(Arc::new(account))
 }
 
 /// The guard's answer: go on, 401, 404 or 403.
@@ -286,6 +302,7 @@ pub fn decide(
         Needs::Administrator => return Decision::Forbidden,
         Needs::Reader(_) | Needs::Shown(_) => Level::Reader,
         Needs::Writer(_) => Level::Writer,
+        Needs::Owner(_) => Level::Owner,
     };
     // The handler answers for a library or asset that does not exist as it always has.
     if identity.is_administrator() {
@@ -422,7 +439,15 @@ impl Auth {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(device.device_id.clone(), now.unix_seconds());
-        Some(Identity::Account(Arc::new(account.clone())))
+        Some(as_guarded(&doc, account))
+    }
+
+    /// The groups that hold the account, by id: what an album shared with a group is asked with.
+    pub fn groups_of(&self, account: &AccountId) -> Vec<String> {
+        groups_of(&self.accounts(), account)
+            .into_iter()
+            .map(|g| g.to_string())
+            .collect()
     }
 
     /// When a device was last used since the server started.
@@ -448,7 +473,7 @@ impl Auth {
             && let Some(id) = self.sessions().find(token, self.now_ms())
             && let Some(account) = doc.accounts.iter().find(|a| a.account_id == id && usable(a, now()))
         {
-            return Some(Identity::Account(Arc::new(account.clone())));
+            return Some(as_guarded(&doc, account));
         }
         if doc.accounts.is_empty() || self.no_login() {
             Some(Identity::Open)
@@ -579,7 +604,7 @@ mod tests {
             (Needs::Administrator, "open" | "administrator") => Allow,
             (Needs::Administrator, _) => Forbidden,
             (_, "open" | "administrator") => Allow,
-            (Needs::Reader(_) | Needs::Shown(_) | Needs::Writer(_), _) if !library_named => NotFound,
+            (Needs::Reader(_) | Needs::Shown(_) | Needs::Writer(_) | Needs::Owner(_), _) if !library_named => NotFound,
             (Needs::Reader(_), _) => level.map_or(NotFound, |_| Allow),
             (Needs::Shown(_), _) => match level {
                 Some(_) => Allow,
@@ -590,6 +615,11 @@ mod tests {
                 None => NotFound,
                 Some(Level::Reader) => Forbidden,
                 Some(_) => Allow,
+            },
+            (Needs::Owner(_), _) => match level {
+                None => NotFound,
+                Some(Level::Owner) => Allow,
+                Some(_) => Forbidden,
             },
         }
     }
@@ -606,6 +636,7 @@ mod tests {
             Needs::Shown(Where::Album),
             Needs::Writer(Where::Slug),
             Needs::Writer(Where::Asset),
+            Needs::Owner(Where::Slug),
         ];
         let family = library_id(1);
         let mut cases = 0;
@@ -623,7 +654,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cases, 9 * 7 * 2 * 2);
+        assert_eq!(cases, 10 * 7 * 2 * 2);
     }
 
     #[test]
@@ -894,6 +925,82 @@ mod tests {
 
     fn bearer(token: &str) -> HeaderMap {
         authorization(&[format!("Bearer {token}").as_bytes()])
+    }
+
+    fn group(n: u128, members: &[u128], grants: &[(u128, Level)]) -> fotela_protocol::Group {
+        fotela_protocol::Group {
+            group_id: fotela_protocol::GroupId::from_u128(n),
+            name: format!("Group {n}"),
+            members: members.iter().map(|&m| AccountId::from_u128(m)).collect(),
+            grants: account(0, Role::Member, grants).grants,
+            extra: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn an_owner_route_admits_an_administrator_and_an_owner_and_refuses_a_writer() {
+        let family = library_id(1);
+        let at = |who: Identity| decide(Needs::Owner(Where::Slug), Some(&who), Some(&family), None, false);
+        let member = |grants: &[(u128, Level)]| Identity::Account(Arc::new(account(2, Role::Member, grants)));
+        assert_eq!(
+            at(Identity::Account(Arc::new(account(1, Role::Administrator, &[])))),
+            Decision::Allow
+        );
+        assert_eq!(at(Identity::Open), Decision::Allow);
+        assert_eq!(at(member(&[(1, Level::Owner)])), Decision::Allow);
+        assert_eq!(at(member(&[(1, Level::Writer)])), Decision::Forbidden);
+        assert_eq!(at(member(&[(2, Level::Owner)])), Decision::NotFound);
+        assert_eq!(Needs::Owner(Where::Slug).name(), "owner");
+    }
+
+    #[test]
+    fn a_member_reads_through_its_group_until_it_leaves_and_an_identity_without_its_groups_is_not_found() {
+        let family = library_id(1);
+        let reads = |who: &Identity| decide(Needs::Reader(Where::Slug), Some(who), Some(&family), None, false);
+        let mut ben = account(2, Role::Member, &[]);
+        let mut doc = doc(vec![account(1, Role::Administrator, &[]), ben.clone()]);
+        doc.groups.push(group(5, &[2], &[(1, Level::Writer)]));
+        let auth = auth(vec![], false);
+        auth.replace(doc.clone());
+        assert_eq!(
+            auth.groups_of(&ben.account_id),
+            [fotela_protocol::GroupId::from_u128(5).to_string()]
+        );
+
+        // What the guard hands on counts the group.
+        let token = auth.sessions().create(&ben.account_id, auth.now_ms());
+        let headers = cookies(&[&format!("{}={token}", cookie_name(PORT))]);
+        let guarded = auth.identify(&headers, PORT).unwrap();
+        assert_eq!(guarded.level(&family), Some(Level::Writer));
+        assert_eq!(reads(&guarded), Decision::Allow);
+        assert_eq!(
+            decide(Needs::Owner(Where::Slug), Some(&guarded), Some(&family), None, false),
+            Decision::Forbidden
+        );
+        // Built as an older build would, from the account alone: the group is not counted.
+        let older = Identity::Account(Arc::new(ben.clone()));
+        assert_eq!(reads(&older), Decision::NotFound);
+
+        // Having left the library, the group's grant on it is not the member's any more.
+        ben.left.push(family.clone());
+        doc.accounts[1] = ben;
+        auth.replace(doc);
+        let guarded = auth.identify(&headers, PORT).unwrap();
+        assert_eq!(reads(&guarded), Decision::NotFound);
+    }
+
+    #[test]
+    fn a_device_token_carries_its_accounts_group_grants() {
+        let auth = auth(vec![], false);
+        let mut doc = with_devices(
+            vec![account(1, Role::Administrator, &[]), account(2, Role::Member, &[])],
+            vec![device(20, 2, &device_token(2))],
+        );
+        doc.groups.push(group(5, &[2], &[(2, Level::Owner)]));
+        auth.replace(doc);
+        let who = auth.device(&device_token(2)).unwrap();
+        assert_eq!(who.level(&library_id(2)), Some(Level::Owner));
+        assert_eq!(who.level(&library_id(1)), None);
     }
 
     #[test]

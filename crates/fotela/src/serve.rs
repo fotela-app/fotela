@@ -978,7 +978,7 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
                 upload = Some(UploadOwner(state.owner));
             }
         }
-    } else if let (Needs::Reader(at) | Needs::Shown(at) | Needs::Writer(at), Some(who)) = (needs, &identity)
+    } else if let (Needs::Reader(at) | Needs::Shown(at) | Needs::Writer(at) | Needs::Owner(at), Some(who)) = (needs, &identity)
         && !who.is_administrator()
     {
         library = match at {
@@ -1002,6 +1002,7 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
             && who.level(lib).is_none()
         {
             let account_id = account.account_id.to_string();
+            let groups = app.auth.groups_of(&account.account_id);
             let what = match at {
                 Where::Album => path_param(&mut request, "album_id").await.map(|id| (true, id)),
                 Where::Asset => path_param(&mut request, "asset_id").await.map(|id| (false, id)),
@@ -1010,7 +1011,7 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
             if let Some((album, id)) = what {
                 shown = blocking(app, move |v| {
                     let what = if album { Shown::Album(&id) } else { Shown::Asset(&id) };
-                    v.is_shown(&account_id, what)
+                    v.is_shown_to(&account_id, &groups, what)
                 })
                 .await?;
             }

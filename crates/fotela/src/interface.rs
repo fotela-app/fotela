@@ -284,13 +284,14 @@ pub(crate) async fn shared(State(app): State<Arc<App>>, Extension(identity): Ext
         // An administrator reads every library already: nothing is shown to it from outside.
         Identity::Account(account) if !identity.is_administrator() => {
             let id = account.account_id.to_string();
-            blocking(&app, move |v| v.shown_albums(&id)).await?
+            let groups = app.auth.groups_of(&account.account_id);
+            blocking(&app, move |v| v.shown_albums_to(&id, &groups)).await?
         }
         _ => Vec::new(),
     }
     .iter()
     .map(|a| {
-        let mut body = serde_json::to_value(a).expect("an album serialises");
+        let mut body = serde_json::to_value(&a.album).expect("an album serialises");
         if let Some(cover) = body.get_mut("cover") {
             without_favourite(cover);
         }
@@ -419,7 +420,8 @@ pub(crate) async fn asset(
     let detail = match (access, identity) {
         (Some(Extension(Access::Shown)), Some(Extension(Identity::Account(account)))) => {
             let account_id = account.account_id.to_string();
-            blocking(&app, move |v| v.asset_as_shown(&asset_id, &account_id)).await?
+            let groups = app.auth.groups_of(&account.account_id);
+            blocking(&app, move |v| v.asset_as_shown_to(&asset_id, &account_id, &groups)).await?
         }
         _ => blocking(&app, move |v| v.asset(&asset_id)).await?,
     };

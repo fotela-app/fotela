@@ -742,4 +742,10 @@ fn an_invitation_with_groups_makes_a_joiner_who_reads_a_library_granted_to_one_o
     let granted = fotela_core::sharing::effective_grants(&doc, ben);
     assert_eq!(granted.len(), 1);
     assert_eq!(granted[0].level, fotela_protocol::Level::Reader);
+    // And the server lets him read it, and only it.
+    let cookie = cookie_of(&joined);
+    let trips = server.request("/api/v1/libraries/trips/timeline", &with(&cookie));
+    assert_eq!(trips.status, 200, "{}", text(&trips));
+    let family = server.request("/api/v1/libraries/family/timeline", &with(&cookie));
+    assert_eq!(family.status, 404, "{}", text(&family));
 }
