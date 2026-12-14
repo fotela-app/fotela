@@ -69,7 +69,7 @@ function Head({ account, relation }: { account: ManagedAccount; relation: string
     .join(" · ");
   return (
     <div className="flex min-w-0 items-center gap-4">
-      <span aria-hidden="true" className="inline-flex size-14 flex-none items-center justify-center rounded-full bg-tint text-lg font-semibold text-tint-ink">
+      <span aria-hidden="true" translate="no" className="inline-flex size-14 flex-none items-center justify-center rounded-full bg-tint text-lg font-semibold text-tint-ink">
         {initials(account.name)}
       </span>
       <div className="min-w-0">
@@ -138,7 +138,7 @@ function Grants({ account, libraries }: { account: ManagedAccount; libraries: Li
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             <select aria-label={t("person.libraryToShare")} className={`${inputClass} w-auto`} value={chosen} onChange={(event) => setPick(event.target.value)}>
               {available.map((library) => (
-                <option key={library.slug} value={library.slug}>
+                <option key={library.slug} value={library.slug} translate="no">
                   {library.name}
                 </option>
               ))}

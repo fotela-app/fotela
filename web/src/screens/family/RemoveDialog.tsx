@@ -55,7 +55,7 @@ export function RemoveDialog({
                 <select {...props} className={inputClass} value={chosen[slug] ?? ""} onChange={(event) => setChosen({ ...chosen, [slug]: event.target.value })}>
                   <option value="">{t("person.choose")}</option>
                   {candidates.map((other) => (
-                    <option key={other.account_id} value={other.account_id}>
+                    <option key={other.account_id} value={other.account_id} translate="no">
                       {other.name}
                     </option>
                   ))}

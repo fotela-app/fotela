@@ -26,19 +26,21 @@ function initials(name: string): string {
 
 function Avatar({ name }: { name: string }) {
   return (
-    <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-full bg-tint text-sm font-semibold text-tint-ink">
+    <span aria-hidden="true" translate="no" className="flex size-10 shrink-0 items-center justify-center rounded-full bg-tint text-sm font-semibold text-tint-ink">
       {initials(name)}
     </span>
   );
 }
 
-function Row({ name, own, line, state }: { name: string; own?: boolean; line: string; state?: string | null }) {
+function Row({ name, nameId, own, line, state }: { name: string; nameId?: string; own?: boolean; line: string; state?: string | null }) {
   return (
     <>
       <Avatar name={name} />
       <div className="min-w-0 flex-1">
         <p className="break-words">
-          <span translate="no">{name}</span>
+          <span id={nameId} translate="no">
+            {name}
+          </span>
           {own ? <> {t("family.you")}</> : null}
         </p>
         {line !== "" && <p className="break-words text-sm text-muted">{line}</p>}
@@ -119,8 +121,8 @@ function AdministratorList() {
     const line = [relation, seesLine(account, known)].filter((part): part is string => part !== null).join(t("family.dot"));
     return (
       <li key={account.account_id}>
-        <Link to="/family/$accountId" params={{ accountId: account.account_id }} aria-label={account.name} className={`${rowClass} hover:bg-tint`}>
-          <Row name={account.name} own={account.account_id === ownId} line={line} state={accountState(account)} />
+        <Link to="/family/$accountId" params={{ accountId: account.account_id }} aria-labelledby={`name-${account.account_id}`} className={`${rowClass} hover:bg-tint`}>
+          <Row name={account.name} nameId={`name-${account.account_id}`} own={account.account_id === ownId} line={line} state={accountState(account)} />
         </Link>
       </li>
     );
