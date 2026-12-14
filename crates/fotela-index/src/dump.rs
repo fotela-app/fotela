@@ -45,7 +45,7 @@ const TABLES: &[(&str, &str)] = &[
     ),
     (
         "album",
-        "SELECT album_id, library_id, title, shared, changed_at, changed_by FROM album ORDER BY album_id",
+        "SELECT album_id, library_id, title, shared, shared_at, changed_at, changed_by FROM album ORDER BY album_id",
     ),
     (
         "album_asset",
@@ -53,7 +53,11 @@ const TABLES: &[(&str, &str)] = &[
     ),
     (
         "album_grant",
-        "SELECT album_id, account_id, level FROM album_grant ORDER BY album_id, account_id",
+        "SELECT album_id, kind, grantee, level, granted_at FROM album_grant ORDER BY album_id, kind, grantee",
+    ),
+    (
+        "album_left",
+        "SELECT album_id, account_id FROM album_left ORDER BY album_id, account_id",
     ),
     (
         "person",

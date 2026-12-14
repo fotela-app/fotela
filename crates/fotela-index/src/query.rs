@@ -812,6 +812,8 @@ pub struct AlbumRow {
     pub shared: bool,
     /// The account ids named on the album (`album.grant`), sorted; kept while `shared` is off.
     pub people: Vec<String>,
+    /// The group ids named on the album (`album.grant_group`), sorted; kept while `shared` is off.
+    pub groups: Vec<String>,
     /// The `ts` of the last record that changed the album.
     pub changed_at: Option<String>,
     /// That record's actor.
@@ -835,10 +837,14 @@ fn album_row(
     let cover = collection(conn, lib, &Collection::Album(album_id.clone()), None, 1)?
         .into_iter()
         .next();
-    let people = conn
-        .prepare_cached("SELECT account_id FROM album_grant WHERE album_id = ?1 ORDER BY account_id")?
-        .query_map([&album_id], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
+    let grantees = |kind: &str| -> Result<Vec<String>> {
+        Ok(conn
+            .prepare_cached("SELECT grantee FROM album_grant WHERE album_id = ?1 AND kind = ?2 ORDER BY grantee")?
+            .query_map([album_id.as_str(), kind], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?)
+    };
+    let people = grantees("account")?;
+    let groups = grantees("group")?;
     Ok(AlbumRow {
         album_id,
         title,
@@ -846,6 +852,7 @@ fn album_row(
         cover,
         shared,
         people,
+        groups,
         changed_at,
         changed_by,
     })
@@ -907,68 +914,119 @@ pub fn album_library(conn: &Connection, album_id: &str) -> Result<Option<Library
         .transpose()
 }
 
+/// Whether a grant `g` shows its album to `:account`, a member of the groups `:groups` (a JSON
+/// array of group ids): it names the account or one of the groups, and the account has not left
+/// the album.
+const APPLIES: &str = "((g.kind = 'account' AND g.grantee = :account)
+     OR (g.kind = 'group' AND g.grantee IN (SELECT value FROM json_each(:groups))))
+    AND NOT EXISTS (SELECT 1 FROM album_left l WHERE l.album_id = g.album_id AND l.account_id = :account)";
+
+fn groups_json(groups: &[String]) -> String {
+    serde_json::to_string(groups).expect("a list of strings serialises")
+}
+
 /// The albums shown to an account: sharing on and the account named. Every
 /// library's, by title case-folded, then album_id.
 pub fn shown_albums(conn: &Connection, account_id: &str) -> Result<Vec<(LibraryId, AlbumRow)>> {
-    let mut found: Vec<(String, AlbumColumns)> = conn
-        .prepare_cached(
-            "SELECT a.library_id, a.album_id, a.title, a.shared, a.changed_at, a.changed_by
+    Ok(shown_albums_to(conn, account_id, &[])?
+        .into_iter()
+        .map(|(lib, row, _)| (lib, row))
+        .collect())
+}
+
+/// The albums shown to an account in `groups`: sharing on, the account or one of its groups
+/// named, and not left. Every library's, by title case-folded, then album_id; with each the time
+/// it became shown to the account: the later of when its sharing was last turned on and when the
+/// first grant that shows it was given.
+pub fn shown_albums_to(
+    conn: &Connection,
+    account_id: &str,
+    groups: &[String],
+) -> Result<Vec<(LibraryId, AlbumRow, Option<String>)>> {
+    let mut found: Vec<(String, AlbumColumns, Option<String>)> = conn
+        .prepare_cached(&format!(
+            "SELECT a.library_id, a.album_id, a.title, a.shared, a.changed_at, a.changed_by, a.shared_at, min(g.granted_at)
              FROM album_grant g JOIN album a USING (album_id)
-             WHERE g.account_id = ?1 AND a.shared = 1",
+             WHERE a.shared = 1 AND {APPLIES}
+             GROUP BY a.album_id"
+        ))?
+        .query_map(
+            rusqlite::named_params! {":account": account_id, ":groups": groups_json(groups)},
+            |r| {
+                let shared_at: Option<String> = r.get(6)?;
+                let granted_at: Option<String> = r.get(7)?;
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?, r.get(5)?),
+                    shared_at.max(granted_at),
+                ))
+            },
         )?
-        .query_map([account_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                (r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?, r.get(5)?),
-            ))
-        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     found.sort_by(|a, b| by_title(&a.1, &b.1));
     found
         .into_iter()
-        .map(|(lib, columns)| {
+        .map(|(lib, columns, since)| {
             let lib = library_id(lib)?;
             let row = album_row(conn, &lib, columns)?;
-            Ok((lib, row))
+            Ok((lib, row, since))
         })
         .collect()
 }
 
 /// Whether the album is shown to the account: sharing on and the account named.
 pub fn album_shown(conn: &Connection, album_id: &str, account_id: &str) -> Result<bool> {
+    album_shown_to(conn, album_id, account_id, &[])
+}
+
+/// Whether the album is shown to the account in `groups`.
+pub fn album_shown_to(conn: &Connection, album_id: &str, account_id: &str, groups: &[String]) -> Result<bool> {
     Ok(conn
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT 1 FROM album_grant g JOIN album a USING (album_id)
-             WHERE g.album_id = ?1 AND g.account_id = ?2 AND a.shared = 1",
-        )?
-        .exists([album_id, account_id])?)
+             WHERE g.album_id = :album AND a.shared = 1 AND {APPLIES}"
+        ))?
+        .exists(rusqlite::named_params! {":album": album_id, ":account": account_id, ":groups": groups_json(groups)})?)
 }
 
 /// The albums shown to the account that hold the asset, sorted; empty when the
 /// asset is in the trash. A merged asset's old id answers for the asset it was
 /// merged into.
 pub fn albums_shown_holding(conn: &Connection, asset_id: &str, account_id: &str) -> Result<Vec<String>> {
+    albums_shown_holding_to(conn, asset_id, account_id, &[])
+}
+
+/// As [`albums_shown_holding`], for an account in `groups`.
+pub fn albums_shown_holding_to(conn: &Connection, asset_id: &str, account_id: &str, groups: &[String]) -> Result<Vec<String>> {
     let Some(lib) = asset_library(conn, asset_id)? else {
         return Ok(Vec::new());
     };
     let asset_id = crate::resolve_alias(conn, &lib, asset_id)?;
     Ok(conn
-        .prepare_cached(
-            "SELECT m.album_id FROM album_asset m
+        .prepare_cached(&format!(
+            "SELECT DISTINCT m.album_id FROM album_asset m
              JOIN album a ON a.album_id = m.album_id
              JOIN album_grant g ON g.album_id = m.album_id
              JOIN asset s ON s.asset_id = m.asset_id
-             WHERE m.asset_id = ?1 AND g.account_id = ?2 AND a.shared = 1 AND s.trashed_at IS NULL
-             ORDER BY m.album_id",
+             WHERE m.asset_id = :asset AND a.shared = 1 AND s.trashed_at IS NULL AND {APPLIES}
+             ORDER BY m.album_id"
+        ))?
+        .query_map(
+            rusqlite::named_params! {":asset": asset_id.as_str(), ":account": account_id, ":groups": groups_json(groups)},
+            |r| r.get(0),
         )?
-        .query_map([asset_id.as_str(), account_id], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?)
 }
 
 /// Whether the asset is shown to the account: not in the trash, and in an
 /// album shown to it.
 pub fn asset_shown(conn: &Connection, asset_id: &str, account_id: &str) -> Result<bool> {
-    Ok(!albums_shown_holding(conn, asset_id, account_id)?.is_empty())
+    asset_shown_to(conn, asset_id, account_id, &[])
+}
+
+/// As [`asset_shown`], for an account in `groups`.
+pub fn asset_shown_to(conn: &Connection, asset_id: &str, account_id: &str, groups: &[String]) -> Result<bool> {
+    Ok(!albums_shown_holding_to(conn, asset_id, account_id, groups)?.is_empty())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

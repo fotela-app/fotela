@@ -415,9 +415,13 @@ impl Instance {
             return Ok(Err(Refusal::Removed));
         }
         let now = self.env.clock.now();
+        // An account whose end has passed keeps nothing from before it: a new end (or none)
+        // lets it log in again, not its old devices.
+        let ended = account.ends.is_some_and(|end| end <= now);
         let drops_devices = change.password_hash.is_some()
             || change.disabled == Some(true)
-            || matches!(change.ends, Some(Some(end)) if end <= now);
+            || matches!(change.ends, Some(Some(end)) if end <= now)
+            || (ended && change.ends.is_some());
         if let Some(name) = change.name {
             if let Err(refusal) = check_name(&name) {
                 return Ok(Err(refusal));
@@ -455,6 +459,7 @@ impl Instance {
                     .unwrap_or_else(|| Grant {
                         library_id: lib.library_id.clone(),
                         level,
+                        since: None,
                         extra: BTreeMap::new(),
                     });
                 grants.insert(lib.library_id.clone(), Grant { level, ..grant });
@@ -548,6 +553,7 @@ impl Instance {
             account.grants.push(Grant {
                 library_id,
                 level: Level::Owner,
+                since: None,
                 extra,
             });
             account.grants.sort_by(|a, b| a.library_id.cmp(&b.library_id));

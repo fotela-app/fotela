@@ -296,6 +296,7 @@ impl Instance {
                 Grant {
                     library_id: lib.library_id.clone(),
                     level,
+                    since: None,
                     extra: BTreeMap::new(),
                 },
             );
@@ -500,6 +501,7 @@ impl Instance {
                 Grant {
                     library_id: id.clone(),
                     level: Level::Owner,
+                    since: None,
                     extra,
                 },
             );

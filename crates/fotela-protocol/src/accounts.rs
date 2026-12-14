@@ -50,6 +50,10 @@ pub struct Grant {
     /// The library by id, so that it survives whatever a slug may become.
     pub library_id: LibraryId,
     pub level: Level,
+    /// When the grant was first given (family-and-friends): what is shared with a person is
+    /// marked new from it. Left out while absent; grants from before have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -238,6 +242,7 @@ mod tests {
         Grant {
             library_id: LibraryId::from_u128(n),
             level,
+            since: None,
             extra: BTreeMap::new(),
         }
     }
@@ -647,6 +652,22 @@ mod tests {
             assert!(parsed.groups.is_empty());
             assert_eq!(String::from_utf8(parsed.to_bytes()).unwrap(), golden);
         }
+    }
+
+    /// A grant's `since` comes after its level and is left out while absent.
+    #[test]
+    fn a_grants_since_is_written_after_its_level_as_pinned_and_left_out_while_absent() {
+        let mut given = grant(1, Level::Reader);
+        let without = serde_json::to_string(&given).unwrap();
+        assert_eq!(without, r#"{"library_id":"00000000000000000000000001","level":"reader"}"#);
+        given.since = Some(Timestamp::parse("2026-12-14T10:00:00Z").unwrap());
+        let with = serde_json::to_string(&given).unwrap();
+        assert_eq!(
+            with,
+            r#"{"library_id":"00000000000000000000000001","level":"reader","since":"2026-12-14T10:00:00Z"}"#
+        );
+        assert_eq!(serde_json::from_str::<Grant>(&with).unwrap(), given);
+        assert_eq!(serde_json::from_str::<Grant>(&without).unwrap().since, None);
     }
 
     #[test]

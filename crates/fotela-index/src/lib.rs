@@ -22,11 +22,11 @@ pub use feed::{Change, ChangeKind, album, can_continue, changes_after, feed_head
 pub use query::{
     AlbumRow, AssetValues, Collection, CollectionCursor, Expired, FaceCandidate, FaceDecision, FaceDecisions, FaceSettings,
     MonthCount, MonthCursor, NamedBlob, PersonRow, PrimaryBlob, TagCount, TaggedAsset, TimelineCursor, TimelineRow, TrashCursor,
-    TrashRow, Verdict, album_by_id, album_library, album_shown, albums, albums_shown_holding, asset_has_tag, asset_library,
-    asset_shown, asset_values, assets_tagged, blob_at, collection, collection_ids, expired, face_candidates, face_decisions,
-    face_decisions_on, face_settings, has_album, has_person, month, months, person_covers, persons, primary_blob,
-    primary_blobs_named, purged_hashes, shown_albums, tags, timeline, timeline_counts, trash, trash_count, trashed_among,
-    trashed_with,
+    TrashRow, Verdict, album_by_id, album_library, album_shown, album_shown_to, albums, albums_shown_holding,
+    albums_shown_holding_to, asset_has_tag, asset_library, asset_shown, asset_shown_to, asset_values, assets_tagged, blob_at,
+    collection, collection_ids, expired, face_candidates, face_decisions, face_decisions_on, face_settings, has_album,
+    has_person, month, months, person_covers, persons, primary_blob, primary_blobs_named, purged_hashes, shown_albums,
+    shown_albums_to, tags, timeline, timeline_counts, trash, trash_count, trashed_among, trashed_with,
 };
 
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 /// Bump on any schema change, and on any change to what a journal record does to the index:
 /// a build that skips a record must not keep an index made by one that applied it. A mismatch
 /// means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 14;
+pub const SCHEMA_VERSION: i32 = 15;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {

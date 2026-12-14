@@ -1808,6 +1808,7 @@ pub(crate) mod tests {
                         .map(|(slug, level)| Grant {
                             library_id: ids[slug].clone(),
                             level,
+                            since: None,
                             extra: BTreeMap::new(),
                         })
                         .collect();
@@ -2080,6 +2081,7 @@ pub(crate) mod tests {
         account.grants.push(Grant {
             library_id: pets.library_id.clone(),
             level: Level::Writer,
+            since: None,
             extra: BTreeMap::new(),
         });
         lib.app.auth.replace(doc);

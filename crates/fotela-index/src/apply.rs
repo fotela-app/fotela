@@ -3,7 +3,7 @@
 use crate::feed::{ChangeKind, stamp};
 use crate::{IndexError, Result, Verdict, resolve_alias, resolve_asset, source};
 use fotela_protocol::journal::{FaceRef, field, valid_id};
-use fotela_protocol::{AccountId, LibraryId, LocalDateTime, Op, Record};
+use fotela_protocol::{AccountId, GroupId, LibraryId, LocalDateTime, Op, Record};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -74,6 +74,26 @@ fn existing_asset(conn: &Connection, lib: &LibraryId, id: &str) -> Result<Option
 
 /// The only level an album grant may carry so far.
 const READER: &str = "reader";
+
+/// The grantee kinds of `album_grant`.
+const ACCOUNT: &str = "account";
+const GROUP: &str = "group";
+
+/// Give an album grant; one given before keeps the time it was first given.
+fn grant(conn: &Connection, album_id: &str, kind: &str, grantee: &str, level: &str, record: &Record) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO album_grant (album_id, kind, grantee, level, granted_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (album_id, kind, grantee) DO UPDATE SET level = excluded.level",
+    )?
+    .execute(params![album_id, kind, grantee, level, record.ts.to_string()])?;
+    Ok(())
+}
+
+fn revoke(conn: &Connection, album_id: &str, kind: &str, grantee: &str) -> Result<()> {
+    conn.prepare_cached("DELETE FROM album_grant WHERE album_id = ?1 AND kind = ?2 AND grantee = ?3")?
+        .execute(params![album_id, kind, grantee])?;
+    Ok(())
+}
 
 /// Record who changed an album, and when: the record's actor and time.
 fn changed(conn: &Connection, lib: &LibraryId, album_id: &str, record: &Record) -> Result<usize> {
@@ -248,9 +268,29 @@ pub fn validate_op(conn: &Connection, lib: &LibraryId, op: &Op) -> Result<std::r
                 need_album(album_id)?
             }
         }
-        Op::AlbumRevoke { album_id, account_id } => {
+        Op::AlbumRevoke { album_id, account_id } | Op::AlbumLeave { album_id, account_id } => {
             if AccountId::parse(account_id).is_err() {
                 Err(format!("{account_id:?} is not an account id"))
+            } else {
+                need_album(album_id)?
+            }
+        }
+        Op::AlbumGrantGroup {
+            album_id,
+            group_id,
+            level,
+        } => {
+            if GroupId::parse(group_id).is_err() {
+                Err(format!("{group_id:?} is not a group id"))
+            } else if level != READER {
+                Err("the only level is reader".into())
+            } else {
+                need_album(album_id)?
+            }
+        }
+        Op::AlbumRevokeGroup { album_id, group_id } => {
+            if GroupId::parse(group_id).is_err() {
+                Err(format!("{group_id:?} is not a group id"))
             } else {
                 need_album(album_id)?
             }
@@ -479,8 +519,11 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
         }
         Op::AlbumShare { album_id, shared } => {
             let n = conn
-                .prepare_cached("UPDATE album SET shared = ?3 WHERE album_id = ?1 AND library_id = ?2")?
-                .execute(params![album_id, lib.as_str(), *shared as i64])?;
+                .prepare_cached(
+                    "UPDATE album SET shared_at = CASE WHEN ?3 = 1 AND shared = 0 THEN ?4 ELSE shared_at END, shared = ?3
+                     WHERE album_id = ?1 AND library_id = ?2",
+                )?
+                .execute(params![album_id, lib.as_str(), *shared as i64, record.ts.to_string()])?;
             out.skipped_refs += u32::from(n == 0);
             if n > 0 {
                 changed(conn, lib, album_id, record)?;
@@ -500,11 +543,10 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
                 out.skipped_refs += 1;
                 return Ok(());
             }
-            conn.prepare_cached(
-                "INSERT INTO album_grant (album_id, account_id, level) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (album_id, account_id) DO UPDATE SET level = excluded.level",
-            )?
-            .execute(params![album_id, account_id, level])?;
+            grant(conn, album_id, ACCOUNT, account_id, level, record)?;
+            // Named again: whatever it left, it is shown again.
+            conn.prepare_cached("DELETE FROM album_left WHERE album_id = ?1 AND account_id = ?2")?
+                .execute(params![album_id, account_id])?;
             changed(conn, lib, album_id, record)?;
             stamp(conn, lib, ChangeKind::Album, album_id)?;
         }
@@ -517,7 +559,50 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
                 out.skipped_refs += 1;
                 return Ok(());
             }
-            conn.prepare_cached("DELETE FROM album_grant WHERE album_id = ?1 AND account_id = ?2")?
+            revoke(conn, album_id, ACCOUNT, account_id)?;
+            changed(conn, lib, album_id, record)?;
+            stamp(conn, lib, ChangeKind::Album, album_id)?;
+        }
+        Op::AlbumGrantGroup {
+            album_id,
+            group_id,
+            level,
+        } => {
+            if GroupId::parse(group_id).is_err() || level != READER {
+                out.invalid = true;
+                return Ok(());
+            }
+            if !album_exists(conn, lib, album_id)? {
+                out.skipped_refs += 1;
+                return Ok(());
+            }
+            grant(conn, album_id, GROUP, group_id, level, record)?;
+            changed(conn, lib, album_id, record)?;
+            stamp(conn, lib, ChangeKind::Album, album_id)?;
+        }
+        Op::AlbumRevokeGroup { album_id, group_id } => {
+            if GroupId::parse(group_id).is_err() {
+                out.invalid = true;
+                return Ok(());
+            }
+            if !album_exists(conn, lib, album_id)? {
+                out.skipped_refs += 1;
+                return Ok(());
+            }
+            revoke(conn, album_id, GROUP, group_id)?;
+            changed(conn, lib, album_id, record)?;
+            stamp(conn, lib, ChangeKind::Album, album_id)?;
+        }
+        Op::AlbumLeave { album_id, account_id } => {
+            if AccountId::parse(account_id).is_err() {
+                out.invalid = true;
+                return Ok(());
+            }
+            if !album_exists(conn, lib, album_id)? {
+                out.skipped_refs += 1;
+                return Ok(());
+            }
+            conn.prepare_cached("INSERT OR IGNORE INTO album_left (album_id, account_id) VALUES (?1, ?2)")?
                 .execute(params![album_id, account_id])?;
             changed(conn, lib, album_id, record)?;
             stamp(conn, lib, ChangeKind::Album, album_id)?;
@@ -678,8 +763,9 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
 mod tests {
     use super::*;
     use crate::{
-        FaceDecisions, FaceSettings, Index, Verdict, album_by_id, album_shown, albums, albums_shown_holding, asset_shown,
-        face_decisions, face_decisions_on, face_settings, persons, shown_albums,
+        FaceDecisions, FaceSettings, Index, Verdict, album_by_id, album_shown, album_shown_to, albums, albums_shown_holding,
+        albums_shown_holding_to, asset_shown, asset_shown_to, face_decisions, face_decisions_on, face_settings, persons,
+        shown_albums, shown_albums_to,
     };
     use fotela_protocol::Timestamp;
     use fotela_protocol::journal::FaceBox;
@@ -949,6 +1035,181 @@ mod tests {
             live(Op::AlbumGrant {
                 album_id: "A".into(),
                 account_id: EVE.into(),
+                level: "reader".into()
+            })
+            .is_ok()
+        );
+    }
+
+    const KIN: &str = "01JDXQ00000000000000000003";
+    const PALS: &str = "01JDXQ00000000000000000004";
+
+    fn grant_group(j: &mut Journal<'_>, album: &str, group: &str) -> Applied {
+        j.send(
+            "user:a",
+            Op::AlbumGrantGroup {
+                album_id: album.into(),
+                group_id: group.into(),
+                level: "reader".into(),
+            },
+        )
+    }
+
+    fn leave(j: &mut Journal<'_>, album: &str, account: &str) -> Applied {
+        j.send(
+            &format!("user:{account}"),
+            Op::AlbumLeave {
+                album_id: album.into(),
+                account_id: account.into(),
+            },
+        )
+    }
+
+    fn kin() -> Vec<String> {
+        vec![KIN.to_string()]
+    }
+
+    #[test]
+    fn an_album_shown_to_a_group_is_shown_to_an_account_in_it_and_to_no_one_else() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        create(&mut j, "A");
+        share(&mut j, "A", true);
+        grant_group(&mut j, "A", KIN);
+        let c = ix.conn();
+        assert!(album_shown_to(c, "A", EVE, &kin()).unwrap());
+        assert!(!album_shown_to(c, "A", EVE, &[PALS.to_string()]).unwrap());
+        assert!(
+            !album_shown(c, "A", EVE).unwrap(),
+            "without its groups the account is not named"
+        );
+        assert!(asset_shown_to(c, "P1", GUS, &kin()).unwrap());
+        assert_eq!(shown_albums_to(c, EVE, &kin()).unwrap().len(), 1);
+        let (_, row) = album_by_id(c, "A").unwrap().unwrap();
+        assert_eq!(row.groups, [KIN]);
+        assert!(row.people.is_empty());
+        j.send(
+            "user:a",
+            Op::AlbumRevokeGroup {
+                album_id: "A".into(),
+                group_id: KIN.into(),
+            },
+        );
+        assert!(!album_shown_to(c, "A", EVE, &kin()).unwrap());
+    }
+
+    #[test]
+    fn an_account_that_left_an_album_is_not_shown_it_until_a_grant_names_it_again() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        create(&mut j, "A");
+        share(&mut j, "A", true);
+        grant(&mut j, "A", EVE);
+        grant_group(&mut j, "A", KIN);
+        assert_eq!(leave(&mut j, "A", EVE), Applied::default());
+        let c = ix.conn();
+        assert!(
+            !album_shown_to(c, "A", EVE, &kin()).unwrap(),
+            "neither by name nor by its group"
+        );
+        assert!(albums_shown_holding_to(c, "P1", EVE, &kin()).unwrap().is_empty());
+        assert!(
+            album_shown_to(c, "A", GUS, &kin()).unwrap(),
+            "the group's other members still see it"
+        );
+        grant(&mut j, "A", EVE);
+        assert!(album_shown_to(c, "A", EVE, &[]).unwrap());
+    }
+
+    #[test]
+    fn a_deleted_album_leaves_no_group_grant_or_left_mark_even_when_its_id_is_used_again() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        create(&mut j, "A");
+        share(&mut j, "A", true);
+        grant_group(&mut j, "A", KIN);
+        leave(&mut j, "A", EVE);
+        j.send("user:a", Op::AlbumDelete { album_id: "A".into() });
+        create(&mut j, "A");
+        share(&mut j, "A", true);
+        let c = ix.conn();
+        for table in ["album_grant", "album_left"] {
+            let n: i64 = c
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
+        assert!(!album_shown_to(c, "A", GUS, &kin()).unwrap());
+    }
+
+    #[test]
+    fn an_album_became_shown_when_the_later_of_its_sharing_and_its_first_grant_came() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        create(&mut j, "A"); // seq 1, 2
+        grant(&mut j, "A", EVE); // seq 3
+        share(&mut j, "A", true); // seq 4
+        grant_group(&mut j, "A", KIN); // seq 5
+        grant(&mut j, "A", EVE); // seq 6: given again, keeps seq 3
+        let at = |seq: i64| Some(Timestamp::from_unix_seconds(1_800_000_000 + seq).to_string());
+        let c = ix.conn();
+        let since = |groups: &[String]| shown_albums_to(c, EVE, groups).unwrap()[0].2.clone();
+        assert_eq!(since(&[]), at(4), "shared after the grant");
+        assert_eq!(since(&kin()), at(4), "the earliest grant that shows it");
+        share(&mut j, "A", false); // seq 7
+        share(&mut j, "A", true); // seq 8
+        share(&mut j, "A", true); // seq 9: already on
+        assert_eq!(since(&[]), at(8));
+        assert_eq!(shown_albums_to(c, GUS, &kin()).unwrap()[0].2, at(8));
+    }
+
+    #[test]
+    fn a_group_grant_of_another_level_or_to_no_group_id_and_a_leave_of_no_account_id_are_skipped_and_refused_live() {
+        let ix = fixture();
+        let mut j = Journal { ix: &ix, seq: 0 };
+        create(&mut j, "A");
+        assert!(
+            j.raw(
+                "album.grant_group",
+                json!({"album_id": "A", "group_id": KIN, "level": "writer"})
+            )
+            .invalid
+        );
+        assert!(
+            j.raw(
+                "album.grant_group",
+                json!({"album_id": "A", "group_id": "kin", "level": "reader"})
+            )
+            .invalid
+        );
+        assert!(
+            j.raw("album.revoke_group", json!({"album_id": "A", "group_id": "kin"}))
+                .invalid
+        );
+        assert!(j.raw("album.leave", json!({"album_id": "A", "account_id": "eve"})).invalid);
+        assert_eq!(grant_group(&mut j, "gone", KIN).skipped_refs, 1);
+        assert_eq!(leave(&mut j, "gone", EVE).skipped_refs, 1);
+        let c = ix.conn();
+        let live = |op: Op| validate_op(c, &lib(), &op).unwrap();
+        assert!(
+            live(Op::AlbumGrantGroup {
+                album_id: "A".into(),
+                group_id: "kin".into(),
+                level: "reader".into()
+            })
+            .is_err()
+        );
+        assert!(
+            live(Op::AlbumLeave {
+                album_id: "nope".into(),
+                account_id: EVE.into()
+            })
+            .is_err()
+        );
+        assert!(
+            live(Op::AlbumGrantGroup {
+                album_id: "A".into(),
+                group_id: KIN.into(),
                 level: "reader".into()
             })
             .is_ok()

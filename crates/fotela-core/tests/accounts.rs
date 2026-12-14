@@ -1329,3 +1329,19 @@ fn a_change_shown_for_debugging_carries_the_end() {
     let shown = format!("{:?}", ends(Some(FUTURE)));
     assert!(shown.contains("ends: Some(Some("), "{shown}");
 }
+
+#[test]
+fn moving_the_end_of_an_ended_account_drops_the_devices_it_had_before_its_end() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let _anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    inst.device_add(device_for(&inst, &ben, "phone")).unwrap().unwrap();
+    // Its end passed while the device was there (written as the time passing would leave it).
+    let mut doc = inst.accounts().unwrap();
+    doc.accounts.iter_mut().find(|a| a.account_id == ben).unwrap().ends = Some(at(1_000));
+    std::fs::write(sb.data().join("meta/system/accounts.json"), doc.to_bytes()).unwrap();
+    assert_eq!(inst.accounts().unwrap().devices.len(), 1);
+    let doc = inst.account_change(&ben, ends(Some(4_000_000_000))).unwrap().unwrap();
+    assert!(doc.devices.is_empty());
+}

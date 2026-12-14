@@ -260,6 +260,26 @@ pub enum Op {
         album_id: String,
         account_id: String,
     },
+    /// Names a group of accounts (`groups` in the account document) the album
+    /// is shown to while sharing is on; who is in the group is read when a
+    /// request is answered. `level` is `reader`. Added in family-and-friends
+    /// (2026-12).
+    AlbumGrantGroup {
+        album_id: String,
+        group_id: String,
+        level: String,
+    },
+    /// Takes a group off the album.
+    AlbumRevokeGroup {
+        album_id: String,
+        group_id: String,
+    },
+    /// The account named stops being shown the album, whatever grant shows it,
+    /// until an `album.grant` names it again. Sent only by that account.
+    AlbumLeave {
+        album_id: String,
+        account_id: String,
+    },
     FieldSet {
         asset: String,
         name: String,
@@ -379,6 +399,17 @@ struct AlbumAccountLevel {
 struct AlbumAccount {
     album_id: String,
     account_id: String,
+}
+#[derive(Deserialize)]
+struct AlbumGroupLevel {
+    album_id: String,
+    group_id: String,
+    level: String,
+}
+#[derive(Deserialize)]
+struct AlbumGroup {
+    album_id: String,
+    group_id: String,
 }
 #[derive(Deserialize)]
 struct FieldValue {
@@ -511,6 +542,28 @@ impl Op {
             "album.revoke" => {
                 let a: AlbumAccount = de(args)?;
                 Op::AlbumRevoke {
+                    album_id: a.album_id,
+                    account_id: a.account_id,
+                }
+            }
+            "album.grant_group" => {
+                let a: AlbumGroupLevel = de(args)?;
+                Op::AlbumGrantGroup {
+                    album_id: a.album_id,
+                    group_id: a.group_id,
+                    level: a.level,
+                }
+            }
+            "album.revoke_group" => {
+                let a: AlbumGroup = de(args)?;
+                Op::AlbumRevokeGroup {
+                    album_id: a.album_id,
+                    group_id: a.group_id,
+                }
+            }
+            "album.leave" => {
+                let a: AlbumAccount = de(args)?;
+                Op::AlbumLeave {
                     album_id: a.album_id,
                     account_id: a.account_id,
                 }
@@ -659,6 +712,9 @@ impl Op {
             | Op::AlbumShare { .. }
             | Op::AlbumGrant { .. }
             | Op::AlbumRevoke { .. }
+            | Op::AlbumGrantGroup { .. }
+            | Op::AlbumRevokeGroup { .. }
+            | Op::AlbumLeave { .. }
             | Op::FieldSet { .. }
             | Op::FieldClear { .. }
             | Op::AssetTrash { .. }
@@ -680,6 +736,9 @@ impl Op {
             Op::AlbumShare { .. } => "album.share",
             Op::AlbumGrant { .. } => "album.grant",
             Op::AlbumRevoke { .. } => "album.revoke",
+            Op::AlbumGrantGroup { .. } => "album.grant_group",
+            Op::AlbumRevokeGroup { .. } => "album.revoke_group",
+            Op::AlbumLeave { .. } => "album.leave",
             Op::FieldSet { .. } => "field.set",
             Op::FieldClear { .. } => "field.clear",
             Op::AssetTrash { .. } => "asset.trash",
@@ -716,7 +775,15 @@ impl Op {
                 account_id,
                 level,
             } => json!({"album_id": album_id, "account_id": account_id, "level": level}),
-            Op::AlbumRevoke { album_id, account_id } => json!({"album_id": album_id, "account_id": account_id}),
+            Op::AlbumRevoke { album_id, account_id } | Op::AlbumLeave { album_id, account_id } => {
+                json!({"album_id": album_id, "account_id": account_id})
+            }
+            Op::AlbumGrantGroup {
+                album_id,
+                group_id,
+                level,
+            } => json!({"album_id": album_id, "group_id": group_id, "level": level}),
+            Op::AlbumRevokeGroup { album_id, group_id } => json!({"album_id": album_id, "group_id": group_id}),
             Op::FieldSet { asset, name, value } => json!({"asset": asset, "name": name, "value": value}),
             Op::FieldClear { asset, name } => json!({"asset": asset, "name": name}),
             Op::AssetTrash { assets } | Op::AssetRestore { assets } => json!({"assets": assets}),
@@ -759,6 +826,9 @@ impl Op {
             | Op::AlbumShare { .. }
             | Op::AlbumGrant { .. }
             | Op::AlbumRevoke { .. }
+            | Op::AlbumGrantGroup { .. }
+            | Op::AlbumRevokeGroup { .. }
+            | Op::AlbumLeave { .. }
             | Op::PersonCreate { .. }
             | Op::PersonRename { .. }
             | Op::PersonMerge { .. }
@@ -865,6 +935,19 @@ mod tests {
                 level: "reader".into(),
             },
             Op::AlbumRevoke {
+                album_id: "A".into(),
+                account_id: "01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+            },
+            Op::AlbumGrantGroup {
+                album_id: "A".into(),
+                group_id: "01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+                level: "reader".into(),
+            },
+            Op::AlbumRevokeGroup {
+                album_id: "A".into(),
+                group_id: "01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+            },
+            Op::AlbumLeave {
                 album_id: "A".into(),
                 account_id: "01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
             },
@@ -1303,6 +1386,59 @@ mod tests {
         assert!(Op::parse("album.share", &json!({"album_id": "A"})).is_err());
         assert!(Op::parse("album.grant", &json!({"album_id": "A", "account_id": "B"})).is_err());
         assert!(Op::parse("album.revoke", &json!({"album_id": "A"})).is_err());
+    }
+
+    /// The operations of groups and leaving as they are on disk (family-and-friends).
+    #[test]
+    fn the_group_and_leave_operations_are_written_byte_for_byte_as_pinned() {
+        let record = |seq: u64, op: &Op| Record {
+            v: 1,
+            seq,
+            ts: Timestamp::parse("2026-12-14T10:00:00Z").unwrap(),
+            actor: "user:01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+            op_id: "01JDXM00000000000000000000".into(),
+            op: op.name().into(),
+            args: op.args(),
+        };
+        let pinned = [
+            (
+                Op::AlbumGrantGroup {
+                    album_id: "trip-2026".into(),
+                    group_id: "01JDXQ00000000000000000003".into(),
+                    level: "reader".into(),
+                },
+                r#"{"v":1,"seq":1,"ts":"2026-12-14T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"album.grant_group","args":{"album_id":"trip-2026","group_id":"01JDXQ00000000000000000003","level":"reader"}}"#,
+            ),
+            (
+                Op::AlbumRevokeGroup {
+                    album_id: "trip-2026".into(),
+                    group_id: "01JDXQ00000000000000000003".into(),
+                },
+                r#"{"v":1,"seq":2,"ts":"2026-12-14T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"album.revoke_group","args":{"album_id":"trip-2026","group_id":"01JDXQ00000000000000000003"}}"#,
+            ),
+            (
+                Op::AlbumLeave {
+                    album_id: "trip-2026".into(),
+                    account_id: "01JDXP00000000000000000002".into(),
+                },
+                r#"{"v":1,"seq":3,"ts":"2026-12-14T10:00:00Z","actor":"user:01JDXP00000000000000000002","op_id":"01JDXM00000000000000000000","op":"album.leave","args":{"account_id":"01JDXP00000000000000000002","album_id":"trip-2026"}}"#,
+            ),
+        ];
+        for (n, (op, line)) in pinned.into_iter().enumerate() {
+            let mut r = record(n as u64 + 1, &op);
+            if let Op::AlbumLeave { account_id, .. } = &op {
+                r.actor = format!("user:{account_id}");
+            }
+            assert_eq!(String::from_utf8(r.to_line()).unwrap(), line);
+            assert_eq!(Record::parse(line.as_bytes()).unwrap().parsed_op().unwrap(), Some(op));
+        }
+    }
+
+    #[test]
+    fn a_group_or_leave_operation_without_one_of_its_arguments_is_an_error() {
+        assert!(Op::parse("album.grant_group", &json!({"album_id": "A", "group_id": "B"})).is_err());
+        assert!(Op::parse("album.revoke_group", &json!({"album_id": "A"})).is_err());
+        assert!(Op::parse("album.leave", &json!({"account_id": "B"})).is_err());
     }
 
     #[test]

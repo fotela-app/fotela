@@ -247,10 +247,20 @@ pub struct AlbumSummary {
     pub shared: bool,
     #[serde(skip)]
     pub people: Vec<String>,
+    /// The group ids the album is shown to (`album.grant_group`), sorted.
+    #[serde(skip)]
+    pub groups: Vec<String>,
     #[serde(skip)]
     pub changed_at: Option<String>,
     #[serde(skip)]
     pub changed_by: Option<String>,
+}
+
+/// An album shown to an account, and when it became shown to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShownAlbum {
+    pub album: AlbumSummary,
+    pub since: Option<String>,
 }
 
 /// What `Viewer::is_shown` asks about.
@@ -268,6 +278,7 @@ fn summary_of(a: index::AlbumRow) -> AlbumSummary {
         cover: a.cover.map(item_of),
         shared: a.shared,
         people: a.people,
+        groups: a.groups,
         changed_at: a.changed_at,
         changed_by: a.changed_by,
     }
@@ -655,12 +666,31 @@ impl Viewer {
         Ok(rows.into_iter().map(|(_, a)| summary_of(a)).collect())
     }
 
+    /// The albums shown to an account in `groups` (and not left by it), across libraries, by
+    /// title; with each the time it became shown to the account (RFC 3339, as the journal
+    /// writes it).
+    pub fn shown_albums_to(&self, account_id: &str, groups: &[String]) -> Result<Vec<ShownAlbum>> {
+        let rows = index::shown_albums_to(self.index.lock().unwrap().conn(), account_id, groups)?;
+        Ok(rows
+            .into_iter()
+            .map(|(_, a, since)| ShownAlbum {
+                album: summary_of(a),
+                since,
+            })
+            .collect())
+    }
+
     /// Whether the album, or the asset, is shown to the account.
     pub fn is_shown(&self, account_id: &str, what: Shown<'_>) -> Result<bool> {
+        self.is_shown_to(account_id, &[], what)
+    }
+
+    /// Whether the album, or the asset, is shown to the account in `groups`.
+    pub fn is_shown_to(&self, account_id: &str, groups: &[String], what: Shown<'_>) -> Result<bool> {
         let index = self.index.lock().unwrap();
         Ok(match what {
-            Shown::Album(id) => index::album_shown(index.conn(), id, account_id)?,
-            Shown::Asset(id) => index::asset_shown(index.conn(), id, account_id)?,
+            Shown::Album(id) => index::album_shown_to(index.conn(), id, account_id, groups)?,
+            Shown::Asset(id) => index::asset_shown_to(index.conn(), id, account_id, groups)?,
         })
     }
 

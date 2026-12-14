@@ -490,6 +490,7 @@ mod tests {
                 .map(|&(library, level)| Grant {
                     library_id: library_id(library),
                     level,
+                    since: None,
                     extra: BTreeMap::new(),
                 })
                 .collect(),

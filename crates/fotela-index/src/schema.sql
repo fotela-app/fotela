@@ -91,7 +91,8 @@ CREATE TABLE album (
   album_id   TEXT PRIMARY KEY,
   library_id TEXT NOT NULL,
   title      TEXT NOT NULL,
-  shared     INTEGER NOT NULL DEFAULT 0,        -- album.share: shown to the accounts in album_grant
+  shared     INTEGER NOT NULL DEFAULT 0,        -- album.share: shown to the accounts and groups in album_grant
+  shared_at  TEXT,                              -- ts of the record that last turned sharing on
   changed_at TEXT,                              -- ts of the last record that changed the album
   changed_by TEXT                               -- its actor
 ) STRICT;
@@ -100,14 +101,23 @@ CREATE TABLE album_asset (
   asset_id TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
   PRIMARY KEY (album_id, asset_id)
 ) STRICT;
--- the accounts an album is shown to while album.shared is on (album.grant, album.revoke)
+-- the accounts (album.grant, album.revoke) and groups (album.grant_group, album.revoke_group) an
+-- album is shown to while album.shared is on
 CREATE TABLE album_grant (
   album_id   TEXT NOT NULL REFERENCES album ON DELETE CASCADE,
-  account_id TEXT NOT NULL,
+  kind       TEXT NOT NULL,                     -- 'account' or 'group'
+  grantee    TEXT NOT NULL,                     -- the account id or the group id
   level      TEXT NOT NULL,
+  granted_at TEXT NOT NULL,                     -- ts of the record that gave it; kept when given again
+  PRIMARY KEY (album_id, kind, grantee)
+) STRICT;
+CREATE INDEX album_grant_grantee ON album_grant (kind, grantee, album_id);
+-- accounts that left an album (album.leave): not shown it, whatever grant, until album.grant names them
+CREATE TABLE album_left (
+  album_id   TEXT NOT NULL REFERENCES album ON DELETE CASCADE,
+  account_id TEXT NOT NULL,
   PRIMARY KEY (album_id, account_id)
 ) STRICT;
-CREATE INDEX album_grant_account ON album_grant (account_id, album_id);
 
 -- the people of a library (person.create, .rename, .merge, .delete)
 CREATE TABLE person (

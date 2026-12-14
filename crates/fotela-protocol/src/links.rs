@@ -209,6 +209,7 @@ mod tests {
         live.grants = vec![Grant {
             library_id: LibraryId::from_u128(7),
             level: Level::Reader,
+            since: None,
             extra: BTreeMap::new(),
         }];
         live.own_library = true;

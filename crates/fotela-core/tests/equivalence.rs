@@ -80,6 +80,7 @@ const TAGS: [&str; 6] = ["Beach", "beach", "BEACH", "家", "trip ", "Zürich"];
 const ALBUMS: [&str; 3] = ["A1", "A2", "A3"];
 /// Account ids albums are shown to.
 const PEOPLE: [&str; 2] = ["01JDXP00000000000000000005", "01JDXP00000000000000000007"];
+const GROUPS: [&str; 2] = ["01JDXQ00000000000000000003", "01JDXQ00000000000000000004"];
 /// Few person ids and few boxes, so that decisions about one face by one or
 /// several people meet, and merges find both verdicts on a face.
 const PERSONS: [&str; 4] = ["anna", "bob", "cleo", "dan"];
@@ -104,7 +105,7 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String], rated: &[String]
         .iter()
         .map(|asset| json!({"asset": asset, "box": BOXES[rng.below(BOXES.len())]}))
         .collect();
-    let (name, args) = match rng.below(36) {
+    let (name, args) = match rng.below(39) {
         0 | 1 => ("tag.add", json!({"assets": some, "tag": tag})),
         2 => ("tag.remove", json!({"assets": some, "tag": tag})),
         3 => ("favorite.set", json!({"assets": some, "value": rng.below(2) == 0})),
@@ -175,6 +176,18 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String], rated: &[String]
         33 => (
             "field.clear",
             json!({"asset": rng.pick(rated).cloned().unwrap_or(one), "name": "rating"}),
+        ),
+        34 => (
+            "album.grant_group",
+            json!({"album_id": album, "group_id": GROUPS[rng.below(GROUPS.len())], "level": "reader"}),
+        ),
+        35 => (
+            "album.revoke_group",
+            json!({"album_id": album, "group_id": GROUPS[rng.below(GROUPS.len())]}),
+        ),
+        36 => (
+            "album.leave",
+            json!({"album_id": album, "account_id": PEOPLE[rng.below(PEOPLE.len())]}),
         ),
         _ => ("asset.purge", json!({"asset": one})),
     };
