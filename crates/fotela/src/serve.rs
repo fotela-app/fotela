@@ -358,6 +358,8 @@ pub(crate) mod code {
     pub(crate) const LINK_OFF: &str = "link_off";
     /// 403 to a guest whose collect link has ended.
     pub(crate) const LINK_ENDED: &str = "link_ended";
+    /// 403 to a guest whose collect link was removed while a file was being sent (completing it).
+    pub(crate) const LINK_GONE: &str = "link_gone";
 
     /// The code a status gives when the place that refuses names none.
     pub(crate) fn of_status(status: StatusCode) -> &'static str {
@@ -2100,6 +2102,7 @@ pub(crate) mod tests {
             code::NO_BACKUP_TOOL,
             code::LINK_OFF,
             code::LINK_ENDED,
+            code::LINK_GONE,
         ];
         let statuses = [400, 401, 403, 404, 405, 409, 410, 411, 413, 415, 429, 500, 503, 507];
         let of_status = statuses.map(|s| code::of_status(StatusCode::from_u16(s).unwrap()));

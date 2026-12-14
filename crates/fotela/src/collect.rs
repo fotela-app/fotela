@@ -70,16 +70,20 @@ async fn slug_of(app: &Arc<App>, album_id: &str) -> Result<String, Failure> {
 /// The link as a writer sees it: never the token.
 fn view_of(v: &Viewer, row: &CollectRow) -> fotela_core::Result<serde_json::Value> {
     let (files, _) = v.collect_usage(&row.link_id)?;
-    Ok(serde_json::json!({
+    // A link that never ends has no `ends`: an answer never says `null`.
+    let mut view = serde_json::json!({
         "link_id": row.link_id,
         "album_id": row.album_id,
-        "ends": row.ends,
         "on": row.on,
         "review": row.review,
         "guests_see": row.guests_see,
         "changed": row.changed_at,
         "files": files,
-    }))
+    });
+    if let Some(ends) = &row.ends {
+        view["ends"] = serde_json::json!(ends);
+    }
+    Ok(view)
 }
 
 /// `null` (never), or a time as the journal writes it (`2027-01-31T00:00:00Z`).

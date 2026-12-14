@@ -210,6 +210,11 @@ fn what_one_member_is_to_another_is_derived_and_the_words_follow_the_gender() {
     // Nothing of this was said about ben's own member except the parent and the partner.
     let seen = |id: &str| {
         let m = member_in(&family, id);
+        // What is not known is absent, never `null`.
+        assert!(
+            m.get("gender") != Some(&Value::Null) && m.get("relation") != Some(&Value::Null),
+            "{m}"
+        );
         (m["relation"].clone(), m["gender"].clone())
     };
     assert_eq!(seen(&grandmother), (json!("grandparent"), json!("female")));
@@ -400,7 +405,7 @@ fn a_friend_is_read_with_nobody_of_their_family() {
 
     // The administrator reads every member; no one else is read through a friend.
     assert!(ids(&read_family(&server, &anna)).contains(&kit));
-    assert!(read_family(&server, &anna)["me"].is_null());
+    assert!(read_family(&server, &anna).get("me").is_none());
 }
 
 // ---- The family document is never taken as empty ---------------------------------------------

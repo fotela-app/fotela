@@ -264,7 +264,7 @@ fn a_link_made_without_an_end_ends_thirty_days_later() {
     let never = w.make(json!({ "ends": null, "review": false, "guests_see": true }));
     assert_eq!(never.status, 201, "{}", text(&never));
     let link = never.json()["link"].clone();
-    assert!(link["ends"].is_null());
+    assert!(link.get("ends").is_none(), "{link}");
     assert_eq!(
         (link["review"].as_bool(), link["guests_see"].as_bool()),
         (Some(false), Some(true))
@@ -309,7 +309,7 @@ fn a_collect_link_switches_off_and_on_and_changes_its_end_and_keeps_the_rest() {
     assert_eq!(on.status, 200, "{}", text(&on));
     let link = on.json()["link"].clone();
     assert_eq!((link["on"].as_bool(), link["guests_see"].as_bool()), (Some(true), Some(true)));
-    assert!(link["ends"].is_null());
+    assert!(link.get("ends").is_none(), "{link}");
     let sooner = w.writer("POST", &path, json!({ "ends": later(3600) }));
     assert_eq!(sooner.json()["link"]["ends"], later(3600).as_str());
     let read = w

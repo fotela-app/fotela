@@ -129,7 +129,12 @@ fn family_answer(app: &App, asker: &Asker) -> serde_json::Value {
         .filter(|r| shown.contains(&r.a) && shown.contains(&r.b))
         .map(|r| serde_json::json!({ "kind": r.kind, "a": r.a, "b": r.b }))
         .collect();
-    serde_json::json!({ "me": me, "members": members, "relations": relations })
+    // Without a member of its own the asker has no `me`: an answer never says `null`.
+    let mut answer = serde_json::json!({ "members": members, "relations": relations });
+    if let Some(me) = me {
+        answer["me"] = serde_json::json!(me);
+    }
+    answer
 }
 
 /// One member as the asker sees it.

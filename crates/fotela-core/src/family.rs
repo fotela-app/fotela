@@ -273,8 +273,10 @@ pub struct MemberView {
     pub member_id: MemberId,
     pub name: String,
     pub has_account: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gender: Option<String>,
     pub memorial: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub relation: Option<&'static str>,
 }
 

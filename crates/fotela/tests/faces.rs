@@ -869,7 +869,7 @@ fn the_same_human_in_two_libraries_is_one_member_and_merging_deleting_and_rebuil
         "person.link",
         json!({"person_id": there, "member_id": member}),
     );
-    let expected = json!({"member_id": member, "name": "Sunita", "has_account": false, "relation": null, "gender": null});
+    let expected = json!({"member_id": member, "name": "Sunita", "has_account": false});
     for (cookie, slug, person) in [(&who.reader, "family", here), (&who.admin, "pets", there)] {
         assert_eq!(person_in(&server, cookie, slug, person).unwrap()["member"], expected);
     }

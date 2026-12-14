@@ -766,13 +766,18 @@ async fn finish(app: &Arc<App>, lib: &LibraryId, id: &UploadId, sent: Sent, rece
                 UploadOutcome::Duplicate { asset_id } => (ok, Some("duplicate"), "duplicate", Some(asset_id), None),
                 UploadOutcome::Held => (ok, Some("held"), "held", None, None),
                 UploadOutcome::AlreadyThere => (StatusCode::OK, None, "already_there", None, None),
-                UploadOutcome::Refused(word) => (
-                    StatusCode::FORBIDDEN,
-                    None,
-                    word,
-                    None,
-                    Some((word, "this link does not take files".to_owned())),
-                ),
+                UploadOutcome::Refused(word) => {
+                    // The core's words are the codes the contract names for a link that stopped.
+                    let named = [code::LINK_OFF, code::LINK_ENDED, code::LINK_GONE];
+                    let word = named.into_iter().find(|c| *c == word).unwrap_or(word);
+                    (
+                        StatusCode::FORBIDDEN,
+                        None,
+                        word,
+                        None,
+                        Some((word, "this link does not take files".to_owned())),
+                    )
+                }
                 UploadOutcome::Skipped(why) => (
                     StatusCode::UNPROCESSABLE_ENTITY,
                     Some("skipped"),

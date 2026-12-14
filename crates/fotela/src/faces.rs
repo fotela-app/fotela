@@ -711,16 +711,19 @@ pub(crate) async fn people(
                 .as_deref()
                 .and_then(|id| views.iter().find(|v| v.member_id.as_str() == id));
             if let (Some(view), Some(object)) = (view, shown.as_object_mut()) {
-                object.insert(
-                    "member".into(),
-                    serde_json::json!({
-                        "member_id": view.member_id,
-                        "name": view.name,
-                        "has_account": view.has_account,
-                        "relation": view.relation,
-                        "gender": view.gender,
-                    }),
-                );
+                let mut member = serde_json::json!({
+                    "member_id": view.member_id,
+                    "name": view.name,
+                    "has_account": view.has_account,
+                });
+                // What is not known is absent: an answer never says `null`.
+                if let Some(relation) = &view.relation {
+                    member["relation"] = serde_json::json!(relation);
+                }
+                if let Some(gender) = &view.gender {
+                    member["gender"] = serde_json::json!(gender);
+                }
+                object.insert("member".into(), member);
             }
             shown
         })
