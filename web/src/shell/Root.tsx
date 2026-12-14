@@ -36,6 +36,8 @@ export function Root() {
       <ErrorPage error={error} onRetry={retry} />
     );
   }
+  // Joining and resetting a password are for someone with no session: no frame, no navigation, no login form.
+  if (pathname === "/join" || pathname === "/reset") return <Outlet />;
   const { account, setup, no_login: noLogin } = session.data;
   // A new server, with no account, login on and no photos, is set up first, whatever the address. One that already
   // has photos shows them as before, with the top bar's offer to set up accounts.

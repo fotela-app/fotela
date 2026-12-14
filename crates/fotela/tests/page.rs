@@ -74,7 +74,8 @@ fn addresses(asset: &str) -> Vec<String> {
                 .replace("{asset_id}", id)
                 .replace("{section}", section)
                 .replace("{album_id}", album)
-                .replace("{person_id}", album);
+                .replace("{person_id}", album)
+                .replace("{account_id}", album);
             assert!(!path.contains('{'), "{pattern}: a placeholder is left");
             all.push(path);
         }

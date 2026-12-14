@@ -18,6 +18,11 @@ import { watched } from "./watched";
 import { maintenance } from "./maintenance";
 import { faces } from "./faces";
 import { welcome } from "./welcome";
+import { family } from "./family";
+import { person } from "./person";
+import { invite } from "./invite";
+import { join } from "./join";
+import { relations } from "./relations";
 
-export const catalogue = { language: "en-GB", messages: { common, shell, login, account, devices, accounts, zones, timeline, viewer, trash, backup, organise, collections, jobs, server, libraries, watched, maintenance, faces, welcome } } as const;
+export const catalogue = { language: "en-GB", messages: { common, shell, login, account, devices, accounts, zones, timeline, viewer, trash, backup, organise, collections, jobs, server, libraries, watched, maintenance, faces, welcome, family, person, invite, join, relations } } as const;
 export type Messages = typeof catalogue.messages;

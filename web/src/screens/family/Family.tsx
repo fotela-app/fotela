@@ -1,0 +1,9 @@
+import { t } from "../../i18n";
+
+export function Family() {
+  return (
+    <main className="flex min-w-0 flex-col gap-6 p-4">
+      <h1 className="text-2xl font-semibold">{t("family.title")}</h1>
+    </main>
+  );
+}

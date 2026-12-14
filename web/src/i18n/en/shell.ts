@@ -7,7 +7,7 @@ export const shell = {
   thisServer: "This server", backedUp: "Backed up", backupIncomplete: "Last backup not complete", noBackupYet: "Not backed up yet", noBackup: "No backup set up",
   changeLibrary: "Library: {name}. Change library",
   settings: "Settings", yourAccount: "Your account", devices: "Devices", timeZones: "Time zones",
-  administratorsOnly: "Administrators only", accounts: "Accounts", backup: "Backup", logOut: "Log out",
+  administratorsOnly: "Administrators only", accounts: "Accounts", familyAndFriends: "Family & friends", backup: "Backup", logOut: "Log out",
   server: "Server", watchedFolders: "Watched folders", maintenance: "Maintenance",
   loggedInAs: "Logged in as {name}", accountOf: "Account: {name}", setUp: "Set up accounts", loginOff: "Login is off",
   unreachableMore: "You can look at photos that are already loaded.",

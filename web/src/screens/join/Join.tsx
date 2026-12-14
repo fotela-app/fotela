@@ -1,0 +1,9 @@
+import { t } from "../../i18n";
+
+export function Join() {
+  return (
+    <main className="flex min-w-0 flex-col gap-6 p-4">
+      <h1 className="text-2xl font-semibold">{t("join.title")}</h1>
+    </main>
+  );
+}

@@ -30,14 +30,21 @@ import {
   ids,
   conversion,
   devices,
+  family,
   faceQueue,
   facesState,
   namedPeople,
   flagged,
+  groups,
+  invitations,
+  joinLook,
   libraries,
   managedAccounts,
+  madeInvitation,
   months,
   oneAccount,
+  oneInvitation,
+  resetLink,
   session,
   sharedAlbum,
   shownAlbums,
@@ -45,6 +52,7 @@ import {
   tags,
   timelinePage,
   trashPage,
+  withdrawnInvitation,
   zoneNames,
 } from "./shapes.ts";
 import type { Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
@@ -329,6 +337,52 @@ export function useAccounts({ enabled = true }: Options = {}) {
     enabled,
     queryFn: () => getJson("/api/v1/accounts", managedAccounts),
     select: (answer) => answer.accounts,
+  });
+}
+
+export function useInvitations({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["invitations"],
+    enabled,
+    queryFn: () => getJson("/api/v1/invitations", invitations),
+    select: (answer) => answer.invitations,
+  });
+}
+
+/** Not kept: the answer holds the token, which leaves the cache as soon as no panel shows it. */
+export function useInvitation(linkId: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["invitation", linkId],
+    enabled,
+    gcTime: 0,
+    staleTime: 0,
+    queryFn: () => getJson(`/api/v1/invitations/${enc(linkId)}`, oneInvitation),
+  });
+}
+
+export function useFamily({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["family"],
+    enabled,
+    queryFn: () => getJson("/api/v1/family", family),
+  });
+}
+
+export function useGroups({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["groups"],
+    enabled,
+    queryFn: () => getJson("/api/v1/groups", groups),
+    select: (answer) => answer.groups,
+  });
+}
+
+export function useAccountDevices(accountId: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["account-devices", accountId],
+    enabled,
+    queryFn: () => getJson(`/api/v1/accounts/${enc(accountId)}/devices`, devices),
+    select: (answer) => answer.devices,
   });
 }
 
@@ -714,6 +768,7 @@ export type AccountChange = {
   disabled?: boolean;
   password?: string;
   grants?: { library: string; level: string }[];
+  ends?: string | null;
 };
 
 export function useChangeAccount() {
@@ -722,7 +777,121 @@ export function useChangeAccount() {
     gcTime: 0,
     mutationFn: ({ id, ...fields }: { id: string } & AccountChange) =>
       sendJson("POST", `/api/v1/accounts/${enc(id)}`, fields, oneAccount),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["accounts"] }),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["accounts"] }),
+        client.invalidateQueries({ queryKey: ["family"] }),
+        client.invalidateQueries({ queryKey: ["libraries"] }),
+      ]),
+  });
+}
+
+export function useRemoveAccount() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, new_owners }: { id: string; new_owners?: { library: string; account_id: string }[] }) =>
+      sendJson("POST", `/api/v1/accounts/${enc(id)}/remove`, new_owners ? { new_owners } : {}, oneAccount),
+    onSuccess: (_answer, { id }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["accounts"] }),
+        client.invalidateQueries({ queryKey: ["libraries"] }),
+        client.invalidateQueries({ queryKey: ["family"] }),
+        client.invalidateQueries({ queryKey: ["account-devices", id] }),
+      ]),
+  });
+}
+
+export type InvitationRequest = {
+  name: string;
+  role: string;
+  grants?: { library: string; level: string }[];
+  groups?: string[];
+  own_library?: boolean;
+  ends?: string;
+  account_ends?: string;
+  relation?: { kind: string; of: string };
+};
+
+/** The answer holds the token, shown once. */
+export function useMakeInvitation() {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: InvitationRequest) => sendJson("POST", "/api/v1/invitations", body, madeInvitation),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["invitations"] }),
+  });
+}
+
+export function useWithdrawInvitation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (linkId: string) => sendJson("POST", `/api/v1/invitations/${enc(linkId)}/remove`, {}, withdrawnInvitation),
+    onSuccess: (_answer, linkId) => {
+      client.removeQueries({ queryKey: ["invitation", linkId] });
+      return client.invalidateQueries({ queryKey: ["invitations"] });
+    },
+  });
+}
+
+/** The answer holds the token, shown once. */
+export function useMakeResetLink() {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (accountId: string) => sendJson("POST", `/api/v1/accounts/${enc(accountId)}/reset`, {}, resetLink),
+  });
+}
+
+export function useRevokeAccountDevice(accountId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (deviceId: string) =>
+      sendJson("POST", `/api/v1/accounts/${enc(accountId)}/devices/${enc(deviceId)}/remove`, {}, null),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["account-devices", accountId] }),
+  });
+}
+
+export function useOwnName() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => sendJson("POST", "/api/v1/account/name", { name }, oneAccount),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["session"] }),
+        client.invalidateQueries({ queryKey: ["accounts"] }),
+        client.invalidateQueries({ queryKey: ["family"] }),
+      ]),
+  });
+}
+
+export function useLookUpInvitation() {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (token: string) => sendJson("POST", "/api/join/look", { token }, joinLook),
+  });
+}
+
+/** The answer (201) has opened a session, as a login does. */
+export function useJoin() {
+  const startOver = useStartOver();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: { token: string; login: string; name: string; password: string }) =>
+      sendJson("POST", "/api/join", body, null),
+    onSuccess: startOver,
+  });
+}
+
+export function useLookUpReset() {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (token: string) => sendJson("POST", "/api/reset/look", { token }, null),
+  });
+}
+
+export function useReset() {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: { token: string; password: string }) => sendJson("POST", "/api/reset", body, null),
   });
 }
 

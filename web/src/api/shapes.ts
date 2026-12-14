@@ -301,6 +301,38 @@ export type ManagedAccounts = Infer<typeof managedAccounts>;
 export const oneAccount = object({ account: managedAccount });
 export type OneAccount = Infer<typeof oneAccount>;
 
+export const invitation = object({
+  link_id: str, name: str, role: str, created: str, "ends?": str,
+  /** "live", "used", "ended" or "withdrawn". */
+  state: str,
+  grants: list(object({ library: str, level: str })),
+  groups: list(object({ group_id: str, name: str })),
+  own_library: bool,
+  "account_ends?": str,
+  "relation?": object({ kind: str, of: str }),
+});
+export type Invitation = Infer<typeof invitation>;
+export const invitations = object({ invitations: list(invitation) });
+/** `POST /api/v1/invitations` (201) answers the token once with the invitation; `GET …/{link_id}` answers it while the invitation is live. */
+export const madeInvitation = object({ invitation, token: str });
+export const oneInvitation = object({ invitation, "token?": str });
+export const withdrawnInvitation = object({ invitation });
+/** `POST /api/v1/accounts/{id}/reset` (201): shown once; the server keeps only its hash. */
+export const resetLink = object({ token: str, ends: str });
+export type ResetLink = Infer<typeof resetLink>;
+/** A member of the family as `GET /api/v1/family` answers it. `relation` is what the member is to the reader; `account_id` is there while the member's account exists and is not removed. */
+export const familyMember = object({
+  member_id: str, name: str, has_account: bool, "account_id?": str, "gender?": str, memorial: bool, "relation?": str,
+});
+export type FamilyMember = Infer<typeof familyMember>;
+export const family = object({ "me?": str, members: list(familyMember), relations: list(object({ kind: str, a: str, b: str })) });
+export type Family = Infer<typeof family>;
+export const group = object({ group_id: str, name: str, members: list(object({ account_id: str, name: str })) });
+export type Group = Infer<typeof group>;
+export const groups = object({ groups: list(group) });
+/** `POST /api/join/look`: the name the invitation carries. */
+export const joinLook = object({ name: str });
+
 export const zoneNames = object({ zones: list(str) });
 export type ZoneNames = Infer<typeof zoneNames>;
 

@@ -49,7 +49,7 @@ use tokio::sync::Semaphore;
 
 /// The page's own addresses: its router decides in the browser what each of
 /// them shows, so all are answered with the one document.
-const PAGE_PATHS: [&str; 26] = [
+const PAGE_PATHS: [&str; 30] = [
     "/",
     "/welcome",
     "/login",
@@ -76,6 +76,10 @@ const PAGE_PATHS: [&str; 26] = [
     "/shared",
     "/shared/{album_id}",
     "/shared/{album_id}/{asset_id}",
+    "/family",
+    "/family/{account_id}",
+    "/join",
+    "/reset",
 ];
 
 /// The address of a thumbnail or of one of the page's assets names its content,

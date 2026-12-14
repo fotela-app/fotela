@@ -307,6 +307,17 @@ export function PeopleIcon({ size = 20 }: { size?: number }) {
   );
 }
 
+export function FamilyIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <circle cx="7.6" cy="7.6" r="2.7" />
+      <circle cx="16.6" cy="8.4" r="2.2" />
+      <path d="M2.8 19.6a4.9 4.9 0 0 1 9.7 0M14 19.6a4 4 0 0 1 7.4-2" />
+      <circle cx="12.3" cy="14.4" r="1.5" />
+    </Icon>
+  );
+}
+
 export function FaceBoxIcon({ size = 20 }: { size?: number }) {
   return (
     <Icon size={size}>
