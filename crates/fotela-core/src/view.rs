@@ -501,7 +501,8 @@ impl Viewer {
         let mut out = Vec::new();
         for lib in &libraries {
             let (dated, undated) = index::timeline_counts(ix.conn(), &lib.library_id)?;
-            let trashed = index::trash_count(ix.conn(), &lib.library_id)?;
+            // What everyone sees: a guest's waiting file is a writer's business.
+            let trashed = index::trash_count(ix.conn(), &lib.library_id, false)?;
             out.push(LibrarySummary {
                 slug: lib.slug.to_string(),
                 name: lib.name.clone(),
@@ -723,12 +724,19 @@ impl Viewer {
             .collect())
     }
 
-    /// One page of the trash of `slug`, most recently trashed first.
-    pub fn trash(&self, slug: &str, after: Option<&str>, limit: u32) -> Result<TrashPage> {
+    /// One page of the trash of `slug`, most recently trashed first; guests' waiting files that
+    /// were left out only `with_waiting` (for the library's writers).
+    pub fn trash(&self, slug: &str, after: Option<&str>, limit: u32, with_waiting: bool) -> Result<TrashPage> {
         let lib = &self.library(slug)?;
         let after = after.map(parse_trash_cursor).transpose()?;
         let limit = limit.clamp(1, MAX_PAGE);
-        let mut rows = index::trash(self.index.lock().unwrap().conn(), lib, after.as_ref(), limit + 1)?;
+        let mut rows = index::trash(
+            self.index.lock().unwrap().conn(),
+            lib,
+            after.as_ref(),
+            limit + 1,
+            with_waiting,
+        )?;
         let more = rows.len() > limit as usize;
         rows.truncate(limit as usize);
         let next = rows
@@ -815,8 +823,6 @@ impl Viewer {
         Ok(index::find_blob(index.conn(), lib, hash)?.map(|row| row.asset_id))
     }
 
-    /// The library `asset_id` belongs to (the id of a merged asset answers with the library of the
-    /// asset it was merged into). Reads the index only: no file is opened and no decoder runs.
     /// The collect link `link_id` as the index has it, removed or not.
     pub fn collect_link(&self, link_id: &str) -> Result<Option<index::CollectRow>> {
         let index = self.index.lock().unwrap();
@@ -861,6 +867,8 @@ impl Viewer {
         Ok(Some((lib, index::asset_waiting(index.conn(), &id)?)))
     }
 
+    /// The library `asset_id` belongs to (the id of a merged asset answers with the library of the
+    /// asset it was merged into). Reads the index only: no file is opened and no decoder runs.
     pub fn library_of(&self, asset_id: &str) -> Result<Option<LibraryId>> {
         let index = self.index.lock().unwrap();
         Ok(index::asset_library(index.conn(), asset_id)?)

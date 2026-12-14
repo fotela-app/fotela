@@ -445,8 +445,14 @@ pub(crate) async fn trash(
     State(app): State<Arc<App>>,
     Path(slug): Path<String>,
     Query(q): Query<TrashQuery>,
+    identity: Option<Extension<Identity>>,
 ) -> Result<Response, Failure> {
-    let page = blocking(&app, move |v| v.trash(&slug, q.after.as_deref(), q.limit.unwrap_or(200))).await?;
+    // A guest's file left out by a writer is the writers' to see and restore.
+    let with_waiting = match (&identity, app.auth.library(&slug)) {
+        (Some(Extension(who)), Some(lib)) => who.level(&lib.library_id) >= Some(fotela_protocol::Level::Writer),
+        _ => false,
+    };
+    let page = blocking(&app, move |v| v.trash(&slug, q.after.as_deref(), q.limit.unwrap_or(200), with_waiting)).await?;
     let mut body = serde_json::json!({ "items": page.items, "more": page.next.is_some() });
     if let Some(next) = page.next {
         body["next"] = next.into();

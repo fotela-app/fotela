@@ -224,11 +224,18 @@ pub struct TrashRow {
     pub trashed_at: String,
 }
 
-/// One page of a library's trash, most recently trashed first.
+/// One page of a library's trash, most recently trashed first. A guest's file that waits (left
+/// out by a writer) is in it only `with_waiting`: for the library's writers.
 ///
 /// The order is `(trashed_at DESC, asset_id ASC)`; `trashed_at` is text in one
 /// fixed UTC form, so it compares as text, and the id breaks ties.
-pub fn trash(conn: &Connection, lib: &LibraryId, after: Option<&TrashCursor>, limit: u32) -> Result<Vec<TrashRow>> {
+pub fn trash(
+    conn: &Connection,
+    lib: &LibraryId,
+    after: Option<&TrashCursor>,
+    limit: u32,
+    with_waiting: bool,
+) -> Result<Vec<TrashRow>> {
     let (ts, id) = match after {
         Some(c) => (c.trashed_at.as_str(), c.asset_id.as_str()),
         // Before every possible row: '~' sorts after every digit.
@@ -237,7 +244,7 @@ pub fn trash(conn: &Connection, lib: &LibraryId, after: Option<&TrashCursor>, li
     let mut stmt = conn.prepare_cached(&with_row_columns(
         "SELECT {ROW}, a.trashed_at
          FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
-         WHERE a.library_id = ?1 AND a.trashed_at IS NOT NULL
+         WHERE a.library_id = ?1 AND a.trashed_at IS NOT NULL AND (?7 OR a.waiting = 0)
            AND a.trashed_at <= ?2 AND (a.trashed_at < ?2 OR a.asset_id > ?3)
          ORDER BY a.trashed_at DESC, a.asset_id
          LIMIT ?4",
@@ -245,24 +252,27 @@ pub fn trash(conn: &Connection, lib: &LibraryId, after: Option<&TrashCursor>, li
         6,
     ))?;
     let rows = stmt
-        .query_map(params![lib.as_str(), ts, id, limit, role::PRIMARY, role::LIVE_VIDEO], |r| {
-            Ok(TrashRow {
-                row: row_of(r)?,
-                trashed_at: r.get(ROW_WIDTH)?,
-            })
-        })?
+        .query_map(
+            params![lib.as_str(), ts, id, limit, role::PRIMARY, role::LIVE_VIDEO, with_waiting],
+            |r| {
+                Ok(TrashRow {
+                    row: row_of(r)?,
+                    trashed_at: r.get(ROW_WIDTH)?,
+                })
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
-/// How many assets `trash` lists in all.
-pub fn trash_count(conn: &Connection, lib: &LibraryId) -> Result<u64> {
+/// How many assets `trash` lists in all, guests' waiting files only `with_waiting`.
+pub fn trash_count(conn: &Connection, lib: &LibraryId, with_waiting: bool) -> Result<u64> {
     Ok(conn
         .prepare_cached(
             "SELECT count(*) FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
-             WHERE a.library_id = ?1 AND a.trashed_at IS NOT NULL",
+             WHERE a.library_id = ?1 AND a.trashed_at IS NOT NULL AND (?3 OR a.waiting = 0)",
         )?
-        .query_row(params![lib.as_str(), role::PRIMARY], |r| r.get::<_, i64>(0))? as u64)
+        .query_row(params![lib.as_str(), role::PRIMARY, with_waiting], |r| r.get::<_, i64>(0))? as u64)
 }
 
 /// An asset in the trash that has been there long enough to be purged.
@@ -1990,7 +2000,7 @@ mod tests {
         let mut seen = Vec::new();
         let mut after: Option<TrashCursor> = None;
         loop {
-            let rows = trash(ix.conn(), &lib(), after.as_ref(), 2).unwrap();
+            let rows = trash(ix.conn(), &lib(), after.as_ref(), 2, true).unwrap();
             let Some(last) = rows.last() else { break };
             after = Some(TrashCursor {
                 trashed_at: last.trashed_at.clone(),
@@ -1999,14 +2009,14 @@ mod tests {
             seen.extend(rows.into_iter().map(|r| r.row.asset_id));
         }
         assert_eq!(seen, ["A4", "A2", "A3", "LIVE", "A1"]);
-        assert_eq!(trash_count(ix.conn(), &lib()).unwrap(), 5);
-        assert_eq!(trash_count(ix.conn(), &LibraryId::from_u128(9)).unwrap(), 0);
+        assert_eq!(trash_count(ix.conn(), &lib(), true).unwrap(), 5);
+        assert_eq!(trash_count(ix.conn(), &LibraryId::from_u128(9), true).unwrap(), 0);
     }
 
     #[test]
     fn a_trash_row_has_the_timeline_columns_and_the_time_it_was_trashed() {
         let ix = trash_fixture();
-        let rows = trash(ix.conn(), &lib(), None, 10).unwrap();
+        let rows = trash(ix.conn(), &lib(), None, 10, true).unwrap();
         let live = rows.iter().find(|r| r.row.asset_id == "LIVE").unwrap();
         assert!(live.row.live_video);
         assert_eq!(live.row.mime, "image/jpeg");

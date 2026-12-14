@@ -458,3 +458,32 @@ fn a_waiting_file_has_no_detail_and_is_gone_from_the_changes_feed_until_it_is_le
     let let_in = entry(Some(&start)).expect("it changed");
     assert!(!let_in.gone && let_in.asset.is_some());
 }
+
+#[test]
+fn a_waiting_file_left_out_is_in_the_trash_list_only_for_writers() {
+    let (_sb, inst, _) = setup(true);
+    let viewer = Viewer::beside(&inst).unwrap();
+    let (_, outcome) = guest(&inst, 1, &photo(1));
+    let asset = imported(outcome);
+    inst.submit(
+        "family",
+        Op::AssetTrash {
+            assets: vec![asset.clone()],
+        },
+        None,
+        "anna",
+    )
+    .unwrap();
+    let listed = |with_waiting| {
+        viewer
+            .trash("family", None, 100, with_waiting)
+            .unwrap()
+            .items
+            .iter()
+            .any(|t| t.item.id == asset)
+    };
+    assert!(listed(true), "a writer sees what was left out, to restore it");
+    assert!(!listed(false), "a reader does not");
+    let summary = viewer.libraries().unwrap();
+    assert_eq!(summary.iter().find(|l| l.slug == "family").unwrap().trashed, 0);
+}
