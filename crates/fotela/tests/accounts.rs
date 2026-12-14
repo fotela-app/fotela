@@ -366,6 +366,7 @@ fn walk(cli: &Cli, server: &Server, people: &People) -> Vec<Seen> {
             .replace("{person_id}", GHOST)
             .replace("{edge}", "256")
             .replace("{account_id}", &people.ben.id)
+            .replace("{link_id}", GHOST)
             .replace("{device_id}", GHOST)
             .replace("{id}", NO_UPLOAD)
             .replace("{section}", "account")
@@ -1587,6 +1588,15 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/v1/accounts administrator from page body json",
         "POST /api/v1/accounts/{account_id} administrator from page body json",
         "POST /api/v1/accounts/{account_id}/remove administrator from page body json",
+        "POST /api/v1/accounts/{account_id}/reset administrator from page body json",
+        "GET /api/v1/invitations administrator from page body empty",
+        "POST /api/v1/invitations administrator from page body json",
+        "GET /api/v1/invitations/{link_id} administrator from page body empty",
+        "POST /api/v1/invitations/{link_id}/remove administrator from page body json",
+        "POST /api/join/look nothing from page body json",
+        "POST /api/join nothing from page body json",
+        "POST /api/reset/look nothing from page body json",
+        "POST /api/reset nothing from page body json",
         "POST /api/v1/devices nothing from page or device body json",
         "GET /api/v1/devices session from page body empty",
         "DELETE /api/v1/devices/{device_id} session from page body json",
@@ -1704,12 +1714,14 @@ fn by_token(server: &Server, method: &str, path: &str, body: &str, token: &str) 
 
 /// What a request body for `method pattern` is in a walk, with a fresh operation id each time.
 /// Removing an account gets a body it refuses before anything is written, so that a walk
-/// removes no one and every later request finds the same people.
+/// removes no one and every later request finds the same people; so does making a reset link,
+/// whose answer would otherwise hold a new token each time.
 fn body_for(method: &str, pattern: &str, asset: &str) -> String {
     match (method, pattern) {
         ("POST", "/api/v1/libraries/{slug}/ops" | "/api/v1/libraries/{slug}/batch") => favorite(asset),
         ("POST", "/api/libraries/{slug}/time-zone") => json!({ "zone": "Europe/Berlin" }).to_string(),
         ("POST", "/api/v1/accounts/{account_id}/remove") => json!({ "new_owners": 0 }).to_string(),
+        ("POST", "/api/v1/accounts/{account_id}/reset") => json!({ "walk": 0 }).to_string(),
         _ => "{}".to_owned(),
     }
 }
@@ -1732,6 +1744,7 @@ fn route_paths(cli: &Cli, asset: &str, account_id: &str) -> Vec<(String, String,
                 .replace("{person_id}", GHOST)
                 .replace("{edge}", "256")
                 .replace("{account_id}", account_id)
+                .replace("{link_id}", GHOST)
                 .replace("{device_id}", GHOST)
                 .replace("{id}", NO_UPLOAD)
                 .replace("{section}", "account")

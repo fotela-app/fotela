@@ -21,6 +21,7 @@ use crate::devices;
 use crate::embedded;
 use crate::interface;
 use crate::interim::{InterimListener, Peer};
+use crate::invitations;
 use crate::listening::{Listeners, Listening, Reach, ReachCell, Sources};
 use crate::login::{self, Login};
 use crate::range::{self, Range};
@@ -35,7 +36,7 @@ use axum::routing::{MethodRouter, delete, get, options, patch, post};
 use axum::{Extension, Json, RequestExt, Router};
 use fotela_core::upload::UploadId;
 use fotela_core::{Error, Instance, Shown, ThumbSize, Viewer, Writer, time_zone};
-use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, Op};
+use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, LinksDoc, Op};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -162,6 +163,9 @@ pub(crate) struct App {
     pub(crate) folder_dialog: crate::folder_dialog::Desk,
     /// The machine and the server's use of it, as last sampled.
     pub(crate) resources: crate::resources::Resources,
+    /// The invitations and reset links (`links.json`), as last written; replaced whole inside
+    /// the writer job that wrote it. Read through [`App::links`].
+    pub(crate) links: RwLock<Arc<LinksDoc>>,
 }
 
 impl App {
@@ -173,6 +177,17 @@ impl App {
     /// The upload desk as it is now.
     pub(crate) fn uploads(&self) -> fotela_core::upload::Desk {
         self.uploads.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// The invitations and reset links as they are now.
+    pub(crate) fn links(&self) -> Arc<LinksDoc> {
+        // A holder that panicked leaves a whole document: it is replaced in one assignment.
+        self.links.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// After `links.json` was written, inside the same writer job.
+    pub(crate) fn replace_links(&self, doc: LinksDoc) {
+        *self.links.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(doc);
     }
 
     /// Make a library the writer has just created known to everything that
@@ -1241,6 +1256,26 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Administrator,
             post(admin::remove),
         ),
+        entry(
+            "POST",
+            "/api/v1/accounts/{account_id}/reset",
+            Administrator,
+            post(invitations::reset_create),
+        ),
+        entry("GET", "/api/v1/invitations", Administrator, get(invitations::list)),
+        entry("POST", "/api/v1/invitations", Administrator, post(invitations::create)),
+        entry("GET", "/api/v1/invitations/{link_id}", Administrator, get(invitations::read)),
+        entry(
+            "POST",
+            "/api/v1/invitations/{link_id}/remove",
+            Administrator,
+            post(invitations::withdraw),
+        ),
+        // The holder of a link has no session: the token in the body is the credential.
+        entry("POST", "/api/join/look", Nothing, post(invitations::join_look)),
+        entry("POST", "/api/join", Nothing, post(invitations::join)),
+        entry("POST", "/api/reset/look", Nothing, post(invitations::reset_look)),
+        entry("POST", "/api/reset", Nothing, post(invitations::reset)),
         entry("GET", "/api/v1", Nothing, get(supported)),
         entry("GET", "/api/v1/session", Nothing, get(interface::session)),
         entry("GET", "/api/v1/server", Administrator, get(crate::resources::server)),
@@ -1413,6 +1448,8 @@ pub struct Options {
     pub no_login: bool,
     /// The account document as read at start.
     pub accounts: AccountsDoc,
+    /// The invitations and reset links (`links.json`) as read at start.
+    pub links: LinksDoc,
     /// Empty what has been in the trash long enough, every day.
     /// What restic is, for a person; `None` when this build came without one.
     pub backup_tool: Option<String>,
@@ -1440,6 +1477,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         from,
         no_login,
         accounts,
+        links,
         empty_trash,
         backup_tool,
         backup_tool_dir,
@@ -1527,8 +1565,10 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             faces: crate::faces::FaceDesk::new(),
             folder_dialog: Default::default(),
             resources,
+            links: RwLock::new(Arc::new(links)),
         });
         upload::sweep_every(app.writer.clone(), sweep_every_ms);
+        invitations::tidy_every(app.clone(), sweep_every_ms);
         crate::resources::sample_every(app.clone());
         if empty_trash {
             crate::maintenance::empty_trash_every(app.clone(), trash_timing.0, trash_timing.1);
@@ -1886,6 +1926,7 @@ pub(crate) mod tests {
                 faces: crate::faces::FaceDesk::new(),
                 folder_dialog: Default::default(),
                 resources: crate::resources::Resources::new(data.to_path_buf()),
+                links: RwLock::new(Arc::new(LinksDoc::empty())),
             });
             runtime.block_on(async { app.listeners.begin(Serving::start(&app, listener)).await });
             Library {
@@ -2518,7 +2559,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 96 * 4 + 96 * 3);
+        assert_eq!(cases, 105 * 4 + 105 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2607,7 +2648,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (29, 2));
+        assert_eq!((changes, for_devices), (36, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2735,6 +2776,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 96);
+        assert_eq!(listed.len(), 105);
     }
 }

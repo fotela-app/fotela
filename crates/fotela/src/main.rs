@@ -17,6 +17,7 @@ mod folder_dialog;
 mod folders;
 mod interface;
 mod interim;
+mod invitations;
 mod libraries;
 mod listening;
 mod login;
@@ -1343,6 +1344,8 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let instance = Instance::open(&data()?, env()?)?;
             // Never served without it: a document that cannot be read says nothing about who may see what.
             let accounts = instance.accounts()?;
+            // Nor without the links: a damaged document is not taken as one with no links.
+            let links = instance.links()?;
             let has_accounts = !accounts.accounts.is_empty();
             // A flag wins, and with one config.toml is not read: it is the way past a saved setting.
             let (setting, from) = match listening.check(has_accounts, no_login)? {
@@ -1415,6 +1418,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 from,
                 no_login,
                 accounts,
+                links,
                 empty_trash,
                 backup_tool,
                 backup_tool_dir,

@@ -392,6 +392,47 @@ is `reader`, `writer` or `owner`, and `library` is a slug. No answer holds a pas
 
 How: [accounts](../architecture/accounts.md).
 
+## Invitations and reset links
+
+An administrator invites a person by a link that works once, and gives a person who forgot
+their password a link that sets a new one once. The person chooses their own login and password;
+the administrator never knows either.
+
+| Route | Needs | Body | Answer |
+|---|---|---|---|
+| `POST /api/v1/invitations` | administrator | `{"name", "role", "grants"?: [{"library", "level"}], "own_library"?, "ends"?, "account_ends"?}` | 201 `{"invitation": invitation, "token"}` |
+| `GET /api/v1/invitations` | administrator | | `{"invitations": [invitation, ...]}`, newest first, no token |
+| `GET /api/v1/invitations/{link_id}` | administrator | | `{"invitation": invitation, "token"?}`, the token only while the invitation is live |
+| `POST /api/v1/invitations/{link_id}/remove` | administrator | `{}` | 200 `{"invitation": invitation}`, taken back |
+| `POST /api/v1/accounts/{account_id}/reset` | administrator | `{}` | 201 `{"token", "ends"}` |
+
+**An invitation** is `{"link_id", "name", "role", "created", "ends"?, "state", "grants":
+[{"library", "level"}], "own_library", "account_ends"?}`. `state` is `live`, `used`, `ended` or
+`withdrawn`.
+
+- The link is the app's or the page's own address with the token after a `#`:
+  `<origin>/join#fi1_…` for an invitation, `<origin>/reset#fr1_…` for a reset link. A token is
+  never put in a path or a query: the part after `#` is not sent to a server.
+- `own_library` is `true` unless given: the person gets a library of their own, which they own
+  and no one else is granted. Its address (slug) is made from their login and its name is
+  theirs. `ends` is when the link stops working, 7 days from now unless given; `account_ends` is
+  the end of the account it makes. Both are
+  times in UTC written `2027-01-31T00:00:00Z` and must be in the future (400). `"groups"` and
+  `"relation"` are refused (400): they are not accepted yet.
+- An invitation's token is answered when it is made and again on `GET` while it is live. Once it
+  is used, has ended or is taken back, it is never answered again and the server forgets it.
+- A reset link's token is answered once, when it is made; the server keeps only its hash. It
+  works once and for 24 hours. Until it is used the old password keeps working; using it stops
+  every session and device token of the account. 409 for an account that is disabled, past its
+  end or removed; 404 for an unknown account or invitation.
+- A member gets 403 (`not_allowed`).
+
+Whoever holds a link uses it from the page, without a session (`POST /api/join/look`,
+`POST /api/join`, `POST /api/reset/look`, `POST /api/reset`, each with the token in its JSON
+body). A link that was used, has ended, was taken back or never existed is answered 404, `this
+link does not work`, the same for all four; wrong links from one address are slowed as wrong
+passwords are (429).
+
 ## Changing things
 
 | Route | Needs | Body | Answer |

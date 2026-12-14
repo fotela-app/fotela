@@ -38,7 +38,7 @@ fn view_of(app: &App, id: &AccountId) -> Option<AccountView> {
 }
 
 /// A JSON object whose keys are all among `known`.
-fn parse_object(body: &[u8], known: &[&str]) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+pub(crate) fn parse_object(body: &[u8], known: &[&str]) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
     let serde_json::Value::Object(object) = value else {
         return Err("the body is not a JSON object".into());
@@ -47,14 +47,14 @@ fn parse_object(body: &[u8], known: &[&str]) -> Result<serde_json::Map<String, s
     Ok(object)
 }
 
-fn string_of(value: &serde_json::Value, name: &str) -> Result<String, String> {
+pub(crate) fn string_of(value: &serde_json::Value, name: &str) -> Result<String, String> {
     match value {
         serde_json::Value::String(s) => Ok(s.clone()),
         _ => Err(format!("\"{name}\" is not a string")),
     }
 }
 
-fn role_of(value: &serde_json::Value) -> Result<Role, String> {
+pub(crate) fn role_of(value: &serde_json::Value) -> Result<Role, String> {
     match value.as_str() {
         Some("administrator") => Ok(Role::Administrator),
         Some("member") => Ok(Role::Member),
@@ -91,7 +91,7 @@ fn new_owners_of(value: &serde_json::Value) -> Result<Vec<(String, AccountId)>, 
     Ok(owners)
 }
 
-fn grants_of(value: &serde_json::Value) -> Result<Vec<(String, Level)>, String> {
+pub(crate) fn grants_of(value: &serde_json::Value) -> Result<Vec<(String, Level)>, String> {
     let list = value.as_array().ok_or("\"grants\" is not a list")?;
     let mut grants = Vec::with_capacity(list.len());
     for item in list {

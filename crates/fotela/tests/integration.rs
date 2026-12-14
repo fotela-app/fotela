@@ -28,6 +28,7 @@ mod fixture;
 mod folder_dialog;
 mod folders;
 mod guard;
+mod invitations;
 mod lease;
 mod listen;
 mod listen_setting;

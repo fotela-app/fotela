@@ -325,7 +325,7 @@ fn logged_in(app: &App, account: &Account, secure: bool, port: u16) -> Response 
 }
 
 /// Whether the request came from an https page: its one `Origin` header starts with `https://`.
-fn from_https(headers: &HeaderMap) -> bool {
+pub(crate) fn from_https(headers: &HeaderMap) -> bool {
     let mut origins = headers.get_all(header::ORIGIN).iter();
     match (origins.next(), origins.next()) {
         (Some(origin), None) => origin
@@ -336,7 +336,7 @@ fn from_https(headers: &HeaderMap) -> bool {
 }
 
 /// The answer to a successful login whose session is `token`, asked of `port`.
-fn session_opened(app: &App, account: &Account, token: &str, secure: bool, port: u16) -> Response {
+pub(crate) fn session_opened(app: &App, account: &Account, token: &str, secure: bool, port: u16) -> Response {
     let cookie = format!(
         "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
         crate::auth::cookie_name(port),
