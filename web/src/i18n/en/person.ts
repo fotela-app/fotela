@@ -1,6 +1,7 @@
 // One person of the family: what an administrator changes about them.
 export const person = {
   title: "Person",
+  relationship: "Relationship", isYour: "{name} is your {word}", change: "Change",
   back: "Family & friends", administrator: "Administrator", member: "Member", joined: "joined {date}",
   removedNote: "{name} was removed. Their photos stay where they are.",
   onlyAdmin: "{name} is the only administrator. Make someone else an administrator first.",

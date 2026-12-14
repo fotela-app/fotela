@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { useAccounts, useFamily, useGroups, useInvitations, useLibraries, useSession } from "../../api/queries";
+import { useAccounts, useFamily, useGroups, useInvitations, useLibraries, useOwnMember, useSession } from "../../api/queries";
 import type { FamilyMember, Group, Invitation, Library, ManagedAccount } from "../../api/shapes";
 import { formatDay, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
@@ -11,6 +11,7 @@ import { Avatar } from "./Avatar";
 import { GroupDialog } from "./GroupDialog";
 import { InvitationPanel } from "./InvitationPanel";
 import { InviteDialog } from "./InviteDialog";
+import { MemberDialog } from "./MemberDialog";
 import { relationWord } from "./relation";
 
 const rowClass = "flex min-w-0 items-center gap-3 border-b border-line py-3";
@@ -51,8 +52,23 @@ function accountState(account: ManagedAccount): string | null {
   return null;
 }
 
-function WithoutAccount({ members }: { members: FamilyMember[] }) {
-  if (members.length === 0) return null;
+function WithoutAccount({ members, canAdd }: { members: FamilyMember[]; canAdd: boolean }) {
+  const family = useFamily();
+  const own = useOwnMember();
+  // `null` is a new person; a member is that person.
+  const [opened, setOpened] = useState<FamilyMember | null | undefined>(undefined);
+  if (members.length === 0 && !canAdd) return null;
+  const add = async () => {
+    // A person with no member of their own gets one first: the people they add are related to it.
+    if (family.data?.me === undefined) {
+      try {
+        await own.mutateAsync();
+      } catch {
+        return; // `own.error` says why
+      }
+    }
+    setOpened(null);
+  };
   return (
     <section className="flex w-full min-w-0 flex-col gap-1">
       <h2 className="text-lg font-semibold">{t("family.withoutAccount")}</h2>
@@ -61,12 +77,23 @@ function WithoutAccount({ members }: { members: FamilyMember[] }) {
         {members.map((member) => {
           const parts = [relationWord(member.relation, member.gender), member.memorial ? t("family.inMemory") : null].filter((part): part is string => part !== null);
           return (
-            <li key={member.member_id} className={rowClass}>
-              <Row name={member.name} member={member} line={parts.join(t("family.dot"))} />
+            <li key={member.member_id}>
+              <button type="button" onClick={() => setOpened(member)} className={`${rowClass} w-full text-left hover:bg-tint`}>
+                <Row name={member.name} member={member} line={parts.join(t("family.dot"))} />
+              </button>
             </li>
           );
         })}
       </ul>
+      {canAdd && (
+        <div className="flex min-w-0 flex-col items-start gap-2 pt-2">
+          <Button onClick={() => void add()} disabled={own.isPending}>
+            {t("relate.addWithout")}
+          </Button>
+          <ErrorText error={own.error} />
+        </div>
+      )}
+      {opened !== undefined && <MemberDialog member={opened ?? undefined} onClose={() => setOpened(undefined)} />}
     </section>
   );
 }
@@ -176,7 +203,7 @@ function AdministratorList() {
         {present.filter((account) => inGroup(account.account_id)).map(accountRow)}
         {gone.filter((account) => inGroup(account.account_id)).map(accountRow)}
       </ul>
-      {chosen === undefined && <WithoutAccount members={without} />}
+      {chosen === undefined && <WithoutAccount members={without} canAdd />}
       {inviting && <InviteDialog onClose={() => setInviting(false)} />}
       {opened !== null && <InvitationPanel linkId={opened} onClose={() => setOpened(null)} />}
     </>
@@ -215,7 +242,7 @@ function MemberList() {
         </ul>
       )}
       {connected.length === 0 && without.length === 0 && <p>{t("family.nobody")}</p>}
-      {chosen === undefined && <WithoutAccount members={without} />}
+      {chosen === undefined && <WithoutAccount members={without} canAdd={me !== undefined} />}
     </>
   );
 }

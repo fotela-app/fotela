@@ -280,4 +280,25 @@ describe("one person's page", () => {
     expect(screen.queryByRole("button", { name: "Remove…" })).toBeNull();
     expect((screen.getByRole("link", { name: /Settings → Account/ }) as HTMLAnchorElement).getAttribute("href")).toBe("/settings/account");
   });
+
+  it("shows what the person is to the viewer and changes it", async () => {
+    const state = { accounts: [ME, ANNA(), OTHER_ADMIN] };
+    const sent = world(state, { "POST /api/v1/family/relations": { body: { me: "M1", members: [], relations: [] } } });
+    open();
+    expect(await screen.findByText("Anna Lin is your Mother")).toBeTruthy();
+    click("Change");
+    type("Related to", "me");
+    type("Anna Lin is their", "friend");
+    fireEvent.click(within(screen.getByLabelText("Related to").closest("form") as HTMLElement).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ url: "/api/v1/family/relations", method: "POST", body: { kind: "friend", a: "M2", b: "me" } });
+    await waitFor(() => expect(screen.queryByLabelText("Related to")).toBeNull());
+  });
+
+  it("says a person with no place in the family has none, and offers no form", async () => {
+    world({ accounts: [ME, ANNA()] }, { "GET /api/v1/family": { body: { members: [], relations: [] } } });
+    open();
+    expect(await screen.findByText(/Anna Lin has no place in the family yet/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change" })).toBeNull();
+  });
 });

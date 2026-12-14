@@ -1,10 +1,11 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { type InvitationRequest, useGroups, useLibraries, useMakeInvitation } from "../../api/queries";
+import { type InvitationRequest, useFamily, useGroups, useLibraries, useMakeInvitation, useOwnMember } from "../../api/queries";
 import { formatDay, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, Field, inputClass } from "../../ui";
 import { QrCode } from "../../ui/QrCode";
 import { LinkBox, linkFor } from "./LinkBox";
+import { othersOf } from "./RelateForm";
 
 const DAY = 86_400_000;
 
@@ -26,6 +27,8 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
   const make = useMakeInvitation();
   const libraries = useLibraries();
   const groups = useGroups();
+  const family = useFamily();
+  const ownMember = useOwnMember();
   const { reset } = make;
   useEffect(() => reset, [reset]);
   const [name, setName] = useState("");
@@ -35,9 +38,11 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
   const [own, setOwn] = useState(true);
   const [end, setEnd] = useState<End>("never");
   const [date, setDate] = useState("");
+  const [kind, setKind] = useState("");
+  const [of, setOf] = useState("me");
   const [tomorrow] = useState(() => new Date(Date.now() + DAY).toISOString().slice(0, 10));
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
     const body: InvitationRequest = { name: name.trim(), role, own_library: own };
     const grants = Object.entries(levels).map(([library, level]) => ({ library, level }));
@@ -45,6 +50,22 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
     if (ticked.length > 0) body.groups = ticked;
     const ends = accountEnds(end, date);
     if (ends !== undefined) body.account_ends = ends;
+    if (kind !== "") {
+      let target = of;
+      if (of === "me") {
+        let me = family.data?.me;
+        if (me === undefined) {
+          try {
+            me = (await ownMember.mutateAsync())?.me;
+          } catch {
+            return; // `ownMember.error` says why
+          }
+        }
+        if (me === undefined) return;
+        target = me;
+      }
+      body.relation = { kind, of: target };
+    }
     make.mutate(body);
   };
 
@@ -74,7 +95,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog title={t("invite.title")} onClose={onClose}>
-      <form onSubmit={submit} className="mt-4 flex flex-col gap-4">
+      <form onSubmit={(event) => void submit(event)} className="mt-4 flex flex-col gap-4">
         <Field label={t("invite.name")}>
           {(props) => (
             <input {...props} className={inputClass} value={name} onChange={(event) => setName(event.target.value)} minLength={1} maxLength={64} autoComplete="off" required />
@@ -147,6 +168,28 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
             ))}
           </fieldset>
         )}
+        <fieldset className="flex min-w-0 flex-col gap-2">
+          <legend className="font-semibold">{t("invite.relation")}</legend>
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <select aria-label={t("invite.theyAre")} className={`${inputClass} w-auto`} value={kind} onChange={(event) => setKind(event.target.value)}>
+              <option value="">{t("relate.notSet")}</option>
+              <option value="parent">{t("relate.parent")}</option>
+              <option value="partner">{t("relate.partner")}</option>
+              <option value="sibling">{t("relate.sibling")}</option>
+              <option value="relative">{t("relate.relative")}</option>
+              <option value="friend">{t("relate.friend")}</option>
+            </select>
+            <select aria-label={t("invite.ofWhom")} className={`${inputClass} w-auto`} value={of} onChange={(event) => setOf(event.target.value)}>
+              <option value="me">{t("relate.you")}</option>
+              {othersOf(family.data).map((one) => (
+                <option key={one.member_id} value={one.member_id} translate="no">
+                  {one.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <p className="text-sm text-muted">{t("invite.relationHint")}</p>
+        </fieldset>
         <label className="flex min-h-11 items-center gap-3">
           <input type="checkbox" className="size-5" checked={own} onChange={(event) => setOwn(event.target.checked)} />
           <span>{t("invite.ownLibrary")}</span>
@@ -166,7 +209,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
             {(props) => <input {...props} type="date" className={inputClass} min={tomorrow} value={date} onChange={(event) => setDate(event.target.value)} required />}
           </Field>
         ) : null}
-        <ErrorText error={make.error} />
+        <ErrorText error={make.error ?? ownMember.error} />
         <div className="flex flex-wrap justify-end gap-3">
           <Button onClick={onClose}>{t("invite.cancel")}</Button>
           <Button type="submit" variant="go" disabled={make.isPending}>

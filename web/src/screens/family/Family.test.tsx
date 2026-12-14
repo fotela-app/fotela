@@ -165,4 +165,36 @@ describe("the Family & friends list", () => {
     expect(screen.queryByRole("button", { name: "New group" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit the group" })).toBeNull();
   });
+
+  it("shows a member only the people they are connected to", async () => {
+    openAt(
+      "/family",
+      {
+        "GET /api/v1/family": family(
+          [
+            person("M1", "Me Myself", { has_account: true, account_id: "A1" }),
+            person("M2", "Mum Smith", { has_account: true, account_id: "A2", relation: "parent", gender: "female" }),
+            person("M4", "Dad Smith", { has_account: true, account_id: "A4", relation: "parent", gender: "male" }),
+            person("M3", "Pal Nox", { relation: "friend" }),
+          ],
+          "M1",
+        ),
+      },
+      { account: memberAccount },
+    );
+    await screen.findByText("Mum Smith");
+    const list = screen.getAllByRole("list")[0]!;
+    expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["MSMum SmithMother", "DSDad SmithFather"]);
+    expect(screen.queryByText("Me Myself")).toBeNull();
+    expect(within(screen.getByRole("button", { name: /Pal Nox/ })).getByText("Friend")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add someone without an account" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Invite someone" })).toBeNull();
+  });
+
+  it("opens a person without an account as a dialog", async () => {
+    asAdmin([admin], [person("M3", "Grandpa Joe")]);
+    fireEvent.click(await screen.findByRole("button", { name: /Grandpa Joe/ }));
+    expect(await screen.findByRole("heading", { name: "Who is this?" })).toBeTruthy();
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Grandpa Joe");
+  });
 });

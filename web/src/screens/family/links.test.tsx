@@ -126,6 +126,36 @@ describe("inviting someone", () => {
     expect(again[0]?.body).toEqual({ name: "Maya", role: "administrator", own_library: true });
   });
 
+  it("invites someone as the viewer's partner, making the viewer's member first", async () => {
+    const sent = world({
+      "GET /api/v1/family": { body: { members: [], relations: [] } },
+      "POST /api/v1/family/me": { body: { me: "M7", members: [{ member_id: "M7", name: "Jun", has_account: true, account_id: "A1", memorial: false, rename_self: false, has_picture: false }], relations: [] } },
+      "POST /api/v1/invitations": { status: 201, body: { invitation: invitation(), token: TOKEN } },
+    });
+    open(<InviteDialog onClose={() => {}} />);
+    type("Name", "Maya");
+    type("They are", "partner");
+    make();
+    await screen.findByLabelText("The link");
+    expect(sent.map((one) => one.url)).toEqual(["/api/v1/family/me", "/api/v1/invitations"]);
+    expect(sent[1]!.body).toEqual({ name: "Maya", role: "member", own_library: true, relation: { kind: "partner", of: "M7" } });
+    cleanup();
+
+    const again = world({
+      "GET /api/v1/family": { body: { me: "M7", members: [{ member_id: "M7", name: "Jun", has_account: true, account_id: "A1", memorial: false, rename_self: false, has_picture: false }, { member_id: "M8", name: "Ben", has_account: false, memorial: false, rename_self: false, has_picture: false }], relations: [] } },
+      "POST /api/v1/invitations": { status: 201, body: { invitation: invitation(), token: TOKEN } },
+    });
+    open(<InviteDialog onClose={() => {}} />);
+    type("Name", "Maya");
+    type("They are", "friend");
+    await screen.findByRole("option", { name: "Ben" });
+    type("of", "M8");
+    make();
+    await screen.findByLabelText("The link");
+    expect(again).toHaveLength(1);
+    expect(again[0]!.body).toEqual({ name: "Maya", role: "member", own_library: true, relation: { kind: "friend", of: "M8" } });
+  });
+
   it("sends an end on a date as that day at midnight UTC", async () => {
     const sent = world({ "POST /api/v1/invitations": { status: 201, body: { invitation: invitation(), token: TOKEN } } });
     open(<InviteDialog onClose={() => {}} />);

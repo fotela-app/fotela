@@ -18,6 +18,7 @@ import { useAdministrator } from "../../shell/SettingsFrame";
 import { ErrorPage, LoadingPage, NotFound } from "../../shell/states";
 import { Button, Field, inputClass } from "../../ui";
 import { Avatar } from "./Avatar";
+import { RelateForm } from "./RelateForm";
 import { relationWord } from "./relation";
 import { RemoveDialog, usable } from "./RemoveDialog";
 import { ResetLinkDialog } from "./ResetLinkDialog";
@@ -74,6 +75,29 @@ function Head({ account, relation, member }: { account: ManagedAccount; relation
         <p className="break-words text-muted">{line}</p>
       </div>
     </div>
+  );
+}
+
+/** What the person is to the viewer, and the way to say it again. */
+function Relationship({ account, member }: { account: ManagedAccount; member?: FamilyMember }) {
+  const [changing, setChanging] = useState(false);
+  if (member === undefined) return <p>{t("relate.notInFamily", { name: account.name })}</p>;
+  const word = relationWord(member.relation, member.gender);
+  return (
+    <>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <p className="min-w-0 flex-1 basis-56 break-words">{word === null ? t("relate.notSet") : t("person.isYour", { name: member.name, word })}</p>
+        {!changing && <Button onClick={() => setChanging(true)}>{t("person.change")}</Button>}
+      </div>
+      {changing && (
+        <>
+          <RelateForm member={member} onDone={() => setChanging(false)} />
+          <div>
+            <Button onClick={() => setChanging(false)}>{t("common.cancel")}</Button>
+          </div>
+        </>
+      )}
+    </>
   );
 }
 
@@ -352,6 +376,12 @@ export function FamilyPerson({ accountId }: { accountId: string }) {
       {back}
       <Head account={account} relation={relation} member={member} />
       {only ? <p role="note">{t("person.onlyAdmin", { name: account.name })}</p> : null}
+
+      {own ? null : (
+        <Section title={t("person.relationship")}>
+          <Relationship account={account} member={member} />
+        </Section>
+      )}
 
       <Section title={t("person.canSee")}>
         {account.role === "administrator" ? <p>{t("person.seesAll")}</p> : <Grants account={account} libraries={known} />}
