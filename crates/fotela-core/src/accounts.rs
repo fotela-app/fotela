@@ -12,10 +12,13 @@
 use crate::{Error, Instance, Result, Tuning};
 use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
 use fotela_protocol::{
-    Account, AccountId, AccountsDoc, Device, DeviceId, Grant, Level, LibraryDoc, LibraryId, LinkId, Role, Timestamp,
+    Account, AccountId, AccountsDoc, Device, DeviceId, Grant, GroupId, Level, LibraryDoc, LibraryId, LinkId, Role, Timestamp,
 };
 use fotela_store::DocScope;
 use std::collections::BTreeMap;
+
+/// What an invitation gives the account it makes: grants, groups, end, and the invitation.
+type Invited = (Vec<Grant>, Vec<GroupId>, Option<Timestamp>, LinkId);
 
 /// The document's name, given to `put_doc` / `get_doc` with `DocScope::System`.
 pub const ACCOUNTS_DOC: &str = "accounts.json";
@@ -622,16 +625,18 @@ impl Instance {
     }
 
     /// Add the account an invitation makes: enabled, with these grants (by id), this end and the
-    /// invitation's id, which is how a second try knows the invitation was used. Refused as
+    /// invitation's id, which is how a second try knows the invitation was used. It joins each of
+    /// `groups` that exists (one removed since is skipped), in the same write. Refused as
     /// `account_create` is.
     pub(crate) fn account_invited(
         &self,
         new: NewAccount,
         grants: Vec<Grant>,
+        groups: Vec<GroupId>,
         ends: Option<Timestamp>,
         invitation: LinkId,
     ) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
-        self.insert_account(new, false, Some((grants, ends, invitation)))
+        self.insert_account(new, false, Some((grants, groups, ends, invitation)))
     }
 
     fn add_account(&self, new: NewAccount, setup: bool) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
@@ -642,7 +647,7 @@ impl Instance {
         &self,
         new: NewAccount,
         setup: bool,
-        invited: Option<(Vec<Grant>, Option<Timestamp>, LinkId)>,
+        invited: Option<Invited>,
     ) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
         self.writable()?;
         let mut doc = self.accounts()?;
@@ -663,15 +668,15 @@ impl Instance {
             return Ok(Err(Refusal::FirstMustBeAdministrator));
         }
         let account_id = AccountId::from_u128(self.env.new_id());
-        let (grants, ends, invitation) = match invited {
-            Some((mut grants, ends, invitation)) => {
+        let (grants, groups, ends, invitation) = match invited {
+            Some((mut grants, groups, ends, invitation)) => {
                 let now = self.env.clock.now();
                 for grant in &mut grants {
                     grant.since.get_or_insert(now);
                 }
-                (grants, ends, Some(invitation))
+                (grants, groups, ends, Some(invitation))
             }
-            None => (Vec::new(), None, None),
+            None => (Vec::new(), Vec::new(), None, None),
         };
         doc.accounts.push(Account {
             account_id: account_id.clone(),
@@ -689,6 +694,13 @@ impl Instance {
             seen_shared: None,
             extra: BTreeMap::new(),
         });
+        for id in groups {
+            if let Some(group) = doc.groups.iter_mut().find(|g| g.group_id == id)
+                && !group.members.contains(&account_id)
+            {
+                group.members.push(account_id.clone());
+            }
+        }
         self.write_accounts(&doc)?;
         Ok(Ok((doc, account_id)))
     }

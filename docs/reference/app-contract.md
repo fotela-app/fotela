@@ -400,14 +400,14 @@ the administrator never knows either.
 
 | Route | Needs | Body | Answer |
 |---|---|---|---|
-| `POST /api/v1/invitations` | administrator | `{"name", "role", "grants"?: [{"library", "level"}], "own_library"?, "ends"?, "account_ends"?}` | 201 `{"invitation": invitation, "token"}` |
+| `POST /api/v1/invitations` | administrator | `{"name", "role", "grants"?: [{"library", "level"}], "groups"?: [group_id, ...], "own_library"?, "ends"?, "account_ends"?}` | 201 `{"invitation": invitation, "token"}` |
 | `GET /api/v1/invitations` | administrator | | `{"invitations": [invitation, ...]}`, newest first, no token |
 | `GET /api/v1/invitations/{link_id}` | administrator | | `{"invitation": invitation, "token"?}`, the token only while the invitation is live |
 | `POST /api/v1/invitations/{link_id}/remove` | administrator | `{}` | 200 `{"invitation": invitation}`, taken back |
 | `POST /api/v1/accounts/{account_id}/reset` | administrator | `{}` | 201 `{"token", "ends"}` |
 
 **An invitation** is `{"link_id", "name", "role", "created", "ends"?, "state", "grants":
-[{"library", "level"}], "own_library", "account_ends"?}`. `state` is `live`, `used`, `ended` or
+[{"library", "level"}], "groups": [{"group_id", "name"}], "own_library", "account_ends"?}`. `state` is `live`, `used`, `ended` or
 `withdrawn`.
 
 - The link is the app's or the page's own address with the token after a `#`:
@@ -417,8 +417,11 @@ the administrator never knows either.
   and no one else is granted. Its address (slug) is made from their login and its name is
   theirs. `ends` is when the link stops working, 7 days from now unless given; `account_ends` is
   the end of the account it makes. Both are
-  times in UTC written `2027-01-31T00:00:00Z` and must be in the future (400). `"groups"` and
-  `"relation"` are refused (400): they are not accepted yet.
+  times in UTC written `2027-01-31T00:00:00Z` and must be in the future (400). `"groups"` are
+  the ids of groups the account joins when the invitation is used, in the same write as the
+  account (400 for an id no group has); a group removed since is skipped. An invitation shows
+  `"groups": [{"group_id", "name"}]`, leaving out a group that no longer exists. `"relation"`
+  is refused (400): it is not accepted yet.
 - An invitation's token is answered when it is made and again on `GET` while it is live. Once it
   is used, has ended or is taken back, it is never answered again and the server forgets it.
 - A reset link's token is answered once, when it is made; the server keeps only its hash. It

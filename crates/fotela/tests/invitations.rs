@@ -180,16 +180,22 @@ fn an_invitation_is_made_and_read_again_with_the_same_token() {
 }
 
 #[test]
-fn an_invitation_with_groups_or_a_relation_is_refused_400_and_nothing_is_written() {
+fn an_invitation_with_a_relation_or_unknown_or_malformed_groups_is_refused_400_and_nothing_is_written() {
     let cli = library();
     let (server, anna) = served(&cli, QUIET, &[]);
     let before = links_file(&cli);
-    for (key, value) in [("groups", json!([])), ("relation", json!("child"))] {
+    let ghost = json!([GHOST]);
+    for (key, value, error) in [
+        ("relation", json!("child"), "\"relation\" is not accepted yet"),
+        ("groups", ghost, "there is no such group"),
+        ("groups", json!("cousins"), "\"groups\" is not a list of group ids"),
+        ("groups", json!(["not an id"]), "\"groups\" is not a list of group ids"),
+    ] {
         let mut body = reader_invitation();
         body[key] = value;
         let reply = server.post("/api/v1/invitations", &body.to_string(), &with(&anna));
         assert_eq!(reply.status, 400, "{key}: {}", text(&reply));
-        assert_eq!(reply.json()["error"], "\"groups\" and \"relation\" are not accepted yet");
+        assert_eq!(reply.json()["error"], error);
     }
     assert_eq!(links_file(&cli), before);
 }
@@ -690,4 +696,50 @@ fn the_server_refuses_to_start_on_a_damaged_links_document_and_leaves_it_as_it_w
         "it announced itself"
     );
     assert_eq!(std::fs::read(&path).unwrap(), damaged);
+}
+
+#[test]
+fn an_invitation_with_groups_makes_a_joiner_who_reads_a_library_granted_to_one_of_them() {
+    let cli = library();
+    // There is no route for groups yet: make one, and grant it `trips`, before serving.
+    let group = {
+        let inst = fotela_core::Instance::open(&cli.data(), fotela_core::Env::default()).unwrap();
+        let group = inst.group_create("Cousins".into(), Vec::new()).unwrap().unwrap().1;
+        inst.library_share(
+            "trips",
+            fotela_core::sharing::Grantee::Group(group.clone()),
+            Some(fotela_protocol::Level::Reader),
+        )
+        .unwrap()
+        .unwrap();
+        group.to_string()
+    };
+    let (server, anna) = served(&cli, QUIET, &[]);
+    let mut body = reader_invitation();
+    body["grants"] = json!([]);
+    body["groups"] = json!([group]);
+    let reply = server.post("/api/v1/invitations", &body.to_string(), &with(&anna));
+    assert_eq!(reply.status, 201, "{}", text(&reply));
+    let said = reply.json();
+    assert_eq!(
+        said["invitation"]["groups"],
+        json!([{ "group_id": group, "name": "Cousins" }])
+    );
+    let token = said["token"].as_str().unwrap().to_owned();
+    let id = said["invitation"]["link_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        read_invitation(&server, &anna, &id).json()["invitation"]["groups"],
+        json!([{ "group_id": group, "name": "Cousins" }])
+    );
+
+    let joined = join(&server, &token, "ben", BEN);
+    assert_eq!(joined.status, 201, "{}", text(&joined));
+    // No grant of his own: `trips` is his through the group, written with his account.
+    assert_eq!(account_named(&server, &anna, "ben")["grants"], json!([]));
+    let doc = fotela_protocol::AccountsDoc::parse(&accounts_file(&cli)).unwrap();
+    let ben = doc.accounts.iter().find(|a| a.login == "ben").unwrap();
+    assert_eq!(doc.groups[0].members, std::slice::from_ref(&ben.account_id));
+    let granted = fotela_core::sharing::effective_grants(&doc, ben);
+    assert_eq!(granted.len(), 1);
+    assert_eq!(granted[0].level, fotela_protocol::Level::Reader);
 }

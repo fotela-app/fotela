@@ -28,7 +28,7 @@ use fotela_core::links::{
     Join, LinkRefusal, NewInvitation, invitation_token, invitation_views, link_token_hash, live_invitation, live_reset,
     new_link_token,
 };
-use fotela_protocol::{AccountId, Level, LinkId, Role, Timestamp};
+use fotela_protocol::{AccountId, GroupId, Level, LinkId, Role, Timestamp};
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -62,7 +62,9 @@ fn failed(failure: Failure) -> Response {
 /// The status a link refusal is answered with; a dead link always with the one text.
 fn link_refusal(r: &LinkRefusal) -> Response {
     let status = match r {
-        LinkRefusal::BadName | LinkRefusal::NoSuchLibrary(_) | LinkRefusal::BadEnd => StatusCode::BAD_REQUEST,
+        LinkRefusal::BadName | LinkRefusal::NoSuchLibrary(_) | LinkRefusal::NoSuchGroup | LinkRefusal::BadEnd => {
+            StatusCode::BAD_REQUEST
+        }
         LinkRefusal::NoSuchLink | LinkRefusal::NoSuchAccount | LinkRefusal::DeadLink => StatusCode::NOT_FOUND,
         LinkRefusal::AccountNotUsable | LinkRefusal::NoSlug => StatusCode::CONFLICT,
         LinkRefusal::Account(r) => return refusal(r).into_response(),
@@ -163,6 +165,7 @@ struct Asked {
     name: String,
     role: Role,
     grants: Vec<(String, Level)>,
+    groups: Vec<GroupId>,
     own_library: bool,
     ends: Option<Timestamp>,
     account_ends: Option<Timestamp>,
@@ -173,10 +176,13 @@ fn parse_invitation(body: &[u8]) -> Result<Asked, String> {
     let serde_json::Value::Object(object) = value else {
         return Err("the body is not a JSON object".into());
     };
-    if object.contains_key("groups") || object.contains_key("relation") {
-        return Err("\"groups\" and \"relation\" are not accepted yet".into());
+    if object.contains_key("relation") {
+        return Err("\"relation\" is not accepted yet".into());
     }
-    only_keys(&object, &["name", "role", "grants", "own_library", "ends", "account_ends"])?;
+    only_keys(
+        &object,
+        &["name", "role", "grants", "groups", "own_library", "ends", "account_ends"],
+    )?;
     let get = |name: &str| object.get(name).ok_or(format!("\"{name}\" is missing"));
     let own_library = match object.get("own_library") {
         None => true,
@@ -186,6 +192,7 @@ fn parse_invitation(body: &[u8]) -> Result<Asked, String> {
         name: string_of(get("name")?, "name")?,
         role: role_of(get("role")?)?,
         grants: object.get("grants").map(grants_of).transpose()?.unwrap_or_default(),
+        groups: object.get("groups").map(groups_of).transpose()?.unwrap_or_default(),
         own_library,
         ends: object.get("ends").map(|v| time_of(v, "ends")).transpose()?.flatten(),
         account_ends: object
@@ -196,13 +203,25 @@ fn parse_invitation(body: &[u8]) -> Result<Asked, String> {
     })
 }
 
+/// `["<group id>", ...]`.
+fn groups_of(value: &serde_json::Value) -> Result<Vec<GroupId>, String> {
+    let list = value.as_array().ok_or("\"groups\" is not a list of group ids")?;
+    list.iter()
+        .map(|v| {
+            v.as_str()
+                .and_then(|s| GroupId::parse(s).ok())
+                .ok_or_else(|| "\"groups\" is not a list of group ids".to_owned())
+        })
+        .collect()
+}
+
 /// `GET /api/v1/invitations`: every invitation, newest first, never a token.
 pub(crate) async fn list(State(app): State<Arc<App>>) -> Response {
     let views = invitation_views(&app.links(), &app.auth.accounts(), &app.auth.libraries(), now());
     answer(StatusCode::OK, serde_json::json!({ "invitations": views }))
 }
 
-/// `POST /api/v1/invitations` `{"name", "role", "grants"?, "own_library"?, "ends"?, "account_ends"?}`:
+/// `POST /api/v1/invitations` `{"name", "role", "grants"?, "groups"?, "own_library"?, "ends"?, "account_ends"?}`:
 /// a new invitation, and its token, which the page makes a link of.
 pub(crate) async fn create(State(app): State<Arc<App>>, Extension(identity): Extension<Identity>, body: Bytes) -> Response {
     let asked = match parse_invitation(&body) {
@@ -219,6 +238,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, Extension(identity): Ext
         name: asked.name,
         role: asked.role,
         grants: asked.grants,
+        groups: asked.groups,
         own_library: asked.own_library,
         ends: asked.ends,
         account_ends: asked.account_ends,

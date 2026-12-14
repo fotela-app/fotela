@@ -10,7 +10,7 @@ use fotela_core::links::{
 };
 use fotela_core::{Error, Instance};
 use fotela_protocol::links::{INVITATION, LinksDoc, RESET};
-use fotela_protocol::{AccountId, Level, LinkId, Role, Timestamp};
+use fotela_protocol::{AccountId, GroupId, Level, LinkId, Role, Timestamp};
 use std::fs;
 use std::path::PathBuf;
 
@@ -48,6 +48,7 @@ fn invitation(token: &str) -> NewInvitation {
         name: "Grandma".into(),
         role: Role::Member,
         grants: vec![("family".into(), Level::Reader)],
+        groups: Vec::new(),
         own_library: false,
         ends: None,
         account_ends: None,
@@ -771,4 +772,86 @@ fn a_library_address_is_the_login_with_dots_and_underscores_as_dashes_cut_to_29_
 fn a_join_shown_for_debugging_hides_the_token_and_the_hash() {
     let shown = format!("{:?}", joining("fi1_secret", "rose"));
     assert!(!shown.contains("fi1_secret") && !shown.contains("argon2"), "{shown}");
+}
+
+fn group(inst: &Instance, name: &str) -> GroupId {
+    inst.group_create(name.into(), Vec::new()).unwrap().unwrap().1
+}
+
+#[test]
+fn an_invitation_naming_an_unknown_group_is_refused_and_nothing_is_written() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    anna(&inst);
+    let mut new = invitation("fi1_aaa");
+    new.groups = vec![GroupId::from_u128(777)];
+    assert_eq!(inst.invitation_create(new).unwrap().unwrap_err(), LinkRefusal::NoSuchGroup);
+    assert!(on_disk(&sb).is_none());
+}
+
+#[test]
+fn joining_puts_the_account_in_the_invitations_groups_in_the_same_write_as_the_account() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    anna(&inst);
+    let cousins = group(&inst, "Cousins");
+    let friends = group(&inst, "Friends");
+    let other = group(&inst, "Other");
+    let mut new = invitation("fi1_aaa");
+    // A repeated id counts once.
+    new.groups = vec![friends.clone(), cousins.clone(), friends.clone()];
+    inst.invitation_create(new).unwrap().unwrap();
+    let joined = inst.join(joining("fi1_aaa", "rose")).unwrap().unwrap();
+    let members =
+        |doc: &fotela_protocol::AccountsDoc, id: &GroupId| doc.groups.iter().find(|g| &g.group_id == id).unwrap().members.clone();
+    for doc in [joined.accounts.clone(), inst.accounts().unwrap()] {
+        assert_eq!(members(&doc, &cousins), std::slice::from_ref(&joined.account_id));
+        assert_eq!(members(&doc, &friends), std::slice::from_ref(&joined.account_id));
+        assert!(members(&doc, &other).is_empty());
+    }
+}
+
+#[test]
+fn a_group_removed_after_the_invitation_was_made_is_skipped() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    anna(&inst);
+    let gone = group(&inst, "Gone");
+    let kept = group(&inst, "Kept");
+    let mut new = invitation("fi1_aaa");
+    new.groups = vec![gone.clone(), kept.clone()];
+    inst.invitation_create(new).unwrap().unwrap();
+    inst.group_remove(&gone).unwrap().unwrap();
+    let joined = inst.join(joining("fi1_aaa", "rose")).unwrap().unwrap();
+    assert_eq!(joined.accounts.groups.len(), 1);
+    assert_eq!(joined.accounts.groups[0].group_id, kept);
+    assert_eq!(joined.accounts.groups[0].members, [joined.account_id]);
+}
+
+#[test]
+fn the_listing_shows_the_groups_by_name_and_leaves_out_one_that_is_gone() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    anna(&inst);
+    let cousins = group(&inst, "Cousins");
+    let gone = group(&inst, "Gone");
+    let mut new = invitation("fi1_aaa");
+    new.groups = vec![cousins.clone(), gone.clone()];
+    inst.invitation_create(new).unwrap().unwrap();
+    let show = |inst: &Instance| {
+        invitation_views(
+            &inst.links().unwrap(),
+            &inst.accounts().unwrap(),
+            inst.libraries(),
+            at(T0 + 100),
+        )
+    };
+    let views = show(&inst);
+    assert_eq!(views[0].groups.len(), 2);
+    assert_eq!(views[0].groups[0].group_id, cousins.to_string());
+    assert_eq!(views[0].groups[0].name, "Cousins");
+    inst.group_remove(&gone).unwrap().unwrap();
+    let views = show(&inst);
+    assert_eq!(views[0].groups.len(), 1);
+    assert_eq!(views[0].groups[0].name, "Cousins");
 }

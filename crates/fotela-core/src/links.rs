@@ -9,7 +9,7 @@
 use crate::accounts::{self, AccountChange, NewAccount, check_login, check_name, device_token_hash, usable};
 use crate::{Error, Instance, Result, failpoint};
 use fotela_protocol::links::{INVITATION, Link, LinksDoc, RESET};
-use fotela_protocol::{AccountId, AccountsDoc, Grant, Level, LibraryDoc, LibraryId, LinkId, Role, Slug, Timestamp};
+use fotela_protocol::{AccountId, AccountsDoc, Grant, GroupId, Level, LibraryDoc, LibraryId, LinkId, Role, Slug, Timestamp};
 use fotela_store::DocScope;
 use std::collections::BTreeMap;
 
@@ -89,9 +89,18 @@ pub struct InvitationView {
     /// `"live"`, `"used"`, `"ended"` or `"withdrawn"`.
     pub state: &'static str,
     pub grants: Vec<GrantView>,
+    /// The groups the account joins; one that no longer exists is left out.
+    pub groups: Vec<GroupRef>,
     pub own_library: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_ends: Option<Timestamp>,
+}
+
+/// A group as an invitation names it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct GroupRef {
+    pub group_id: String,
+    pub name: String,
 }
 
 /// The invitations as shown, newest first. A grant on a library id no library has is left out.
@@ -133,6 +142,17 @@ pub fn invitation_views(
                         })
                     })
                     .collect(),
+                groups: l
+                    .groups
+                    .iter()
+                    .filter_map(|id| {
+                        let group = accounts.groups.iter().find(|g| &g.group_id == id)?;
+                        Some(GroupRef {
+                            group_id: group.group_id.to_string(),
+                            name: group.name.clone(),
+                        })
+                    })
+                    .collect(),
                 own_library: l.own_library,
                 account_ends: l.account_ends,
             }
@@ -156,6 +176,7 @@ pub fn invitation_token(links: &LinksDoc, accounts: &AccountsDoc, link_id: &Link
 pub enum LinkRefusal {
     BadName,
     NoSuchLibrary(String),
+    NoSuchGroup,
     BadEnd,
     NoSuchLink,
     NoSuchAccount,
@@ -173,6 +194,7 @@ impl std::fmt::Display for LinkRefusal {
                 f.write_str("a name is 1 to 64 characters, none of them a control character, and not only spaces")
             }
             LinkRefusal::NoSuchLibrary(slug) => write!(f, "no library \"{slug}\""),
+            LinkRefusal::NoSuchGroup => f.write_str("there is no such group"),
             LinkRefusal::BadEnd => f.write_str("an end must be in the future"),
             LinkRefusal::NoSuchLink => f.write_str("there is no such invitation"),
             LinkRefusal::NoSuchAccount => f.write_str("there is no such account"),
@@ -194,6 +216,8 @@ pub struct NewInvitation {
     pub role: Role,
     /// Library slug and level.
     pub grants: Vec<(String, Level)>,
+    /// The groups the account joins; repeated ids count once.
+    pub groups: Vec<GroupId>,
     pub own_library: bool,
     /// Absent: seven days from now.
     pub ends: Option<Timestamp>,
@@ -210,6 +234,7 @@ impl std::fmt::Debug for NewInvitation {
             .field("name", &self.name)
             .field("role", &self.role)
             .field("grants", &self.grants)
+            .field("groups", &self.groups)
             .field("own_library", &self.own_library)
             .field("ends", &self.ends)
             .field("account_ends", &self.account_ends)
@@ -278,7 +303,7 @@ impl Instance {
         LinksDoc::parse(&bytes).map_err(|e| Error::Damaged(format!("{LINKS_SHOWN} cannot be read: {e}")))
     }
 
-    /// Make an invitation. Refused, in this order: BadName, NoSuchLibrary(slug), BadEnd.
+    /// Make an invitation. Refused, in this order: BadName, NoSuchLibrary(slug), NoSuchGroup, BadEnd.
     pub fn invitation_create(&self, new: NewInvitation) -> Result<std::result::Result<(LinksDoc, LinkId), LinkRefusal>> {
         self.writable()?;
         let mut doc = self.links()?;
@@ -301,6 +326,16 @@ impl Instance {
                 },
             );
         }
+        let accounts = self.accounts()?;
+        let mut groups: Vec<GroupId> = Vec::new();
+        for id in new.groups {
+            if !accounts.groups.iter().any(|g| g.group_id == id) {
+                return Ok(Err(LinkRefusal::NoSuchGroup));
+            }
+            if !groups.contains(&id) {
+                groups.push(id);
+            }
+        }
         let ends = new.ends.unwrap_or_else(|| after(now, INVITATION_LIFE_S));
         if ends <= now || new.account_ends.is_some_and(|end| end <= now) {
             return Ok(Err(LinkRefusal::BadEnd));
@@ -313,6 +348,7 @@ impl Instance {
         link.name = Some(new.name);
         link.role = Some(new.role);
         link.grants = grants.into_values().collect();
+        link.groups = groups;
         link.own_library = new.own_library;
         link.account_ends = new.account_ends;
         doc.links.push(link);
@@ -512,11 +548,16 @@ impl Instance {
             role,
             password_hash: join.password_hash,
         };
-        let (accounts, account_id) =
-            match self.account_invited(new, grants.into_values().collect(), link.account_ends, link.link_id.clone())? {
-                Ok(done) => done,
-                Err(refusal) => return Ok(Err(LinkRefusal::Account(refusal))),
-            };
+        let (accounts, account_id) = match self.account_invited(
+            new,
+            grants.into_values().collect(),
+            link.groups.clone(),
+            link.account_ends,
+            link.link_id.clone(),
+        )? {
+            Ok(done) => done,
+            Err(refusal) => return Ok(Err(LinkRefusal::Account(refusal))),
+        };
         failpoint::hit("join.account_written");
 
         if let Some(l) = links.links.iter_mut().find(|l| l.link_id == link.link_id) {
