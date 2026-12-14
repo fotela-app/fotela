@@ -4,7 +4,7 @@ import type { FamilyMember } from "../../api/shapes";
 import { t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, Field, inputClass } from "../../ui";
-import { factOf, othersOf, RelateSentence, roleIn, type Role, sendRole } from "./RelateForm";
+import { factOf, firstOther, othersOf, RelateSentence, roleIn, type Role, sendRole, useHasAccount } from "./RelateForm";
 
 /** A person without an account: made, changed, related and removed. */
 export function MemberDialog({ member, onClose }: { member?: FamilyMember; onClose: () => void }) {
@@ -16,10 +16,14 @@ export function MemberDialog({ member, onClose }: { member?: FamilyMember; onClo
   const [name, setName] = useState(member?.name ?? "");
   const [gender, setGender] = useState(member?.gender ?? "");
   const [memorial, setMemorial] = useState(member?.memorial ?? false);
-  const [other, setOther] = useState("me");
+  const hasAccount = useHasAccount();
+  const others = othersOf(family.data, member?.member_id);
+  // `null` until chosen: then whoever the sentence starts with.
+  const [picked, setOther] = useState<string | null>(null);
+  const other = picked ?? firstOther(hasAccount, others);
   // `null` until chosen: what the facts say between the member and the other.
   const [chosen, setChosen] = useState<Role | null>(null);
-  const role = chosen ?? (member === undefined ? "" : roleIn(family.data, member.member_id, other === "me" ? (family.data?.me ?? "me") : other).role);
+  const role = chosen ?? (member === undefined || other === "" ? "" : roleIn(family.data, member.member_id, other === "me" ? (family.data?.me ?? "me") : other).role);
   const [made, setMade] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const failed = make.error ?? change.error ?? relate.error;
@@ -38,7 +42,7 @@ export function MemberDialog({ member, onClose }: { member?: FamilyMember; onClo
           id = answer.member.member_id;
           setMade(id);
         }
-        if (role !== "") await relate.mutateAsync(factOf(role, id, other));
+        if (role !== "" && other !== "") await relate.mutateAsync(factOf(role, id, other));
         if (memorial) await change.mutateAsync({ id, memorial: true });
       } else {
         const fields: { id: string; name?: string; gender?: "female" | "male" | null; memorial?: boolean } = { id: member.member_id };
@@ -46,7 +50,7 @@ export function MemberDialog({ member, onClose }: { member?: FamilyMember; onClo
         if (said !== (member.gender ?? null)) fields.gender = said;
         if (memorial !== member.memorial) fields.memorial = memorial;
         if (Object.keys(fields).length > 1) await change.mutateAsync(fields);
-        await sendRole(relate, family.data, member.member_id, other, role);
+        if (other !== "") await sendRole(relate, family.data, member.member_id, other, role);
       }
     } catch {
       return; // `failed` says why
@@ -98,7 +102,8 @@ export function MemberDialog({ member, onClose }: { member?: FamilyMember; onClo
         </div>
         <RelateSentence
           name={name.trim()}
-          others={othersOf(family.data, member?.member_id)}
+          others={others}
+          me={hasAccount}
           other={other}
           role={role}
           onOther={(next) => {

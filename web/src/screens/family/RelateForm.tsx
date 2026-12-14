@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { useFamily, useRelate } from "../../api/queries";
+import { useFamily, useRelate, useSession } from "../../api/queries";
 import type { Family, FamilyMember } from "../../api/shapes";
 import { t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
@@ -27,7 +27,20 @@ export function factOf(role: Exclude<Role, "">, member: string, other: string): 
   return { kind: role, a: member, b: other };
 }
 
-/** The two selects of the sentence, each with its own label. */
+/**
+ * Whether "You" is someone to relate to: only a session with an account has a member of its own (an open server, or
+ * one started with --no-login, has none, and the server refuses "me" there).
+ */
+export function useHasAccount(): boolean {
+  return useSession().data?.account !== undefined;
+}
+
+/** Who a sentence starts relating to: "me" with an account, else the first other member, else "" (no one). */
+export function firstOther(hasAccount: boolean, others: FamilyMember[]): string {
+  return hasAccount ? "me" : (others[0]?.member_id ?? "");
+}
+
+/** The two selects of the sentence, each with its own label; nothing when there is no one to relate to. */
 export function RelateSentence({
   name,
   others,
@@ -35,6 +48,7 @@ export function RelateSentence({
   role,
   onOther,
   onRole,
+  me = true,
 }: {
   name: string;
   others: FamilyMember[];
@@ -42,13 +56,16 @@ export function RelateSentence({
   role: Role;
   onOther: (other: string) => void;
   onRole: (role: Role) => void;
+  /** Whether "You" is offered. */
+  me?: boolean;
 }) {
+  if (other === "") return null;
   return (
     <div className="flex min-w-0 flex-wrap items-end gap-3">
       <Field label={t("relate.other")}>
         {(props) => (
           <select {...props} className={`${inputClass} w-auto`} value={other} onChange={(event) => onOther(event.target.value)}>
-            <option value="me">{t("relate.you")}</option>
+            {me ? <option value="me">{t("relate.you")}</option> : null}
             {others.map((one) => (
               <option key={one.member_id} value={one.member_id} translate="no">
                 {one.name}
@@ -100,7 +117,11 @@ export async function sendRole(
 export function RelateForm({ member, onDone }: { member: FamilyMember; onDone?: () => void }) {
   const family = useFamily();
   const relate = useRelate();
-  const [other, setOther] = useState("me");
+  const hasAccount = useHasAccount();
+  const others = othersOf(family.data, member.member_id);
+  // `null` until chosen: then whoever the sentence starts with.
+  const [picked, setOther] = useState<string | null>(null);
+  const other = picked ?? firstOther(hasAccount, others);
   const [chosen, setChosen] = useState<Role | null>(null);
   const target = other === "me" ? (family.data?.me ?? "me") : other;
   const there = roleIn(family.data, member.member_id, target);
@@ -108,6 +129,7 @@ export function RelateForm({ member, onDone }: { member: FamilyMember; onDone?: 
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (other === "") return;
     try {
       await sendRole(relate, family.data, member.member_id, other, role);
     } catch {
@@ -120,7 +142,8 @@ export function RelateForm({ member, onDone }: { member: FamilyMember; onDone?: 
     <form onSubmit={(event) => void submit(event)} className="flex min-w-0 flex-col gap-3">
       <RelateSentence
         name={member.name}
-        others={othersOf(family.data, member.member_id)}
+        others={others}
+        me={hasAccount}
         other={other}
         role={role}
         onOther={(next) => {

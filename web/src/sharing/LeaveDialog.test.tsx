@@ -4,7 +4,8 @@ import { createMemoryHistory, RouterContextProvider, RouterProvider } from "@tan
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
 import { createAppRouter } from "../router";
-import { LeaveDialog } from "./LeaveDialog";
+import paths from "../paths.json";
+import { LeaveDialog, libraryAreas } from "./LeaveDialog";
 
 let client: QueryClient;
 let router: ReturnType<typeof createAppRouter>;
@@ -75,6 +76,21 @@ describe("the leave dialog", () => {
     await waitFor(() => expect(posts).toEqual(["/api/v1/libraries/ben/leave"]));
     await waitFor(() => expect(closed).toBe(1));
     await waitFor(() => expect(router.state.location.pathname).not.toBe("/photos/ben"));
+  });
+
+  it("knows every address of the page that names a library", () => {
+    const named = new Set(paths.flatMap((path) => /^\/([a-z-]+)\/\{slug\}/.exec(path)?.[1] ?? []));
+    expect([...libraryAreas].sort()).toEqual([...named].sort());
+  });
+
+  it("goes to the start after leaving from any of the library's addresses", async () => {
+    for (const area of ["favorites", "tag", "faces", "trash"]) {
+      start(`/${area}/ben`, { kind: "library", slug: "ben", name: "Ben's photos", onClose: () => void (closed += 1) });
+      const dialog = await screen.findByRole("dialog", { name: "Leave Ben's photos?", hidden: true });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Leave", hidden: true }));
+      await waitFor(() => expect(router.state.location.pathname).not.toBe(`/${area}/ben`));
+      cleanup();
+    }
   });
 
   it("leaves an album after asking", async () => {

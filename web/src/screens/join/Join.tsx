@@ -93,7 +93,8 @@ function Form({ token, first, onDead }: { token: string; first: string; onDead: 
           setPassword("");
           setAgain("");
           if (error instanceof ApiError && error.status === 404) onDead();
-          else if (error instanceof ApiError && error.status === 409) setLoginError(t("join.loginTaken"));
+          // Only a taken login is the login's fault; the other refusals of joining say their own sentence.
+          else if (error instanceof ApiError && error.code === "login_taken") setLoginError(t("join.loginTaken"));
           else setMessage(answerFor(error));
         },
       },

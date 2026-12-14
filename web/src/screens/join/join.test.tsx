@@ -115,7 +115,7 @@ describe("the join page", () => {
   });
 
   it("keeps the form and says the login is taken", async () => {
-    stub((call) => (call.url.endsWith("/look") ? json(200, { name: "Wei" }) : json(409, { error: "taken" })));
+    stub((call) => (call.url.endsWith("/look") ? json(200, { name: "Wei" }) : json(409, { error: "that login name is taken", code: "login_taken" })));
     open("/join", TOKEN);
     show(<Join />);
     await screen.findByLabelText("Login");
@@ -125,6 +125,19 @@ describe("the join page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Join" }));
     await screen.findByText("That login is taken. Choose another.");
     expect(screen.getByRole("button", { name: "Join" })).toBeTruthy();
+  });
+
+  it("says the server's own sentence for a refusal that is not about the login", async () => {
+    stub((call) => (call.url.endsWith("/look") ? json(200, { name: "Wei" }) : json(409, { error: "no address is free for a library of this name", code: "conflict" })));
+    open("/join", TOKEN);
+    show(<Join />);
+    await screen.findByLabelText("Login");
+    fill("Login", "wei");
+    fill("Password", "correct horse");
+    fill("Password again", "correct horse");
+    fireEvent.click(screen.getByRole("button", { name: "Join" }));
+    await screen.findByText(/no address is free/);
+    expect(screen.queryByText("That login is taken. Choose another.")).toBeNull();
   });
 
   it("refuses two passwords that differ without asking the server", async () => {

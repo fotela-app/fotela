@@ -12,6 +12,7 @@ import { GroupDialog } from "./GroupDialog";
 import { InvitationPanel } from "./InvitationPanel";
 import { InviteDialog } from "./InviteDialog";
 import { MemberDialog } from "./MemberDialog";
+import { useHasAccount } from "./RelateForm";
 import { relationWord } from "./relation";
 
 const rowClass = "flex min-w-0 items-center gap-3 border-b border-line py-3";
@@ -55,12 +56,14 @@ function accountState(account: ManagedAccount): string | null {
 function WithoutAccount({ members, canAdd }: { members: FamilyMember[]; canAdd: boolean }) {
   const family = useFamily();
   const own = useOwnMember();
+  const hasAccount = useHasAccount();
   // `null` is a new person; a member is that person.
   const [opened, setOpened] = useState<FamilyMember | null | undefined>(undefined);
   if (members.length === 0 && !canAdd) return null;
   const add = async () => {
-    // A person with no member of their own gets one first: the people they add are related to it.
-    if (family.data?.me === undefined) {
+    // A person with no member of their own gets one first: the people they add are related to it. Without an account
+    // (an open server, --no-login) there is no own member to make.
+    if (hasAccount && family.data?.me === undefined) {
       try {
         await own.mutateAsync();
       } catch {

@@ -44,6 +44,7 @@ function world(routes: Record<string, Answer> = {}) {
       if (method !== "GET") sent.push({ url, method, body: init?.body === undefined ? undefined : JSON.parse(String(init.body)) });
       const all: Record<string, Answer> = {
         "GET /api/v1/libraries": { body: { libraries: [library("family"), library("trips")] } },
+        "GET /api/v1/session": { body: { setup: true, no_login: false, account: { account_id: "A1", login: "jun", name: "Jun", role: "administrator" } } },
         ...routes,
       };
       const route = all[`${method} ${url}`];
@@ -133,6 +134,8 @@ describe("inviting someone", () => {
       "POST /api/v1/invitations": { status: 201, body: { invitation: invitation(), token: TOKEN } },
     });
     open(<InviteDialog onClose={() => {}} />);
+    // "You" is offered once the session says there is an account.
+    await screen.findByRole("option", { name: "You" });
     type("Name", "Maya");
     type("They are", "partner");
     make();
@@ -146,6 +149,7 @@ describe("inviting someone", () => {
       "POST /api/v1/invitations": { status: 201, body: { invitation: invitation(), token: TOKEN } },
     });
     open(<InviteDialog onClose={() => {}} />);
+    await screen.findByRole("option", { name: "You" });
     type("Name", "Maya");
     type("They are", "friend");
     await screen.findByRole("option", { name: "Ben" });

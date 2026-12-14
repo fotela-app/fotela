@@ -403,13 +403,13 @@ export function FamilyPerson({ accountId }: { accountId: string }) {
 
       <Section title={t("person.account")}>
         <NameRow key={account.name} account={account} />
-        <RoleRow account={account} locked={only} />
+        <RoleRow account={account} locked={only || own} />
         <Row title={t("person.resetTitle")} hint={t("person.resetHint")}>
           <Button disabled={account.disabled || ended} onClick={() => setResetting(true)}>
             {t("person.resetMake")}
           </Button>
         </Row>
-        <EndsRow account={account} locked={only} />
+        <EndsRow account={account} locked={only || own} />
       </Section>
 
       <Section title={t("person.leaving")}>

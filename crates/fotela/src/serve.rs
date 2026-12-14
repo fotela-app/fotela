@@ -344,6 +344,8 @@ pub(crate) mod code {
     pub(crate) const NO_ACCOUNT: &str = "no_account";
     /// 409 on the device login when the account has 50 devices already.
     pub(crate) const TOO_MANY_DEVICES: &str = "too_many_devices";
+    /// 409 when a login name is already an account's: the page tells it from the other 409s of joining.
+    pub(crate) const LOGIN_TAKEN: &str = "login_taken";
     /// 409 when another request is receiving this upload right now.
     pub(crate) const UPLOAD_IN_USE: &str = "upload_in_use";
     /// 409 on a `PATCH` to an upload that is complete.

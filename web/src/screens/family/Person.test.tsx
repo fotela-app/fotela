@@ -273,12 +273,16 @@ describe("one person's page", () => {
     expect(await screen.findByText("There is nothing at this address.")).toBeTruthy();
     cleanup();
 
-    world({ accounts: [ME, ANNA()] }, {}, ME);
+    // Another administrator, so that only being one's own page locks what follows.
+    world({ accounts: [ME, ANNA(), OTHER_ADMIN] }, {}, ME);
     open("A1");
     expect(await screen.findByText("This is you.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remove…" })).toBeNull();
     expect((screen.getByRole("link", { name: /Settings → Account/ }) as HTMLAnchorElement).getAttribute("href")).toBe("/settings/account");
+    // Nor a role or an end of one's own: an administrator would take their own rights away.
+    expect((screen.getByLabelText("Role") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Account ends") as HTMLSelectElement).disabled).toBe(true);
   });
 
   it("shows what the person is to the viewer and changes it", async () => {

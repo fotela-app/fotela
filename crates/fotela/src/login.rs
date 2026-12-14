@@ -161,6 +161,7 @@ pub(crate) fn refusal(r: &Refusal) -> Failure {
     // Only where one status covers cases an app must tell apart; the rest take the status's own.
     let code = match r {
         Refusal::TooManyDevices => Some(code::TOO_MANY_DEVICES),
+        Refusal::LoginTaken => Some(code::LOGIN_TAKEN),
         // The same answer as a wrong password (`wrong_login`), on purpose.
         Refusal::NotVerified => Some(code::WRONG_LOGIN),
         _ => None,

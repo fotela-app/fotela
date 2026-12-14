@@ -374,6 +374,8 @@ fn a_taken_login_is_409_no_account_is_made_and_the_invitation_still_works() {
     let before = accounts_file(&cli);
     let reply = join(&server, &token, "anna", BEN);
     assert_eq!(reply.status, 409, "{}", text(&reply));
+    // Told apart from the other 409s of joining (no address free for the library, an account not usable).
+    assert_eq!(reply.json()["code"], "login_taken", "{}", text(&reply));
     assert_eq!(accounts_file(&cli), before);
     assert_eq!(read_invitation(&server, &anna, &id).json()["invitation"]["state"], "live");
     assert_eq!(join(&server, &token, "ben", BEN).status, 201);

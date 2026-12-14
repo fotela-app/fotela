@@ -5,7 +5,7 @@ import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, Field, inputClass } from "../../ui";
 import { QrCode } from "../../ui/QrCode";
 import { LinkBox, linkFor } from "./LinkBox";
-import { othersOf } from "./RelateForm";
+import { firstOther, othersOf, useHasAccount } from "./RelateForm";
 
 const DAY = 86_400_000;
 
@@ -39,7 +39,9 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
   const [end, setEnd] = useState<End>("never");
   const [date, setDate] = useState("");
   const [kind, setKind] = useState("");
-  const [of, setOf] = useState("me");
+  const hasAccount = useHasAccount();
+  const [picked, setOf] = useState<string | null>(null);
+  const of = picked ?? firstOther(hasAccount, othersOf(family.data));
   const [tomorrow] = useState(() => new Date(Date.now() + DAY).toISOString().slice(0, 10));
 
   const submit = async (event: FormEvent) => {
@@ -50,7 +52,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
     if (ticked.length > 0) body.groups = ticked;
     const ends = accountEnds(end, date);
     if (ends !== undefined) body.account_ends = ends;
-    if (kind !== "") {
+    if (kind !== "" && of !== "") {
       let target = of;
       if (of === "me") {
         let me = family.data?.me;
@@ -180,7 +182,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
               <option value="friend">{t("relate.friend")}</option>
             </select>
             <select aria-label={t("invite.ofWhom")} className={`${inputClass} w-auto`} value={of} onChange={(event) => setOf(event.target.value)}>
-              <option value="me">{t("relate.you")}</option>
+              {hasAccount ? <option value="me">{t("relate.you")}</option> : null}
               {othersOf(family.data).map((one) => (
                 <option key={one.member_id} value={one.member_id} translate="no">
                   {one.name}

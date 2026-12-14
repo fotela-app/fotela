@@ -43,6 +43,7 @@ function world(facts: Fact[] = [], routes: Record<string, Answer> = {}, members:
       const key = `${method} ${url}`;
       const answer = (): Answer => {
         if (key === "GET /api/v1/family") return { body: { me: "M1", members, relations: facts } };
+        if (key === "GET /api/v1/session") return { body: { setup: true, no_login: false, account: { account_id: "A1", login: "jun", name: "Jun", role: "administrator" } } };
         if (key === "POST /api/v1/family/relations") {
           // "me" is the viewer's member, as the server reads it.
           const [a, b] = [body.a, body.b].map((end: string) => (end === "me" ? "M1" : end));
@@ -142,11 +143,25 @@ describe("saying how people are related", () => {
     expect(done).not.toHaveBeenCalled();
   });
 
+  it("offers no 'You' and relates to another member when the session has no account", async () => {
+    const sent = world([], { "GET /api/v1/session": { body: { setup: true, no_login: true } }, "POST /api/v1/family/members": { status: 201, body: { member: member("M9", "Joe") } } });
+    const closed = vi.fn();
+    open(<MemberDialog onClose={closed} />);
+    await screen.findByRole("option", { name: "Maya" });
+    expect(screen.queryByRole("option", { name: "You" })).toBeNull();
+    type("Name", "Joe");
+    type("Joe is their", "friend");
+    save();
+    await waitFor(() => expect(closed).toHaveBeenCalled());
+    expect(relations(sent)).toEqual([{ kind: "friend", a: "M9", b: "M2" }]);
+  });
+
   it("adds someone without an account and relates them to the viewer", async () => {
     const sent = world([], { "POST /api/v1/family/members": { status: 201, body: { member: member("M9", "Grandpa Joe", { gender: "male" }) } }, "POST /api/v1/family/members/M9": { body: { member: member("M9", "Grandpa Joe", { memorial: true }) } } });
     const closed = vi.fn();
     open(<MemberDialog onClose={closed} />);
     expect(screen.getByRole("heading", { name: "Add someone" })).toBeTruthy();
+    await screen.findByRole("option", { name: "You" });
     type("Name", "Grandpa Joe");
     type("Gender", "male");
     fireEvent.click(screen.getByLabelText("In memory"));
@@ -165,6 +180,7 @@ describe("saying how people are related", () => {
     const closed = vi.fn();
     open(<MemberDialog member={MAYA as never} onClose={closed} />);
     expect(screen.getAllByRole("button", { name: "Save" })).toHaveLength(1);
+    await screen.findByRole("option", { name: "You" });
     const as = screen.getByLabelText("Maya is your") as HTMLSelectElement;
     await waitFor(() => expect(as.value).toBe("friend"));
     fireEvent.change(as, { target: { value: "sibling" } });

@@ -110,6 +110,7 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 | 409 | `conflict` | A conflict on a route outside the promise |
 | | `no_account` | The device login, when the server has no account yet |
 | | `too_many_devices` | The device login, when the account already has 50 devices |
+| | `login_taken` | A login name an account already has (making an account, joining with an invitation) |
 | | `upload_in_use` | Another request is receiving this upload right now; retry |
 | | `upload_offset` | A `PATCH` at another offset than the upload's; `Upload-Offset` says the right one |
 | | `upload_complete` | A `PATCH` to an upload that is complete |
