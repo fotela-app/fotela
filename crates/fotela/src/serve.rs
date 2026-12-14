@@ -1282,7 +1282,7 @@ fn refuse_elsewhere(app: &Arc<App>, request: &Request) -> Option<Failure> {
 /// Every route, what it needs, and what answers it. The router is built from
 /// this list and nothing else, so no route can be served without an entry.
 fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
-    use Needs::{Administrator, Nothing, Owner, Reader, Session, Shown, Writer};
+    use Needs::{Administrator, CollectLink, CollectUpload, Nothing, Owner, Reader, Session, Shown, Writer};
     use Where::{Album, Asset, Slug, Upload};
     let entry = |method, path, needs, handler| {
         (
@@ -1606,6 +1606,36 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             route.0.body = BodyKind::Empty;
             route
         },
+        // A guest of a collect link: no session, no token; the cookie that `POST /c/guest` sets.
+        entry("POST", "/c/guest", Nothing, post(crate::guest::enter)),
+        {
+            let mut route = entry("OPTIONS", "/c/uploads", CollectLink, options(upload::preflight));
+            route.0.body = BodyKind::Empty;
+            route
+        },
+        {
+            let mut route = entry("POST", "/c/uploads", CollectLink, post(upload::create_as_guest));
+            route.0.body = BodyKind::File;
+            route
+        },
+        {
+            let mut route = entry("GET", "/c/uploads/{id}", CollectUpload, get(upload::offset));
+            route.0.body = BodyKind::Empty;
+            route
+        },
+        {
+            let mut route = entry("PATCH", "/c/uploads/{id}", CollectUpload, patch(upload::append));
+            route.0.body = BodyKind::File;
+            route
+        },
+        {
+            let mut route = entry("DELETE", "/c/uploads/{id}", CollectUpload, delete(upload::cancel));
+            route.0.body = BodyKind::Empty;
+            route
+        },
+        entry("GET", "/c/mine", CollectLink, get(crate::guest::mine)),
+        entry("GET", "/c/album", CollectLink, get(crate::guest::album)),
+        entry("GET", "/c/t/{asset_id}/{edge}", CollectLink, get(crate::guest::thumbnail)),
     ]);
     table
 }
@@ -1715,6 +1745,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         instance.tuning().trash_retention_s,
     );
     let login = Login::new(instance.tuning()).map_err(std::io::Error::other)?;
+    let receiving = upload::Receiving::new(instance.tuning());
     let viewer = Viewer::beside(&instance).map_err(std::io::Error::other)?;
     let uploads = instance.upload_desk();
     let lease = instance.lease();
@@ -1781,7 +1812,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             backup,
             jobs,
             started,
-            receiving: upload::Receiving::new(),
+            receiving,
             routes: routes(),
             feed_view: fotela_core::feed_view(),
             trash_retention_s: trash_timing.2,
@@ -2145,7 +2176,7 @@ pub(crate) mod tests {
                     empty_trash: false,
                     recovery: Vec::new(),
                 },
-                receiving: upload::Receiving::new(),
+                receiving: upload::Receiving::new(&quick_env().tuning),
                 routes: routes(),
                 feed_view: String::from("test"),
                 trash_retention_s: 30 * 86_400,
@@ -2787,7 +2818,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 127 * 4 + 127 * 3);
+        assert_eq!(cases, 136 * 4 + 136 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2876,7 +2907,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (52, 2));
+        assert_eq!((changes, for_devices), (57, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3004,6 +3035,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 127);
+        assert_eq!(listed.len(), 136);
     }
 }

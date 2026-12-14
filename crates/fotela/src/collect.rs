@@ -18,7 +18,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::links::new_link_token;
-use fotela_core::{CollectRow, Error, GroupItem, MAX_BATCH, ThumbSize, Viewer};
+use fotela_core::{CollectRow, Error, GroupItem, MAX_BATCH, Viewer};
 use fotela_protocol::links::COLLECT;
 use fotela_protocol::{LinkId, Op, Timestamp};
 use std::sync::Arc;
@@ -303,10 +303,7 @@ pub(crate) async fn waiting(State(app): State<Arc<App>>, Path(album_id): Path<St
         let mut assets = Vec::with_capacity(waiting.len());
         for file in waiting {
             // What `/t/` will answer, so that the page's address for the picture is the right one.
-            let version = v
-                .thumbnail(&file.asset_id, ThumbSize::Tile)?
-                .map(|t| t.version)
-                .unwrap_or_default();
+            let version = Viewer::guest_version(&file).unwrap_or_default();
             assets.push(serde_json::json!({
                 "id": file.asset_id,
                 "version": version,

@@ -90,7 +90,6 @@ pub enum Needs {
     Administrator,
     /// A guest of a live collect link (the `fotela_guest` cookie), and no one else: what is
     /// under `/c/`. On every other route a guest is no one.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the guest routes are the first to use it"))]
     CollectLink,
     /// As `CollectLink`, on an upload (the `id` path parameter) that guest created.
     CollectUpload,
@@ -273,7 +272,6 @@ pub fn guest_id_of(secret: &str) -> String {
 }
 
 /// A new guest secret: 64 lower-case hexadecimal characters from the system's random source.
-#[cfg_attr(not(test), allow(dead_code, reason = "the guest routes are the first to use it"))]
 pub fn new_guest_secret() -> std::io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
@@ -281,7 +279,6 @@ pub fn new_guest_secret() -> std::io::Result<String> {
 }
 
 /// The cookie's value: `<link_id>.<secret>`.
-#[cfg_attr(not(test), allow(dead_code, reason = "the guest routes are the first to use it"))]
 pub fn guest_cookie_value(link_id: &str, secret: &str) -> String {
     format!("{link_id}.{secret}")
 }

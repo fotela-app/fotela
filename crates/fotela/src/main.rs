@@ -17,6 +17,7 @@ mod faces_cli;
 mod family;
 mod folder_dialog;
 mod folders;
+mod guest;
 mod interface;
 mod interim;
 mod invitations;

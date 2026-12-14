@@ -1164,25 +1164,36 @@ pub struct GuestAsset {
     pub guest_name: String,
     pub imported_at: String,
     pub waiting: bool,
+    /// The primary file's, for the thumbnail's version.
+    pub mime: String,
+    pub content_hash: String,
+    pub orientation: Option<u32>,
+}
+
+fn guest_asset(r: &rusqlite::Row<'_>) -> rusqlite::Result<GuestAsset> {
+    Ok(GuestAsset {
+        asset_id: r.get(0)?,
+        guest_name: r.get(1)?,
+        imported_at: r.get(2)?,
+        waiting: r.get(3)?,
+        mime: r.get(4)?,
+        content_hash: r.get(5)?,
+        orientation: small(r, 6)?,
+    })
 }
 
 /// The files of the album's collect links that wait for a writer, not in the trash, oldest first.
 pub fn waiting_in_album(conn: &Connection, lib: &LibraryId, album_id: &str) -> Result<Vec<GuestAsset>> {
     Ok(conn
         .prepare_cached(
-            "SELECT a.asset_id, a.guest_name, a.imported_at, a.waiting FROM asset a
+            "SELECT a.asset_id, a.guest_name, a.imported_at, a.waiting, b.mime, b.content_hash, a.orientation
+             FROM asset a
              JOIN album_collect c ON c.link_id = a.guest_link
+             JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?3
              WHERE a.library_id = ?1 AND c.album_id = ?2 AND a.waiting = 1 AND a.trashed_at IS NULL
              ORDER BY a.imported_at, a.asset_id",
         )?
-        .query_map(params![lib.as_str(), album_id], |r| {
-            Ok(GuestAsset {
-                asset_id: r.get(0)?,
-                guest_name: r.get(1)?,
-                imported_at: r.get(2)?,
-                waiting: r.get(3)?,
-            })
-        })?
+        .query_map(params![lib.as_str(), album_id, role::PRIMARY], guest_asset)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
@@ -1190,18 +1201,12 @@ pub fn waiting_in_album(conn: &Connection, lib: &LibraryId, album_id: &str) -> R
 pub fn guest_assets(conn: &Connection, link_id: &str, guest_id: &str) -> Result<Vec<GuestAsset>> {
     Ok(conn
         .prepare_cached(
-            "SELECT asset_id, guest_name, imported_at, waiting FROM asset
-             WHERE guest_link = ?1 AND guest_id = ?2 AND trashed_at IS NULL
-             ORDER BY imported_at, asset_id",
+            "SELECT a.asset_id, a.guest_name, a.imported_at, a.waiting, b.mime, b.content_hash, a.orientation
+             FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?3
+             WHERE a.guest_link = ?1 AND a.guest_id = ?2 AND a.trashed_at IS NULL
+             ORDER BY a.imported_at, a.asset_id",
         )?
-        .query_map([link_id, guest_id], |r| {
-            Ok(GuestAsset {
-                asset_id: r.get(0)?,
-                guest_name: r.get(1)?,
-                imported_at: r.get(2)?,
-                waiting: r.get(3)?,
-            })
-        })?
+        .query_map(params![link_id, guest_id, role::PRIMARY], guest_asset)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 

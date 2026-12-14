@@ -403,7 +403,9 @@ fn walk(cli: &Cli, server: &Server, people: &People) -> Vec<Seen> {
                 "reader or shown",
                 "writer",
                 "owner",
-                "administrator"
+                "administrator",
+                "guest",
+                "guest's upload"
             ]
             .contains(&needs),
             "{method} {pattern} needs {needs:?}: a new kind of route must be added to this test on purpose"
@@ -475,6 +477,8 @@ fn follows_the_table(seen: &[Seen], no_login: bool) {
             ("writer", "eve" | "dan") if s.route.starts_with("POST /api/v1/albums/{album_id}/collect/{link_id}") => status == 404,
             ("writer", "ben" | "gus") if s.route.starts_with("POST /api/v1/albums/{album_id}/collect/{link_id}") => status == 403,
             ("writer", _) if s.route.starts_with("POST /api/v1/albums/{album_id}/collect/{link_id}") => status == 404,
+            // A guest's routes are for a guest of a live link alone: every account, a session or not, is none.
+            ("guest" | "guest's upload", _) => status == 401,
             // No one has an upload here: an upload is found only for the account that made it.
             (_, _) if s.route.ends_with("/api/v1/uploads/{id}") => status == 404,
             ("session", _) => open,
@@ -1711,6 +1715,15 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /api/v1/albums/{album_id}/assets reader or shown from page body empty",
         "GET /api/v1/albums/{album_id}/archive reader or shown from page body empty",
         "GET /api/v1/libraries/{slug}/changes reader from page body empty",
+        "POST /c/guest nothing from page body json",
+        "OPTIONS /c/uploads guest from page body empty",
+        "POST /c/uploads guest from page body file",
+        "GET /c/uploads/{id} guest's upload from page body empty",
+        "PATCH /c/uploads/{id} guest's upload from page body file",
+        "DELETE /c/uploads/{id} guest's upload from page body empty",
+        "GET /c/mine guest from page body empty",
+        "GET /c/album guest from page body empty",
+        "GET /c/t/{asset_id}/{edge} guest from page body empty",
     ];
     expected.sort();
     assert_eq!(listed, expected);

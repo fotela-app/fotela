@@ -851,6 +851,12 @@ impl Viewer {
         Ok(Some(index::waiting_in_album(index.conn(), &lib, album_id)?))
     }
 
+    /// The version `/t/` answers for a guest's file, as a list gives it; `None` when no thumbnail
+    /// can be made of it. Read from the index: nothing is decoded.
+    pub fn guest_version(asset: &index::GuestAsset) -> Option<String> {
+        fotela_media::can_thumbnail(&asset.mime).then(|| version_of(&asset.content_hash, asset.orientation))
+    }
+
     /// What one guest added through one link, not in the trash, oldest first.
     pub fn guest_assets(&self, link_id: &str, guest_id: &str) -> Result<Vec<index::GuestAsset>> {
         let index = self.index.lock().unwrap();

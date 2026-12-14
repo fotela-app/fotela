@@ -2,7 +2,7 @@
 title: The app contract
 status: current
 last_reviewed: 2026-12-14
-applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/admin.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
+applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/admin.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/guest.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 
 # The app contract
@@ -422,7 +422,7 @@ the administrator never knows either.
 
 | Route | Needs | Body | Answer |
 |---|---|---|---|
-| `POST /api/v1/invitations` | administrator | `{"name", "role", "grants"?: [{"library", "level"}], "groups"?: [group_id, ...], "own_library"?, "ends"?, "account_ends"?}` | 201 `{"invitation": invitation, "token"}` |
+| `POST /api/v1/invitations` | administrator | `{"name", "role", "grants"?: [{"library", "level"}], "groups"?: [group_id, ...], "own_library"?, "ends"?, "account_ends"?, "relation"?: {"kind", "of"}}` | 201 `{"invitation": invitation, "token"}` |
 | `GET /api/v1/invitations` | administrator | | `{"invitations": [invitation, ...]}`, newest first, no token |
 | `GET /api/v1/invitations/{link_id}` | administrator | | `{"invitation": invitation, "token"?}`, the token only while the invitation is live |
 | `POST /api/v1/invitations/{link_id}/remove` | administrator | `{}` | 200 `{"invitation": invitation}`, taken back |
@@ -464,6 +464,44 @@ Whoever holds a link uses it from the page, without a session (`POST /api/join/l
 body). A link that was used, has ended, was taken back or never existed is answered 404, `this
 link does not work`, the same for all four; wrong links from one address are slowed as wrong
 passwords are (429).
+
+## Guests
+
+A person who holds a writer's collect link of an album is a guest. They have no account, no
+session and no device token; none of those is looked at on these routes, and the link is no
+credential anywhere else. Nothing here is under `/api/v1`, and no token is ever in an address.
+Every answer is `Cache-Control: no-store`; thumbnails are `private, no-store`.
+
+| Route | Needs | Body | Answer |
+|---|---|---|---|
+| `POST /c/guest` | the link's token, in the header `X-Fotela-Link` | `{"name"}` | 200 `{"album", "guests_see", "name"}` and a cookie |
+| `OPTIONS /c/uploads` | a guest | none | 200, `Upload-Limit` |
+| `POST /c/uploads` | a guest | the file | as an account's upload, in the guest's terms below |
+| `HEAD /c/uploads/{id}`, `PATCH /c/uploads/{id}`, `DELETE /c/uploads/{id}` | the guest who began that upload | as for an account's upload | as there |
+| `GET /c/mine` | a guest | none | `[{"id", "version"?, "waiting"}]`, this guest's files through this link, not in the trash, oldest first |
+| `GET /c/album` | a guest of a link whose `guests_see` is true | none | `[{"id", "version"}]`, the album's files that are not waiting and not in the trash; 404 when the link does not let guests see |
+| `GET /c/t/{asset_id}/{edge}` | a guest | none | a JPEG thumbnail (`edge` 256 or 1440) of one of their own files, or with `guests_see` of one of the album's; 404 for any other |
+
+- `POST /c/guest` checks the link and sets the cookie `fotela_guest` (`HttpOnly`, `SameSite=Strict`,
+  `Path=/c`, 30 days, `Secure` from an https page): the link's id and a secret the server made,
+  whose hash is the guest's id. The server keeps nothing about a guest. `name` is 1 to 64
+  characters with no control character (400): it is written to the journal for good. Asking again
+  makes a new guest. A link that does not exist is 404; one switched off is 403 with code
+  `link_off`; one past its end is 403 with code `link_ended`. Each of the three counts against the
+  asking address as a wrong password does (429 after several).
+- Every other route here answers 401 without the cookie, and the same 404, `link_off` and
+  `link_ended` answers while the link is not live, an upload in progress included.
+- An upload carries the guest's name in the header `Fotela-Guest-Name` (percent-encoded UTF-8,
+  the same rule as `name`) with `Fotela-Name`. Before any byte is stored it is refused when: the
+  file name does not end in an extension of a type the server takes (415); the link has taken
+  all the files or bytes it may (403) or the disk is below its floor for guests (507); the
+  address already has 4 uploads being received (429, `Retry-After`) or has begun 120 in the last
+  hour (429). `Location` is `/c/uploads/{id}`. The final answer never names an asset. A file the
+  library already has is not stored again and is never taken out of the trash by a guest:
+  `duplicate`, or `already_there` when the link reviews files; a link that has stopped working
+  meanwhile gives 403 with its code and the bytes are removed.
+- A file that a link which reviews takes waits (`"waiting": true` in `/c/mine`) until a writer
+  lets it in, and no other read of the library shows it.
 
 ## Changing things
 

@@ -10,20 +10,23 @@
 //! Handlers write only through the [`Desk`](fotela_core::upload::Desk)
 //! (bytes and state in staging) and the writer (`complete_upload`).
 
-use crate::auth::Identity;
+use crate::auth::{Guest, Identity};
 use crate::interim::Peer;
-use crate::serve::{App, Failure, Message, Path, code, fail_stop};
+use crate::login::{client_addr, too_many};
+use crate::serve::{App, Failure, Message, Path, blocking, code, fail_stop};
 use axum::Extension;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use fotela_core::Error;
-use fotela_core::upload::{SweepReport, UploadId, UploadOutcome, UploadState, UploadWrite};
+use fotela_core::upload::{GuestMark, GuestRefusal, SweepReport, UploadId, UploadOutcome, UploadState, UploadWrite};
+use fotela_core::{Error, Tuning};
+use fotela_protocol::journal::valid_guest_name;
 use fotela_protocol::{ContentHash, LibraryId, Op};
 use futures_util::StreamExt;
 use futures_util::future::{Either, select};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 
@@ -35,11 +38,87 @@ const FLUSH_EVERY: u64 = 16 << 20;
 const AT_ONCE: usize = 8;
 /// The most one blocking write takes.
 const PIECE: usize = 1 << 20;
+/// What a file's name must end in for a guest's upload to be taken: the types the importer
+/// knows (`fotela_media::sniff`, which decides by content) under the extensions they go by.
+const GUEST_EXTENSIONS: [&str; 20] = [
+    "jpg", "jpeg", "jpe", "png", "gif", "webp", "heic", "heif", "hif", "avif", "dng", "mp4", "mov", "m4v", "mkv", "webm", "avi",
+    "3gp", "3g2", "mts",
+];
+/// How long the files an address made count against its hour.
+const HOUR_MS: i64 = 3_600_000;
+/// What a guest is told to wait when the address has too many uploads open.
+const OPEN_RETRY_MS: u64 = 5_000;
+/// The header that carries a guest's name, percent-encoded as `Fotela-Name` is.
+const GUEST_NAME: &str = "fotela-guest-name";
 
 /// The uploads being received now, and the places left.
 pub(crate) struct Receiving {
     places: Arc<Semaphore>,
     active: Mutex<HashMap<UploadId, Stopper>>,
+    /// What each address of a guest has open now and made in the last hour; an address with
+    /// neither is not kept.
+    addresses: Mutex<HashMap<IpAddr, Address>>,
+    /// The guest limits, as the instance was tuned.
+    tuning: Tuning,
+}
+
+#[derive(Default)]
+struct Address {
+    open: u64,
+    /// When each upload it began in the last hour was begun, oldest first.
+    made: VecDeque<i64>,
+}
+
+/// The place of one guest request at its address, kept until the task that receives its body
+/// has ended.
+struct AtOnce {
+    app: Arc<App>,
+    addr: IpAddr,
+}
+
+impl Drop for AtOnce {
+    fn drop(&mut self) {
+        let mut addresses = self.app.receiving.addresses.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(address) = addresses.get_mut(&self.addr) {
+            address.open = address.open.saturating_sub(1);
+        }
+        forget_idle(&mut addresses, now_ms());
+    }
+}
+
+/// Drop the addresses that have nothing open and made nothing in the last hour.
+fn forget_idle(addresses: &mut HashMap<IpAddr, Address>, now: i64) {
+    addresses.retain(|_, a| {
+        while a.made.front().is_some_and(|at| now - at >= HOUR_MS) {
+            a.made.pop_front();
+        }
+        a.open > 0 || !a.made.is_empty()
+    });
+}
+
+/// The most a guest's files an address may begin in an hour, and have open at once, as the
+/// request that would pass either is answered: how many milliseconds to wait.
+fn guest_place(app: &Arc<App>, addr: IpAddr, begins: bool) -> Result<AtOnce, u64> {
+    let (at_once, per_hour) = (
+        app.receiving.tuning.guest_uploads_at_once,
+        app.receiving.tuning.guest_files_per_hour,
+    );
+    let now = now_ms();
+    let mut addresses = app.receiving.addresses.lock().unwrap_or_else(|p| p.into_inner());
+    forget_idle(&mut addresses, now);
+    let address = addresses.entry(addr).or_default();
+    if address.open >= at_once {
+        return Err(OPEN_RETRY_MS);
+    }
+    if begins {
+        if address.made.len() as u64 >= per_hour {
+            let oldest = address.made.front().copied().unwrap_or(now);
+            return Err((HOUR_MS - (now - oldest)).max(1_000) as u64);
+        }
+        address.made.push_back(now);
+    }
+    address.open += 1;
+    Ok(AtOnce { app: app.clone(), addr })
 }
 
 /// What a later request uses to stop the task receiving an upload.
@@ -49,10 +128,12 @@ struct Stopper {
 }
 
 impl Receiving {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(tuning: &Tuning) -> Self {
         Receiving {
             places: Arc::new(Semaphore::new(AT_ONCE)),
             active: Mutex::new(HashMap::new()),
+            addresses: Mutex::new(HashMap::new()),
+            tuning: tuning.clone(),
         }
     }
 
@@ -154,6 +235,8 @@ struct Job {
     body: Body,
     content_length: u64,
     ends_file: bool,
+    /// A guest's place at its address, held until the body has been received.
+    at_once: Option<AtOnce>,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -218,6 +301,7 @@ async fn receive(job: Job) -> (Received, Claim) {
         body,
         content_length,
         ends_file,
+        at_once: _at_once,
     } = job;
     let start = state.offset;
     let mut writer = Some(writer);
@@ -380,6 +464,24 @@ fn file_name(headers: &HeaderMap) -> Result<String, Failure> {
     Ok(name)
 }
 
+/// Whether a file named `name` may be sent by a guest: it ends in an extension the importer's
+/// types go by.
+pub(crate) fn guest_may_send(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && GUEST_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+/// The name a guest gives with a file: `Fotela-Guest-Name`, percent-encoded UTF-8, which stays in
+/// the journal for good, so it is the journal's own rule (1 to 64 characters, none a control).
+pub(crate) fn guest_name(headers: &HeaderMap) -> Result<String, Failure> {
+    let raw = text(headers, GUEST_NAME)?.ok_or_else(|| bad("Fotela-Guest-Name is missing"))?;
+    let name = percent_decode(raw).ok_or_else(|| bad("Fotela-Guest-Name is not percent-encoded UTF-8"))?;
+    if !valid_guest_name(&name) {
+        return Err(bad("Fotela-Guest-Name must be 1 to 64 characters with no control character"));
+    }
+    Ok(name)
+}
+
 /// The group key and the number of parts.
 fn group(headers: &HeaderMap) -> Result<(Option<String>, u8), Failure> {
     let key = text(headers, "fotela-group")?;
@@ -439,15 +541,19 @@ fn number(headers: &HeaderMap, name: &str) -> Result<Option<u64>, Failure> {
     }
 }
 
-/// `scheme://host[:port]/api/v1/uploads/<id>`, with the origin this server
-/// takes changes from whose host is the request's `Host`.
-fn upload_url(app: &App, headers: &HeaderMap, id: &UploadId) -> String {
+/// `scheme://host[:port]/api/v1/uploads/<id>` (a guest's: `/c/uploads/<id>`), with the origin
+/// this server takes changes from whose host is the request's `Host`.
+fn upload_url(app: &App, headers: &HeaderMap, id: &UploadId, guest: bool) -> String {
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     let base = (app.reach().origins.iter())
         .find(|o| o.split_once("://").is_some_and(|(_, h)| h.eq_ignore_ascii_case(host)))
         .cloned()
         .unwrap_or_else(|| format!("http://{host}"));
-    format!("{base}/api/v1/uploads/{id}")
+    if guest {
+        format!("{base}/c/uploads/{id}")
+    } else {
+        format!("{base}/api/v1/uploads/{id}")
+    }
 }
 
 fn slug_of(app: &App, lib: &LibraryId) -> String {
@@ -459,9 +565,11 @@ fn slug_of(app: &App, lib: &LibraryId) -> String {
         .unwrap_or_else(|| lib.as_str().to_owned())
 }
 
-fn who(identity: &Option<Extension<Identity>>) -> Option<String> {
-    match identity {
-        Some(Extension(Identity::Account(a))) => Some(a.account_id.as_str().to_owned()),
+fn who(identity: &Option<Extension<Identity>>, guest: &Option<Extension<Guest>>) -> Option<String> {
+    match (identity, guest) {
+        (Some(Extension(Identity::Account(a))), _) => Some(a.account_id.as_str().to_owned()),
+        // The link, never what a guest holds.
+        (_, Some(Extension(g))) => Some(format!("link:{}", g.link_id)),
         _ => None,
     }
 }
@@ -559,6 +667,7 @@ async fn finish(app: &Arc<App>, lib: &LibraryId, id: &UploadId, sent: Sent, rece
         return respond(abandoned());
     };
     let offset = state.offset;
+    let guest = state.guest.is_some();
     match ended {
         Ended::Failed(e) => {
             eprintln!("upload {id} {slug}: cannot be written: {e}");
@@ -662,7 +771,8 @@ async fn finish(app: &Arc<App>, lib: &LibraryId, id: &UploadId, sent: Sent, rece
                 status,
                 header,
                 outcome: name,
-                asset,
+                // A guest is never told an asset's id.
+                asset: if guest { None } else { asset },
                 location: Some(location),
                 offset: Some(offset),
                 refused,
@@ -690,7 +800,22 @@ pub(crate) async fn create(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    match create_inner(&app, peer, slug, identity, headers, body).await {
+    match create_inner(&app, peer, slug, identity, None, headers, body).await {
+        Ok(response) => response,
+        Err(failure) => respond(failure),
+    }
+}
+
+/// `POST /c/uploads`: the same, for a guest of a collect link, into the link's library.
+pub(crate) async fn create_as_guest(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    Extension(guest): Extension<Guest>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let slug = slug_of(&app, &guest.library_id);
+    match create_inner(&app, peer, slug, None, Some(Extension(guest)), headers, body).await {
         Ok(response) => response,
         Err(failure) => respond(failure),
     }
@@ -737,6 +862,7 @@ async fn create_inner(
     peer: Peer,
     slug: String,
     identity: Option<Extension<Identity>>,
+    guest: Option<Extension<Guest>>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, Failure> {
@@ -747,6 +873,23 @@ async fn create_inner(
         Err(e) => return Err(e.into()),
     };
     let name = file_name(&headers)?;
+    // A guest's file is checked in full before any byte is stored.
+    let mark = match &guest {
+        None => None,
+        Some(Extension(g)) => {
+            if !guest_may_send(&name) {
+                return Err(Failure(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "this link takes photos and videos".into(),
+                ));
+            }
+            Some(GuestMark {
+                link_id: g.link_id.clone(),
+                guest_id: g.guest_id.clone(),
+                name: guest_name(&headers)?,
+            })
+        }
+    };
     let stated_hash = match text(&headers, "fotela-content-hash")? {
         None => None,
         Some(raw) => Some(ContentHash::parse(raw).map_err(|_| bad("Fotela-Content-Hash is not a content hash"))?),
@@ -773,10 +916,35 @@ async fn create_inner(
             "the server has not room for this file".into(),
         ));
     }
-    let who = who(&identity);
+    let who = who(&identity, &guest);
+    let mut at_once = None;
+    if let Some(Extension(g)) = &guest {
+        let (desk, tuning, lib, link) = (
+            app.uploads(),
+            app.receiving.tuning.clone(),
+            doc.library_id.clone(),
+            g.link_id.clone(),
+        );
+        let size = Some(whole.unwrap_or(length));
+        match blocking(app, move |v| v.guest_room(&desk, &tuning, &lib, &link, size)).await? {
+            Ok(()) => {}
+            Err(GuestRefusal::LowSpace) => {
+                return Err(Failure(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    GuestRefusal::LowSpace.to_string().into(),
+                ));
+            }
+            Err(refusal) => return Err(Failure(StatusCode::FORBIDDEN, refusal.to_string().into())),
+        }
+        match guest_place(app, client_addr(app, peer.addr, &headers), true) {
+            Ok(place) => at_once = Some(place),
+            Err(wait_ms) => return Ok(too_many(wait_ms)),
+        }
+    }
 
-    // A file the library already has: take what is sent, keep none of it.
-    if let Some(hash) = stated_hash.clone() {
+    // A file the library already has: take what is sent, keep none of it. A guest's goes the whole
+    // way, so that the library decides (it restores nothing from the trash and names nothing).
+    if let (Some(hash), None) = (stated_hash.clone(), &guest) {
         let viewer = app.clone();
         let slug_for = slug.clone();
         let known = tokio::task::spawn_blocking(move || viewer.viewer.asset_with(&slug_for, &hash))
@@ -815,7 +983,10 @@ async fn create_inner(
     let claim = claim(app, &id).await?;
     let now = now_ms();
     let state = UploadState {
-        owner: who.clone(),
+        owner: match &guest {
+            Some(Extension(g)) => Some(g.owner()),
+            None => who.clone(),
+        },
         name,
         length: whole,
         stated_hash,
@@ -826,7 +997,7 @@ async fn create_inner(
         offset: 0,
         complete: false,
         hash: None,
-        guest: None,
+        guest: mark,
     };
     let desk = app.uploads();
     let lib = doc.library_id.clone();
@@ -844,7 +1015,7 @@ async fn create_inner(
     .await
     .map_err(|_| abandoned())??;
 
-    let url = upload_url(app, &headers, &id);
+    let url = upload_url(app, &headers, &id, guest.is_some());
     let mut interim: Vec<(&str, &str)> = vec![("Location", &url)];
     let version = text(&headers, "upload-draft-interop-version").ok().flatten();
     if let Some(version) = version {
@@ -871,6 +1042,7 @@ async fn create_inner(
         body,
         content_length: length,
         ends_file: ends,
+        at_once,
     })
     .await;
     Ok(finish(
@@ -927,12 +1099,14 @@ pub(crate) async fn offset(State(app): State<Arc<App>>, Path(id): Path<String>) 
 /// `PATCH /api/v1/uploads/{id}`
 pub(crate) async fn append(
     State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     Path(id): Path<String>,
     identity: Option<Extension<Identity>>,
+    guest: Option<Extension<Guest>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    match append_inner(&app, &id, identity, headers, body).await {
+    match append_inner(&app, peer, &id, identity, guest, headers, body).await {
         Ok(response) => response,
         Err(failure) => respond(failure),
     }
@@ -940,8 +1114,10 @@ pub(crate) async fn append(
 
 async fn append_inner(
     app: &Arc<App>,
+    peer: Peer,
     id: &str,
     identity: Option<Extension<Identity>>,
+    guest: Option<Extension<Guest>>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, Failure> {
@@ -957,6 +1133,13 @@ async fn append_inner(
         ));
     }
     let ends = ends_file(&headers)?;
+    let at_once = match &guest {
+        None => None,
+        Some(_) => match guest_place(app, client_addr(app, peer.addr, &headers), false) {
+            Ok(place) => Some(place),
+            Err(wait_ms) => return Ok(too_many(wait_ms)),
+        },
+    };
     let claim = claim(app, &id).await?;
     let (lib, state) = find(app, &id).await?;
     if state.complete {
@@ -999,8 +1182,8 @@ async fn append_inner(
     let writer = tokio::task::spawn_blocking(move || desk.open_append(&open_lib, &open_id, start))
         .await
         .map_err(|_| abandoned())??;
-    let url = upload_url(app, &headers, &id);
-    let who = who(&identity);
+    let url = upload_url(app, &headers, &id, guest.is_some());
+    let who = who(&identity, &guest);
     let received = run_job(Job {
         claim,
         lib: lib.clone(),
@@ -1009,6 +1192,7 @@ async fn append_inner(
         body,
         content_length: length,
         ends_file: ends,
+        at_once,
     })
     .await;
     Ok(finish(
@@ -1133,6 +1317,27 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("fotela-name", HeaderValue::from_str(raw).unwrap());
         file_name(&headers)
+    }
+
+    #[test]
+    fn a_guest_sends_only_the_types_the_importer_knows_and_names_themselves_by_the_journals_rule() {
+        for name in ["IMG_0001.HEIC", "a.b.jpeg", "clip.MOV", "x.dng"] {
+            assert!(guest_may_send(name), "{name}");
+        }
+        for name in ["notes.txt", "a.exe", "jpg", ".jpg", "photo.", "photo.jpg.html", ""] {
+            assert!(!guest_may_send(name), "{name:?}");
+        }
+        let with = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(GUEST_NAME, HeaderValue::from_str(value).unwrap());
+            guest_name(&headers).ok()
+        };
+        assert_eq!(with("Aunt%20May").as_deref(), Some("Aunt May"));
+        assert_eq!(with("Zo%C3%AB").as_deref(), Some("Zo\u{eb}"));
+        for refused in ["", "%20%20", "a%0Ab", "a%00b", "%FF", "x".repeat(65).as_str()] {
+            assert_eq!(with(refused), None, "{refused:?}");
+        }
+        assert!(guest_name(&HeaderMap::new()).is_err());
     }
 
     #[test]
