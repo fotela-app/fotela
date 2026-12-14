@@ -543,10 +543,15 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
                 out.skipped_refs += 1;
                 return Ok(());
             }
+            // Named again after it left: shown again, and from now, so that it is new to it.
+            let had_left = conn
+                .prepare_cached("DELETE FROM album_left WHERE album_id = ?1 AND account_id = ?2")?
+                .execute(params![album_id, account_id])?
+                > 0;
+            if had_left {
+                revoke(conn, album_id, ACCOUNT, account_id)?;
+            }
             grant(conn, album_id, ACCOUNT, account_id, level, record)?;
-            // Named again: whatever it left, it is shown again.
-            conn.prepare_cached("DELETE FROM album_left WHERE album_id = ?1 AND account_id = ?2")?
-                .execute(params![album_id, account_id])?;
             changed(conn, lib, album_id, record)?;
             stamp(conn, lib, ChangeKind::Album, album_id)?;
         }
@@ -1119,6 +1124,12 @@ mod tests {
         );
         grant(&mut j, "A", EVE);
         assert!(album_shown_to(c, "A", EVE, &[]).unwrap());
+        let since = shown_albums_to(c, EVE, &[]).unwrap()[0].2.clone();
+        assert_eq!(
+            since,
+            Some(Timestamp::from_unix_seconds(1_800_000_000 + j.seq as i64).to_string()),
+            "invited back, it is new from the grant that named it again"
+        );
     }
 
     #[test]
