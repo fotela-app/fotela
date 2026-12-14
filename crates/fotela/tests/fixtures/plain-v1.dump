@@ -48,10 +48,11 @@
 # asset_tag (1)
 ["01M8GGZ49XFHD6ANRABGW1P7RP","海边","海边",2]
 # album (1)
-["A1","01M8GGZ49FJEEGWP4W55Y2XD2D","Holiday",0,"2026-11-28T07:29:58Z","user:local"]
+["A1","01M8GGZ49FJEEGWP4W55Y2XD2D","Holiday",0,null,"2026-11-28T07:29:58Z","user:local"]
 # album_asset (1)
 ["A1","01M8GGZ49XFHD6ANRABGW1P7RP"]
 # album_grant (0)
+# album_left (0)
 # person (0)
 # person_alias (0)
 # face_decision (0)
