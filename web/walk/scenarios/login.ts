@@ -279,8 +279,8 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             page.expectClean([
               ...designed,
               ...LOGGED_OUT,
-              { path: /^\/api\/accounts$/, status: 401 },
-              { path: /^\/api\/accounts$/, status: 403 },
+              { path: /^\/api\/v1\/accounts$/, status: 401 },
+              { path: /^\/api\/v1\/accounts$/, status: 403 },
             ]);
           } finally {
             await server.stop();
