@@ -187,6 +187,34 @@ fn a_members_name_follows_its_account_and_the_member_stays_when_the_account_is_r
     drop(cli);
 }
 
+#[test]
+fn a_member_with_an_account_names_its_account_and_one_without_does_not() {
+    let (_cli, server, anna, ben, _cleo, _dan) = four();
+    let kit = new_member(&server, &ben, json!({ "name": "Kit" }));
+    assert_eq!(fact(&server, &ben, "parent", "me", &kit, false).status, 200);
+    let me = read_family(&server, &ben)["me"].as_str().unwrap().to_owned();
+    let listed = server.request("/api/v1/accounts", &with(&anna)).json();
+    let ben_id = listed["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["login"] == "ben")
+        .unwrap()["account_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let family = read_family(&server, &anna);
+    assert_eq!(member_in(&family, &me)["account_id"], ben_id.as_str());
+    assert!(member_in(&family, &kit).get("account_id").is_none());
+
+    let removed = server.post(&format!("/api/v1/accounts/{ben_id}/remove"), "{}", &with(&anna));
+    assert_eq!(removed.status, 200, "{}", text(&removed));
+    let family = read_family(&server, &anna);
+    assert!(member_in(&family, &me).get("account_id").is_none());
+    assert!(member_in(&family, &kit).get("account_id").is_none());
+}
+
 // ---- A relation is said once and holds for everyone ------------------------------------------
 
 #[test]

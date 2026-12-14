@@ -273,6 +273,9 @@ pub struct MemberView {
     pub member_id: MemberId,
     pub name: String,
     pub has_account: bool,
+    /// The account the member is, while that account exists and is not removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<AccountId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gender: Option<String>,
     pub memorial: bool,
@@ -301,6 +304,7 @@ pub fn member_views(
                 member_id: m.member_id.clone(),
                 name: account.map_or_else(|| m.name.clone(), |a| a.name.clone()),
                 has_account: account.is_some_and(|a| !a.removed),
+                account_id: account.filter(|a| !a.removed).map(|a| a.account_id.clone()),
                 gender: m.gender.clone(),
                 memorial: m.memorial,
                 relation: viewer.and_then(|v| relation_to(doc, v, &m.member_id)),

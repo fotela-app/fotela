@@ -1465,6 +1465,13 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Administrator,
             post(invitations::reset_create),
         ),
+        entry("GET", "/api/v1/accounts/{account_id}/devices", Administrator, get(devices::list_of)),
+        entry(
+            "POST",
+            "/api/v1/accounts/{account_id}/devices/{device_id}/remove",
+            Administrator,
+            post(devices::revoke_of),
+        ),
         entry("GET", "/api/v1/invitations", Administrator, get(invitations::list)),
         entry("POST", "/api/v1/invitations", Administrator, post(invitations::create)),
         entry("GET", "/api/v1/invitations/{link_id}", Administrator, get(invitations::read)),

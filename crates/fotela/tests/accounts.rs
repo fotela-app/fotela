@@ -1701,6 +1701,8 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/v1/accounts/{account_id} administrator from page body json",
         "POST /api/v1/accounts/{account_id}/remove administrator from page body json",
         "POST /api/v1/accounts/{account_id}/reset administrator from page body json",
+        "GET /api/v1/accounts/{account_id}/devices administrator from page body empty",
+        "POST /api/v1/accounts/{account_id}/devices/{device_id}/remove administrator from page body json",
         "GET /api/v1/invitations administrator from page body empty",
         "POST /api/v1/invitations administrator from page body json",
         "GET /api/v1/invitations/{link_id} administrator from page body empty",
