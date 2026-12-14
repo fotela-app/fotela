@@ -65,7 +65,9 @@ pub(crate) async fn libraries(
             "uploads": takes_uploads && level >= Level::Writer,
             "dated": summary.dated,
             "undated": summary.undated,
-            "trashed": summary.trashed,
+            // The count of the trash this account is shown: a writer's lists guests' files
+            // left out, a reader's does not.
+            "trashed": if level >= Level::Writer { summary.trashed_with_waiting } else { summary.trashed },
         }));
     }
     Ok((

@@ -234,7 +234,7 @@ How: [uploads](../architecture/uploads.md).
 
 | Route | Needs | Answer |
 |---|---|---|
-| `GET /api/v1/libraries` | session | `{"libraries": [{"library_id", "slug", "name", "level", "uploads", "dated", "undated", "trashed"}]}`. `level` is `reader`, `writer` or `owner`. `uploads` says whether the library takes uploads (an external library never does) |
+| `GET /api/v1/libraries` | session | `{"libraries": [{"library_id", "slug", "name", "level", "uploads", "dated", "undated", "trashed"}]}`. `level` is `reader`, `writer` or `owner`. `uploads` says whether the library takes uploads (an external library never does). `trashed` counts what this account's trash lists: for a writer or owner, guests' files left out included; for a reader, not |
 | `GET /api/v1/libraries/{slug}/timeline?undated=1&after=&limit=` | reader | A page of items, newest first. Dated and undated assets are two separate timelines |
 | `GET /api/v1/libraries/{slug}/months` | reader | `{"months": [{"month": "YYYY-MM", "count"}]}`, newest first; the counts add up to `dated` |
 | `GET /api/v1/libraries/{slug}/months/{month}?after=&limit=` | reader | A page of one month, `{month}` written `YYYY-MM`. A bad month is 400; an empty month is an empty page |

@@ -618,6 +618,46 @@ fn a_reviewing_links_file_waits_is_let_in_or_left_out_and_waits_again_when_resto
     assert_eq!(w.waiting_ids(), vec![two]);
 }
 
+#[test]
+fn the_trash_count_a_writer_is_shown_counts_a_guests_file_left_out_and_a_readers_does_not() {
+    let w = world(true, "", json!({}));
+    let cookie = w.guest("Visitor");
+    let sent = w.upload(&cookie, "left.jpg", "Visitor", &photo("left out"), &[]);
+    assert_eq!(sent.status, 201, "{}", text(&sent));
+    let list = format!("/api/v1/albums/{ALBUM}/waiting");
+    let waiting = w.writer("GET", &list, Value::Null).json();
+    let id = waiting["assets"][0]["id"].as_str().unwrap().to_owned();
+    let trashed = |who: &str| -> u64 {
+        let reply = w.as_cookie(who, "GET", "/api/v1/libraries", "");
+        assert_eq!(reply.status, 200, "{}", text(&reply));
+        let libraries = reply.json()["libraries"].as_array().unwrap().clone();
+        let family = libraries.iter().find(|l| l["slug"] == "family").unwrap();
+        family["trashed"].as_u64().unwrap()
+    };
+    assert_eq!((trashed(&w.cleo), trashed(&w.ben)), (0, 0));
+
+    let left = w.writer("POST", &format!("{list}/leave-out"), json!({ "assets": [id] }));
+    assert_eq!(left.status, 200, "{}", text(&left));
+    // The writer's count is what the writer's trash lists.
+    assert_eq!(trashed(&w.cleo), 1);
+    assert_eq!(w.trash_ids(), vec![id.clone()]);
+    // A reader is never shown a guest's file left out.
+    assert_eq!(trashed(&w.ben), 0);
+    let readers = w.as_cookie(&w.ben, "GET", "/api/v1/libraries/family/trash", "");
+    assert_eq!(readers.status, 200, "{}", text(&readers));
+    assert!(readers.json()["items"].as_array().unwrap().is_empty());
+
+    // A file of the library put in the trash counts for both.
+    let own = w
+        .writer("GET", "/api/v1/libraries/family/timeline?limit=1", Value::Null)
+        .json()["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ops("asset.trash", json!({ "assets": [own] }));
+    assert_eq!((trashed(&w.cleo), trashed(&w.ben)), (2, 1));
+}
+
 /// Every read route of the library, with what to ask of each.
 const READS: &[&str] = &[
     "/api/v1/libraries",
