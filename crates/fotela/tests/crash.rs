@@ -1292,73 +1292,173 @@ fn every_failpoint_of_a_guests_upload_is_one_these_tests_kill_at() {
     assert_eq!(named, GUEST_POINTS);
 }
 
+/// A server with a reviewing link on the album `walk`, a guest named Rose let in through it, and
+/// her cookie. `point` is the failpoint the server is started with, if any.
+fn reviewed_guest(cli: &Cli, point: Option<&str>) -> (Server, String) {
+    let failpoint = point.map(|p| [("FOTELA_FAILPOINT", std::ffi::OsStr::new(p))]);
+    let (server, _) = Server::start_plain(cli, failpoint.as_ref().map_or(&[][..], |f| &f[..]));
+    let op = serde_json::json!({ "op_id": "01JDXN00000000000000000901", "op": "album.create",
+                                 "args": { "album_id": "walk", "title": "Walk" } });
+    let created = server.change("POST", "/api/v1/libraries/family/ops", &op.to_string(), &[]);
+    assert_eq!(created.status, 200, "{}", String::from_utf8_lossy(&created.body));
+    // A new link reviews what guests send.
+    let made = server.change("POST", "/api/v1/albums/walk/collect", "{}", &[]);
+    assert_eq!(made.status, 201, "{}", String::from_utf8_lossy(&made.body));
+    let token = made.json()["token"].as_str().unwrap().to_owned();
+    let entered = server.change("POST", "/c/guest", r#"{"name": "Rose"}"#, &[("X-Fotela-Link", &token)]);
+    assert_eq!(entered.status, 200, "{}", String::from_utf8_lossy(&entered.body));
+    let cookie = entered
+        .header("set-cookie")
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_owned();
+    (server, cookie)
+}
+
+/// One of Rose's uploads, complete in one request; every head received.
+fn guest_sends(server: &Server, cookie: &str, name: &str, group: Option<&str>, body: &[u8]) -> Vec<String> {
+    let mut headers = vec![
+        ("Cookie", cookie.to_owned()),
+        ("Fotela-Name", name.to_owned()),
+        ("Fotela-Guest-Name", "Rose".into()),
+        ("Upload-Complete", "?1".into()),
+    ];
+    if let Some(group) = group {
+        headers.push(("Fotela-Group", group.to_owned()));
+        headers.push(("Fotela-Parts", "2".into()));
+    }
+    send_upload(server, "POST", "/c/uploads", &headers, body)
+}
+
+fn guest_upload_path(heads: &[String]) -> String {
+    let interim = heads.iter().find(|h| h.starts_with("HTTP/1.1 104")).expect("a 104");
+    let location = header_of(interim, "location").unwrap();
+    location[location.find("/c/uploads/").unwrap()..].to_owned()
+}
+
+/// What the restarted server says of the one file Rose sent: waiting in the album's list, in no
+/// other read. Gives its id.
+fn assert_waiting_and_seen_nowhere_else(server: &Server, cookie: &str, uploads: &[String], context: &str) -> String {
+    let ask = |path: &str| server.request(path, &[]);
+    let waiting = ask("/api/v1/albums/walk/waiting").json();
+    let waiting = waiting["assets"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{context}: {waiting:?}");
+    assert_eq!(waiting[0]["guest_name"], "Rose", "{context}");
+    let id = waiting[0]["id"].as_str().unwrap().to_owned();
+    let timeline = ask("/api/v1/libraries/family/timeline?limit=100").json();
+    assert_eq!(timeline["items"], serde_json::json!([]), "{context}: {timeline}");
+    let albums = ask("/api/v1/libraries/family/albums").json();
+    assert_eq!(albums["albums"][0]["album_id"], "walk", "{context}: {albums}");
+    assert_eq!(albums["albums"][0]["count"], 0, "{context}: in no album: {albums}");
+    assert_eq!(ask(&format!("/api/v1/assets/{id}")).status, 404, "{context}");
+    let changes = ask("/api/v1/libraries/family/changes").json();
+    let listed = changes["changes"].as_array().expect("a list of changes");
+    assert!(
+        listed.iter().all(|c| c["id"] != id.as_str()),
+        "{context}: not in the changes feed: {changes}"
+    );
+    let trash = ask("/api/v1/libraries/family/trash");
+    assert_eq!(trash.status, 200, "{context}");
+    assert_eq!(trash.json()["items"], serde_json::json!([]), "{context}: not in the trash");
+    // The uploads are settled: their state is gone.
+    for upload in uploads {
+        assert_eq!(server.head(upload, &[("Cookie", cookie)]).status, 404, "{context}");
+    }
+    // The guest sees it as theirs, waiting.
+    let mine = server.request("/c/mine", &[("Cookie", cookie)]).json();
+    assert_eq!(
+        mine,
+        serde_json::json!([{ "id": id, "version": mine[0]["version"], "waiting": true }]),
+        "{context}"
+    );
+    id
+}
+
 #[test]
 fn a_server_killed_between_a_guests_import_and_its_record_leaves_the_file_waiting_and_seen_nowhere_else() {
     for without_index in [false, true] {
         let cli = empty_library();
         let photo = upload_photo();
-        let failpoint = [("FOTELA_FAILPOINT", std::ffi::OsStr::new("guest.imported"))];
-        let (mut server, _) = Server::start_plain(&cli, &failpoint);
-        let op = serde_json::json!({ "op_id": "01JDXN00000000000000000901", "op": "album.create",
-                                     "args": { "album_id": "walk", "title": "Walk" } });
-        let created = server.change("POST", "/api/v1/libraries/family/ops", &op.to_string(), &[]);
-        assert_eq!(created.status, 200, "{}", String::from_utf8_lossy(&created.body));
-        // A new link reviews what guests send.
-        let made = server.change("POST", "/api/v1/albums/walk/collect", "{}", &[]);
-        assert_eq!(made.status, 201, "{}", String::from_utf8_lossy(&made.body));
-        let token = made.json()["token"].as_str().unwrap().to_owned();
-        let entered = server.change("POST", "/c/guest", r#"{"name": "Rose"}"#, &[("X-Fotela-Link", &token)]);
-        assert_eq!(entered.status, 200, "{}", String::from_utf8_lossy(&entered.body));
-        let cookie = entered
-            .header("set-cookie")
-            .and_then(|c| c.split(';').next())
-            .unwrap()
-            .to_owned();
-
-        let heads = send_upload(
-            &server,
-            "POST",
-            "/c/uploads",
-            &[
-                ("Cookie", cookie.clone()),
-                ("Fotela-Name", "IMG_0042.JPG".into()),
-                ("Fotela-Guest-Name", "Rose".into()),
-                ("Upload-Complete", "?1".into()),
-            ],
-            &photo,
-        );
+        let (mut server, cookie) = reviewed_guest(&cli, Some("guest.imported"));
+        let heads = guest_sends(&server, &cookie, "IMG_0042.JPG", None, &photo);
         assert_eq!(server.child.wait().unwrap().code(), Some(EXIT_FAILPOINT), "{heads:?}");
-        let interim = heads.iter().find(|h| h.starts_with("HTTP/1.1 104")).expect("a 104");
-        let location = header_of(interim, "location").unwrap();
-        let upload = location[location.find("/c/uploads/").unwrap()..].to_owned();
+        let upload = guest_upload_path(&heads);
         // Imported, and the link's record not written.
         assert_eq!(cli.assets().len(), 1);
+        let before = journal_seq(&cli);
         if without_index {
             drop_index(&cli);
         }
 
         let (server, _) = Server::start_plain(&cli, &[]);
-        let ask = |path: &str| server.request(path, &[]);
-        let waiting = ask("/api/v1/albums/walk/waiting").json();
-        let waiting = waiting["assets"].as_array().unwrap();
-        assert_eq!(waiting.len(), 1, "without the index: {without_index}: {waiting:?}");
-        assert_eq!(waiting[0]["guest_name"], "Rose");
-        let id = waiting[0]["id"].as_str().unwrap().to_owned();
-        let timeline = ask("/api/v1/libraries/family/timeline?limit=100").json();
-        assert_eq!(timeline["items"], serde_json::json!([]), "{timeline}");
-        let albums = ask("/api/v1/libraries/family/albums").json();
-        assert_eq!(albums["albums"][0]["album_id"], "walk", "{albums}");
-        assert_eq!(albums["albums"][0]["count"], 0, "in no album: {albums}");
-        assert_eq!(ask(&format!("/api/v1/assets/{id}")).status, 404);
-        // The upload is settled: its state is gone.
-        assert_eq!(server.head(&upload, &[("Cookie", cookie.as_str())]).status, 404);
-        // The guest sees it as theirs, waiting.
-        let mine = server.request("/c/mine", &[("Cookie", cookie.as_str())]).json();
-        assert_eq!(
-            mine,
-            serde_json::json!([{ "id": id, "version": mine[0]["version"], "waiting": true }])
-        );
+        let context = format!("guest.imported, without the index: {without_index}");
+        assert_waiting_and_seen_nowhere_else(&server, &cookie, &[upload], &context);
         drop(server);
-        assert_clean(&cli, &format!("guest.imported, without the index: {without_index}"));
+        assert!(journal_seq(&cli) > before, "{context}: the restart wrote the record");
+        assert_clean(&cli, &context);
+    }
+}
+
+#[test]
+fn a_server_killed_between_a_guests_live_photo_import_and_its_record_leaves_the_pair_waiting_as_one_asset() {
+    for without_index in [false, true] {
+        let cli = empty_library();
+        let still = upload_photo();
+        let video = mov(&MovSpec {
+            duration_ms: 2500,
+            payload: b"the video half",
+            ..Default::default()
+        });
+        let (mut server, cookie) = reviewed_guest(&cli, Some("guest.imported"));
+        let first = guest_sends(&server, &cookie, "IMG_7.HEIC", Some("live-1"), &still);
+        assert_eq!(header_of(first.last().unwrap(), "fotela-outcome"), Some("held"), "{first:?}");
+        let second = guest_sends(&server, &cookie, "IMG_7.MOV", Some("live-1"), &video);
+        assert_eq!(server.child.wait().unwrap().code(), Some(EXIT_FAILPOINT), "{second:?}");
+        let uploads = [guest_upload_path(&first), guest_upload_path(&second)];
+        let assets = cli.assets();
+        assert_eq!(assets.len(), 1, "{assets:?}");
+        assert_eq!(assets[0].1, 2, "the picture and its video");
+        let before = journal_seq(&cli);
+        if without_index {
+            drop_index(&cli);
+        }
+
+        let (server, _) = Server::start_plain(&cli, &[]);
+        let context = format!("a guest's pair at guest.imported, without the index: {without_index}");
+        assert_waiting_and_seen_nowhere_else(&server, &cookie, &uploads, &context);
+        drop(server);
+        assert!(journal_seq(&cli) > before, "{context}: the restart wrote the record");
+        assert_clean(&cli, &context);
+    }
+}
+
+#[test]
+fn a_server_killed_again_while_adopting_a_guests_file_still_leaves_it_waiting_after_the_next_start() {
+    for without_index in [false, true] {
+        let cli = empty_library();
+        let photo = upload_photo();
+        // The content is at its final path with no sidecar.
+        let (mut server, cookie) = reviewed_guest(&cli, Some("import.committed_one"));
+        let heads = guest_sends(&server, &cookie, "IMG_0042.JPG", None, &photo);
+        assert_eq!(server.child.wait().unwrap().code(), Some(EXIT_FAILPOINT), "{heads:?}");
+        let upload = guest_upload_path(&heads);
+        assert!(cli.assets().is_empty());
+        if without_index {
+            drop_index(&cli);
+        }
+
+        // The start adopts it, writes its sidecar, and dies before the link's record.
+        let point = std::ffi::OsStr::new("guest.imported");
+        let mut dying = cli.spawn_with(&["serve", "--port", "0"], &[("FOTELA_FAILPOINT", point)]);
+        assert_eq!(dying.wait().unwrap().code(), Some(EXIT_FAILPOINT));
+        assert_eq!(cli.assets().len(), 1, "adopted");
+        let before = journal_seq(&cli);
+
+        let (server, _) = Server::start_plain(&cli, &[]);
+        let context = format!("adopted, then guest.imported, without the index: {without_index}");
+        assert_waiting_and_seen_nowhere_else(&server, &cookie, &[upload], &context);
+        drop(server);
+        assert!(journal_seq(&cli) > before, "{context}: the restart wrote the record");
+        assert_clean(&cli, &context);
     }
 }
