@@ -67,10 +67,10 @@ function open() {
 describe("the share dialog", () => {
   it("sends album.share with shared true when the switch is turned on, and shows the new state", async () => {
     open();
-    const toggle = await screen.findByRole("checkbox");
+    const toggle = await screen.findByRole("checkbox", { name: "Show this album to the people below" });
     fireEvent.click(toggle);
     await waitFor(() => expect(ops).toEqual([{ op: "album.share", args: { album_id: "A1", shared: true } }]));
-    await waitFor(() => expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect((screen.getByRole("checkbox", { name: "Show this album to the people below" }) as HTMLInputElement).checked).toBe(true));
   });
 
   it("offers only the people not yet named, and adds one as a reader", async () => {

@@ -2,6 +2,7 @@ import { useAlbums, useGroups, useOp, usePeople } from "../api/queries";
 import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { Button, Dialog } from "../ui";
+import { CollectPanel } from "./CollectPanel";
 
 /** Switch an album's sharing on or off, and name or remove the people and groups it is shown to. */
 export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId: string; onClose(): void }) {
@@ -114,6 +115,9 @@ export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId:
           <Button onClick={onClose}>{t("common.close")}</Button>
         </div>
         <ErrorText error={op.error} />
+        <div className="border-t border-line pt-4">
+          <CollectPanel albumId={albumId} />
+        </div>
       </div>
     </Dialog>
   );
