@@ -212,6 +212,10 @@ impl UploadOutcome {
     }
 }
 
+/// An upload of a batch: its id, its early answer, its guest's mark, and the queue its file is in
+/// (`Some(true)`: a guest's, `Some(false)`: an account's; `None`: not batched).
+type Slot = (UploadId, Option<UploadOutcome>, Option<GuestMark>, Option<bool>);
+
 impl Instance {
     /// Taken before the instance moves to the writer, like `Viewer::beside`.
     pub fn upload_desk(&self) -> Desk {
@@ -267,7 +271,7 @@ impl Instance {
         let area = self.stores().upload_area();
         // Each upload in order: either an early answer or a place in one of the two queues
         // (`Some(true)`: a guest's, `Some(false)`: an account's), filled in once its unit's is known.
-        let mut slots: Vec<(UploadId, Option<UploadOutcome>, Option<GuestMark>, Option<bool>)> = Vec::new();
+        let mut slots: Vec<Slot> = Vec::new();
         // An account's uploads and a guest's go in separate imports: only an
         // account's upload takes its content out of the trash.
         let mut sources: Vec<Vec<(ImportSource, u64)>> = Vec::new();
