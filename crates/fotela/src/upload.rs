@@ -21,7 +21,6 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fotela_core::upload::{GuestMark, GuestRefusal, SweepReport, UploadId, UploadOutcome, UploadState, UploadWrite};
 use fotela_core::{Error, Tuning};
-use fotela_protocol::journal::valid_guest_name;
 use fotela_protocol::{ContentHash, LibraryId, Op};
 use futures_util::StreamExt;
 use futures_util::future::{Either, select};
@@ -98,7 +97,23 @@ fn forget_idle(addresses: &mut HashMap<IpAddr, Address>, now: i64) {
 
 /// The most a guest's files an address may begin in an hour, and have open at once, as the
 /// request that would pass either is answered: how many milliseconds to wait.
+/// The address a guest's limits count by: an IPv6 address by its /64, which one household (or
+/// one person) is given whole and can change within at will; an IPv4 one as it is.
+pub(crate) fn guest_address(addr: IpAddr) -> IpAddr {
+    match addr {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let s = v6.segments();
+                IpAddr::V6(std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+            }
+        },
+        v4 => v4,
+    }
+}
+
 fn guest_place(app: &Arc<App>, addr: IpAddr, begins: bool) -> Result<AtOnce, u64> {
+    let addr = guest_address(addr);
     let (at_once, per_hour) = (
         app.receiving.tuning.guest_uploads_at_once,
         app.receiving.tuning.guest_files_per_hour,
@@ -476,7 +491,7 @@ pub(crate) fn guest_may_send(name: &str) -> bool {
 pub(crate) fn guest_name(headers: &HeaderMap) -> Result<String, Failure> {
     let raw = text(headers, GUEST_NAME)?.ok_or_else(|| bad("Fotela-Guest-Name is missing"))?;
     let name = percent_decode(raw).ok_or_else(|| bad("Fotela-Guest-Name is not percent-encoded UTF-8"))?;
-    if !valid_guest_name(&name) {
+    if !crate::guest::plain_guest_name(&name) {
         return Err(bad("Fotela-Guest-Name must be 1 to 64 characters with no control character"));
     }
     Ok(name)
@@ -925,8 +940,14 @@ async fn create_inner(
             doc.library_id.clone(),
             g.link_id.clone(),
         );
-        let size = Some(whole.unwrap_or(length));
-        match blocking(app, move |v| v.guest_room(&desk, &tuning, &lib, &link, size)).await? {
+        // Its whole length up front: what the link and the disk can take is judged before any
+        // byte, and the upload cannot grow past it.
+        let Some(whole) = whole else {
+            return Err(bad("a guest's upload says its whole length (Upload-Length)"));
+        };
+        let size = Some(whole);
+        let at = now_ms();
+        match blocking(app, move |v| v.guest_room(&desk, &tuning, &lib, &link, size, at)).await? {
             Ok(()) => {}
             Err(GuestRefusal::LowSpace) => {
                 return Err(Failure(
@@ -1317,6 +1338,16 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("fotela-name", HeaderValue::from_str(raw).unwrap());
         file_name(&headers)
+    }
+
+    #[test]
+    fn a_guests_limits_count_an_ipv6_address_by_its_64_and_a_mapped_one_as_ipv4() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert_eq!(guest_address(ip("2001:db8:1:2:aaaa::1")), ip("2001:db8:1:2::"));
+        assert_eq!(guest_address(ip("2001:db8:1:2:bbbb::9")), guest_address(ip("2001:db8:1:2:aaaa::1")));
+        assert_ne!(guest_address(ip("2001:db8:1:3::1")), guest_address(ip("2001:db8:1:2::1")));
+        assert_eq!(guest_address(ip("::ffff:192.0.2.7")), ip("192.0.2.7"));
+        assert_eq!(guest_address(ip("192.0.2.7")), ip("192.0.2.7"));
     }
 
     #[test]

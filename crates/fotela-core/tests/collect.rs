@@ -337,11 +337,14 @@ fn the_halves_of_a_guests_live_photo_become_one_asset() {
     assert!(staging(&sb).is_empty(), "{:?}", staging(&sb));
 }
 
+/// A minute after the staged uploads of these tests were last written to.
+const NOW_MS: i64 = (T0 - 1000) * 1000 + 60_000;
+
 fn room(inst: &Instance, sb: &Sandbox, tuning: &Tuning, length: Option<u64>) -> Result<(), GuestRefusal> {
     let viewer = Viewer::beside(inst).unwrap();
     let _ = sb;
     viewer
-        .guest_room(&inst.upload_desk(), tuning, &family(inst), LINK, length)
+        .guest_room(&inst.upload_desk(), tuning, &family(inst), LINK, length, NOW_MS)
         .unwrap()
 }
 
@@ -486,4 +489,33 @@ fn a_waiting_file_left_out_is_in_the_trash_list_only_for_writers() {
     assert!(!listed(false), "a reader does not");
     let summary = viewer.libraries().unwrap();
     assert_eq!(summary.iter().find(|l| l.slug == "family").unwrap().trashed, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn bytes_a_guest_of_any_link_has_yet_to_send_are_spoken_for_against_the_floor() {
+    let (sb, inst, _) = setup(false);
+    let tuning = Tuning {
+        guest_bytes_per_link: u64::MAX,
+        guest_floor_bytes: 1,
+        guest_floor_percent: 0,
+        ..Tuning::default()
+    };
+    assert_eq!(room(&inst, &sb, &tuning, Some(10)), Ok(()));
+    // Another link's guest has begun a file as long as the disk could ever be, and sent nothing.
+    let desk = inst.upload_desk();
+    let mut st = state("IMG_9.JPG", u64::MAX / 2, (T0 - 1000) * 1000);
+    st.guest = Some(GuestMark {
+        link_id: "01JDXN0000000000000000LINK".into(),
+        ..mark()
+    });
+    desk.create(&family(&inst), &UploadId::from_bytes(&[9; 16]), &st).unwrap();
+    assert_eq!(room(&inst, &sb, &tuning, Some(10)), Err(GuestRefusal::LowSpace));
+    // Left without a byte, it holds nothing.
+    let later = NOW_MS + fotela_core::upload::GUEST_IDLE_MS + 1;
+    let viewer = Viewer::beside(&inst).unwrap();
+    let judged = viewer
+        .guest_room(&desk, &tuning, &family(&inst), LINK, Some(10), later)
+        .unwrap();
+    assert_eq!(judged, Ok(()));
 }

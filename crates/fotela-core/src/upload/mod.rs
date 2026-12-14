@@ -108,7 +108,7 @@ impl std::fmt::Display for GuestRefusal {
 
 impl Viewer {
     /// Whether a guest of the collect link may send one more file of `length`
-    /// bytes (when known), judged from the index and the staged uploads.
+    /// bytes (when known), judged from the index and the staged uploads, at `now_ms`.
     pub fn guest_room(
         &self,
         desk: &Desk,
@@ -116,11 +116,17 @@ impl Viewer {
         lib: &LibraryId,
         link_id: &str,
         length: Option<u64>,
+        now_ms: i64,
     ) -> Result<std::result::Result<(), GuestRefusal>> {
         let ix = self.index.lock().unwrap();
-        room(ix.conn(), &desk.area, tuning, lib, link_id, length)
+        room(ix.conn(), &desk.area, tuning, lib, link_id, length, now_ms)
     }
 }
+
+/// How long a guest's staged upload may go without a byte and still hold the room it said it
+/// would need. Past it, only what arrived counts: an upload begun and left (or begun to fill the
+/// link, or the disk floor, for the week the sweep keeps it) holds nothing it did not send.
+pub const GUEST_IDLE_MS: i64 = 15 * 60 * 1000;
 
 fn room(
     conn: &rusqlite::Connection,
@@ -129,14 +135,29 @@ fn room(
     lib: &LibraryId,
     link_id: &str,
     length: Option<u64>,
+    now_ms: i64,
 ) -> Result<std::result::Result<(), GuestRefusal>> {
     let (mut files, mut bytes) = index::collect_usage(conn, link_id)?;
+    // What guests of every link have yet to send: those bytes are spoken for.
+    let mut coming = 0u64;
     for entry in area.list(lib)?.into_iter().filter(|e| e.has_state) {
         if let Ok(Some(state)) = area.state(lib, &entry.id)
-            && state.guest.as_ref().is_some_and(|g| g.link_id == link_id)
+            && let Some(guest) = &state.guest
         {
-            files += 1;
-            bytes += state.length.unwrap_or(state.offset);
+            let idle = now_ms.saturating_sub(state.updated_ms) > GUEST_IDLE_MS;
+            if idle && state.offset == 0 {
+                continue;
+            }
+            let whole = if idle {
+                state.offset
+            } else {
+                state.length.unwrap_or(state.offset)
+            };
+            coming = coming.saturating_add(whole.saturating_sub(state.offset));
+            if guest.link_id == link_id {
+                files += 1;
+                bytes += whole;
+            }
         }
     }
     let length = length.unwrap_or(0);
@@ -150,7 +171,7 @@ fn room(
         let floor = tuning
             .guest_floor_bytes
             .max(total.saturating_mul(tuning.guest_floor_percent) / 100);
-        if free.saturating_sub(length) < floor {
+        if free.saturating_sub(coming).saturating_sub(length) < floor {
             return Ok(Err(GuestRefusal::LowSpace));
         }
     }

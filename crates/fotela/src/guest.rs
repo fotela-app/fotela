@@ -54,10 +54,20 @@ fn shaped(token: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// The journal's rule for a guest's name, and no mark that turns text around: a writer reads the
+/// name in the waiting list, and it must read as it was written.
+pub(crate) fn plain_guest_name(name: &str) -> bool {
+    const TURNING: [char; 12] = [
+        '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}',
+        '\u{2067}', '\u{2068}', '\u{2069}',
+    ];
+    valid_guest_name(name) && !name.chars().any(|c| TURNING.contains(&c))
+}
+
 /// The name a guest gives, from the body `{"name"}`: the journal's own rule, since it stays there.
 fn parse_name(body: &[u8]) -> Result<String, String> {
     let [name] = parse_strings(body, ["name"])?;
-    if !valid_guest_name(&name) {
+    if !plain_guest_name(&name) {
         return Err("\"name\" must be 1 to 64 characters with no control character".to_owned());
     }
     Ok(name)
@@ -104,7 +114,7 @@ pub(crate) async fn enter(
         Ok(token) => token.to_owned(),
         Err(message) => return bad_request(message),
     };
-    let addr = client_addr(&app, peer, &headers);
+    let addr = crate::upload::guest_address(client_addr(&app, peer, &headers));
     if let Verdict::Wait { ms } = app.login.throttle.check(addr, COLLECT_KEY, app.auth.now_ms()) {
         return too_many(ms);
     }
@@ -264,7 +274,7 @@ mod tests {
     use axum::http::HeaderValue;
 
     #[test]
-    fn a_name_is_one_to_sixty_four_characters_with_no_control_character() {
+    fn a_name_is_one_to_sixty_four_characters_with_no_control_character_and_nothing_that_turns_it_around() {
         assert_eq!(parse_name(br#"{"name": "Aunt May"}"#).as_deref(), Ok("Aunt May"));
         assert_eq!(parse_name(r#"{"name": "Zoë 李"}"#.as_bytes()).as_deref(), Ok("Zoë 李"));
         let longest = "x".repeat(64);
@@ -275,6 +285,9 @@ mod tests {
             format!(r#"{{"name": "{}"}}"#, "x".repeat(65)),
             r#"{"name": "a\nb"}"#.to_owned(),
             r#"{"name": "a\u0000b"}"#.to_owned(),
+            // A mark that turns the text around would make the name read otherwise.
+            r#"{"name": "May\u202Egpj.exe"}"#.to_owned(),
+            r#"{"name": "\u2067May"}"#.to_owned(),
             r#"{"name": 7}"#.to_owned(),
             r#"{"name": "May", "extra": 1}"#.to_owned(),
             r#"{}"#.to_owned(),
