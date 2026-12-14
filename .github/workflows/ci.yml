@@ -142,7 +142,11 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: page
-          path: web/dist/page
+          # The page and the guests' page; the artifact keeps both folders under their common
+          # parent, web/dist, where they are downloaded.
+          path: |
+            web/dist/page
+            web/dist/guest
           if-no-files-found: error
           retention-days: 1
 
@@ -180,7 +184,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: page
-          path: web/dist/page
+          path: web/dist
       - if: matrix.lint
         run: cargo fmt --all --check
       - if: matrix.lint
@@ -248,7 +252,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: page
-          path: web/dist/page
+          path: web/dist
       - name: fetch restic
         run: |
           sh scripts/fetch-restic.sh target/backup-tool

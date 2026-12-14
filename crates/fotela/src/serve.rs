@@ -496,6 +496,31 @@ async fn page_asset(Path(file): Path<String>) -> Result<Response, Failure> {
         .into_response())
 }
 
+/// The guests' page, for `/c`: a document of its own, with none of the page's screens. The link's
+/// token is in the address's fragment, which never reaches the server.
+async fn guest_document() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        embedded::GUEST_DOCUMENT,
+    )
+        .into_response()
+}
+
+/// One of the files the guests' page names, under `/c/assets/` so that the share address, which
+/// serves nothing outside `/c`, serves them.
+async fn guest_asset(Path(file): Path<String>) -> Result<Response, Failure> {
+    let (content_type, bytes) =
+        embedded::guest_asset(&file).ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such file".into()))?;
+    Ok((
+        [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, IMMUTABLE)],
+        bytes,
+    )
+        .into_response())
+}
+
 /// The page's icon at the address everything looks for it, or nothing without a built page.
 async fn favicon() -> Response {
     match embedded::favicon() {
@@ -1699,6 +1724,8 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             route
         },
         // A guest of a collect link: no session, no token; the cookie that `POST /c/guest` sets.
+        entry("GET", "/c", Nothing, get(guest_document)),
+        entry("GET", "/c/assets/{file}", Nothing, get(guest_asset)),
         entry("POST", "/c/guest", Nothing, post(crate::guest::enter)),
         {
             let mut route = entry("OPTIONS", "/c/uploads", CollectLink, options(upload::preflight));

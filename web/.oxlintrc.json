@@ -1,7 +1,15 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "react", "jsx-a11y", "unicorn", "oxc"],
-  "categories": { "correctness": "error" },
+  "plugins": [
+    "typescript",
+    "react",
+    "jsx-a11y",
+    "unicorn",
+    "oxc"
+  ],
+  "categories": {
+    "correctness": "error"
+  },
   "rules": {
     "react/rules-of-hooks": "error",
     "react/exhaustive-deps": "error",
@@ -10,5 +18,45 @@
     "jsx-a11y/media-has-caption": "off",
     "jsx-a11y/no-autofocus": "off"
   },
-  "ignorePatterns": ["dist", "node_modules", "src/generated", "scripts/fixtures"]
+  "ignorePatterns": [
+    "dist",
+    "node_modules",
+    "src/generated",
+    "scripts/fixtures"
+  ],
+  "overrides": [
+    {
+      "files": [
+        "src/guest/**"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@tanstack/react-router",
+                  "@tanstack/react-query"
+                ],
+                "message": "The guests' page has no router and no query cache."
+              },
+              {
+                "group": [
+                  "**/api/queries",
+                  "**/screens/**",
+                  "**/shell/**",
+                  "**/organise/**",
+                  "**/faces/**",
+                  "**/collection/**",
+                  "**/router"
+                ],
+                "message": "The guests' page takes nothing of the member page: write what it needs in src/guest/."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
 }

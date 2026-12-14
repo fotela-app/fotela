@@ -1448,6 +1448,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 if !embedded::BUILT {
                     println!("This build came without the web page: the browser shows how to build it");
                 }
+                if !embedded::GUEST_BUILT {
+                    println!("This build came without the guests' page: collect links open a page saying so");
+                }
                 match fotela_core::heif_decoder() {
                     Some(program) => println!("HEIC photos are decoded by {program}"),
                     None => println!("HEIC photos will show a placeholder: this build came without a decoder and none was found"),

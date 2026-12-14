@@ -477,6 +477,8 @@ Every answer is `Cache-Control: no-store`; thumbnails are `private, no-store`.
 
 | Route | Needs | Body | Answer |
 |---|---|---|---|
+| `GET /c` | nothing | none | the guests' page, a document of its own (`no-cache`); the link's token is in the address's fragment, which never reaches the server |
+| `GET /c/assets/{file}` | nothing | none | one of the files the guests' page names, as `/assets/{file}` for the page |
 | `POST /c/guest` | the link's token, in the header `X-Fotela-Link` | `{"name"}` | 200 `{"album", "guests_see", "name"}` and a cookie |
 | `OPTIONS /c/uploads` | a guest | none | 200, `Upload-Limit` |
 | `POST /c/uploads` | a guest | the file | as an account's upload, in the guest's terms below |

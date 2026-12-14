@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "npm run notices && vite",
     "notices": "node scripts/notices.mjs",
-    "build": "npm run notices && vite build",
+    "build": "npm run notices && vite build && vite build --mode guest",
     "check": "npm run notices && tsc --noEmit && oxlint --deny-warnings && node scripts/check-strings.mjs",
     "check:files": "node scripts/check-files.mjs",
     "test": "npm run notices && vitest run",

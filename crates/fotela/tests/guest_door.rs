@@ -288,6 +288,9 @@ fn the_share_address_answers_404_to_everything_but_the_guest_routes_and_the_main
     let guests = guest_routes(&w.cli);
     assert!(guests.len() >= 8, "{guests:?}");
     assert_eq!(main.request("/api/v1/libraries", &[("Cookie", &anna)]).status, 200);
+    // The guests' page is at the share address, and hidden at the server's own while there is one.
+    assert_eq!(share.request("/c", &[]).status, 200);
+    assert_eq!(main.request("/c", &[("Cookie", &anna)]).status, 404);
 }
 
 #[test]
