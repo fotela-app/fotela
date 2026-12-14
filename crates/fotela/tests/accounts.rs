@@ -1759,6 +1759,7 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/v1/family/members/{member_id} session from page body json",
         "POST /api/v1/family/members/{member_id}/remove session from page body json",
         "POST /api/v1/family/relations session from page body json",
+        "POST /api/v1/family/me session from page body json",
         "GET /api/v1/members/{member_id}/picture session from page body empty",
         "GET /api/v1/people session from page body empty",
         "GET /api/v1/albums/{album_id} reader or shown from page body empty",

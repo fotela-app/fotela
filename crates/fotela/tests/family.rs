@@ -507,3 +507,80 @@ fn joining_with_a_relation_makes_the_member_and_the_fact_and_removing_the_accoun
     assert_eq!(member_in(&after, &mine)["has_account"], false);
     assert_eq!(after["relations"], family["relations"]);
 }
+
+// ---- One's own member -------------------------------------------------------------------------
+
+/// The account id of `login`, from the administrator's list.
+#[track_caller]
+fn account_id(server: &Server, anna: &str, login: &str) -> String {
+    server.request("/api/v1/accounts", &with(anna)).json()["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["login"] == login)
+        .unwrap()["account_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn an_account_without_a_member_makes_its_own_and_a_second_call_writes_nothing() {
+    let (cli, server, anna, ben, _cleo, _dan) = four();
+    assert!(read_family(&server, &ben).get("me").is_none());
+
+    let made = server.post("/api/v1/family/me", "{}", &with(&ben));
+    assert_eq!(made.status, 200, "{}", text(&made));
+    assert_eq!(made.header("cache-control"), Some("no-store"));
+    let first = made.json();
+    let me = first["me"].as_str().unwrap().to_owned();
+    assert_eq!(member_in(&first, &me)["name"], "ben");
+    assert_eq!(member_in(&first, &me)["has_account"], true);
+    assert_eq!(
+        member_in(&first, &me)["account_id"],
+        account_id(&server, &anna, "ben").as_str()
+    );
+    assert_eq!(ids(&first), vec![me.clone()], "the family is the member alone");
+
+    let once = family_file(&cli);
+    let again = server.post("/api/v1/family/me", "{}", &with(&ben));
+    assert_eq!(again.status, 200, "{}", text(&again));
+    assert_eq!(again.json(), first, "the same family, with the same me");
+    assert_eq!(family_file(&cli), once, "a second call writes nothing");
+}
+
+#[test]
+fn the_own_member_route_refuses_without_a_login() {
+    let cli = household();
+    let server = Server::start_args(&cli, &["--no-login"]);
+    let refused = server.post("/api/v1/family/me", "{}", &[]);
+    assert_eq!(refused.status, 400, "{}", text(&refused));
+    assert_eq!(refused.json()["error"], "log in to name your own member");
+    assert!(family_file(&cli).is_empty(), "nothing was written");
+}
+
+#[test]
+fn a_member_says_whether_it_keeps_renaming_to_itself_and_whether_it_has_a_picture() {
+    let (_cli, server, anna, ben, _cleo, _dan) = four();
+    let kit = new_member(&server, &ben, json!({ "name": "Kit" }));
+    assert_eq!(fact(&server, &ben, "parent", "me", &kit, false).status, 200);
+    let other = new_member(&server, &anna, json!({ "name": "Pat" }));
+
+    let changed = server.post(
+        &format!("/api/v1/family/members/{kit}"),
+        &json!({ "rename_self": true }).to_string(),
+        &with(&ben),
+    );
+    assert_eq!(changed.status, 200, "{}", text(&changed));
+    assert_eq!(changed.json()["member"]["rename_self"], true);
+    // Choosing a picture needs a face of a library here; only its absence is checked.
+    assert_eq!(changed.json()["member"]["has_picture"], false);
+
+    let family = read_family(&server, &ben);
+    assert_eq!(member_in(&family, &kit)["rename_self"], true);
+    assert_eq!(member_in(&family, &kit)["has_picture"], false);
+    let family = read_family(&server, &anna);
+    assert_eq!(member_in(&family, &kit)["rename_self"], true);
+    assert_eq!(member_in(&family, &other)["rename_self"], false);
+    assert_eq!(member_in(&family, &other)["has_picture"], false);
+}

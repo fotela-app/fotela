@@ -412,3 +412,29 @@ pub(crate) async fn relation(State(app): State<Arc<App>>, Extension(identity): E
         Err(failure) => failure.into_response(),
     }
 }
+
+/// `POST /api/v1/family/me` `{}`: the account's own member, made when it has none; nothing is
+/// written when it has one.
+pub(crate) async fn own(State(app): State<Arc<App>>, Extension(identity): Extension<Identity>, body: Bytes) -> Response {
+    if let Err(message) = parse_object(&body, &[]) {
+        return bad_request(message);
+    }
+    let asker = match asker(&app, &identity).await {
+        Ok(asker) => asker,
+        Err(failure) => return failure.into_response(),
+    };
+    let Some((account, name)) = asker.account.clone() else {
+        return bad_request("log in to name your own member".into());
+    };
+    let who = Arc::new(asker);
+    match write(&app, move |inst, app| {
+        let (doc, _) = inst.family_own_member(&account, &name)?;
+        app.replace_family(doc);
+        Ok(Ok(()))
+    })
+    .await
+    {
+        Ok(()) => answer(family_answer(&app, &who)),
+        Err(failure) => failure.into_response(),
+    }
+}

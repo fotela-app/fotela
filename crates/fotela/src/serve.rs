@@ -1469,7 +1469,12 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Administrator,
             post(invitations::reset_create),
         ),
-        entry("GET", "/api/v1/accounts/{account_id}/devices", Administrator, get(devices::list_of)),
+        entry(
+            "GET",
+            "/api/v1/accounts/{account_id}/devices",
+            Administrator,
+            get(devices::list_of),
+        ),
         entry(
             "POST",
             "/api/v1/accounts/{account_id}/devices/{device_id}/remove",
@@ -1635,6 +1640,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             post(family::member_remove),
         ),
         entry("POST", "/api/v1/family/relations", Session, post(family::relation)),
+        entry("POST", "/api/v1/family/me", Session, post(family::own)),
         entry(
             "GET",
             "/api/v1/members/{member_id}/picture",

@@ -279,6 +279,10 @@ pub struct MemberView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gender: Option<String>,
     pub memorial: bool,
+    /// Only the member's own account may rename the persons linked to it.
+    pub rename_self: bool,
+    /// A face is chosen as its picture.
+    pub has_picture: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation: Option<&'static str>,
 }
@@ -307,6 +311,8 @@ pub fn member_views(
                 account_id: account.filter(|a| !a.removed).map(|a| a.account_id.clone()),
                 gender: m.gender.clone(),
                 memorial: m.memorial,
+                rename_self: m.rename.as_deref() == Some(RENAME_SELF),
+                has_picture: m.picture.is_some(),
                 relation: viewer.and_then(|v| relation_to(doc, v, &m.member_id)),
             }
         })
