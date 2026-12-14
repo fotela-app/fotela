@@ -117,7 +117,6 @@ CREATE TABLE album_grant (
   PRIMARY KEY (album_id, kind, grantee)
 ) STRICT;
 CREATE INDEX album_grant_grantee ON album_grant (kind, grantee, album_id);
--- accounts that left an album (album.leave): not shown it, whatever grant, until album.grant names them
 -- an album's collect links (album.collect, .collect_remove): one row per link id ever made,
 -- kept when removed or when its album is deleted, so that the id never works again
 CREATE TABLE album_collect (
@@ -133,6 +132,7 @@ CREATE TABLE album_collect (
   changed_by TEXT NOT NULL
 ) STRICT;
 CREATE INDEX album_collect_album ON album_collect (album_id);
+-- accounts that left an album (album.leave): not shown it, whatever grant, until album.grant names them
 CREATE TABLE album_left (
   album_id   TEXT NOT NULL REFERENCES album ON DELETE CASCADE,
   account_id TEXT NOT NULL,
