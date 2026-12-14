@@ -47,6 +47,9 @@ pub const ALL: &[&str] = &[
     "backup.cut_pushed",
     "backup.restored_files",
     "backup.restored_cut",
+    "join.library_made",
+    "join.library_recorded",
+    "join.account_written",
 ];
 
 /// The point, which time it is reached, and the pause instead of an exit.

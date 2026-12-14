@@ -11,7 +11,9 @@
 
 use crate::{Error, Instance, Result, Tuning};
 use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
-use fotela_protocol::{Account, AccountId, AccountsDoc, Device, DeviceId, Grant, Level, LibraryDoc, LibraryId, Role, Timestamp};
+use fotela_protocol::{
+    Account, AccountId, AccountsDoc, Device, DeviceId, Grant, Level, LibraryDoc, LibraryId, LinkId, Role, Timestamp,
+};
 use fotela_store::DocScope;
 use std::collections::BTreeMap;
 
@@ -612,7 +614,29 @@ impl Instance {
         Ok(Ok(doc))
     }
 
+    /// Add the account an invitation makes: enabled, with these grants (by id), this end and the
+    /// invitation's id, which is how a second try knows the invitation was used. Refused as
+    /// `account_create` is.
+    pub(crate) fn account_invited(
+        &self,
+        new: NewAccount,
+        grants: Vec<Grant>,
+        ends: Option<Timestamp>,
+        invitation: LinkId,
+    ) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
+        self.insert_account(new, false, Some((grants, ends, invitation)))
+    }
+
     fn add_account(&self, new: NewAccount, setup: bool) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
+        self.insert_account(new, setup, None)
+    }
+
+    fn insert_account(
+        &self,
+        new: NewAccount,
+        setup: bool,
+        invited: Option<(Vec<Grant>, Option<Timestamp>, LinkId)>,
+    ) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
         self.writable()?;
         let mut doc = self.accounts()?;
         let login = match check_login(&new.login) {
@@ -632,6 +656,10 @@ impl Instance {
             return Ok(Err(Refusal::FirstMustBeAdministrator));
         }
         let account_id = AccountId::from_u128(self.env.new_id());
+        let (grants, ends, invitation) = match invited {
+            Some((grants, ends, invitation)) => (grants, ends, Some(invitation)),
+            None => (Vec::new(), None, None),
+        };
         doc.accounts.push(Account {
             account_id: account_id.clone(),
             login,
@@ -640,9 +668,9 @@ impl Instance {
             password: new.password_hash,
             disabled: false,
             created: self.env.clock.now(),
-            grants: Vec::new(),
-            ends: None,
-            invitation: None,
+            grants,
+            ends,
+            invitation,
             left: Vec::new(),
             removed: false,
             seen_shared: None,

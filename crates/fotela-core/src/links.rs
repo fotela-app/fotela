@@ -6,10 +6,10 @@
 //! print, an error message or the journal; an invitation's is stored so that it can be shown
 //! again while the link is live, a reset link's only as a hash.
 
-use crate::accounts::{self, AccountChange, check_name, device_token_hash, usable};
-use crate::{Error, Instance, Result};
+use crate::accounts::{self, AccountChange, NewAccount, check_login, check_name, device_token_hash, usable};
+use crate::{Error, Instance, Result, failpoint};
 use fotela_protocol::links::{INVITATION, Link, LinksDoc, RESET};
-use fotela_protocol::{AccountId, AccountsDoc, Grant, Level, LibraryDoc, LibraryId, LinkId, Role, Timestamp};
+use fotela_protocol::{AccountId, AccountsDoc, Grant, Level, LibraryDoc, LibraryId, LinkId, Role, Slug, Timestamp};
 use fotela_store::DocScope;
 use std::collections::BTreeMap;
 
@@ -161,6 +161,8 @@ pub enum LinkRefusal {
     NoSuchAccount,
     AccountNotUsable,
     DeadLink,
+    /// No `-2` … `-99` is free for a library of one's own.
+    NoSlug,
     Account(accounts::Refusal),
 }
 
@@ -178,6 +180,7 @@ impl std::fmt::Display for LinkRefusal {
             LinkRefusal::DeadLink => {
                 f.write_str("this link does not work: it was used, has ended, was taken back or never existed")
             }
+            LinkRefusal::NoSlug => f.write_str("no address is free for a library of this name"),
             LinkRefusal::Account(refusal) => refusal.fmt(f),
         }
     }
@@ -212,6 +215,53 @@ impl std::fmt::Debug for NewInvitation {
             .field("account_ends", &self.account_ends)
             .finish()
     }
+}
+
+/// Joining with an invitation. The password is already hashed, off the writer thread.
+pub struct Join {
+    pub token: String,
+    pub login: String,
+    pub name: String,
+    pub password_hash: String,
+}
+
+/// Never shows the token or the hash.
+impl std::fmt::Debug for Join {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Join")
+            .field("token", &"<hidden>")
+            .field("login", &self.login)
+            .field("name", &self.name)
+            .field("password_hash", &"<hidden>")
+            .finish()
+    }
+}
+
+/// What joining made.
+#[derive(Debug, PartialEq)]
+pub struct Joined {
+    pub accounts: AccountsDoc,
+    pub links: LinksDoc,
+    pub account_id: AccountId,
+    /// The library of one's own, when this call made it (not when a second try reused it).
+    pub library: Option<LibraryDoc>,
+}
+
+/// The address of a library of one's own, from the login: `.` and `_` become `-`, cut to 29
+/// characters, then `-2` … `-99` while that is not a library address or a library has it.
+/// `None` when none of those is free.
+pub fn library_slug_for(login: &str, taken: &[&str]) -> Option<String> {
+    let base: String = login
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c == '.' || c == '_' { '-' } else { c })
+        .take(29)
+        .collect();
+    let free = |s: &str| Slug::parse(s).is_ok() && !taken.contains(&s);
+    if free(&base) {
+        return Some(base);
+    }
+    (2..=99).map(|n| format!("{base}-{n}")).find(|s| free(s))
 }
 
 fn after(now: Timestamp, secs: i64) -> Timestamp {
@@ -378,6 +428,106 @@ impl Instance {
         }
         self.write_links(&doc)?;
         Ok(Some(doc))
+    }
+
+    /// Make the account a live invitation is for, and the library of its own when the invitation
+    /// says so. Refused, writing nothing: DeadLink, Account(BadLogin | BadName | BadPassword |
+    /// LoginTaken | FirstMustBeAdministrator), NoSlug.
+    ///
+    /// Written in this order: the library, its id on the invitation, the account (carrying the
+    /// invitation's id), the invitation used. A crash after the second leaves a library the
+    /// next try reuses; after the third, an account whose invitation `live_invitation` no longer
+    /// answers, so the invitation counts as used. A crash between making the library and
+    /// recording it leaves an empty library, which only administrators see.
+    pub fn join(&mut self, join: Join) -> Result<std::result::Result<Joined, LinkRefusal>> {
+        self.writable()?;
+        let mut links = self.links()?;
+        let accounts = self.accounts()?;
+        let now = self.env.clock.now();
+        let Some(link) = live_invitation(&links, &accounts, &join.token, now) else {
+            return Ok(Err(LinkRefusal::DeadLink));
+        };
+        let link = link.clone();
+        let login = match check_login(&join.login) {
+            Ok(login) => login,
+            Err(refusal) => return Ok(Err(LinkRefusal::Account(refusal))),
+        };
+        if let Err(refusal) = check_name(&join.name) {
+            return Ok(Err(LinkRefusal::Account(refusal)));
+        }
+        if !join.password_hash.starts_with("$argon2id$") {
+            return Ok(Err(LinkRefusal::Account(accounts::Refusal::BadPassword)));
+        }
+        if accounts.accounts.iter().any(|a| a.login.to_ascii_lowercase() == login) {
+            return Ok(Err(LinkRefusal::Account(accounts::Refusal::LoginTaken)));
+        }
+        let role = link.role.unwrap_or(Role::Member);
+        if accounts.accounts.is_empty() && role == Role::Member {
+            return Ok(Err(LinkRefusal::Account(accounts::Refusal::FirstMustBeAdministrator)));
+        }
+
+        let mut own: Option<LibraryId> = None;
+        let mut made: Option<LibraryDoc> = None;
+        if link.own_library {
+            let recorded = link
+                .library_id
+                .as_ref()
+                .filter(|id| self.libraries().iter().any(|l| &l.library_id == *id));
+            if let Some(id) = recorded {
+                own = Some(id.clone());
+            } else {
+                let taken: Vec<&str> = self.libraries().iter().map(|l| l.slug.as_str()).collect();
+                let Some(slug) = library_slug_for(&login, &taken) else {
+                    return Ok(Err(LinkRefusal::NoSlug));
+                };
+                let library = self.create_library(&slug, Some(&join.name))?;
+                failpoint::hit("join.library_made");
+                if let Some(l) = links.links.iter_mut().find(|l| l.link_id == link.link_id) {
+                    l.library_id = Some(library.library_id.clone());
+                }
+                self.write_links(&links)?;
+                failpoint::hit("join.library_recorded");
+                own = Some(library.library_id.clone());
+                made = Some(library);
+            }
+        }
+
+        let mut grants: BTreeMap<LibraryId, Grant> = link.grants.iter().map(|g| (g.library_id.clone(), g.clone())).collect();
+        if let Some(id) = &own {
+            let extra = grants.remove(id).map(|g| g.extra).unwrap_or_default();
+            grants.insert(
+                id.clone(),
+                Grant {
+                    library_id: id.clone(),
+                    level: Level::Owner,
+                    extra,
+                },
+            );
+        }
+        let new = NewAccount {
+            login,
+            name: join.name,
+            role,
+            password_hash: join.password_hash,
+        };
+        let (accounts, account_id) =
+            match self.account_invited(new, grants.into_values().collect(), link.account_ends, link.link_id.clone())? {
+                Ok(done) => done,
+                Err(refusal) => return Ok(Err(LinkRefusal::Account(refusal))),
+            };
+        failpoint::hit("join.account_written");
+
+        if let Some(l) = links.links.iter_mut().find(|l| l.link_id == link.link_id) {
+            l.used = Some(now);
+            l.token = None;
+        }
+        self.write_links(&links)?;
+        Ok(Ok(Joined {
+            accounts,
+            links,
+            account_id,
+            library: made,
+        }))
     }
 
     fn write_links(&self, doc: &LinksDoc) -> Result<()> {

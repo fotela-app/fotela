@@ -5,8 +5,8 @@ use crate::common;
 use common::*;
 use fotela_core::accounts::{NewAccount, PasswordCost, hash_password, verify_password};
 use fotela_core::links::{
-    INVITATION_LIFE_S, KEEP_S, LinkRefusal, NewInvitation, RESET_LIFE_S, invitation_token, invitation_views, link_token_hash,
-    live_invitation, live_reset, new_link_token,
+    INVITATION_LIFE_S, Join, KEEP_S, LinkRefusal, NewInvitation, RESET_LIFE_S, invitation_token, invitation_views,
+    library_slug_for, link_token_hash, live_invitation, live_reset, new_link_token,
 };
 use fotela_core::{Error, Instance};
 use fotela_protocol::links::{INVITATION, LinksDoc, RESET};
@@ -558,4 +558,217 @@ fn a_read_only_instance_makes_no_link() {
     let ro = sb.open_read_only();
     assert!(ro.invitation_create(invitation("fi1_aaa")).is_err());
     assert!(ro.links_tidy().is_err());
+}
+
+fn joining(token: &str, login: &str) -> Join {
+    Join {
+        token: token.into(),
+        login: login.into(),
+        name: "Grandma Rose".into(),
+        password_hash: hash_password("a good password", CHEAP).unwrap(),
+    }
+}
+
+fn own_library_invitation(token: &str) -> NewInvitation {
+    NewInvitation {
+        own_library: true,
+        ..invitation(token)
+    }
+}
+
+#[test]
+fn joining_makes_exactly_the_invitations_role_grants_and_end() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    anna(&inst);
+    let end = at(T0 + 90 * 86_400);
+    let id = inst
+        .invitation_create(NewInvitation {
+            account_ends: Some(end),
+            ..invitation("fi1_aaa")
+        })
+        .unwrap()
+        .unwrap()
+        .1;
+    let joined = inst.join(joining("fi1_aaa", "Rose")).unwrap().unwrap();
+    assert!(joined.library.is_none());
+    let account = joined
+        .accounts
+        .accounts
+        .iter()
+        .find(|a| a.account_id == joined.account_id)
+        .unwrap();
+    assert_eq!(account.login, "rose");
+    assert_eq!(account.name, "Grandma Rose");
+    assert_eq!(account.role, Role::Member);
+    assert!(!account.disabled && !account.removed);
+    assert_eq!(account.ends, Some(end));
+    assert_eq!(account.invitation, Some(id.clone()));
+    let family = inst
+        .libraries()
+        .iter()
+        .find(|l| l.slug.as_str() == "family")
+        .unwrap()
+        .library_id
+        .clone();
+    assert_eq!(account.grants.len(), 1);
+    assert_eq!(
+        (&account.grants[0].library_id, account.grants[0].level),
+        (&family, Level::Reader)
+    );
+    assert!(verify_password("a good password", &account.password));
+    let link = joined.links.links.iter().find(|l| l.link_id == id).unwrap();
+    assert!(link.used.is_some());
+    assert_eq!(link.token, None);
+    assert_eq!(inst.links().unwrap(), joined.links);
+    assert_eq!(inst.accounts().unwrap(), joined.accounts);
+}
+
+#[test]
+fn a_library_of_ones_own_is_owned_by_the_new_account_and_no_one_else() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    anna(&inst);
+    let id = inst.invitation_create(own_library_invitation("fi1_aaa")).unwrap().unwrap().1;
+    let joined = inst.join(joining("fi1_aaa", "rose.m_b")).unwrap().unwrap();
+    let library = joined.library.expect("a library was made");
+    assert_eq!(library.slug.as_str(), "rose-m-b");
+    assert_eq!(library.name, "Grandma Rose");
+    assert!(inst.libraries().iter().any(|l| l.library_id == library.library_id));
+    let owners: Vec<&AccountId> = joined
+        .accounts
+        .accounts
+        .iter()
+        .filter(|a| a.grants.iter().any(|g| g.library_id == library.library_id))
+        .map(|a| &a.account_id)
+        .collect();
+    assert_eq!(owners, vec![&joined.account_id]);
+    let account = joined
+        .accounts
+        .accounts
+        .iter()
+        .find(|a| a.account_id == joined.account_id)
+        .unwrap();
+    let own = account.grants.iter().find(|g| g.library_id == library.library_id).unwrap();
+    assert_eq!(own.level, Level::Owner);
+    assert_eq!(account.grants.len(), 2, "the invitation's grant and the library of one's own");
+    let link = joined.links.links.iter().find(|l| l.link_id == id).unwrap();
+    assert_eq!(link.library_id, Some(library.library_id.clone()));
+}
+
+#[test]
+fn a_taken_login_is_refused_and_the_invitation_still_works() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    anna(&inst);
+    inst.invitation_create(own_library_invitation("fi1_aaa")).unwrap().unwrap();
+    let links_before = on_disk(&sb).unwrap();
+    let libraries_before = inst.libraries().len();
+    assert_eq!(
+        inst.join(joining("fi1_aaa", "ANNA")).unwrap(),
+        Err(LinkRefusal::Account(fotela_core::accounts::Refusal::LoginTaken))
+    );
+    assert_eq!(on_disk(&sb).unwrap(), links_before);
+    assert_eq!(inst.libraries().len(), libraries_before, "no library made for a refused join");
+    assert!(inst.join(joining("fi1_aaa", "rose")).unwrap().is_ok());
+}
+
+#[test]
+fn a_second_join_with_the_same_invitation_is_refused_as_a_dead_link() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    anna(&inst);
+    invite(&inst, "fi1_aaa");
+    inst.join(joining("fi1_aaa", "rose")).unwrap().unwrap();
+    let (links, accounts) = (on_disk(&sb).unwrap(), inst.accounts().unwrap());
+    assert_eq!(inst.join(joining("fi1_aaa", "other")).unwrap(), Err(LinkRefusal::DeadLink));
+    assert_eq!(inst.join(joining("fi1_nope", "other")).unwrap(), Err(LinkRefusal::DeadLink));
+    assert_eq!(on_disk(&sb).unwrap(), links);
+    assert_eq!(inst.accounts().unwrap(), accounts);
+}
+
+#[test]
+fn a_second_try_after_the_library_was_recorded_and_no_account_written_reuses_that_library() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    anna(&inst);
+    let id = inst.invitation_create(own_library_invitation("fi1_aaa")).unwrap().unwrap().1;
+    // What a crash at join.library_recorded leaves: a library, its id on the invitation, no account.
+    let library = inst.create_library("rose", Some("Grandma Rose")).unwrap();
+    edit(&sb, |d| d.links[0].library_id = Some(library.library_id.clone()));
+    let count = inst.libraries().len();
+    let joined = inst.join(joining("fi1_aaa", "rose")).unwrap().unwrap();
+    assert!(joined.library.is_none(), "reused, not made");
+    assert_eq!(inst.libraries().len(), count);
+    let account = joined
+        .accounts
+        .accounts
+        .iter()
+        .find(|a| a.account_id == joined.account_id)
+        .unwrap();
+    assert!(
+        account
+            .grants
+            .iter()
+            .any(|g| g.library_id == library.library_id && g.level == Level::Owner)
+    );
+    let link = joined.links.links.iter().find(|l| l.link_id == id).unwrap();
+    assert!(link.used.is_some());
+}
+
+#[test]
+fn an_invitation_whose_account_was_written_and_link_not_marked_is_dead() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    anna(&inst);
+    invite(&inst, "fi1_aaa");
+    inst.join(joining("fi1_aaa", "rose")).unwrap().unwrap();
+    // What a crash at join.account_written leaves: the account, and the link as it was.
+    edit(&sb, |d| {
+        d.links[0].used = None;
+        d.links[0].token = Some("fi1_aaa".into());
+    });
+    assert_eq!(inst.join(joining("fi1_aaa", "other")).unwrap(), Err(LinkRefusal::DeadLink));
+    let views = invitation_views(
+        &inst.links().unwrap(),
+        &inst.accounts().unwrap(),
+        inst.libraries(),
+        at(T0 + 100),
+    );
+    assert_eq!(views[0].state, "used");
+}
+
+#[test]
+fn a_login_whose_address_is_not_free_gets_a_number() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    anna(&inst);
+    inst.invitation_create(own_library_invitation("fi1_aaa")).unwrap().unwrap();
+    inst.invitation_create(own_library_invitation("fi1_bbb")).unwrap().unwrap();
+    let one = inst.join(joining("fi1_aaa", "system")).unwrap().unwrap();
+    assert_eq!(one.library.unwrap().slug.as_str(), "system-2");
+    let two = inst.join(joining("fi1_bbb", "family")).unwrap().unwrap();
+    assert_eq!(two.library.unwrap().slug.as_str(), "family-2");
+}
+
+#[test]
+fn a_library_address_is_the_login_with_dots_and_underscores_as_dashes_cut_to_29_characters() {
+    assert_eq!(library_slug_for("rose.m_b", &[]).as_deref(), Some("rose-m-b"));
+    let long = "a".repeat(32);
+    assert_eq!(library_slug_for(&long, &[]).as_deref(), Some("a".repeat(29).as_str()));
+    let cut = "a".repeat(29);
+    assert_eq!(library_slug_for(&long, &[cut.as_str()]), Some(format!("{cut}-2")));
+    assert_eq!(library_slug_for("audit", &[]).as_deref(), Some("audit-2"));
+    assert_eq!(library_slug_for("rose", &["rose", "rose-2"]).as_deref(), Some("rose-3"));
+    let all: Vec<String> = std::iter::once("rose".to_string())
+        .chain((2..=99).map(|n| format!("rose-{n}")))
+        .collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    assert_eq!(library_slug_for("rose", &all), None);
+}
+
+#[test]
+fn a_join_shown_for_debugging_hides_the_token_and_the_hash() {
+    let shown = format!("{:?}", joining("fi1_secret", "rose"));
+    assert!(!shown.contains("fi1_secret") && !shown.contains("argon2"), "{shown}");
 }
