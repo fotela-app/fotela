@@ -30,6 +30,10 @@ pub const RESET_LIFE_S: i64 = 86_400;
 /// How long a link that is used, taken back or ended stays in the document: thirty days.
 pub const KEEP_S: i64 = 30 * 86_400;
 
+/// A collect link's token whose link the journal does not have this long after it was made is
+/// left from a crash: the link was never made.
+const ORPHAN_S: i64 = 86_400;
+
 /// A new link token: `prefix` (`fi1_` for an invitation, `fr1_` for a reset link) followed by 64
 /// lower-case hexadecimal characters (32 bytes from `getrandom::fill`).
 pub fn new_link_token(prefix: &str) -> Result<String> {
@@ -536,6 +540,19 @@ impl Instance {
         for link in &mut doc.links {
             if link.kind == INVITATION && link.token.is_some() && link.ends.is_some_and(|end| end <= now) {
                 link.token = None;
+            }
+            // A collect link's token goes with the link: once the index has it removed (its album
+            // deleted, say), or when the journal never got it a day after it was made (a crash
+            // between keeping the token and recording `album.collect`).
+            if link.kind == COLLECT && link.token.is_some() {
+                let gone = match fotela_index::collect_link(self.index().conn(), link.link_id.as_str())? {
+                    Some(row) => row.removed,
+                    None => link.created.unix_seconds() + ORPHAN_S <= now.unix_seconds(),
+                };
+                if gone {
+                    link.token = None;
+                    link.withdrawn.get_or_insert(now);
+                }
             }
         }
         doc.links.retain(|l| {

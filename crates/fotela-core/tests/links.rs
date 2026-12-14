@@ -968,3 +968,75 @@ fn removing_an_account_keeps_its_member_with_its_name_and_relations() {
     assert_eq!(view.name, "Grandma Rose");
     assert_eq!(family.relations.len(), 1);
 }
+
+#[test]
+fn tidying_erases_the_token_of_a_collect_link_whose_album_is_deleted_or_that_was_never_recorded() {
+    use fotela_protocol::Op;
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let collected = |album: &str, link: &LinkId| {
+        inst.submit(
+            "family",
+            Op::AlbumCreate {
+                album_id: album.into(),
+                title: album.into(),
+            },
+            None,
+            "anna",
+        )
+        .unwrap();
+        inst.collect_token_put(link, album, format!("fc1_{album}")).unwrap();
+        inst.submit(
+            "family",
+            Op::AlbumCollect {
+                album_id: album.into(),
+                link_id: link.to_string(),
+                ends: None,
+                on: true,
+                review: true,
+                guests_see: false,
+            },
+            None,
+            "anna",
+        )
+        .unwrap();
+    };
+    let (live, deleted, orphan, fresh) = (
+        LinkId::from_u128(1),
+        LinkId::from_u128(2),
+        LinkId::from_u128(3),
+        LinkId::from_u128(4),
+    );
+    collected("01KEPT0000000000000000000A", &live);
+    collected("01GONE0000000000000000000A", &deleted);
+    inst.submit(
+        "family",
+        Op::AlbumDelete {
+            album_id: "01GONE0000000000000000000A".into(),
+        },
+        None,
+        "anna",
+    )
+    .unwrap();
+    // Two tokens the journal never got: one left a day ago by a crash, one being made now.
+    inst.collect_token_put(&orphan, "01LOST0000000000000000000A", "fc1_orphan".into())
+        .unwrap();
+    inst.collect_token_put(&fresh, "01NEWS0000000000000000000A", "fc1_fresh".into())
+        .unwrap();
+    edit(&sb, |d| {
+        let l = d.links.iter_mut().find(|l| l.link_id == orphan).unwrap();
+        l.created = at(T0 - 86_400 - 10);
+    });
+
+    let doc = inst.links_tidy().unwrap().expect("something changed");
+    let by_id = |id: &LinkId| doc.links.iter().find(|l| &l.link_id == id).unwrap();
+    assert_eq!(by_id(&live).token.as_deref(), Some("fc1_01KEPT0000000000000000000A"));
+    assert_eq!(by_id(&fresh).token.as_deref(), Some("fc1_fresh"));
+    for gone in [&deleted, &orphan] {
+        assert_eq!(by_id(gone).token, None, "{gone}");
+        assert!(by_id(gone).withdrawn.is_some(), "{gone}");
+    }
+    let text = String::from_utf8(on_disk(&sb).unwrap()).unwrap();
+    assert!(!text.contains("fc1_orphan") && !text.contains("fc1_01GONE"), "{text}");
+    assert_eq!(inst.links_tidy().unwrap(), None);
+}
