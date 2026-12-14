@@ -27,11 +27,12 @@ use fotela_core::faces::{
     AssetFaces, FaceDecision, FaceDecisions, FaceEngine, FaceHelper, FaceModel, FaceSettings, Group, LibraryFaces, Looked,
     Person, Proposal, Verdict, face_jpeg, shown_faces, this_helper,
 };
+use fotela_core::family::{Actor, member_views, readable};
 use fotela_core::{Error, IndexReader, ThumbSize, Viewer};
 use fotela_protocol::journal::{FaceBox, FaceRef};
-use fotela_protocol::{LibraryId, Op};
+use fotela_protocol::{LibraryId, MemberId, Op};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -675,11 +676,148 @@ pub(crate) async fn faces(State(app): State<Arc<App>>, Path(slug): Path<String>)
     Ok(no_store(state(&app, &now)))
 }
 
-/// `GET /api/v1/libraries/{slug}/people`: every person, the most faces first.
-pub(crate) async fn people(State(app): State<Arc<App>>, Path(slug): Path<String>) -> Result<Response, Failure> {
+/// The member of the account that asks, when it has one.
+fn own_member(app: &App, identity: &Identity) -> Option<MemberId> {
+    match identity {
+        Identity::Open => None,
+        Identity::Account(a) => app.family().member_of(&a.account_id).map(|m| m.member_id.clone()),
+    }
+}
+
+/// `GET /api/v1/libraries/{slug}/people`: every person, the most faces first. A person linked to a
+/// family member has `member`, whoever may read the library (what a library holds is read with it).
+pub(crate) async fn people(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    Path(slug): Path<String>,
+) -> Result<Response, Failure> {
     library_of(&app, &slug)?;
     let people = blocking(&app, move |v| v.people(&slug)).await?;
+    let doc = app.family();
+    let accounts = app.auth.accounts();
+    let me = own_member(&app, &identity);
+    let linked: BTreeSet<MemberId> = people
+        .iter()
+        .filter_map(|p| p.member_id.as_deref())
+        .filter_map(|id| MemberId::parse(id).ok())
+        .collect();
+    let views = member_views(&doc, &accounts, me.as_ref(), &linked);
+    let people: Vec<serde_json::Value> = people
+        .iter()
+        .map(|p| {
+            let mut shown = serde_json::to_value(p).expect("a person serialises");
+            let view = p
+                .member_id
+                .as_deref()
+                .and_then(|id| views.iter().find(|v| v.member_id.as_str() == id));
+            if let (Some(view), Some(object)) = (view, shown.as_object_mut()) {
+                object.insert(
+                    "member".into(),
+                    serde_json::json!({
+                        "member_id": view.member_id,
+                        "name": view.name,
+                        "has_account": view.has_account,
+                        "relation": view.relation,
+                        "gender": view.gender,
+                    }),
+                );
+            }
+            shown
+        })
+        .collect();
     Ok(no_store(serde_json::json!({ "people": people, "more": false })))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PictureQuery {
+    size: Option<u32>,
+}
+
+/// `GET /api/v1/members/{member_id}/picture?size=`: the face a member shows as their picture, cut
+/// as `crop` cuts one. 404 unless the account may read the member and the face is still assigned
+/// to a person linked to them; nothing else of its photo or library is reached through it.
+pub(crate) async fn picture(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    Path(member_id): Path<String>,
+    Query(q): Query<PictureQuery>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let missing = || Failure(StatusCode::NOT_FOUND, "no such picture".into());
+    let size = q.size.unwrap_or(160);
+    if !(96..=320).contains(&size) {
+        return Err(Failure(StatusCode::BAD_REQUEST, "size is 96 to 320".into()));
+    }
+    let member_id = MemberId::parse(&member_id).map_err(|_| missing())?;
+    let doc = app.family();
+    let picture = doc.member(&member_id).and_then(|m| m.picture.clone()).ok_or_else(missing)?;
+    // May this account read the member? An administrator reads all; otherwise the member is the
+    // account's own, in its family, or linked to a person of a library it can read.
+    let actor = if identity.is_administrator() {
+        Actor::Administrator
+    } else {
+        Actor::Member(own_member(&app, &identity))
+    };
+    let may = match actor {
+        Actor::Administrator => true,
+        Actor::Member(_) => {
+            let libraries: Vec<LibraryId> = app
+                .auth
+                .libraries()
+                .iter()
+                .filter(|l| identity.level(&l.library_id).is_some())
+                .map(|l| l.library_id.clone())
+                .collect();
+            let linked = blocking(&app, move |v| {
+                let mut found = Vec::new();
+                for library in &libraries {
+                    found.extend(v.members_of_library(library)?);
+                }
+                Ok(found)
+            })
+            .await?;
+            let also: Vec<MemberId> = linked.iter().filter_map(|id| MemberId::parse(id).ok()).collect();
+            readable(&doc, &actor, &also).contains(&member_id)
+        }
+    };
+    if !may {
+        return Err(missing());
+    }
+    // The face must still be assigned to a person linked to the member.
+    let (asset, face_box) = (picture.asset_id.clone(), picture.face_box);
+    let wanted = member_id.as_str().to_owned();
+    let library = picture.library_id.clone();
+    let held = blocking(&app, move |v| {
+        let persons: HashSet<String> = v
+            .persons_of_member(&wanted)?
+            .into_iter()
+            .filter(|(lib, _)| *lib == library)
+            .map(|(_, person)| person)
+            .collect();
+        let Some(faces) = v.asset_faces(&asset)? else {
+            return Ok(false);
+        };
+        Ok(faces.library == library
+            && faces
+                .recorded
+                .decisions
+                .iter()
+                .any(|d| d.verdict == Verdict::Assign && d.face.face_box == face_box && persons.contains(&d.person_id)))
+    })
+    .await?;
+    if !held {
+        return Err(missing());
+    }
+    cut_face(
+        &app,
+        picture.asset_id,
+        face_box,
+        size,
+        None,
+        &headers,
+        Some("private, no-store"),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -985,10 +1123,24 @@ pub(crate) async fn crop(
     if !(96..=320).contains(&size) {
         return Err(bad("size is 96 to 320"));
     }
+    cut_face(&app, asset_id, face_box, size, q.v.as_deref(), &headers, None).await
+}
+
+/// The cut of `crop` and of a member's picture. With `private` the answer is never kept or
+/// revalidated, and carries that header.
+async fn cut_face(
+    app: &Arc<App>,
+    asset_id: String,
+    face_box: FaceBox,
+    size: u32,
+    v: Option<&str>,
+    headers: &HeaderMap,
+    private: Option<&'static str>,
+) -> Result<Response, Failure> {
     let missing = || Failure(StatusCode::NOT_FOUND, "no thumbnail".into());
     let thumb = {
         let _permit = app.decoders.acquire().await.map_err(|_| missing())?;
-        blocking(&app, move |v| v.thumbnail(&asset_id, ThumbSize::Preview)).await?
+        blocking(app, move |v| v.thumbnail(&asset_id, ThumbSize::Preview)).await?
     };
     let thumb = thumb.ok_or_else(missing)?;
     let cut = |bytes: Vec<u8>| async move {
@@ -999,10 +1151,10 @@ pub(crate) async fn crop(
     };
     // Cut from a thumbnail made without the colour profile: as `/t/` does
     // with it, shown but never kept or revalidated.
-    if thumb.provisional {
+    if thumb.provisional || private.is_some() {
         let jpeg = cut(thumb.bytes).await?;
         return Ok((
-            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+            [(header::CACHE_CONTROL, HeaderValue::from_static(private.unwrap_or("no-store")))],
             [(header::CONTENT_TYPE, "image/jpeg")],
             jpeg,
         )
@@ -1010,7 +1162,7 @@ pub(crate) async fn crop(
     }
     let [x, y, w, h] = <[u16; 4]>::from(face_box);
     let etag = format!("\"{}-face-{x}-{y}-{w}-{h}-{size}\"", thumb.version);
-    let cache = if q.v.as_deref() == Some(&thumb.version) {
+    let cache = if v == Some(thumb.version.as_str()) {
         crate::serve::IMMUTABLE
     } else {
         "no-cache"

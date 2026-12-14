@@ -8,7 +8,7 @@
 
 use crate::accounts::{self, AccountChange, NewAccount, check_login, check_name, device_token_hash, usable};
 use crate::{Error, Instance, Result, failpoint};
-use fotela_protocol::links::{INVITATION, Link, LinksDoc, RESET};
+use fotela_protocol::links::{COLLECT, INVITATION, Link, LinksDoc, RESET};
 use fotela_protocol::{AccountId, AccountsDoc, Grant, GroupId, Level, LibraryDoc, LibraryId, LinkId, Role, Slug, Timestamp};
 use fotela_store::DocScope;
 use std::collections::BTreeMap;
@@ -373,6 +373,46 @@ impl Instance {
         link.token = None;
         self.write_links(&doc)?;
         Ok(Ok(doc))
+    }
+
+    /// A new id for a collect link, from the instance's id source.
+    pub fn new_link_id(&self) -> LinkId {
+        LinkId::from_u128(self.env.new_id())
+    }
+
+    /// Keep the token of a collect link on `album_id` while the link is live, so that a writer can
+    /// read it again. The journal's record of the link never holds it. Written before the record
+    /// `album.collect`, so that a link the journal knows always has its token.
+    pub fn collect_token_put(&self, link_id: &LinkId, album_id: &str, token: String) -> Result<LinksDoc> {
+        self.writable()?;
+        let mut doc = self.links()?;
+        let now = self.env.clock.now();
+        doc.links.retain(|l| &l.link_id != link_id);
+        let mut link = Link::new(link_id.clone(), COLLECT, now);
+        link.token = Some(token);
+        link.album_id = Some(album_id.to_owned());
+        doc.links.push(link);
+        self.write_links(&doc)?;
+        Ok(doc)
+    }
+
+    /// Forget the token of a collect link that was removed (or never became one). Writes nothing
+    /// when the document holds no token for it.
+    pub fn collect_token_erase(&self, link_id: &LinkId) -> Result<LinksDoc> {
+        self.writable()?;
+        let mut doc = self.links()?;
+        let now = self.env.clock.now();
+        let Some(link) = doc
+            .links
+            .iter_mut()
+            .find(|l| &l.link_id == link_id && l.kind == COLLECT && l.token.is_some())
+        else {
+            return Ok(doc);
+        };
+        link.token = None;
+        link.withdrawn = Some(now);
+        self.write_links(&doc)?;
+        Ok(doc)
     }
 
     /// Make a reset link for an account; only the hash of its token is stored.

@@ -469,6 +469,12 @@ fn follows_the_table(seen: &[Seen], no_login: bool) {
             ("session", _) if s.route == "DELETE /api/v1/devices/{device_id}" => status == 404,
             // No one has a family member here: the guard lets every logged-in person through and the route says there is none.
             ("session", _) if s.route.starts_with("POST /api/v1/family/members/{member_id}") => status == 404,
+            // The same for the picture of a member: there is none to show.
+            ("session", _) if s.route == "GET /api/v1/members/{member_id}/picture" => status == 404,
+            // The album has no collect link here: whoever got past the guard is told there is none.
+            ("writer", "eve" | "dan") if s.route.starts_with("POST /api/v1/albums/{album_id}/collect/{link_id}") => status == 404,
+            ("writer", "ben" | "gus") if s.route.starts_with("POST /api/v1/albums/{album_id}/collect/{link_id}") => status == 403,
+            ("writer", _) if s.route.starts_with("POST /api/v1/albums/{album_id}/collect/{link_id}") => status == 404,
             // No one has an upload here: an upload is found only for the account that made it.
             (_, _) if s.route.ends_with("/api/v1/uploads/{id}") => status == 404,
             ("session", _) => open,
@@ -1687,11 +1693,19 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/v1/libraries/{slug}/access owner from page body json",
         "POST /api/v1/libraries/{slug}/leave reader from page body json",
         "POST /api/v1/albums/{album_id}/leave reader or shown from page body json",
+        "POST /api/v1/albums/{album_id}/collect writer from page body json",
+        "GET /api/v1/albums/{album_id}/collect writer from page body empty",
+        "POST /api/v1/albums/{album_id}/collect/{link_id} writer from page body json",
+        "POST /api/v1/albums/{album_id}/collect/{link_id}/remove writer from page body json",
+        "GET /api/v1/albums/{album_id}/waiting writer from page body empty",
+        "POST /api/v1/albums/{album_id}/waiting/let-in writer from page body json",
+        "POST /api/v1/albums/{album_id}/waiting/leave-out writer from page body json",
         "GET /api/v1/family session from page body empty",
         "POST /api/v1/family/members session from page body json",
         "POST /api/v1/family/members/{member_id} session from page body json",
         "POST /api/v1/family/members/{member_id}/remove session from page body json",
         "POST /api/v1/family/relations session from page body json",
+        "GET /api/v1/members/{member_id}/picture session from page body empty",
         "GET /api/v1/people session from page body empty",
         "GET /api/v1/albums/{album_id} reader or shown from page body empty",
         "GET /api/v1/albums/{album_id}/assets reader or shown from page body empty",

@@ -726,6 +726,9 @@ fn parse_op(body: &[u8]) -> Result<(String, Op), String> {
         Err(e) => Err(e.to_string()),
         Ok(Some(Op::AssetPurge { .. })) => Err("asset.purge is not accepted here; purge from the command line".into()),
         Ok(Some(Op::AlbumLeave { .. })) => Err("album.leave is not accepted here; leave through the album's own route".into()),
+        Ok(Some(Op::AlbumCollect { .. } | Op::AlbumCollectRemove { .. } | Op::AssetGuest { .. } | Op::AssetRelease { .. })) => {
+            Err(format!("{name} is not accepted here; collect links and their waiting files have routes of their own"))
+        }
         Ok(Some(Op::FacesEnable { .. } | Op::FacesModel { .. })) => Err(format!(
             "{name} is not accepted here; an administrator turns faces on and chooses the model"
         )),
@@ -763,6 +766,52 @@ fn refuse_unknown_account(app: &App, op: &Op) -> Result<(), Failure> {
     Ok(())
 }
 
+/// A person in photos can be linked only to a member that exists, and a member who keeps their
+/// name in photos their own is renamed only by themselves or an administrator. Replay keeps any
+/// link; this is the live path's check of its arguments, not of who may send the route.
+async fn refuse_member_arguments(app: &Arc<App>, identity: &Identity, slug: &str, op: &Op) -> Result<(), Failure> {
+    match op {
+        Op::PersonLink { member_id, .. } => {
+            let known = fotela_protocol::MemberId::parse(member_id)
+                .ok()
+                .is_some_and(|id| app.family().member(&id).is_some());
+            if !known {
+                return Err(Failure(StatusCode::BAD_REQUEST, "no such member".into()));
+            }
+        }
+        Op::PersonRename { person_id, .. } if !identity.is_administrator() => {
+            let (slug, person_id) = (slug.to_owned(), person_id.clone());
+            let linked = blocking(app, move |v| {
+                Ok(v.people(&slug)?
+                    .into_iter()
+                    .find(|p| p.person_id == person_id)
+                    .and_then(|p| p.member_id))
+            })
+            .await?;
+            let doc = app.family();
+            let member = linked
+                .and_then(|id| fotela_protocol::MemberId::parse(&id).ok())
+                .and_then(|id| doc.member(&id).cloned());
+            if let Some(member) = member
+                && member.rename.as_deref() == Some(fotela_protocol::family::RENAME_SELF)
+            {
+                let own = match identity {
+                    Identity::Account(a) => member.account_id.as_ref() == Some(&a.account_id),
+                    Identity::Open => true,
+                };
+                if !own {
+                    return Err(Failure(
+                        StatusCode::FORBIDDEN,
+                        "this person is a member who keeps their name; only they or an administrator rename them".into(),
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 async fn submit_op(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
@@ -771,6 +820,7 @@ async fn submit_op(
 ) -> Result<Response, Failure> {
     let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m.into()))?;
     refuse_unknown_account(&app, &op)?;
+    refuse_member_arguments(&app, &identity, &slug, &op).await?;
     let writer = app.writer.clone();
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.submit(&slug, op, Some(&op_id), &actor)).await;
@@ -791,6 +841,7 @@ async fn submit_batch(
 ) -> Result<Response, Failure> {
     let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m.into()))?;
     refuse_unknown_account(&app, &op)?;
+    refuse_member_arguments(&app, &identity, &slug, &op).await?;
     let writer = app.writer.clone();
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.run(move |inst| inst.submit_batch(&slug, op, &op_id, &actor))).await;
@@ -1441,6 +1492,48 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Shown(Album),
             post(sharing::leave_album),
         ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/collect",
+            Writer(Album),
+            post(crate::collect::make),
+        ),
+        entry(
+            "GET",
+            "/api/v1/albums/{album_id}/collect",
+            Writer(Album),
+            get(crate::collect::read),
+        ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/collect/{link_id}",
+            Writer(Album),
+            post(crate::collect::change),
+        ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/collect/{link_id}/remove",
+            Writer(Album),
+            post(crate::collect::remove),
+        ),
+        entry(
+            "GET",
+            "/api/v1/albums/{album_id}/waiting",
+            Writer(Album),
+            get(crate::collect::waiting),
+        ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/waiting/let-in",
+            Writer(Album),
+            post(crate::collect::let_in),
+        ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/waiting/leave-out",
+            Writer(Album),
+            post(crate::collect::leave_out),
+        ),
         entry("GET", "/api/v1/family", Session, get(family::read)),
         entry("POST", "/api/v1/family/members", Session, post(family::member_create)),
         entry(
@@ -1456,6 +1549,12 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             post(family::member_remove),
         ),
         entry("POST", "/api/v1/family/relations", Session, post(family::relation)),
+        entry(
+            "GET",
+            "/api/v1/members/{member_id}/picture",
+            Session,
+            get(crate::faces::picture),
+        ),
         entry("GET", "/api/v1/people", Session, get(interface::people)),
         entry("GET", "/api/v1/albums/{album_id}", Shown(Album), get(interface::album)),
         entry(
@@ -2688,7 +2787,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 119 * 4 + 119 * 3);
+        assert_eq!(cases, 127 * 4 + 127 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2777,7 +2876,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (47, 2));
+        assert_eq!((changes, for_devices), (52, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2905,6 +3004,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 119);
+        assert_eq!(listed.len(), 127);
     }
 }
