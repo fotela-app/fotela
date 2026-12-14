@@ -826,7 +826,7 @@ export function useChangeWatch() {
   });
 }
 
-export type Listening = { listen: string; origins: string[]; trust_proxy: string[]; password: string };
+export type Listening = { listen: string; origins: string[]; trust_proxy: string[]; password: string; share_listen?: string | null; share_origins?: string[] };
 
 /** Where the server listens. Nothing is read again after it: the page leaves for the origin answered. */
 export function useChangeListening() {

@@ -90,4 +90,11 @@ export const server = {
   keepGone: "It was not kept in time: the server has gone back to the setting above.",
   save: "Save and move there",
   listenEmpty: "Type an address and port.",
+  shareListen: "Address for guests",
+  shareNone: "None: guests use the address above.",
+  shareOrigins: "Names for guests",
+  shareHint: "Guests who hold a collect link come in at this address, and nothing else is reachable there. Give it a name of its own to keep the rest of the server off the internet.",
+  shareListenHint: "An address and port of its own, such as 0.0.0.0:8471. Empty: no separate address.",
+  shareOriginsHint: "The addresses guests' links are made with, such as https://photos.example.org.",
+  shareNamesFirst: "Give the address for guests first.",
 } as const;

@@ -32,6 +32,8 @@ export const serverState = (more: Record<string, unknown> = {}) => ({
   listen: { value: "127.0.0.1:8470", from: "saved" },
   origins: { value: [], from: "saved" },
   trust_proxy: { value: [], from: "saved" },
+  share_listen: { value: null, from: "default" },
+  share_origins: { value: [], from: "default" },
   login: "accounts",
   helpers: { heif: null, raw: "fotela-raw (included)", video: "ffmpeg (found on this computer)", backup: null },
   empty_trash: false,
