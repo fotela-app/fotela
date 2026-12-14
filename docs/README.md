@@ -27,6 +27,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [accounts.md](architecture/accounts.md): accounts, login, sessions, per-library grants, removal and ends, invitations and reset links (§27).
 - [family.md](architecture/family.md): the family document (members and facts), who reads and changes what, joining with a relation, and people in photos linked to a member.
 - [listening-and-devices.md](architecture/listening-and-devices.md): listening beyond this computer, origins, proxies and device tokens; the saved setting and changing it from the page (§28).
+- [collect-links.md](architecture/collect-links.md): a writer's collect link on an album, guests with no account who add files through it, files that wait for a writer, the limits and the security review.
 - [uploads.md](architecture/uploads.md): the resumable upload API and Live Photo pairs (§30).
 - [app-interface.md](architecture/app-interface.md): the version 1 interface and the changes feed (§31).
 - [web-page.md](architecture/web-page.md): the static single-page app in `web/` (§32), with the administrators' console (§32.9).

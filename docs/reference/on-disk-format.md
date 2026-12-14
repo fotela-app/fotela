@@ -242,11 +242,11 @@ meta/<slug>/journal/
 | Field | Meaning |
 |---|---|
 | `seq` | Increases monotonically within the library, starts at 1, is assigned by the server, and has no gaps |
-| `actor` | Who made it: `user:<account_id>`, `web`, `user:local`, `cli`, `scan`, `takeout`, `time-zone`, `trash`, `recovery`; a migration will add its own (`migrate:immich`). Free text |
+| `actor` | Who made it: `user:<account_id>`, `link:<link_id>` (a guest of a collect link: the link's ULID), `web`, `user:local`, `cli`, `scan`, `takeout`, `time-zone`, `trash`, `recovery`; a migration will add its own (`migrate:immich`). Free text |
 | `op_id` | An idempotency id (a ULID) made by the client. An `op_id` is appended at most once |
 | `op` / `args` | See the table below |
 
-**Operations** (from P0, apart from the three album-sharing operations added in `share-albums`, the three added in `family-and-friends` (`album.grant_group`, `album.revoke_group`, `album.leave`, 2026-12) and the ten people and faces operations added in `face-clustering`, both 2026-12)
+**Operations** (from P0, apart from the three album-sharing operations added in `share-albums`, the three added in `family-and-friends` (`album.grant_group`, `album.revoke_group`, `album.leave`, 2026-12), the four collect operations added in `family-and-friends` (`album.collect`, `album.collect_remove`, `asset.guest`, `asset.release`, 2026-12) and the ten people and faces operations added in `face-clustering`, both 2026-12)
 
 | op | args | Meaning |
 |---|---|---|
@@ -261,6 +261,10 @@ meta/<slug>/journal/
 | `album.grant_group` | `album_id`, `group_id`, `level` | Name a group of the account document (§5.5) the album is shown to, while sharing is on, to each of its members. `level` is `reader`; a record with another level, or a `group_id` that is not a group id, is skipped on replay. Who is in the group is read when a request is answered, not when the record is written (added in `family-and-friends`) |
 | `album.revoke_group` | `album_id`, `group_id` | Take a group off the album (added in `family-and-friends`) |
 | `album.leave` | `album_id`, `account_id` | The account stops being shown the album, whatever grant shows it, until an `album.grant` names it again. The server sends it only for the account that asks, through the album's own leave route; the write route refuses it (added in `family-and-friends`) |
+| `album.collect` | `album_id`, `link_id`, `ends`, `on`, `review`, `guests_see` | Makes the album's collect link `link_id` (a ULID) or, for one already made, states its whole state again: `ends` is a time or `null` (never), `on` whether it works, `review` whether a guest's files wait for a writer, `guests_see` whether guests see the album. The link's token is never in the record (`links.json`, §5.5) (added in `family-and-friends`, as the three below) |
+| `album.collect_remove` | `album_id`, `link_id` | Removes the link for good: its id never works again |
+| `asset.guest` | `asset_id`, `album_id`, `link_id`, `guest_id`, `name`, `waiting` | The asset came through the collect link from the guest `guest_id` (32 lower-case hexadecimal characters: the first half of the BLAKE3 hash of the guest's secret), who gave `name` (1 to 64 characters, none a control character; the actor is `link:<link_id>`). While `waiting` is true every read leaves the asset out but the album's waiting list |
+| `asset.release` | `asset_id` | A writer lets a waiting asset in |
 | `field.set` / `field.clear` | `asset`, `name`, `value` | The user overrides a field; `clear` falls back to the EXIF value. The fields are in the table below |
 | `asset.trash` / `asset.restore` | `assets[]` | Into and out of the trash |
 | `asset.purge` | `asset`, `content_hashes[]` | Permanent deletion, see §6.5 |
@@ -304,6 +308,8 @@ Other details:
   went from 12 to 13 with the field, so each build rebuilds an index the other made rather than
   keep one that holds, or lacks, the ratings.
 - `album.grant_group` and `album.revoke_group` behave as `album.grant` and `album.revoke` do, for a group: `album.grant_group` of a group already named, and `album.revoke_group` of one that is not, change nothing. A live submission through the write route is refused unless a group has that id, while replay keeps any well-formed one, because the group may have been removed since. `album.leave` of an account that already left changes nothing; `album.grant` of that account undoes it. A build older than `family-and-friends` skips the three, so it shows an album to no one through a group and to a person who left it as it did before they left. The grants of a group on a *library* are not operations: they are in the account document (§5.5), and a grant there may carry `since`.
+- The four collect operations (added in `family-and-friends`; each has a golden test, byte for byte) are written with their `args` keys sorted. `album.collect` of a link id that was removed, that is another album's or whose album does not exist, and `album.collect_remove` of one that is not live, are skipped on replay; a new link on an album removes the one it had. A live submission through the write route is refused for all four, which have routes of their own. `asset.guest` and `asset.release` of an asset that is gone are skipped. `asset.restore` does not clear `waiting`: a file left out and restored waits again. A build older than `family-and-friends` does not know the four and skips them on replay.
+- The state of an upload of a guest (`originals/<slug>/.staging/u-<id>.json`, not truth) has one key more, `guest`: `{"link_id", "guest_id", "name"}`, the link, the guest and the name they gave, never the token. An account's upload has no such key, and its state is as it always was; a state whose `guest` is not an object of three strings is refused.
 - `album.grant` of an account already named, and `album.revoke` of one that is not, change
   nothing. A grant names an account by its id; a live submission is refused unless an enabled
   account has that id, while replay keeps a grant whatever became of the account (a disabled
@@ -382,7 +388,7 @@ All three are in `meta/system/`, rewritten whole on every change, never in the i
 
 **`links.json`** (`{"v", "links"}`). A link is `{link_id, kind, created, by?, ends?, used?, withdrawn?, token?, hash?, account_id?, name?, role?, groups?, grants?, own_library?, library_id?, relation?, account_ends?, album_id?}` in this order, each key left out while absent, empty or false. `kind` is free text: `invitation`, `reset`, `collect`, or one a later build adds, which is kept and not refused. Ids are ULIDs, times are UTC.
 
-- An invitation's `token` is `fi1_` and 64 lower-case hexadecimal characters (32 random bytes). It is stored while the invitation is live, so that it can be shown again, and erased when the invitation is used, has ended or is taken back, and by the hourly tidy; an erased token is never written back. A collect link's token is kept the same way (`fc1_`).
+- An invitation's `token` is `fi1_` and 64 lower-case hexadecimal characters (32 random bytes). It is stored while the invitation is live, so that it can be shown again, and erased when the invitation is used, has ended or is taken back, and by the hourly tidy; an erased token is never written back. A collect link's token is kept the same way (`fc1_`), with the link's `album_id` (a string, the album the link is on, written as the journal writes an album id, after the other known keys so that a build that does not know the key keeps it among the unknown ones with the same bytes); it is erased when the link is removed, which sets `withdrawn`, and the link's own state (when it ends, whether it is on) is the journal's, not this document's ([collecting by link](../architecture/collect-links.md)).
 - A reset link has no token in the document, only `hash`, `blake3:` and 64 lower-case hexadecimal characters of the BLAKE3 hash of its token (`fr1_` and 64 hex), as a device's token is kept. Nothing in the document, a log, an error or the journal ever holds a reset token.
 - `ends` is when the link stops working; `used` and `withdrawn` are when it was used and when an administrator took it back. A link that was used, taken back or ended stays 30 days and is then dropped. An account that carries an invitation's id in `invitation` makes the invitation count as used, whatever the document says.
 - `library_id` is the library made for an invitation with `own_library`, written before the account, so that a crash in joining finds it again.

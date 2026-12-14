@@ -485,20 +485,24 @@ Every answer is `Cache-Control: no-store`; thumbnails are `private, no-store`.
 - `POST /c/guest` checks the link and sets the cookie `fotela_guest` (`HttpOnly`, `SameSite=Strict`,
   `Path=/c`, 30 days, `Secure` from an https page): the link's id and a secret the server made,
   whose hash is the guest's id. The server keeps nothing about a guest. `name` is 1 to 64
-  characters with no control character (400): it is written to the journal for good. Asking again
+  characters with no control character and no mark that turns text around (the bidirectional marks U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) (400): it is written to the journal for good. Asking again
   makes a new guest. A link that does not exist is 404; one switched off is 403 with code
   `link_off`; one past its end is 403 with code `link_ended`. Each of the three counts against the
   asking address as a wrong password does (429 after several).
 - Every other route here answers 401 without the cookie, and the same 404, `link_off` and
   `link_ended` answers while the link is not live, an upload in progress included.
 - An upload carries the guest's name in the header `Fotela-Guest-Name` (percent-encoded UTF-8,
-  the same rule as `name`) with `Fotela-Name`. Before any byte is stored it is refused when: the
-  file name does not end in an extension of a type the server takes (415); the link has taken
-  all the files or bytes it may (403) or the disk is below its floor for guests (507); the
-  address already has 4 uploads being received (429, `Retry-After`) or has begun 120 in the last
-  hour (429). `Location` is `/c/uploads/{id}`. The final answer never names an asset. A file the
+  the same rule as `name`; 400 when it is missing) with `Fotela-Name`. Before any byte is stored it is refused when: the
+  file name does not end in an extension of a type the server takes (415); the whole length is not
+  stated, by `Content-Length` of the whole file or `Upload-Length` (400); the link has taken
+  all the files or bytes it may (403) or the disk, less what guests have begun and not yet sent,
+  is below its floor for guests (507); the address (an IPv6 one by its first 64 bits, an
+  IPv4-mapped one as IPv4) already has 4 uploads being received (429, `Retry-After`) or has begun
+  120 in the last hour (429). An upload that has not moved for 15 minutes counts only the bytes it
+  has received. `Location` is `/c/uploads/{id}`. The final answer never names an asset. A file the
   library already has is not stored again and is never taken out of the trash by a guest:
-  `duplicate`, or `already_there` when the link reviews files; a link that has stopped working
+  `already_there` (200) when it is in the trash, waiting, or the link reviews files, `duplicate`
+  otherwise; a link that has stopped working
   meanwhile gives 403 with its code and the bytes are removed.
 - A file that a link which reviews takes waits (`"waiting": true` in `/c/mine`) until a writer
   lets it in, and no other read of the library shows it.
