@@ -1279,3 +1279,86 @@ fn a_server_killed_after_the_family_is_written_leaves_the_member_and_the_fact_an
         .collect();
     assert_eq!(named, [me.as_str()], "one member for him: {family}");
 }
+
+const GUEST_POINTS: &[&str] = &["guest.imported"];
+
+#[test]
+fn every_failpoint_of_a_guests_upload_is_one_these_tests_kill_at() {
+    let named: Vec<&str> = fotela_core::failpoint::ALL
+        .iter()
+        .copied()
+        .filter(|name| name.starts_with("guest."))
+        .collect();
+    assert_eq!(named, GUEST_POINTS);
+}
+
+#[test]
+fn a_server_killed_between_a_guests_import_and_its_record_leaves_the_file_waiting_and_seen_nowhere_else() {
+    for without_index in [false, true] {
+        let cli = empty_library();
+        let photo = upload_photo();
+        let failpoint = [("FOTELA_FAILPOINT", std::ffi::OsStr::new("guest.imported"))];
+        let (mut server, _) = Server::start_plain(&cli, &failpoint);
+        let op = serde_json::json!({ "op_id": "01JDXN00000000000000000901", "op": "album.create",
+                                     "args": { "album_id": "walk", "title": "Walk" } });
+        let created = server.change("POST", "/api/v1/libraries/family/ops", &op.to_string(), &[]);
+        assert_eq!(created.status, 200, "{}", String::from_utf8_lossy(&created.body));
+        // A new link reviews what guests send.
+        let made = server.change("POST", "/api/v1/albums/walk/collect", "{}", &[]);
+        assert_eq!(made.status, 201, "{}", String::from_utf8_lossy(&made.body));
+        let token = made.json()["token"].as_str().unwrap().to_owned();
+        let entered = server.change("POST", "/c/guest", r#"{"name": "Rose"}"#, &[("X-Fotela-Link", &token)]);
+        assert_eq!(entered.status, 200, "{}", String::from_utf8_lossy(&entered.body));
+        let cookie = entered
+            .header("set-cookie")
+            .and_then(|c| c.split(';').next())
+            .unwrap()
+            .to_owned();
+
+        let heads = send_upload(
+            &server,
+            "POST",
+            "/c/uploads",
+            &[
+                ("Cookie", cookie.clone()),
+                ("Fotela-Name", "IMG_0042.JPG".into()),
+                ("Fotela-Guest-Name", "Rose".into()),
+                ("Upload-Complete", "?1".into()),
+            ],
+            &photo,
+        );
+        assert_eq!(server.child.wait().unwrap().code(), Some(EXIT_FAILPOINT), "{heads:?}");
+        let interim = heads.iter().find(|h| h.starts_with("HTTP/1.1 104")).expect("a 104");
+        let location = header_of(interim, "location").unwrap();
+        let upload = location[location.find("/c/uploads/").unwrap()..].to_owned();
+        // Imported, and the link's record not written.
+        assert_eq!(cli.assets().len(), 1);
+        if without_index {
+            drop_index(&cli);
+        }
+
+        let (server, _) = Server::start_plain(&cli, &[]);
+        let ask = |path: &str| server.request(path, &[]);
+        let waiting = ask("/api/v1/albums/walk/waiting").json();
+        let waiting = waiting["assets"].as_array().unwrap();
+        assert_eq!(waiting.len(), 1, "without the index: {without_index}: {waiting:?}");
+        assert_eq!(waiting[0]["guest_name"], "Rose");
+        let id = waiting[0]["id"].as_str().unwrap().to_owned();
+        let timeline = ask("/api/v1/libraries/family/timeline?limit=100").json();
+        assert_eq!(timeline["items"], serde_json::json!([]), "{timeline}");
+        let albums = ask("/api/v1/libraries/family/albums").json();
+        assert_eq!(albums["albums"][0]["album_id"], "walk", "{albums}");
+        assert_eq!(albums["albums"][0]["count"], 0, "in no album: {albums}");
+        assert_eq!(ask(&format!("/api/v1/assets/{id}")).status, 404);
+        // The upload is settled: its state is gone.
+        assert_eq!(server.head(&upload, &[("Cookie", cookie.as_str())]).status, 404);
+        // The guest sees it as theirs, waiting.
+        let mine = server.request("/c/mine", &[("Cookie", cookie.as_str())]).json();
+        assert_eq!(
+            mine,
+            serde_json::json!([{ "id": id, "version": mine[0]["version"], "waiting": true }])
+        );
+        drop(server);
+        assert_clean(&cli, &format!("guest.imported, without the index: {without_index}"));
+    }
+}
