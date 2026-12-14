@@ -24,6 +24,7 @@ mod device_cli;
 mod devices;
 mod external;
 mod faces;
+mod family;
 mod fixture;
 mod folder_dialog;
 mod folders;

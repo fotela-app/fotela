@@ -13,6 +13,7 @@ mod devices;
 mod embedded;
 mod faces;
 mod faces_cli;
+mod family;
 mod folder_dialog;
 mod folders;
 mod interface;
@@ -1363,6 +1364,8 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let accounts = instance.accounts()?;
             // Nor without the links: a damaged document is not taken as one with no links.
             let links = instance.links()?;
+            // Nor without the family: a damaged document is not taken as a family with no members.
+            let family = instance.family()?;
             let has_accounts = !accounts.accounts.is_empty();
             // A flag wins, and with one config.toml is not read: it is the way past a saved setting.
             let (setting, from) = match listening.check(has_accounts, no_login)? {
@@ -1436,6 +1439,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 no_login,
                 accounts,
                 links,
+                family,
                 empty_trash,
                 backup_tool,
                 backup_tool_dir,

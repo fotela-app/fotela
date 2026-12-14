@@ -418,6 +418,7 @@ fn walk(cli: &Cli, server: &Server, people: &People) -> Vec<Seen> {
             .replace("{account_id}", &people.ben.id)
             .replace("{link_id}", GHOST)
             .replace("{group_id}", GHOST)
+            .replace("{member_id}", GHOST)
             .replace("{device_id}", GHOST)
             .replace("{id}", NO_UPLOAD)
             .replace("{section}", "account")
@@ -466,6 +467,8 @@ fn follows_the_table(seen: &[Seen], no_login: bool) {
             (_, "nobody") => status == 401,
             // No one has a device here: every logged-in person is told there is no such device.
             ("session", _) if s.route == "DELETE /api/v1/devices/{device_id}" => status == 404,
+            // No one has a family member here: the guard lets every logged-in person through and the route says there is none.
+            ("session", _) if s.route.starts_with("POST /api/v1/family/members/{member_id}") => status == 404,
             // No one has an upload here: an upload is found only for the account that made it.
             (_, _) if s.route.ends_with("/api/v1/uploads/{id}") => status == 404,
             ("session", _) => open,
@@ -1684,6 +1687,11 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/v1/libraries/{slug}/access owner from page body json",
         "POST /api/v1/libraries/{slug}/leave reader from page body json",
         "POST /api/v1/albums/{album_id}/leave reader or shown from page body json",
+        "GET /api/v1/family session from page body empty",
+        "POST /api/v1/family/members session from page body json",
+        "POST /api/v1/family/members/{member_id} session from page body json",
+        "POST /api/v1/family/members/{member_id}/remove session from page body json",
+        "POST /api/v1/family/relations session from page body json",
         "GET /api/v1/people session from page body empty",
         "GET /api/v1/albums/{album_id} reader or shown from page body empty",
         "GET /api/v1/albums/{album_id}/assets reader or shown from page body empty",
@@ -1812,6 +1820,7 @@ fn route_paths(cli: &Cli, asset: &str, account_id: &str) -> Vec<(String, String,
                 .replace("{account_id}", account_id)
                 .replace("{link_id}", GHOST)
                 .replace("{group_id}", GHOST)
+                .replace("{member_id}", GHOST)
                 .replace("{device_id}", GHOST)
                 .replace("{id}", NO_UPLOAD)
                 .replace("{section}", "account")

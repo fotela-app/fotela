@@ -19,6 +19,7 @@ use crate::admin;
 use crate::auth::{self, Access, Auth, Body as BodyKind, Decision, GuestCheck, Identity, Needs, Route, UploadOwner, Where};
 use crate::devices;
 use crate::embedded;
+use crate::family;
 use crate::interface;
 use crate::interim::{InterimListener, Peer};
 use crate::invitations;
@@ -37,6 +38,7 @@ use axum::routing::{MethodRouter, delete, get, options, patch, post};
 use axum::{Extension, Json, RequestExt, Router};
 use fotela_core::upload::UploadId;
 use fotela_core::{Error, Instance, Shown, ThumbSize, Viewer, Writer, time_zone};
+use fotela_protocol::family::FamilyDoc;
 use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, LinksDoc, Op};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -167,6 +169,9 @@ pub(crate) struct App {
     /// The invitations and reset links (`links.json`), as last written; replaced whole inside
     /// the writer job that wrote it. Read through [`App::links`].
     pub(crate) links: RwLock<Arc<LinksDoc>>,
+    /// The family (`family.json`), as last written; replaced whole inside the writer job that
+    /// wrote it. Read through [`App::family`].
+    pub(crate) family: RwLock<Arc<FamilyDoc>>,
 }
 
 impl App {
@@ -184,6 +189,17 @@ impl App {
     pub(crate) fn links(&self) -> Arc<LinksDoc> {
         // A holder that panicked leaves a whole document: it is replaced in one assignment.
         self.links.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// The family as it is now.
+    pub(crate) fn family(&self) -> Arc<FamilyDoc> {
+        // A holder that panicked leaves a whole document: it is replaced in one assignment.
+        self.family.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// After `family.json` was written, inside the same writer job.
+    pub(crate) fn replace_family(&self, doc: FamilyDoc) {
+        *self.family.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(doc);
     }
 
     /// After `links.json` was written, inside the same writer job.
@@ -1425,6 +1441,21 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Shown(Album),
             post(sharing::leave_album),
         ),
+        entry("GET", "/api/v1/family", Session, get(family::read)),
+        entry("POST", "/api/v1/family/members", Session, post(family::member_create)),
+        entry(
+            "POST",
+            "/api/v1/family/members/{member_id}",
+            Session,
+            post(family::member_change),
+        ),
+        entry(
+            "POST",
+            "/api/v1/family/members/{member_id}/remove",
+            Session,
+            post(family::member_remove),
+        ),
+        entry("POST", "/api/v1/family/relations", Session, post(family::relation)),
         entry("GET", "/api/v1/people", Session, get(interface::people)),
         entry("GET", "/api/v1/albums/{album_id}", Shown(Album), get(interface::album)),
         entry(
@@ -1540,6 +1571,8 @@ pub struct Options {
     pub accounts: AccountsDoc,
     /// The invitations and reset links (`links.json`) as read at start.
     pub links: LinksDoc,
+    /// The family (`family.json`) as read at start.
+    pub family: FamilyDoc,
     /// Empty what has been in the trash long enough, every day.
     /// What restic is, for a person; `None` when this build came without one.
     pub backup_tool: Option<String>,
@@ -1568,6 +1601,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         no_login,
         accounts,
         links,
+        family,
         empty_trash,
         backup_tool,
         backup_tool_dir,
@@ -1656,6 +1690,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             folder_dialog: Default::default(),
             resources,
             links: RwLock::new(Arc::new(links)),
+            family: RwLock::new(Arc::new(family)),
         });
         upload::sweep_every(app.writer.clone(), sweep_every_ms);
         invitations::tidy_every(app.clone(), sweep_every_ms);
@@ -2019,6 +2054,7 @@ pub(crate) mod tests {
                 folder_dialog: Default::default(),
                 resources: crate::resources::Resources::new(data.to_path_buf()),
                 links: RwLock::new(Arc::new(LinksDoc::empty())),
+                family: RwLock::new(Arc::new(FamilyDoc::empty())),
             });
             runtime.block_on(async { app.listeners.begin(Serving::start(&app, listener)).await });
             Library {
@@ -2131,6 +2167,7 @@ pub(crate) mod tests {
                 .replace("{edge}", "256")
                 .replace("{slug}", "family")
                 .replace("{account_id}", AccountId::from_u128(2).as_str())
+                .replace("{member_id}", "01JDXK3M8Q4T7W2N5R9B6C0FHZ")
                 .replace("{device_id}", "x")
                 .replace("{id}", &"0".repeat(32))
                 .replace("{section}", "account")
@@ -2651,7 +2688,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 114 * 4 + 114 * 3);
+        assert_eq!(cases, 119 * 4 + 119 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2740,7 +2777,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (43, 2));
+        assert_eq!((changes, for_devices), (47, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2868,6 +2905,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 114);
+        assert_eq!(listed.len(), 119);
     }
 }
