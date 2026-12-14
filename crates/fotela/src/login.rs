@@ -141,15 +141,21 @@ pub(crate) async fn hash(app: &Arc<App>, password: String) -> Result<String, Fai
 /// The status a refusal is answered with.
 pub(crate) fn refusal(r: &Refusal) -> Failure {
     let status = match r {
-        Refusal::BadLogin | Refusal::BadName | Refusal::BadPassword | Refusal::NoSuchLibrary(_) | Refusal::BadDeviceName => {
-            StatusCode::BAD_REQUEST
-        }
+        Refusal::BadLogin
+        | Refusal::BadName
+        | Refusal::BadPassword
+        | Refusal::NoSuchLibrary(_)
+        | Refusal::BadDeviceName
+        | Refusal::BadNewOwner => StatusCode::BAD_REQUEST,
         Refusal::NoSuchAccount | Refusal::NoSuchDevice => StatusCode::NOT_FOUND,
         Refusal::LoginTaken
         | Refusal::LastAdministrator
         | Refusal::FirstMustBeAdministrator
         | Refusal::AccountsExist
-        | Refusal::TooManyDevices => StatusCode::CONFLICT,
+        | Refusal::TooManyDevices
+        | Refusal::Removed
+        | Refusal::RemoveSelf
+        | Refusal::NeedsNewOwner(_) => StatusCode::CONFLICT,
         Refusal::NotVerified => StatusCode::UNAUTHORIZED,
     };
     // Only where one status covers cases an app must tell apart; the rest take the status's own.
@@ -211,7 +217,7 @@ pub(crate) fn too_many(ms: u64) -> Response {
 
 /// The outcome of one throttled password check.
 pub(crate) enum Attempt {
-    Right(Account),
+    Right(Box<Account>),
     Wrong,
     Wait {
         ms: u64,
@@ -274,7 +280,7 @@ pub(crate) async fn attempt(
     })
     .await
     .map_err(|_| abandoned())?;
-    Ok(found.map_or(Attempt::Wrong, Attempt::Right))
+    Ok(found.map_or(Attempt::Wrong, |account| Attempt::Right(Box::new(account))))
 }
 
 /// The password of the account a request is from, asked again in the same
