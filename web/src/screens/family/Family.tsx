@@ -7,6 +7,7 @@ import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { LoadingPage } from "../../shell/states";
 import { Button } from "../../ui";
+import { Avatar } from "./Avatar";
 import { GroupDialog } from "./GroupDialog";
 import { InvitationPanel } from "./InvitationPanel";
 import { InviteDialog } from "./InviteDialog";
@@ -15,28 +16,10 @@ import { relationWord } from "./relation";
 const rowClass = "flex min-w-0 items-center gap-3 border-b border-line py-3";
 const pill = "rounded-full bg-tint px-2 text-sm text-tint-ink";
 
-/** The first letters of the first two words of a name, in capitals. */
-function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter((word) => word !== "")
-    .slice(0, 2)
-    .map((word) => Array.from(word)[0]!.toUpperCase())
-    .join("");
-}
-
-function Avatar({ name }: { name: string }) {
-  return (
-    <span aria-hidden="true" translate="no" className="flex size-10 shrink-0 items-center justify-center rounded-full bg-tint text-sm font-semibold text-tint-ink">
-      {initials(name)}
-    </span>
-  );
-}
-
-function Row({ name, nameId, own, line, state }: { name: string; nameId?: string; own?: boolean; line: string; state?: string | null }) {
+function Row({ name, nameId, own, line, state, member }: { name: string; nameId?: string; own?: boolean; line: string; state?: string | null; member?: FamilyMember }) {
   return (
     <>
-      <Avatar name={name} />
+      <Avatar name={name} memberId={member?.member_id} picture={member?.has_picture} />
       <div className="min-w-0 flex-1">
         <p className="break-words">
           <span id={nameId} translate="no">
@@ -79,7 +62,7 @@ function WithoutAccount({ members }: { members: FamilyMember[] }) {
           const parts = [relationWord(member.relation, member.gender), member.memorial ? t("family.inMemory") : null].filter((part): part is string => part !== null);
           return (
             <li key={member.member_id} className={rowClass}>
-              <Row name={member.name} line={parts.join(t("family.dot"))} />
+              <Row name={member.name} member={member} line={parts.join(t("family.dot"))} />
             </li>
           );
         })}
@@ -166,7 +149,7 @@ function AdministratorList() {
     return (
       <li key={account.account_id}>
         <Link to="/family/$accountId" params={{ accountId: account.account_id }} aria-labelledby={`name-${account.account_id}`} className={`${rowClass} hover:bg-tint`}>
-          <Row name={account.name} nameId={`name-${account.account_id}`} own={account.account_id === ownId} line={line} state={accountState(account)} />
+          <Row name={account.name} member={member} nameId={`name-${account.account_id}`} own={account.account_id === ownId} line={line} state={accountState(account)} />
         </Link>
       </li>
     );
@@ -226,7 +209,7 @@ function MemberList() {
         <ul className="w-full min-w-0">
           {shown.map((member) => (
             <li key={member.member_id} className={rowClass}>
-              <Row name={member.name} line={relationWord(member.relation, member.gender) ?? ""} />
+              <Row name={member.name} member={member} line={relationWord(member.relation, member.gender) ?? ""} />
             </li>
           ))}
         </ul>

@@ -208,8 +208,10 @@ export const facesState = object({
 });
 export type FacesState = Infer<typeof facesState>;
 
-/** A named person of a library; `cover` is missing when no face is left. */
-export const namedPerson = object({ person_id: str, name: str, faces: num, "cover?": face });
+/** The family member a person in photos is linked to; `relation` is what the member is to the reader. */
+export const linkedMember = object({ member_id: str, name: str, has_account: bool, "relation?": str, "gender?": str });
+/** A named person of a library; `cover` is missing when no face is left, `member` when the person is linked to nobody. */
+export const namedPerson = object({ person_id: str, name: str, faces: num, "cover?": face, "member?": linkedMember });
 export type NamedPerson = Infer<typeof namedPerson>;
 export const namedPeople = object({ people: list(namedPerson), more: bool });
 
@@ -322,11 +324,13 @@ export const resetLink = object({ token: str, ends: str });
 export type ResetLink = Infer<typeof resetLink>;
 /** A member of the family as `GET /api/v1/family` answers it. `relation` is what the member is to the reader; `account_id` is there while the member's account exists and is not removed. */
 export const familyMember = object({
-  member_id: str, name: str, has_account: bool, "account_id?": str, "gender?": str, memorial: bool, "relation?": str,
+  member_id: str, name: str, has_account: bool, "account_id?": str, "gender?": str, memorial: bool, "relation?": str, rename_self: bool, has_picture: bool,
 });
 export type FamilyMember = Infer<typeof familyMember>;
 export const family = object({ "me?": str, members: list(familyMember), relations: list(object({ kind: str, a: str, b: str })) });
 export type Family = Infer<typeof family>;
+/** `POST /api/v1/family/members` and `…/members/{id}`. */
+export const oneMember = object({ member: familyMember });
 export const group = object({ group_id: str, name: str, members: list(object({ account_id: str, name: str })) });
 export type Group = Infer<typeof group>;
 export const groups = object({ groups: list(group) });

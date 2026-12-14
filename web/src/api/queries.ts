@@ -46,6 +46,7 @@ import {
   months,
   oneAccount,
   oneInvitation,
+  oneMember,
   resetLink,
   session,
   sharedAlbum,
@@ -1091,6 +1092,77 @@ export function useOp(slug: string) {
     onSuccess: () => {
       pending.current = null;
       return refreshAfterChange(client, slug);
+    },
+  });
+}
+
+/** The address of a member's picture; `version` changes it when the picture may have changed (the server ignores it). */
+export function memberPicture(memberId: string, size = 160, version?: number): string {
+  return `/api/v1/members/${enc(memberId)}/picture?size=${size}${version === undefined ? "" : `&v=${version}`}`;
+}
+
+/** `POST /api/v1/family/members`: a member without an account. */
+export function useMakeMember() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { name: string; gender?: "female" | "male" }) => sendJson("POST", "/api/v1/family/members", body, oneMember),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["family"] }),
+  });
+}
+
+/** `POST /api/v1/family/members/{id}` with only the fields given; a name, a picture or who may rename shows in people and the top bar too. */
+export function useChangeMember() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      ...fields
+    }: {
+      id: string;
+      name?: string;
+      gender?: "female" | "male" | null;
+      memorial?: boolean;
+      rename_self?: boolean;
+      picture?: { library_id: string; asset_id: string; box: number[] } | null;
+    }) => sendJson("POST", `/api/v1/family/members/${enc(id)}`, fields, oneMember),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["family"] }),
+        client.invalidateQueries({ queryKey: ["faces"] }),
+        client.invalidateQueries({ queryKey: ["session"] }),
+      ]),
+  });
+}
+
+/** `POST /api/v1/family/members/{id}/remove`: the member and their facts; persons linked to them stay, unlinked. */
+export function useRemoveMember() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => sendJson("POST", `/api/v1/family/members/${enc(id)}/remove`, {}, null),
+    onSuccess: () => Promise.all([client.invalidateQueries({ queryKey: ["family"] }), client.invalidateQueries({ queryKey: ["faces"] })]),
+  });
+}
+
+/** `POST /api/v1/family/relations`: say a fact, or take it back with `remove`; either end may be `"me"`. The answer is the family. */
+export function useRelate() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ kind, a, b, remove }: { kind: "parent" | "partner" | "sibling" | "friend" | "relative"; a: string; b: string; remove?: boolean }) =>
+      sendJson("POST", "/api/v1/family/relations", remove === true ? { kind, a, b, remove: true } : { kind, a, b }, family),
+    onSuccess: (answer) => {
+      client.setQueryData(["family"], answer);
+      return Promise.all([client.invalidateQueries({ queryKey: ["faces"] }), client.invalidateQueries({ queryKey: ["accounts"] })]);
+    },
+  });
+}
+
+/** `POST /api/v1/family/me`: the account's own member, made when it has none. The answer is the family, with `me`. */
+export function useOwnMember() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => sendJson("POST", "/api/v1/family/me", {}, family),
+    onSuccess: (answer) => {
+      client.setQueryData(["family"], answer);
     },
   });
 }

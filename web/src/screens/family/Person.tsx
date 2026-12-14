@@ -11,12 +11,13 @@ import {
   useRevokeAccountDevice,
   useSession,
 } from "../../api/queries";
-import type { Library, ManagedAccount } from "../../api/shapes";
+import type { FamilyMember, Library, ManagedAccount } from "../../api/shapes";
 import { formatDates, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { ErrorPage, LoadingPage, NotFound } from "../../shell/states";
 import { Button, Field, inputClass } from "../../ui";
+import { Avatar } from "./Avatar";
 import { relationWord } from "./relation";
 import { RemoveDialog, usable } from "./RemoveDialog";
 import { ResetLinkDialog } from "./ResetLinkDialog";
@@ -28,15 +29,6 @@ const nextMidnight = (ms: number): string => new Date((Math.floor(ms / DAY) + 1)
 
 /** A day of an instant, as the language writes it. */
 const day = (instant: string): string => formatDates(instant.slice(0, 10), instant.slice(0, 10)) || instant;
-
-const initials = (name: string): string =>
-  name
-    .split(/\s+/)
-    .filter((word) => word !== "")
-    .slice(0, 2)
-    .map((word) => Array.from(word)[0] ?? "")
-    .join("")
-    .toUpperCase();
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   const id = useId();
@@ -63,15 +55,13 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
   );
 }
 
-function Head({ account, relation }: { account: ManagedAccount; relation: string | null }) {
+function Head({ account, relation, member }: { account: ManagedAccount; relation: string | null; member?: FamilyMember }) {
   const line = [relation, account.role === "administrator" ? t("person.administrator") : t("person.member"), t("person.joined", { date: day(account.created) })]
     .filter((part): part is string => part !== null)
     .join(" · ");
   return (
     <div className="flex min-w-0 items-center gap-4">
-      <span aria-hidden="true" translate="no" className="inline-flex size-14 flex-none items-center justify-center rounded-full bg-tint text-lg font-semibold text-tint-ink">
-        {initials(account.name)}
-      </span>
+      <Avatar name={account.name} memberId={member?.member_id} picture={member?.has_picture} size={56} />
       <div className="min-w-0">
         <h1 className="break-words text-2xl font-semibold">
           <span translate="no">{account.name}</span>
@@ -350,7 +340,7 @@ export function FamilyPerson({ accountId }: { accountId: string }) {
     return (
       <main className="flex min-w-0 flex-col gap-6 p-4">
         {back}
-        <Head account={account} relation={relation} />
+        <Head account={account} relation={relation} member={member} />
         <p>{t("person.removedNote", { name: account.name })}</p>
       </main>
     );
@@ -360,7 +350,7 @@ export function FamilyPerson({ accountId }: { accountId: string }) {
   return (
     <main className="flex min-w-0 flex-col gap-6 p-4">
       {back}
-      <Head account={account} relation={relation} />
+      <Head account={account} relation={relation} member={member} />
       {only ? <p role="note">{t("person.onlyAdmin", { name: account.name })}</p> : null}
 
       <Section title={t("person.canSee")}>

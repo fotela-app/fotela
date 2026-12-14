@@ -25,6 +25,8 @@ import { relations } from "./relations";
 import { groups } from "./groups";
 import { access } from "./access";
 import { shared } from "./shared";
+import { relate } from "./relate";
+import { who } from "./who";
 
-export const catalogue = { language: "en-GB", messages: { common, shell, login, account, devices, zones, timeline, viewer, trash, backup, organise, collections, jobs, server, libraries, watched, maintenance, faces, welcome, family, person, invite, join, relations, groups, access, shared } } as const;
+export const catalogue = { language: "en-GB", messages: { common, shell, login, account, devices, zones, timeline, viewer, trash, backup, organise, collections, jobs, server, libraries, watched, maintenance, faces, welcome, family, person, invite, join, relations, groups, access, shared, relate, who } } as const;
 export type Messages = typeof catalogue.messages;

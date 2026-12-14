@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  access, backup, bool, family, groups, invitation, jobs, joinLook, list, madeInvitation, mismatch, num, object, oneGroup, oneInvitation, orNull, resetLink, serverState, str,
+  access, backup, bool, family, groups, invitation, jobs, joinLook, list, madeInvitation, mismatch, namedPeople, oneMember, num, object, oneGroup, oneInvitation, orNull, resetLink, serverState, str,
 } from "./shapes.ts";
 import type { Infer } from "./shapes.ts";
 
@@ -147,11 +147,25 @@ describe("the shapes of family and friends", () => {
     expect(
       mismatch(family, {
         me: "M1",
-        members: [{ member_id: "M1", name: "Anna", has_account: true, account_id: "A1", gender: "female", memorial: false, relation: "parent" }],
+        members: [{ member_id: "M1", name: "Anna", has_account: true, account_id: "A1", gender: "female", memorial: false, relation: "parent", rename_self: true, has_picture: true }],
         relations: [{ kind: "parent", a: "M1", b: "M2" }],
       }),
     ).toBeNull();
-    expect(mismatch(family, { members: [{ member_id: "M2", name: "Ben", has_account: false, memorial: true }], relations: [] })).toBeNull();
+    expect(mismatch(family, { members: [{ member_id: "M2", name: "Ben", has_account: false, memorial: true, rename_self: false, has_picture: false }], relations: [] })).toBeNull();
+  });
+
+  it("accepts a named person with and without the family member it is linked to", () => {
+    const person = { person_id: "P1", name: "Anna", faces: 3 };
+    expect(mismatch(namedPeople, { people: [person], more: false })).toBeNull();
+    expect(mismatch(namedPeople, { people: [{ ...person, member: { member_id: "M1", name: "Anna", has_account: true, relation: "parent", gender: "female" } }], more: false })).toBeNull();
+    expect(mismatch(namedPeople, { people: [{ ...person, member: { member_id: "M1", name: "Anna", has_account: false } }], more: false })).toBeNull();
+    expect(mismatch(namedPeople, { people: [{ ...person, member: { member_id: "M1" } }], more: false })).not.toBeNull();
+  });
+
+  it("accepts the answer that makes or changes a member", () => {
+    const member = { member_id: "M1", name: "Anna", has_account: false, memorial: false, rename_self: false, has_picture: false };
+    expect(mismatch(oneMember, { member })).toBeNull();
+    expect(mismatch(oneMember, { member: { member_id: "M1" } })).not.toBeNull();
   });
 
   it("accepts the groups with members and with none", () => {
