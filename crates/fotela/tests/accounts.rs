@@ -1565,6 +1565,50 @@ fn the_old_account_addresses_are_gone() {
     assert_eq!(accounts_file(&cli), before);
 }
 
+/// The guests' door serves the guest routes of the table and nothing else: no other route is
+/// answered at the share address, and every route that needs a guest is under `/c/`.
+#[test]
+fn a_route_answered_at_the_guest_door_without_being_a_guest_route_of_the_table_fails_here() {
+    let cli = family_and_trips();
+    let doors = crate::guest_door::start_doors(&cli, &[], &[]);
+    let routes = cli.run(&["debug", "routes"]).ok().json();
+    let is_guest = |route: &Value| {
+        matches!(route["needs"].as_str().unwrap(), "guest" | "guest's upload")
+            || (route["method"] == "POST" && route["path"] == "/c/guest")
+    };
+    let mut asked = 0;
+    let mut answered_at_main = 0;
+    for ((method, pattern, path), route) in route_paths(&cli, GHOST, GHOST).into_iter().zip(routes.as_array().unwrap()) {
+        assert_eq!(route["path"], pattern.as_str(), "the same order");
+        // The door's list is the table's guest routes: a route is under /c/ if and only if it is one.
+        assert_eq!(is_guest(route), pattern.starts_with("/c/"), "{method} {pattern}");
+        if is_guest(route) {
+            continue;
+        }
+        let at = |server: &Server| match method.as_str() {
+            "GET" => server.request(&path, &[]),
+            "HEAD" => server.head(&path, &[]),
+            _ => server.change(&method, &path, "{}", &[]),
+        };
+        let reply = at(&doors.share);
+        assert_eq!(
+            reply.status,
+            404,
+            "{method} {pattern} answers at the guest door: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        asked += 1;
+        if method == "GET" && at(&doors.main).status != 404 {
+            answered_at_main += 1;
+        }
+    }
+    assert!(asked > 100, "{asked}");
+    assert!(
+        answered_at_main > 20,
+        "the walk found {answered_at_main} routes answering at the server's own address"
+    );
+}
+
 /// The walk above shows that the server follows its table; this pins the table
 /// itself, so that what a route needs cannot be loosened without changing a line here.
 #[test]

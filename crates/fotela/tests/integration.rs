@@ -31,6 +31,7 @@ mod fixture;
 mod folder_dialog;
 mod folders;
 mod guard;
+mod guest_door;
 mod invitations;
 mod lease;
 mod link_tokens;

@@ -452,7 +452,10 @@ pub(crate) async fn trash(
         (Some(Extension(who)), Some(lib)) => who.level(&lib.library_id) >= Some(fotela_protocol::Level::Writer),
         _ => false,
     };
-    let page = blocking(&app, move |v| v.trash(&slug, q.after.as_deref(), q.limit.unwrap_or(200), with_waiting)).await?;
+    let page = blocking(&app, move |v| {
+        v.trash(&slug, q.after.as_deref(), q.limit.unwrap_or(200), with_waiting)
+    })
+    .await?;
     let mut body = serde_json::json!({ "items": page.items, "more": page.next.is_some() });
     if let Some(next) = page.next {
         body["next"] = next.into();

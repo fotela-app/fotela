@@ -178,10 +178,11 @@ pub(crate) async fn make(
     })
     .await?
     .ok_or_else(abandoned)?;
-    Ok(answer(
-        StatusCode::CREATED,
-        serde_json::json!({ "link": view, "token": token }),
-    ))
+    let mut body = serde_json::json!({ "link": view, "token": token });
+    if let Some(origin) = app.share_origin() {
+        body["share_origin"] = origin.into();
+    }
+    Ok(answer(StatusCode::CREATED, body))
 }
 
 /// `GET /api/v1/albums/{album_id}/collect`: the link and its token, while it is not removed.
@@ -194,6 +195,9 @@ pub(crate) async fn read(State(app): State<Arc<App>>, Path(album_id): Path<Strin
     let mut body = serde_json::json!({ "link": view });
     if let Some(token) = token {
         body["token"] = token.into();
+    }
+    if let Some(origin) = app.share_origin() {
+        body["share_origin"] = origin.into();
     }
     Ok(answer(StatusCode::OK, body))
 }

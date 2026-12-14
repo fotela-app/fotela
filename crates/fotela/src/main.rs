@@ -218,6 +218,12 @@ enum Command {
         /// administrator on the page) saved, else 127.0.0.1:8470.
         #[command(flatten)]
         listening: ListenArgs,
+        /// A second address, for people with a collect link and no account: the pages and routes for guests are served there and nowhere else, and nothing else is served there. Needs an account and, unless the address is this computer's own, --share-origin. Not the same address as --listen.
+        #[arg(long)]
+        share_listen: Option<std::net::SocketAddr>,
+        /// The name the share address is reached by, e.g. https://share.example: the page there takes changes from it alone, and the links a writer copies are made from it.
+        #[arg(long, requires = "share_listen")]
+        share_origin: Option<String>,
         /// Let anyone using this computer in as the administrator, for this run. The way back in after a lost administrator password.
         #[arg(long)]
         no_login: bool,
@@ -1364,6 +1370,8 @@ fn run(cli: Cli) -> Result<bool, Failure> {
         }
         Command::Serve {
             listening,
+            share_listen,
+            share_origin,
             no_login,
             empty_trash,
         } => {
@@ -1400,6 +1408,26 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     ),
                 },
             };
+            let share = match share_listen {
+                None => None,
+                Some(at) => {
+                    if no_login {
+                        return Err(Failure::Usage(
+                            "--share-listen cannot be used with --no-login: the people who use the share address are not the administrator".into(),
+                        ));
+                    }
+                    if at.port() != 0 && at.port() == setting.listen.port() {
+                        return Err(Failure::Usage(
+                            "--share-listen is the address of the server itself: give the guests a port of their own".into(),
+                        ));
+                    }
+                    let origins: Vec<String> = share_origin.into_iter().collect();
+                    // A proxy in front of the server is in front of this address too.
+                    let checked = listening::Listening::check(at, &origins, setting.trust_proxy.clone(), has_accounts, no_login)
+                        .map_err(|why| Failure::Usage(format!("--share-listen: {why}")))?;
+                    Some(checked)
+                }
+            };
             let listen = setting.listen;
             let local_only = setting.listen.ip().is_loopback() && setting.origins.is_empty();
             let backup_tool_dir = env()?.storage.backup_tool;
@@ -1407,6 +1435,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             if !json {
                 for o in setting.origins.iter().filter(|o| !o.https && !o.loopback) {
                     println!("{} is plain http: passwords and photos cross the network unencrypted", o.text);
+                }
+                for o in share.iter().flat_map(|s| &s.origins).filter(|o| !o.https && !o.loopback) {
+                    println!("{} is plain http: guests' photos cross the network unencrypted", o.text);
                 }
                 for note in instance.recovery_notes() {
                     println!("{note}");
@@ -1444,6 +1475,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let options = serve::Options {
                 listening: setting,
                 from,
+                share,
                 no_login,
                 accounts,
                 links,
@@ -1461,7 +1493,17 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     "listen": said.listen,
                     "origins": said.origins,
                 });
+                let mut value = value;
+                if let Some((at, names)) = &said.share {
+                    value["share"] = serde_json::json!({ "listen": at, "origins": names });
+                }
                 print(json, &value, || {
+                    if let Some((at, names)) = &said.share {
+                        match names.is_empty() {
+                            true => println!("guests come in at {at}"),
+                            false => println!("guests come in at {at} (reached as {})", names.join(", ")),
+                        }
+                    }
                     if local_only {
                         println!("serving at {url} (this computer only); Ctrl-C to stop")
                     } else if said.origins.is_empty() {

@@ -13,7 +13,7 @@
 use crate::auth::{Guest, Identity};
 use crate::interim::Peer;
 use crate::login::{client_addr, too_many};
-use crate::serve::{App, Failure, Message, Path, blocking, code, fail_stop};
+use crate::serve::{App, Door, Failure, Message, Path, blocking, code, fail_stop};
 use axum::Extension;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, State};
@@ -57,6 +57,8 @@ pub(crate) struct Receiving {
     /// What each address of a guest has open now and made in the last hour; an address with
     /// neither is not kept.
     addresses: Mutex<HashMap<IpAddr, Address>>,
+    /// The same for the share address, which has limits of its own.
+    share_addresses: Mutex<HashMap<IpAddr, Address>>,
     /// The guest limits, as the instance was tuned.
     tuning: Tuning,
 }
@@ -72,12 +74,18 @@ struct Address {
 /// has ended.
 struct AtOnce {
     app: Arc<App>,
+    door: Door,
     addr: IpAddr,
 }
 
 impl Drop for AtOnce {
     fn drop(&mut self) {
-        let mut addresses = self.app.receiving.addresses.lock().unwrap_or_else(|p| p.into_inner());
+        let mut addresses = self
+            .app
+            .receiving
+            .addresses(self.door)
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         if let Some(address) = addresses.get_mut(&self.addr) {
             address.open = address.open.saturating_sub(1);
         }
@@ -112,14 +120,14 @@ pub(crate) fn guest_address(addr: IpAddr) -> IpAddr {
     }
 }
 
-fn guest_place(app: &Arc<App>, addr: IpAddr, begins: bool) -> Result<AtOnce, u64> {
+fn guest_place(app: &Arc<App>, door: Door, addr: IpAddr, begins: bool) -> Result<AtOnce, u64> {
     let addr = guest_address(addr);
     let (at_once, per_hour) = (
         app.receiving.tuning.guest_uploads_at_once,
         app.receiving.tuning.guest_files_per_hour,
     );
     let now = now_ms();
-    let mut addresses = app.receiving.addresses.lock().unwrap_or_else(|p| p.into_inner());
+    let mut addresses = app.receiving.addresses(door).lock().unwrap_or_else(|p| p.into_inner());
     forget_idle(&mut addresses, now);
     let address = addresses.entry(addr).or_default();
     if address.open >= at_once {
@@ -133,7 +141,11 @@ fn guest_place(app: &Arc<App>, addr: IpAddr, begins: bool) -> Result<AtOnce, u64
         address.made.push_back(now);
     }
     address.open += 1;
-    Ok(AtOnce { app: app.clone(), addr })
+    Ok(AtOnce {
+        app: app.clone(),
+        door,
+        addr,
+    })
 }
 
 /// What a later request uses to stop the task receiving an upload.
@@ -143,11 +155,20 @@ struct Stopper {
 }
 
 impl Receiving {
+    /// The guest limits of the address the request came to.
+    fn addresses(&self, door: Door) -> &Mutex<HashMap<IpAddr, Address>> {
+        match door {
+            Door::Main => &self.addresses,
+            Door::Share => &self.share_addresses,
+        }
+    }
+
     pub(crate) fn new(tuning: &Tuning) -> Self {
         Receiving {
             places: Arc::new(Semaphore::new(AT_ONCE)),
             active: Mutex::new(HashMap::new()),
             addresses: Mutex::new(HashMap::new()),
+            share_addresses: Mutex::new(HashMap::new()),
             tuning: tuning.clone(),
         }
     }
@@ -815,7 +836,7 @@ pub(crate) async fn create(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    match create_inner(&app, peer, slug, identity, None, headers, body).await {
+    match create_inner(&app, peer, Door::Main, slug, identity, None, headers, body).await {
         Ok(response) => response,
         Err(failure) => respond(failure),
     }
@@ -825,12 +846,13 @@ pub(crate) async fn create(
 pub(crate) async fn create_as_guest(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<Peer>,
+    Extension(door): Extension<Door>,
     Extension(guest): Extension<Guest>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     let slug = slug_of(&app, &guest.library_id);
-    match create_inner(&app, peer, slug, None, Some(Extension(guest)), headers, body).await {
+    match create_inner(&app, peer, door, slug, None, Some(Extension(guest)), headers, body).await {
         Ok(response) => response,
         Err(failure) => respond(failure),
     }
@@ -872,9 +894,11 @@ async fn restore_if_trashed(
     done.map_err(|e| fail_stop(app, &e))
 }
 
+#[allow(clippy::too_many_arguments, reason = "the parts of one request, passed on")]
 async fn create_inner(
     app: &Arc<App>,
     peer: Peer,
+    door: Door,
     slug: String,
     identity: Option<Extension<Identity>>,
     guest: Option<Extension<Guest>>,
@@ -957,7 +981,7 @@ async fn create_inner(
             }
             Err(refusal) => return Err(Failure(StatusCode::FORBIDDEN, refusal.to_string().into())),
         }
-        match guest_place(app, client_addr(app, peer.addr, &headers), true) {
+        match guest_place(app, door, client_addr(app, peer.addr, &headers), true) {
             Ok(place) => at_once = Some(place),
             Err(wait_ms) => return Ok(too_many(wait_ms)),
         }
@@ -1118,24 +1142,28 @@ pub(crate) async fn offset(State(app): State<Arc<App>>, Path(id): Path<String>) 
 }
 
 /// `PATCH /api/v1/uploads/{id}`
+#[allow(clippy::too_many_arguments, reason = "an axum handler: one argument per part it takes")]
 pub(crate) async fn append(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<Peer>,
+    Extension(door): Extension<Door>,
     Path(id): Path<String>,
     identity: Option<Extension<Identity>>,
     guest: Option<Extension<Guest>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    match append_inner(&app, peer, &id, identity, guest, headers, body).await {
+    match append_inner(&app, peer, door, &id, identity, guest, headers, body).await {
         Ok(response) => response,
         Err(failure) => respond(failure),
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "the parts of one request, passed on")]
 async fn append_inner(
     app: &Arc<App>,
     peer: Peer,
+    door: Door,
     id: &str,
     identity: Option<Extension<Identity>>,
     guest: Option<Extension<Guest>>,
@@ -1156,7 +1184,7 @@ async fn append_inner(
     let ends = ends_file(&headers)?;
     let at_once = match &guest {
         None => None,
-        Some(_) => match guest_place(app, client_addr(app, peer.addr, &headers), false) {
+        Some(_) => match guest_place(app, door, client_addr(app, peer.addr, &headers), false) {
             Ok(place) => Some(place),
             Err(wait_ms) => return Ok(too_many(wait_ms)),
         },
@@ -1344,7 +1372,10 @@ mod tests {
     fn a_guests_limits_count_an_ipv6_address_by_its_64_and_a_mapped_one_as_ipv4() {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         assert_eq!(guest_address(ip("2001:db8:1:2:aaaa::1")), ip("2001:db8:1:2::"));
-        assert_eq!(guest_address(ip("2001:db8:1:2:bbbb::9")), guest_address(ip("2001:db8:1:2:aaaa::1")));
+        assert_eq!(
+            guest_address(ip("2001:db8:1:2:bbbb::9")),
+            guest_address(ip("2001:db8:1:2:aaaa::1"))
+        );
         assert_ne!(guest_address(ip("2001:db8:1:3::1")), guest_address(ip("2001:db8:1:2::1")));
         assert_eq!(guest_address(ip("::ffff:192.0.2.7")), ip("192.0.2.7"));
         assert_eq!(guest_address(ip("192.0.2.7")), ip("192.0.2.7"));

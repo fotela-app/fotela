@@ -13,7 +13,7 @@
 use crate::auth::{GUEST_COOKIE, Guest, GuestCheck, guest_check, guest_cookie_value, new_guest_secret, now};
 use crate::interim::Peer;
 use crate::login::{bad_request, client_addr, from_https, parse_strings, too_many};
-use crate::serve::{App, Failure, Message, Path, blocking, code};
+use crate::serve::{App, Door, Failure, Message, Path, blocking, code};
 use crate::throttle::Verdict;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
@@ -58,8 +58,8 @@ fn shaped(token: &str) -> bool {
 /// name in the waiting list, and it must read as it was written.
 pub(crate) fn plain_guest_name(name: &str) -> bool {
     const TURNING: [char; 12] = [
-        '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}',
-        '\u{2067}', '\u{2068}', '\u{2069}',
+        '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}',
+        '\u{2068}', '\u{2069}',
     ];
     valid_guest_name(name) && !name.chars().any(|c| TURNING.contains(&c))
 }
@@ -93,8 +93,8 @@ fn cookie_of(link_id: &str, secret: &str, secure: bool) -> String {
 }
 
 /// A link that does not work: counted against the address, then answered as the guard answers it.
-fn refused(app: &App, addr: IpAddr, failure: Failure) -> Response {
-    app.login.throttle.failed(addr, COLLECT_KEY, app.auth.now_ms());
+fn refused(app: &App, door: Door, addr: IpAddr, failure: Failure) -> Response {
+    app.guest_throttle(door).failed(addr, COLLECT_KEY, app.auth.now_ms());
     failure.into_response()
 }
 
@@ -103,6 +103,7 @@ fn refused(app: &App, addr: IpAddr, failure: Failure) -> Response {
 pub(crate) async fn enter(
     State(app): State<Arc<App>>,
     ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    Extension(door): Extension<Door>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -115,7 +116,7 @@ pub(crate) async fn enter(
         Err(message) => return bad_request(message),
     };
     let addr = crate::upload::guest_address(client_addr(&app, peer, &headers));
-    if let Verdict::Wait { ms } = app.login.throttle.check(addr, COLLECT_KEY, app.auth.now_ms()) {
+    if let Verdict::Wait { ms } = app.guest_throttle(door).check(addr, COLLECT_KEY, app.auth.now_ms()) {
         return too_many(ms);
     }
     // Its form first, then the document: the hashes are compared, not the tokens.
@@ -132,7 +133,7 @@ pub(crate) async fn enter(
         })
         .flatten();
     let Some(link_id) = link else {
-        return refused(&app, addr, not_found());
+        return refused(&app, door, addr, not_found());
     };
     let looked = link_id.clone();
     let row = match blocking(&app, move |v| v.collect_link(&looked)).await {
@@ -149,18 +150,18 @@ pub(crate) async fn enter(
                 StatusCode::FORBIDDEN,
                 Message::coded(code::LINK_OFF, "this link is switched off"),
             );
-            return refused(&app, addr, off);
+            return refused(&app, door, addr, off);
         }
         GuestCheck::Ended => {
             let ended = Failure(StatusCode::FORBIDDEN, Message::coded(code::LINK_ENDED, "this link has ended"));
-            return refused(&app, addr, ended);
+            return refused(&app, door, addr, ended);
         }
-        GuestCheck::Dead | GuestCheck::NoGuest => return refused(&app, addr, not_found()),
+        GuestCheck::Dead | GuestCheck::NoGuest => return refused(&app, door, addr, not_found()),
     };
     let album = guest.album_id.clone();
     let title = match blocking(&app, move |v| v.album_by_id(&album)).await {
         Ok(Some(album)) => album.title,
-        Ok(None) => return refused(&app, addr, not_found()),
+        Ok(None) => return refused(&app, door, addr, not_found()),
         Err(failure) => return failure.into_response(),
     };
     let cookie = cookie_of(&link_id, &secret, from_https(&headers));
