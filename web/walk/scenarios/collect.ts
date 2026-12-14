@@ -7,6 +7,7 @@ import { collections as collectionWords } from "../../src/i18n/en/collections.ts
 import { guest as guestWords } from "../../src/i18n/en/guest.ts";
 import { invite as inviteWords } from "../../src/i18n/en/invite.ts";
 import type { Report } from "../report.ts";
+import { freePort } from "../server.ts";
 import {
   browse,
   byDesign,
@@ -46,10 +47,18 @@ function photo(ctx: Ctx, name: string, date: string): string {
   return path;
 }
 
-export async function collect(report: Report, ctx: Ctx): Promise<void> {
+/** The walk on a server with one address. */
+export const collect = (report: Report, ctx: Ctx): Promise<void> => walk(report, ctx, false);
+
+/** The same walk on a server with a share address of its own, where the guests' page and their requests go. */
+export const collectShare = (report: Report, ctx: Ctx): Promise<void> => walk(report, ctx, true);
+
+async function walk(report: Report, ctx: Ctx, shared: boolean): Promise<void> {
   const browser = await browse(ctx);
   try {
-    const server = await serve(ctx, freshData(ctx));
+    const port = shared ? await freePort() : 0;
+    const shareOrigin = `http://127.0.0.1:${port}`;
+    const server = await serve(ctx, freshData(ctx), shared ? ["--share-listen", `127.0.0.1:${port}`, "--share-origin", shareOrigin] : []);
     try {
       const designed = await byDesign(ctx);
       const anna = await setUpAdministrator(server.url);
@@ -62,7 +71,7 @@ export async function collect(report: Report, ctx: Ctx): Promise<void> {
 
       const writer = await pageOf(browser, server.url, "the writer");
       await withSessionOf(writer, server.url, anna);
-      const guest = await pageOf(browser, server.url, "the guest, no session");
+      const guest = await pageOf(browser, shared ? shareOrigin : server.url, "the guest, no session");
       const asked: string[] = [];
       guest.on("request", (request) => asked.push(request.url()));
       let token = "";
@@ -82,6 +91,8 @@ export async function collect(report: Report, ctx: Ctx): Promise<void> {
             const address = await dialog.getByLabel(inviteWords.linkLabel, { exact: true }).inputValue();
             token = address.split("#")[1] ?? "";
             if (token === "" || !address.includes("/c#")) throw new Error(`the link is not a guests' address: ${address}`);
+            if (shared && !address.startsWith(`${shareOrigin}/c#`)) throw new Error(`the link does not name the share origin ${shareOrigin}: ${address}`);
+            if (shared && (await fetch(`${server.url}/c`)).status !== 404) throw new Error("the main address does not hide /c");
 
             await guest.goto(address);
             await guest.getByLabel(guestWords.name, { exact: true }).fill(GUEST);
@@ -143,6 +154,10 @@ export async function collect(report: Report, ctx: Ctx): Promise<void> {
             if (asked.length === 0) throw new Error("no request of the guest was recorded");
             const found = asked.filter((url) => url.includes(token));
             if (found.length > 0) throw new Error(`a request carried the token in its address: ${found.join(", ")}`);
+            if (shared) {
+              const elsewhere = asked.filter((url) => !/^(data|blob|about):/.test(url) && new URL(url).origin !== shareOrigin);
+              if (elsewhere.length > 0) throw new Error(`the guest asked somewhere other than the share address: ${elsewhere.join(", ")}`);
+            }
             if (guest.url().includes(token)) throw new Error(`the address holds the token: ${guest.url()}`);
           },
         ],
