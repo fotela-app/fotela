@@ -1,7 +1,7 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-14
 applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -38,7 +38,8 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
     trash/<ULID>.json           truth: one document per emptying of the trash, never read by the index, see §33
     .importing                  state: marker, an import is in progress, see §6.4
     .merging                    state: marker, a merge is in progress, names which pairs, see §23
-  meta/system/accounts.json     truth: accounts, per-library grants and devices, see §27 and §28
+  meta/system/accounts.json     truth: accounts, per-library grants, devices and groups, see §27 and §28
+  meta/system/links.json        truth: invitations and reset links, see §5.5
   meta/audit/                   reserved for an audit log; nothing writes it yet
   db/                           cache
     index.db                    the index
@@ -362,5 +363,21 @@ than a minute. Even then it can only be a cache (in `db/` or `derived/`, checked
 hashes of the segment chain, and deleting it only makes things slower), not truth, and every
 segment file is still kept.
 
----
+### 5.5 The account document and `links.json`
 
+Both are in `meta/system/`, rewritten whole on every change, never in the index, and have the byte rules of the sidecar: UTF-8, two-space pretty printing, keys in the order of the struct, one newline at the end, unknown keys kept and written after the known ones (sorted). Both refuse a document whose `v` is not 1 and are never taken as empty when they cannot be read. Golden tests pin them (`fotela-protocol/src/accounts.rs`, `links.rs`). They only grow: what [accounts](../architecture/accounts.md) describes is how they are used.
+
+**`accounts.json`** (`{"v", "accounts", "devices"?, "groups"?}`). Each key added by `family-and-friends` is written after the keys that were there, and left out while empty, absent or false, so that a document that uses none is byte for byte what an older build wrote, and an older build keeps the keys it does not know when it writes the document back:
+
+- An account's new keys come after `grants`, in alphabetical order: `ends` (a time in UTC: from then the account is as disabled), `invitation` (the id of the link it was made with), `left` (ids of libraries the account left while a group still grants them), `removed` (true: only `account_id`, `name` and `created` still mean anything; `disabled` is true with it, the password is the text `removed` and the login is `gone-` and the id in lower case) and `seen_shared` (when the account last looked at what is shared with it).
+- A grant `{library_id, level}` may carry `since`, the time it was first given.
+- `groups` comes after `devices`: `[{"group_id", "name", "members": [account_id…], "grants": [grant…]}]`. A group's grants are its own; no account's `grants` holds what a group gives.
+
+**`links.json`** (`{"v", "links"}`). A link is `{link_id, kind, created, by?, ends?, used?, withdrawn?, token?, hash?, account_id?, name?, role?, groups?, grants?, own_library?, library_id?, relation?, account_ends?, album_id?}` in this order, each key left out while absent, empty or false. `kind` is free text: `invitation`, `reset`, `collect`, or one a later build adds, which is kept and not refused. Ids are ULIDs, times are UTC.
+
+- An invitation's `token` is `fi1_` and 64 lower-case hexadecimal characters (32 random bytes). It is stored while the invitation is live, so that it can be shown again, and erased when the invitation is used, has ended or is taken back, and by the hourly tidy; an erased token is never written back. A collect link's token is kept the same way (`fc1_`).
+- A reset link has no token in the document, only `hash`, `blake3:` and 64 lower-case hexadecimal characters of the BLAKE3 hash of its token (`fr1_` and 64 hex), as a device's token is kept. Nothing in the document, a log, an error or the journal ever holds a reset token.
+- `ends` is when the link stops working; `used` and `withdrawn` are when it was used and when an administrator took it back. A link that was used, taken back or ended stays 30 days and is then dropped. An account that carries an invitation's id in `invitation` makes the invitation count as used, whatever the document says.
+- `library_id` is the library made for an invitation with `own_library`, written before the account, so that a crash in joining finds it again.
+
+---

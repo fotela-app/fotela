@@ -413,6 +413,7 @@ the administrator never knows either.
 - The link is the app's or the page's own address with the token after a `#`:
   `<origin>/join#fi1_…` for an invitation, `<origin>/reset#fr1_…` for a reset link. A token is
   never put in a path or a query: the part after `#` is not sent to a server.
+  The pages at `/join` and `/reset` are not served yet; the web change adds them.
 - `own_library` is `true` unless given: the person gets a library of their own, which they own
   and no one else is granted. Its address (slug) is made from their login and its name is
   theirs. `ends` is when the link stops working, 7 days from now unless given; `account_ends` is

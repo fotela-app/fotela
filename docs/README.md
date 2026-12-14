@@ -24,7 +24,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [walkthroughs.md](architecture/walkthroughs.md): three scenarios followed through the system (§13).
 - [serve.md](architecture/serve.md): the server, its routes, thumbnails and originals (§16).
 - [serve-writes.md](architecture/serve-writes.md): how `serve` writes the journal through the writer thread (§22).
-- [accounts.md](architecture/accounts.md): accounts, login, sessions and per-library grants (§27).
+- [accounts.md](architecture/accounts.md): accounts, login, sessions, per-library grants, removal and ends, invitations and reset links (§27).
 - [listening-and-devices.md](architecture/listening-and-devices.md): listening beyond this computer, origins, proxies and device tokens; the saved setting and changing it from the page (§28).
 - [uploads.md](architecture/uploads.md): the resumable upload API and Live Photo pairs (§30).
 - [app-interface.md](architecture/app-interface.md): the version 1 interface and the changes feed (§31).
@@ -46,7 +46,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 ## Reference: exact formats and values
 
 - [what-must-never-change.md](reference/what-must-never-change.md): what no change may alter after P0 (§11).
-- [on-disk-format.md](reference/on-disk-format.md): the plaintext on-disk format: paths, sidecars, the journal (§5).
+- [on-disk-format.md](reference/on-disk-format.md): the plaintext on-disk format: paths, sidecars, the journal, the account and links documents (§5).
 - [identifiers.md](reference/identifiers.md): asset, library and instance identifiers (§3).
 - [encrypted-format.md](reference/encrypted-format.md): the encrypted mode's format, not built yet (Appendix A).
 - [commands.md](reference/commands.md): the P0 commands and what each does (§8).
