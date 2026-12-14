@@ -265,14 +265,17 @@ impl Instance {
         self.writable()?;
         let doc = self.internal_library(lib)?;
         let area = self.stores().upload_area();
-        // Each upload in order: either an early answer or a place in `sources`.
-        let mut slots: Vec<(UploadId, Option<UploadOutcome>, Option<GuestMark>)> = Vec::new();
+        // Each upload in order: either an early answer or a place in one of the two queues
+        // (`Some(true)`: a guest's, `Some(false)`: an account's), filled in once its unit's is known.
+        let mut slots: Vec<(UploadId, Option<UploadOutcome>, Option<GuestMark>, Option<bool>)> = Vec::new();
         // An account's uploads and a guest's go in separate imports: only an
         // account's upload takes its content out of the trash.
         let mut sources: Vec<Vec<(ImportSource, u64)>> = Vec::new();
         let mut guest_sources: Vec<Vec<(ImportSource, u64)>> = Vec::new();
         for unit in units {
             let mut batch = Vec::new();
+            let mut batched: Vec<usize> = Vec::new();
+            let mut a_guests = false;
             for id in unit {
                 match area.state(lib, &id) {
                     Ok(Some(state)) if state.complete => {
@@ -280,7 +283,7 @@ impl Instance {
                             && let Some(word) = self.guest_link_refusal(lib, mark)
                         {
                             let _ = area.remove(lib, &id);
-                            slots.push((id, Some(UploadOutcome::Refused(word)), None));
+                            slots.push((id, Some(UploadOutcome::Refused(word)), None, None));
                             continue;
                         }
                         let len = state.offset;
@@ -293,20 +296,32 @@ impl Instance {
                             },
                             len,
                         ));
-                        slots.push((id, None, guest));
+                        a_guests |= guest.is_some();
+                        batched.push(slots.len());
+                        slots.push((id, None, guest, None));
                     }
-                    Ok(Some(_)) => slots.push((id, Some(UploadOutcome::Failed("the upload is not complete".into())), None)),
-                    Ok(None) => slots.push((id, Some(UploadOutcome::Failed("the upload is gone".into())), None)),
+                    Ok(Some(_)) => slots.push((
+                        id,
+                        Some(UploadOutcome::Failed("the upload is not complete".into())),
+                        None,
+                        None,
+                    )),
+                    Ok(None) => slots.push((id, Some(UploadOutcome::Failed("the upload is gone".into())), None, None)),
                     Err(e) => slots.push((
                         id,
                         Some(UploadOutcome::Failed(format!("its state cannot be read: {e}"))),
+                        None,
                         None,
                     )),
                 }
             }
             if !batch.is_empty() {
-                // The halves of a unit have one owner: all a guest's, or none.
-                if slots.last().is_some_and(|(_, _, guest)| guest.is_some()) {
+                // The halves of a unit have one owner: all a guest's, or none. Judged by the halves
+                // batched, not by one that was answered early.
+                for &at in &batched {
+                    slots[at].3 = Some(a_guests);
+                }
+                if a_guests {
                     guest_sources.push(batch);
                 } else {
                     sources.push(batch);
@@ -317,8 +332,13 @@ impl Instance {
         let mut guest_files = self.import_sources(&doc, guest_sources, false)?.into_iter();
         let mut out = Vec::new();
         let mut recorded: HashSet<String> = HashSet::new();
-        for (id, early, guest) in slots {
-            let next = if guest.is_some() { guest_files.next() } else { files.next() };
+        for (id, early, guest, queue) in slots {
+            // Only an upload that was batched takes a file of its queue.
+            let next = match (&early, queue) {
+                (None, Some(true)) => guest_files.next(),
+                (None, Some(false)) => files.next(),
+                _ => None,
+            };
             let mut outcome = match early {
                 Some(outcome) => outcome,
                 None => match next {

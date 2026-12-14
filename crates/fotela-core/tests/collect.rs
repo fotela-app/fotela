@@ -573,3 +573,24 @@ fn a_guests_finished_upload_waiting_to_be_imported_counts_however_long_it_waits(
     let _ = sb;
     assert_eq!(judged, Err(GuestRefusal::LinkFull));
 }
+
+#[test]
+fn an_upload_answered_early_takes_no_other_uploads_outcome_in_one_batch() {
+    let (_sb, inst, lib) = setup(false);
+    collect(&inst, None, true, false);
+    let refused = arrive(&inst, 1, "IMG_1.JPG", &photo(1), true, |_| {});
+    collect(&inst, None, false, false);
+    // Not a picture: the import does not take it.
+    let unreadable = arrive(&inst, 2, "IMG_2.JPG", b"these bytes are no picture", false, |_| {});
+    let good = arrive(&inst, 3, "IMG_3.JPG", &photo(3), false, |_| {});
+    let out = inst
+        .import_uploads(
+            &lib,
+            vec![vec![refused.clone()], vec![unreadable.clone()], vec![good.clone()]],
+        )
+        .unwrap();
+    let of = |id: &UploadId| out.iter().find(|(u, _)| u == id).unwrap().1.clone();
+    assert_eq!(of(&refused), UploadOutcome::Refused("link_off"), "{out:?}");
+    assert!(!matches!(of(&unreadable), UploadOutcome::Imported { .. }), "{out:?}");
+    assert!(matches!(of(&good), UploadOutcome::Imported { .. }), "{out:?}");
+}
