@@ -129,7 +129,9 @@ impl Viewer {
 /// room, or the disk floor) holds nothing for long, and one taken up again cannot slip past the
 /// limits it was judged by when it began.
 pub fn guest_upload_over(state: &UploadState, tuning: &Tuning, now_ms: i64) -> bool {
-    state.guest.is_some() && now_ms.saturating_sub(state.updated_ms) > tuning.guest_idle_ms as i64
+    // A complete upload is all there: it waits to be imported (or for the other half of a pair,
+    // up to a day), and until it is in the index it counts whole.
+    state.guest.is_some() && !state.complete && now_ms.saturating_sub(state.updated_ms) > tuning.guest_idle_ms as i64
 }
 
 fn room(
@@ -141,7 +143,8 @@ fn room(
     length: Option<u64>,
     now_ms: i64,
 ) -> Result<std::result::Result<(), GuestRefusal>> {
-    let (mut files, mut bytes) = index::collect_usage(conn, link_id)?;
+    let (_, mut bytes) = index::collect_usage(conn, link_id)?;
+    let mut files = index::collect_file_count(conn, link_id)?;
     // What guests of every link have yet to send: those bytes are spoken for.
     let mut coming = 0u64;
     for entry in area.list(lib)?.into_iter().filter(|e| e.has_state) {

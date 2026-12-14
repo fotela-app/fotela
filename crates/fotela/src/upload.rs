@@ -61,6 +61,9 @@ pub(crate) struct Receiving {
     share_addresses: Mutex<HashMap<IpAddr, Address>>,
     /// The guest limits, as the instance was tuned.
     tuning: Tuning,
+    /// Held by a guest's request from the judgement of the room to the upload's state being
+    /// staged, so that requests sent together are judged one after another, each seeing the last.
+    begin: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -170,6 +173,7 @@ impl Receiving {
             addresses: Mutex::new(HashMap::new()),
             share_addresses: Mutex::new(HashMap::new()),
             tuning: tuning.clone(),
+            begin: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -955,8 +959,13 @@ async fn create_inner(
             "the server has not room for this file".into(),
         ));
     }
+    // The body is the file, or the first part of it: never more than the length it says.
+    if whole.is_some_and(|w| length > w) {
+        return Err(bad("the body is longer than the upload's length"));
+    }
     let who = who(&identity, &guest);
     let mut at_once = None;
+    let mut judging = None;
     if let Some(Extension(g)) = &guest {
         let (desk, tuning, lib, link) = (
             app.uploads(),
@@ -970,6 +979,7 @@ async fn create_inner(
             return Err(bad("a guest's upload says its whole length (Upload-Length)"));
         };
         let size = Some(whole);
+        judging = Some(app.receiving.begin.lock().await);
         let at = now_ms();
         match blocking(app, move |v| v.guest_room(&desk, &tuning, &lib, &link, size, at)).await? {
             Ok(()) => {}
@@ -1059,6 +1069,8 @@ async fn create_inner(
     })
     .await
     .map_err(|_| abandoned())??;
+    // Staged: the next guest's request sees it.
+    drop(judging);
 
     let url = upload_url(app, &headers, &id, guest.is_some());
     let mut interim: Vec<(&str, &str)> = vec![("Location", &url)];

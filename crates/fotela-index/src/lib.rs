@@ -24,10 +24,11 @@ pub use query::{
     FaceSettings, GuestAsset, MonthCount, MonthCursor, NamedBlob, PersonRow, PrimaryBlob, TagCount, TaggedAsset, TimelineCursor,
     TimelineRow, TrashCursor, TrashRow, Verdict, album_by_id, album_collect_link, album_library, album_shown, album_shown_to,
     albums, albums_shown_holding, albums_shown_holding_to, asset_has_tag, asset_library, asset_shown, asset_shown_to,
-    asset_values, asset_waiting, assets_tagged, blob_at, collect_link, collect_usage, collection, collection_ids, expired,
-    face_candidates, face_decisions, face_decisions_on, face_settings, guest_assets, has_album, has_person, members_of_library,
-    month, months, person_covers, persons, persons_of_member, primary_blob, primary_blobs_named, purged_hashes, shown_albums,
-    shown_albums_to, tags, timeline, timeline_counts, trash, trash_count, trashed_among, trashed_with, waiting_in_album,
+    asset_values, asset_waiting, assets_tagged, blob_at, collect_file_count, collect_link, collect_usage, collection,
+    collection_ids, expired, face_candidates, face_decisions, face_decisions_on, face_settings, guest_assets, has_album,
+    has_person, members_of_library, month, months, person_covers, persons, persons_of_member, primary_blob, primary_blobs_named,
+    purged_hashes, shown_albums, shown_albums_to, tags, timeline, timeline_counts, trash, trash_count, trashed_among,
+    trashed_with, waiting_in_album,
 };
 
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};

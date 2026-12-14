@@ -1210,7 +1210,7 @@ pub fn guest_assets(conn: &Connection, link_id: &str, guest_id: &str) -> Result<
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// How many files came through a link, and their bytes, the trash included.
+/// How many assets came through a link, and their bytes, the trash included.
 pub fn collect_usage(conn: &Connection, link_id: &str) -> Result<(u64, u64)> {
     let (files, bytes): (i64, i64) = conn
         .prepare_cached(
@@ -1220,6 +1220,14 @@ pub fn collect_usage(conn: &Connection, link_id: &str) -> Result<(u64, u64)> {
         )?
         .query_row([link_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok((files as u64, bytes as u64))
+}
+
+/// How many files (blobs: the two halves of a Live Photo are two) came through a link, the trash
+/// included: what the link's limit on files counts, as each was sent as a file of its own.
+pub fn collect_file_count(conn: &Connection, link_id: &str) -> Result<u64> {
+    Ok(conn
+        .prepare_cached("SELECT count(*) FROM blob b JOIN asset x ON x.asset_id = b.asset_id WHERE x.guest_link = ?1")?
+        .query_row([link_id], |r| r.get::<_, i64>(0))? as u64)
 }
 
 /// Whether the asset is a guest's file a writer has not let in.

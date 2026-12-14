@@ -335,6 +335,11 @@ fn the_halves_of_a_guests_live_photo_become_one_asset() {
     assert_eq!(d.guest_name.as_deref(), Some("Aunt May"));
     assert_eq!(d.albums, vec![ALBUM.to_owned()]);
     assert!(staging(&sb).is_empty(), "{:?}", staging(&sb));
+    // Two files were sent, and the link has taken two.
+    let ix = fotela_index::Index::open_read_only(&sb.data().join("db/index.db"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(fotela_index::collect_file_count(ix.conn(), LINK).unwrap(), 2);
 }
 
 /// A minute after the staged uploads of these tests were last written to.
@@ -544,4 +549,27 @@ fn the_sweep_removes_a_guests_upload_left_too_long_and_keeps_an_accounts_as_old(
         "{left:?}"
     );
     assert!(!left.is_empty());
+}
+
+#[test]
+fn a_guests_finished_upload_waiting_to_be_imported_counts_however_long_it_waits() {
+    let (sb, inst, _) = setup(false);
+    let tuning = Tuning {
+        guest_files_per_link: 1,
+        guest_floor_bytes: 0,
+        guest_floor_percent: 0,
+        ..Tuning::default()
+    };
+    // The half of a pair whose other half has not come: finished, staged, not in the index.
+    arrive(&inst, 1, "IMG_1.JPG", &photo(1), true, |s| {
+        s.group = Some("live-1".into());
+        s.parts = 2;
+    });
+    let viewer = Viewer::beside(&inst).unwrap();
+    let later = NOW_MS + tuning.guest_idle_ms as i64 + 1;
+    let judged = viewer
+        .guest_room(&inst.upload_desk(), &tuning, &family(&inst), LINK, Some(10), later)
+        .unwrap();
+    let _ = sb;
+    assert_eq!(judged, Err(GuestRefusal::LinkFull));
 }

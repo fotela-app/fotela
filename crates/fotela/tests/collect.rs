@@ -168,11 +168,13 @@ struct World {
     ben: String,
     token: String,
     link_id: String,
+    /// Everything the server has written to its standard output and error since it started.
+    said: Option<Captured>,
 }
 
-fn serve(cli: &Cli, keys: &str) -> Server {
+fn serve(cli: &Cli, keys: &str) -> (Server, Captured) {
     let tuning = format!("{TUNING},{LENIENT},{keys}");
-    Server::start_plain(cli, &[("FOTELA_DEBUG_TUNING", OsStr::new(&tuning))]).0
+    Server::start_captured(cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(&tuning))])
 }
 
 /// `family` (with its twelve pictures when `import`), anna (administrator), cleo (writer) and ben
@@ -187,7 +189,7 @@ fn world_with(import: bool, keys: &str, link: Value, prepare: impl FnOnce(&Cli))
         cli.import().ok();
     }
     prepare(&cli);
-    let server = serve(&cli, keys);
+    let (server, said) = serve(&cli, keys);
     let anna = server.setup("anna", "Anna", "anna-password-1");
     for (name, level) in [("cleo", "writer"), ("ben", "reader")] {
         let body = json!({ "login": name, "name": name, "role": "member", "password": format!("{name}-password-1") });
@@ -218,6 +220,7 @@ fn world_with(import: bool, keys: &str, link: Value, prepare: impl FnOnce(&Cli))
         ben,
         token: String::new(),
         link_id: String::new(),
+        said: Some(said),
     };
     world.make_link(link);
     world
@@ -325,7 +328,9 @@ impl World {
         if rebuild {
             self.cli.run(&["rebuild"]).ok();
         }
-        self.server = serve(&self.cli, &self.keys);
+        let (server, said) = serve(&self.cli, &self.keys);
+        self.server = server;
+        self.said = Some(said);
         self.anna = self.server.login("anna", "anna-password-1");
         self.cleo = self.server.login("cleo", "cleo-password-1");
         self.ben = self.server.login("ben", "ben-password-1");
@@ -1155,6 +1160,102 @@ fn a_links_token_is_in_no_answer_to_a_guest_and_no_journal_record() {
     assert!(reply.headers.iter().all(|(_, v)| !v.contains(&w.token)));
     assert!(!w.journal().contains(&w.token));
     assert!(!cookie.contains(&w.token));
+}
+
+#[test]
+fn a_guests_token_and_secret_are_in_no_output_of_the_server_and_no_file_but_the_links_document() {
+    let mut w = world(false, "", json!({ "review": false }));
+    let cookie = w.guest("Rose");
+    let secret = cookie.split_once('.').unwrap().1.split(';').next().unwrap().to_owned();
+    assert_eq!(secret.len(), 64, "{cookie}");
+    let sent = w.upload(&cookie, "r.jpg", "Rose", &photo("no leak"), &[]);
+    assert_eq!(sent.status, 201, "{}", text(&sent));
+    // Refusals say their reasons too: a wrong link, a wrong cookie, a file of a kind not taken.
+    assert_eq!(w.enter_with(&format!("fc1_{}", "0".repeat(64)), "Rose").status, 404);
+    assert_eq!(
+        w.upload(&invented("01JDXN0000000000000000XXXX"), "x.jpg", "Rose", &photo("x"), &[])
+            .status,
+        404
+    );
+    assert_eq!(w.upload(&cookie, "x.txt", "Rose", b"text", &[]).status, 415);
+    let _ = w.mine(&cookie);
+    for (what, kept) in [("token", &w.token), ("secret", &secret)] {
+        assert!(!w.journal().contains(kept.as_str()), "the journal holds the {what}");
+    }
+    // Nothing in the data directory but the links document may hold the token, and nothing the secret.
+    let root = w.cli.data();
+    for rel in w.cli.files("") {
+        if rel.starts_with("originals/") || rel.starts_with("db/") || rel.starts_with("derived/") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(root.join(&rel)) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(&secret), "{rel} holds the guest's secret");
+        if rel != "meta/system/links.json" {
+            assert!(!text.contains(&w.token), "{rel} holds the link's token");
+        }
+    }
+    let said = w.said.take().unwrap();
+    let _ = w.server.child.kill();
+    let _ = w.server.child.wait();
+    let said = String::from_utf8_lossy(&said.finish()).into_owned();
+    assert!(said.contains("upload "), "the server said nothing of the upload: {said}");
+    assert!(!said.contains(&w.token), "the server's output holds the link's token: {said}");
+    assert!(
+        !said.contains(&secret),
+        "the server's output holds the guest's secret: {said}"
+    );
+}
+
+#[test]
+fn a_guests_body_longer_than_the_length_it_stated_is_refused_and_nothing_is_kept() {
+    let bytes = photo("stated short");
+    let w = world(false, "", json!({ "review": false }));
+    let cookie = w.guest("Rose");
+    let before = w.stored();
+    let (file, name, stated) = (percent("s.jpg"), percent("Rose"), (bytes.len() / 2).to_string());
+    let reply = raw(
+        &w.server,
+        "POST",
+        "/c/uploads",
+        &[
+            ("Cookie", &cookie),
+            ("Fotela-Name", &file),
+            ("Fotela-Guest-Name", &name),
+            ("Upload-Length", &stated),
+            ("Upload-Complete", "?0"),
+        ],
+        &bytes,
+    );
+    assert_eq!(reply.status, 400, "{}", text(&reply));
+    assert_eq!(w.stored(), before);
+    assert!(w.staged().is_empty());
+}
+
+#[test]
+fn uploads_a_link_has_room_for_one_of_cannot_all_begin_at_once() {
+    let bytes = photo("one place");
+    let w = world(
+        false,
+        "guest_files_per_link=1,guest_uploads_at_once=50",
+        json!({ "review": false }),
+    );
+    let cookies: Vec<String> = (0..8).map(|i| w.guest(&format!("Guest {i}"))).collect();
+    let statuses: Vec<u16> = std::thread::scope(|scope| {
+        let begun: Vec<_> = cookies
+            .iter()
+            .enumerate()
+            .map(|(i, cookie)| {
+                let (w, bytes) = (&w, &bytes);
+                // Begun and left unfinished, so that none is imported while the rest are judged.
+                scope.spawn(move || w.begin(cookie, &format!("c{i}.jpg"), "Rose", bytes, 10).status)
+            })
+            .collect();
+        begun.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(statuses.iter().filter(|s| **s == 201).count(), 1, "{statuses:?}");
+    assert!(statuses.iter().all(|s| *s == 201 || *s == 403), "{statuses:?}");
+    assert_eq!(w.staged().len(), 2, "one upload: its bytes and its state");
 }
 
 #[test]
