@@ -3,6 +3,7 @@ import { useChangePassword, useLogOut, useOwnName, useSession } from "../api/que
 import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { Button, Field, inputClass } from "../ui";
+import { YouInPhotos } from "./account/YouInPhotos";
 
 export function Account() {
   const account = useSession().data?.account;
@@ -98,6 +99,7 @@ export function Account() {
           </div>
         </form>
       </section>
+      <YouInPhotos />
       <dl className="flex flex-col gap-3">
         <div>
           <dt className="text-sm text-muted">{t("account.login")}</dt>

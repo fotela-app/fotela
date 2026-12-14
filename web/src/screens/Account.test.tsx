@@ -12,6 +12,8 @@ function open(session: unknown, password: () => Response, rename: () => Response
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/api/v1/session" && (init?.method ?? "GET") === "GET") return new Response(JSON.stringify(session));
+      // The section "You in photos" reads these; they are not what the tests below are about.
+      if (url === "/api/v1/family" || url === "/api/v1/libraries") return new Response(null, { status: 204 });
       calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(init.body as string) : null });
       if (url === "/api/v1/account/password") return password();
       if (url === "/api/v1/account/name") return rename();

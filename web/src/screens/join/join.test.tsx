@@ -89,6 +89,31 @@ describe("the join page", () => {
     expect(screen.getByRole("link", { name: "Open the photos" }).getAttribute("href")).toBe("/");
   });
 
+  it("asks which face is theirs after joining, and still offers the photos", async () => {
+    const calls = stub((call) => {
+      if (call.url.endsWith("/look")) return json(200, { name: "Wei" });
+      if (call.url === "/api/v1/libraries") return json(200, { libraries: [{ library_id: "L1", slug: "family", name: "Family", level: "writer", uploads: false, dated: 1, undated: 0, trashed: 0 }] });
+      if (call.url === "/api/v1/family") return json(200, { members: [], relations: [] });
+      if (call.url.endsWith("/faces")) return json(200, { enabled: true, model: "m", progress: { running: false, done: 1, total: 1 }, queue: 0, people: 1 });
+      if (call.url.endsWith("/people")) return json(200, { people: [{ person_id: "P1", name: "Jun", faces: 5 }] });
+      return json(201, {});
+    });
+    open("/join", TOKEN);
+    show(<Join />);
+    await screen.findByLabelText("Login");
+    fill("Login", "wei");
+    fill("Password", "correct horse");
+    fill("Password again", "correct horse");
+    fireEvent.click(screen.getByRole("button", { name: "Join" }));
+    await screen.findByText("You're in, Wei");
+    expect(screen.getByRole("link", { name: "Open the photos" })).toBeTruthy();
+    await screen.findByText("Is one of these you?");
+    expect(screen.getByRole("button", { name: /Jun/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "None of these" }));
+    await waitFor(() => expect(screen.queryByText("Is one of these you?")).toBeNull());
+    expect(calls.some((call) => call.url.endsWith("/ops"))).toBe(false);
+  });
+
   it("keeps the form and says the login is taken", async () => {
     stub((call) => (call.url.endsWith("/look") ? json(200, { name: "Wei" }) : json(409, { error: "taken" })));
     open("/join", TOKEN);

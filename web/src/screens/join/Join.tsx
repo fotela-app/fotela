@@ -5,6 +5,7 @@ import { ApiError } from "../../api/client";
 import { t } from "../../i18n";
 import { errorMessage } from "../../shell/ErrorText";
 import { Button, Field, inputClass, Mark, Notice } from "../../ui";
+import { WhoIsMe } from "../who/WhoIsMe";
 import { forgetToken, takeToken } from "./fragment";
 
 const loginShape = /^[a-z0-9._-]{1,32}$/;
@@ -48,11 +49,13 @@ function Form({ token, first, onDead }: { token: string; first: string; onDead: 
   const [againError, setAgainError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [joined, setJoined] = useState<string | null>(null);
+  const [asking, setAsking] = useState(true);
 
   if (joined !== null) {
     return (
       <div className="flex flex-col gap-6">
         <h1 className="text-2xl font-semibold">{t("join.inTitle", { name: joined })}</h1>
+        {asking ? <WhoIsMe onDone={() => setAsking(false)} /> : null}
         <a
           href="/"
           className="inline-flex min-h-11 items-center justify-center rounded border border-accent bg-accent px-4 font-semibold text-on-accent hover:brightness-110"
