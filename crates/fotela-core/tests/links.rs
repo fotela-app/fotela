@@ -10,7 +10,7 @@ use fotela_core::links::{
 };
 use fotela_core::{Error, Instance};
 use fotela_protocol::links::{INVITATION, LinksDoc, RESET};
-use fotela_protocol::{AccountId, GroupId, Level, LinkId, Role, Timestamp};
+use fotela_protocol::{AccountId, GroupId, Level, LinkId, MemberId, Role, Timestamp};
 use std::fs;
 use std::path::PathBuf;
 
@@ -52,6 +52,7 @@ fn invitation(token: &str) -> NewInvitation {
         own_library: false,
         ends: None,
         account_ends: None,
+        relation: None,
     }
 }
 
@@ -854,4 +855,116 @@ fn the_listing_shows_the_groups_by_name_and_leaves_out_one_that_is_gone() {
     let views = show(&inst);
     assert_eq!(views[0].groups.len(), 1);
     assert_eq!(views[0].groups[0].name, "Cousins");
+}
+
+// ---- A relation on the invitation ------------------------------------------------------------
+
+fn related(token: &str, kind: &str, of: &MemberId) -> NewInvitation {
+    NewInvitation {
+        relation: Some((kind.into(), of.clone())),
+        ..invitation(token)
+    }
+}
+
+#[test]
+fn joining_with_a_relation_makes_the_member_and_the_fact_and_the_new_account_reads_its_relative() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    let anna = anna(&inst);
+    let (_, hers) = inst.family_own_member(&anna, "Anna").unwrap();
+    inst.invitation_create(related("fi1_aaa", "parent", &hers)).unwrap().unwrap();
+    let joined = inst.join(joining("fi1_aaa", "rose")).unwrap().unwrap();
+
+    let family = joined.family.clone().expect("the family was written");
+    assert_eq!(inst.family().unwrap(), family);
+    let mine = family.member_of(&joined.account_id).expect("a member for the account");
+    assert_eq!(mine.name, "Grandma Rose");
+    assert_eq!(family.relations.len(), 1);
+    // "Rose is Anna's parent": the new member is `a`.
+    assert_eq!(family.relations[0].kind, "parent");
+    assert_eq!(family.relations[0].a, mine.member_id);
+    assert_eq!(family.relations[0].b, hers);
+    assert_eq!(
+        fotela_core::family::relation_to(&family, &mine.member_id, &hers),
+        Some("child")
+    );
+    assert_eq!(
+        fotela_core::family::relation_to(&family, &hers, &mine.member_id),
+        Some("parent")
+    );
+}
+
+#[test]
+fn an_invitation_without_a_relation_makes_no_member() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    anna(&inst);
+    invite(&inst, "fi1_aaa");
+    let joined = inst.join(joining("fi1_aaa", "rose")).unwrap().unwrap();
+    assert!(joined.family.is_none());
+    assert!(inst.family().unwrap().members.is_empty());
+}
+
+#[test]
+fn an_invitation_whose_member_does_not_exist_or_whose_kind_is_unknown_is_refused_and_nothing_is_written() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = anna(&inst);
+    let (_, hers) = inst.family_own_member(&anna, "Anna").unwrap();
+    let ghost = MemberId::from_u128(7);
+    assert_eq!(
+        inst.invitation_create(related("fi1_aaa", "parent", &ghost))
+            .unwrap()
+            .unwrap_err(),
+        LinkRefusal::NoSuchMember
+    );
+    assert_eq!(
+        inst.invitation_create(related("fi1_aaa", "cousin", &hers))
+            .unwrap()
+            .unwrap_err(),
+        LinkRefusal::BadKind
+    );
+    assert!(on_disk(&sb).is_none());
+}
+
+#[test]
+fn a_fact_the_checks_refuse_is_skipped_and_the_join_goes_on() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    anna(&inst);
+    let (_, kit) = inst.family_member_create("Kit".into(), None).unwrap().unwrap();
+    inst.invitation_create(related("fi1_aaa", "friend", &kit)).unwrap().unwrap();
+    inst.family_member_remove(&kit).unwrap().unwrap();
+    let joined = inst.join(joining("fi1_aaa", "rose")).unwrap().unwrap();
+    let family = joined.family.unwrap();
+    assert!(family.member_of(&joined.account_id).is_some());
+    assert!(family.relations.is_empty());
+}
+
+#[test]
+fn removing_an_account_keeps_its_member_with_its_name_and_relations() {
+    let sb = Sandbox::new();
+    let mut inst = sb.open();
+    let anna = anna(&inst);
+    let (_, hers) = inst.family_own_member(&anna, "Anna").unwrap();
+    inst.invitation_create(related("fi1_aaa", "partner", &hers)).unwrap().unwrap();
+    let joined = inst.join(joining("fi1_aaa", "rose")).unwrap().unwrap();
+    let before = inst.family().unwrap();
+    inst.account_remove(&joined.account_id, Some(&anna), Vec::new())
+        .unwrap()
+        .unwrap();
+    let family = inst.family().unwrap();
+    assert_eq!(family, before);
+    let mine = family.member_of(&joined.account_id).unwrap().member_id.clone();
+    let accounts = inst.accounts().unwrap();
+    let shown = fotela_core::family::member_views(
+        &family,
+        &accounts,
+        None,
+        &family.members.iter().map(|m| m.member_id.clone()).collect(),
+    );
+    let view = shown.iter().find(|v| v.member_id == mine).unwrap();
+    assert!(!view.has_account);
+    assert_eq!(view.name, "Grandma Rose");
+    assert_eq!(family.relations.len(), 1);
 }

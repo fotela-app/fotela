@@ -13,6 +13,7 @@ const BEN: &str = "ben's long password";
 const EVE: &str = "eve's long password";
 const NEW: &str = "a brand new password";
 /// An id no invitation has.
+const RELATION_BAD: &str = "\"relation\" is not {\"kind\": a kind of relation, \"of\": a member id}";
 const GHOST: &str = "01JDXK3M8Q4T7W2N5R9B6C0FHZ";
 
 /// Cheap hashes, and wrong links never slowed: the tests that send many need their 404s.
@@ -180,13 +181,13 @@ fn an_invitation_is_made_and_read_again_with_the_same_token() {
 }
 
 #[test]
-fn an_invitation_with_a_relation_or_unknown_or_malformed_groups_is_refused_400_and_nothing_is_written() {
+fn an_invitation_with_a_malformed_relation_or_unknown_or_malformed_groups_is_refused_400_and_nothing_is_written() {
     let cli = library();
     let (server, anna) = served(&cli, QUIET, &[]);
     let before = links_file(&cli);
     let ghost = json!([GHOST]);
     for (key, value, error) in [
-        ("relation", json!("child"), "\"relation\" is not accepted yet"),
+        ("relation", json!("child"), RELATION_BAD),
         ("groups", ghost, "there is no such group"),
         ("groups", json!("cousins"), "\"groups\" is not a list of group ids"),
         ("groups", json!(["not an id"]), "\"groups\" is not a list of group ids"),

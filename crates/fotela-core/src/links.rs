@@ -8,8 +8,11 @@
 
 use crate::accounts::{self, AccountChange, NewAccount, check_login, check_name, device_token_hash, usable};
 use crate::{Error, Instance, Result, failpoint};
-use fotela_protocol::links::{COLLECT, INVITATION, Link, LinksDoc, RESET};
-use fotela_protocol::{AccountId, AccountsDoc, Grant, GroupId, Level, LibraryDoc, LibraryId, LinkId, Role, Slug, Timestamp};
+use fotela_protocol::family::KINDS;
+use fotela_protocol::links::{COLLECT, INVITATION, Link, LinkRelation, LinksDoc, RESET};
+use fotela_protocol::{
+    AccountId, AccountsDoc, FamilyDoc, Grant, GroupId, Level, LibraryDoc, LibraryId, LinkId, MemberId, Role, Slug, Timestamp,
+};
 use fotela_store::DocScope;
 use std::collections::BTreeMap;
 
@@ -94,6 +97,16 @@ pub struct InvitationView {
     pub own_library: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_ends: Option<Timestamp>,
+    /// What the person joining is to a member, when the invitation says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation: Option<RelationView>,
+}
+
+/// The relation an invitation carries: the person joining is `kind` of the member `of`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RelationView {
+    pub kind: String,
+    pub of: String,
 }
 
 /// A group as an invitation names it.
@@ -155,6 +168,10 @@ pub fn invitation_views(
                     .collect(),
                 own_library: l.own_library,
                 account_ends: l.account_ends,
+                relation: l.relation.as_ref().map(|r| RelationView {
+                    kind: r.kind.clone(),
+                    of: r.of.to_string(),
+                }),
             }
         })
         .collect();
@@ -177,6 +194,10 @@ pub enum LinkRefusal {
     BadName,
     NoSuchLibrary(String),
     NoSuchGroup,
+    /// The member an invitation's relation names does not exist.
+    NoSuchMember,
+    /// An invitation's relation is not one of the five kinds.
+    BadKind,
     BadEnd,
     NoSuchLink,
     NoSuchAccount,
@@ -195,6 +216,8 @@ impl std::fmt::Display for LinkRefusal {
             }
             LinkRefusal::NoSuchLibrary(slug) => write!(f, "no library \"{slug}\""),
             LinkRefusal::NoSuchGroup => f.write_str("there is no such group"),
+            LinkRefusal::NoSuchMember => f.write_str("there is no such member"),
+            LinkRefusal::BadKind => f.write_str("a relation is parent, partner, sibling, friend or relative"),
             LinkRefusal::BadEnd => f.write_str("an end must be in the future"),
             LinkRefusal::NoSuchLink => f.write_str("there is no such invitation"),
             LinkRefusal::NoSuchAccount => f.write_str("there is no such account"),
@@ -223,6 +246,8 @@ pub struct NewInvitation {
     pub ends: Option<Timestamp>,
     /// When the account it makes ends.
     pub account_ends: Option<Timestamp>,
+    /// What the person joining is to a member: `(kind, of)`; the member must exist.
+    pub relation: Option<(String, MemberId)>,
 }
 
 /// Never shows the token.
@@ -238,6 +263,7 @@ impl std::fmt::Debug for NewInvitation {
             .field("own_library", &self.own_library)
             .field("ends", &self.ends)
             .field("account_ends", &self.account_ends)
+            .field("relation", &self.relation)
             .finish()
     }
 }
@@ -270,6 +296,8 @@ pub struct Joined {
     pub account_id: AccountId,
     /// The library of one's own, when this call made it (not when a second try reused it).
     pub library: Option<LibraryDoc>,
+    /// The family as written, when the invitation carried a relation.
+    pub family: Option<FamilyDoc>,
 }
 
 /// The address of a library of one's own, from the login: `.` and `_` become `-`, cut to 29
@@ -303,7 +331,7 @@ impl Instance {
         LinksDoc::parse(&bytes).map_err(|e| Error::Damaged(format!("{LINKS_SHOWN} cannot be read: {e}")))
     }
 
-    /// Make an invitation. Refused, in this order: BadName, NoSuchLibrary(slug), NoSuchGroup, BadEnd.
+    /// Make an invitation. Refused, in this order: BadName, NoSuchLibrary(slug), NoSuchGroup, BadKind, NoSuchMember, BadEnd.
     pub fn invitation_create(&self, new: NewInvitation) -> Result<std::result::Result<(LinksDoc, LinkId), LinkRefusal>> {
         self.writable()?;
         let mut doc = self.links()?;
@@ -336,6 +364,22 @@ impl Instance {
                 groups.push(id);
             }
         }
+        let relation = match new.relation {
+            None => None,
+            Some((kind, of)) => {
+                if !KINDS.contains(&kind.as_str()) {
+                    return Ok(Err(LinkRefusal::BadKind));
+                }
+                if self.family()?.member(&of).is_none() {
+                    return Ok(Err(LinkRefusal::NoSuchMember));
+                }
+                Some(LinkRelation {
+                    kind,
+                    of,
+                    extra: BTreeMap::new(),
+                })
+            }
+        };
         let ends = new.ends.unwrap_or_else(|| after(now, INVITATION_LIFE_S));
         if ends <= now || new.account_ends.is_some_and(|end| end <= now) {
             return Ok(Err(LinkRefusal::BadEnd));
@@ -351,6 +395,7 @@ impl Instance {
         link.groups = groups;
         link.own_library = new.own_library;
         link.account_ends = new.account_ends;
+        link.relation = relation;
         doc.links.push(link);
         self.write_links(&doc)?;
         Ok(Ok((doc, link_id)))
@@ -512,10 +557,13 @@ impl Instance {
     /// LoginTaken | FirstMustBeAdministrator), NoSlug.
     ///
     /// Written in this order: the library, its id on the invitation, the account (carrying the
-    /// invitation's id), the invitation used. A crash after the second leaves a library the
+    /// invitation's id), the family member and fact, the invitation used. A crash after the second leaves a library the
     /// next try reuses; after the third, an account whose invitation `live_invitation` no longer
     /// answers, so the invitation counts as used. A crash between making the library and
-    /// recording it leaves an empty library, which only administrators see.
+    /// recording it leaves an empty library, which only administrators see. A crash after the
+    /// account and before the fact leaves an account without its relation: the invitation counts as
+    /// used, and the administrator adds the fact by hand. A fact the checks refuse (the member it
+    /// names is gone) is skipped and the join goes on.
     pub fn join(&mut self, join: Join) -> Result<std::result::Result<Joined, LinkRefusal>> {
         self.writable()?;
         let mut links = self.links()?;
@@ -532,6 +580,7 @@ impl Instance {
         if let Err(refusal) = check_name(&join.name) {
             return Ok(Err(LinkRefusal::Account(refusal)));
         }
+        let join_name = join.name.clone();
         if !join.password_hash.starts_with("$argon2id$") {
             return Ok(Err(LinkRefusal::Account(accounts::Refusal::BadPassword)));
         }
@@ -600,6 +649,17 @@ impl Instance {
         };
         failpoint::hit("join.account_written");
 
+        let mut family = None;
+        if let Some(relation) = &link.relation {
+            let (mut doc, member) = self.family_own_member(&account_id, &join_name)?;
+            // The new member is `kind` of the one named: "Wei is `of`'s parent".
+            if let Ok(with_fact) = self.family_fact_add(&relation.kind, &member, &relation.of)? {
+                doc = with_fact;
+            }
+            family = Some(doc);
+            failpoint::hit("join.family_written");
+        }
+
         if let Some(l) = links.links.iter_mut().find(|l| l.link_id == link.link_id) {
             l.used = Some(now);
             l.token = None;
@@ -610,6 +670,7 @@ impl Instance {
             links,
             account_id,
             library: made,
+            family,
         }))
     }
 

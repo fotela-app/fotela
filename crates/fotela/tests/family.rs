@@ -422,3 +422,55 @@ fn a_damaged_family_document_stops_the_server_from_starting_and_is_left_as_it_is
     assert!(run.stderr.contains("family.json"), "{}", run.stderr);
     assert_eq!(family_file(&cli), before);
 }
+
+// ---- Joining with a relation; removing an account keeps its member ----------------------------
+
+#[test]
+fn joining_with_a_relation_makes_the_member_and_the_fact_and_removing_the_account_keeps_the_member() {
+    let cli = household();
+    let server = served(&cli);
+    let anna = server.login("anna", ANNA);
+    let hers = own_member(&server, &anna);
+
+    // A member that does not exist is refused, and no invitation is made.
+    let body =
+        |of: &str| json!({ "name": "Ben", "role": "member", "own_library": false, "relation": { "kind": "parent", "of": of } });
+    let refused = server.post("/api/v1/invitations", &body(GHOST).to_string(), &with(&anna));
+    assert_eq!(refused.status, 400, "{}", text(&refused));
+    assert_eq!(refused.json()["error"], "there is no such member");
+
+    let made = server.post("/api/v1/invitations", &body(&hers).to_string(), &with(&anna));
+    assert_eq!(made.status, 201, "{}", text(&made));
+    assert_eq!(made.json()["invitation"]["relation"], json!({ "kind": "parent", "of": hers }));
+    let token = made.json()["token"].as_str().unwrap().to_owned();
+    let joined = server.post(
+        "/api/join",
+        &json!({ "token": token, "login": "ben", "name": "Ben K", "password": BEN }).to_string(),
+        &[],
+    );
+    assert_eq!(joined.status, 201, "{}", text(&joined));
+
+    let ben = server.login("ben", BEN);
+    let family = read_family(&server, &ben);
+    let mine = family["me"].as_str().unwrap().to_owned();
+    assert_eq!(member_in(&family, &hers)["relation"], "child");
+    assert_eq!(member_in(&family, &mine)["name"], "Ben K");
+    assert_eq!(family["relations"], json!([{ "kind": "parent", "a": mine, "b": hers }]));
+
+    // Removing the account leaves the member, with its name and its fact.
+    let account_id = server.request("/api/v1/accounts", &with(&anna)).json()["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["login"] == "ben")
+        .unwrap()["account_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let removed = server.post(&format!("/api/v1/accounts/{account_id}/remove"), "{}", &with(&anna));
+    assert_eq!(removed.status, 200, "{}", text(&removed));
+    let after = read_family(&server, &anna);
+    assert_eq!(member_in(&after, &mine)["name"], "Ben K");
+    assert_eq!(member_in(&after, &mine)["has_account"], false);
+    assert_eq!(after["relations"], family["relations"]);
+}

@@ -28,7 +28,8 @@ use fotela_core::links::{
     Join, LinkRefusal, NewInvitation, invitation_token, invitation_views, link_token_hash, live_invitation, live_reset,
     new_link_token,
 };
-use fotela_protocol::{AccountId, GroupId, Level, LinkId, Role, Timestamp};
+use fotela_protocol::family::KINDS;
+use fotela_protocol::{AccountId, GroupId, Level, LinkId, MemberId, Role, Timestamp};
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -62,9 +63,12 @@ fn failed(failure: Failure) -> Response {
 /// The status a link refusal is answered with; a dead link always with the one text.
 fn link_refusal(r: &LinkRefusal) -> Response {
     let status = match r {
-        LinkRefusal::BadName | LinkRefusal::NoSuchLibrary(_) | LinkRefusal::NoSuchGroup | LinkRefusal::BadEnd => {
-            StatusCode::BAD_REQUEST
-        }
+        LinkRefusal::BadName
+        | LinkRefusal::NoSuchLibrary(_)
+        | LinkRefusal::NoSuchGroup
+        | LinkRefusal::NoSuchMember
+        | LinkRefusal::BadKind
+        | LinkRefusal::BadEnd => StatusCode::BAD_REQUEST,
         LinkRefusal::NoSuchLink | LinkRefusal::NoSuchAccount | LinkRefusal::DeadLink => StatusCode::NOT_FOUND,
         LinkRefusal::AccountNotUsable | LinkRefusal::NoSlug => StatusCode::CONFLICT,
         LinkRefusal::Account(r) => return refusal(r).into_response(),
@@ -169,6 +173,7 @@ struct Asked {
     own_library: bool,
     ends: Option<Timestamp>,
     account_ends: Option<Timestamp>,
+    relation: Option<(String, MemberId)>,
 }
 
 fn parse_invitation(body: &[u8]) -> Result<Asked, String> {
@@ -176,18 +181,25 @@ fn parse_invitation(body: &[u8]) -> Result<Asked, String> {
     let serde_json::Value::Object(object) = value else {
         return Err("the body is not a JSON object".into());
     };
-    if object.contains_key("relation") {
-        return Err("\"relation\" is not accepted yet".into());
-    }
     only_keys(
         &object,
-        &["name", "role", "grants", "groups", "own_library", "ends", "account_ends"],
+        &[
+            "name",
+            "role",
+            "grants",
+            "groups",
+            "own_library",
+            "ends",
+            "account_ends",
+            "relation",
+        ],
     )?;
     let get = |name: &str| object.get(name).ok_or(format!("\"{name}\" is missing"));
     let own_library = match object.get("own_library") {
         None => true,
         Some(v) => v.as_bool().ok_or("\"own_library\" is not true or false")?,
     };
+    let relation = object.get("relation").map(relation_of).transpose()?;
     Ok(Asked {
         name: string_of(get("name")?, "name")?,
         role: role_of(get("role")?)?,
@@ -200,7 +212,27 @@ fn parse_invitation(body: &[u8]) -> Result<Asked, String> {
             .map(|v| time_of(v, "account_ends"))
             .transpose()?
             .flatten(),
+        relation,
     })
+}
+
+/// `{"kind", "of"}`: one of the five kinds, and a member id.
+fn relation_of(value: &serde_json::Value) -> Result<(String, MemberId), String> {
+    const BAD: &str = "\"relation\" is not {\"kind\": a kind of relation, \"of\": a member id}";
+    let serde_json::Value::Object(object) = value else {
+        return Err(BAD.into());
+    };
+    only_keys(object, &["kind", "of"])?;
+    let kind = object.get("kind").and_then(|v| v.as_str()).ok_or(BAD)?;
+    if !KINDS.contains(&kind) {
+        return Err(BAD.into());
+    }
+    let of = object
+        .get("of")
+        .and_then(|v| v.as_str())
+        .and_then(|s| MemberId::parse(s).ok())
+        .ok_or(BAD)?;
+    Ok((kind.to_owned(), of))
 }
 
 /// `["<group id>", ...]`.
@@ -221,7 +253,7 @@ pub(crate) async fn list(State(app): State<Arc<App>>) -> Response {
     answer(StatusCode::OK, serde_json::json!({ "invitations": views }))
 }
 
-/// `POST /api/v1/invitations` `{"name", "role", "grants"?, "groups"?, "own_library"?, "ends"?, "account_ends"?}`:
+/// `POST /api/v1/invitations` `{"name", "role", "grants"?, "groups"?, "own_library"?, "ends"?, "account_ends"?, "relation"?}`:
 /// a new invitation, and its token, which the page makes a link of.
 pub(crate) async fn create(State(app): State<Arc<App>>, Extension(identity): Extension<Identity>, body: Bytes) -> Response {
     let asked = match parse_invitation(&body) {
@@ -242,6 +274,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, Extension(identity): Ext
         own_library: asked.own_library,
         ends: asked.ends,
         account_ends: asked.account_ends,
+        relation: asked.relation,
     };
     let writer = app.writer.clone();
     let shared = app.clone();
@@ -445,6 +478,9 @@ pub(crate) async fn join(
                         .cloned();
                     app.auth.replace(joined.accounts);
                     app.replace_links(joined.links);
+                    if let Some(family) = joined.family {
+                        app.replace_family(family);
+                    }
                     // Made here, in the writer's order: a disabling or a removal written after
                     // this ends it as it ends every other session of the account.
                     account.map(|account| {
@@ -460,6 +496,11 @@ pub(crate) async fn join(
             let done = matches!(joined, Ok(Ok(Some(_))));
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 known_libraries(&app, inst);
+                // The member may have been written before a later step failed.
+                match inst.family() {
+                    Ok(doc) => app.replace_family(doc),
+                    Err(e) => eprintln!("error: {e}"),
+                }
                 if !done {
                     links_again(&app, inst);
                     // The account may have been written before marking the invitation used failed.

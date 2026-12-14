@@ -1131,6 +1131,7 @@ fn an_import_of_a_trashed_file_killed_before_the_restore_leaves_it_in_the_trash(
     assert_clean(&cli, "op.validated");
 }
 
+/// The steps of joining an invitation without a relation; `join.family_written` comes only with one.
 const JOIN_POINTS: [&str; 3] = ["join.library_made", "join.library_recorded", "join.account_written"];
 
 #[test]
@@ -1140,7 +1141,9 @@ fn every_failpoint_of_joining_is_one_these_tests_kill_at() {
         .copied()
         .filter(|name| name.starts_with("join."))
         .collect();
-    assert_eq!(named, JOIN_POINTS);
+    let mut tested = JOIN_POINTS.to_vec();
+    tested.push("join.family_written");
+    assert_eq!(named, tested);
 }
 
 /// Cheap hashes, and wrong links never slowed.
@@ -1234,4 +1237,45 @@ fn a_server_killed_at_each_step_of_joining_leaves_one_account_owning_one_library
         drop(server);
         assert_clean(&cli, point);
     }
+}
+
+#[test]
+fn a_server_killed_after_the_family_is_written_leaves_the_member_and_the_fact_and_the_invitation_spent() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin"], &format!("{ANNA}\n"))
+        .ok();
+    let mut server = join_server(&cli, Some("join.family_written"));
+    let anna = server.login("anna", ANNA);
+    let cookie = [("Cookie", anna.as_str())];
+    let kit = server.post("/api/v1/family/members", r#"{"name": "Kit"}"#, &cookie);
+    assert_eq!(kit.status, 200);
+    let kit = kit.json()["member"]["member_id"].as_str().unwrap().to_owned();
+    let body = serde_json::json!({ "name": "Ben", "role": "member", "own_library": false,
+                                   "relation": { "kind": "parent", "of": kit } });
+    let made = server.post("/api/v1/invitations", &body.to_string(), &cookie);
+    assert_eq!(made.status, 201, "{}", String::from_utf8_lossy(&made.body));
+    let token = made.json()["token"].as_str().unwrap().to_owned();
+
+    assert!(join_again(&server, &token).is_none(), "the server answered");
+    assert_eq!(server.child.wait().unwrap().code(), Some(EXIT_FAILPOINT));
+    drop(server);
+
+    let server = join_server(&cli, None);
+    // The account carries the invitation: it is spent, and the password given is his.
+    assert_eq!(join_again(&server, &token).expect("an answer").status, 404);
+    let ben = server.login("ben.k", BEN);
+    let family = server.request("/api/v1/family", &[("Cookie", ben.as_str())]).json();
+    let me = family["me"].as_str().expect("his member was made").to_owned();
+    assert_eq!(
+        family["relations"],
+        serde_json::json!([{ "kind": "parent", "a": me, "b": kit }])
+    );
+    let named: Vec<&str> = family["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["name"] == "Ben K")
+        .filter_map(|m| m["member_id"].as_str())
+        .collect();
+    assert_eq!(named, [me.as_str()], "one member for him: {family}");
 }

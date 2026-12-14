@@ -444,7 +444,13 @@ the administrator never knows either.
   the ids of groups the account joins when the invitation is used, in the same write as the
   account (400 for an id no group has); a group removed since is skipped. An invitation shows
   `"groups": [{"group_id", "name"}]`, leaving out a group that no longer exists. `"relation"`
-  is refused (400): it is not accepted yet.
+  is `{"kind": "parent" or "partner" or "sibling" or "friend" or "relative", "of": member id}`:
+  what the person joining is to that member ("Wei is `of`'s parent" for `parent`). 400 for a
+  member that does not exist or another kind. Joining then makes the person's member and the
+  fact, after the account and before the invitation is marked used; a fact the checks refuse by
+  then is left out and the join goes on. An invitation shows `"relation": {"kind", "of"}` when it
+  has one. Removing an account keeps its member, with its name and relations, and `has_account`
+  is false.
 - An invitation's token is answered when it is made and again on `GET` while it is live. Once it
   is used, has ended or is taken back, it is never answered again and the server forgets it.
 - A reset link's token is answered once, when it is made; the server keeps only its hash. It
