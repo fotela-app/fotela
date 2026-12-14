@@ -696,16 +696,18 @@ fn parse_op(body: &[u8]) -> Result<(String, Op), String> {
     }
 }
 
-/// An album can be shown only to an account that exists and is not disabled. Replay keeps any
-/// grant; this is the live path's check of its argument, not of who may send it.
+/// An album can be shown only to an account that exists and can be used (not disabled, ended or
+/// removed). Replay keeps any grant; this is the live path's check of its argument, not of who
+/// may send it.
 fn refuse_unknown_account(app: &App, op: &Op) -> Result<(), Failure> {
     if let Op::AlbumGrant { account_id, .. } = op {
+        let now = auth::now();
         let known = app
             .auth
             .accounts()
             .accounts
             .iter()
-            .any(|a| a.account_id.as_str() == account_id && !a.disabled);
+            .any(|a| a.account_id.as_str() == account_id && fotela_core::accounts::usable(a, now));
         if !known {
             return Err(Failure(StatusCode::BAD_REQUEST, "no such account".into()));
         }
@@ -1228,10 +1230,17 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             post(crate::maintenance::trash_empty),
         ),
         entry("POST", "/api/setup", Nothing, post(login::setup)),
-        entry("POST", "/api/account/password", Session, post(login::change_password)),
-        entry("GET", "/api/accounts", Administrator, get(admin::list)),
-        entry("POST", "/api/accounts", Administrator, post(admin::create)),
-        entry("POST", "/api/accounts/{account_id}", Administrator, post(admin::change)),
+        entry("POST", "/api/v1/account/password", Session, post(login::change_password)),
+        entry("POST", "/api/v1/account/name", Session, post(admin::own_name)),
+        entry("GET", "/api/v1/accounts", Administrator, get(admin::list)),
+        entry("POST", "/api/v1/accounts", Administrator, post(admin::create)),
+        entry("POST", "/api/v1/accounts/{account_id}", Administrator, post(admin::change)),
+        entry(
+            "POST",
+            "/api/v1/accounts/{account_id}/remove",
+            Administrator,
+            post(admin::remove),
+        ),
         entry("GET", "/api/v1", Nothing, get(supported)),
         entry("GET", "/api/v1/session", Nothing, get(interface::session)),
         entry("GET", "/api/v1/server", Administrator, get(crate::resources::server)),
@@ -2509,7 +2518,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 94 * 4 + 94 * 3);
+        assert_eq!(cases, 96 * 4 + 96 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2598,7 +2607,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (27, 2));
+        assert_eq!((changes, for_devices), (29, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2726,6 +2735,6 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 94);
+        assert_eq!(listed.len(), 96);
     }
 }

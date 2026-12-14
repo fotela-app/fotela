@@ -62,7 +62,7 @@ fn an_administrator_sees_the_subfolders_of_a_folder_on_the_server_and_no_one_els
     assert_eq!(server.request("/api/admin/folders?dir=/", &cookie).status, 400);
 
     let member = json!({ "login": "ben", "name": "Ben", "password": PASSWORD, "role": "member" }).to_string();
-    assert_eq!(server.post("/api/accounts", &member, &cookie).status, 201);
+    assert_eq!(server.post("/api/v1/accounts", &member, &cookie).status, 201);
     let ben = server.login("ben", PASSWORD);
     assert_eq!(server.request(&query(&place), &[("Cookie", ben.as_str())]).status, 403);
     assert_eq!(server.request(&query(&place), &[]).status, 401);

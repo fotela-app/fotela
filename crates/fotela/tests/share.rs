@@ -94,17 +94,17 @@ fn text(reply: &Reply) -> String {
 
 fn people(server: &Server) -> People {
     let anna = server.setup("anna", "Anna", "anna-password-1");
-    let listed = server.request("/api/accounts", &with(&anna)).json();
+    let listed = server.request("/api/v1/accounts", &with(&anna)).json();
     let anna_id = listed["accounts"][0]["account_id"].as_str().unwrap().to_owned();
     let make = |name: &'static str, grant: Option<&str>| -> Person {
         let password = format!("{name}-password-1");
         let body = json!({ "login": name, "name": name, "role": "member", "password": password });
-        let created = server.post("/api/accounts", &body.to_string(), &with(&anna));
+        let created = server.post("/api/v1/accounts", &body.to_string(), &with(&anna));
         assert_eq!(created.status, 201, "creating {name}: {}", text(&created));
         let id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
         if let Some(level) = grant {
             let granted = server.post(
-                &format!("/api/accounts/{id}"),
+                &format!("/api/v1/accounts/{id}"),
                 &json!({ "grants": [{ "library": "family", "level": level }] }).to_string(),
                 &with(&anna),
             );
@@ -377,7 +377,7 @@ fn a_writer_whose_grant_is_removed_gets_not_found_on_its_next_request() {
     let people = people(&server);
     assert_eq!(get(&server, &people.finn, "/api/v1/libraries/family/timeline").status, 200);
     let removed = server.post(
-        &format!("/api/accounts/{}", people.finn.id),
+        &format!("/api/v1/accounts/{}", people.finn.id),
         &json!({ "grants": [] }).to_string(),
         &with(&people.anna.cookie),
     );
@@ -393,9 +393,13 @@ fn a_writer_cannot_hand_a_level_on() {
     let server = Server::start(&cli);
     let people = people(&server);
     let body = json!({ "grants": [{ "library": "family", "level": "reader" }] }).to_string();
-    let reply = server.post(&format!("/api/accounts/{}", people.eve.id), &body, &with(&people.cleo.cookie));
+    let reply = server.post(
+        &format!("/api/v1/accounts/{}", people.eve.id),
+        &body,
+        &with(&people.cleo.cookie),
+    );
     assert_eq!(reply.status, 403, "{}", text(&reply));
-    let listed = server.request("/api/accounts", &with(&people.anna.cookie)).json();
+    let listed = server.request("/api/v1/accounts", &with(&people.anna.cookie)).json();
     let eve = listed["accounts"]
         .as_array()
         .unwrap()
@@ -674,7 +678,7 @@ fn a_grant_to_an_account_that_does_not_exist_or_is_disabled_is_refused() {
     let people = people(&server);
     shown_to(&server, &people, &[]);
     let disabled = server.post(
-        &format!("/api/accounts/{}", people.gus.id),
+        &format!("/api/v1/accounts/{}", people.gus.id),
         &json!({ "disabled": true }).to_string(),
         &with(&people.anna.cookie),
     );

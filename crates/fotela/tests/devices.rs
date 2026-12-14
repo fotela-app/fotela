@@ -122,7 +122,7 @@ fn a_device_logs_in_with_the_password_and_its_token_is_the_account() {
     let id = said["device_id"].as_str().unwrap();
 
     // The token is the account: the administrator's route answers, and the session says who.
-    assert_eq!(by_token(&server, "GET", "/api/accounts", token).status, 200);
+    assert_eq!(by_token(&server, "GET", "/api/v1/accounts", token).status, 200);
     let who = by_token(&server, "GET", "/api/v1/session", token).json();
     assert_eq!(who["account"]["login"], "anna");
     // Without it nobody gets in.
@@ -155,7 +155,11 @@ fn a_wrong_password_an_unknown_login_and_a_disabled_account_get_the_same_401_and
     let ben = id_of(&cli, "ben");
     let server = Server::start(&cli);
     let anna = server.login("anna", ANNA);
-    let disabled = server.post(&format!("/api/accounts/{ben}"), "{\"disabled\":true}", &[("Cookie", &anna)]);
+    let disabled = server.post(
+        &format!("/api/v1/accounts/{ben}"),
+        "{\"disabled\":true}",
+        &[("Cookie", &anna)],
+    );
     assert_eq!(disabled.status, 200, "{}", text(&disabled));
 
     let wrong = log_in_device(&server, "anna", "not her password", "phone");
@@ -390,7 +394,7 @@ fn changing_the_password_ends_every_device_of_that_account_and_no_one_elses() {
 
     let new = "anna's brand new password";
     let body = json!({ "current": ANNA, "new": new }).to_string();
-    let changed = server.post("/api/account/password", &body, &[("Cookie", &cookie)]);
+    let changed = server.post("/api/v1/account/password", &body, &[("Cookie", &cookie)]);
     assert_eq!(changed.status, 204, "{}", text(&changed));
     for token in [&one, &two] {
         assert_eq!(by_token(&server, "GET", "/api/v1/libraries", token).status, 401);
@@ -409,7 +413,7 @@ fn an_administrators_reset_and_a_disable_end_the_devices() {
     let server = Server::start(&cli);
     let anna = server.login("anna", ANNA);
     let (before, _) = server.device_login("ben", BEN, "phone");
-    let path = format!("/api/accounts/{ben}");
+    let path = format!("/api/v1/accounts/{ben}");
 
     let reset = "ben's reset password";
     let done = server.post(&path, &json!({ "password": reset }).to_string(), &[("Cookie", &anna)]);

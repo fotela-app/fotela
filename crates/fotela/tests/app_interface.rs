@@ -58,14 +58,14 @@ struct People {
 /// Administrator `anna`, and `ben` with a grant on `family` only, both logged in.
 fn people(server: &Server) -> People {
     let anna = server.setup("anna", "Anna", ANNA);
-    let listed = server.request("/api/accounts", &with(&anna)).json();
+    let listed = server.request("/api/v1/accounts", &with(&anna)).json();
     let anna_id = listed["accounts"][0]["account_id"].as_str().unwrap().to_owned();
     let body = json!({ "login": "ben", "name": "ben", "role": "member", "password": BEN });
-    let created = server.post("/api/accounts", &body.to_string(), &with(&anna));
+    let created = server.post("/api/v1/accounts", &body.to_string(), &with(&anna));
     assert_eq!(created.status, 201, "{}", text(&created));
     let ben_id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
     let granted = server.post(
-        &format!("/api/accounts/{ben_id}"),
+        &format!("/api/v1/accounts/{ben_id}"),
         &json!({ "grants": [{ "library": "family", "level": "writer" }] }).to_string(),
         &with(&anna),
     );
@@ -246,7 +246,7 @@ fn a_library_says_what_the_one_who_asks_may_do_there() {
 
     let grant = |grants: Value| {
         let reply = server.post(
-            &format!("/api/accounts/{}", people.ben_id),
+            &format!("/api/v1/accounts/{}", people.ben_id),
             &json!({ "grants": grants }).to_string(),
             &with(&people.anna),
         );
@@ -1031,7 +1031,7 @@ fn version_1_answers_have_exactly_these_fields() {
     // answers above, so that their `people` stays empty.
     let cleo_password = "cleo's own password";
     let body = json!({ "login": "cleo", "name": "cleo", "role": "member", "password": cleo_password });
-    let created = server.post("/api/accounts", &body.to_string(), &with(&people.anna));
+    let created = server.post("/api/v1/accounts", &body.to_string(), &with(&people.anna));
     assert_eq!(created.status, 201, "{}", text(&created));
     let cleo_id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
     record("album.share", json!({ "album_id": "A3", "shared": true }));

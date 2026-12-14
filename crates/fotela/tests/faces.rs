@@ -120,12 +120,12 @@ fn accounts(server: &Server) -> Accounts {
     let make = |login: &str, level: Option<&str>| -> (String, String) {
         let password = format!("{login}-password-1");
         let body = json!({ "login": login, "name": login, "role": "member", "password": password });
-        let created = server.post("/api/accounts", &body.to_string(), &with(&admin));
+        let created = server.post("/api/v1/accounts", &body.to_string(), &with(&admin));
         assert_eq!(created.status, 201, "{login}: {}", text(&created));
         let id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
         if let Some(level) = level {
             let grant = json!({ "grants": [{ "library": "family", "level": level }] });
-            let granted = server.post(&format!("/api/accounts/{id}"), &grant.to_string(), &with(&admin));
+            let granted = server.post(&format!("/api/v1/accounts/{id}"), &grant.to_string(), &with(&admin));
             assert_eq!(granted.status, 200, "{login}: {}", text(&granted));
         }
         (server.login(login, &password), id)

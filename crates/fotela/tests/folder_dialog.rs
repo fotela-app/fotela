@@ -137,7 +137,7 @@ fn a_proxy_a_page_by_another_name_a_member_and_a_made_up_token_cannot_open_the_d
     );
     // A member.
     let member = json!({ "login": "ben", "name": "Ben", "password": PASSWORD, "role": "member" }).to_string();
-    let made = server.post("/api/accounts", &member, &[("Cookie", admin.as_str())]);
+    let made = server.post("/api/v1/accounts", &member, &[("Cookie", admin.as_str())]);
     assert_eq!(made.status, 201, "{}", said(&made));
     let ben = server.login("ben", PASSWORD);
     assert_eq!(server.post(ROUTE, &body, &[("Cookie", ben.as_str())]).status, 403);

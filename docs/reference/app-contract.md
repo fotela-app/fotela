@@ -1,8 +1,8 @@
 ---
 title: The app contract
 status: current
-last_reviewed: 2026-12-10
-applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
+last_reviewed: 2026-12-14
+applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/admin.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 
 # The app contract
@@ -33,8 +33,8 @@ A client follows four rules:
 - Within one version, only routes, fields, query parameters and kinds of change are **added**.
   The meaning of what exists does not change.
 - The server answers the current version and the one before it.
-- Not in the promise: the unversioned `/api/…` routes (setup, managing accounts, the password,
-  time zones, watched folders, backup). They serve the page that ships with the server.
+- Not in the promise: the unversioned `/api/…` routes (setup, time zones, watched folders,
+  backup). They serve the page that ships with the server.
 - `version_1_answers_have_exactly_these_fields` in `crates/fotela/tests/app_interface.rs` pins
   every answer field by field.
 
@@ -137,15 +137,16 @@ A device trades a password for a token once, then sends the token on every reque
 
 - `name` is 1 to 64 characters after trimming. A wrong name is 400 and does not count as a
   password guess.
-- One answer covers a wrong password, an unknown login and a disabled account: 401. Logins are
+- One answer covers a wrong password, an unknown login and an account that is disabled, past
+  its end or removed: 401. Logins are
   throttled per address and login (429), and at most 32 wait for a hashing permit (503).
 - 409 when the server has no account, and 409 when the account already has 50 devices. The
   oldest device is never pushed out.
 - The token is `fd1_` and 64 lowercase hex characters. It appears only in this one answer. The
   server stores only its hash.
 - A token does not expire. It stops working when it is revoked, when its account is disabled,
-  or when the account's password is changed or reset. Then every request answers 401, and the
-  app must log in again.
+  removed or reaches its end, or when the account's password is changed or reset. Then every
+  request answers 401, and the app must log in again.
 - A token has the permissions of its account. "Session" in the tables below means a cookie or
   a token.
 - The JSON body of the device login is part of its defence against other websites. A browser
@@ -246,7 +247,7 @@ How: [uploads](../architecture/uploads.md).
 | `GET /api/v1/libraries/{slug}/trash?after=&limit=` | reader | A page of items, each with `trashed_at` and `kept_until` |
 | `GET /api/v1/assets/{asset_id}` | reader or shown | One asset in full (below) |
 | `GET /api/v1/shared` | session | `{"albums": [{"album_id", "title", "count", "cover"?}]}`: the albums of any library that are shown to this account. Empty for an administrator, and when the server has no accounts |
-| `GET /api/v1/people` | session | `{"people": [{"account_id", "name"}]}`: every other enabled account, for choosing whom to show an album to |
+| `GET /api/v1/people` | session | `{"people": [{"account_id", "name"}]}`: every other account that can be used (not disabled, past its end or removed), for choosing whom to show an album to |
 | `GET /api/v1/albums/{album_id}` | reader or shown | One album, as in the library's album list. An account it is only shown to gets no `shared`, `people` or `changed` |
 | `GET /api/v1/albums/{album_id}/assets?after=&limit=` | reader or shown | A page of one album |
 | `GET /api/v1/albums/{album_id}/archive` | reader or shown | The whole album as a streamed ZIP, with no length |
@@ -349,6 +350,48 @@ How: [the version 1 interface](../architecture/app-interface.md) §31.1 to §31.
 
 How: [serve](../architecture/serve.md), "The server's resources".
 
+## Accounts
+
+An administrator manages the accounts; every account changes its own name and password.
+
+| Route | Needs | Body | Answer |
+|---|---|---|---|
+| `GET /api/v1/accounts` | administrator | | `{"accounts": [account, ...]}`, every account, removed ones included, in the order they were made |
+| `POST /api/v1/accounts` | administrator | `{"login", "name", "role", "password"}` | 201 `{"account": account}` |
+| `POST /api/v1/accounts/{account_id}` | administrator | any of `{"name", "role", "disabled", "password", "grants", "ends"}` | 200 `{"account": account}`. `{}` changes nothing |
+| `POST /api/v1/accounts/{account_id}/remove` | administrator | `{"new_owners"?: [{"library", "account_id"}]}` | 200 `{"account": account}`, with `removed: true` |
+| `POST /api/v1/account/name` | session | `{"name"}` | 200 `{"account": account}`, the account that asked |
+| `POST /api/v1/account/password` | session | `{"current", "new"}` | 204. Every other session and every device token of the account stop |
+
+**An account** is `{"account_id", "login", "name", "role", "disabled", "removed", "ends"?,
+"created", "grants": [{"library", "level"}]}`. `role` is `administrator` or `member`, `level`
+is `reader`, `writer` or `owner`, and `library` is a slug. No answer holds a password or a hash.
+
+- `grants` replaces the whole list. A `password` set by the administrator stops the account's
+  sessions and tokens, as `disabled: true` does.
+- `ends` is a time in UTC written `2027-01-31T00:00:00Z`, or `null` to take the end away. From
+  that time the account is treated as disabled: its sessions and tokens answer 401 on their
+  next request and it cannot log in. An end at or before now stops them at once. Moving an end
+  that has passed into the future, or taking it away, lets the account log in again, but its
+  sessions and tokens from before stay stopped. Anything else is 400.
+- A removed account stays in the list with its id, its name and when it was made. Its login is
+  replaced, so the old login can be given to a new account, which gets a new id. Its grants,
+  sessions and tokens are gone. A removed account cannot be changed or removed again
+  (409).
+- An account that is the only owner of a library cannot be removed until `new_owners` names
+  another account, one that can be used, to own each such library: 409 names the library, 400
+  for a new owner who is not such an account or a library that does not exist.
+- 409 for a change or removal that would leave no administrator who can be used and has no
+  end, so the only administrator cannot be disabled, made a member, given an end or removed. An
+  administrator cannot remove their own account (409).
+- 404 for an unknown `account_id`. 409 when the login is taken. 400 for a body that is not as
+  above, or a name, login or password the server does not accept: a name is 1 to 64
+  characters, a login 1 to 32 of `a-z`, `0-9`, `.`, `_` and `-`, a password 8 to 256 bytes.
+- A member gets 403 (`not_allowed`) from the administrator's routes, its own account included:
+  a member changes only its name and its password.
+
+How: [accounts](../architecture/accounts.md).
+
 ## Changing things
 
 | Route | Needs | Body | Answer |
@@ -369,7 +412,8 @@ How: [serve](../architecture/serve.md), "The server's resources".
   list operation (`tag.add`, `tag.remove`, `favorite.set`, `album.add`, `album.remove`,
   `asset.trash`, `asset.restore`) on up to 1,000 assets, leaves out the missing ones, and names
   them in `left_out`. It has no `seq` when nothing was left to record.
-- `album.grant` must name an enabled account (400 `no such account`).
+- `album.grant` must name an account that can be used: not disabled, past its end or removed
+  (400 `no such account`).
 
 ## Not settled before the first app release
 

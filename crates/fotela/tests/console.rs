@@ -117,7 +117,7 @@ fn the_server_answer_says_what_serve_holds_to_an_administrator_and_nothing_to_an
     let server = start(&cli, &[]);
     let admin = server.setup("anna", "Anna", PASSWORD);
     let person = json!({ "login": "ben", "name": "Ben", "role": "member", "password": MEMBER_PASSWORD });
-    let made = server.post("/api/accounts", &person.to_string(), &[("Cookie", admin.as_str())]);
+    let made = server.post("/api/v1/accounts", &person.to_string(), &[("Cookie", admin.as_str())]);
     assert_eq!(made.status, 201, "{}", text(&made));
     let member = server.login("ben", MEMBER_PASSWORD);
     let (member_token, _) = server.device_login("ben", MEMBER_PASSWORD, "phone");
@@ -316,7 +316,7 @@ fn the_server_resources_go_to_an_administrator_s_page_or_device_alone_and_hold_n
     let person = json!({ "login": "ben", "name": "Ben", "role": "member", "password": MEMBER_PASSWORD });
     assert_eq!(
         server
-            .post("/api/accounts", &person.to_string(), &[("Cookie", admin.as_str())])
+            .post("/api/v1/accounts", &person.to_string(), &[("Cookie", admin.as_str())])
             .status,
         201
     );
@@ -791,7 +791,7 @@ fn a_library_created_from_the_page_is_at_once_listed_uploaded_to_and_emptied_of_
     let person = json!({ "login": "ben", "name": "Ben", "role": "member", "password": MEMBER_PASSWORD });
     assert_eq!(
         server
-            .post("/api/accounts", &person.to_string(), &[("Cookie", &admin)])
+            .post("/api/v1/accounts", &person.to_string(), &[("Cookie", &admin)])
             .status,
         201
     );
@@ -830,7 +830,7 @@ fn a_library_created_from_the_page_is_at_once_listed_uploaded_to_and_emptied_of_
     assert_eq!(ids.len(), 1);
 
     // The guard knows it: a grant made now is honoured at once.
-    let ben = get(&server, "/api/accounts", &admin)["accounts"]
+    let ben = get(&server, "/api/v1/accounts", &admin)["accounts"]
         .as_array()
         .unwrap()
         .iter()
@@ -840,7 +840,7 @@ fn a_library_created_from_the_page_is_at_once_listed_uploaded_to_and_emptied_of_
         .unwrap()
         .to_owned();
     let grant = json!({ "grants": [{ "library": "trips", "level": "reader" }] });
-    let granted = server.post(&format!("/api/accounts/{ben}"), &grant.to_string(), &[("Cookie", &admin)]);
+    let granted = server.post(&format!("/api/v1/accounts/{ben}"), &grant.to_string(), &[("Cookie", &admin)]);
     assert_eq!(granted.status, 200, "{}", text(&granted));
     assert_eq!(ids_on(&server, "trips", "timeline", &member), ids);
 

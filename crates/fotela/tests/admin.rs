@@ -43,14 +43,14 @@ fn as_admin(server: &Server, cookie: &str, path: &str, body: &serde_json::Value)
 #[track_caller]
 fn create_member(server: &Server, cookie: &str, login: &str) -> String {
     let body = serde_json::json!({ "login": login, "name": "Ben", "role": "member", "password": MEMBER_PASSWORD });
-    let reply = as_admin(server, cookie, "/api/accounts", &body);
+    let reply = as_admin(server, cookie, "/api/v1/accounts", &body);
     assert_eq!(reply.status, 201, "{}", String::from_utf8_lossy(&reply.body));
     reply.json()["account"]["account_id"].as_str().unwrap().to_owned()
 }
 
 #[track_caller]
 fn change(server: &Server, cookie: &str, id: &str, body: serde_json::Value) -> Reply {
-    as_admin(server, cookie, &format!("/api/accounts/{id}"), &body)
+    as_admin(server, cookie, &format!("/api/v1/accounts/{id}"), &body)
 }
 
 fn with(cookie: &str) -> [(&str, &str); 1] {
@@ -109,7 +109,7 @@ fn is_wrong_login(reply: &Reply) {
 fn an_administrator_lists_accounts_and_the_list_has_no_hash() {
     let (_cli, server, cookie) = started();
     create_member(&server, &cookie, "ben");
-    let reply = server.request("/api/accounts", &with(&cookie));
+    let reply = server.request("/api/v1/accounts", &with(&cookie));
     assert_eq!(reply.status, 200);
     assert_eq!(reply.header("cache-control"), Some("no-store"));
     let text = String::from_utf8(reply.body.clone()).unwrap();
@@ -127,7 +127,7 @@ fn an_administrator_lists_accounts_and_the_list_has_no_hash() {
 fn an_administrator_creates_a_member_who_can_log_in_and_sees_no_library() {
     let (_cli, server, cookie) = started();
     let body = serde_json::json!({ "login": "ben", "name": "Ben", "role": "member", "password": MEMBER_PASSWORD });
-    let reply = as_admin(&server, &cookie, "/api/accounts", &body);
+    let reply = as_admin(&server, &cookie, "/api/v1/accounts", &body);
     assert_eq!(reply.status, 201, "{}", String::from_utf8_lossy(&reply.body));
     assert_eq!(reply.header("cache-control"), Some("no-store"));
     let text = String::from_utf8(reply.body.clone()).unwrap();
@@ -147,12 +147,12 @@ fn a_member_is_refused_the_account_routes_with_403() {
     let (_cli, server, cookie) = started();
     let id = create_member(&server, &cookie, "ben");
     let member = server.login("ben", MEMBER_PASSWORD);
-    assert_eq!(server.request("/api/accounts", &with(&member)).status, 403);
+    assert_eq!(server.request("/api/v1/accounts", &with(&member)).status, 403);
     let body = serde_json::json!({ "login": "cy", "name": "Cy", "role": "member", "password": MEMBER_PASSWORD });
-    assert_eq!(as_admin(&server, &member, "/api/accounts", &body).status, 403);
+    assert_eq!(as_admin(&server, &member, "/api/v1/accounts", &body).status, 403);
     let reply = change(&server, &member, &id, serde_json::json!({ "role": "administrator" }));
     assert_eq!(reply.status, 403);
-    let listed = server.request("/api/accounts", &with(&cookie)).json();
+    let listed = server.request("/api/v1/accounts", &with(&cookie)).json();
     assert_eq!(listed["accounts"].as_array().unwrap().len(), 2);
     assert_eq!(listed["accounts"][1]["role"], "member");
 }
@@ -161,11 +161,13 @@ fn a_member_is_refused_the_account_routes_with_403() {
 fn without_a_session_the_account_routes_are_401() {
     let (_cli, server, cookie) = started();
     let id = create_member(&server, &cookie, "ben");
-    assert_eq!(server.get("/api/accounts").status, 401);
+    assert_eq!(server.get("/api/v1/accounts").status, 401);
     let body = serde_json::json!({ "login": "cy", "name": "Cy", "role": "member", "password": MEMBER_PASSWORD });
-    assert_eq!(server.post("/api/accounts", &body.to_string(), &[]).status, 401);
+    assert_eq!(server.post("/api/v1/accounts", &body.to_string(), &[]).status, 401);
     assert_eq!(
-        server.post(&format!("/api/accounts/{id}"), "{\"disabled\":true}", &[]).status,
+        server
+            .post(&format!("/api/v1/accounts/{id}"), "{\"disabled\":true}", &[])
+            .status,
         401
     );
 }
@@ -177,7 +179,7 @@ fn a_login_name_already_taken_is_409() {
     let before = accounts_file(&cli);
     for login in ["ben", "BEN", "anna"] {
         let body = serde_json::json!({ "login": login, "name": "Again", "role": "member", "password": MEMBER_PASSWORD });
-        let reply = as_admin(&server, &cookie, "/api/accounts", &body);
+        let reply = as_admin(&server, &cookie, "/api/v1/accounts", &body);
         assert_eq!(reply.status, 409, "{login}: {}", String::from_utf8_lossy(&reply.body));
         assert_eq!(
             reply.json(),
@@ -258,7 +260,7 @@ fn a_grant_on_a_library_that_does_not_exist_is_400_and_changes_nothing() {
         serde_json::json!({ "error": "no library \"nowhere\"", "code": "bad_request" })
     );
     assert_eq!(accounts_file(&cli), before);
-    let listed = server.request("/api/accounts", &with(&cookie)).json();
+    let listed = server.request("/api/v1/accounts", &with(&cookie)).json();
     assert_eq!(listed["accounts"][1]["name"], "Ben");
 }
 
@@ -295,7 +297,7 @@ fn resetting_a_password_ends_that_accounts_sessions() {
     let fresh = server.login("ben", "a new password");
     assert_eq!(server.request("/api/v1/libraries", &with(&fresh)).status, 200);
     // The administrator's own session is not touched.
-    assert_eq!(server.request("/api/accounts", &with(&cookie)).status, 200);
+    assert_eq!(server.request("/api/v1/accounts", &with(&cookie)).status, 200);
 }
 
 #[test]
@@ -315,7 +317,7 @@ fn renaming_an_account_keeps_its_sessions() {
 fn the_last_administrator_cannot_be_disabled_or_made_a_member() {
     let (cli, server, cookie) = started();
     let id = {
-        let listed = server.request("/api/accounts", &with(&cookie)).json();
+        let listed = server.request("/api/v1/accounts", &with(&cookie)).json();
         listed["accounts"][0]["account_id"].as_str().unwrap().to_owned()
     };
     let before = accounts_file(&cli);
@@ -327,7 +329,7 @@ fn the_last_administrator_cannot_be_disabled_or_made_a_member() {
         assert_eq!(reply.status, 409, "{body}: {}", String::from_utf8_lossy(&reply.body));
         assert_eq!(accounts_file(&cli), before, "{body}");
     }
-    assert_eq!(server.request("/api/accounts", &with(&cookie)).status, 200);
+    assert_eq!(server.request("/api/v1/accounts", &with(&cookie)).status, 200);
 }
 
 #[test]
@@ -335,10 +337,10 @@ fn a_member_made_administrator_can_use_the_account_routes_at_once() {
     let (_cli, server, cookie) = started();
     let id = create_member(&server, &cookie, "ben");
     let member = server.login("ben", MEMBER_PASSWORD);
-    assert_eq!(server.request("/api/accounts", &with(&member)).status, 403);
+    assert_eq!(server.request("/api/v1/accounts", &with(&member)).status, 403);
     let reply = change(&server, &cookie, &id, serde_json::json!({ "role": "administrator" }));
     assert_eq!(reply.status, 200);
-    assert_eq!(server.request("/api/accounts", &with(&member)).status, 200);
+    assert_eq!(server.request("/api/v1/accounts", &with(&member)).status, 200);
 }
 
 #[test]
@@ -377,7 +379,7 @@ fn a_body_that_is_not_what_the_route_expects_is_400_and_changes_nothing() {
         "not json",
     ];
     for body in bodies {
-        let reply = server.post(&format!("/api/accounts/{id}"), body, &with(&cookie));
+        let reply = server.post(&format!("/api/v1/accounts/{id}"), body, &with(&cookie));
         assert_eq!(reply.status, 400, "{body}: {}", String::from_utf8_lossy(&reply.body));
         assert_eq!(accounts_file(&cli), before, "{body}");
     }
@@ -389,7 +391,7 @@ fn a_body_that_is_not_what_the_route_expects_is_400_and_changes_nothing() {
         "not json",
     ];
     for body in creating {
-        let reply = server.post("/api/accounts", body, &with(&cookie));
+        let reply = server.post("/api/v1/accounts", body, &with(&cookie));
         assert_eq!(reply.status, 400, "{body}: {}", String::from_utf8_lossy(&reply.body));
         assert_eq!(accounts_file(&cli), before, "{body}");
     }

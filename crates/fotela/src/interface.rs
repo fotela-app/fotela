@@ -358,10 +358,11 @@ pub(crate) async fn people(State(app): State<Arc<App>>, Extension(identity): Ext
         Identity::Open => None,
     };
     let doc = app.auth.accounts();
+    let now = crate::auth::now();
     let mut people: Vec<_> = doc
         .accounts
         .iter()
-        .filter(|a| !a.disabled && Some(&a.account_id) != me.as_ref())
+        .filter(|a| fotela_core::accounts::usable(a, now) && Some(&a.account_id) != me.as_ref())
         .map(|a| (a.name.clone(), a.account_id.to_string()))
         .collect();
     people.sort();

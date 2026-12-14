@@ -136,16 +136,16 @@ fn text(reply: &Reply) -> String {
 /// `dan` (owner on `trips` only) and `eve` (no grant); every one of them logged in.
 fn people(server: &Server) -> People {
     let anna = server.setup("anna", "Anna", ANNA);
-    let listed = server.request("/api/accounts", &with(&anna)).json();
+    let listed = server.request("/api/v1/accounts", &with(&anna)).json();
     let anna_id = listed["accounts"][0]["account_id"].as_str().unwrap().to_owned();
     let make = |login: &'static str, password: &'static str, grants: Value| -> Person {
         let body = json!({ "login": login, "name": login, "role": "member", "password": password });
-        let created = server.post("/api/accounts", &body.to_string(), &with(&anna));
+        let created = server.post("/api/v1/accounts", &body.to_string(), &with(&anna));
         assert_eq!(created.status, 201, "creating {login}: {}", text(&created));
         let id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
         if !grants.as_array().unwrap().is_empty() {
             let granted = server.post(
-                &format!("/api/accounts/{id}"),
+                &format!("/api/v1/accounts/{id}"),
                 &json!({ "grants": grants }).to_string(),
                 &with(&anna),
             );
@@ -377,11 +377,7 @@ fn walk(cli: &Cli, server: &Server, people: &People) -> Vec<Seen> {
         };
         assert!(!path.contains('{'), "{method} {pattern}: a placeholder is left");
         for who in people.everyone() {
-            let body = match (method, pattern) {
-                ("POST", "/api/v1/libraries/{slug}/ops" | "/api/v1/libraries/{slug}/batch") => favorite(&asset),
-                ("POST", "/api/libraries/{slug}/time-zone") => json!({ "zone": "Europe/Berlin" }).to_string(),
-                _ => "{}".to_owned(),
-            };
+            let body = body_for(method, pattern, &asset);
             // A throwaway session, so that logging out does not end the person's own.
             let cookie = if method == "DELETE" && pattern == "/api/v1/session" && !who.cookie.is_empty() {
                 server.login(who.login, who.password)
@@ -726,7 +722,7 @@ fn a_disabled_account_cannot_log_in_and_gets_the_answer_of_a_wrong_password() {
     let server = Server::start(&cli);
     let people = people(&server);
     let disabled = server.post(
-        &format!("/api/accounts/{}", people.ben.id),
+        &format!("/api/v1/accounts/{}", people.ben.id),
         "{\"disabled\":true}",
         &with(&people.anna.cookie),
     );
@@ -750,7 +746,7 @@ fn a_session_ends_on_logout_on_disable_on_reset_and_on_restart() {
     // A second session of the administrator changes the administrator's own password: the first one ends.
     let anna = server.login("anna", ANNA);
     let changed = server.post(
-        "/api/account/password",
+        "/api/v1/account/password",
         &json!({ "current": ANNA, "new": "anna's new password" }).to_string(),
         &with(&anna),
     );
@@ -771,14 +767,14 @@ fn a_session_ends_on_logout_on_disable_on_reset_and_on_restart() {
     assert_eq!(out.status, 204, "{}", text(&out));
     // Disabled.
     let disabled = server.post(
-        &format!("/api/accounts/{}", people.cleo.id),
+        &format!("/api/v1/accounts/{}", people.cleo.id),
         "{\"disabled\":true}",
         &with(&anna),
     );
     assert_eq!(disabled.status, 200);
     // Reset by the administrator.
     let reset = server.post(
-        &format!("/api/accounts/{}", people.dan.id),
+        &format!("/api/v1/accounts/{}", people.dan.id),
         &json!({ "password": "dan's reset password" }).to_string(),
         &with(&anna),
     );
@@ -846,7 +842,7 @@ fn no_password_and_no_token_is_in_the_data_directory_or_the_servers_output() {
     let new = "ben's brand new password";
     secrets.push(new.into());
     let changed = server.post(
-        "/api/account/password",
+        "/api/v1/account/password",
         &json!({ "current": BEN, "new": new }).to_string(),
         &with(&people.ben.cookie),
     );
@@ -854,7 +850,7 @@ fn no_password_and_no_token_is_in_the_data_directory_or_the_servers_output() {
     let reset = "cleo's reset password";
     secrets.push(reset.into());
     let done = server.post(
-        &format!("/api/accounts/{}", people.cleo.id),
+        &format!("/api/v1/accounts/{}", people.cleo.id),
         &json!({ "password": reset }).to_string(),
         &with(&people.anna.cookie),
     );
@@ -890,7 +886,7 @@ fn no_answer_to_anyone_contains_a_hash() {
     for who in people.everyone() {
         replies.push((
             format!("accounts as {}", who.login),
-            ask(&server, "GET", "/api/accounts", "", &who.cookie),
+            ask(&server, "GET", "/api/v1/accounts", "", &who.cookie),
         ));
     }
     assert!(replies.len() > 100);
@@ -1036,7 +1032,7 @@ fn without_any_account_everything_answers_and_operations_name_the_web() {
         &[],
     );
     assert_eq!(again.status, 409, "{}", text(&again));
-    let listed = server.request("/api/accounts", &with(&cookie)).json();
+    let listed = server.request("/api/v1/accounts", &with(&cookie)).json();
     assert_eq!(listed["accounts"].as_array().unwrap().len(), 1, "{listed}");
 }
 
@@ -1048,13 +1044,456 @@ fn the_last_administrator_cannot_be_disabled_or_made_a_member() {
     let before = accounts_file(&cli);
     for body in [json!({ "disabled": true }), json!({ "role": "member" })] {
         let reply = server.post(
-            &format!("/api/accounts/{}", people.anna.id),
+            &format!("/api/v1/accounts/{}", people.anna.id),
             &body.to_string(),
             &with(&people.anna.cookie),
         );
         assert_eq!(reply.status, 409, "{body}: {}", text(&reply));
         assert_eq!(accounts_file(&cli), before, "{body}");
     }
+}
+
+// ---- Ends, removal and one's own name -------------------------------------------------------
+
+/// Seconds since 1970 by the system clock, as the server reads it.
+fn unix_now() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    i64::try_from(since.as_secs()).unwrap()
+}
+
+/// A time `seconds` from now, as the account routes take it.
+fn from_now(seconds: i64) -> String {
+    fotela_protocol::Timestamp::from_unix_seconds(unix_now() + seconds).to_string()
+}
+
+/// `POST /api/v1/accounts/{id}` with `body`, from `cookie`.
+fn change_account(server: &Server, id: &str, body: Value, cookie: &str) -> Reply {
+    server.post(&format!("/api/v1/accounts/{id}"), &body.to_string(), &with(cookie))
+}
+
+/// `POST /api/v1/accounts/{id}/remove` with `body`, from `cookie`.
+fn remove_account(server: &Server, id: &str, body: Value, cookie: &str) -> Reply {
+    server.post(&format!("/api/v1/accounts/{id}/remove"), &body.to_string(), &with(cookie))
+}
+
+/// The account `id` as `GET /api/v1/accounts` lists it to `cookie`.
+fn listed_account(server: &Server, id: &str, cookie: &str) -> Value {
+    let reply = server.request("/api/v1/accounts", &with(cookie));
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    let accounts = reply.json()["accounts"].as_array().unwrap().clone();
+    accounts
+        .into_iter()
+        .find(|a| a["account_id"] == id)
+        .unwrap_or_else(|| panic!("{id} is not listed"))
+}
+
+/// A device login as an app sends it, answered whatever the status.
+fn device_attempt(server: &Server, login: &str, password: &str) -> Reply {
+    let body = json!({ "login": login, "password": password, "name": "phone" }).to_string();
+    server.bare("POST", "/api/v1/devices", &[], Some(&body))
+}
+
+#[test]
+fn once_an_accounts_end_passes_its_session_and_device_are_refused_and_it_cannot_log_in_with_nothing_written() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let (token, _) = server.device_login("ben", BEN, "phone");
+    let end = unix_now() + 3;
+    let ends = fotela_protocol::Timestamp::from_unix_seconds(end).to_string();
+    let set = change_account(&server, &people.ben.id, json!({ "ends": ends }), &people.anna.cookie);
+    assert_eq!(set.status, 200, "{}", text(&set));
+    assert_eq!(set.json()["account"]["ends"], ends.as_str());
+    // Before the end, everything works as before.
+    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.ben.cookie).status, 200);
+    assert_eq!(by_token(&server, "GET", "/api/v1/libraries", "", &token).status, 200);
+    let before = accounts_file(&cli);
+
+    // The time passes, with no request in between.
+    while unix_now() <= end {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert_eq!(
+        ask(&server, "GET", "/api/v1/libraries", "", &people.ben.cookie).status,
+        401,
+        "the session"
+    );
+    assert_eq!(
+        by_token(&server, "GET", "/api/v1/libraries", "", &token).status,
+        401,
+        "the device"
+    );
+    is_wrong_login(&attempt(&server, "ben", BEN), "the right password of an ended account");
+    is_wrong_login(&device_attempt(&server, "ben", BEN), "a device login of an ended account");
+    assert_eq!(accounts_file(&cli), before, "the end passing wrote something");
+    // Nobody else is touched.
+    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.cleo.cookie).status, 200);
+}
+
+#[test]
+fn an_end_already_past_ends_the_sessions_at_once_and_moving_it_into_the_future_lets_the_account_log_in_again() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let (token, _) = server.device_login("ben", BEN, "phone");
+    let past = change_account(&server, &people.ben.id, json!({ "ends": from_now(-60) }), &people.anna.cookie);
+    assert_eq!(past.status, 200, "{}", text(&past));
+    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.ben.cookie).status, 401);
+    assert_eq!(by_token(&server, "GET", "/api/v1/libraries", "", &token).status, 401);
+    is_wrong_login(&attempt(&server, "ben", BEN), "an account whose end has passed");
+
+    // The end is moved a day ahead: ben logs in again, and still has his grant.
+    let later = from_now(86_400);
+    let moved = change_account(&server, &people.ben.id, json!({ "ends": later }), &people.anna.cookie);
+    assert_eq!(moved.status, 200, "{}", text(&moved));
+    assert_eq!(
+        listed_account(&server, &people.ben.id, &people.anna.cookie)["ends"],
+        later.as_str()
+    );
+    let cookie = server.login("ben", BEN);
+    assert_eq!(slugs(&server, &cookie), ["family"]);
+
+    // `null` takes the end away.
+    let none = change_account(&server, &people.ben.id, json!({ "ends": null }), &people.anna.cookie);
+    assert_eq!(none.status, 200, "{}", text(&none));
+    assert!(none.json()["account"].get("ends").is_none(), "{}", text(&none));
+    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &cookie).status, 200);
+
+    // Anything else is not an end.
+    let before = accounts_file(&cli);
+    for wrong in [
+        json!("tomorrow"),
+        json!("2027-01-31T00:00:00"),
+        json!(1_800_000_000),
+        json!(true),
+    ] {
+        let reply = change_account(&server, &people.ben.id, json!({ "ends": wrong }), &people.anna.cookie);
+        assert_eq!(reply.status, 400, "{wrong}: {}", text(&reply));
+    }
+    assert_eq!(accounts_file(&cli), before);
+}
+
+#[test]
+fn moving_an_end_that_has_passed_lets_the_account_log_in_again_but_not_its_old_session_or_device() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let (token, _) = server.device_login("ben", BEN, "phone");
+    let end = unix_now() + 3;
+    let ends = fotela_protocol::Timestamp::from_unix_seconds(end).to_string();
+    let set = change_account(&server, &people.ben.id, json!({ "ends": ends }), &people.anna.cookie);
+    assert_eq!(set.status, 200, "{}", text(&set));
+    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.ben.cookie).status, 200);
+
+    // The end passes on its own, so nothing ended the session when it was set.
+    while unix_now() <= end {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.ben.cookie).status, 401);
+
+    // The end is moved a day ahead: what was open before the end stays shut.
+    let moved = change_account(
+        &server,
+        &people.ben.id,
+        json!({ "ends": from_now(86_400) }),
+        &people.anna.cookie,
+    );
+    assert_eq!(moved.status, 200, "{}", text(&moved));
+    assert_eq!(
+        ask(&server, "GET", "/api/v1/libraries", "", &people.ben.cookie).status,
+        401,
+        "the session from before the end"
+    );
+    assert_eq!(
+        by_token(&server, "GET", "/api/v1/libraries", "", &token).status,
+        401,
+        "the device from before the end"
+    );
+    let cookie = server.login("ben", BEN);
+    assert_eq!(slugs(&server, &cookie), ["family"]);
+
+    // Taking the end away does the same.
+    let ends = unix_now() + 3;
+    let set = change_account(
+        &server,
+        &people.ben.id,
+        json!({ "ends": fotela_protocol::Timestamp::from_unix_seconds(ends).to_string() }),
+        &people.anna.cookie,
+    );
+    assert_eq!(set.status, 200, "{}", text(&set));
+    while unix_now() <= ends {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let none = change_account(&server, &people.ben.id, json!({ "ends": null }), &people.anna.cookie);
+    assert_eq!(none.status, 200, "{}", text(&none));
+    assert_eq!(
+        ask(&server, "GET", "/api/v1/libraries", "", &cookie).status,
+        401,
+        "the session from before the end that was taken away"
+    );
+    let fresh = server.login("ben", BEN);
+    assert_eq!(slugs(&server, &fresh), ["family"]);
+    // Nobody else is touched.
+    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.cleo.cookie).status, 200);
+}
+
+#[test]
+fn an_end_on_the_only_administrator_is_refused_even_in_the_future() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let before = accounts_file(&cli);
+    for ends in [from_now(86_400), from_now(-60)] {
+        let reply = change_account(&server, &people.anna.id, json!({ "ends": ends }), &people.anna.cookie);
+        assert_eq!(reply.status, 409, "{ends}: {}", text(&reply));
+        assert_eq!(accounts_file(&cli), before, "{ends}");
+    }
+    assert_eq!(ask(&server, "GET", "/api/v1/accounts", "", &people.anna.cookie).status, 200);
+}
+
+#[test]
+fn a_removed_account_loses_its_session_and_device_and_is_listed_as_removed_with_its_name() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let (token, _) = server.device_login("ben", BEN, "phone");
+    let removed = remove_account(&server, &people.ben.id, json!({}), &people.anna.cookie);
+    assert_eq!(removed.status, 200, "{}", text(&removed));
+    let view = &removed.json()["account"];
+    assert_eq!(view["account_id"], people.ben.id.as_str());
+    assert_eq!(view["removed"], true);
+    assert_eq!(view["name"], "ben");
+    assert!(!reply_holds(&removed, "$argon2"), "the answer carries a hash");
+
+    assert_eq!(
+        ask(&server, "GET", "/api/v1/libraries", "", &people.ben.cookie).status,
+        401,
+        "the session"
+    );
+    assert_eq!(
+        by_token(&server, "GET", "/api/v1/libraries", "", &token).status,
+        401,
+        "the device"
+    );
+    is_wrong_login(&attempt(&server, "ben", BEN), "the password of a removed account");
+    let listed = listed_account(&server, &people.ben.id, &people.anna.cookie);
+    assert_eq!(listed["removed"], true);
+    assert_eq!(listed["name"], "ben");
+    assert_eq!(listed["grants"], json!([]));
+    assert_ne!(listed["login"], "ben", "the login is still taken: {listed}");
+
+    // Removed twice, or an id nobody has.
+    let again = remove_account(&server, &people.ben.id, json!({}), &people.anna.cookie);
+    assert_eq!(again.status, 409, "{}", text(&again));
+    let ghost = remove_account(&server, GHOST, json!({}), &people.anna.cookie);
+    assert_eq!(ghost.status, 404, "{}", text(&ghost));
+}
+
+#[test]
+fn a_removed_accounts_login_is_free_for_a_new_account_with_another_id() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let removed = remove_account(&server, &people.ben.id, json!({}), &people.anna.cookie);
+    assert_eq!(removed.status, 200, "{}", text(&removed));
+    let body = json!({ "login": "ben", "name": "Ben again", "role": "member", "password": "ben's second password" });
+    let created = server.post("/api/v1/accounts", &body.to_string(), &with(&people.anna.cookie));
+    assert_eq!(created.status, 201, "{}", text(&created));
+    let id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
+    assert_ne!(id, people.ben.id);
+    is_wrong_login(&attempt(&server, "ben", BEN), "the old password");
+    let cookie = server.login("ben", "ben's second password");
+    let who = ask(&server, "GET", "/api/v1/session", "", &cookie).json();
+    assert_eq!(who["account"]["account_id"], id.as_str());
+    // The new account has nothing of the old one's.
+    assert!(slugs(&server, &cookie).is_empty());
+    assert_eq!(listed_account(&server, &people.ben.id, &people.anna.cookie)["removed"], true);
+}
+
+#[test]
+fn removing_the_only_owner_of_a_library_without_naming_a_new_owner_is_refused() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let before = accounts_file(&cli);
+    let reply = remove_account(&server, &people.dan.id, json!({}), &people.anna.cookie);
+    assert_eq!(reply.status, 409, "{}", text(&reply));
+    assert!(
+        text(&reply).contains("trips"),
+        "the answer names the library: {}",
+        text(&reply)
+    );
+    let empty = remove_account(&server, &people.dan.id, json!({ "new_owners": [] }), &people.anna.cookie);
+    assert_eq!(empty.status, 409, "{}", text(&empty));
+    assert_eq!(accounts_file(&cli), before);
+    assert_eq!(slugs(&server, &people.dan.cookie), ["trips"]);
+}
+
+#[test]
+fn removing_the_only_owner_of_a_library_makes_the_account_named_its_owner() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let before = accounts_file(&cli);
+    // The new owner must be another account that can be used, and the library must exist.
+    // A library left without an owner is named first, before the libraries named are looked at.
+    for (wrong, status) in [
+        (json!([{ "library": "trips", "account_id": people.dan.id }]), 400),
+        (json!([{ "library": "trips", "account_id": GHOST }]), 400),
+        (
+            json!([
+                { "library": "trips", "account_id": people.cleo.id },
+                { "library": "nosuch", "account_id": people.cleo.id },
+            ]),
+            400,
+        ),
+        (json!([{ "library": "nosuch", "account_id": people.cleo.id }]), 409),
+    ] {
+        let reply = remove_account(&server, &people.dan.id, json!({ "new_owners": wrong }), &people.anna.cookie);
+        assert_eq!(reply.status, status, "{wrong}: {}", text(&reply));
+        assert_eq!(accounts_file(&cli), before, "{wrong}");
+    }
+    let library = contents(&cli, "meta/trips");
+    let body = json!({ "new_owners": [{ "library": "trips", "account_id": people.cleo.id }] });
+    let removed = remove_account(&server, &people.dan.id, body, &people.anna.cookie);
+    assert_eq!(removed.status, 200, "{}", text(&removed));
+    assert_eq!(contents(&cli, "meta/trips"), library, "the library changed");
+    let cleo = listed_account(&server, &people.cleo.id, &people.anna.cookie);
+    let grants = cleo["grants"].as_array().unwrap();
+    assert!(grants.contains(&json!({ "library": "trips", "level": "owner" })), "{cleo}");
+    assert!(grants.contains(&json!({ "library": "family", "level": "writer" })), "{cleo}");
+    assert_eq!(slugs(&server, &people.cleo.cookie), ["family", "trips"]);
+    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.dan.cookie).status, 401);
+}
+
+#[test]
+fn an_administrator_cannot_remove_themselves_nor_anyone_the_last_administrator() {
+    let cli = family_and_trips();
+    {
+        let server = Server::start(&cli);
+        let people = people(&server);
+        let before = accounts_file(&cli);
+        let reply = remove_account(&server, &people.anna.id, json!({}), &people.anna.cookie);
+        assert_eq!(reply.status, 409, "{}", text(&reply));
+        assert_eq!(accounts_file(&cli), before);
+        assert_eq!(ask(&server, "GET", "/api/v1/accounts", "", &people.anna.cookie).status, 200);
+    }
+    // Without login nobody is asking: the only administrator is still not removed.
+    let id = cli.run(&["account", "list", "--json"]).ok().json()["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["login"] == "anna")
+        .unwrap()["account_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = accounts_file(&cli);
+    let server = Server::start_args(&cli, &["--no-login"]);
+    let reply = remove_account(&server, &id, json!({}), "");
+    assert_eq!(reply.status, 409, "{}", text(&reply));
+    assert_eq!(accounts_file(&cli), before);
+}
+
+#[test]
+fn a_member_changes_their_own_name_and_the_session_reads_it_back_but_not_their_role() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let body = json!({ "name": "Benjamin" }).to_string();
+    let changed = server.post("/api/v1/account/name", &body, &with(&people.ben.cookie));
+    assert_eq!(changed.status, 200, "{}", text(&changed));
+    assert_eq!(changed.json()["account"]["name"], "Benjamin");
+    assert_eq!(changed.json()["account"]["role"], "member");
+    let who = ask(&server, "GET", "/api/v1/session", "", &people.ben.cookie).json();
+    assert_eq!(who["account"]["name"], "Benjamin");
+    // The session goes on, and so does the grant.
+    assert_eq!(slugs(&server, &people.ben.cookie), ["family"]);
+
+    // Only a name: anything else in the body is refused, and nothing is written.
+    let before = accounts_file(&cli);
+    for wrong in [
+        json!({ "name": "" }),
+        json!({ "name": 7 }),
+        json!({}),
+        json!({ "name": "Ben", "role": "administrator" }),
+    ] {
+        let reply = server.post("/api/v1/account/name", &wrong.to_string(), &with(&people.ben.cookie));
+        assert_eq!(reply.status, 400, "{wrong}: {}", text(&reply));
+    }
+    // His role, login, grants and end are the administrator's to change, on a route that is not his.
+    for own in [
+        json!({ "role": "administrator" }),
+        json!({ "login": "benjamin" }),
+        json!({ "grants": [{ "library": "trips", "level": "owner" }] }),
+        json!({ "ends": null }),
+    ] {
+        let reply = change_account(&server, &people.ben.id, own.clone(), &people.ben.cookie);
+        assert_eq!(reply.status, 403, "{own}: {}", text(&reply));
+    }
+    assert_eq!(accounts_file(&cli), before);
+}
+
+#[test]
+fn a_member_asking_for_the_accounts_is_refused_by_cookie_and_by_token() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let (token, _) = server.device_login("ben", BEN, "phone");
+    let by_cookie = ask(&server, "GET", "/api/v1/accounts", "", &people.ben.cookie);
+    assert_eq!(by_cookie.status, 403, "{}", text(&by_cookie));
+    let by_device = by_token(&server, "GET", "/api/v1/accounts", "", &token);
+    assert_eq!(by_device.status, 403, "{}", text(&by_device));
+    assert!(!text(&by_device).contains("anna"), "{}", text(&by_device));
+    assert_eq!(ask(&server, "GET", "/api/watch", "", &people.ben.cookie).status, 403);
+}
+
+#[test]
+fn an_administrators_device_token_lists_changes_and_removes_accounts() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let (token, _) = server.device_login("anna", ANNA, "phone");
+    let listed = by_token(&server, "GET", "/api/v1/accounts", "", &token);
+    assert_eq!(listed.status, 200, "{}", text(&listed));
+    assert_eq!(listed.json()["accounts"].as_array().unwrap().len(), 5);
+    let path = format!("/api/v1/accounts/{}", people.ben.id);
+    let changed = by_token(&server, "POST", &path, &json!({ "name": "Ben B." }).to_string(), &token);
+    assert_eq!(changed.status, 200, "{}", text(&changed));
+    assert_eq!(changed.json()["account"]["name"], "Ben B.");
+    let removed = by_token(
+        &server,
+        "POST",
+        &format!("/api/v1/accounts/{}/remove", people.eve.id),
+        "{}",
+        &token,
+    );
+    assert_eq!(removed.status, 200, "{}", text(&removed));
+    assert_eq!(removed.json()["account"]["removed"], true);
+    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.eve.cookie).status, 401);
+}
+
+#[test]
+fn the_old_account_addresses_are_gone() {
+    let cli = family_and_trips();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let anna = &people.anna.cookie;
+    assert_eq!(ask(&server, "GET", "/api/accounts", "", anna).status, 404);
+    let body = json!({ "login": "zoe", "name": "Zoe", "role": "member", "password": "zoe's long password" });
+    let before = accounts_file(&cli);
+    for (path, body) in [
+        ("/api/accounts".to_owned(), body),
+        (format!("/api/accounts/{}", people.ben.id), json!({ "disabled": true })),
+        (
+            "/api/account/password".to_owned(),
+            json!({ "current": ANNA, "new": "anna's new password" }),
+        ),
+    ] {
+        let reply = ask(&server, "POST", &path, &body.to_string(), anna);
+        assert_eq!(reply.status, 404, "{path}: {}", text(&reply));
+    }
+    assert_eq!(accounts_file(&cli), before);
 }
 
 /// The walk above shows that the server follows its table; this pins the table
@@ -1113,7 +1552,8 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/v1/session nothing from page body json",
         "POST /api/setup nothing from page body json",
         "DELETE /api/v1/session session from page body json",
-        "POST /api/account/password session from page body json",
+        "POST /api/v1/account/password session from page body json",
+        "POST /api/v1/account/name session from page body json",
         "GET /api/v1/libraries session from page body empty",
         "GET /api/time-zones session from page body empty",
         "GET /t/{asset_id}/{edge} reader or shown from page body empty",
@@ -1143,9 +1583,10 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/admin/listen/confirm administrator from page body json",
         "GET /api/admin/trash administrator from page body empty",
         "POST /api/admin/trash/empty administrator from page body json",
-        "GET /api/accounts administrator from page body empty",
-        "POST /api/accounts administrator from page body json",
-        "POST /api/accounts/{account_id} administrator from page body json",
+        "GET /api/v1/accounts administrator from page body empty",
+        "POST /api/v1/accounts administrator from page body json",
+        "POST /api/v1/accounts/{account_id} administrator from page body json",
+        "POST /api/v1/accounts/{account_id}/remove administrator from page body json",
         "POST /api/v1/devices nothing from page or device body json",
         "GET /api/v1/devices session from page body empty",
         "DELETE /api/v1/devices/{device_id} session from page body json",
@@ -1236,7 +1677,7 @@ fn a_lost_administrator_password_is_reset_under_no_login_and_holds_after_a_resta
     {
         let server = Server::start_args(&cli, &["--no-login"]);
         let body = json!({ "password": "a new one to keep" }).to_string();
-        let reply = server.post(&format!("/api/accounts/{id}"), &body, &[]);
+        let reply = server.post(&format!("/api/v1/accounts/{id}"), &body, &[]);
         assert_eq!(reply.status, 200, "{}", text(&reply));
         assert!(!reply_holds(&reply, "$argon2"), "the answer carries a hash");
     }
@@ -1245,7 +1686,7 @@ fn a_lost_administrator_password_is_reset_under_no_login_and_holds_after_a_resta
     assert_eq!(server.get("/api/v1/libraries").status, 401);
     is_wrong_login(&attempt(&server, "anna", "the forgotten one"), "the old password");
     let cookie = server.login("anna", "a new one to keep");
-    assert_eq!(ask(&server, "GET", "/api/accounts", "", &cookie).status, 200);
+    assert_eq!(ask(&server, "GET", "/api/v1/accounts", "", &cookie).status, 200);
 }
 
 // ---- A device token is its person -----------------------------------------------------------
@@ -1261,11 +1702,14 @@ fn by_token(server: &Server, method: &str, path: &str, body: &str, token: &str) 
     }
 }
 
-/// What a request body for `method pattern` is: the same as `walk` sends, with a fresh operation id each time.
+/// What a request body for `method pattern` is in a walk, with a fresh operation id each time.
+/// Removing an account gets a body it refuses before anything is written, so that a walk
+/// removes no one and every later request finds the same people.
 fn body_for(method: &str, pattern: &str, asset: &str) -> String {
     match (method, pattern) {
         ("POST", "/api/v1/libraries/{slug}/ops" | "/api/v1/libraries/{slug}/batch") => favorite(asset),
         ("POST", "/api/libraries/{slug}/time-zone") => json!({ "zone": "Europe/Berlin" }).to_string(),
+        ("POST", "/api/v1/accounts/{account_id}/remove") => json!({ "new_owners": 0 }).to_string(),
         _ => "{}".to_owned(),
     }
 }
@@ -1349,7 +1793,8 @@ fn every_route_answers_a_device_token_as_it_answers_that_persons_session() {
         skipped = 0;
         for (method, pattern, path) in &routes {
             // These two are asserted on their own below and in the password test.
-            if (method == "DELETE" && pattern == "/api/v1/session") || (method == "POST" && pattern == "/api/account/password") {
+            if (method == "DELETE" && pattern == "/api/v1/session") || (method == "POST" && pattern == "/api/v1/account/password")
+            {
                 skipped += 1;
                 continue;
             }
@@ -1551,7 +1996,7 @@ fn changing_the_password_with_a_token_ends_that_token_and_the_other_devices() {
     let (ben, _) = server.device_login("ben", BEN, "phone");
     let new = "anna's brand new password";
     let body = json!({ "current": ANNA, "new": new }).to_string();
-    let changed = by_token(&server, "POST", "/api/account/password", &body, &one);
+    let changed = by_token(&server, "POST", "/api/v1/account/password", &body, &one);
     assert_eq!(changed.status, 204, "{}", text(&changed));
     for (which, token) in [("the token that asked", &one), ("the other device", &two)] {
         assert_eq!(

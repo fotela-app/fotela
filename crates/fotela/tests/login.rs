@@ -48,7 +48,7 @@ fn attempt(server: &Server, login: &str, password: &str) -> Reply {
 
 fn change_password(server: &Server, cookie: &str, current: &str, new: &str) -> Reply {
     let body = serde_json::json!({ "current": current, "new": new }).to_string();
-    server.post("/api/account/password", &body, &[("Cookie", cookie)])
+    server.post("/api/v1/account/password", &body, &[("Cookie", cookie)])
 }
 
 fn log_out(server: &Server, cookie: &str) -> Reply {
@@ -435,7 +435,7 @@ fn a_body_that_is_not_what_the_route_expects_is_400() {
         is_bad(&server.post("/api/v1/session", &body, &[]), &format!("session {body}"));
     }
     for body in bodies(["current", "new"]) {
-        let reply = server.post("/api/account/password", &body, &[("Cookie", &cookie)]);
+        let reply = server.post("/api/v1/account/password", &body, &[("Cookie", &cookie)]);
         is_bad(&reply, &format!("password {body}"));
     }
     // Nothing was changed or counted.

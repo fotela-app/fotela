@@ -13,7 +13,7 @@ use crate::serve::Libraries;
 use crate::session::Sessions;
 use axum::http::HeaderMap;
 use axum::http::header;
-use fotela_core::accounts::device_token_hash;
+use fotela_core::accounts::{device_token_hash, usable};
 use fotela_protocol::{Account, AccountsDoc, DeviceId, Level, LibraryDoc, LibraryId, Role, Timestamp};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -23,6 +23,15 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 const TOKEN_PREFIX: &str = "fd1_";
 /// `fd1_` and 64 lower-case hexadecimal characters.
 const TOKEN_LEN: usize = 68;
+
+/// The time an account's end is compared with: the system clock, to the second.
+pub(crate) fn now() -> Timestamp {
+    Timestamp::from_unix_seconds(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
+    )
+}
 
 /// Where a request names its library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,17 +413,15 @@ impl Auth {
         let doc = self.accounts();
         let hash = device_token_hash(token);
         let device = doc.devices.iter().find(|d| d.token == hash)?;
+        let now = now();
         let account = doc
             .accounts
             .iter()
-            .find(|a| a.account_id == device.account_id && !a.disabled)?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+            .find(|a| a.account_id == device.account_id && usable(a, now))?;
         self.last_used
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(device.device_id.clone(), now);
+            .insert(device.device_id.clone(), now.unix_seconds());
         Some(Identity::Account(Arc::new(account.clone())))
     }
 
@@ -439,7 +446,7 @@ impl Auth {
         let doc = self.accounts();
         if let Some(token) = Auth::token(headers, port)
             && let Some(id) = self.sessions().find(token, self.now_ms())
-            && let Some(account) = doc.accounts.iter().find(|a| a.account_id == id && !a.disabled)
+            && let Some(account) = doc.accounts.iter().find(|a| a.account_id == id && usable(a, now()))
         {
             return Some(Identity::Account(Arc::new(account.clone())));
         }

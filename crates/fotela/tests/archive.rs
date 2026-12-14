@@ -72,12 +72,12 @@ fn people(server: &Server) -> People {
     let make = |name: &str, grant: Option<&str>| -> Person {
         let password = format!("{name}-password-1");
         let body = json!({ "login": name, "name": name, "role": "member", "password": password });
-        let created = server.post("/api/accounts", &body.to_string(), &with(&anna));
+        let created = server.post("/api/v1/accounts", &body.to_string(), &with(&anna));
         assert_eq!(created.status, 201, "creating {name}: {}", text(&created));
         let id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
         if let Some(level) = grant {
             let body = json!({ "grants": [{ "library": "family", "level": level }] });
-            let granted = server.post(&format!("/api/accounts/{id}"), &body.to_string(), &with(&anna));
+            let granted = server.post(&format!("/api/v1/accounts/{id}"), &body.to_string(), &with(&anna));
             assert_eq!(granted.status, 200, "granting {name}: {}", text(&granted));
         }
         Person {

@@ -272,7 +272,7 @@ pub(crate) async fn attempt(
         };
         let phc = account.map_or(shared.login.dummy.as_str(), |a| a.password.as_str());
         let right = accounts::verify_password(&password, phc);
-        let found = account.filter(|a| right && !a.disabled).cloned();
+        let found = account.filter(|a| right && accounts::usable(a, crate::auth::now())).cloned();
         if found.is_none() {
             shared.login.throttle.failed(addr, &key, shared.auth.now_ms());
         }
@@ -353,7 +353,8 @@ fn session_opened(app: &App, account: &Account, token: &str, secure: bool, port:
         .into_response()
 }
 
-/// One answer for a wrong password, an unknown login and a disabled account.
+/// One answer for a wrong password, an unknown login and an account that cannot be used
+/// (disabled, ended or removed).
 pub(crate) fn wrong_login() -> Response {
     Failure(
         StatusCode::UNAUTHORIZED,
@@ -386,11 +387,12 @@ pub(crate) async fn log_in(
         Ok(Attempt::Right(account)) => {
             let token = app.auth.sessions().create(&account.account_id, app.auth.now_ms());
             // The password was checked against the document of a moment ago. A
-            // password change or a disabling written since then has already ended
-            // the account's sessions, but not this one, made after: end it too.
+            // password change, a disabling, an end or a removal written since then
+            // has already ended the account's sessions, but not this one, made
+            // after: end it too.
             let doc = app.auth.accounts();
             let current = doc.accounts.iter().find(|a| a.account_id == account.account_id);
-            if !current.is_some_and(|a| !a.disabled && a.password == account.password) {
+            if !current.is_some_and(|a| accounts::usable(a, crate::auth::now()) && a.password == account.password) {
                 app.auth.sessions().end(&token);
                 return wrong_login();
             }
@@ -480,7 +482,7 @@ pub(crate) async fn setup(
     }
 }
 
-/// `POST /api/account/password` `{"current", "new"}`: change one's own
+/// `POST /api/v1/account/password` `{"current", "new"}`: change one's own
 /// password; every other session of the account ends.
 pub(crate) async fn change_password(
     State(app): State<Arc<App>>,

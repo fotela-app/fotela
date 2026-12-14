@@ -124,7 +124,7 @@ fn changing_a_password_is_throttled_by_the_forwarded_address_too() {
     let change = |current: &str, forwarded: &str| {
         let body = serde_json::json!({ "current": current, "new": "battery staple" }).to_string();
         server.post(
-            "/api/account/password",
+            "/api/v1/account/password",
             &body,
             &[("Cookie", cookie.as_str()), ("X-Forwarded-For", forwarded)],
         )
