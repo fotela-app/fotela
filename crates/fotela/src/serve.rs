@@ -1750,6 +1750,11 @@ pub(crate) mod tests {
             disabled: false,
             created: Timestamp::from_unix_seconds(0),
             grants,
+            ends: None,
+            invitation: None,
+            left: Vec::new(),
+            removed: false,
+            seen_shared: None,
             extra: BTreeMap::new(),
         }
     }

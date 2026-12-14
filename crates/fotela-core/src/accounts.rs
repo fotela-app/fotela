@@ -508,6 +508,11 @@ impl Instance {
             disabled: false,
             created: self.env.clock.now(),
             grants: Vec::new(),
+            ends: None,
+            invitation: None,
+            left: Vec::new(),
+            removed: false,
+            seen_shared: None,
             extra: BTreeMap::new(),
         });
         self.write_accounts(&doc)?;

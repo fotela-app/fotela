@@ -493,6 +493,11 @@ mod tests {
                     extra: BTreeMap::new(),
                 })
                 .collect(),
+            ends: None,
+            invitation: None,
+            left: Vec::new(),
+            removed: false,
+            seen_shared: None,
             extra: BTreeMap::new(),
         }
     }

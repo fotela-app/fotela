@@ -85,6 +85,16 @@ ulid_id!(
     "device_id"
 );
 ulid_id!(
+    /// One link: an invitation, a reset link or a collect link (`meta/system/links.json`).
+    LinkId,
+    "link_id"
+);
+ulid_id!(
+    /// One group of accounts (`groups` in the account document).
+    GroupId,
+    "group_id"
+);
+ulid_id!(
     /// One asset: what the user sees as "a photo". Generated at first import,
     /// stored in the sidecar, stable across index rebuilds.
     AssetId,
