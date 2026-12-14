@@ -13,7 +13,7 @@ const loginShape = /^[a-z0-9._-]{1,32}$/;
 function Page({ children }: { children: React.ReactNode }) {
   return (
     <main className="flex min-h-dvh w-full justify-center px-4 pt-16">
-      <div className="flex w-full max-w-md min-w-0 flex-col gap-6">
+      <div className="flex w-full max-w-112 min-w-0 flex-col gap-6">
         <Mark size={32} />
         {children}
       </div>

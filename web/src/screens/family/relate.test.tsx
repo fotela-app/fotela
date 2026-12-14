@@ -70,16 +70,25 @@ const save = () => fireEvent.click(screen.getByRole("button", { name: "Save" }))
 const relations = (sent: Sent[]) => sent.filter((one) => one.url === "/api/v1/family/relations").map((one) => one.body);
 
 describe("saying how people are related", () => {
+  it("says 'your' when related to the viewer and 'their' when related to someone else", async () => {
+    world();
+    open(<RelateForm member={MAYA as never} />);
+    await screen.findByRole("option", { name: "Ben" });
+    expect(screen.getByLabelText("Maya is your")).toBeTruthy();
+    type("Related to", "M3");
+    expect(await screen.findByLabelText("Maya is their")).toBeTruthy();
+  });
+
   it("relates a person as the viewer's parent and child in the right direction", async () => {
     const sent = world();
     open(<RelateForm member={MAYA as never} />);
     await screen.findByRole("option", { name: "Ben" });
-    type("Maya is their", "parent");
+    type("Maya is your", "parent");
     save();
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(relations(sent)).toEqual([{ kind: "parent", a: "M2", b: "me" }]);
 
-    type("Maya is their", "child");
+    type("Maya is your", "child");
     save();
     await waitFor(() => expect(sent).toHaveLength(3));
     expect(relations(sent).slice(1)).toEqual([
@@ -92,8 +101,8 @@ describe("saying how people are related", () => {
     const sent = world([{ kind: "partner", a: "M2", b: "M1" }]);
     const done = vi.fn();
     open(<RelateForm member={MAYA as never} onDone={done} />);
-    await waitFor(() => expect((screen.getByLabelText("Maya is their") as HTMLSelectElement).value).toBe("partner"));
-    type("Maya is their", "sibling");
+    await waitFor(() => expect((screen.getByLabelText("Maya is your") as HTMLSelectElement).value).toBe("partner"));
+    type("Maya is your", "sibling");
     save();
     await waitFor(() => expect(done).toHaveBeenCalled());
     expect(relations(sent)).toEqual([
@@ -106,7 +115,7 @@ describe("saying how people are related", () => {
     const sent = world([{ kind: "parent", a: "M1", b: "M2" }]);
     const done = vi.fn();
     open(<RelateForm member={MAYA as never} onDone={done} />);
-    await waitFor(() => expect((screen.getByLabelText("Maya is their") as HTMLSelectElement).value).toBe("child"));
+    await waitFor(() => expect((screen.getByLabelText("Maya is your") as HTMLSelectElement).value).toBe("child"));
     save();
     await waitFor(() => expect(done).toHaveBeenCalled());
     expect(sent).toEqual([]);
@@ -115,8 +124,8 @@ describe("saying how people are related", () => {
   it("takes a relationship back with Not set", async () => {
     const sent = world([{ kind: "friend", a: "M2", b: "M1" }]);
     open(<RelateForm member={MAYA as never} />);
-    await waitFor(() => expect((screen.getByLabelText("Maya is their") as HTMLSelectElement).value).toBe("friend"));
-    type("Maya is their", "");
+    await waitFor(() => expect((screen.getByLabelText("Maya is your") as HTMLSelectElement).value).toBe("friend"));
+    type("Maya is your", "");
     save();
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(relations(sent)).toEqual([{ kind: "friend", a: "M2", b: "M1", remove: true }]);
@@ -127,7 +136,7 @@ describe("saying how people are related", () => {
     world([], { "POST /api/v1/family/relations": { status: 400, body: { error: "Maya cannot be Jun's parent: Jun is Maya's parent." } } });
     open(<RelateForm member={MAYA as never} onDone={done} />);
     await screen.findByRole("option", { name: "Ben" });
-    type("Maya is their", "parent");
+    type("Maya is your", "parent");
     save();
     expect(await screen.findByText(/Jun is Maya's parent/)).toBeTruthy();
     expect(done).not.toHaveBeenCalled();
@@ -141,7 +150,7 @@ describe("saying how people are related", () => {
     type("Name", "Grandpa Joe");
     type("Gender", "male");
     fireEvent.click(screen.getByLabelText("In memory"));
-    type("Grandpa Joe is their", "parent");
+    type("Grandpa Joe is your", "parent");
     save();
     await waitFor(() => expect(closed).toHaveBeenCalled());
     expect(sent).toEqual([
@@ -156,7 +165,7 @@ describe("saying how people are related", () => {
     const closed = vi.fn();
     open(<MemberDialog member={MAYA as never} onClose={closed} />);
     expect(screen.getAllByRole("button", { name: "Save" })).toHaveLength(1);
-    const as = screen.getByLabelText("Maya is their") as HTMLSelectElement;
+    const as = screen.getByLabelText("Maya is your") as HTMLSelectElement;
     await waitFor(() => expect(as.value).toBe("friend"));
     fireEvent.change(as, { target: { value: "sibling" } });
     save();

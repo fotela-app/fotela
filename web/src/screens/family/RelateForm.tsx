@@ -57,7 +57,7 @@ export function RelateSentence({
           </select>
         )}
       </Field>
-      <Field label={t("relate.as", { name })}>
+      <Field label={t(other === "me" ? "relate.asYour" : "relate.as", { name })}>
         {(props) => (
           <select {...props} className={`${inputClass} w-auto`} value={role} onChange={(event) => onRole(event.target.value as Role)}>
             <option value="parent">{t("relate.parent")}</option>

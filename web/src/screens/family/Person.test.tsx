@@ -288,7 +288,7 @@ describe("one person's page", () => {
     expect(await screen.findByText("Anna Lin is your Mother")).toBeTruthy();
     click("Change");
     type("Related to", "me");
-    type("Anna Lin is their", "friend");
+    type("Anna Lin is your", "friend");
     fireEvent.click(within(screen.getByLabelText("Related to").closest("form") as HTMLElement).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({ url: "/api/v1/family/relations", method: "POST", body: { kind: "friend", a: "M2", b: "me" } });

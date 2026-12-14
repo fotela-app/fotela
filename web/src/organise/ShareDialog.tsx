@@ -111,12 +111,12 @@ export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId:
           </div>
         ) : null}
         <p className="m-0 text-muted">{t("collections.shareMeans")}</p>
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button onClick={onClose}>{t("common.close")}</Button>
-        </div>
         <ErrorText error={op.error} />
         <div className="border-t border-line pt-4">
           <CollectPanel albumId={albumId} />
+        </div>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button onClick={onClose}>{t("common.close")}</Button>
         </div>
       </div>
     </Dialog>

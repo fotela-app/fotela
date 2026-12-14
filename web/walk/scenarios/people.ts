@@ -163,7 +163,7 @@ export async function people(report: Report, ctx: Ctx): Promise<void> {
           await page.goto(`${server.url}/family/${benAccount.account_id}`);
           await page.getByRole("heading", { name: "Ben" }).waitFor();
           await page.getByRole("button", { name: personWords.change, exact: true }).click();
-          await page.getByLabel(say(relateWords.as, { name: "Ben" }), { exact: true }).selectOption({ label: relateWords.child });
+          await page.getByLabel(say(relateWords.asYour, { name: "Ben" }), { exact: true }).selectOption({ label: relateWords.child });
           await page.locator("form").filter({ hasText: relateWords.other }).getByRole("button", { name: relateWords.save, exact: true }).click();
           const word = relationWord("child", "male");
           if (word === null) throw new Error("the page has no word for a male child");
@@ -208,7 +208,7 @@ export async function people(report: Report, ctx: Ctx): Promise<void> {
           await section.waitFor();
           await page.getByRole("button", { name: new RegExp(NAME) }).click();
           const dialog = page.getByRole("dialog", { name: relateWords.title });
-          await dialog.getByLabel(say(relateWords.as, { name: NAME }), { exact: true }).selectOption({ label: relateWords.friend });
+          await dialog.getByLabel(say(relateWords.asYour, { name: NAME }), { exact: true }).selectOption({ label: relateWords.friend });
           await dialog.getByRole("button", { name: relateWords.save, exact: true }).click();
           await dialog.waitFor({ state: "hidden" });
           const friend = relationWord("friend", undefined);
