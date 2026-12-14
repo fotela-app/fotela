@@ -2999,7 +2999,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 136 * 4 + 136 * 3);
+        assert_eq!(cases, 145 * 4 + 145 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3088,7 +3088,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (57, 2));
+        assert_eq!((changes, for_devices), (59, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3216,7 +3216,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 136);
+        assert_eq!(listed.len(), 145);
     }
 
     #[test]
@@ -3229,7 +3229,12 @@ pub(crate) mod tests {
             .collect();
         let guests: BTreeSet<(&str, &str)> = routes()
             .iter()
-            .filter(|r| guest_needs(r) || (r.method == "POST" && r.path == "/c/guest"))
+            .filter(|r| {
+                guest_needs(r)
+                    || (r.method == "POST" && r.path == "/c/guest")
+                    // The guests' page and its files.
+                    || (r.method == "GET" && (r.path == "/c" || r.path == "/c/assets/{file}"))
+            })
             .map(|r| (r.method, r.path))
             .collect();
         assert!(!door.is_empty());
