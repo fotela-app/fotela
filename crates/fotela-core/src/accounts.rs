@@ -459,9 +459,10 @@ impl Instance {
                     .unwrap_or_else(|| Grant {
                         library_id: lib.library_id.clone(),
                         level,
-                        since: None,
+                        since: Some(now),
                         extra: BTreeMap::new(),
                     });
+                account.left.retain(|l| l != &lib.library_id);
                 grants.insert(lib.library_id.clone(), Grant { level, ..grant });
             }
             account.grants = grants.into_values().collect();
@@ -663,7 +664,13 @@ impl Instance {
         }
         let account_id = AccountId::from_u128(self.env.new_id());
         let (grants, ends, invitation) = match invited {
-            Some((grants, ends, invitation)) => (grants, ends, Some(invitation)),
+            Some((mut grants, ends, invitation)) => {
+                let now = self.env.clock.now();
+                for grant in &mut grants {
+                    grant.since.get_or_insert(now);
+                }
+                (grants, ends, Some(invitation))
+            }
             None => (Vec::new(), None, None),
         };
         doc.accounts.push(Account {
@@ -686,7 +693,7 @@ impl Instance {
         Ok(Ok((doc, account_id)))
     }
 
-    fn write_accounts(&self, doc: &AccountsDoc) -> Result<()> {
+    pub(crate) fn write_accounts(&self, doc: &AccountsDoc) -> Result<()> {
         self.meta().put_doc(&DocScope::System, ACCOUNTS_DOC, &doc.to_bytes())?;
         Ok(())
     }
