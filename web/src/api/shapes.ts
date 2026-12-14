@@ -319,6 +319,25 @@ export const invitations = object({ invitations: list(invitation) });
 export const madeInvitation = object({ invitation, token: str });
 export const oneInvitation = object({ invitation, "token?": str });
 export const withdrawnInvitation = object({ invitation });
+/** A collect link of an album as the contract gives it; `ends` absent means never. */
+export const collectLink = object({
+  link_id: str, album_id: str, "ends?": str, on: bool, review: bool, guests_see: bool, changed: str, files: num,
+});
+export type CollectLink = Infer<typeof collectLink>;
+/** `GET …/collect` and the 201 of `POST …/collect`: the token, with the share address's origin when there is one. */
+export const collectAnswer = object({ link: collectLink, token: str, "share_origin?": str });
+export type CollectAnswer = Infer<typeof collectAnswer>;
+/** `POST …/collect/{link_id}`: the link as changed. */
+export const oneCollectLink = object({ link: collectLink });
+/** A file a guest added that waits for a writer's decision. */
+export const waitingFile = object({ id: str, version: str, guest_name: str, added: str });
+export type WaitingFile = Infer<typeof waitingFile>;
+/** `GET …/waiting`: the waiting files, oldest first. */
+export const waiting = object({ assets: list(waitingFile) });
+export type Waiting = Infer<typeof waiting>;
+/** `POST …/waiting/let-in` and `…/leave-out`: the ids that moved. */
+export const movedAssets = object({ assets: list(str) });
+export type MovedAssets = Infer<typeof movedAssets>;
 /** `POST /api/v1/accounts/{id}/reset` (201): shown once; the server keeps only its hash. */
 export const resetLink = object({ token: str, ends: str });
 export type ResetLink = Infer<typeof resetLink>;

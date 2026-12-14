@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  access, backup, bool, family, groups, invitation, jobs, joinLook, list, madeInvitation, mismatch, namedPeople, oneMember, num, object, oneGroup, oneInvitation, orNull, resetLink, serverState, str,
+  access, backup, bool, collectAnswer, collectLink, movedAssets, oneCollectLink, waiting, family, groups, invitation, jobs, joinLook, list, madeInvitation, mismatch, namedPeople, oneMember, num, object, oneGroup, oneInvitation, orNull, resetLink, serverState, str,
 } from "./shapes.ts";
 import type { Infer } from "./shapes.ts";
 
@@ -189,5 +189,27 @@ describe("the shapes of family and friends", () => {
 
   it("accepts the name an invitation carries", () => {
     expect(mismatch(joinLook, { name: "Anna" })).toBeNull();
+  });
+
+  const link = { link_id: "L1", album_id: "AL1", on: true, review: false, guests_see: true, changed: "2026-12-14T10:00:00Z", files: 3 };
+
+  it("accepts a collect link with an end and one that never ends", () => {
+    expect(mismatch(collectLink, link)).toBeNull();
+    expect(mismatch(collectLink, { ...link, ends: "2027-01-01T00:00:00Z" })).toBeNull();
+    expect(mismatch(collectLink, { link_id: "L1" })).not.toBeNull();
+  });
+
+  it("accepts the collect answer with and without a share origin", () => {
+    expect(mismatch(collectAnswer, { link, token: "tok" })).toBeNull();
+    expect(mismatch(collectAnswer, { link, token: "tok", share_origin: "https://share.example" })).toBeNull();
+    expect(mismatch(collectAnswer, { link })).not.toBeNull();
+    expect(mismatch(oneCollectLink, { link })).toBeNull();
+  });
+
+  it("accepts the waiting files and the ids that moved", () => {
+    expect(mismatch(waiting, { assets: [{ id: "a1", version: "v1", guest_name: "Anna", added: "2026-12-14T10:00:00Z" }] })).toBeNull();
+    expect(mismatch(waiting, { assets: [] })).toBeNull();
+    expect(mismatch(waiting, { assets: [{ id: "a1" }] })).not.toBeNull();
+    expect(mismatch(movedAssets, { assets: ["a1", "a2"] })).toBeNull();
   });
 });

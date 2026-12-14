@@ -19,9 +19,11 @@ import {
   asset,
   backup,
   begun,
+  collectAnswer,
   createdLibrary,
   jobs,
   moved,
+  movedAssets,
   oneGroup,
   serverState,
   folderChosen,
@@ -45,6 +47,7 @@ import {
   madeInvitation,
   months,
   oneAccount,
+  oneCollectLink,
   oneInvitation,
   oneMember,
   resetLink,
@@ -55,8 +58,10 @@ import {
   tags,
   timelinePage,
   trashPage,
+  waiting,
   withdrawnInvitation,
   zoneNames,
+  type CollectAnswer,
 } from "./shapes.ts";
 import type { Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
 
@@ -1165,4 +1170,93 @@ export function useOwnMember() {
       client.setQueryData(["family"], answer);
     },
   });
+}
+
+/** Not kept: the answer holds the token, which leaves the cache as soon as no panel shows it. A 404 (no link) answers null. */
+export function useCollect(albumId: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["collect", albumId],
+    enabled,
+    gcTime: 0,
+    staleTime: 0,
+    queryFn: async () => {
+      try {
+        return await getJson(`/api/v1/albums/${enc(albumId)}/collect`, collectAnswer);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return null;
+        throw error;
+      }
+    },
+  });
+}
+
+/** Makes the album's collect link; the answer holds the token and goes into the cache. */
+export function useMakeCollect(albumId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: { ends?: string | null; review?: boolean; guests_see?: boolean }) =>
+      sendJson("POST", `/api/v1/albums/${enc(albumId)}/collect`, body, collectAnswer),
+    onSuccess: (answer) => {
+      client.setQueryData(["collect", albumId], answer);
+      return client.invalidateQueries({ queryKey: ["collect", albumId] });
+    },
+  });
+}
+
+/** Changes the link; the cached link is replaced and the token and share origin stay. */
+export function useChangeCollect(albumId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ linkId, ...fields }: { linkId: string; ends?: string | null; on?: boolean; review?: boolean; guests_see?: boolean }) =>
+      sendJson("POST", `/api/v1/albums/${enc(albumId)}/collect/${enc(linkId)}`, fields, oneCollectLink),
+    onSuccess: (answer) => {
+      client.setQueryData<CollectAnswer | null>(["collect", albumId], (old) => (old && answer ? { ...old, link: answer.link } : old));
+    },
+  });
+}
+
+/** Removes the link; the cache then says there is none. */
+export function useRemoveCollect(albumId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (linkId: string) => sendJson("POST", `/api/v1/albums/${enc(albumId)}/collect/${enc(linkId)}/remove`, {}, null),
+    onSuccess: () => {
+      client.setQueryData(["collect", albumId], null);
+    },
+  });
+}
+
+/** The files guests added that wait for a writer, oldest first. */
+export function useWaiting(albumId: string, { enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["waiting", albumId],
+    enabled,
+    queryFn: () => getJson(`/api/v1/albums/${enc(albumId)}/waiting`, waiting),
+  });
+}
+
+function useMoveWaiting(slug: string, albumId: string, route: "let-in" | "leave-out") {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) => sendJson("POST", `/api/v1/albums/${enc(albumId)}/waiting/${route}`, { assets: ids }, movedAssets),
+    onSuccess: async () => {
+      await Promise.all([client.invalidateQueries({ queryKey: ["waiting", albumId] }), refreshAfterChange(client, slug)]);
+    },
+  });
+}
+
+/** Lets waiting files into the album. */
+export function useLetIn(slug: string, albumId: string) {
+  return useMoveWaiting(slug, albumId, "let-in");
+}
+
+/** Leaves waiting files out of the album. */
+export function useLeaveOut(slug: string, albumId: string) {
+  return useMoveWaiting(slug, albumId, "leave-out");
+}
+
+/** The address a guest opens: the token only in the fragment, on the share origin when there is one. */
+export function collectAddress(answer: { token: string; share_origin?: string }): string {
+  return `${answer.share_origin ?? window.location.origin}/c#${answer.token}`;
 }
