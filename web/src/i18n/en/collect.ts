@@ -24,4 +24,16 @@ export const collect = {
   remove: "Remove the link",
   removeAsk: "Remove the link? It never works again; a new link would be a new address. The photos already added stay.",
   off: "Off since {when}. The link takes no photos, also from a guest who has the page open. Turn it on and the same link works again.",
+  waitingFrom: { one: "{count} photo from {name} is waiting", other: "{count} photos from {name} are waiting" },
+  addAll: "Add all",
+  look: "Look",
+  leaveOut: "Leave out",
+  addChosen: "Add chosen",
+  leaveOutChosen: "Leave out chosen",
+  leaveOutAsk: {
+    one: "Leave out {count} photo? It goes to the Trash for 30 days; restoring it makes it wait again.",
+    other: "Leave out {count} photos? They go to the Trash for 30 days; restoring one makes it wait again.",
+  },
+  photoFrom: "Photo {n} from {name}",
+  waitingCount: { one: "{count} from guests waiting", other: "{count} from guests waiting" },
 } as const;
