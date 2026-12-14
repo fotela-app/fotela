@@ -1,0 +1,561 @@
+//! The links document: invitations and reset links, their one-time rules, and that only a
+//! document that can be read counts as one.
+
+use crate::common;
+use common::*;
+use fotela_core::accounts::{NewAccount, PasswordCost, hash_password, verify_password};
+use fotela_core::links::{
+    INVITATION_LIFE_S, KEEP_S, LinkRefusal, NewInvitation, RESET_LIFE_S, invitation_token, invitation_views, link_token_hash,
+    live_invitation, live_reset, new_link_token,
+};
+use fotela_core::{Error, Instance};
+use fotela_protocol::links::{INVITATION, LinksDoc, RESET};
+use fotela_protocol::{AccountId, Level, LinkId, Role, Timestamp};
+use std::fs;
+use std::path::PathBuf;
+
+const CHEAP: PasswordCost = PasswordCost {
+    memory_kib: 64,
+    passes: 1,
+};
+
+/// The test clock's first reading.
+const T0: i64 = 1_795_593_600;
+
+fn at(s: i64) -> Timestamp {
+    Timestamp::from_unix_seconds(s)
+}
+
+fn doc_path(sb: &Sandbox) -> PathBuf {
+    sb.data().join("meta/system/links.json")
+}
+
+fn on_disk(sb: &Sandbox) -> Option<Vec<u8>> {
+    fs::read(doc_path(sb)).ok()
+}
+
+/// Rewrite the document on disk, to put a time where the clock has not been.
+fn edit(sb: &Sandbox, f: impl FnOnce(&mut LinksDoc)) {
+    let mut doc = LinksDoc::parse(&on_disk(sb).unwrap()).unwrap();
+    f(&mut doc);
+    fs::write(doc_path(sb), doc.to_bytes()).unwrap();
+}
+
+fn invitation(token: &str) -> NewInvitation {
+    NewInvitation {
+        by: None,
+        token: token.into(),
+        name: "Grandma".into(),
+        role: Role::Member,
+        grants: vec![("family".into(), Level::Reader)],
+        own_library: false,
+        ends: None,
+        account_ends: None,
+    }
+}
+
+fn invite(inst: &Instance, token: &str) -> LinkId {
+    inst.invitation_create(invitation(token)).unwrap().unwrap().1
+}
+
+fn anna(inst: &Instance) -> AccountId {
+    let new = NewAccount {
+        login: "anna".into(),
+        name: "Anna".into(),
+        role: Role::Administrator,
+        password_hash: hash_password("a good password", CHEAP).unwrap(),
+    };
+    inst.account_create(new).unwrap().unwrap().1
+}
+
+fn member(inst: &Instance, login: &str) -> AccountId {
+    let new = NewAccount {
+        login: login.into(),
+        name: login.into(),
+        role: Role::Member,
+        password_hash: hash_password("a good password", CHEAP).unwrap(),
+    };
+    inst.account_create(new).unwrap().unwrap().1
+}
+
+#[test]
+fn a_directory_without_the_document_has_no_links() {
+    let sb = Sandbox::new();
+    assert_eq!(sb.open().links().unwrap(), LinksDoc::empty());
+    assert_eq!(sb.open_read_only().links().unwrap(), LinksDoc::empty());
+    assert!(on_disk(&sb).is_none());
+}
+
+#[test]
+fn tokens_have_their_prefix_and_sixty_four_hex_characters() {
+    for prefix in ["fi1_", "fr1_"] {
+        let token = new_link_token(prefix).unwrap();
+        assert!(token.starts_with(prefix), "{token}");
+        let hex = &token[prefix.len()..];
+        assert_eq!(hex.len(), 64);
+        assert!(hex.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+        assert_ne!(token, new_link_token(prefix).unwrap());
+    }
+    let hash = link_token_hash("fi1_x");
+    assert!(hash.starts_with("blake3:") && hash.len() == 7 + 64);
+}
+
+#[test]
+fn an_invitation_is_live_with_its_token_until_it_ends_after_seven_days() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let (doc, id) = inst.invitation_create(invitation("fi1_aaa")).unwrap().unwrap();
+    let link = &doc.links[0];
+    assert_eq!(link.link_id, id);
+    assert_eq!(link.kind, INVITATION);
+    assert_eq!(link.token.as_deref(), Some("fi1_aaa"));
+    assert_eq!(
+        link.ends.unwrap().unix_seconds() - link.created.unix_seconds(),
+        INVITATION_LIFE_S
+    );
+    assert_eq!(link.grants.len(), 1);
+    let accounts = inst.accounts().unwrap();
+    let created = link.created.unix_seconds();
+    assert!(live_invitation(&doc, &accounts, "fi1_aaa", at(created + 10)).is_some());
+    assert!(live_invitation(&doc, &accounts, "fi1_aab", at(created + 10)).is_none());
+    assert!(live_invitation(&doc, &accounts, "fi1_aaa", at(created + INVITATION_LIFE_S - 1)).is_some());
+    assert!(live_invitation(&doc, &accounts, "fi1_aaa", at(created + INVITATION_LIFE_S)).is_none());
+    drop(inst);
+    assert_eq!(sb.open().links().unwrap(), doc);
+}
+
+#[test]
+fn a_made_invitations_token_is_answered_again_until_it_is_used() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let id = invite(&inst, "fi1_aaa");
+    let (links, accounts) = (inst.links().unwrap(), inst.accounts().unwrap());
+    assert_eq!(
+        invitation_token(&links, &accounts, &id, at(T0 + 100)).as_deref(),
+        Some("fi1_aaa")
+    );
+    assert_eq!(
+        invitation_token(&links, &accounts, &id, at(T0 + 100)).as_deref(),
+        Some("fi1_aaa")
+    );
+    assert_eq!(
+        invitation_token(&links, &accounts, &LinkId::from_u128(77), at(T0 + 100)),
+        None
+    );
+    // Ended: no token.
+    assert_eq!(
+        invitation_token(&links, &accounts, &id, at(T0 + INVITATION_LIFE_S + 100)),
+        None
+    );
+    // Used: no token.
+    edit(&sb, |d| d.links[0].used = Some(at(T0 + 50)));
+    let links = inst.links().unwrap();
+    assert_eq!(invitation_token(&links, &accounts, &id, at(T0 + 100)), None);
+}
+
+#[test]
+fn listing_shows_no_token() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let id = invite(&inst, "fi1_secret");
+    let (links, accounts) = (inst.links().unwrap(), inst.accounts().unwrap());
+    let shown = invitation_views(&links, &accounts, inst.libraries(), at(T0 + 100));
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].link_id, id.to_string());
+    assert_eq!(shown[0].name, "Grandma");
+    assert_eq!(shown[0].state, "live");
+    assert_eq!(shown[0].grants.len(), 1);
+    assert_eq!(shown[0].grants[0].library, "family");
+    let json = serde_json::to_string(&shown).unwrap();
+    assert!(!json.contains("fi1_secret") && !json.contains("token"), "{json}");
+    assert!(!format!("{shown:?}").contains("fi1_secret"));
+}
+
+#[test]
+fn listing_is_newest_first_and_names_each_state() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let live = invite(&inst, "fi1_a");
+    let used = invite(&inst, "fi1_b");
+    let ended = invite(&inst, "fi1_c");
+    let taken = invite(&inst, "fi1_d");
+    inst.invitation_withdraw(&taken).unwrap().unwrap();
+    edit(&sb, |d| {
+        d.links[1].used = Some(at(T0 + 40));
+        d.links[2].ends = Some(at(T0 + 5));
+    });
+    let (links, accounts) = (inst.links().unwrap(), inst.accounts().unwrap());
+    let shown = invitation_views(&links, &accounts, inst.libraries(), at(T0 + 1000));
+    let order: Vec<(&str, &str)> = shown.iter().map(|v| (v.link_id.as_str(), v.state)).collect();
+    assert_eq!(
+        order,
+        vec![
+            (taken.as_str(), "withdrawn"),
+            (ended.as_str(), "ended"),
+            (used.as_str(), "used"),
+            (live.as_str(), "live")
+        ]
+    );
+}
+
+#[test]
+fn taking_back_erases_the_token_and_the_link_is_dead() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let id = invite(&inst, "fi1_aaa");
+    let doc = inst.invitation_withdraw(&id).unwrap().unwrap();
+    assert!(doc.links[0].withdrawn.is_some());
+    assert_eq!(doc.links[0].token, None);
+    assert!(!String::from_utf8(on_disk(&sb).unwrap()).unwrap().contains("fi1_aaa"));
+    let accounts = inst.accounts().unwrap();
+    assert!(live_invitation(&doc, &accounts, "fi1_aaa", at(T0 + 100)).is_none());
+    assert_eq!(invitation_token(&doc, &accounts, &id, at(T0 + 100)), None);
+    let shown = invitation_views(&doc, &accounts, inst.libraries(), at(T0 + 100));
+    assert_eq!(shown[0].state, "withdrawn");
+}
+
+#[test]
+fn an_ended_invitation_can_be_taken_back() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let id = invite(&inst, "fi1_aaa");
+    edit(&sb, |d| d.links[0].ends = Some(at(T0 + 1)));
+    let doc = inst.invitation_withdraw(&id).unwrap().unwrap();
+    assert!(doc.links[0].withdrawn.is_some() && doc.links[0].token.is_none());
+}
+
+#[test]
+fn a_taken_back_or_used_invitation_cannot_be_taken_back_again() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let taken = invite(&inst, "fi1_a");
+    let used = invite(&inst, "fi1_b");
+    inst.invitation_withdraw(&taken).unwrap().unwrap();
+    edit(&sb, |d| d.links[1].used = Some(at(T0 + 40)));
+    let before = on_disk(&sb).unwrap();
+    assert_eq!(inst.invitation_withdraw(&taken).unwrap(), Err(LinkRefusal::NoSuchLink));
+    assert_eq!(inst.invitation_withdraw(&used).unwrap(), Err(LinkRefusal::NoSuchLink));
+    assert_eq!(
+        inst.invitation_withdraw(&LinkId::from_u128(5)).unwrap(),
+        Err(LinkRefusal::NoSuchLink)
+    );
+    assert_eq!(on_disk(&sb).unwrap(), before);
+}
+
+#[test]
+fn an_unknown_slug_in_the_grants_is_refused_and_nothing_is_written() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let mut new = invitation("fi1_aaa");
+    new.grants.push(("nowhere".into(), Level::Writer));
+    assert_eq!(
+        inst.invitation_create(new).unwrap().unwrap_err(),
+        LinkRefusal::NoSuchLibrary("nowhere".into())
+    );
+    assert!(on_disk(&sb).is_none());
+}
+
+#[test]
+fn a_bad_name_is_refused_and_nothing_is_written() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let mut new = invitation("fi1_aaa");
+    new.name = "   ".into();
+    assert_eq!(inst.invitation_create(new).unwrap().unwrap_err(), LinkRefusal::BadName);
+    assert!(on_disk(&sb).is_none());
+}
+
+#[test]
+fn an_end_in_the_past_is_refused() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let mut new = invitation("fi1_aaa");
+    new.ends = Some(at(T0 - 10));
+    assert_eq!(inst.invitation_create(new).unwrap().unwrap_err(), LinkRefusal::BadEnd);
+    let mut new = invitation("fi1_aaa");
+    new.account_ends = Some(at(T0 - 10));
+    assert_eq!(inst.invitation_create(new).unwrap().unwrap_err(), LinkRefusal::BadEnd);
+    assert!(on_disk(&sb).is_none());
+    // An end ahead is kept.
+    let mut new = invitation("fi1_aaa");
+    new.ends = Some(at(T0 + 3600));
+    new.account_ends = Some(at(T0 + 9 * 86_400));
+    let (doc, _) = inst.invitation_create(new).unwrap().unwrap();
+    assert_eq!(doc.links[0].ends, Some(at(T0 + 3600)));
+    assert_eq!(doc.links[0].account_ends, Some(at(T0 + 9 * 86_400)));
+}
+
+#[test]
+fn an_invitation_whose_id_an_account_carries_is_not_live_whatever_the_document_says() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    anna(&inst);
+    let id = invite(&inst, "fi1_aaa");
+    let links = inst.links().unwrap();
+    assert!(live_invitation(&links, &inst.accounts().unwrap(), "fi1_aaa", at(T0 + 100)).is_some());
+    // The account is written, the link is not yet marked: a crash between the two.
+    let mut accounts = inst.accounts().unwrap();
+    accounts.accounts[0].invitation = Some(id.clone());
+    assert!(links.links[0].used.is_none());
+    assert!(live_invitation(&links, &accounts, "fi1_aaa", at(T0 + 100)).is_none());
+    assert_eq!(invitation_token(&links, &accounts, &id, at(T0 + 100)), None);
+    let shown = invitation_views(&links, &accounts, inst.libraries(), at(T0 + 100));
+    assert_eq!(shown[0].state, "used");
+}
+
+#[test]
+fn a_reset_link_stores_only_a_hash() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let admin = anna(&inst);
+    let ben = member(&inst, "ben");
+    let token = new_link_token("fr1_").unwrap();
+    let (doc, _) = inst
+        .reset_create(&ben, Some(admin.clone()), link_token_hash(&token))
+        .unwrap()
+        .unwrap();
+    let link = &doc.links[0];
+    assert_eq!(link.kind, RESET);
+    assert_eq!(link.token, None);
+    assert_eq!(link.hash.as_deref(), Some(link_token_hash(&token).as_str()));
+    assert_eq!(link.account_id, Some(ben));
+    assert_eq!(link.by, Some(admin));
+    assert_eq!(link.ends.unwrap().unix_seconds() - link.created.unix_seconds(), RESET_LIFE_S);
+    let bytes = String::from_utf8(on_disk(&sb).unwrap()).unwrap();
+    assert!(!bytes.contains(&token), "{bytes}");
+    assert!(live_reset(&doc, &token, at(T0 + 100)).is_some());
+    assert!(live_reset(&doc, "fr1_other", at(T0 + 100)).is_none());
+}
+
+#[test]
+fn a_reset_link_for_a_disabled_ended_or_removed_account_is_refused() {
+    use fotela_core::accounts::AccountChange;
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let admin = anna(&inst);
+    let disabled = member(&inst, "ben");
+    let ended = member(&inst, "cleo");
+    let removed = member(&inst, "dan");
+    inst.account_change(
+        &disabled,
+        AccountChange {
+            disabled: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    inst.account_change(
+        &ended,
+        AccountChange {
+            ends: Some(Some(at(T0 + 1_000))),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    // The clock ticks a second a reading, so give the end time to pass by editing it back.
+    let mut accounts = inst.accounts().unwrap();
+    accounts.accounts.iter_mut().find(|a| a.account_id == ended).unwrap().ends = Some(at(T0));
+    fs::write(sb.data().join("meta/system/accounts.json"), accounts.to_bytes()).unwrap();
+    inst.account_remove(&removed, Some(&admin), Default::default())
+        .unwrap()
+        .unwrap();
+    for who in [&disabled, &ended, &removed] {
+        assert_eq!(
+            inst.reset_create(who, None, link_token_hash("fr1_x")).unwrap().unwrap_err(),
+            LinkRefusal::AccountNotUsable,
+            "{who}"
+        );
+    }
+    assert_eq!(
+        inst.reset_create(&AccountId::from_u128(9), None, link_token_hash("fr1_x"))
+            .unwrap()
+            .unwrap_err(),
+        LinkRefusal::NoSuchAccount
+    );
+    assert!(on_disk(&sb).is_none());
+}
+
+#[test]
+fn using_a_reset_link_sets_the_password_and_drops_the_devices_and_works_only_once() {
+    use fotela_core::accounts::{NewDevice, device_token_hash};
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    anna(&inst);
+    let ben = member(&inst, "ben");
+    let old = inst.accounts().unwrap().accounts[1].password.clone();
+    inst.device_add(NewDevice {
+        account_id: ben.clone(),
+        name: "Phone".into(),
+        token_hash: device_token_hash("fd1_x"),
+        verified: old,
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(inst.accounts().unwrap().devices.len(), 1);
+    let token = new_link_token("fr1_").unwrap();
+    inst.reset_create(&ben, None, link_token_hash(&token)).unwrap().unwrap();
+    let fresh = hash_password("a new password", CHEAP).unwrap();
+    let (accounts, links, id) = inst.reset_use(&token, fresh.clone()).unwrap().unwrap();
+    assert_eq!(id, ben);
+    assert!(links.links[0].used.is_some());
+    assert!(accounts.devices.is_empty());
+    let stored = &accounts.accounts.iter().find(|a| a.account_id == ben).unwrap().password;
+    assert_eq!(stored, &fresh);
+    assert!(verify_password("a new password", stored));
+    // Once.
+    let again = hash_password("another password", CHEAP).unwrap();
+    assert_eq!(inst.reset_use(&token, again).unwrap().unwrap_err(), LinkRefusal::DeadLink);
+    assert_eq!(&inst.accounts().unwrap().accounts[1].password, &fresh);
+    assert_eq!(
+        inst.reset_use("fr1_unknown", fresh).unwrap().unwrap_err(),
+        LinkRefusal::DeadLink
+    );
+}
+
+#[test]
+fn a_reset_link_for_an_account_disabled_since_is_dead() {
+    use fotela_core::accounts::AccountChange;
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    anna(&inst);
+    let ben = member(&inst, "ben");
+    inst.reset_create(&ben, None, link_token_hash("fr1_x")).unwrap().unwrap();
+    inst.account_change(
+        &ben,
+        AccountChange {
+            disabled: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let hash = hash_password("a new password", CHEAP).unwrap();
+    assert_eq!(inst.reset_use("fr1_x", hash).unwrap().unwrap_err(), LinkRefusal::DeadLink);
+    assert!(inst.links().unwrap().links[0].used.is_none());
+}
+
+#[test]
+fn a_reset_link_ends_after_a_day() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    anna(&inst);
+    let ben = member(&inst, "ben");
+    let (doc, _) = inst.reset_create(&ben, None, link_token_hash("fr1_x")).unwrap().unwrap();
+    let created = doc.links[0].created.unix_seconds();
+    assert!(live_reset(&doc, "fr1_x", at(created + RESET_LIFE_S - 1)).is_some());
+    assert!(live_reset(&doc, "fr1_x", at(created + RESET_LIFE_S)).is_none());
+    edit(&sb, |d| d.links[0].ends = Some(at(T0 + 1)));
+    let hash = hash_password("a new password", CHEAP).unwrap();
+    assert_eq!(inst.reset_use("fr1_x", hash).unwrap().unwrap_err(), LinkRefusal::DeadLink);
+}
+
+#[test]
+fn tidying_erases_ended_tokens_and_drops_what_is_a_month_old() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    anna(&inst);
+    let ben = member(&inst, "ben");
+    let live = invite(&inst, "fi1_live");
+    let ended = invite(&inst, "fi1_ended");
+    let old_ended = invite(&inst, "fi1_oldended");
+    let old_used = invite(&inst, "fi1_oldused");
+    let old_taken = invite(&inst, "fi1_oldtaken");
+    let recent_used = invite(&inst, "fi1_recentused");
+    inst.reset_create(&ben, None, link_token_hash("fr1_x")).unwrap().unwrap();
+    let month_ago = T0 - KEEP_S - 100;
+    edit(&sb, |d| {
+        d.links[1].ends = Some(at(T0 + 2));
+        d.links[2].ends = Some(at(month_ago));
+        d.links[3].used = Some(at(month_ago));
+        d.links[4].withdrawn = Some(at(month_ago));
+        d.links[5].used = Some(at(T0 + 3));
+    });
+    let doc = inst.links_tidy().unwrap().expect("something changed");
+    let ids: Vec<&LinkId> = doc.links.iter().map(|l| &l.link_id).collect();
+    assert!(ids.contains(&&live) && ids.contains(&&ended) && ids.contains(&&recent_used));
+    assert!(!ids.contains(&&old_ended) && !ids.contains(&&old_used) && !ids.contains(&&old_taken));
+    assert_eq!(doc.links.len(), 4); // and the reset link
+    let by_id = |id: &LinkId| doc.links.iter().find(|l| &l.link_id == id).unwrap();
+    assert_eq!(by_id(&live).token.as_deref(), Some("fi1_live"));
+    assert_eq!(by_id(&ended).token, None);
+    assert!(!String::from_utf8(on_disk(&sb).unwrap()).unwrap().contains("fi1_ended"));
+    // Nothing more to do: nothing is written.
+    let bytes = on_disk(&sb).unwrap();
+    assert_eq!(inst.links_tidy().unwrap(), None);
+    assert_eq!(on_disk(&sb).unwrap(), bytes);
+}
+
+#[test]
+fn tidying_a_directory_without_links_writes_nothing() {
+    let sb = Sandbox::new();
+    assert_eq!(sb.open().links_tidy().unwrap(), None);
+    assert!(on_disk(&sb).is_none());
+}
+
+#[test]
+fn a_damaged_document_is_an_error_and_not_an_empty_one_and_no_change_overwrites_it() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    anna(&inst);
+    let ben = member(&inst, "ben");
+    let id = invite(&inst, "fi1_aaa");
+    let bytes = on_disk(&sb).unwrap();
+    let damaged = &bytes[..bytes.len() / 2];
+    fs::write(doc_path(&sb), damaged).unwrap();
+    match inst.links() {
+        Err(Error::Damaged(why)) => {
+            assert!(why.starts_with("meta/system/links.json cannot be read: "), "{why}");
+            assert!(!why.contains("fi1_aaa"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        inst.invitation_create(invitation("fi1_bbb")),
+        Err(Error::Damaged(_))
+    ));
+    assert!(matches!(inst.invitation_withdraw(&id), Err(Error::Damaged(_))));
+    assert!(matches!(
+        inst.reset_create(&ben, None, link_token_hash("fr1_x")),
+        Err(Error::Damaged(_))
+    ));
+    assert!(matches!(
+        inst.reset_use("fr1_x", hash_password("a new password", CHEAP).unwrap()),
+        Err(Error::Damaged(_))
+    ));
+    assert!(matches!(inst.links_tidy(), Err(Error::Damaged(_))));
+    assert_eq!(on_disk(&sb).unwrap(), damaged);
+    drop(inst);
+    assert!(matches!(sb.open_read_only().links(), Err(Error::Damaged(_))));
+}
+
+#[test]
+fn the_index_can_be_deleted_and_an_invitation_still_works() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let id = invite(&inst, "fi1_aaa");
+    drop(inst);
+    fs::remove_dir_all(sb.data().join("db")).unwrap();
+    let inst = sb.open();
+    let (links, accounts) = (inst.links().unwrap(), inst.accounts().unwrap());
+    assert!(live_invitation(&links, &accounts, "fi1_aaa", at(T0 + 100)).is_some());
+    assert_eq!(
+        invitation_token(&links, &accounts, &id, at(T0 + 100)).as_deref(),
+        Some("fi1_aaa")
+    );
+}
+
+#[test]
+fn a_new_invitations_debug_hides_the_token() {
+    let shown = format!("{:?}", invitation("fi1_secret"));
+    assert!(!shown.contains("fi1_secret") && shown.contains("<hidden>"), "{shown}");
+}
+
+#[test]
+fn a_read_only_instance_makes_no_link() {
+    let sb = Sandbox::new();
+    let ro = sb.open_read_only();
+    assert!(ro.invitation_create(invitation("fi1_aaa")).is_err());
+    assert!(ro.links_tidy().is_err());
+}

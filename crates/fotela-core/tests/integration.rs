@@ -25,6 +25,7 @@ mod import_units;
 mod index_epoch;
 mod journal;
 mod lease;
+mod links;
 mod lock_modes;
 mod merge;
 mod pair;

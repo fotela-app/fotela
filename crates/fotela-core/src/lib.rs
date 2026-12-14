@@ -22,6 +22,7 @@ pub mod failpoint;
 mod import;
 mod instance;
 mod lease;
+pub mod links;
 mod merge;
 mod ops;
 mod pair;
