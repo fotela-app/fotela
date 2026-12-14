@@ -283,6 +283,8 @@ export const managedAccount = object({
   role: str,
   created: str,
   disabled: bool,
+  removed: bool,
+  "ends?": str,
   grants: list(object({ library: str, level: str })),
 });
 export type ManagedAccount = Infer<typeof managedAccount>;

@@ -327,7 +327,7 @@ export function useAccounts({ enabled = true }: Options = {}) {
   return useQuery({
     queryKey: ["accounts"],
     enabled,
-    queryFn: () => getJson("/api/accounts", managedAccounts),
+    queryFn: () => getJson("/api/v1/accounts", managedAccounts),
     select: (answer) => answer.accounts,
   });
 }
@@ -584,7 +584,7 @@ export function useChangePassword() {
   return useMutation({
     gcTime: 0,
     mutationFn: (body: { current: string; new: string }) =>
-      sendJson("POST", "/api/account/password", body, null),
+      sendJson("POST", "/api/v1/account/password", body, null),
     onSuccess: () => client.invalidateQueries({ queryKey: ["devices"] }),
   });
 }
@@ -602,7 +602,7 @@ export function useAddAccount() {
   return useMutation({
     gcTime: 0,
     mutationFn: (body: { login: string; name: string; role: string; password: string }) =>
-      sendJson("POST", "/api/accounts", body, oneAccount),
+      sendJson("POST", "/api/v1/accounts", body, oneAccount),
     onSuccess: () => client.invalidateQueries({ queryKey: ["accounts"] }),
   });
 }
@@ -721,7 +721,7 @@ export function useChangeAccount() {
   return useMutation({
     gcTime: 0,
     mutationFn: ({ id, ...fields }: { id: string } & AccountChange) =>
-      sendJson("POST", `/api/accounts/${enc(id)}`, fields, oneAccount),
+      sendJson("POST", `/api/v1/accounts/${enc(id)}`, fields, oneAccount),
     onSuccess: () => client.invalidateQueries({ queryKey: ["accounts"] }),
   });
 }

@@ -13,7 +13,7 @@ function open(session: unknown, password: () => Response) {
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/api/v1/session" && (init?.method ?? "GET") === "GET") return new Response(JSON.stringify(session));
       calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(init.body as string) : null });
-      if (url === "/api/account/password") return password();
+      if (url === "/api/v1/account/password") return password();
       return new Response(null, { status: 204 });
     }),
   );
@@ -70,7 +70,7 @@ describe("the account screen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Change password" }));
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Password changed"));
     expect(calls[0]).toEqual({
-      url: "/api/account/password",
+      url: "/api/v1/account/password",
       method: "POST",
       body: { current: "old password", new: "new password" },
     });
