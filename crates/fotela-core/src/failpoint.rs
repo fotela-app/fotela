@@ -50,6 +50,7 @@ pub const ALL: &[&str] = &[
     "join.library_made",
     "join.library_recorded",
     "join.account_written",
+    "guest.imported",
 ];
 
 /// The point, which time it is reached, and the pause instead of an exit.

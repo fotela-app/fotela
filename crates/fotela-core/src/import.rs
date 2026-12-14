@@ -284,7 +284,14 @@ impl Instance {
     /// Import complete uploads of an internal library, through the same
     /// batches. One [`UnitFile`] per upload, in the order given; its `path`
     /// is the upload's name. The caller removes the uploads' state files.
-    pub(crate) fn import_sources(&self, lib: &LibraryDoc, units: Vec<Vec<(ImportSource, u64)>>) -> Result<Vec<UnitFile>> {
+    /// With `restore`, an asset in the trash whose content is among the files is
+    /// restored in the uploader's name; a guest's upload never restores.
+    pub(crate) fn import_sources(
+        &self,
+        lib: &LibraryDoc,
+        units: Vec<Vec<(ImportSource, u64)>>,
+        restore: bool,
+    ) -> Result<Vec<UnitFile>> {
         let mut files = Vec::new();
         if !units.is_empty() {
             self.import_all(
@@ -293,7 +300,7 @@ impl Instance {
                 &mut ImportReport::default(),
                 Some(&mut files),
                 "upload",
-                Some("upload"),
+                restore.then_some("upload"),
             )?;
         }
         Ok(files)

@@ -46,6 +46,16 @@ impl std::fmt::Display for UploadId {
     }
 }
 
+/// That an upload came through a collect link: which link, which guest (32
+/// lower-case hex characters, a hash of the guest's secret) and the name the
+/// guest gave. Never the link's token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestMark {
+    pub link_id: String,
+    pub guest_id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadState {
     /// The account that created it, as its id string; `None` when it was
@@ -69,6 +79,8 @@ pub struct UploadState {
     pub complete: bool,
     /// The whole file's content hash, filled in once it is complete.
     pub hash: Option<ContentHash>,
+    /// Set when the upload belongs to a guest of a collect link.
+    pub guest: Option<GuestMark>,
 }
 
 fn bad(what: &str) -> StoreError {
@@ -118,6 +130,15 @@ impl UploadState {
             "complete": self.complete,
             "hash": self.hash.as_ref().map(|h| h.as_str()),
         });
+        let mut value = value;
+        // Only a guest's upload has the key: an account's state is as it always was.
+        if let Some(guest) = &self.guest {
+            value["guest"] = json!({
+                "link_id": guest.link_id,
+                "guest_id": guest.guest_id,
+                "name": guest.name,
+            });
+        }
         let mut out = serde_json::to_vec(&value).expect("upload state serialises");
         out.push(b'\n');
         out
@@ -143,6 +164,21 @@ impl UploadState {
         let complete = field(obj, "complete")?
             .as_bool()
             .ok_or_else(|| bad("complete is not a boolean"))?;
+        let guest = match obj.get("guest") {
+            None => None,
+            Some(v) => {
+                let g = v.as_object().ok_or_else(|| bad("guest is not an object"))?;
+                let text = |key: &str| match g.get(key) {
+                    Some(Value::String(s)) => Ok(s.clone()),
+                    _ => Err(bad(&format!("guest {key} is not a string"))),
+                };
+                Some(GuestMark {
+                    link_id: text("link_id")?,
+                    guest_id: text("guest_id")?,
+                    name: text("name")?,
+                })
+            }
+        };
         Ok(Self {
             owner: opt_string(obj, "owner")?,
             name: opt_string(obj, "name")?.ok_or_else(|| bad("name is null"))?,
@@ -155,6 +191,7 @@ impl UploadState {
             offset: number_u64(obj, "offset")?,
             complete,
             hash: opt_hash(obj, "hash")?,
+            guest,
         })
     }
 }
@@ -385,12 +422,21 @@ impl UploadArea {
     /// Bytes free for an unprivileged writer on the filesystem of the library's
     /// originals; `None` where that is not known (not Unix).
     pub fn free_space(&self, lib: &LibraryId) -> Result<Option<u64>> {
+        Ok(self.space(lib)?.map(|(free, _)| free))
+    }
+
+    /// `(free, total)` bytes of the filesystem of the library's originals, free
+    /// as for an unprivileged writer; `None` where that is not known (not Unix).
+    pub fn space(&self, lib: &LibraryId) -> Result<Option<(u64, u64)>> {
         self.dir(lib)?;
         #[cfg(unix)]
         {
             let root = &self.originals[lib];
             let st = rustix::fs::statvfs(root).map_err(|e| io_err(root)(e.into()))?;
-            Ok(Some(st.f_bavail.saturating_mul(st.f_frsize)))
+            Ok(Some((
+                st.f_bavail.saturating_mul(st.f_frsize),
+                st.f_blocks.saturating_mul(st.f_frsize),
+            )))
         }
         #[cfg(not(unix))]
         {
@@ -444,6 +490,7 @@ mod tests {
             offset: 4,
             complete: false,
             hash: None,
+            guest: None,
         }
     }
 
@@ -511,6 +558,28 @@ mod tests {
         value = json!([1]);
         assert!(refused(&value));
         assert!(UploadState::parse(b"not json").is_err());
+    }
+
+    #[test]
+    fn a_guest_mark_is_written_only_when_present_and_read_back() {
+        let plain = String::from_utf8(state().to_bytes()).unwrap();
+        assert!(!plain.contains("guest"));
+        let marked = UploadState {
+            guest: Some(GuestMark {
+                link_id: "01J0LINK".into(),
+                guest_id: "ab".repeat(16),
+                name: "Aunt May".into(),
+            }),
+            ..state()
+        };
+        let text = String::from_utf8(marked.to_bytes()).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["guest"]["link_id"], "01J0LINK");
+        assert_eq!(value["guest"]["name"], "Aunt May");
+        assert_eq!(UploadState::parse(text.as_bytes()).unwrap(), marked);
+        let mut broken = value.clone();
+        broken["guest"] = json!({"link_id": "x"});
+        assert!(UploadState::parse(broken.to_string().as_bytes()).is_err());
     }
 
     #[test]
@@ -682,6 +751,7 @@ mod tests {
         assert!(unsupported(area.state(lib, &u).unwrap_err()));
         assert!(unsupported(area.list(lib).unwrap_err()));
         assert!(unsupported(area.free_space(lib).unwrap_err()));
+        assert!(unsupported(area.space(lib).unwrap_err()));
         assert!(unsupported(stores.stage_upload(lib, &u).unwrap_err()));
         let unknown = LibraryId::from_u128(99);
         assert!(matches!(area.list(&unknown).unwrap_err(), StoreError::UnknownLibrary(_)));
@@ -702,6 +772,10 @@ mod tests {
         assert!(area.find(&id(6)).unwrap().is_none());
         assert_ne!(lib, family);
         #[cfg(unix)]
-        assert!(area.free_space(&family).unwrap().unwrap() > 0);
+        {
+            assert!(area.free_space(&family).unwrap().unwrap() > 0);
+            let (free, total) = area.space(&family).unwrap().unwrap();
+            assert!(total >= free && total > 0);
+        }
     }
 }

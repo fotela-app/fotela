@@ -9,6 +9,7 @@ mod backup_restore;
 mod batch;
 mod cache;
 mod changes;
+mod collect;
 mod common;
 mod config;
 mod detail;

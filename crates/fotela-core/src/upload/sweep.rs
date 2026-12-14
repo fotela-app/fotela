@@ -165,7 +165,7 @@ impl Instance {
                 Ok(outcomes) => {
                     for (id, outcome) in outcomes {
                         match outcome {
-                            UploadOutcome::Imported { .. } | UploadOutcome::Duplicate { .. } => {
+                            UploadOutcome::Imported { .. } | UploadOutcome::Duplicate { .. } | UploadOutcome::AlreadyThere => {
                                 report.imported += 1;
                                 if alone.contains(&id) {
                                     report.alone += 1;

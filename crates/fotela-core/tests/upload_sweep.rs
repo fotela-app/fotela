@@ -29,6 +29,7 @@ fn state(name: &str, len: u64, updated_ms: i64) -> UploadState {
         offset: 0,
         complete: false,
         hash: None,
+        guest: None,
     }
 }
 

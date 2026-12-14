@@ -616,6 +616,14 @@ async fn finish(app: &Arc<App>, lib: &LibraryId, id: &UploadId, sent: Sent, rece
                 UploadOutcome::Imported { asset_id } => (ok, Some("imported"), "imported", Some(asset_id), None),
                 UploadOutcome::Duplicate { asset_id } => (ok, Some("duplicate"), "duplicate", Some(asset_id), None),
                 UploadOutcome::Held => (ok, Some("held"), "held", None, None),
+                UploadOutcome::AlreadyThere => (StatusCode::OK, None, "already_there", None, None),
+                UploadOutcome::Refused(word) => (
+                    StatusCode::FORBIDDEN,
+                    None,
+                    word,
+                    None,
+                    Some((word, "this link does not take files".to_owned())),
+                ),
                 UploadOutcome::Skipped(why) => (
                     StatusCode::UNPROCESSABLE_ENTITY,
                     Some("skipped"),
@@ -818,6 +826,7 @@ async fn create_inner(
         offset: 0,
         complete: false,
         hash: None,
+        guest: None,
     };
     let desk = app.uploads();
     let lib = doc.library_id.clone();
