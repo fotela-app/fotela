@@ -75,6 +75,19 @@ describe("inviting someone", () => {
     expect(screen.getByText("Maya's invitation is ready")).toBeTruthy();
   });
 
+  it("puts the person in the groups ticked", async () => {
+    const sent = world({
+      "GET /api/v1/groups": { body: { groups: [{ group_id: "G1", name: "Cousins", members: [] }, { group_id: "G2", name: "Friends", members: [] }] } },
+      "POST /api/v1/invitations": { status: 201, body: { invitation: invitation(), token: TOKEN } },
+    });
+    open(<InviteDialog onClose={() => {}} />);
+    type("Name", "Maya");
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Cousins" }));
+    make();
+    await screen.findByLabelText("The link");
+    expect(sent[0]!.body).toEqual({ name: "Maya", role: "member", own_library: true, groups: ["G1"] });
+  });
+
   it("ticks a library of their own when the dialog opens", () => {
     world();
     open(<InviteDialog onClose={() => {}} />);

@@ -1,12 +1,13 @@
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { useAccounts, useFamily, useInvitations, useLibraries, useSession } from "../../api/queries";
-import type { FamilyMember, Invitation, Library, ManagedAccount } from "../../api/shapes";
+import { useAccounts, useFamily, useGroups, useInvitations, useLibraries, useSession } from "../../api/queries";
+import type { FamilyMember, Group, Invitation, Library, ManagedAccount } from "../../api/shapes";
 import { formatDay, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { LoadingPage } from "../../shell/states";
 import { Button } from "../../ui";
+import { GroupDialog } from "./GroupDialog";
 import { InvitationPanel } from "./InvitationPanel";
 import { InviteDialog } from "./InviteDialog";
 import { relationWord } from "./relation";
@@ -87,6 +88,44 @@ function WithoutAccount({ members }: { members: FamilyMember[] }) {
   );
 }
 
+const toggle = "rounded-full border border-line px-3 min-h-9";
+
+/** The group buttons above the list; pressing one shows only its members. */
+function Filters({ total, selected, onSelect, administrator }: { total: number; selected: string | null; onSelect: (id: string | null) => void; administrator: boolean }) {
+  const groups = useGroups();
+  const [editing, setEditing] = useState<Group | null | undefined>(undefined);
+  const all = groups.data ?? [];
+  if (all.length === 0 && !administrator) return null;
+  const current = all.find((group) => group.group_id === selected);
+  const style = (pressed: boolean) => `${toggle} ${pressed ? "bg-tint text-tint-ink" : ""}`;
+  return (
+    <>
+      <fieldset aria-label={t("groups.filterLabel")} className="flex min-w-0 flex-wrap gap-2">
+        <button type="button" aria-pressed={current === undefined} className={style(current === undefined)} onClick={() => onSelect(null)}>
+          {t("groups.everyone")} <span data-format>{total}</span>
+        </button>
+        {all.map((group) => (
+          <button key={group.group_id} type="button" aria-pressed={current === group} className={style(current === group)} onClick={() => onSelect(group.group_id)}>
+            <span translate="no">{group.name}</span> <span data-format>{group.members.length}</span>
+          </button>
+        ))}
+        {administrator && (
+          <button type="button" className={toggle} onClick={() => setEditing(null)}>
+            {t("groups.newGroup")}
+          </button>
+        )}
+      </fieldset>
+      {current !== undefined && (
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <p className="min-w-0 break-words text-sm text-muted">{t("groups.note", { name: current.name })}</p>
+          {administrator && <Button onClick={() => setEditing(current)}>{t("groups.editGroup")}</Button>}
+        </div>
+      )}
+      {editing !== undefined && <GroupDialog group={editing ?? undefined} onClose={() => setEditing(undefined)} />}
+    </>
+  );
+}
+
 /** Everyone with an account and every live invitation, for an administrator. */
 function AdministratorList() {
   const accounts = useAccounts();
@@ -96,6 +135,8 @@ function AdministratorList() {
   const session = useSession();
   const [inviting, setInviting] = useState(false);
   const [opened, setOpened] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const groups = useGroups();
 
   const failed = [accounts, invitations, family].find((read) => read.isError && read.data === undefined);
   if (failed) {
@@ -114,6 +155,9 @@ function AdministratorList() {
   const present = accounts.data.filter((account) => !account.removed);
   const gone = accounts.data.filter((account) => account.removed);
   const members = family.data.members;
+  const chosen = (groups.data ?? []).find((group) => group.group_id === selected);
+  const inGroup = (id: string) => chosen === undefined || chosen.members.some((member) => member.account_id === id);
+  const without = members.filter((member) => !member.has_account);
 
   const accountRow = (account: ManagedAccount) => {
     const member = members.find((candidate) => candidate.account_id === account.account_id);
@@ -133,8 +177,9 @@ function AdministratorList() {
       <Button variant="go" onClick={() => setInviting(true)}>
         {t("family.invite")}
       </Button>
+      <Filters total={accounts.data.length + without.length} selected={selected} onSelect={setSelected} administrator />
       <ul className="w-full min-w-0">
-        {live.map((invitation) => (
+        {chosen === undefined && live.map((invitation) => (
           <li key={invitation.link_id}>
             <button type="button" onClick={() => setOpened(invitation.link_id)} className={`${rowClass} w-full text-left hover:bg-tint`}>
               <Row
@@ -145,10 +190,10 @@ function AdministratorList() {
             </button>
           </li>
         ))}
-        {present.map(accountRow)}
-        {gone.map(accountRow)}
+        {present.filter((account) => inGroup(account.account_id)).map(accountRow)}
+        {gone.filter((account) => inGroup(account.account_id)).map(accountRow)}
       </ul>
-      <WithoutAccount members={members.filter((member) => !member.has_account)} />
+      {chosen === undefined && <WithoutAccount members={without} />}
       {inviting && <InviteDialog onClose={() => setInviting(false)} />}
       {opened !== null && <InvitationPanel linkId={opened} onClose={() => setOpened(null)} />}
     </>
@@ -158,6 +203,8 @@ function AdministratorList() {
 /** The people a member is connected to, with nothing to press. */
 function MemberList() {
   const family = useFamily();
+  const groups = useGroups();
+  const [selected, setSelected] = useState<string | null>(null);
   if (family.isError && family.data === undefined) {
     return (
       <>
@@ -170,11 +217,14 @@ function MemberList() {
   const { me, members } = family.data;
   const connected = members.filter((member) => member.has_account && member.member_id !== me);
   const without = members.filter((member) => !member.has_account);
+  const chosen = (groups.data ?? []).find((group) => group.group_id === selected);
+  const shown = chosen === undefined ? connected : connected.filter((member) => chosen.members.some((inside) => inside.account_id === member.account_id));
   return (
     <>
-      {connected.length > 0 && (
+      <Filters total={connected.length + without.length} selected={selected} onSelect={setSelected} administrator={false} />
+      {shown.length > 0 && (
         <ul className="w-full min-w-0">
-          {connected.map((member) => (
+          {shown.map((member) => (
             <li key={member.member_id} className={rowClass}>
               <Row name={member.name} line={relationWord(member.relation, member.gender) ?? ""} />
             </li>
@@ -182,7 +232,7 @@ function MemberList() {
         </ul>
       )}
       {connected.length === 0 && without.length === 0 && <p>{t("family.nobody")}</p>}
-      <WithoutAccount members={without} />
+      {chosen === undefined && <WithoutAccount members={without} />}
     </>
   );
 }

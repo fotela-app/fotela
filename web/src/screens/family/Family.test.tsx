@@ -121,4 +121,48 @@ describe("the Family & friends list", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Invite someone" }));
     await waitFor(() => expect(screen.getAllByText("Invite someone").length).toBeGreaterThan(1));
   });
+
+  it("filters the list by a group and counts each", async () => {
+    const world = asAdmin([account("A1", "Anna", { role: "administrator", grants: [] }), account("A2", "Ben Hart"), account("A3", "Cy Dunn")], [person("M3", "Grandpa Joe")]);
+    world.world.routes["GET /api/v1/groups"] = { body: { groups: [{ group_id: "G1", name: "Cousins", members: [{ account_id: "A2", name: "Ben Hart" }] }] } };
+    const everyone = await screen.findByRole("button", { name: "Everyone 4" });
+    expect(everyone.getAttribute("aria-pressed")).toBe("true");
+    const cousins = screen.getByRole("button", { name: "Cousins 1" });
+    fireEvent.click(cousins);
+    expect(cousins.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Ben Hart")).toBeTruthy();
+    expect(screen.queryByText("Cy Dunn")).toBeNull();
+    expect(screen.queryByText("Grandpa Joe")).toBeNull();
+    expect(screen.getByText(/Share a library or an album with Cousins/)).toBeTruthy();
+    fireEvent.click(everyone);
+    expect(screen.getByText("Cy Dunn")).toBeTruthy();
+  });
+
+  it("filters a member's list by a group", async () => {
+    openAt(
+      "/family",
+      {
+        "GET /api/v1/family": family([person("M1", "Me Myself", { has_account: true, account_id: "A1" }), person("M2", "Mum Smith", { has_account: true, account_id: "A2" }), person("M4", "Dad Smith", { has_account: true, account_id: "A4" })], "M1"),
+        "GET /api/v1/groups": { body: { groups: [{ group_id: "G1", name: "Cousins", members: [{ account_id: "A4", name: "Dad Smith" }] }] } },
+      },
+      { account: memberAccount },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Cousins 1" }));
+    expect(screen.getByText("Dad Smith")).toBeTruthy();
+    expect(screen.queryByText("Mum Smith")).toBeNull();
+  });
+
+  it("offers New group and Edit the group only to an administrator", async () => {
+    const groups = { body: { groups: [{ group_id: "G1", name: "Cousins", members: [] }] } };
+    const world = asAdmin([admin]);
+    world.world.routes["GET /api/v1/groups"] = groups;
+    fireEvent.click(await screen.findByRole("button", { name: "Cousins 0" }));
+    expect(screen.getByRole("button", { name: "New group" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Edit the group" })).toBeTruthy();
+    cleanup();
+    openAt("/family", { "GET /api/v1/family": family([person("M1", "Me", { has_account: true, account_id: "A1" })], "M1"), "GET /api/v1/groups": groups }, { account: memberAccount });
+    fireEvent.click(await screen.findByRole("button", { name: "Cousins 0" }));
+    expect(screen.queryByRole("button", { name: "New group" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit the group" })).toBeNull();
+  });
 });

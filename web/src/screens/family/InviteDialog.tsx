@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { type InvitationRequest, useLibraries, useMakeInvitation } from "../../api/queries";
+import { type InvitationRequest, useGroups, useLibraries, useMakeInvitation } from "../../api/queries";
 import { formatDay, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, Field, inputClass } from "../../ui";
@@ -25,11 +25,13 @@ function accountEnds(end: End, date: string): string | undefined {
 export function InviteDialog({ onClose }: { onClose: () => void }) {
   const make = useMakeInvitation();
   const libraries = useLibraries();
+  const groups = useGroups();
   const { reset } = make;
   useEffect(() => reset, [reset]);
   const [name, setName] = useState("");
   const [role, setRole] = useState("member");
   const [levels, setLevels] = useState<Record<string, string>>({});
+  const [ticked, setTicked] = useState<string[]>([]);
   const [own, setOwn] = useState(true);
   const [end, setEnd] = useState<End>("never");
   const [date, setDate] = useState("");
@@ -40,6 +42,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
     const body: InvitationRequest = { name: name.trim(), role, own_library: own };
     const grants = Object.entries(levels).map(([library, level]) => ({ library, level }));
     if (role === "member" && grants.length > 0) body.grants = grants;
+    if (ticked.length > 0) body.groups = ticked;
     const ends = accountEnds(end, date);
     if (ends !== undefined) body.account_ends = ends;
     make.mutate(body);
@@ -124,6 +127,24 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
                 </div>
               );
             })}
+          </fieldset>
+        )}
+        {(groups.data ?? []).length > 0 && (
+          <fieldset className="flex min-w-0 flex-col gap-2">
+            <legend className="font-semibold">{t("invite.groups")}</legend>
+            {(groups.data ?? []).map((group) => (
+              <label key={group.group_id} className="flex min-h-11 min-w-0 items-center gap-3">
+                <input
+                  type="checkbox"
+                  className="size-5"
+                  checked={ticked.includes(group.group_id)}
+                  onChange={(event) => setTicked(event.target.checked ? [...ticked, group.group_id] : ticked.filter((id) => id !== group.group_id))}
+                />
+                <span translate="no" className="break-words">
+                  {group.name}
+                </span>
+              </label>
+            ))}
           </fieldset>
         )}
         <label className="flex min-h-11 items-center gap-3">
