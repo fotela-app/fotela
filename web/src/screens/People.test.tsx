@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { selection } from "../organise/selection";
-import { face, facesOn, makeWorld, openAt, type World } from "../faces/world.test-helper";
+import { face, facesOn, makeWorld, mum, openAt, type World } from "../faces/world.test-helper";
 
 let world: World;
 
@@ -139,5 +139,83 @@ describe("a person's page", () => {
   it("is not found for someone the library does not have", async () => {
     openAt(world, "/people/family/P9");
     expect(await screen.findByText("There is nothing at this address.")).toBeTruthy();
+  });
+});
+
+const FAMILY = {
+  members: [
+    { member_id: "M1", name: "Anna Lin", has_account: true, account_id: "A2", gender: "female", memorial: false, relation: "parent", rename_self: false, has_picture: false },
+    { member_id: "M2", name: "Uncle Bo", has_account: false, gender: "male", memorial: true, relation: "aunt_uncle", rename_self: false, has_picture: false },
+  ],
+  relations: [],
+};
+const LINKED_TO_ANNA = { member_id: "M1", name: "Anna Lin", has_account: true, relation: "parent", gender: "female" };
+
+/** The page at `at` with the family answered. */
+function openWithFamily(at: string) {
+  world.family = FAMILY;
+  return openAt(world, at);
+}
+
+/** The paragraph that says who a person is: its words are in several spans. */
+const memberLine = (text: string) => screen.findByText((_, element) => element?.tagName === "P" && element.textContent === text);
+
+describe("who a person in photos is", () => {
+  it("shows a linked person's relation to the viewer", async () => {
+    world.people = [{ ...mum, member: LINKED_TO_ANNA }, { ...world.people[1]! }];
+    openAt(world, "/people/family");
+    const link = await screen.findByRole("link", { name: /Mum/ });
+    expect(within(link).getByText("Mother")).toBeTruthy();
+    expect(within(screen.getByRole("link", { name: /Dad/ })).queryByText("Mother")).toBeNull();
+  });
+
+  it("shows who a person is, and lets a writer link, change and unlink it", async () => {
+    world.people = [{ ...mum, member: { member_id: "M2", name: "Uncle Bo", has_account: false, relation: "aunt_uncle", gender: "male" } }, world.people[1]!];
+    openWithFamily("/people/family/P1");
+    expect(await memberLine("Uncle Bo · No account · Uncle · In memory")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    const dialog = await screen.findByRole("dialog", { hidden: true });
+    expect(within(dialog).getByRole("button", { name: /Uncle Bo/ }).getAttribute("aria-current")).toBe("true");
+    fireEvent.click(await within(dialog).findByRole("button", { name: /Anna Lin/ }));
+    await waitFor(() => expect(world.ops).toHaveLength(1));
+    expect(world.ops[0]).toMatchObject({ op: "person.link", args: { person_id: "P1", member_id: "M1" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Unlink" }));
+    await waitFor(() => expect(world.ops).toHaveLength(2));
+    expect(world.ops[1]).toMatchObject({ op: "person.unlink", args: { person_id: "P1" } });
+  });
+
+  it("offers a writer to link a person who is linked to no one, and a reader nothing", async () => {
+    openWithFamily("/people/family/P2");
+    expect(await screen.findByText("Not linked to anyone in Family & friends.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Link to someone" }));
+    expect((await screen.findByRole("dialog", { hidden: true })).getAttribute("aria-label")).toBe("Who is Dad?");
+    cleanup();
+
+    world.level = "reader";
+    openWithFamily("/people/family/P2");
+    await screen.findByRole("heading", { level: 1, name: "Dad" });
+    expect(screen.queryByText("Not linked to anyone in Family & friends.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Link to someone" })).toBeNull();
+  });
+
+  it("shows a reader the link and no button", async () => {
+    world.level = "reader";
+    world.people = [{ ...mum, member: LINKED_TO_ANNA }, world.people[1]!];
+    openWithFamily("/people/family/P1");
+    expect(await memberLine("Anna Lin's account · Mother")).toBeTruthy();
+    for (const name of ["Change", "Unlink", "Link to someone"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  });
+
+  it("shows why a rename was refused", async () => {
+    world.answers.push({ status: 409, error: "Mum keeps their name to themselves." });
+    openWithFamily("/people/family/P1");
+    fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+    const dialog = await screen.findByRole("dialog", { hidden: true });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Mother" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+    expect(await within(dialog).findByText("Mum keeps their name to themselves.")).toBeTruthy();
+    expect(world.ops).toHaveLength(0);
   });
 });

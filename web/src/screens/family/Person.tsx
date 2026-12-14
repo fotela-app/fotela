@@ -18,6 +18,7 @@ import { useAdministrator } from "../../shell/SettingsFrame";
 import { ErrorPage, LoadingPage, NotFound } from "../../shell/states";
 import { Button, Field, inputClass } from "../../ui";
 import { Avatar } from "./Avatar";
+import { InPhotos } from "./InPhotos";
 import { RelateForm } from "./RelateForm";
 import { relationWord } from "./relation";
 import { RemoveDialog, usable } from "./RemoveDialog";
@@ -380,6 +381,12 @@ export function FamilyPerson({ accountId }: { accountId: string }) {
       {own ? null : (
         <Section title={t("person.relationship")}>
           <Relationship account={account} member={member} />
+        </Section>
+      )}
+
+      {member === undefined ? null : (
+        <Section title={t("person.inPhotos")}>
+          <InPhotos memberId={member.member_id} />
         </Section>
       )}
 

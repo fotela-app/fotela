@@ -25,4 +25,5 @@ export const person = {
   removeAsk: "Remove {name}?", removeLead: "Their account and their devices are removed. They can be invited again, as a new account.",
   newOwner: "Who owns {library} now", choose: "Choose…",
   removeStays: "In photos they stay a person, without an account.", removeNow: "Remove {name}",
+  inPhotos: "In photos", inLibrary: { one: "{library} · 1 photo", other: "{library} · {count} photos" }, open: "Open", notFound: "Not found in photos yet.",
 } as const;

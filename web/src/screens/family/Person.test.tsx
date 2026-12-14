@@ -66,7 +66,7 @@ function open(id = "A2") {
   const person = createRoute({ getParentRoute: () => root, path: "/family/$accountId", component: () => <FamilyPerson accountId={id} /> });
   const stub = (path: string) => createRoute({ getParentRoute: () => root, path, component: () => null });
   const router = createRouter({
-    routeTree: root.addChildren([person, stub("/family"), stub("/settings/$section")]),
+    routeTree: root.addChildren([person, stub("/family"), stub("/settings/$section"), stub("/people/$slug/$personId")]),
     history: createMemoryHistory({ initialEntries: [`/family/${id}`] }),
   });
   render(
@@ -300,5 +300,30 @@ describe("one person's page", () => {
     open();
     expect(await screen.findByText(/Anna Lin has no place in the family yet/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Change" })).toBeNull();
+  });
+
+  it("lists where the person is in photos across libraries", async () => {
+    const linked = (id: string, name: string, faces: number, memberId: string) => ({ person_id: id, name, faces, member: { member_id: memberId, name: "Anna Lin", has_account: true } });
+    world({ accounts: [ME, ANNA(), OTHER_ADMIN] }, {
+      "GET /api/v1/libraries/family/faces": { body: { enabled: true, model: "sface", models: [], progress: { done: 1, total: 1, running: false }, counts: { people: 2, suggestions: 0, groups: 0, few: 0, skipped: 0, unmatched: 0 } } },
+      "GET /api/v1/libraries/family/people": { body: { people: [linked("P1", "Mum", 412, "M2"), linked("P2", "Other", 5, "M7")], more: false } },
+      "GET /api/v1/libraries/trips/faces": { body: { enabled: true, model: "sface", models: [], progress: { done: 1, total: 1, running: false }, counts: { people: 1, suggestions: 0, groups: 0, few: 0, skipped: 0, unmatched: 0 } } },
+      "GET /api/v1/libraries/trips/people": { body: { people: [linked("P3", "Anna on trips", 1, "M2")], more: false } },
+    });
+    open();
+    const section = (await screen.findByRole("heading", { name: "In photos" })).closest("section") as HTMLElement;
+    expect(await within(section).findByText("Name family · 412 photos")).toBeTruthy();
+    expect(within(section).getByText("Name trips · 1 photo")).toBeTruthy();
+    expect(within(section).queryByText("Other")).toBeNull();
+    expect(within(section).queryByText("Not found in photos yet.")).toBeNull();
+    const links = within(section).getAllByRole("link", { name: "Open" });
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/people/family/P1", "/people/trips/P3"]);
+  });
+
+  it("says the person is not found in photos when no library has them", async () => {
+    world({ accounts: [ME, ANNA(), OTHER_ADMIN] });
+    open();
+    const section = (await screen.findByRole("heading", { name: "In photos" })).closest("section") as HTMLElement;
+    expect(await within(section).findByText("Not found in photos yet.")).toBeTruthy();
   });
 });

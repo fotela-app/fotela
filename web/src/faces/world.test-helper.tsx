@@ -110,6 +110,8 @@ export function makeWorld() {
     /** What `GET …/faces` answers: a state, or a status with no state (404: faces are not for this account). */
     faces: facesOn() as FacesState | number,
     people: [mum, dad] as NamedPerson[],
+    /** What `GET /api/v1/family` answers. */
+    family: { members: [], relations: [] } as { me?: string; members: unknown[]; relations: unknown[] },
     queue: queueOf(),
     /** The faces of each asset's detail; an asset not here has no `faces`. */
     assetFaces: {} as Record<string, AssetFace[]>,
@@ -118,8 +120,8 @@ export function makeWorld() {
     /** Every operation the server recorded, in order, and every POST to /ops as it came (a resend too). */
     ops: [] as Op[],
     posts: [] as Op[],
-    /** How the next POSTs to /ops are answered, in order: a status, "network" (no answer), or a promise to wait for. */
-    answers: [] as (number | "network" | Promise<void>)[],
+    /** How the next POSTs to /ops are answered, in order: a status, a status with the server's sentence, "network" (no answer), or a promise to wait for. */
+    answers: [] as (number | { status: number; error: string } | "network" | Promise<void>)[],
     /** What the administrator's route was sent. */
     admin: [] as Record<string, unknown>[],
     reads: [] as string[],
@@ -140,6 +142,7 @@ function served(world: World) {
       const next = world.answers.shift();
       if (next === "network") throw new TypeError("Failed to fetch");
       if (typeof next === "number") return json({ error: `refused with ${next}`, code: "x" }, next);
+      if (typeof next === "object" && "status" in next) return json({ error: next.error, code: "x" }, next.status);
       if (next !== undefined) await next;
       const duplicate = world.ops.some((one) => one.op_id === body.op_id);
       if (!duplicate) {
@@ -199,6 +202,7 @@ function served(world: World) {
     }
     if (url.pathname === "/api/v1/libraries/family/faces") return typeof world.faces === "number" ? json({ error: "none" }, world.faces) : json(world.faces);
     if (url.pathname === "/api/v1/libraries/family/people") return json({ people: world.people, more: false });
+    if (url.pathname === "/api/v1/family") return json(world.family);
     if (url.pathname === "/api/v1/libraries/family/faces/queue") return json(world.queue);
     if (url.pathname === "/api/v1/libraries/family/assets") {
       const person = url.searchParams.get("person");
