@@ -922,8 +922,24 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                             fotela_protocol::Role::Administrator => "administrator",
                             fotela_protocol::Role::Member => "member",
                         };
-                        let disabled = if view.disabled { "\tdisabled" } else { "" };
-                        println!("{}\t{}\t{role}{disabled}", view.login, view.name);
+                        let state = if view.removed {
+                            "\tremoved"
+                        } else if view.disabled {
+                            "\tdisabled"
+                        } else {
+                            ""
+                        };
+                        let now = fotela_protocol::Timestamp::from_unix_seconds(
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_secs() as i64),
+                        );
+                        let ends = match view.ends {
+                            Some(at) if at <= now => format!("\tended {at}"),
+                            Some(at) => format!("\tends {at}"),
+                            None => String::new(),
+                        };
+                        println!("{}\t{}\t{role}{state}{ends}", view.login, view.name);
                         for grant in &view.grants {
                             let level = match grant.level {
                                 fotela_protocol::Level::Reader => "reader",
