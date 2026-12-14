@@ -10,6 +10,7 @@ import { type Allowed, type Opened, open, newPage, type RecordingPage } from "./
 import type { Report } from "./report.ts";
 import { makeData, type Running, savePort, start } from "./server.ts";
 import { family } from "./scenarios/family.ts";
+import { people } from "./scenarios/people.ts";
 import { sharing } from "./scenarios/sharing.ts";
 import { join as joinWalk } from "./scenarios/join.ts";
 import { backup } from "./scenarios/backup.ts";
@@ -344,6 +345,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["login", login],
   ["family", family],
   ["sharing", sharing],
+  ["people", people],
   ["join", joinWalk],
   ["zones", zones],
   ["devices", devices],
