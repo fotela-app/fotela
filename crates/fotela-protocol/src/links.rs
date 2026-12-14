@@ -89,6 +89,11 @@ pub struct Link {
     /// An invitation: when the account it makes ends.
     #[serde(default, skip_serializing_if = "no")]
     pub account_ends: Option<Timestamp>,
+    /// A collect link: its album, kept as the journal keeps album ids. Written
+    /// after the other known keys, where a build that does not know it keeps
+    /// it among the unknown ones, so that the bytes are the same either way.
+    #[serde(default, skip_serializing_if = "no")]
+    pub album_id: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -115,6 +120,7 @@ impl Link {
             library_id: None,
             relation: None,
             account_ends: None,
+            album_id: None,
             extra: BTreeMap::new(),
         }
     }
@@ -153,6 +159,7 @@ impl fmt::Debug for Link {
             .field("library_id", &self.library_id)
             .field("relation", &self.relation)
             .field("account_ends", &self.account_ends)
+            .field("album_id", &self.album_id)
             .finish_non_exhaustive()
     }
 }
@@ -245,9 +252,7 @@ mod tests {
 
         let mut collect = Link::new(LinkId::from_u128(4), COLLECT, at(1_795_593_600));
         collect.token = Some(COLLECT_TOKEN.into());
-        collect
-            .extra
-            .insert("album_id".into(), serde_json::json!("01JDXM00000000000000000ALB"));
+        collect.album_id = Some("01JDXM00000000000000000ALB".into());
 
         LinksDoc {
             links: vec![live, used, reset, collect],

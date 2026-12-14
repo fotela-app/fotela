@@ -22,7 +22,7 @@ const TABLES: &[(&str, &str)] = &[
                 width, height, orientation, duration_ms, lat, lon, camera_make, camera_model,
                 title, description, favorite, trashed_at, content_identifier, rotation,
                 rating, lens_model, focal_length_mm, focal_length_35mm, f_number, exposure_time, iso,
-                exposure_bias_ev
+                exposure_bias_ev, waiting, guest_link, guest_id, guest_name
          FROM asset ORDER BY asset_id",
     ),
     (
@@ -58,6 +58,11 @@ const TABLES: &[(&str, &str)] = &[
     (
         "album_left",
         "SELECT album_id, account_id FROM album_left ORDER BY album_id, account_id",
+    ),
+    (
+        "album_collect",
+        "SELECT link_id, library_id, album_id, ends, on_, review, guests_see, removed, changed_at, changed_by
+         FROM album_collect ORDER BY link_id",
     ),
     (
         "person",

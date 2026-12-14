@@ -29,8 +29,13 @@ CREATE TABLE asset (
   favorite    INTEGER NOT NULL DEFAULT 0,
   trashed_at  TEXT,
   rating      INTEGER,                         -- 1 to 5, the user's; NULL when not rated
+  waiting     INTEGER NOT NULL DEFAULT 0,      -- a guest's file a writer has not let in (asset.guest, asset.release)
+  guest_link  TEXT,                            -- the collect link it came through
+  guest_id    TEXT,                            -- the guest, a hash of their secret
+  guest_name  TEXT,                            -- the name they gave
   UNIQUE (library_id, sidecar_key)
 ) STRICT;
+CREATE INDEX asset_guest ON asset (guest_link, guest_id) WHERE guest_link IS NOT NULL;
 CREATE INDEX asset_timeline ON asset (library_id, trashed_at, sort_ts DESC, asset_id);
 -- months by the local wall clock, and one month in pages
 CREATE INDEX asset_local ON asset (library_id, trashed_at, captured_local DESC, asset_id);
@@ -113,6 +118,21 @@ CREATE TABLE album_grant (
 ) STRICT;
 CREATE INDEX album_grant_grantee ON album_grant (kind, grantee, album_id);
 -- accounts that left an album (album.leave): not shown it, whatever grant, until album.grant names them
+-- an album's collect links (album.collect, .collect_remove): one row per link id ever made,
+-- kept when removed or when its album is deleted, so that the id never works again
+CREATE TABLE album_collect (
+  link_id    TEXT PRIMARY KEY,
+  library_id TEXT NOT NULL,
+  album_id   TEXT NOT NULL,
+  ends       TEXT,                             -- RFC 3339; NULL: never
+  on_        INTEGER NOT NULL,
+  review     INTEGER NOT NULL,
+  guests_see INTEGER NOT NULL,
+  removed    INTEGER NOT NULL DEFAULT 0,
+  changed_at TEXT NOT NULL,
+  changed_by TEXT NOT NULL
+) STRICT;
+CREATE INDEX album_collect_album ON album_collect (album_id);
 CREATE TABLE album_left (
   album_id   TEXT NOT NULL REFERENCES album ON DELETE CASCADE,
   account_id TEXT NOT NULL,

@@ -39,6 +39,11 @@ pub struct DetailRow {
     pub rating: Option<u8>,
     pub favorite: bool,
     pub trashed_at: Option<String>,
+    /// A guest's file a writer has not let in (`asset.guest`); every read but the album's waiting
+    /// list treats it as absent.
+    pub waiting: bool,
+    /// The name the guest gave, for a file that came through a collect link.
+    pub guest_name: Option<String>,
     /// Tag names, ordered by their folded form.
     pub tags: Vec<String>,
     /// Album ids, ordered.
@@ -57,7 +62,7 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
                     a.title, a.description, a.favorite, a.trashed_at, a.rotation,
                     a.rating,
                     a.lens_model, a.focal_length_mm, a.focal_length_35mm, a.f_number, a.exposure_time, a.iso,
-                    a.exposure_bias_ev
+                    a.exposure_bias_ev, a.waiting, a.guest_name
              FROM asset a
              WHERE a.asset_id = ?1 AND a.library_id = ?2
                AND EXISTS (SELECT 1 FROM blob b WHERE b.asset_id = a.asset_id AND b.role = ?3)",
@@ -94,6 +99,8 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
                 rating: r.get(18)?,
                 favorite: r.get(15)?,
                 trashed_at: r.get(16)?,
+                waiting: r.get(26)?,
+                guest_name: r.get(27)?,
                 rotation: u32_of(17)?,
                 tags: Vec::new(),
                 albums: Vec::new(),

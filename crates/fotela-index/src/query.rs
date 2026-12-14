@@ -75,7 +75,7 @@ fn with_row_columns(sql: &str, primary: usize, live: usize) -> String {
 
 const TIMELINE_SQL: &str = "SELECT {ROW}
      FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
-     WHERE a.library_id = ?1 AND a.trashed_at IS NULL
+     WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0
        AND (a.captured_local IS NULL) = ?2
        AND a.sort_ts <= ?3 AND (a.sort_ts < ?3 OR a.asset_id > ?4)
      ORDER BY a.sort_ts DESC, a.asset_id
@@ -115,7 +115,7 @@ pub fn timeline_counts(conn: &Connection, lib: &LibraryId) -> Result<(u64, u64)>
     Ok(conn.query_row(
         "SELECT count(a.captured_local), count(*) - count(a.captured_local)
          FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
-         WHERE a.library_id = ?1 AND a.trashed_at IS NULL",
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0",
         params![lib.as_str(), role::PRIMARY],
         |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
     )?)
@@ -131,7 +131,7 @@ pub struct MonthCount {
 
 const MONTHS_SQL: &str = "SELECT substr(a.captured_local, 1, 7)
      FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
-     WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.captured_local IS NOT NULL
+     WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0 AND a.captured_local IS NOT NULL
      ORDER BY a.captured_local DESC";
 
 /// The months of a library's dated timeline, newest first, each with how many
@@ -165,7 +165,7 @@ pub struct MonthCursor {
 
 const MONTH_SQL: &str = "SELECT {ROW}
      FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
-     WHERE a.library_id = ?1 AND a.trashed_at IS NULL
+     WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0
        AND a.captured_local >= ?2
        AND a.captured_local <= ?3 AND (a.captured_local < ?3 OR a.asset_id > ?4)
      ORDER BY a.captured_local DESC, a.asset_id
@@ -563,7 +563,7 @@ pub fn assets_tagged(conn: &Connection, lib: &LibraryId, fold: &str) -> Result<V
     let mut stmt = conn.prepare_cached(
         "SELECT a.asset_id, a.captured_local, a.captured_offset
          FROM asset_tag x JOIN tag t ON t.tag_id = x.tag_id JOIN asset a ON a.asset_id = x.asset_id
-         WHERE t.library_id = ?1 AND t.fold = ?2 AND a.library_id = ?1 AND a.trashed_at IS NULL
+         WHERE t.library_id = ?1 AND t.fold = ?2 AND a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0
          ORDER BY a.asset_id",
     )?;
     let rows = stmt
@@ -623,7 +623,7 @@ fn fold(name: &str) -> String {
 
 const COLLECTION_DATED_SQL: &str = "SELECT {ROW}
      FROM asset a {INDEX} JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
-     WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.captured_local IS NOT NULL
+     WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0 AND a.captured_local IS NOT NULL
        AND {FILTER}
        AND a.captured_local <= ?5 AND (a.captured_local < ?5 OR a.asset_id > ?6)
      ORDER BY a.captured_local DESC, a.asset_id
@@ -631,7 +631,7 @@ const COLLECTION_DATED_SQL: &str = "SELECT {ROW}
 
 const COLLECTION_UNDATED_SQL: &str = "SELECT {ROW}
      FROM asset a {INDEX} JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
-     WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.captured_local IS NULL
+     WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0 AND a.captured_local IS NULL
        AND {FILTER}
        AND a.sort_ts <= ?5 AND (a.sort_ts < ?5 OR a.asset_id > ?6)
      ORDER BY a.sort_ts DESC, a.asset_id
@@ -777,7 +777,7 @@ pub fn person_covers(conn: &Connection, lib: &LibraryId) -> Result<Vec<(String, 
     let mut stmt = conn.prepare_cached(
         "SELECT d.person_id, d.asset_id, d.x, d.y, d.w, d.h
          FROM face_decision d JOIN asset a ON a.asset_id = d.asset_id
-         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND d.verdict = 'assign'
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0 AND d.verdict = 'assign'
          ORDER BY d.person_id, d.w * d.h DESC, d.asset_id, d.x, d.y",
     )?;
     let mut rows = stmt.query([lib.as_str()])?;
@@ -831,7 +831,7 @@ fn album_row(
             "SELECT count(*) FROM album_asset x
              JOIN asset a ON a.asset_id = x.asset_id
              JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?3
-             WHERE x.album_id = ?1 AND a.library_id = ?2 AND a.trashed_at IS NULL",
+             WHERE x.album_id = ?1 AND a.library_id = ?2 AND a.trashed_at IS NULL AND a.waiting = 0",
         )?
         .query_row(params![album_id, lib.as_str(), role::PRIMARY], |r| r.get(0))?;
     let cover = collection(conn, lib, &Collection::Album(album_id.clone()), None, 1)?
@@ -1008,7 +1008,7 @@ pub fn albums_shown_holding_to(conn: &Connection, asset_id: &str, account_id: &s
              JOIN album a ON a.album_id = m.album_id
              JOIN album_grant g ON g.album_id = m.album_id
              JOIN asset s ON s.asset_id = m.asset_id
-             WHERE m.asset_id = :asset AND a.shared = 1 AND s.trashed_at IS NULL AND {APPLIES}
+             WHERE m.asset_id = :asset AND a.shared = 1 AND s.trashed_at IS NULL AND s.waiting = 0 AND {APPLIES}
              ORDER BY m.album_id"
         ))?
         .query_map(
@@ -1041,7 +1041,7 @@ pub fn tags(conn: &Connection, lib: &LibraryId) -> Result<Vec<TagCount>> {
     let mut stmt = conn.prepare_cached(
         "SELECT t.name, count(*)
          FROM tag t JOIN asset_tag x ON x.tag_id = t.tag_id JOIN asset a ON a.asset_id = x.asset_id
-         WHERE t.library_id = ?1 AND a.library_id = ?1 AND a.trashed_at IS NULL
+         WHERE t.library_id = ?1 AND a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0
          GROUP BY t.tag_id
          ORDER BY t.fold",
     )?;
@@ -1072,7 +1072,7 @@ pub fn persons(conn: &Connection, lib: &LibraryId) -> Result<Vec<PersonRow>> {
         .prepare_cached(
             "SELECT p.person_id, p.name,
                     (SELECT count(*) FROM face_decision d JOIN asset a USING (asset_id)
-                     WHERE d.person_id = p.person_id AND d.verdict = 'assign' AND a.trashed_at IS NULL),
+                     WHERE d.person_id = p.person_id AND d.verdict = 'assign' AND a.trashed_at IS NULL AND a.waiting = 0),
                     p.member_id
              FROM person p WHERE p.library_id = ?1",
         )?
@@ -1092,6 +1092,126 @@ pub fn persons(conn: &Connection, lib: &LibraryId) -> Result<Vec<PersonRow>> {
             .then_with(|| a.person_id.cmp(&b.person_id))
     });
     Ok(found)
+}
+
+/// A collect link as the index knows it (`album.collect`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectRow {
+    pub link_id: String,
+    pub library_id: LibraryId,
+    pub album_id: String,
+    /// RFC 3339; `None`: never.
+    pub ends: Option<String>,
+    pub on: bool,
+    pub review: bool,
+    pub guests_see: bool,
+    pub removed: bool,
+    pub changed_at: String,
+    pub changed_by: String,
+}
+
+const COLLECT_COLUMNS: &str = "link_id, library_id, album_id, ends, on_, review, guests_see, removed, changed_at, changed_by";
+
+fn collect_row(r: &rusqlite::Row) -> rusqlite::Result<CollectRow> {
+    let library: String = r.get(1)?;
+    Ok(CollectRow {
+        link_id: r.get(0)?,
+        library_id: LibraryId::parse(&library)
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e)))?,
+        album_id: r.get(2)?,
+        ends: r.get(3)?,
+        on: r.get(4)?,
+        review: r.get(5)?,
+        guests_see: r.get(6)?,
+        removed: r.get(7)?,
+        changed_at: r.get(8)?,
+        changed_by: r.get(9)?,
+    })
+}
+
+/// The collect link `link_id`, removed or not.
+pub fn collect_link(conn: &Connection, link_id: &str) -> Result<Option<CollectRow>> {
+    Ok(conn
+        .prepare_cached(&format!("SELECT {COLLECT_COLUMNS} FROM album_collect WHERE link_id = ?1"))?
+        .query_row([link_id], collect_row)
+        .optional()?)
+}
+
+/// The album's collect link that is not removed, if it has one.
+pub fn album_collect_link(conn: &Connection, album_id: &str) -> Result<Option<CollectRow>> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT {COLLECT_COLUMNS} FROM album_collect WHERE album_id = ?1 AND removed = 0"
+        ))?
+        .query_row([album_id], collect_row)
+        .optional()?)
+}
+
+/// A file that came through a collect link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestAsset {
+    pub asset_id: String,
+    pub guest_name: String,
+    pub imported_at: String,
+    pub waiting: bool,
+}
+
+/// The files of the album's collect links that wait for a writer, not in the trash, oldest first.
+pub fn waiting_in_album(conn: &Connection, lib: &LibraryId, album_id: &str) -> Result<Vec<GuestAsset>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT a.asset_id, a.guest_name, a.imported_at, a.waiting FROM asset a
+             JOIN album_collect c ON c.link_id = a.guest_link
+             WHERE a.library_id = ?1 AND c.album_id = ?2 AND a.waiting = 1 AND a.trashed_at IS NULL
+             ORDER BY a.imported_at, a.asset_id",
+        )?
+        .query_map(params![lib.as_str(), album_id], |r| {
+            Ok(GuestAsset {
+                asset_id: r.get(0)?,
+                guest_name: r.get(1)?,
+                imported_at: r.get(2)?,
+                waiting: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// What one guest added through one link, not in the trash, oldest first.
+pub fn guest_assets(conn: &Connection, link_id: &str, guest_id: &str) -> Result<Vec<GuestAsset>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT asset_id, guest_name, imported_at, waiting FROM asset
+             WHERE guest_link = ?1 AND guest_id = ?2 AND trashed_at IS NULL
+             ORDER BY imported_at, asset_id",
+        )?
+        .query_map([link_id, guest_id], |r| {
+            Ok(GuestAsset {
+                asset_id: r.get(0)?,
+                guest_name: r.get(1)?,
+                imported_at: r.get(2)?,
+                waiting: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// How many files came through a link, and their bytes, the trash included.
+pub fn collect_usage(conn: &Connection, link_id: &str) -> Result<(u64, u64)> {
+    let (files, bytes): (i64, i64) = conn
+        .prepare_cached(
+            "SELECT count(*), coalesce((SELECT sum(b.size) FROM blob b JOIN asset x ON x.asset_id = b.asset_id
+                                         WHERE x.guest_link = ?1), 0)
+             FROM asset WHERE guest_link = ?1",
+        )?
+        .query_row([link_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok((files as u64, bytes as u64))
+}
+
+/// Whether the asset is a guest's file a writer has not let in.
+pub fn asset_waiting(conn: &Connection, asset_id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM asset WHERE asset_id = ?1 AND waiting = 1")?
+        .exists([asset_id])?)
 }
 
 /// The persons linked to a family member, in every library: `(library id, person id)`,
@@ -1270,7 +1390,7 @@ pub fn face_candidates(conn: &Connection, lib: &LibraryId) -> Result<Vec<FaceCan
         "SELECT a.asset_id, b.content_hash, a.orientation,
                 CASE WHEN a.captured_local IS NULL THEN NULL ELSE a.sort_ts END, a.width, a.height
          FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
-         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND b.mime LIKE 'image/%'
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0 AND b.mime LIKE 'image/%'
          ORDER BY a.sort_ts DESC, a.asset_id",
     )?;
     let rows = stmt

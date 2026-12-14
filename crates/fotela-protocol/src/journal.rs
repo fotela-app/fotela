@@ -153,6 +153,36 @@ pub fn valid_face_model(model: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
+/// The actor of what a guest causes through a collect link: `link:<link_id>`
+/// (an account's is `user:<account_id>`). Added in family-and-friends (2026-12).
+pub const LINK_ACTOR: &str = "link:";
+
+/// The actor of what a guest causes through the collect link `link_id`.
+pub fn link_actor(link_id: &str) -> String {
+    format!("{LINK_ACTOR}{link_id}")
+}
+
+/// The link id of a `link:<link_id>` actor; `None` for any other actor.
+pub fn actor_link(actor: &str) -> Option<&str> {
+    actor.strip_prefix(LINK_ACTOR).filter(|id| crate::ids::is_ulid(id))
+}
+
+/// The longest name a guest may give, in characters.
+pub const MAX_GUEST_NAME: usize = 64;
+
+/// Whether `name` may be a guest's name: 1 to [`MAX_GUEST_NAME`] characters,
+/// none of them a control character, not only spaces. It stays in the journal
+/// for good.
+pub fn valid_guest_name(name: &str) -> bool {
+    let n = name.chars().count();
+    (1..=MAX_GUEST_NAME).contains(&n) && !name.trim().is_empty() && !name.chars().any(char::is_control)
+}
+
+/// Whether `id` is a guest id: 32 lower-case hexadecimal characters.
+pub fn valid_guest_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 /// Whether `id` may name an album or a person: 1 to 64 of `[A-Za-z0-9_-]`.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
@@ -259,6 +289,39 @@ pub enum Op {
     AlbumRevoke {
         album_id: String,
         account_id: String,
+    },
+    /// Makes the album's collect link `link_id` or, for one already made,
+    /// states its whole state again: when it ends (`None`: never), whether it
+    /// is on, whether a guest's files wait for a writer (`review`), and
+    /// whether guests see the album. The token is never here (`links.json`).
+    /// Added in family-and-friends (2026-12), with the three below.
+    AlbumCollect {
+        album_id: String,
+        link_id: String,
+        ends: Option<crate::Timestamp>,
+        on: bool,
+        review: bool,
+        guests_see: bool,
+    },
+    /// Removes a collect link for good: its id never works again.
+    AlbumCollectRemove {
+        album_id: String,
+        link_id: String,
+    },
+    /// The asset came through a collect link, from the guest `guest_id` (a
+    /// hash of the guest's secret) who gave `name`; `waiting` while a writer
+    /// has not let it in.
+    AssetGuest {
+        asset_id: String,
+        album_id: String,
+        link_id: String,
+        guest_id: String,
+        name: String,
+        waiting: bool,
+    },
+    /// A writer lets a waiting asset in.
+    AssetRelease {
+        asset_id: String,
     },
     /// Names a group of accounts (`groups` in the account document) the album
     /// is shown to while sharing is on; who is in the group is read when a
@@ -412,6 +475,33 @@ struct AlbumAccount {
     account_id: String,
 }
 #[derive(Deserialize)]
+struct AlbumCollectArgs {
+    album_id: String,
+    link_id: String,
+    ends: Option<crate::Timestamp>,
+    on: bool,
+    review: bool,
+    guests_see: bool,
+}
+#[derive(Deserialize)]
+struct AlbumLink {
+    album_id: String,
+    link_id: String,
+}
+#[derive(Deserialize)]
+struct AssetGuestArgs {
+    asset_id: String,
+    album_id: String,
+    link_id: String,
+    guest_id: String,
+    name: String,
+    waiting: bool,
+}
+#[derive(Deserialize)]
+struct AssetOnly {
+    asset_id: String,
+}
+#[derive(Deserialize)]
 struct AlbumGroupLevel {
     album_id: String,
     group_id: String,
@@ -562,6 +652,38 @@ impl Op {
                     account_id: a.account_id,
                 }
             }
+            "album.collect" => {
+                let a: AlbumCollectArgs = de(args)?;
+                Op::AlbumCollect {
+                    album_id: a.album_id,
+                    link_id: a.link_id,
+                    ends: a.ends,
+                    on: a.on,
+                    review: a.review,
+                    guests_see: a.guests_see,
+                }
+            }
+            "album.collect_remove" => {
+                let a: AlbumLink = de(args)?;
+                Op::AlbumCollectRemove {
+                    album_id: a.album_id,
+                    link_id: a.link_id,
+                }
+            }
+            "asset.guest" => {
+                let a: AssetGuestArgs = de(args)?;
+                Op::AssetGuest {
+                    asset_id: a.asset_id,
+                    album_id: a.album_id,
+                    link_id: a.link_id,
+                    guest_id: a.guest_id,
+                    name: a.name,
+                    waiting: a.waiting,
+                }
+            }
+            "asset.release" => Op::AssetRelease {
+                asset_id: de::<AssetOnly>(args)?.asset_id,
+            },
             "album.grant_group" => {
                 let a: AlbumGroupLevel = de(args)?;
                 Op::AlbumGrantGroup {
@@ -709,6 +831,7 @@ impl Op {
             let n = name.trim().chars().count();
             (n == 0 || n > MAX_PERSON_NAME).then(|| format!("a person's name must be 1 to {MAX_PERSON_NAME} characters"))
         };
+        let link = |link_id: &str| (!crate::ids::is_ulid(link_id)).then(|| format!("{link_id:?} is not a link id"));
         let faces = |faces: &[FaceRef]| {
             (faces.is_empty() || faces.len() > MAX_FACES)
                 .then(|| format!("{} faces; an operation names 1 to {MAX_FACES}", faces.len()))
@@ -719,6 +842,24 @@ impl Op {
             }
             Op::PersonMerge { person_id, into } => id(person_id).or_else(|| id(into)),
             Op::PersonDelete { person_id } | Op::PersonUnlink { person_id } => id(person_id),
+            Op::AlbumCollect { album_id, link_id, .. } | Op::AlbumCollectRemove { album_id, link_id } => {
+                id(album_id).or_else(|| link(link_id))
+            }
+            Op::AssetGuest {
+                album_id,
+                link_id,
+                guest_id,
+                name,
+                ..
+            } => id(album_id)
+                .or_else(|| link(link_id))
+                .or_else(|| (!valid_guest_id(guest_id)).then(|| format!("{guest_id:?} is not a guest id")))
+                .or_else(|| {
+                    (!valid_guest_name(name)).then(|| {
+                        format!("a guest's name must be 1 to {MAX_GUEST_NAME} characters, none of them a control character")
+                    })
+                }),
+            Op::AssetRelease { .. } => None,
             Op::PersonLink { person_id, member_id } => {
                 id(person_id).or_else(|| (!crate::ids::is_ulid(member_id)).then(|| format!("{member_id:?} is not a member id")))
             }
@@ -768,6 +909,10 @@ impl Op {
             Op::AlbumGrantGroup { .. } => "album.grant_group",
             Op::AlbumRevokeGroup { .. } => "album.revoke_group",
             Op::AlbumLeave { .. } => "album.leave",
+            Op::AlbumCollect { .. } => "album.collect",
+            Op::AlbumCollectRemove { .. } => "album.collect_remove",
+            Op::AssetGuest { .. } => "asset.guest",
+            Op::AssetRelease { .. } => "asset.release",
             Op::FieldSet { .. } => "field.set",
             Op::FieldClear { .. } => "field.clear",
             Op::AssetTrash { .. } => "asset.trash",
@@ -815,6 +960,28 @@ impl Op {
                 level,
             } => json!({"album_id": album_id, "group_id": group_id, "level": level}),
             Op::AlbumRevokeGroup { album_id, group_id } => json!({"album_id": album_id, "group_id": group_id}),
+            Op::AlbumCollect {
+                album_id,
+                link_id,
+                ends,
+                on,
+                review,
+                guests_see,
+            } => {
+                json!({"album_id": album_id, "link_id": link_id, "ends": ends, "on": on, "review": review, "guests_see": guests_see})
+            }
+            Op::AlbumCollectRemove { album_id, link_id } => json!({"album_id": album_id, "link_id": link_id}),
+            Op::AssetGuest {
+                asset_id,
+                album_id,
+                link_id,
+                guest_id,
+                name,
+                waiting,
+            } => {
+                json!({"asset_id": asset_id, "album_id": album_id, "link_id": link_id, "guest_id": guest_id, "name": name, "waiting": waiting})
+            }
+            Op::AssetRelease { asset_id } => json!({"asset_id": asset_id}),
             Op::FieldSet { asset, name, value } => json!({"asset": asset, "name": name, "value": value}),
             Op::FieldClear { asset, name } => json!({"asset": asset, "name": name}),
             Op::AssetTrash { assets } | Op::AssetRestore { assets } => json!({"assets": assets}),
@@ -847,12 +1014,15 @@ impl Op {
             Op::FieldSet { asset, .. } | Op::FieldClear { asset, .. } | Op::AssetPurge { asset, .. } => {
                 vec![asset.as_str()]
             }
+            Op::AssetGuest { asset_id, .. } | Op::AssetRelease { asset_id } => vec![asset_id.as_str()],
             Op::FaceAssign { faces, .. }
             | Op::FaceReject { faces, .. }
             | Op::FaceClear { faces, .. }
             | Op::FaceIgnore { faces, .. }
             | Op::FaceSkip { faces, .. } => faces.iter().map(|f| f.asset.as_str()).collect(),
-            Op::AlbumCreate { .. }
+            Op::AlbumCollect { .. }
+            | Op::AlbumCollectRemove { .. }
+            | Op::AlbumCreate { .. }
             | Op::AlbumRename { .. }
             | Op::AlbumDelete { .. }
             | Op::AlbumShare { .. }
@@ -1018,6 +1188,27 @@ mod tests {
                 member_id: "01JDXS00000000000000000001".into(),
             },
             Op::PersonUnlink { person_id: "P".into() },
+            Op::AlbumCollect {
+                album_id: "A".into(),
+                link_id: "01JDXT00000000000000000001".into(),
+                ends: None,
+                on: true,
+                review: true,
+                guests_see: false,
+            },
+            Op::AlbumCollectRemove {
+                album_id: "A".into(),
+                link_id: "01JDXT00000000000000000001".into(),
+            },
+            Op::AssetGuest {
+                asset_id: a().remove(0),
+                album_id: "A".into(),
+                link_id: "01JDXT00000000000000000001".into(),
+                guest_id: "0123456789abcdef0123456789abcdef".into(),
+                name: "Rose".into(),
+                waiting: true,
+            },
+            Op::AssetRelease { asset_id: a().remove(0) },
             Op::FaceAssign {
                 person_id: "P".into(),
                 faces: face(),
@@ -1523,6 +1714,108 @@ mod tests {
             member_id: "not-a-member".into(),
         };
         assert!(bad.malformed().is_some());
+    }
+
+    /// A collect link and what a guest adds through it, as they are on disk (family-and-friends).
+    #[test]
+    fn the_collect_operations_are_written_byte_for_byte_as_pinned() {
+        let link = "01JDXT00000000000000000001";
+        let record = |seq: u64, op: &Op, actor: &str| Record {
+            v: 1,
+            seq,
+            ts: Timestamp::parse("2026-12-14T10:00:00Z").unwrap(),
+            actor: actor.into(),
+            op_id: "01JDXM00000000000000000000".into(),
+            op: op.name().into(),
+            args: op.args(),
+        };
+        let user = "user:01JDXK3M8Q4T7W2N5R9B6C0FHZ";
+        let pinned = [
+            (
+                Op::AlbumCollect {
+                    album_id: "trip-2026".into(),
+                    link_id: link.into(),
+                    ends: Some(Timestamp::parse("2027-01-13T10:00:00Z").unwrap()),
+                    on: true,
+                    review: true,
+                    guests_see: false,
+                },
+                user.to_owned(),
+                r#"{"v":1,"seq":1,"ts":"2026-12-14T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"album.collect","args":{"album_id":"trip-2026","ends":"2027-01-13T10:00:00Z","guests_see":false,"link_id":"01JDXT00000000000000000001","on":true,"review":true}}"#,
+            ),
+            (
+                Op::AlbumCollect {
+                    album_id: "trip-2026".into(),
+                    link_id: link.into(),
+                    ends: None,
+                    on: false,
+                    review: false,
+                    guests_see: true,
+                },
+                user.to_owned(),
+                r#"{"v":1,"seq":2,"ts":"2026-12-14T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"album.collect","args":{"album_id":"trip-2026","ends":null,"guests_see":true,"link_id":"01JDXT00000000000000000001","on":false,"review":false}}"#,
+            ),
+            (
+                Op::AssetGuest {
+                    asset_id: "01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+                    album_id: "trip-2026".into(),
+                    link_id: link.into(),
+                    guest_id: "0123456789abcdef0123456789abcdef".into(),
+                    name: "Rose 玫瑰".into(),
+                    waiting: true,
+                },
+                link_actor(link),
+                r#"{"v":1,"seq":3,"ts":"2026-12-14T10:00:00Z","actor":"link:01JDXT00000000000000000001","op_id":"01JDXM00000000000000000000","op":"asset.guest","args":{"album_id":"trip-2026","asset_id":"01JDXK3M8Q4T7W2N5R9B6C0FHZ","guest_id":"0123456789abcdef0123456789abcdef","link_id":"01JDXT00000000000000000001","name":"Rose 玫瑰","waiting":true}}"#,
+            ),
+            (
+                Op::AssetRelease {
+                    asset_id: "01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+                },
+                user.to_owned(),
+                r#"{"v":1,"seq":4,"ts":"2026-12-14T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"asset.release","args":{"asset_id":"01JDXK3M8Q4T7W2N5R9B6C0FHZ"}}"#,
+            ),
+            (
+                Op::AlbumCollectRemove {
+                    album_id: "trip-2026".into(),
+                    link_id: link.into(),
+                },
+                user.to_owned(),
+                r#"{"v":1,"seq":5,"ts":"2026-12-14T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"album.collect_remove","args":{"album_id":"trip-2026","link_id":"01JDXT00000000000000000001"}}"#,
+            ),
+        ];
+        for (n, (op, actor, line)) in pinned.into_iter().enumerate() {
+            let r = record(n as u64 + 1, &op, &actor);
+            assert_eq!(String::from_utf8(r.to_line()).unwrap(), line);
+            assert_eq!(Record::parse(line.as_bytes()).unwrap().parsed_op().unwrap(), Some(op.clone()));
+            assert_eq!(op.malformed(), None);
+        }
+    }
+
+    #[test]
+    fn a_guests_name_id_and_link_are_checked_and_the_link_actor_reads_back() {
+        let guest = |guest_id: &str, name: &str, link_id: &str| Op::AssetGuest {
+            asset_id: "X".into(),
+            album_id: "A".into(),
+            link_id: link_id.into(),
+            guest_id: guest_id.into(),
+            name: name.into(),
+            waiting: false,
+        };
+        let id = "0123456789abcdef0123456789abcdef";
+        let link = "01JDXT00000000000000000001";
+        assert_eq!(guest(id, &"x".repeat(64), link).malformed(), None);
+        assert!(guest(id, &"x".repeat(65), link).malformed().is_some());
+        assert!(guest(id, "", link).malformed().is_some());
+        assert!(guest(id, "   ", link).malformed().is_some());
+        assert!(guest(id, "Rose\u{7}", link).malformed().is_some());
+        assert!(guest(&id.to_uppercase(), "Rose", link).malformed().is_some());
+        assert!(guest(&id[..31], "Rose", link).malformed().is_some());
+        assert!(guest(id, "Rose", "not-a-link").malformed().is_some());
+        assert!(Op::parse("album.collect", &json!({"album_id": "A", "link_id": link, "on": true})).is_err());
+        assert!(Op::parse("asset.release", &json!({"asset": "X"})).is_err());
+        assert_eq!(actor_link(&link_actor(link)), Some(link));
+        assert_eq!(actor_link("user:01JDXK3M8Q4T7W2N5R9B6C0FHZ"), None);
+        assert_eq!(actor_link("link:nope"), None);
     }
 
     #[test]
