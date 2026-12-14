@@ -113,7 +113,8 @@ fn the_addresses_of_the_page_and_the_route_table_are_the_same() {
         .iter()
         .map(|r| (r["method"].as_str().unwrap(), r["path"].as_str().unwrap()))
         .filter(|(_, path)| {
-            !["/api/", "/t/", "/o/", "/assets/", "/favicon.ico"]
+            // `/c/` is the guests' JSON routes, not the page's.
+            !["/api/", "/t/", "/o/", "/c/", "/assets/", "/favicon.ico"]
                 .iter()
                 .any(|p| path.starts_with(p))
         })
