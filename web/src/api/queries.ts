@@ -651,16 +651,6 @@ export function useRevokeDevice() {
   });
 }
 
-export function useAddAccount() {
-  const client = useQueryClient();
-  return useMutation({
-    gcTime: 0,
-    mutationFn: (body: { login: string; name: string; role: string; password: string }) =>
-      sendJson("POST", "/api/v1/accounts", body, oneAccount),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["accounts"] }),
-  });
-}
-
 export function useStartBackup() {
   const client = useQueryClient();
   return useMutation({

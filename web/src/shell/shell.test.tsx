@@ -427,8 +427,9 @@ describe("the old accounts settings address", () => {
   });
 
   it("shows the join page without a session and without the frame", async () => {
+    // With no token in the address the join page says the link does not work, without asking anything.
     open("/join", world({ session: { setup: false, no_login: false } }));
-    expect(await screen.findByRole("heading", { name: "Join" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "This link doesn't work" })).toBeTruthy();
     expect(screen.queryByText("login form")).toBeNull();
     expect(screen.queryByRole("navigation", { name: "Views" })).toBeNull();
   });
