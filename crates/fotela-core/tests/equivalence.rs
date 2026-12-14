@@ -80,9 +80,16 @@ const TAGS: [&str; 6] = ["Beach", "beach", "BEACH", "家", "trip ", "Zürich"];
 const ALBUMS: [&str; 3] = ["A1", "A2", "A3"];
 /// Account ids albums are shown to.
 const PEOPLE: [&str; 2] = ["01JDXP00000000000000000005", "01JDXP00000000000000000007"];
+const GROUPS: [&str; 2] = ["01JDXQ00000000000000000003", "01JDXQ00000000000000000004"];
 /// Few person ids and few boxes, so that decisions about one face by one or
 /// several people meet, and merges find both verdicts on a face.
 const PERSONS: [&str; 4] = ["anna", "bob", "cleo", "dan"];
+const MEMBERS: [&str; 2] = ["01JDXS00000000000000000001", "01JDXS00000000000000000002"];
+const LINKS: [&str; 3] = [
+    "01JDXT00000000000000000001",
+    "01JDXT00000000000000000002",
+    "01JDXT00000000000000000003",
+];
 const BOXES: [[u16; 4]; 3] = [[0, 0, 5000, 5000], [5000, 5000, 5000, 5000], [1200, 800, 950, 1300]];
 /// The two models this build knows and one it does not, which is kept all the same.
 const FACE_MODELS: [&str; 3] = ["sface", "edgeface", "arcface-r100"];
@@ -104,7 +111,7 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String], rated: &[String]
         .iter()
         .map(|asset| json!({"asset": asset, "box": BOXES[rng.below(BOXES.len())]}))
         .collect();
-    let (name, args) = match rng.below(36) {
+    let (name, args) = match rng.below(45) {
         0 | 1 => ("tag.add", json!({"assets": some, "tag": tag})),
         2 => ("tag.remove", json!({"assets": some, "tag": tag})),
         3 => ("favorite.set", json!({"assets": some, "value": rng.below(2) == 0})),
@@ -176,6 +183,40 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String], rated: &[String]
             "field.clear",
             json!({"asset": rng.pick(rated).cloned().unwrap_or(one), "name": "rating"}),
         ),
+        34 => (
+            "album.grant_group",
+            json!({"album_id": album, "group_id": GROUPS[rng.below(GROUPS.len())], "level": "reader"}),
+        ),
+        35 => (
+            "album.revoke_group",
+            json!({"album_id": album, "group_id": GROUPS[rng.below(GROUPS.len())]}),
+        ),
+        36 => (
+            "album.leave",
+            json!({"album_id": album, "account_id": PEOPLE[rng.below(PEOPLE.len())]}),
+        ),
+        37 => (
+            "person.link",
+            json!({"person_id": person, "member_id": MEMBERS[rng.below(MEMBERS.len())]}),
+        ),
+        38 => ("person.unlink", json!({"person_id": person})),
+        39 => (
+            "album.collect",
+            json!({"album_id": album, "link_id": LINKS[rng.below(LINKS.len())],
+                   "ends": ([None, Some("2027-01-13T10:00:00Z")][rng.below(2)]),
+                   "on": rng.below(3) != 0, "review": rng.below(2) == 0, "guests_see": rng.below(2) == 0}),
+        ),
+        40 => (
+            "album.collect_remove",
+            json!({"album_id": album, "link_id": LINKS[rng.below(LINKS.len())]}),
+        ),
+        41 => (
+            "asset.guest",
+            json!({"asset_id": one, "album_id": album, "link_id": LINKS[rng.below(LINKS.len())],
+                   "guest_id": (["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"][rng.below(2)]),
+                   "name": "Rose", "waiting": rng.below(3) != 0}),
+        ),
+        42 => ("asset.release", json!({"asset_id": one})),
         _ => ("asset.purge", json!({"asset": one})),
     };
     Some(Op::parse(name, &args).unwrap().unwrap())

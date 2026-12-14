@@ -1,8 +1,8 @@
 ---
 title: How serve writes the journal
 status: current
-last_reviewed: 2026-12-05
-applies_to: [crates/fotela-core/src/writer.rs, crates/fotela-core/src/ops.rs, crates/fotela/src/maintenance.rs]
+last_reviewed: 2026-12-14
+applies_to: [crates/fotela-core/src/writer.rs, crates/fotela/src/invitations.rs, crates/fotela-core/src/ops.rs, crates/fotela/src/maintenance.rs]
 ---
 
 # How serve writes the journal
@@ -11,20 +11,21 @@ applies_to: [crates/fotela-core/src/writer.rs, crates/fotela-core/src/ops.rs, cr
 
 OpenSpec change `serve-write-ops`. Everything a person decides (tags, albums, favourites, field edits, trash) has an operation in the journal, and the running server is the writer that records them. Before this change (2026-11-27) `serve` was read-only and only `fotela debug op` could reach these operations. §11 is untouched: only existing operations are recorded, and the record format is unchanged, byte for byte.
 
-`serve` writes twelve things only, each added by the user; another is the user's decision:
+`serve` writes thirteen things only, each added by the user; another is the user's decision:
 
 1. the journal, through the writer thread (`Writer`, which calls `Instance::submit_group`);
 2. thumbnails and face data under `derived/` (face data by the face worker, off the writer thread: [faces](faces.md));
 3. imports from configured watched folders (§26) and from uploads (§30), through the writer thread and the same import pipeline; the bodies of uploads are received into the library's staging folder until they are imported;
-4. the account document (§27), inside a `Writer::run` closure;
+4. the account document (§27), through `Instance::account_setup`, `account_create`, `account_change`, `account_remove`, `device_add` and `device_remove` inside a `Writer::run` closure;
 5. lock state under `.fotela-lock/` with its twins beside the index, and the filesystem probe's own files, removed before the open finishes (§29);
 6. with `--empty-trash` daily, and when an administrator asks with the password again (`POST /api/admin/trash/empty`, OpenSpec `admin-console` U2): trash 30 days old or more is purged through the writer thread, which removes originals, sidecars and thumbnails, and the run documents under `meta/<slug>/trash/` are written; never while a backup folder is set up and its newest backup is not complete (U6) (§33);
 7. only where a backup is set up: the backup folder, outside the data directory and through restic only (§34);
 8. only where a backup is set up: `backup.json` (§34);
 9. `watch.json` (§26.1), through `Instance::watch_add`, `watch_change` and `watch_remove` inside a `Writer::run` closure, from an administrator's routes under `/api/admin/watch` (OpenSpec `admin-console`, U1 (a)); the watcher then reads it again;
-10. a new library (§24): its `meta/<slug>/`, its `originals/<slug>/` with the staging folder unless it is external, and its index rows, through `Instance::create_library` or `create_external_library` inside a `Writer::run_mut` closure, from an administrator's `POST /api/admin/libraries` (U1 (b)); the same closure makes it known to the viewer, the upload desk and the library list (`App::add_library`);
+10. a new library (§24): its `meta/<slug>/`, its `originals/<slug>/` with the staging folder unless it is external, and its index rows, through `Instance::create_library` or `create_external_library` inside a `Writer::run_mut` closure, from an administrator's `POST /api/admin/libraries` (U1 (b)); the same closure makes it known to the viewer, the upload desk and the library list (`App::add_library`); and, since `family-and-friends`, the library of a person who joins with an invitation that says so, made by `Instance::join` in a `Writer::run_mut` closure that holds the job desk (§27.9 of [accounts](accounts.md));
 11. an external library's sidecars, index rows, `.importing` marker and the `tag.add`/`tag.remove` of "original missing" (§24.2), through the stepped scan, each step in a `Writer::run` closure of its own, from an administrator's `POST /api/admin/libraries/{slug}/scan` (U1 (c), §24.6); the folder itself is only read, off the writer thread;
-12. the `[serve]` table of `config.toml` (§28.9), written whole through `Instance::save_serve_settings` inside a `Writer::run` closure, from an administrator's `POST /api/admin/listen` with the password again (U1 (d)) once it is kept from the new address with `POST /api/admin/listen/confirm`; a change not kept writes nothing.
+12. the `[serve]` table of `config.toml` (§28.9), written whole through `Instance::save_serve_settings` inside a `Writer::run` closure, from an administrator's `POST /api/admin/listen` with the password again (U1 (d)) once it is kept from the new address with `POST /api/admin/listen/confirm`; a change not kept writes nothing;
+13. `meta/system/links.json` (the invitations and reset links, [accounts](accounts.md) §27.9), written whole through `Instance::invitation_create`, `invitation_withdraw`, `reset_create`, `reset_use`, `links_tidy` and `join` inside a `Writer::run` closure (for `join`, `Writer::run_mut`), from an administrator's `POST /api/v1/invitations`, `…/remove` and `POST /api/v1/accounts/{account_id}/reset`, from a person's `POST /api/join` and `POST /api/reset`, and from the hourly tidy; a join writes the library, then the invitation's `library_id`, then the account, then marks the invitation used, so a crash between steps heals.
 
 No handler touches the index or the journal itself.
 

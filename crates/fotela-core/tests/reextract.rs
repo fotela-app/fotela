@@ -561,7 +561,8 @@ fn reextract_from_version_4_adds_lens_and_exposure_and_changes_nothing_else() {
     }
     sb.open().rebuild_index().unwrap();
     let before = read_all(&sb);
-    let row = "\"RF35mm F1.8 MACRO IS STM\",35.0,35,4.0,\"1/500\",100,0.0]";
+    // The columns after these are not the reextract's.
+    let row = "\"RF35mm F1.8 MACRO IS STM\",35.0,35,4.0,\"1/500\",100,0.0,";
     assert!(!sb.open().dump().unwrap().contains(row));
 
     let dry = sb.open().reextract("family", false).unwrap();

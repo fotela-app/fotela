@@ -318,12 +318,12 @@ export async function setUpAdministrator(origin: string, login = "anna", name = 
 
 /** Adds a member who may read the given libraries; gives their account id. */
 export async function addMember(api: Client, login: string, name: string, libraries: string[]): Promise<string> {
-  const added = succeeded(await api.post("/api/accounts", { login, name, role: "member", password: PASSWORD }), `add ${login}`) as {
+  const added = succeeded(await api.post("/api/v1/accounts", { login, name, role: "member", password: PASSWORD }), `add ${login}`) as {
     account: { account_id: string };
   };
   const id = added.account.account_id;
   if (libraries.length > 0) {
-    succeeded(await api.post(`/api/accounts/${id}`, { grants: libraries.map((library) => ({ library, level: "reader" })) }), `grant ${login}`);
+    succeeded(await api.post(`/api/v1/accounts/${id}`, { grants: libraries.map((library) => ({ library, level: "reader" })) }), `grant ${login}`);
   }
   return id;
 }

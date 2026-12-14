@@ -1,7 +1,7 @@
 ---
 title: Uploads
 status: current
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-14
 applies_to: [crates/fotela/src/upload.rs, crates/fotela/src/interim.rs, crates/fotela-core/src/upload/]
 ---
 
@@ -119,3 +119,14 @@ A phone connecting to nginx over HTTPS is basically on HTTP/2, and no configurat
 - On Windows the free space is not checked (a write fails when the disk is full); on Windows and Linux this code runs only in CI, on every pull request.
 - The `507` for not enough free space has no test (the disk would have to be really filled); the one that hides the details in the answer when an import fails has no test.
 - The request body of "already there" is read and thrown away inside the handler, and does not take one of the 8 places (only the writer may use them, and each is limited by its `Content-Length`).
+
+### 30.11 A guest as the creator (2026-12, `family-and-friends`)
+
+A person who holds an album's collect link ([collect-links](collect-links.md)) uploads through the same code, mounted again under `/c/uploads` (`create_as_guest`, and `append` and the others with `Extension<Guest>`), into the library of the album's link. What differs:
+
+- **The creator is the guest.** The state's `owner` is `link:<link_id>:<guest_id>`, so an upload is reached only by the same guest of the same link: another guest of the link and another link's guest get 404, an account (an administrator too) gets 404 on the account routes and is no one on the guest's, and a guest is no one on the account's. The state also has a `guest` key (`link_id`, `guest_id`, `name`; [the on-disk format](../reference/on-disk-format.md) §5.4); the name comes in the header `Fotela-Guest-Name`, percent-encoded as `Fotela-Name` is. Never the token.
+- **Checked before any byte**: the file name's extension is one the importer knows (415), the whole length is stated (400), the link has room for it and the disk keeps its floor (403, 507), and the address has a place (429). The limits, with their `Tuning` names, are in [collect-links](collect-links.md). A guest has no `has` route and no early `duplicate`: the declared hash is not used to skip the body.
+- **Completing checks the link again** (`guest_link_refusal`): a link switched off, ended or removed while the file was being sent answers 403 with `link_off`, `link_ended` or `link_gone`, and the bytes are removed. The writer imports a guest's files apart from an account's (`import_sources` with the restore of the trash turned off), then records `asset.guest` (waiting when the link reviews) and, when it does not, `album.add`, both with the actor `link:<link_id>`, in one group. The state is removed only after those records.
+- **Trashed content is not restored for a guest.** Content the library has is not imported again; if it is in the trash, or waiting, or the link reviews, the outcome is `AlreadyThere` (`already_there`, 200) and nothing is recorded; otherwise it is `duplicate` and the album gets the file as the link's. The answer to a guest never carries `Fotela-Asset` or an asset id.
+- **After a crash**, the sweep at start finishes a guest's file that was imported but not recorded as the link's (`adopt_upload` calls the same recording, only for an asset made since the upload began). A file whose link has gone meanwhile waits, so it never becomes an ordinary photo. A Live Photo's two halves of one guest are one asset and are recorded once.
+- **The sweep** removes an unfinished guest upload once it has not moved for `guest_idle_ms` (15 minutes; an account's is kept 7 days). From then on it counts for nothing against the link or the disk floor and a `PATCH` to it answers 404, so it holds no room it does not use and cannot be resumed past the limits it was judged by when it began.

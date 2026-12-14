@@ -120,12 +120,12 @@ fn accounts(server: &Server) -> Accounts {
     let make = |login: &str, level: Option<&str>| -> (String, String) {
         let password = format!("{login}-password-1");
         let body = json!({ "login": login, "name": login, "role": "member", "password": password });
-        let created = server.post("/api/accounts", &body.to_string(), &with(&admin));
+        let created = server.post("/api/v1/accounts", &body.to_string(), &with(&admin));
         assert_eq!(created.status, 201, "{login}: {}", text(&created));
         let id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
         if let Some(level) = level {
             let grant = json!({ "grants": [{ "library": "family", "level": level }] });
-            let granted = server.post(&format!("/api/accounts/{id}"), &grant.to_string(), &with(&admin));
+            let granted = server.post(&format!("/api/v1/accounts/{id}"), &grant.to_string(), &with(&admin));
             assert_eq!(granted.status, 200, "{login}: {}", text(&granted));
         }
         (server.login(login, &password), id)
@@ -712,4 +712,412 @@ fn a_fotela_started_through_a_symbolic_link_finds_the_face_helper_beside_the_rea
     let status: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(status["model"], "sface", "{status}");
     assert!(status["version"].is_string(), "{status}");
+}
+
+// ---- A person in photos can be a family member (OpenSpec change `family-and-friends`) -----------
+
+/// An account of the given grant on `family` (none: no grant); its cookie and its id.
+fn account_with(server: &Server, admin: &str, login: &str, level: Option<&str>) -> (String, String) {
+    let password = format!("{login}-password-1");
+    let body = json!({ "login": login, "name": login, "role": "member", "password": password });
+    let created = server.post("/api/v1/accounts", &body.to_string(), &with(admin));
+    assert_eq!(created.status, 201, "{login}: {}", text(&created));
+    let id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
+    if let Some(level) = level {
+        let grant = json!({ "grants": [{ "library": "family", "level": level }] });
+        let granted = server.post(&format!("/api/v1/accounts/{id}"), &grant.to_string(), &with(admin));
+        assert_eq!(granted.status, 200, "{login}: {}", text(&granted));
+    }
+    (server.login(login, &password), id)
+}
+
+/// A member without an account, made by whoever holds `cookie`; its id.
+#[track_caller]
+fn new_member(server: &Server, cookie: &str, name: &str) -> String {
+    let reply = server.post("/api/v1/family/members", &json!({ "name": name }).to_string(), &with(cookie));
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    reply.json()["member"]["member_id"].as_str().unwrap().to_owned()
+}
+
+/// The member the account of `cookie` has, made by a fact with "me" when there is none.
+#[track_caller]
+fn own_member(server: &Server, cookie: &str) -> String {
+    let other = new_member(server, cookie, "Placeholder");
+    let body = json!({ "kind": "friend", "a": "me", "b": other });
+    let said = server.post("/api/v1/family/relations", &body.to_string(), &with(cookie));
+    assert_eq!(said.status, 200, "{}", text(&said));
+    let me = said.json()["me"].as_str().unwrap().to_owned();
+    let gone = server.post(&format!("/api/v1/family/members/{other}/remove"), "{}", &with(cookie));
+    assert_eq!(gone.status, 200, "{}", text(&gone));
+    me
+}
+
+fn op_in(server: &Server, cookie: &str, slug: &str, name: &str, args: Value) -> Reply {
+    server.post(&format!("/api/v1/libraries/{slug}/ops"), &op(name, args), &with(cookie))
+}
+
+#[track_caller]
+fn done_in(server: &Server, cookie: &str, slug: &str, name: &str, args: Value) {
+    let reply = op_in(server, cookie, slug, name, args);
+    assert_eq!(reply.status, 200, "{name}: {}", text(&reply));
+}
+
+/// The people of `slug` as `cookie` reads them, the one with `person_id`.
+#[track_caller]
+fn person_in(server: &Server, cookie: &str, slug: &str, person_id: &str) -> Option<Value> {
+    let people = get_ok(server, &format!("/api/v1/libraries/{slug}/people"), cookie);
+    people["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["person_id"] == person_id)
+        .cloned()
+}
+
+/// A served `family` with faces on and no helper, the four accounts of `accounts` and a second library, `pets`.
+fn kin() -> (Cli, Server, Accounts) {
+    let cli = world();
+    turned_on_without_a_helper(&cli);
+    let empty = tempfile::tempdir().unwrap();
+    let (server, _log) = Server::start_captured(&cli, &[], &[(DIR_ENV, empty.path().as_os_str())]);
+    std::mem::forget(empty);
+    let who = accounts(&server);
+    let made = server.post("/api/admin/libraries", r#"{"slug": "pets"}"#, &with(&who.admin));
+    assert_eq!(made.status, 201, "{}", text(&made));
+    (cli, server, who)
+}
+
+#[test]
+fn the_same_human_in_two_libraries_is_one_member_and_merging_deleting_and_rebuilding_keep_the_links() {
+    let (cli, server, who) = kin();
+    let member = new_member(&server, &who.admin, "Sunita");
+    let (here, there, other) = (
+        "01JKINPERSON000000000000A1",
+        "01JKINPERSON000000000000B1",
+        "01JKINPERSON000000000000A2",
+    );
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.create",
+        json!({"person_id": here, "name": "Sunita W"}),
+    );
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.create",
+        json!({"person_id": other, "name": "Someone"}),
+    );
+    done_in(
+        &server,
+        &who.admin,
+        "pets",
+        "person.create",
+        json!({"person_id": there, "name": "Sunita"}),
+    );
+    assert!(
+        person_in(&server, &who.owner, "family", here)
+            .unwrap()
+            .get("member")
+            .is_none()
+    );
+
+    // A reader sends a link: refused, and nothing is written.
+    let refused = op_in(
+        &server,
+        &who.reader,
+        "family",
+        "person.link",
+        json!({"person_id": here, "member_id": member}),
+    );
+    assert_eq!(refused.status, 403, "{}", text(&refused));
+    assert!(
+        person_in(&server, &who.owner, "family", here)
+            .unwrap()
+            .get("member")
+            .is_none()
+    );
+    // A member that does not exist is refused too.
+    let ghost = op_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.link",
+        json!({"person_id": here, "member_id": "01JDXK3M8Q4T7W2N5R9B6C0FHZ"}),
+    );
+    assert_eq!(
+        (ghost.status, text(&ghost).contains("no such member")),
+        (400, true),
+        "{}",
+        text(&ghost)
+    );
+
+    // The same human in both libraries.
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.link",
+        json!({"person_id": here, "member_id": member}),
+    );
+    done_in(
+        &server,
+        &who.admin,
+        "pets",
+        "person.link",
+        json!({"person_id": there, "member_id": member}),
+    );
+    let expected = json!({"member_id": member, "name": "Sunita", "has_account": false});
+    for (cookie, slug, person) in [(&who.reader, "family", here), (&who.admin, "pets", there)] {
+        assert_eq!(person_in(&server, cookie, slug, person).unwrap()["member"], expected);
+    }
+
+    // Merging a linked person into one without a link: the survivor has the link.
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.merge",
+        json!({"person_id": here, "into": other}),
+    );
+    assert!(person_in(&server, &who.owner, "family", here).is_none());
+    assert_eq!(person_in(&server, &who.owner, "family", other).unwrap()["member"], expected);
+    // Taking the link back, and linking again.
+    done_in(&server, &who.owner, "family", "person.unlink", json!({"person_id": other}));
+    assert!(
+        person_in(&server, &who.owner, "family", other)
+            .unwrap()
+            .get("member")
+            .is_none()
+    );
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.link",
+        json!({"person_id": other, "member_id": member}),
+    );
+
+    // Deleting a linked person leaves the member, and the other library's link.
+    done_in(&server, &who.owner, "family", "person.delete", json!({"person_id": other}));
+    assert!(person_in(&server, &who.owner, "family", other).is_none());
+    let family = get_ok(&server, "/api/v1/family", &who.admin);
+    assert!(
+        family["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["member_id"] == member.as_str())
+    );
+    assert_eq!(person_in(&server, &who.admin, "pets", there).unwrap()["member"], expected);
+
+    // The index is a cache: lost, it is made again from the journal with every link.
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.create",
+        json!({"person_id": here, "name": "Again"}),
+    );
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.link",
+        json!({"person_id": here, "member_id": member}),
+    );
+    drop(server);
+    cli.run(&["rebuild"]).ok();
+    let empty = tempfile::tempdir().unwrap();
+    let (server, _log) = Server::start_captured(&cli, &[], &[(DIR_ENV, empty.path().as_os_str())]);
+    let admin = server.login("anna", "anna-password-1");
+    assert_eq!(person_in(&server, &admin, "pets", there).unwrap()["member"], expected);
+    assert_eq!(person_in(&server, &admin, "family", here).unwrap()["member"], expected);
+    assert!(person_in(&server, &admin, "family", other).is_none());
+}
+
+#[test]
+fn a_person_whose_member_keeps_their_name_is_renamed_only_by_that_member_or_an_administrator() {
+    let (_cli, server, who) = kin();
+    let (wes, _) = account_with(&server, &who.admin, "wes", Some("writer"));
+    let mine = own_member(&server, &who.owner);
+    let person = "01JKINPERSON000000000000R1";
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.create",
+        json!({"person_id": person, "name": "Olga"}),
+    );
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.link",
+        json!({"person_id": person, "member_id": mine}),
+    );
+    let name = |cookie: &str| person_in(&server, cookie, "family", person).unwrap()["name"].clone();
+
+    // Not yet reserved: any writer renames.
+    done_in(
+        &server,
+        &wes,
+        "family",
+        "person.rename",
+        json!({"person_id": person, "name": "Olga O"}),
+    );
+    let reserved = server.post(
+        &format!("/api/v1/family/members/{mine}"),
+        &json!({"rename_self": true}).to_string(),
+        &with(&who.owner),
+    );
+    assert_eq!(reserved.status, 200, "{}", text(&reserved));
+
+    let refused = op_in(
+        &server,
+        &wes,
+        "family",
+        "person.rename",
+        json!({"person_id": person, "name": "Someone else"}),
+    );
+    assert_eq!(refused.status, 403, "{}", text(&refused));
+    assert_eq!(name(&wes), "Olga O");
+    // The same refusal inside a batch.
+    let batch = server.post(
+        "/api/v1/libraries/family/ops/batch",
+        &op("person.rename", json!({"person_id": person, "name": "Someone else"})),
+        &with(&wes),
+    );
+    assert_ne!(batch.status, 200, "{}", text(&batch));
+    assert_eq!(name(&wes), "Olga O");
+
+    // Still naming faces: accepted.
+    let asset = named(&server, &who.owner, "williams-2004.jpg");
+    let face = json!({"asset": asset, "box": [3000, 2500, 1500, 2500]});
+    done_in(
+        &server,
+        &wes,
+        "family",
+        "face.assign",
+        json!({"person_id": person, "faces": [face]}),
+    );
+
+    // Themselves and an administrator rename.
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.rename",
+        json!({"person_id": person, "name": "Olga Own"}),
+    );
+    assert_eq!(name(&wes), "Olga Own");
+    done_in(
+        &server,
+        &who.admin,
+        "family",
+        "person.rename",
+        json!({"person_id": person, "name": "Olga Admin"}),
+    );
+    assert_eq!(name(&wes), "Olga Admin");
+}
+
+#[test]
+fn a_members_picture_is_served_to_whoever_reads_the_member_and_the_photo_it_is_cut_from_is_not() {
+    let (_cli, server, who) = kin();
+    let (zed, zed_id) = account_with(&server, &who.admin, "zed", None);
+    let (stranger, _) = account_with(&server, &who.admin, "quin", None);
+    let member = new_member(&server, &who.admin, "Neil");
+    let asset = named(&server, &who.owner, "apollo11.jpg");
+    let boxed = [3000, 2500, 1500, 2500];
+    let libraries = get_ok(&server, "/api/v1/libraries", &who.admin);
+    let library_id = libraries["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["slug"] == "family")
+        .unwrap()["library_id"]
+        .clone();
+    let person = "01JKINPERSON000000000000P1";
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.create",
+        json!({"person_id": person, "name": "Neil"}),
+    );
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "person.link",
+        json!({"person_id": person, "member_id": member}),
+    );
+    let set = json!({"picture": {"library_id": library_id, "asset_id": asset, "box": boxed}});
+    let path = format!("/api/v1/members/{member}/picture");
+    let shown = server.post(
+        &format!("/api/v1/family/members/{member}"),
+        &set.to_string(),
+        &with(&who.admin),
+    );
+    assert_eq!(shown.status, 200, "{}", text(&shown));
+
+    // The face is not yet assigned to the person: no picture.
+    assert_eq!(server.request(&path, &with(&who.admin)).status, 404);
+    let face = json!({"asset": asset, "box": boxed});
+    done_in(
+        &server,
+        &who.owner,
+        "family",
+        "face.assign",
+        json!({"person_id": person, "faces": [face]}),
+    );
+
+    // zed is a friend of the member and has no grant on the library.
+    let mine = own_member(&server, &zed);
+    let fact = json!({"kind": "friend", "a": mine, "b": member});
+    let said = server.post("/api/v1/family/relations", &fact.to_string(), &with(&zed));
+    assert_eq!(said.status, 200, "{}", text(&said));
+    assert!(!zed_id.is_empty());
+
+    for cookie in [&zed, &who.admin, &who.reader] {
+        let picture = server.request(&path, &with(cookie));
+        assert_eq!(picture.status, 200, "{}", text(&picture));
+        assert_eq!(picture.header("content-type"), Some("image/jpeg"));
+        assert_eq!(picture.header("cache-control"), Some("private, no-store"));
+        assert!(picture.body.starts_with(&[0xFF, 0xD8]), "a JPEG");
+        let (w, h) = jpeg_size(&picture.body);
+        assert_eq!((w, h), (160, 160));
+    }
+    let big = server.request(&format!("{path}?size=320"), &with(&zed));
+    assert_eq!(jpeg_size(&big.body), (320, 320));
+    assert_eq!(server.request(&format!("{path}?size=50"), &with(&zed)).status, 400);
+
+    // Nothing else of the library comes with it: the photo and its face route answer 404.
+    for url in [
+        format!("/api/v1/assets/{asset}"),
+        format!("/t/{asset}/face?box=3000,2500,1500,2500&size=128"),
+    ] {
+        assert_eq!(server.request(&url, &with(&zed)).status, 404, "{url}");
+    }
+    assert_eq!(server.request("/api/v1/libraries/family/people", &with(&zed)).status, 404);
+
+    // Someone who may not read the member, and someone who is not logged in.
+    assert_eq!(server.request(&path, &with(&stranger)).status, 404);
+    assert_eq!(server.request(&path, &[]).status, 401);
+    // A member without a picture.
+    let none = new_member(&server, &who.admin, "Buzz");
+    assert_eq!(
+        server
+            .request(&format!("/api/v1/members/{none}/picture"), &with(&who.admin))
+            .status,
+        404
+    );
+
+    // Once the face is no longer the person's, or the person no longer the member's, there is no picture.
+    done_in(&server, &who.owner, "family", "person.unlink", json!({"person_id": person}));
+    for cookie in [&zed, &who.admin] {
+        assert_eq!(server.request(&path, &with(cookie)).status, 404);
+    }
 }

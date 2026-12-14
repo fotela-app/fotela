@@ -1,7 +1,7 @@
 ---
 title: The trash
 status: current
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-14
 applies_to: [crates/fotela-core/src/trash.rs, crates/fotela-protocol/src/trash.rs, crates/fotela/src/maintenance.rs]
 ---
 
@@ -48,6 +48,7 @@ A purge now really deletes thumbnails (`DerivedStore::remove_derived`, all kinds
 - The list of libraries gains `trashed` (a count). Putting in and restoring use the existing write API, which still does not accept `asset.purge`.
 - `GET /api/admin/trash`, administrators: what emptying would remove now, `{"older_than_s", "libraries": [{"slug", "assets", "bytes", "leftovers"}], "refused"?}`, `refused` being why nothing would be (§33.2). Read in one writer job that never stops the writer.
 - `POST /api/admin/trash/empty` `{"password"}`, administrators: one round of §33.2 now, of what has been in the trash 30 days or more (`trash_retention_s`), never a chosen asset and never sooner. The password is asked again and counts toward the login throttle (403 when wrong); without an account or under `--no-login` it is 403 "log in to empty the trash; without a login, stop the server and run `fotela trash empty --library <slug> --apply`". 409 while another job runs or a backup holds it back (with the reason); 202 `{}` once the job has begun. This and the daily round are the only purges `serve` makes.
+- A guest's file that waits for a writer and was left out is in this list, and in the count of `trashed`, only for writers of the library (`trash` and `trash_count` take `with_waiting`); a reader does not see it. Leaving a waiting file out is `asset.trash`; **restoring it makes it wait again** (`waiting` is not cleared by `asset.restore`), so it reaches the timeline and the album only when a writer lets it in ([collect-links](collect-links.md)).
 - The page gains two addresses, `/trash/{slug}` and `/trash/{slug}/{asset_id}`: a person who can write has "Move to trash" and "Undo" in the viewer, and "Restore" in the trash; a read-only person can see it and has no buttons. A video in the trash has only one frame and is not played.
 
 ### 33.5 Content that is added again
@@ -64,6 +65,8 @@ Before, content that the library already had always counted as "already there", 
 Restoring is one `asset.restore` after the index transaction of that batch, only for those that are really in the trash at that moment (otherwise it would stamp the changes feed for nothing). One that died before that is still in the trash, and a second time restores it.
 
 "Newly seen" in a watched folder: `watch_baseline` in the index records that a folder has been walked completely once; without that row nothing is restored (a rebuild clears it, and so does being killed halfway); once it is there, a unit is restored only if **all** the paths in it have never been seen, so an old file that only had its time changed, and a file that failed before and is retried, do not count. A watched folder with something in it that cannot be listed (an unreadable subfolder) never gets this row. In a folder with the delete switch, a file whose content is still in the trash is not deleted and is listed as skipped.
+
+A guest's upload (a collect link, [collect-links](collect-links.md)) is the exception to the first row of this table: it restores nothing, and content that is in the trash (or waiting, or arrives through a link that reviews) is answered `already_there` with nothing recorded, so a guest cannot take a file out of the trash or learn that it is there.
 
 `has` gains `trashed`: a client that asks before it uploads will not upload again what the person has just deleted.
 

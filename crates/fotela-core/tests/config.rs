@@ -12,6 +12,8 @@ fn settings(listen: &str, origins: &[&str], trust_proxy: &[&str]) -> ServeSettin
         listen: listen.parse().unwrap(),
         origins: origins.iter().map(|o| o.to_string()).collect(),
         trust_proxy: trust_proxy.iter().map(|p| p.parse().unwrap()).collect(),
+        share_listen: None,
+        share_origins: Vec::new(),
     }
 }
 
@@ -90,4 +92,61 @@ fn port_0_a_read_only_instance_and_a_file_that_cannot_be_read_are_refused_and_no
         }
     }
     assert_eq!(config(&sb), "[serve\n");
+}
+
+#[test]
+fn a_share_address_is_saved_beside_the_listening_one_and_removed_with_its_names_when_none() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let mut shared = settings("0.0.0.0:8470", &["http://nas.local:8470"], &[]);
+    shared.share_listen = Some("0.0.0.0:8471".parse().unwrap());
+    shared.share_origins = vec!["https://share.example".to_owned()];
+    inst.save_serve_settings(&shared).unwrap();
+    assert!(
+        config(&sb).ends_with(
+            "\n\n[serve]\nlisten = \"0.0.0.0:8470\"\norigins = [\"http://nas.local:8470\"]\nshare_listen = \"0.0.0.0:8471\"\nshare_origins = [\"https://share.example\"]\ntrust_proxy = []\n"
+        ),
+        "{}",
+        config(&sb)
+    );
+    drop(inst);
+    assert_eq!(sb.open_read_only().serve_settings().unwrap(), Some(shared.clone()));
+
+    shared.share_listen = None;
+    shared.share_origins = Vec::new();
+    sb.open().save_serve_settings(&shared).unwrap();
+    assert!(!config(&sb).contains("share_"), "{}", config(&sb));
+    assert_eq!(sb.open_read_only().serve_settings().unwrap(), Some(shared));
+}
+
+#[test]
+fn a_file_written_without_a_share_address_is_what_it_was_before_there_was_one() {
+    let sb = Sandbox::new();
+    sb.open().save_serve_settings(&settings("127.0.0.1:9001", &[], &[])).unwrap();
+    let text = config(&sb);
+    assert!(
+        text.ends_with("\n\n[serve]\nlisten = \"127.0.0.1:9001\"\norigins = []\ntrust_proxy = []\n"),
+        "{text}"
+    );
+    assert!(!text.contains("share"), "{text}");
+    // An older file reads as before, and saving it again changes nothing.
+    assert_eq!(
+        sb.open_read_only().serve_settings().unwrap(),
+        Some(settings("127.0.0.1:9001", &[], &[]))
+    );
+    sb.open().save_serve_settings(&settings("127.0.0.1:9001", &[], &[])).unwrap();
+    assert_eq!(config(&sb), text);
+}
+
+#[test]
+fn a_share_address_of_port_0_is_refused_like_the_listening_one_and_nothing_is_written() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let mut asked = settings("127.0.0.1:9001", &[], &[]);
+    asked.share_listen = Some("127.0.0.1:0".parse().unwrap());
+    match inst.save_serve_settings(&asked) {
+        Err(Error::Rejected(message)) => assert_eq!(message, fotela_core::PORT_ZERO),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(inst.serve_settings().unwrap(), None);
 }

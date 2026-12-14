@@ -16,14 +16,17 @@
 //! says what it needs; the guard decides who may use it (`auth.rs`).
 
 use crate::admin;
-use crate::auth::{self, Access, Auth, Body as BodyKind, Decision, Identity, Needs, Route, UploadOwner, Where};
+use crate::auth::{self, Access, Auth, Body as BodyKind, Decision, GuestCheck, Identity, Needs, Route, UploadOwner, Where};
 use crate::devices;
 use crate::embedded;
+use crate::family;
 use crate::interface;
 use crate::interim::{InterimListener, Peer};
+use crate::invitations;
 use crate::listening::{Listeners, Listening, Reach, ReachCell, Sources};
 use crate::login::{self, Login};
 use crate::range::{self, Range};
+use crate::sharing;
 use crate::upload;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
@@ -35,7 +38,8 @@ use axum::routing::{MethodRouter, delete, get, options, patch, post};
 use axum::{Extension, Json, RequestExt, Router};
 use fotela_core::upload::UploadId;
 use fotela_core::{Error, Instance, Shown, ThumbSize, Viewer, Writer, time_zone};
-use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, Op};
+use fotela_protocol::family::FamilyDoc;
+use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, LinksDoc, Op};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -102,6 +106,13 @@ impl Libraries {
     }
 }
 
+/// Which address a request came to: the server's own, or the share address that only guests use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Door {
+    Main,
+    Share,
+}
+
 /// What `serve` built at startup from the library list, `watch.json` or the
 /// address it listens on, and how each piece follows a change (OpenSpec
 /// `admin-console`, task 1.1; `docs/architecture/serve.md`):
@@ -150,6 +161,12 @@ pub(crate) struct App {
     pub(crate) started: crate::console::Started,
     /// The uploads being received now.
     pub(crate) receiving: upload::Receiving,
+    /// What the share address answers to and takes changes from, when there is one: the guest
+    /// routes are served there alone. Replaced whole when it changes (`listening::change`).
+    share: RwLock<Option<Arc<Reach>>>,
+    /// The guests' wrong links counted at the share address, so that a flood of them at one
+    /// address leaves the other answering.
+    share_throttle: crate::throttle::Throttle,
     /// What each route needs: the first halves of [`table`].
     routes: Vec<Route>,
     /// The identity of what the thumbnails and the feed are made of; read once at start, as it may run decoders.
@@ -158,8 +175,16 @@ pub(crate) struct App {
     pub(crate) trash_retention_s: u64,
     /// The faces found in the background, and the latest proposal of each library.
     pub(crate) faces: crate::faces::FaceDesk,
+    /// Whether a folder dialog is open on this computer: one at a time.
+    pub(crate) folder_dialog: crate::folder_dialog::Desk,
     /// The machine and the server's use of it, as last sampled.
     pub(crate) resources: crate::resources::Resources,
+    /// The invitations and reset links (`links.json`), as last written; replaced whole inside
+    /// the writer job that wrote it. Read through [`App::links`].
+    pub(crate) links: RwLock<Arc<LinksDoc>>,
+    /// The family (`family.json`), as last written; replaced whole inside the writer job that
+    /// wrote it. Read through [`App::family`].
+    pub(crate) family: RwLock<Arc<FamilyDoc>>,
 }
 
 impl App {
@@ -168,9 +193,83 @@ impl App {
         self.reach.now()
     }
 
+    /// What a request that came to `door` is judged by: the names and pages of that address.
+    fn reach_of(&self, door: Door) -> Arc<Reach> {
+        match (self.share(), door) {
+            (Some(share), Door::Share) => share,
+            _ => self.reach(),
+        }
+    }
+
+    /// What the share address answers to now, when there is one.
+    pub(crate) fn share(&self) -> Option<Arc<Reach>> {
+        self.share.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    pub(crate) fn put_share(&self, share: Option<Arc<Reach>>) {
+        *self.share.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = share;
+    }
+
+    /// Whether the guest routes are answered at the server's own address: when there is no share
+    /// address, and while a change that adds or takes one away waits to be kept (the guests' links
+    /// work wherever they come to).
+    fn guests_at_main(&self) -> bool {
+        match (self.share(), self.reach().pending.as_ref().and_then(|p| p.share.as_ref())) {
+            (None, _) => true,
+            (Some(_), Some(change)) => change.before.is_none() || change.after.is_none(),
+            (Some(_), None) => false,
+        }
+    }
+
+    /// Whether `request` is for a route this address does not have at present: a guest route at
+    /// the server's own address while the share address has them, or anything at a share address
+    /// that was taken away. It is answered as a path no route has.
+    fn hidden(&self, request: &Request) -> bool {
+        match request.extensions().get::<Door>().copied().unwrap_or(Door::Main) {
+            Door::Main => guest_path(request.uri().path()) && !self.guests_at_main(),
+            Door::Share => self.share().is_none(),
+        }
+    }
+
+    /// The throttle of the guests' wrong links at `door`.
+    pub(crate) fn guest_throttle(&self, door: Door) -> &crate::throttle::Throttle {
+        match (self.share().is_some(), door) {
+            (true, Door::Share) => &self.share_throttle,
+            _ => &self.login.throttle,
+        }
+    }
+
+    /// The origin a collect link's address is made from when the share address has one.
+    pub(crate) fn share_origin(&self) -> Option<String> {
+        self.share()
+            .and_then(|share| share.setting.origins.first().map(|o| o.text.clone()))
+    }
+
     /// The upload desk as it is now.
     pub(crate) fn uploads(&self) -> fotela_core::upload::Desk {
         self.uploads.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// The invitations and reset links as they are now.
+    pub(crate) fn links(&self) -> Arc<LinksDoc> {
+        // A holder that panicked leaves a whole document: it is replaced in one assignment.
+        self.links.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// The family as it is now.
+    pub(crate) fn family(&self) -> Arc<FamilyDoc> {
+        // A holder that panicked leaves a whole document: it is replaced in one assignment.
+        self.family.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// After `family.json` was written, inside the same writer job.
+    pub(crate) fn replace_family(&self, doc: FamilyDoc) {
+        *self.family.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(doc);
+    }
+
+    /// After `links.json` was written, inside the same writer job.
+    pub(crate) fn replace_links(&self, doc: LinksDoc) {
+        *self.links.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(doc);
     }
 
     /// Make a library the writer has just created known to everything that
@@ -255,6 +354,12 @@ pub(crate) mod code {
     pub(crate) const SKIPPED: &str = "skipped";
     /// 503 when this build has no backup program; waiting does not help.
     pub(crate) const NO_BACKUP_TOOL: &str = "no_backup_tool";
+    /// 403 to a guest whose collect link is switched off.
+    pub(crate) const LINK_OFF: &str = "link_off";
+    /// 403 to a guest whose collect link has ended.
+    pub(crate) const LINK_ENDED: &str = "link_ended";
+    /// 403 to a guest whose collect link was removed while a file was being sent (completing it).
+    pub(crate) const LINK_GONE: &str = "link_gone";
 
     /// The code a status gives when the place that refuses names none.
     pub(crate) fn of_status(status: StatusCode) -> &'static str {
@@ -687,6 +792,12 @@ fn parse_op(body: &[u8]) -> Result<(String, Op), String> {
         Ok(None) => Err(format!("unknown operation {name:?}")),
         Err(e) => Err(e.to_string()),
         Ok(Some(Op::AssetPurge { .. })) => Err("asset.purge is not accepted here; purge from the command line".into()),
+        Ok(Some(Op::AlbumLeave { .. })) => Err("album.leave is not accepted here; leave through the album's own route".into()),
+        Ok(Some(Op::AlbumCollect { .. } | Op::AlbumCollectRemove { .. } | Op::AssetGuest { .. } | Op::AssetRelease { .. })) => {
+            Err(format!(
+                "{name} is not accepted here; collect links and their waiting files have routes of their own"
+            ))
+        }
         Ok(Some(Op::FacesEnable { .. } | Op::FacesModel { .. })) => Err(format!(
             "{name} is not accepted here; an administrator turns faces on and chooses the model"
         )),
@@ -694,19 +805,78 @@ fn parse_op(body: &[u8]) -> Result<(String, Op), String> {
     }
 }
 
-/// An album can be shown only to an account that exists and is not disabled. Replay keeps any
-/// grant; this is the live path's check of its argument, not of who may send it.
+/// An album can be shown to a group only while the group exists.
+fn refuse_unknown_group(app: &App, op: &Op) -> Result<(), Failure> {
+    if let Op::AlbumGrantGroup { group_id, .. } | Op::AlbumRevokeGroup { group_id, .. } = op
+        && !app.auth.accounts().groups.iter().any(|g| g.group_id.as_str() == group_id)
+    {
+        return Err(Failure(StatusCode::BAD_REQUEST, "no such group".into()));
+    }
+    Ok(())
+}
+
+/// An album can be shown only to an account that exists and can be used (not disabled, ended or
+/// removed). Replay keeps any grant; this is the live path's check of its argument, not of who
+/// may send it.
 fn refuse_unknown_account(app: &App, op: &Op) -> Result<(), Failure> {
+    refuse_unknown_group(app, op)?;
     if let Op::AlbumGrant { account_id, .. } = op {
+        let now = auth::now();
         let known = app
             .auth
             .accounts()
             .accounts
             .iter()
-            .any(|a| a.account_id.as_str() == account_id && !a.disabled);
+            .any(|a| a.account_id.as_str() == account_id && fotela_core::accounts::usable(a, now));
         if !known {
             return Err(Failure(StatusCode::BAD_REQUEST, "no such account".into()));
         }
+    }
+    Ok(())
+}
+
+/// A person in photos can be linked only to a member that exists, and a member who keeps their
+/// name in photos their own is renamed only by themselves or an administrator. Replay keeps any
+/// link; this is the live path's check of its arguments, not of who may send the route.
+async fn refuse_member_arguments(app: &Arc<App>, identity: &Identity, slug: &str, op: &Op) -> Result<(), Failure> {
+    match op {
+        Op::PersonLink { member_id, .. } => {
+            let known = fotela_protocol::MemberId::parse(member_id)
+                .ok()
+                .is_some_and(|id| app.family().member(&id).is_some());
+            if !known {
+                return Err(Failure(StatusCode::BAD_REQUEST, "no such member".into()));
+            }
+        }
+        Op::PersonRename { person_id, .. } if !identity.is_administrator() => {
+            let (slug, person_id) = (slug.to_owned(), person_id.clone());
+            let linked = blocking(app, move |v| {
+                Ok(v.people(&slug)?
+                    .into_iter()
+                    .find(|p| p.person_id == person_id)
+                    .and_then(|p| p.member_id))
+            })
+            .await?;
+            let doc = app.family();
+            let member = linked
+                .and_then(|id| fotela_protocol::MemberId::parse(&id).ok())
+                .and_then(|id| doc.member(&id).cloned());
+            if let Some(member) = member
+                && member.rename.as_deref() == Some(fotela_protocol::family::RENAME_SELF)
+            {
+                let own = match identity {
+                    Identity::Account(a) => member.account_id.as_ref() == Some(&a.account_id),
+                    Identity::Open => true,
+                };
+                if !own {
+                    return Err(Failure(
+                        StatusCode::FORBIDDEN,
+                        "this person is a member who keeps their name; only they or an administrator rename them".into(),
+                    ));
+                }
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -719,6 +889,7 @@ async fn submit_op(
 ) -> Result<Response, Failure> {
     let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m.into()))?;
     refuse_unknown_account(&app, &op)?;
+    refuse_member_arguments(&app, &identity, &slug, &op).await?;
     let writer = app.writer.clone();
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.submit(&slug, op, Some(&op_id), &actor)).await;
@@ -739,6 +910,7 @@ async fn submit_batch(
 ) -> Result<Response, Failure> {
     let (op_id, op) = parse_op(&body).map_err(|m| Failure(StatusCode::BAD_REQUEST, m.into()))?;
     refuse_unknown_account(&app, &op)?;
+    refuse_member_arguments(&app, &identity, &slug, &op).await?;
     let writer = app.writer.clone();
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.run(move |inst| inst.submit_batch(&slug, op, &op_id, &actor))).await;
@@ -911,6 +1083,9 @@ async fn path_param(request: &mut Request, name: &str) -> Option<String> {
 /// method, a HEAD request counted as GET. `None` when no route matches or the
 /// route does not have the method.
 fn route_of<'a>(app: &'a App, request: &Request) -> Option<&'a Route> {
+    if app.hidden(request) {
+        return None;
+    }
     let method = if request.method() == Method::HEAD {
         "GET"
     } else {
@@ -933,9 +1108,21 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
     let Some(needs) = route_of(app, &request).map(|r| r.needs) else {
         return Ok(request);
     };
+    // On a guest route only the guest cookie counts: a session or a device token is not looked at.
+    // Everywhere else the guest cookie is not looked at.
+    let guest_route = matches!(needs, Needs::CollectLink | Needs::CollectUpload);
     let identity = match device {
+        _ if guest_route => None,
         Some(device) => Some(device),
         None => app.auth.identify(request.headers(), port),
+    };
+    let guest = match auth::guest_cookie(request.headers()) {
+        Some(cookie) if guest_route => {
+            let link = cookie.0.clone();
+            let row = blocking(app, move |v| v.collect_link(&link)).await?;
+            auth::guest_check(Some(cookie), row.as_ref(), auth::now())
+        }
+        _ => GuestCheck::NoGuest,
     };
 
     // Which library the request names matters only for a member: no one is
@@ -943,7 +1130,13 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
     let mut library: Option<LibraryId> = None;
     let mut upload: Option<UploadOwner> = None;
     let mut shown = false;
-    if let (Needs::Reader(Where::Upload) | Needs::Writer(Where::Upload), Some(_)) = (needs, &identity) {
+    let mut waiting = false;
+    let names_upload = match needs {
+        Needs::Reader(Where::Upload) | Needs::Writer(Where::Upload) => identity.is_some(),
+        Needs::CollectUpload => matches!(guest, GuestCheck::Guest(_)),
+        _ => false,
+    };
+    if names_upload {
         // Only its creator may touch an upload, so whoever asks is checked.
         let id = path_param(&mut request, "id").await.and_then(|id| UploadId::parse(&id));
         if let Some(id) = id {
@@ -959,7 +1152,7 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
                 upload = Some(UploadOwner(state.owner));
             }
         }
-    } else if let (Needs::Reader(at) | Needs::Shown(at) | Needs::Writer(at), Some(who)) = (needs, &identity)
+    } else if let (Needs::Reader(at) | Needs::Shown(at) | Needs::Writer(at) | Needs::Owner(at), Some(who)) = (needs, &identity)
         && !who.is_administrator()
     {
         library = match at {
@@ -967,7 +1160,12 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
                 .await
                 .and_then(|slug| app.auth.library(&slug).map(|l| l.library_id)),
             Where::Asset => match path_param(&mut request, "asset_id").await {
-                Some(asset_id) => blocking(app, move |v| v.library_of(&asset_id)).await?,
+                Some(asset_id) => blocking(app, move |v| v.library_and_waiting_of(&asset_id))
+                    .await?
+                    .map(|(lib, waits)| {
+                        waiting = waits;
+                        lib
+                    }),
                 None => None,
             },
             Where::Album => match path_param(&mut request, "album_id").await {
@@ -983,6 +1181,7 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
             && who.level(lib).is_none()
         {
             let account_id = account.account_id.to_string();
+            let groups = app.auth.groups_of(&account.account_id);
             let what = match at {
                 Where::Album => path_param(&mut request, "album_id").await.map(|id| (true, id)),
                 Where::Asset => path_param(&mut request, "asset_id").await.map(|id| (false, id)),
@@ -991,14 +1190,23 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
             if let Some((album, id)) = what {
                 shown = blocking(app, move |v| {
                     let what = if album { Shown::Album(&id) } else { Shown::Asset(&id) };
-                    v.is_shown(&account_id, what)
+                    v.is_shown_to(&account_id, &groups, what)
                 })
                 .await?;
             }
         }
     }
 
-    match auth::decide(needs, identity.as_ref(), library.as_ref(), upload.as_ref(), shown) {
+    let decision = auth::decide_all(
+        needs,
+        identity.as_ref(),
+        &guest,
+        library.as_ref(),
+        upload.as_ref(),
+        shown,
+        waiting,
+    );
+    match decision {
         decision @ (Decision::Allow | Decision::AllowShown) => {
             let access = if decision == Decision::AllowShown {
                 Access::Shown
@@ -1009,11 +1217,22 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
             if let Some(identity) = identity {
                 request.extensions_mut().insert(identity);
             }
+            if let GuestCheck::Guest(guest) = guest {
+                request.extensions_mut().insert(guest);
+            }
             Ok(request)
         }
         Decision::Unauthorized => Err(Failure(StatusCode::UNAUTHORIZED, "log in first".into())),
         Decision::NotFound => Err(Failure(StatusCode::NOT_FOUND, "not found".into())),
         Decision::Forbidden => Err(Failure(StatusCode::FORBIDDEN, "not allowed".into())),
+        Decision::LinkOff => Err(Failure(
+            StatusCode::FORBIDDEN,
+            Message::coded(code::LINK_OFF, "this link is switched off"),
+        )),
+        Decision::LinkEnded => Err(Failure(
+            StatusCode::FORBIDDEN,
+            Message::coded(code::LINK_ENDED, "this link has ended"),
+        )),
     }
 }
 
@@ -1044,11 +1263,14 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
     // is refused as any change from it is. The upload preflight is a route
     // for devices, so Apple's, which has no `Origin`, gets through.
     let changes = request.method() != Method::GET && request.method() != Method::HEAD;
-    let reach = app.reach();
     // The port the request came to, which names the session cookie: while a
     // listening change waits to be kept, the server listens on two.
     // Every connection has one; a request without it is not served.
     let port = request.extensions().get::<ConnectInfo<Peer>>().map(|c| c.0.local.port());
+    // The share address answers to its own names and takes changes from its own origin alone.
+    // Set by the router of the address it came to, never worked out from the request.
+    let door = request.extensions().get::<Door>().copied().unwrap_or(Door::Main);
+    let reach = app.reach_of(door);
     let admitted = match port {
         None => Err(Failure(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1099,7 +1321,10 @@ fn way_in(app: &Arc<App>, request: &Request, reach: &Reach, port: u16, changes: 
         )),
         auth::Carried::Token(token) => match app.auth.device(token) {
             None => Err(Failure(StatusCode::UNAUTHORIZED, "log in first".into())),
-            Some(device) => match changes.then(|| refuse_body(app, request)).flatten() {
+            Some(device) => match changes
+                .then(|| refuse_elsewhere(app, request).or_else(|| refuse_body(app, request)))
+                .flatten()
+            {
                 Some(refusal) => Err(refusal),
                 None => Ok(Some(device)),
             },
@@ -1110,17 +1335,29 @@ fn way_in(app: &Arc<App>, request: &Request, reach: &Reach, port: u16, changes: 
             let refusal = if for_devices && !headers.contains_key(header::ORIGIN) {
                 refuse_body(app, request)
             } else {
-                refuse_foreign_page(reach, headers).or_else(|| refuse_body(app, request))
+                refuse_foreign_page(reach, headers)
+                    .or_else(|| refuse_elsewhere(app, request))
+                    .or_else(|| refuse_body(app, request))
             };
             refusal.map_or(Ok(None), Err)
         }
     }
 }
 
+/// Why a change to a route for this computer ([`auth::From::ThisComputer`]) is refused, if it
+/// is: it is not from the computer the server runs on ([`auth::on_this_computer`]). A token is
+/// checked first and is then answered as its account's session would be.
+fn refuse_elsewhere(app: &Arc<App>, request: &Request) -> Option<Failure> {
+    let here_only = route_of(app, request).is_some_and(|r| r.from == auth::From::ThisComputer);
+    let peer = request.extensions().get::<ConnectInfo<Peer>>().map(|c| c.0.addr.ip());
+    let here = peer.is_some_and(|peer| auth::on_this_computer(peer, request.headers()));
+    (here_only && !here).then(|| Failure(StatusCode::FORBIDDEN, "only the computer fotela runs on can do this".into()))
+}
+
 /// Every route, what it needs, and what answers it. The router is built from
 /// this list and nothing else, so no route can be served without an entry.
 fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
-    use Needs::{Administrator, Nothing, Reader, Session, Shown, Writer};
+    use Needs::{Administrator, CollectLink, CollectUpload, Nothing, Owner, Reader, Session, Shown, Writer};
     use Where::{Album, Asset, Slug, Upload};
     let entry = |method, path, needs, handler| {
         (
@@ -1138,6 +1375,12 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
     let for_devices = |method, path, needs, handler| {
         let mut route = entry(method, path, needs, handler);
         route.0.from = auth::From::PageOrDevice;
+        route
+    };
+    // A route only this computer may call.
+    let here_only = |method, path, needs, handler| {
+        let mut route = entry(method, path, needs, handler);
+        route.0.from = auth::From::ThisComputer;
         route
     };
     let mut table: Vec<_> = PAGE_PATHS
@@ -1182,6 +1425,13 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Administrator,
             post(crate::faces::set),
         ),
+        entry("GET", "/api/admin/folders", Administrator, get(crate::folders::list)),
+        here_only(
+            "POST",
+            "/api/admin/folder-dialog",
+            Administrator,
+            post(crate::folder_dialog::choose),
+        ),
         entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
         entry("POST", "/api/admin/listen", Administrator, post(crate::listening::change)),
         entry(
@@ -1198,10 +1448,37 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             post(crate::maintenance::trash_empty),
         ),
         entry("POST", "/api/setup", Nothing, post(login::setup)),
-        entry("POST", "/api/account/password", Session, post(login::change_password)),
-        entry("GET", "/api/accounts", Administrator, get(admin::list)),
-        entry("POST", "/api/accounts", Administrator, post(admin::create)),
-        entry("POST", "/api/accounts/{account_id}", Administrator, post(admin::change)),
+        entry("POST", "/api/v1/account/password", Session, post(login::change_password)),
+        entry("POST", "/api/v1/account/name", Session, post(admin::own_name)),
+        entry("GET", "/api/v1/accounts", Administrator, get(admin::list)),
+        entry("POST", "/api/v1/accounts", Administrator, post(admin::create)),
+        entry("POST", "/api/v1/accounts/{account_id}", Administrator, post(admin::change)),
+        entry(
+            "POST",
+            "/api/v1/accounts/{account_id}/remove",
+            Administrator,
+            post(admin::remove),
+        ),
+        entry(
+            "POST",
+            "/api/v1/accounts/{account_id}/reset",
+            Administrator,
+            post(invitations::reset_create),
+        ),
+        entry("GET", "/api/v1/invitations", Administrator, get(invitations::list)),
+        entry("POST", "/api/v1/invitations", Administrator, post(invitations::create)),
+        entry("GET", "/api/v1/invitations/{link_id}", Administrator, get(invitations::read)),
+        entry(
+            "POST",
+            "/api/v1/invitations/{link_id}/remove",
+            Administrator,
+            post(invitations::withdraw),
+        ),
+        // The holder of a link has no session: the token in the body is the credential.
+        entry("POST", "/api/join/look", Nothing, post(invitations::join_look)),
+        entry("POST", "/api/join", Nothing, post(invitations::join)),
+        entry("POST", "/api/reset/look", Nothing, post(invitations::reset_look)),
+        entry("POST", "/api/reset", Nothing, post(invitations::reset)),
         entry("GET", "/api/v1", Nothing, get(supported)),
         entry("GET", "/api/v1/session", Nothing, get(interface::session)),
         entry("GET", "/api/v1/server", Administrator, get(crate::resources::server)),
@@ -1261,6 +1538,98 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         ),
         entry("GET", "/api/v1/assets/{asset_id}", Shown(Asset), get(interface::asset)),
         entry("GET", "/api/v1/shared", Session, get(interface::shared)),
+        entry("POST", "/api/v1/shared/seen", Session, post(sharing::seen)),
+        entry("GET", "/api/v1/groups", Session, get(sharing::groups)),
+        entry("POST", "/api/admin/groups", Administrator, post(sharing::group_create)),
+        entry(
+            "POST",
+            "/api/admin/groups/{group_id}",
+            Administrator,
+            post(sharing::group_change),
+        ),
+        entry(
+            "POST",
+            "/api/admin/groups/{group_id}/remove",
+            Administrator,
+            post(sharing::group_remove),
+        ),
+        entry("GET", "/api/v1/libraries/{slug}/access", Owner(Slug), get(sharing::access)),
+        entry("POST", "/api/v1/libraries/{slug}/access", Owner(Slug), post(sharing::share)),
+        entry(
+            "POST",
+            "/api/v1/libraries/{slug}/leave",
+            Reader(Slug),
+            post(sharing::leave_library),
+        ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/leave",
+            Shown(Album),
+            post(sharing::leave_album),
+        ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/collect",
+            Writer(Album),
+            post(crate::collect::make),
+        ),
+        entry(
+            "GET",
+            "/api/v1/albums/{album_id}/collect",
+            Writer(Album),
+            get(crate::collect::read),
+        ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/collect/{link_id}",
+            Writer(Album),
+            post(crate::collect::change),
+        ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/collect/{link_id}/remove",
+            Writer(Album),
+            post(crate::collect::remove),
+        ),
+        entry(
+            "GET",
+            "/api/v1/albums/{album_id}/waiting",
+            Writer(Album),
+            get(crate::collect::waiting),
+        ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/waiting/let-in",
+            Writer(Album),
+            post(crate::collect::let_in),
+        ),
+        entry(
+            "POST",
+            "/api/v1/albums/{album_id}/waiting/leave-out",
+            Writer(Album),
+            post(crate::collect::leave_out),
+        ),
+        entry("GET", "/api/v1/family", Session, get(family::read)),
+        entry("POST", "/api/v1/family/members", Session, post(family::member_create)),
+        entry(
+            "POST",
+            "/api/v1/family/members/{member_id}",
+            Session,
+            post(family::member_change),
+        ),
+        entry(
+            "POST",
+            "/api/v1/family/members/{member_id}/remove",
+            Session,
+            post(family::member_remove),
+        ),
+        entry("POST", "/api/v1/family/relations", Session, post(family::relation)),
+        entry(
+            "GET",
+            "/api/v1/members/{member_id}/picture",
+            Session,
+            get(crate::faces::picture),
+        ),
         entry("GET", "/api/v1/people", Session, get(interface::people)),
         entry("GET", "/api/v1/albums/{album_id}", Shown(Album), get(interface::album)),
         entry(
@@ -1312,6 +1681,36 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             route.0.body = BodyKind::Empty;
             route
         },
+        // A guest of a collect link: no session, no token; the cookie that `POST /c/guest` sets.
+        entry("POST", "/c/guest", Nothing, post(crate::guest::enter)),
+        {
+            let mut route = entry("OPTIONS", "/c/uploads", CollectLink, options(upload::preflight));
+            route.0.body = BodyKind::Empty;
+            route
+        },
+        {
+            let mut route = entry("POST", "/c/uploads", CollectLink, post(upload::create_as_guest));
+            route.0.body = BodyKind::File;
+            route
+        },
+        {
+            let mut route = entry("GET", "/c/uploads/{id}", CollectUpload, get(upload::offset));
+            route.0.body = BodyKind::Empty;
+            route
+        },
+        {
+            let mut route = entry("PATCH", "/c/uploads/{id}", CollectUpload, patch(upload::append));
+            route.0.body = BodyKind::File;
+            route
+        },
+        {
+            let mut route = entry("DELETE", "/c/uploads/{id}", CollectUpload, delete(upload::cancel));
+            route.0.body = BodyKind::Empty;
+            route
+        },
+        entry("GET", "/c/mine", CollectLink, get(crate::guest::mine)),
+        entry("GET", "/c/album", CollectLink, get(crate::guest::album)),
+        entry("GET", "/c/t/{asset_id}/{edge}", CollectLink, get(crate::guest::thumbnail)),
     ]);
     table
 }
@@ -1332,10 +1731,15 @@ pub(crate) struct Serving {
 impl Serving {
     /// Serve `listener`; to be called within the server's runtime.
     pub(crate) fn start(app: &Arc<App>, listener: tokio::net::TcpListener) -> Serving {
+        Serving::start_at(app, listener, Door::Main)
+    }
+
+    /// Serve `listener` as the address of `door`.
+    fn start_at(app: &Arc<App>, listener: tokio::net::TcpListener, door: Door) -> Serving {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         // Handlers that throttle by address read it from the connection, and
         // the upload handler sends its interim response through it.
-        let served = router(app.clone()).into_make_service_with_connect_info::<Peer>();
+        let served = router(app.clone(), door).into_make_service_with_connect_info::<Peer>();
         tokio::spawn(async move {
             let stopped = async {
                 let _ = stopped.await;
@@ -1352,15 +1756,42 @@ impl Serving {
     }
 }
 
-fn router(app: Arc<App>) -> Router {
+/// A request for a route this address does not have at present is answered as one no route has.
+async fn hide(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    match app.hidden(&request) {
+        true => no_route().await.into_response(),
+        false => next.run(request).await,
+    }
+}
+
+/// Serve the share address: the guest routes alone, until the listener is stopped.
+pub(crate) fn serve_share(app: &Arc<App>, listener: tokio::net::TcpListener) -> Serving {
+    Serving::start_at(app, listener, Door::Share)
+}
+
+/// The path of a guest route: the guests' door has these and no other. Every entry of the table
+/// that needs a collect link or a guest's upload is under it, and nothing else is.
+pub(crate) fn guest_path(path: &str) -> bool {
+    path == "/c" || path.starts_with("/c/")
+}
+
+/// The router of `door`: the share address has the guest routes alone; the server's own address
+/// has every route, those for guests answered only while there is no share address
+/// ([`App::hidden`]), as it can come and go while the server runs.
+fn router(app: Arc<App>, door: Door) -> Router {
     table()
         .into_iter()
+        .filter(|(route, _)| door == Door::Main || guest_path(route.path))
         // Two entries for one path with different methods become one route.
         .fold(Router::new(), |router, (route, handler)| router.route(route.path, handler))
         // Before the guard, so that it sees these too; they answer as every other error does.
         .fallback(no_route)
         .method_not_allowed_fallback(no_method)
+        // Inside the guard: what is hidden is judged as a path no route has, after the `Host` check.
+        .layer(middleware::from_fn_with_state(app.clone(), hide))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
+        // Outside the guard, so that the guard and every handler know which address this is.
+        .layer(Extension(door))
         .with_state(app)
 }
 
@@ -1370,10 +1801,17 @@ pub struct Options {
     pub listening: Listening,
     /// Where each part of it came from.
     pub from: Sources,
+    /// The share address (`--share-listen`), checked, when there is one: the guest routes are
+    /// served there alone and nowhere else.
+    pub share: Option<(Listening, Sources)>,
     /// A request without a session is the administrator.
     pub no_login: bool,
     /// The account document as read at start.
     pub accounts: AccountsDoc,
+    /// The invitations and reset links (`links.json`) as read at start.
+    pub links: LinksDoc,
+    /// The family (`family.json`) as read at start.
+    pub family: FamilyDoc,
     /// Empty what has been in the trash long enough, every day.
     /// What restic is, for a person; `None` when this build came without one.
     pub backup_tool: Option<String>,
@@ -1390,6 +1828,8 @@ pub struct Announcement {
     pub listen: String,
     /// The named origins' texts.
     pub origins: Vec<String>,
+    /// The share address actually bound and the origins it is reached by, when there is one.
+    pub share: Option<(String, Vec<String>)>,
 }
 
 /// Serve `instance` (opened with `Instance::open`) on `options.listen` until
@@ -1399,8 +1839,11 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     let Options {
         listening,
         from,
+        share,
         no_login,
         accounts,
+        links,
+        family,
         empty_trash,
         backup_tool,
         backup_tool_dir,
@@ -1415,6 +1858,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         instance.tuning().trash_retention_s,
     );
     let login = Login::new(instance.tuning()).map_err(std::io::Error::other)?;
+    let receiving = upload::Receiving::new(instance.tuning());
+    let share_throttle = crate::throttle::Throttle::new(crate::throttle::Limits::from(instance.tuning()));
     let viewer = Viewer::beside(&instance).map_err(std::io::Error::other)?;
     let uploads = instance.upload_desk();
     let lease = instance.lease();
@@ -1454,10 +1899,25 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         let listener = tokio::net::TcpListener::bind(listening.listen).await?;
         let bound = listener.local_addr()?;
         let reach = ReachCell::new(Reach::new(listening, bound, from));
+        let share_bound = match share {
+            Some((setting, from)) => {
+                let listener = tokio::net::TcpListener::bind(setting.listen).await?;
+                let at = listener.local_addr()?;
+                Some((listener, Reach::new(setting, at, from)))
+            }
+            None => None,
+        };
         let announcement = Announcement {
             url: crate::listening::local_url(bound),
             listen: bound.to_string(),
             origins: reach.now().setting.origin_texts(),
+            share: share_bound
+                .as_ref()
+                .map(|(_, r)| (r.setting.listen.to_string(), r.setting.origin_texts())),
+        };
+        let (share_listener, share) = match share_bound {
+            Some((listener, reach)) => (Some(listener), Some(Arc::new(reach))),
+            None => (None, None),
         };
         let started = crate::console::Started {
             data_dir,
@@ -1481,14 +1941,20 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             backup,
             jobs,
             started,
-            receiving: upload::Receiving::new(),
+            receiving,
+            share: RwLock::new(share),
+            share_throttle,
             routes: routes(),
             feed_view: fotela_core::feed_view(),
             trash_retention_s: trash_timing.2,
             faces: crate::faces::FaceDesk::new(),
+            folder_dialog: Default::default(),
             resources,
+            links: RwLock::new(Arc::new(links)),
+            family: RwLock::new(Arc::new(family)),
         });
         upload::sweep_every(app.writer.clone(), sweep_every_ms);
+        invitations::tidy_every(app.clone(), sweep_every_ms);
         crate::resources::sample_every(app.clone());
         if empty_trash {
             crate::maintenance::empty_trash_every(app.clone(), trash_timing.0, trash_timing.1);
@@ -1497,6 +1963,9 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             watch_lease(lease, app.writer.clone(), app.backup.clone());
         }
         app.listeners.begin(Serving::start(&app, listener)).await;
+        if let Some(listener) = share_listener {
+            app.listeners.begin_share(serve_share(&app, listener)).await;
+        }
         ready(&announcement);
         // After the server answers: the helper's check takes about a second.
         crate::faces::start(app.clone());
@@ -1631,6 +2100,9 @@ pub(crate) mod tests {
             code::HASH_MISMATCH,
             code::SKIPPED,
             code::NO_BACKUP_TOOL,
+            code::LINK_OFF,
+            code::LINK_ENDED,
+            code::LINK_GONE,
         ];
         let statuses = [400, 401, 403, 404, 405, 409, 410, 411, 413, 415, 429, 500, 503, 507];
         let of_status = statuses.map(|s| code::of_status(StatusCode::from_u16(s).unwrap()));
@@ -1719,6 +2191,11 @@ pub(crate) mod tests {
             disabled: false,
             created: Timestamp::from_unix_seconds(0),
             grants,
+            ends: None,
+            invitation: None,
+            left: Vec::new(),
+            removed: false,
+            seen_shared: None,
             extra: BTreeMap::new(),
         }
     }
@@ -1772,6 +2249,7 @@ pub(crate) mod tests {
                         .map(|(slug, level)| Grant {
                             library_id: ids[slug].clone(),
                             level,
+                            since: None,
                             extra: BTreeMap::new(),
                         })
                         .collect();
@@ -1833,12 +2311,17 @@ pub(crate) mod tests {
                     empty_trash: false,
                     recovery: Vec::new(),
                 },
-                receiving: upload::Receiving::new(),
+                receiving: upload::Receiving::new(&quick_env().tuning),
+                share: RwLock::new(None),
+                share_throttle: crate::throttle::Throttle::new(crate::throttle::Limits::from(&quick_env().tuning)),
                 routes: routes(),
                 feed_view: String::from("test"),
                 trash_retention_s: 30 * 86_400,
                 faces: crate::faces::FaceDesk::new(),
+                folder_dialog: Default::default(),
                 resources: crate::resources::Resources::new(data.to_path_buf()),
+                links: RwLock::new(Arc::new(LinksDoc::empty())),
+                family: RwLock::new(Arc::new(FamilyDoc::empty())),
             });
             runtime.block_on(async { app.listeners.begin(Serving::start(&app, listener)).await });
             Library {
@@ -1951,6 +2434,7 @@ pub(crate) mod tests {
                 .replace("{edge}", "256")
                 .replace("{slug}", "family")
                 .replace("{account_id}", AccountId::from_u128(2).as_str())
+                .replace("{member_id}", "01JDXK3M8Q4T7W2N5R9B6C0FHZ")
                 .replace("{device_id}", "x")
                 .replace("{id}", &"0".repeat(32))
                 .replace("{section}", "account")
@@ -2043,6 +2527,7 @@ pub(crate) mod tests {
         account.grants.push(Grant {
             library_id: pets.library_id.clone(),
             level: Level::Writer,
+            since: None,
             extra: BTreeMap::new(),
         });
         lib.app.auth.replace(doc);
@@ -2470,7 +2955,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 92 * 4 + 92 * 3);
+        assert_eq!(cases, 136 * 4 + 136 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -2526,8 +3011,11 @@ pub(crate) mod tests {
         let mut for_devices = 0;
         for route in &lib.app.routes {
             let device_route = route.from == auth::From::PageOrDevice;
-            if !device_route {
-                assert_eq!(route.from, auth::From::Page, "{} {}", route.method, route.path);
+            if !device_route && route.from != auth::From::Page {
+                assert_eq!(
+                    (route.from, route.path),
+                    (auth::From::ThisComputer, "/api/admin/folder-dialog")
+                );
             }
             if route.method == "GET" {
                 continue;
@@ -2556,7 +3044,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (26, 2));
+        assert_eq!((changes, for_devices), (57, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -2684,6 +3172,34 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 92);
+        assert_eq!(listed.len(), 136);
+    }
+
+    #[test]
+    fn the_guest_doors_list_is_the_tables_guest_routes_and_nothing_else() {
+        let guest_needs = |r: &Route| matches!(r.needs, Needs::CollectLink | Needs::CollectUpload);
+        let door: BTreeSet<(&str, &str)> = routes()
+            .iter()
+            .filter(|r| guest_path(r.path))
+            .map(|r| (r.method, r.path))
+            .collect();
+        let guests: BTreeSet<(&str, &str)> = routes()
+            .iter()
+            .filter(|r| guest_needs(r) || (r.method == "POST" && r.path == "/c/guest"))
+            .map(|r| (r.method, r.path))
+            .collect();
+        assert!(!door.is_empty());
+        assert_eq!(door, guests, "a route is at the guests' door only if it is a guest route");
+        // No route that needs an account, a session or a device is under /c.
+        for route in routes().iter().filter(|r| guest_path(r.path)) {
+            assert!(
+                guest_needs(route) || matches!(route.needs, Needs::Nothing),
+                "{} {} needs {:?}",
+                route.method,
+                route.path,
+                route.needs
+            );
+        }
+        assert!(!guest_path("/cx") && !guest_path("/api/v1/c/guest") && guest_path("/c") && guest_path("/c/guest"));
     }
 }

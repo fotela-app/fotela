@@ -19,6 +19,7 @@ const held = (over: Partial<ManagedAccount> = {}): ManagedAccount => ({
   role: "member",
   created: "2026-01-01T00:00:00Z",
   disabled: false,
+  removed: false,
   grants: [],
   ...over,
 });
@@ -98,7 +99,7 @@ function open(opts: { accounts?: ManagedAccount[]; listStatus?: number; refuse?:
       }
       if (url === "/api/v1/session") return json({ setup: false, no_login: false, account: me });
       if (url === "/api/v1/libraries") return json({ libraries: [lib("family"), lib("trips")] });
-      if (url === "/api/accounts") return opts.listStatus ? json({ error: "no" }, opts.listStatus) : json({ accounts });
+      if (url === "/api/v1/accounts") return opts.listStatus ? json({ error: "no" }, opts.listStatus) : json({ accounts });
       return json({ error: "unknown" }, 404);
     }),
   );
@@ -147,7 +148,7 @@ describe("the accounts screen", () => {
     fireEvent.change(within(dialog).getByLabelText("Password"), { target: { value: "long enough" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Add account" }));
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]).toEqual({ url: "/api/accounts", method: "POST", body: { login: "carl", name: "Carl", role: "member", password: "long enough" } });
+    expect(sent[0]).toEqual({ url: "/api/v1/accounts", method: "POST", body: { login: "carl", name: "Carl", role: "member", password: "long enough" } });
     expect((await screen.findByRole("status")).textContent).toBe("Added Bob. They see no library until you grant one.");
   });
 
@@ -158,7 +159,7 @@ describe("the accounts screen", () => {
     fireEvent.change(within(dialog).getByLabelText("Name family"), { target: { value: "reader" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]).toEqual({ url: "/api/accounts/A4", method: "POST", body: { grants: [{ library: "family", level: "reader" }] } });
+    expect(sent[0]).toEqual({ url: "/api/v1/accounts/A4", method: "POST", body: { grants: [{ library: "family", level: "reader" }] } });
   });
 
   it("closes the edit dialog without a request when nothing differs", async () => {

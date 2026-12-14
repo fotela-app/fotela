@@ -97,6 +97,21 @@ pub struct Tuning {
     /// A complete upload changed less than this long ago is left to the
     /// request that completed it, except by the sweep at start.
     pub upload_recent_ms: u64,
+    /// A collect link takes at most this many files ...
+    pub guest_files_per_link: u64,
+    /// ... and this many bytes.
+    pub guest_bytes_per_link: u64,
+    /// A guest's file is refused when it would leave less than this much free
+    /// on the disk, or the percentage below of its size, whichever is more.
+    pub guest_floor_bytes: u64,
+    pub guest_floor_percent: u64,
+    /// At most this many of one link's uploads arrive at once (read by the server).
+    pub guest_uploads_at_once: u64,
+    /// At most this many files an hour from one guest (read by the server).
+    pub guest_files_per_hour: u64,
+    /// A guest's staged upload that has gone this long without a byte is over: it counts for
+    /// nothing, cannot be taken up again, and the next sweep removes it.
+    pub guest_idle_ms: u64,
     /// `serve --empty-trash` waits this long after start before its first emptying.
     pub trash_empty_first_ms: u64,
     /// ... and empties the trash this often after that.
@@ -136,6 +151,13 @@ impl Default for Tuning {
             upload_abandon_ms: 7 * 24 * 3600 * 1000,
             upload_sweep_every_ms: 3600 * 1000,
             upload_recent_ms: 60_000,
+            guest_files_per_link: 500,
+            guest_bytes_per_link: 20 * 1000 * 1000 * 1000,
+            guest_floor_bytes: 10 * 1000 * 1000 * 1000,
+            guest_floor_percent: 5,
+            guest_uploads_at_once: 4,
+            guest_files_per_hour: 120,
+            guest_idle_ms: 15 * 60 * 1000,
             trash_empty_first_ms: 60_000,
             trash_empty_every_ms: 24 * 3600 * 1000,
             trash_retention_s: 30 * 24 * 3600,

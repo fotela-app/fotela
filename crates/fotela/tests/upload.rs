@@ -292,7 +292,7 @@ fn administrator(server: &Server) -> String {
 /// Create an account with grants as the administrator does; returns its token.
 fn member(server: &Server, anna: &str, login: &str, grants: Value) -> String {
     let body = json!({ "login": login, "name": login, "role": "member", "password": password(login) });
-    let created = server.post("/api/accounts", &body.to_string(), &[("Cookie", anna)]);
+    let created = server.post("/api/v1/accounts", &body.to_string(), &[("Cookie", anna)]);
     assert_eq!(
         created.status,
         201,
@@ -301,7 +301,7 @@ fn member(server: &Server, anna: &str, login: &str, grants: Value) -> String {
     );
     let id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
     let granted = server.post(
-        &format!("/api/accounts/{id}"),
+        &format!("/api/v1/accounts/{id}"),
         &json!({ "grants": grants }).to_string(),
         &[("Cookie", anna)],
     );

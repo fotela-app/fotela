@@ -2,6 +2,7 @@
 import {
   focusManager,
   type InfiniteData,
+  keepPreviousData,
   QueryClient,
   useInfiniteQuery,
   useMutation,
@@ -21,6 +22,8 @@ import {
   jobs,
   moved,
   serverState,
+  folderChosen,
+  folderListing,
   trashPlan,
   watchSetting,
   watchState,
@@ -324,7 +327,7 @@ export function useAccounts({ enabled = true }: Options = {}) {
   return useQuery({
     queryKey: ["accounts"],
     enabled,
-    queryFn: () => getJson("/api/accounts", managedAccounts),
+    queryFn: () => getJson("/api/v1/accounts", managedAccounts),
     select: (answer) => answer.accounts,
   });
 }
@@ -421,6 +424,46 @@ export function useServerState({ enabled = true, every }: Options & { every?: nu
     enabled,
     refetchInterval: every ?? false,
     queryFn: () => getJson("/api/admin/server", serverState),
+  });
+}
+
+/**
+ * Whether this page may open the system's folder dialog: it is open on the computer the server runs on, and that
+ * computer has one. It does not change while the page is open, so the server's state already read is enough.
+ */
+export function useFolderDialogHere(): boolean {
+  const here = useQuery({
+    queryKey: ["admin", "server"],
+    staleTime: Infinity,
+    queryFn: () => getJson("/api/admin/server", serverState),
+    select: (state) => state.folder_dialog,
+  });
+  return here.data === true && LOOPBACK.test(location.hostname);
+}
+
+// The server checks the request's `Origin`; a proxy on the server's computer may still give the GET a loopback `Host`.
+const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+
+/** The subfolders of `path` on the server (or of where it starts, without one), for the folder browser. */
+export function useFolders(path: string | undefined) {
+  return useQuery({
+    queryKey: ["admin", "folders", path ?? ""],
+    gcTime: 0,
+    placeholderData: keepPreviousData,
+    queryFn: () =>
+      getJson(path === undefined ? "/api/admin/folders" : `/api/admin/folders?path=${encodeURIComponent(path)}`, folderListing),
+  });
+}
+
+/**
+ * Opens the system's folder dialog on the computer the server runs on; the answer is the folder chosen, or null.
+ * Aborting the request closes the dialog.
+ */
+export function useFolderDialog() {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: ({ signal, ...asked }: { prompt: string; start?: string; signal: AbortSignal }) =>
+      sendJson("POST", "/api/admin/folder-dialog", asked, folderChosen, signal),
   });
 }
 
@@ -541,7 +584,7 @@ export function useChangePassword() {
   return useMutation({
     gcTime: 0,
     mutationFn: (body: { current: string; new: string }) =>
-      sendJson("POST", "/api/account/password", body, null),
+      sendJson("POST", "/api/v1/account/password", body, null),
     onSuccess: () => client.invalidateQueries({ queryKey: ["devices"] }),
   });
 }
@@ -559,7 +602,7 @@ export function useAddAccount() {
   return useMutation({
     gcTime: 0,
     mutationFn: (body: { login: string; name: string; role: string; password: string }) =>
-      sendJson("POST", "/api/accounts", body, oneAccount),
+      sendJson("POST", "/api/v1/accounts", body, oneAccount),
     onSuccess: () => client.invalidateQueries({ queryKey: ["accounts"] }),
   });
 }
@@ -678,7 +721,7 @@ export function useChangeAccount() {
   return useMutation({
     gcTime: 0,
     mutationFn: ({ id, ...fields }: { id: string } & AccountChange) =>
-      sendJson("POST", `/api/accounts/${enc(id)}`, fields, oneAccount),
+      sendJson("POST", `/api/v1/accounts/${enc(id)}`, fields, oneAccount),
     onSuccess: () => client.invalidateQueries({ queryKey: ["accounts"] }),
   });
 }

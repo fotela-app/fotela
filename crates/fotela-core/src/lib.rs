@@ -19,9 +19,11 @@ mod dirlock;
 mod env;
 pub mod faces;
 pub mod failpoint;
+pub mod family;
 mod import;
 mod instance;
 mod lease;
+pub mod links;
 mod merge;
 mod ops;
 mod pair;
@@ -29,6 +31,7 @@ mod rebuild;
 mod reextract;
 mod repair;
 mod scan;
+pub mod sharing;
 pub mod takeout;
 pub mod time_zone;
 pub mod trash;
@@ -42,6 +45,7 @@ pub use changes::{AlbumEntry, ChangeEntry, Changes, ChangesPage, feed_view};
 pub use config::{PORT_ZERO, ServeSettings, set_serve_aside};
 pub use detail::{AlbumFile, AssetDetail};
 pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};
+pub use fotela_index::{CollectRow, GuestAsset};
 pub use fotela_store::BlobRead;
 pub use fotela_store::{FsChecks, FsFamily, FsKind};
 pub use import::{FileOutcome, ImportReport, Skipped, UnitFile};
@@ -57,7 +61,7 @@ pub use scan::{ORIGINAL_MISSING, ScanOptions, ScanReport, ScanRun};
 pub use verify::{Issue, VerifyOptions, VerifyReport};
 pub use view::{
     AlbumSummary, CacheBytes, Collection, HashReport, IndexReader, LibraryCounts, LibrarySummary, MAX_PAGE, Original, Shown,
-    TagSummary, Thumb, ThumbSize, TimelineItem, TimelinePage, Viewer, heif_decoder, raw_helper, video_decoder,
+    ShownAlbum, TagSummary, Thumb, ThumbSize, TimelineItem, TimelinePage, Viewer, heif_decoder, raw_helper, video_decoder,
 };
 pub use writer::Writer;
 

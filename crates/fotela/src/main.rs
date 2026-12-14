@@ -8,13 +8,19 @@ mod archive;
 mod auth;
 mod backup;
 mod backup_cli;
+mod collect;
 mod console;
 mod devices;
 mod embedded;
 mod faces;
 mod faces_cli;
+mod family;
+mod folder_dialog;
+mod folders;
+mod guest;
 mod interface;
 mod interim;
+mod invitations;
 mod libraries;
 mod listening;
 mod login;
@@ -24,6 +30,7 @@ mod range;
 mod resources;
 mod serve;
 mod session;
+mod sharing;
 mod signals;
 mod throttle;
 mod upload;
@@ -211,6 +218,12 @@ enum Command {
         /// administrator on the page) saved, else 127.0.0.1:8470.
         #[command(flatten)]
         listening: ListenArgs,
+        /// A second address, for people with a collect link and no account: the pages and routes for guests are served there and nowhere else, and nothing else is served there. Needs an account and, unless the address is this computer's own, --share-origin. Not the same address as --listen.
+        #[arg(long)]
+        share_listen: Option<std::net::SocketAddr>,
+        /// The name the share address is reached by, e.g. https://share.example: the page there takes changes from it alone, and the links a writer copies are made from it.
+        #[arg(long, requires = "share_listen")]
+        share_origin: Option<String>,
         /// Let anyone using this computer in as the administrator, for this run. The way back in after a lost administrator password.
         #[arg(long)]
         no_login: bool,
@@ -513,6 +526,13 @@ fn env() -> Result<Env, Failure> {
                 "listen_keep_ms" => t.listen_keep_ms = number,
                 "login_queue" => t.login_queue = number as usize,
                 "lease_ttl_ms" => t.lease_ttl_ms = number,
+                "guest_files_per_link" => t.guest_files_per_link = number,
+                "guest_bytes_per_link" => t.guest_bytes_per_link = number,
+                "guest_floor_bytes" => t.guest_floor_bytes = number,
+                "guest_floor_percent" => t.guest_floor_percent = number,
+                "guest_uploads_at_once" => t.guest_uploads_at_once = number,
+                "guest_files_per_hour" => t.guest_files_per_hour = number,
+                "guest_idle_ms" => t.guest_idle_ms = number,
                 _ => return Err(bad()),
             }
         }
@@ -919,8 +939,24 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                             fotela_protocol::Role::Administrator => "administrator",
                             fotela_protocol::Role::Member => "member",
                         };
-                        let disabled = if view.disabled { "\tdisabled" } else { "" };
-                        println!("{}\t{}\t{role}{disabled}", view.login, view.name);
+                        let state = if view.removed {
+                            "\tremoved"
+                        } else if view.disabled {
+                            "\tdisabled"
+                        } else {
+                            ""
+                        };
+                        let now = fotela_protocol::Timestamp::from_unix_seconds(
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_secs() as i64),
+                        );
+                        let ends = match view.ends {
+                            Some(at) if at <= now => format!("\tended {at}"),
+                            Some(at) => format!("\tends {at}"),
+                            None => String::new(),
+                        };
+                        println!("{}\t{}\t{role}{state}{ends}", view.login, view.name);
                         for grant in &view.grants {
                             let level = match grant.level {
                                 fotela_protocol::Level::Reader => "reader",
@@ -1335,18 +1371,28 @@ fn run(cli: Cli) -> Result<bool, Failure> {
         }
         Command::Serve {
             listening,
+            share_listen,
+            share_origin,
             no_login,
             empty_trash,
         } => {
             let instance = Instance::open(&data()?, env()?)?;
             // Never served without it: a document that cannot be read says nothing about who may see what.
             let accounts = instance.accounts()?;
+            // Nor without the links: a damaged document is not taken as one with no links.
+            let links = instance.links()?;
+            // Nor without the family: a damaged document is not taken as a family with no members.
+            let family = instance.family()?;
             let has_accounts = !accounts.accounts.is_empty();
             // A flag wins, and with one config.toml is not read: it is the way past a saved setting.
+            // The share address saved in it: read only when no listening flag is given, and used
+            // only when --share-listen is not.
+            let mut saved_share = None;
             let (setting, from) = match listening.check(has_accounts, no_login)? {
                 Some(given) => given,
                 None => match instance.serve_settings()? {
                     Some(saved) => {
+                        saved_share = saved.share_listen.map(|at| (at, saved.share_origins.clone()));
                         let checked = listening::Listening::check(
                             saved.listen,
                             &saved.origins,
@@ -1367,6 +1413,24 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     ),
                 },
             };
+            let share = match (share_listen, saved_share) {
+                (Some(at), _) => {
+                    let origins: Vec<String> = share_origin.iter().cloned().collect();
+                    let from = listening::Sources::flags("--share-listen", share_origin.is_some(), false);
+                    let checked = listening::Listening::check_share(at, &origins, &setting, has_accounts, no_login)
+                        .map_err(|why| Failure::Usage(format!("--share-listen: {why}")))?;
+                    Some((checked, from))
+                }
+                (None, Some((at, origins))) => {
+                    let checked = listening::Listening::check_share(at, &origins, &setting, has_accounts, no_login).map_err(|why| {
+                        Failure::Usage(format!(
+                            "{why}; this is the share address saved in config.toml: start with --share-listen to use another, or --port <n> to leave it out, for this run"
+                        ))
+                    })?;
+                    Some((checked, listening::Sources::all(listening::Source::Saved)))
+                }
+                (None, None) => None,
+            };
             let listen = setting.listen;
             let local_only = setting.listen.ip().is_loopback() && setting.origins.is_empty();
             let backup_tool_dir = env()?.storage.backup_tool;
@@ -1374,6 +1438,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             if !json {
                 for o in setting.origins.iter().filter(|o| !o.https && !o.loopback) {
                     println!("{} is plain http: passwords and photos cross the network unencrypted", o.text);
+                }
+                for o in share.iter().flat_map(|(s, _)| &s.origins).filter(|o| !o.https && !o.loopback) {
+                    println!("{} is plain http: guests' photos cross the network unencrypted", o.text);
                 }
                 for note in instance.recovery_notes() {
                     println!("{note}");
@@ -1411,8 +1478,11 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let options = serve::Options {
                 listening: setting,
                 from,
+                share,
                 no_login,
                 accounts,
+                links,
+                family,
                 empty_trash,
                 backup_tool,
                 backup_tool_dir,
@@ -1426,7 +1496,17 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     "listen": said.listen,
                     "origins": said.origins,
                 });
+                let mut value = value;
+                if let Some((at, names)) = &said.share {
+                    value["share"] = serde_json::json!({ "listen": at, "origins": names });
+                }
                 print(json, &value, || {
+                    if let Some((at, names)) = &said.share {
+                        match names.is_empty() {
+                            true => println!("guests come in at {at}"),
+                            false => println!("guests come in at {at} (reached as {})", names.join(", ")),
+                        }
+                    }
                     if local_only {
                         println!("serving at {url} (this computer only); Ctrl-C to stop")
                     } else if said.origins.is_empty() {
@@ -1455,7 +1535,12 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let inst = Instance::open(&data()?, env()?)?;
             let accounts = !inst.accounts()?.accounts.is_empty();
             let (setting, _) = asked.check(accounts, false)?.expect("an address was given");
-            inst.save_serve_settings(&setting.saved())?;
+            let mut saved = setting.saved();
+            // The share address is not part of what is set here: the one saved stays.
+            if let Some(old) = inst.serve_settings()? {
+                (saved.share_listen, saved.share_origins) = (old.share_listen, old.share_origins);
+            }
+            inst.save_serve_settings(&saved)?;
             let report = ListenReport::of(&setting, "saved");
             print(json, &report, || {
                 report.say();

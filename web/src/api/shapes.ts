@@ -153,6 +153,8 @@ export const album = object({
   "cover?": item,
   shared: bool,
   people: list(person),
+  /** The groups of accounts it is shown to. */
+  groups: list(object({ group_id: str, name: str })),
   "changed?": object({ by: str, at: str }),
 });
 export type Album = Infer<typeof album>;
@@ -160,7 +162,11 @@ export const albums = object({ albums: list(album) });
 /** An album shown to this account (`/api/v1/shared`): nothing of its sharing or of its library. */
 export const shownAlbum = object({ album_id: str, title: str, count: num, "cover?": item });
 export type ShownAlbum = Infer<typeof shownAlbum>;
-export const shownAlbums = object({ albums: list(shownAlbum) });
+/** `/api/v1/shared`: each album and library says whether it is `new` since the account last said it looked. */
+export const shownAlbums = object({
+  albums: list(object({ album_id: str, title: str, count: num, "cover?": item, new: bool })),
+  libraries: list(object({ slug: str, name: str, level: str, new: bool })),
+});
 /** One album by id (`/api/v1/albums/{id}`): a member also gets the sharing fields, which the page does not use here. */
 export const sharedAlbum = object({
   album_id: str,
@@ -283,6 +289,8 @@ export const managedAccount = object({
   role: str,
   created: str,
   disabled: bool,
+  removed: bool,
+  "ends?": str,
   grants: list(object({ library: str, level: str })),
 });
 export type ManagedAccount = Infer<typeof managedAccount>;
@@ -358,7 +366,16 @@ export type LibraryCounts = Infer<typeof libraryCounts>;
  * A change of where the server listens that waits to be kept: the server listens there as well as where it did, until
  * a page at the new address keeps it (`here`: this page can) or `seconds_left` run out and it goes back.
  */
-export const pendingListening = object({ listen: str, origins: list(str), trust_proxy: list(str), seconds_left: num, here: bool });
+export const pendingListening = object({
+  listen: str,
+  origins: list(str),
+  trust_proxy: list(str),
+  seconds_left: num,
+  here: bool,
+  /** When the change moves the share address too: where guests come in after it (null: no share address). */
+  "share_listen?": orNull(str),
+  "share_origins?": list(str),
+});
 export type PendingListening = Infer<typeof pendingListening>;
 
 /**
@@ -383,7 +400,8 @@ export type Resources = Infer<typeof resources>;
 
 /**
  * `GET /api/admin/server`. A helper is the program found, or null when there is none. `listen`, `origins` and
- * `trust_proxy` are the setting in force at the next start; `pending` a change that waits to be kept.
+ * `trust_proxy` are the setting in force at the next start; `pending` a change that waits to be kept. `folder_dialog`:
+ * this page is open on the computer the server runs on, whose system has a folder dialog the server can open.
  */
 export const serverState = object({
   version: str,
@@ -394,6 +412,9 @@ export const serverState = object({
   listen: setting(str),
   origins: setting(list(str)),
   trust_proxy: setting(list(str)),
+  /** The share address, where guests come in when it is not this one; null when there is none. */
+  share_listen: setting(orNull(str)),
+  share_origins: setting(list(str)),
   login: str,
   helpers: object({ heif: orNull(str), raw: orNull(str), video: orNull(str), backup: orNull(str) }),
   empty_trash: bool,
@@ -401,8 +422,27 @@ export const serverState = object({
   resources,
   libraries: list(libraryCounts),
   "pending?": pendingListening,
+  folder_dialog: bool,
 });
 export type ServerState = Infer<typeof serverState>;
+
+/**
+ * `GET /api/admin/folders`: the subfolders of a folder on the server (of the nearest one above it that is there), the
+ * folder above it (null at a root), the roots (`/`, or each drive on Windows), whether there were too many to list, and
+ * why it could not be read.
+ */
+export const folderListing = object({
+  path: str,
+  parent: orNull(str),
+  folders: list(object({ name: str, path: str })),
+  roots: list(str),
+  truncated: bool,
+  problem: orNull(str),
+});
+export type FolderListing = Infer<typeof folderListing>;
+
+/** `POST /api/admin/folder-dialog`: the folder chosen, or null when the person cancelled. */
+export const folderChosen = object({ dir: orNull(str) });
 
 const verifyFinding = object({ library: str, kind: str, subject: str, detail: str, level: str });
 export type VerifyFinding = Infer<typeof verifyFinding>;
@@ -465,7 +505,15 @@ export const trashPlan = object({
 export type TrashPlan = Infer<typeof trashPlan>;
 
 /** `POST /api/admin/listen`: `origin` is where the page goes now, to keep the change within `keep_within_s`. */
-export const moved = object({ origin: str, listen: str, origins: list(str), trust_proxy: list(str), keep_within_s: num });
+export const moved = object({
+  origin: str,
+  listen: str,
+  origins: list(str),
+  trust_proxy: list(str),
+  keep_within_s: num,
+  "share_listen?": orNull(str),
+  "share_origins?": list(str),
+});
 export type Moved = Infer<typeof moved>;
 
 /** The answer of a job that has begun (202). */

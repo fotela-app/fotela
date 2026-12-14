@@ -135,3 +135,83 @@ fn listing_an_empty_directory_says_how_to_create_the_first_administrator() {
     assert!(run.stdout.contains("no accounts"), "{}", run.stdout);
     assert!(run.stdout.contains("fotela account create <login> --admin"), "{}", run.stdout);
 }
+
+/// Sets fields of the account at `index` in the accounts document on disk.
+fn edit_account(cli: &Cli, index: usize, fields: serde_json::Value) {
+    let mut doc = accounts_file(cli);
+    for (key, value) in fields.as_object().unwrap() {
+        doc["accounts"][index][key.as_str()] = value.clone();
+    }
+    let mut bytes = serde_json::to_vec_pretty(&doc).unwrap();
+    bytes.push(b'\n');
+    std::fs::write(cli.data().join("meta/system/accounts.json"), bytes).unwrap();
+}
+
+/// The line `fotela account list` prints for the account with this login.
+fn listed_line<'a>(stdout: &'a str, login: &str) -> &'a str {
+    stdout
+        .lines()
+        .find(|line| line.split('\t').next() == Some(login))
+        .unwrap_or_else(|| panic!("no line for {login}:\n{stdout}"))
+}
+
+#[test]
+fn a_removed_account_is_listed_as_removed_with_its_name() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin", "--name", "Anna"], "correct horse\n")
+        .ok();
+    edit_account(&cli, 0, serde_json::json!({ "removed": true, "disabled": true }));
+    let run = cli.run(&["account", "list"]).ok();
+    assert_eq!(
+        listed_line(&run.stdout, "anna"),
+        "anna\tAnna\tadministrator\tremoved",
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn an_account_whose_end_has_passed_is_listed_as_ended() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin", "--name", "Anna"], "correct horse\n")
+        .ok();
+    edit_account(&cli, 0, serde_json::json!({ "ends": "2000-01-01T00:00:00Z" }));
+    let run = cli.run(&["account", "list"]).ok();
+    assert_eq!(
+        listed_line(&run.stdout, "anna"),
+        "anna\tAnna\tadministrator\tended 2000-01-01T00:00:00Z",
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn an_account_with_an_end_to_come_is_listed_with_it() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin", "--name", "Anna"], "correct horse\n")
+        .ok();
+    edit_account(&cli, 0, serde_json::json!({ "ends": "2999-01-01T00:00:00Z" }));
+    let run = cli.run(&["account", "list"]).ok();
+    assert_eq!(
+        listed_line(&run.stdout, "anna"),
+        "anna\tAnna\tadministrator\tends 2999-01-01T00:00:00Z",
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn the_json_list_says_removed_and_ends() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin"], "correct horse\n")
+        .ok();
+    cli.run_with_input(&["account", "create", "bob"], "correct horse\n").ok();
+    edit_account(&cli, 0, serde_json::json!({ "ends": "2999-01-01T00:00:00Z" }));
+    edit_account(&cli, 1, serde_json::json!({ "removed": true, "disabled": true }));
+    let listed = cli.run(&["account", "list", "--json"]).ok().json();
+    let accounts = listed["accounts"].as_array().unwrap();
+    assert_eq!(accounts[0]["removed"], false, "{listed}");
+    assert_eq!(accounts[0]["ends"], "2999-01-01T00:00:00Z", "{listed}");
+    assert_eq!(accounts[1]["removed"], true, "{listed}");
+    assert!(accounts[1].get("ends").is_none(), "{listed}");
+}

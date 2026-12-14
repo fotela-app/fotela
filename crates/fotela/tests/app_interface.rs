@@ -58,14 +58,14 @@ struct People {
 /// Administrator `anna`, and `ben` with a grant on `family` only, both logged in.
 fn people(server: &Server) -> People {
     let anna = server.setup("anna", "Anna", ANNA);
-    let listed = server.request("/api/accounts", &with(&anna)).json();
+    let listed = server.request("/api/v1/accounts", &with(&anna)).json();
     let anna_id = listed["accounts"][0]["account_id"].as_str().unwrap().to_owned();
     let body = json!({ "login": "ben", "name": "ben", "role": "member", "password": BEN });
-    let created = server.post("/api/accounts", &body.to_string(), &with(&anna));
+    let created = server.post("/api/v1/accounts", &body.to_string(), &with(&anna));
     assert_eq!(created.status, 201, "{}", text(&created));
     let ben_id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
     let granted = server.post(
-        &format!("/api/accounts/{ben_id}"),
+        &format!("/api/v1/accounts/{ben_id}"),
         &json!({ "grants": [{ "library": "family", "level": "writer" }] }).to_string(),
         &with(&anna),
     );
@@ -246,7 +246,7 @@ fn a_library_says_what_the_one_who_asks_may_do_there() {
 
     let grant = |grants: Value| {
         let reply = server.post(
-            &format!("/api/accounts/{}", people.ben_id),
+            &format!("/api/v1/accounts/{}", people.ben_id),
             &json!({ "grants": grants }).to_string(),
             &with(&people.anna),
         );
@@ -946,7 +946,7 @@ fn version_1_answers_have_exactly_these_fields() {
              albums[].count: number; albums[].cover.duration_ms: number; \
              albums[].cover.favorite: bool; albums[].cover.id: string; albums[].cover.mime: string; \
              albums[].cover.name: string; albums[].cover.thumb: bool; albums[].cover.version: string; \
-             albums[].people: array; albums[].shared: bool; albums[].title: string"
+             albums[].groups: array; albums[].people: array; albums[].shared: bool; albums[].title: string"
                 .to_owned(),
         ),
         (
@@ -1031,7 +1031,7 @@ fn version_1_answers_have_exactly_these_fields() {
     // answers above, so that their `people` stays empty.
     let cleo_password = "cleo's own password";
     let body = json!({ "login": "cleo", "name": "cleo", "role": "member", "password": cleo_password });
-    let created = server.post("/api/accounts", &body.to_string(), &with(&people.anna));
+    let created = server.post("/api/v1/accounts", &body.to_string(), &with(&people.anna));
     assert_eq!(created.status, 201, "{}", text(&created));
     let cleo_id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
     record("album.share", json!({ "album_id": "A3", "shared": true }));
@@ -1052,7 +1052,7 @@ fn version_1_answers_have_exactly_these_fields() {
          cover.thumb: bool; cover.version: string";
     let member_album = format!(
         "album_id: string; changed.at: string; changed.by: string; count: number; {COVER}; cover.favorite: bool; \
-         people: array; people[].account_id: string; people[].name: string; shared: bool; title: string"
+         groups: array; people: array; people[].account_id: string; people[].name: string; shared: bool; title: string"
     );
     // Its cover's `favorite` is written, and false: the members' favourites are theirs.
     let shown_album = format!("album_id: string; count: number; {COVER}; cover.favorite: bool; title: string");
@@ -1070,7 +1070,8 @@ fn version_1_answers_have_exactly_these_fields() {
         (
             "the albums shown to an account",
             as_cleo("/api/v1/shared"),
-            in_a_list(&shown_album),
+            // Each album says whether it is new to the account; no library is shared with Cleo.
+            format!("{}; albums[].new: bool; libraries: array", in_a_list(&shown_album)),
         ),
         (
             "a page of an album as an account it is shown to sees it",

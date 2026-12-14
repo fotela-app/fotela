@@ -18,6 +18,7 @@ export const libraries = {
   name: "Name (optional)",
   nameHint: "Shown in the page; without one, the short name is.",
   folder: "Folder of an external library (optional)",
+  folderPrompt: "Choose the folder whose photos the library shows where they are.",
   folderHint: "The path of a folder on the server whose photos are to be shown where they are. Leave it empty for a library fotela keeps itself.",
   passwordHint: "Asked for an external library: the server reads files outside its data directory from then on.",
   save: "Create",

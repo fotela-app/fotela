@@ -4,6 +4,7 @@ import { useBackup, useCreateLibrary, useJobs, useScan, useServerState } from ".
 import type { Jobs, LibraryCounts, ScanFinding } from "../../api/shapes";
 import { formatBytes, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
+import { FolderInput } from "../../shell/FolderInput";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { Button, Dialog, Field, inputClass } from "../../ui";
 import { FacesSetting } from "./Faces";
@@ -73,16 +74,7 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
           <>
             <Field label={t("libraries.folder")} hint={t("libraries.folderHint")}>
               {(props) => (
-                <input
-                  {...props}
-                  translate="no"
-                  className={inputClass}
-                  value={folder}
-                  onChange={(event) => setFolder(event.target.value)}
-                  autoCapitalize="none"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
+                <FolderInput {...props} value={folder} onChange={setFolder} prompt={t("libraries.folderPrompt")} />
               )}
             </Field>
             {external ? <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={errorOf("own")} hint={t("libraries.passwordHint")} /> : null}

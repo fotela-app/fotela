@@ -11,9 +11,14 @@
 
 use crate::{Error, Instance, Result, Tuning};
 use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
-use fotela_protocol::{Account, AccountId, AccountsDoc, Device, DeviceId, Grant, Level, LibraryDoc, LibraryId, Role, Timestamp};
+use fotela_protocol::{
+    Account, AccountId, AccountsDoc, Device, DeviceId, Grant, GroupId, Level, LibraryDoc, LibraryId, LinkId, Role, Timestamp,
+};
 use fotela_store::DocScope;
 use std::collections::BTreeMap;
+
+/// What an invitation gives the account it makes: grants, groups, end, and the invitation.
+type Invited = (Vec<Grant>, Vec<GroupId>, Option<Timestamp>, LinkId);
 
 /// The document's name, given to `put_doc` / `get_doc` with `DocScope::System`.
 pub const ACCOUNTS_DOC: &str = "accounts.json";
@@ -41,6 +46,14 @@ pub enum Refusal {
     /// The password a device was added with is no longer the account's, or
     /// the account is gone or disabled: said as a wrong password is.
     NotVerified,
+    /// A removed account cannot be changed.
+    Removed,
+    /// An administrator asked to remove their own account.
+    RemoveSelf,
+    /// The account is the only owner of this library (slug) and no new owner was named.
+    NeedsNewOwner(String),
+    /// A named new owner is the removed account itself, does not exist, or cannot be used now.
+    BadNewOwner,
 }
 
 impl std::fmt::Display for Refusal {
@@ -54,7 +67,9 @@ impl std::fmt::Display for Refusal {
             Refusal::LoginTaken => f.write_str("that login name is taken"),
             Refusal::NoSuchAccount => f.write_str("there is no such account"),
             Refusal::NoSuchLibrary(slug) => write!(f, "no library \"{slug}\""),
-            Refusal::LastAdministrator => f.write_str("the last administrator cannot be disabled or made a member"),
+            Refusal::LastAdministrator => {
+                f.write_str("the last administrator cannot be disabled, made a member, given an end or removed")
+            }
             Refusal::FirstMustBeAdministrator => f.write_str("the first account must be an administrator"),
             Refusal::AccountsExist => f.write_str("an account already exists"),
             Refusal::BadDeviceName => {
@@ -63,6 +78,12 @@ impl std::fmt::Display for Refusal {
             Refusal::TooManyDevices => f.write_str("this account already has 50 devices; revoke one first"),
             Refusal::NoSuchDevice => f.write_str("there is no such device"),
             Refusal::NotVerified => f.write_str("wrong login name or password"),
+            Refusal::Removed => f.write_str("a removed account cannot be changed"),
+            Refusal::RemoveSelf => f.write_str("an administrator cannot remove their own account"),
+            Refusal::NeedsNewOwner(slug) => {
+                write!(f, "name a new owner for library \"{slug}\": this account is its only owner")
+            }
+            Refusal::BadNewOwner => f.write_str("the new owner must be another account that is enabled"),
         }
     }
 }
@@ -183,6 +204,8 @@ pub struct AccountChange {
     pub password_hash: Option<String>,
     /// Library slug and level; replaces the whole list.
     pub grants: Option<Vec<(String, Level)>>,
+    /// `Some(None)` takes the end away.
+    pub ends: Option<Option<Timestamp>>,
 }
 
 /// Never shows the hash, only whether there is one.
@@ -194,6 +217,7 @@ impl std::fmt::Debug for AccountChange {
             .field("disabled", &self.disabled)
             .field("password_hash", &self.password_hash.as_ref().map(|_| "<hidden>"))
             .field("grants", &self.grants)
+            .field("ends", &self.ends)
             .finish()
     }
 }
@@ -206,6 +230,9 @@ pub struct AccountView {
     pub name: String,
     pub role: Role,
     pub disabled: bool,
+    pub removed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends: Option<Timestamp>,
     pub created: Timestamp,
     pub grants: Vec<GrantView>,
 }
@@ -228,6 +255,8 @@ pub fn views(doc: &AccountsDoc, libraries: &[LibraryDoc]) -> Vec<AccountView> {
             name: account.name.clone(),
             role: account.role,
             disabled: account.disabled,
+            removed: account.removed,
+            ends: account.ends,
             created: account.created,
             grants: account
                 .grants
@@ -336,9 +365,20 @@ fn check_hash(hash: &str) -> std::result::Result<(), Refusal> {
     }
 }
 
-/// Whether at least one account can still administer, when there are accounts.
-fn has_enabled_administrator(doc: &AccountsDoc) -> bool {
-    doc.accounts.is_empty() || doc.accounts.iter().any(|a| a.role == Role::Administrator && !a.disabled)
+/// Whether the account may log in and be used at `now`: every place that asks whether an account is enabled asks this.
+pub fn usable(account: &Account, now: Timestamp) -> bool {
+    !account.disabled && !account.removed && account.ends.is_none_or(|end| end > now)
+}
+
+/// Whether at least one account can still administer, when there are accounts. Only an
+/// administrator that is usable and has no end counts, so that time alone never leaves
+/// the server without one.
+fn has_enabled_administrator(doc: &AccountsDoc, now: Timestamp) -> bool {
+    doc.accounts.is_empty()
+        || doc
+            .accounts
+            .iter()
+            .any(|a| a.role == Role::Administrator && usable(a, now) && a.ends.is_none())
 }
 
 impl Instance {
@@ -367,14 +407,24 @@ impl Instance {
         )
     }
 
-    /// Change one account. Refused: NoSuchAccount, BadName, NoSuchLibrary(slug), LastAdministrator.
+    /// Change one account. Refused: NoSuchAccount, Removed, BadName, NoSuchLibrary(slug), LastAdministrator.
     pub fn account_change(&self, id: &AccountId, change: AccountChange) -> Result<std::result::Result<AccountsDoc, Refusal>> {
         self.writable()?;
         let mut doc = self.accounts()?;
         let Some(account) = doc.accounts.iter_mut().find(|a| &a.account_id == id) else {
             return Ok(Err(Refusal::NoSuchAccount));
         };
-        let drops_devices = change.password_hash.is_some() || change.disabled == Some(true);
+        if account.removed {
+            return Ok(Err(Refusal::Removed));
+        }
+        let now = self.env.clock.now();
+        // An account whose end has passed keeps nothing from before it: a new end (or none)
+        // lets it log in again, not its old devices.
+        let ended = account.ends.is_some_and(|end| end <= now);
+        let drops_devices = change.password_hash.is_some()
+            || change.disabled == Some(true)
+            || matches!(change.ends, Some(Some(end)) if end <= now)
+            || (ended && change.ends.is_some());
         if let Some(name) = change.name {
             if let Err(refusal) = check_name(&name) {
                 return Ok(Err(refusal));
@@ -393,6 +443,9 @@ impl Instance {
         if let Some(disabled) = change.disabled {
             account.disabled = disabled;
         }
+        if let Some(ends) = change.ends {
+            account.ends = ends;
+        }
         if let Some(wanted) = change.grants {
             // By id, so that the list comes out sorted and the last naming of a
             // library wins. A library granted before keeps its unknown keys.
@@ -409,8 +462,10 @@ impl Instance {
                     .unwrap_or_else(|| Grant {
                         library_id: lib.library_id.clone(),
                         level,
+                        since: Some(now),
                         extra: BTreeMap::new(),
                     });
+                account.left.retain(|l| l != &lib.library_id);
                 grants.insert(lib.library_id.clone(), Grant { level, ..grant });
             }
             account.grants = grants.into_values().collect();
@@ -418,7 +473,96 @@ impl Instance {
         if drops_devices {
             doc.devices.retain(|d| &d.account_id != id);
         }
-        if !has_enabled_administrator(&doc) {
+        if !has_enabled_administrator(&doc, now) {
+            return Ok(Err(Refusal::LastAdministrator));
+        }
+        self.write_accounts(&doc)?;
+        Ok(Ok(doc))
+    }
+
+    /// Remove an account: it stays in the list with its id, name and creation time only.
+    /// `by` is the administrator asking (`None` from the command line or a server without accounts);
+    /// `new_owners` are library slugs and the account that becomes each one's owner.
+    /// Refused, in this order, writing nothing: NoSuchAccount, Removed, RemoveSelf,
+    /// NeedsNewOwner(slug), NoSuchLibrary(slug), BadNewOwner, LastAdministrator.
+    pub fn account_remove(
+        &self,
+        id: &AccountId,
+        by: Option<&AccountId>,
+        new_owners: Vec<(String, AccountId)>,
+    ) -> Result<std::result::Result<AccountsDoc, Refusal>> {
+        self.writable()?;
+        let mut doc = self.accounts()?;
+        let now = self.env.clock.now();
+        let Some(account) = doc.accounts.iter().find(|a| &a.account_id == id) else {
+            return Ok(Err(Refusal::NoSuchAccount));
+        };
+        if account.removed {
+            return Ok(Err(Refusal::Removed));
+        }
+        if by == Some(id) {
+            return Ok(Err(Refusal::RemoveSelf));
+        }
+        let mut libraries: Vec<&LibraryDoc> = self.libraries().iter().collect();
+        libraries.sort_by(|a, b| a.slug.as_str().cmp(b.slug.as_str()));
+        let owns = |a: &Account, lib: &LibraryDoc| {
+            a.grants
+                .iter()
+                .any(|g| g.library_id == lib.library_id && g.level == Level::Owner)
+        };
+        for lib in &libraries {
+            let named = new_owners.iter().any(|(slug, _)| slug == lib.slug.as_str());
+            if owns(account, lib) && !named && !doc.accounts.iter().any(|a| &a.account_id != id && !a.removed && owns(a, lib)) {
+                return Ok(Err(Refusal::NeedsNewOwner(lib.slug.to_string())));
+            }
+        }
+        let mut owners: Vec<(LibraryId, AccountId)> = Vec::new();
+        for (slug, owner) in &new_owners {
+            let Some(lib) = libraries.iter().find(|l| l.slug.as_str() == slug) else {
+                return Ok(Err(Refusal::NoSuchLibrary(slug.clone())));
+            };
+            owners.push((lib.library_id.clone(), owner.clone()));
+        }
+        for (_, owner) in &owners {
+            let fine = owner != id && doc.accounts.iter().any(|a| &a.account_id == owner && usable(a, now));
+            if !fine {
+                return Ok(Err(Refusal::BadNewOwner));
+            }
+        }
+        if let Some(account) = doc.accounts.iter_mut().find(|a| &a.account_id == id) {
+            account.removed = true;
+            account.disabled = true;
+            account.password = "removed".to_owned();
+            account.login = format!("gone-{}", id.as_str().to_ascii_lowercase());
+            account.grants = Vec::new();
+            account.left = Vec::new();
+            account.ends = None;
+            account.seen_shared = None;
+        }
+        doc.devices.retain(|d| &d.account_id != id);
+        for group in &mut doc.groups {
+            group.members.retain(|m| m != id);
+        }
+        for (library_id, owner) in owners {
+            let Some(account) = doc.accounts.iter_mut().find(|a| a.account_id == owner) else {
+                continue;
+            };
+            let extra = account
+                .grants
+                .iter()
+                .find(|g| g.library_id == library_id)
+                .map(|g| g.extra.clone())
+                .unwrap_or_default();
+            account.grants.retain(|g| g.library_id != library_id);
+            account.grants.push(Grant {
+                library_id,
+                level: Level::Owner,
+                since: None,
+                extra,
+            });
+            account.grants.sort_by(|a, b| a.library_id.cmp(&b.library_id));
+        }
+        if !has_enabled_administrator(&doc, now) {
             return Ok(Err(Refusal::LastAdministrator));
         }
         self.write_accounts(&doc)?;
@@ -431,10 +575,11 @@ impl Instance {
     pub fn device_add(&self, new: NewDevice) -> Result<std::result::Result<(AccountsDoc, DeviceId), Refusal>> {
         self.writable()?;
         let mut doc = self.accounts()?;
+        let now = self.env.clock.now();
         let verified = doc
             .accounts
             .iter()
-            .any(|a| a.account_id == new.account_id && !a.disabled && a.password == new.verified);
+            .any(|a| a.account_id == new.account_id && usable(a, now) && a.password == new.verified);
         if !verified {
             return Ok(Err(Refusal::NotVerified));
         }
@@ -479,7 +624,31 @@ impl Instance {
         Ok(Ok(doc))
     }
 
+    /// Add the account an invitation makes: enabled, with these grants (by id), this end and the
+    /// invitation's id, which is how a second try knows the invitation was used. It joins each of
+    /// `groups` that exists (one removed since is skipped), in the same write. Refused as
+    /// `account_create` is.
+    pub(crate) fn account_invited(
+        &self,
+        new: NewAccount,
+        grants: Vec<Grant>,
+        groups: Vec<GroupId>,
+        ends: Option<Timestamp>,
+        invitation: LinkId,
+    ) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
+        self.insert_account(new, false, Some((grants, groups, ends, invitation)))
+    }
+
     fn add_account(&self, new: NewAccount, setup: bool) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
+        self.insert_account(new, setup, None)
+    }
+
+    fn insert_account(
+        &self,
+        new: NewAccount,
+        setup: bool,
+        invited: Option<Invited>,
+    ) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
         self.writable()?;
         let mut doc = self.accounts()?;
         let login = match check_login(&new.login) {
@@ -499,6 +668,16 @@ impl Instance {
             return Ok(Err(Refusal::FirstMustBeAdministrator));
         }
         let account_id = AccountId::from_u128(self.env.new_id());
+        let (grants, groups, ends, invitation) = match invited {
+            Some((mut grants, groups, ends, invitation)) => {
+                let now = self.env.clock.now();
+                for grant in &mut grants {
+                    grant.since.get_or_insert(now);
+                }
+                (grants, groups, ends, Some(invitation))
+            }
+            None => (Vec::new(), Vec::new(), None, None),
+        };
         doc.accounts.push(Account {
             account_id: account_id.clone(),
             login,
@@ -507,14 +686,26 @@ impl Instance {
             password: new.password_hash,
             disabled: false,
             created: self.env.clock.now(),
-            grants: Vec::new(),
+            grants,
+            ends,
+            invitation,
+            left: Vec::new(),
+            removed: false,
+            seen_shared: None,
             extra: BTreeMap::new(),
         });
+        for id in groups {
+            if let Some(group) = doc.groups.iter_mut().find(|g| g.group_id == id)
+                && !group.members.contains(&account_id)
+            {
+                group.members.push(account_id.clone());
+            }
+        }
         self.write_accounts(&doc)?;
         Ok(Ok((doc, account_id)))
     }
 
-    fn write_accounts(&self, doc: &AccountsDoc) -> Result<()> {
+    pub(crate) fn write_accounts(&self, doc: &AccountsDoc) -> Result<()> {
         self.meta().put_doc(&DocScope::System, ACCOUNTS_DOC, &doc.to_bytes())?;
         Ok(())
     }

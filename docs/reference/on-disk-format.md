@@ -1,7 +1,7 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-14
 applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -38,7 +38,9 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
     trash/<ULID>.json           truth: one document per emptying of the trash, never read by the index, see §33
     .importing                  state: marker, an import is in progress, see §6.4
     .merging                    state: marker, a merge is in progress, names which pairs, see §23
-  meta/system/accounts.json     truth: accounts, per-library grants and devices, see §27 and §28
+  meta/system/accounts.json     truth: accounts, per-library grants, devices and groups, see §27 and §28
+  meta/system/links.json        truth: invitations and reset links, see §5.5
+  meta/system/family.json       truth: the family's members and the facts between them, see §5.5
   meta/audit/                   reserved for an audit log; nothing writes it yet
   db/                           cache
     index.db                    the index
@@ -240,11 +242,11 @@ meta/<slug>/journal/
 | Field | Meaning |
 |---|---|
 | `seq` | Increases monotonically within the library, starts at 1, is assigned by the server, and has no gaps |
-| `actor` | Who made it: `user:<account_id>`, `web`, `user:local`, `cli`, `scan`, `takeout`, `time-zone`, `trash`, `recovery`; a migration will add its own (`migrate:immich`). Free text |
+| `actor` | Who made it: `user:<account_id>`, `link:<link_id>` (a guest of a collect link: the link's ULID), `web`, `user:local`, `cli`, `scan`, `takeout`, `time-zone`, `trash`, `recovery`; a migration will add its own (`migrate:immich`). Free text |
 | `op_id` | An idempotency id (a ULID) made by the client. An `op_id` is appended at most once |
 | `op` / `args` | See the table below |
 
-**Operations** (from P0, apart from the three album-sharing operations added in `share-albums` and the ten people and faces operations added in `face-clustering`, both 2026-12)
+**Operations** (from P0, apart from the three album-sharing operations added in `share-albums`, the three added in `family-and-friends` (`album.grant_group`, `album.revoke_group`, `album.leave`, 2026-12), the four collect operations added in `family-and-friends` (`album.collect`, `album.collect_remove`, `asset.guest`, `asset.release`, 2026-12) and the ten people and faces operations added in `face-clustering`, both 2026-12)
 
 | op | args | Meaning |
 |---|---|---|
@@ -256,6 +258,13 @@ meta/<slug>/journal/
 | `album.share` | `album_id`, `shared` | Switch showing the album to the accounts named on it on or off. The list is kept either way (added in `share-albums`) |
 | `album.grant` | `album_id`, `account_id`, `level` | Name an account the album is shown to while sharing is on. `level` is `reader`, the only level so far; a record with another level is skipped on replay (added in `share-albums`) |
 | `album.revoke` | `album_id`, `account_id` | Take an account off the album (added in `share-albums`) |
+| `album.grant_group` | `album_id`, `group_id`, `level` | Name a group of the account document (§5.5) the album is shown to, while sharing is on, to each of its members. `level` is `reader`; a record with another level, or a `group_id` that is not a group id, is skipped on replay. Who is in the group is read when a request is answered, not when the record is written (added in `family-and-friends`) |
+| `album.revoke_group` | `album_id`, `group_id` | Take a group off the album (added in `family-and-friends`) |
+| `album.leave` | `album_id`, `account_id` | The account stops being shown the album, whatever grant shows it, until an `album.grant` names it again. The server sends it only for the account that asks, through the album's own leave route; the write route refuses it (added in `family-and-friends`) |
+| `album.collect` | `album_id`, `link_id`, `ends`, `on`, `review`, `guests_see` | Makes the album's collect link `link_id` (a ULID) or, for one already made, states its whole state again: `ends` is a time or `null` (never), `on` whether it works, `review` whether a guest's files wait for a writer, `guests_see` whether guests see the album. The link's token is never in the record (`links.json`, §5.5) (added in `family-and-friends`, as the three below) |
+| `album.collect_remove` | `album_id`, `link_id` | Removes the link for good: its id never works again |
+| `asset.guest` | `asset_id`, `album_id`, `link_id`, `guest_id`, `name`, `waiting` | The asset came through the collect link from the guest `guest_id` (32 lower-case hexadecimal characters: the first half of the BLAKE3 hash of the guest's secret), who gave `name` (1 to 64 characters, none a control character; the actor is `link:<link_id>`). While `waiting` is true every read leaves the asset out but the album's waiting list |
+| `asset.release` | `asset_id` | A writer lets a waiting asset in |
 | `field.set` / `field.clear` | `asset`, `name`, `value` | The user overrides a field; `clear` falls back to the EXIF value. The fields are in the table below |
 | `asset.trash` / `asset.restore` | `assets[]` | Into and out of the trash |
 | `asset.purge` | `asset`, `content_hashes[]` | Permanent deletion, see §6.5 |
@@ -263,6 +272,8 @@ meta/<slug>/journal/
 | `person.rename` | `person_id`, `name` | |
 | `person.merge` | `person_id`, `into` | Move every decision about `person_id` to `into`. From then on `person_id` stands for `into` |
 | `person.delete` | `person_id` | Forget the person and every decision about them |
+| `person.link` | `person_id`, `member_id` | This person is that member of the family (`family.json`, §5.5). A person has one member at most; a later `person.link` replaces it, and `person.merge` keeps the survivor's and takes the merged person's when the survivor has none. A `member_id` that is no ULID is skipped on replay; whether the member is in `family.json` is not checked on replay, because it may have been removed since (the server checks when it is sent) (added in `family-and-friends`) |
+| `person.unlink` | `person_id` | This person is no member of the family (added in `family-and-friends`) |
 | `face.assign` | `person_id`, `faces[]` | These faces are this person. A face is one person's at most, so this takes the face from anyone else |
 | `face.reject` | `person_id`, `faces[]` | These faces are not this person. Replaces an assignment of the face to this person |
 | `face.clear` | `person_id`, `faces[]` | Take back this person's assignment or rejection of these faces |
@@ -296,6 +307,9 @@ Other details:
   with the binary of `main` at 83dfe98). It does so on an index of its own: `SCHEMA_VERSION`
   went from 12 to 13 with the field, so each build rebuilds an index the other made rather than
   keep one that holds, or lacks, the ratings.
+- `album.grant_group` and `album.revoke_group` behave as `album.grant` and `album.revoke` do, for a group: `album.grant_group` of a group already named, and `album.revoke_group` of one that is not, change nothing. A live submission through the write route is refused unless a group has that id, while replay keeps any well-formed one, because the group may have been removed since. `album.leave` of an account that already left changes nothing; `album.grant` of that account undoes it. A build older than `family-and-friends` skips the three, so it shows an album to no one through a group and to a person who left it as it did before they left. The grants of a group on a *library* are not operations: they are in the account document (§5.5), and a grant there may carry `since`.
+- The four collect operations (added in `family-and-friends`; each has a golden test, byte for byte) are written with their `args` keys sorted. `album.collect` of a link id that was removed, that is another album's or whose album does not exist, and `album.collect_remove` of one that is not live, are skipped on replay; a new link on an album removes the one it had. A live submission through the write route is refused for all four, which have routes of their own. `asset.guest` and `asset.release` of an asset that is gone are skipped. `asset.restore` does not clear `waiting`: a file left out and restored waits again. A build older than `family-and-friends` does not know the four and skips them on replay.
+- The state of an upload of a guest (`originals/<slug>/.staging/u-<id>.json`, not truth) has one key more, `guest`: `{"link_id", "guest_id", "name"}`, the link, the guest and the name they gave, never the token. An account's upload has no such key, and its state is as it always was; a state whose `guest` is not an object of three strings is refused.
 - `album.grant` of an account already named, and `album.revoke` of one that is not, change
   nothing. A grant names an account by its id; a live submission is refused unless an enabled
   account has that id, while replay keeps a grant whatever became of the account (a disabled
@@ -362,5 +376,24 @@ than a minute. Even then it can only be a cache (in `db/` or `derived/`, checked
 hashes of the segment chain, and deleting it only makes things slower), not truth, and every
 segment file is still kept.
 
----
+### 5.5 The account document, `links.json` and `family.json`
 
+All three are in `meta/system/`, rewritten whole on every change, never in the index, and have the byte rules of the sidecar: UTF-8, two-space pretty printing, keys in the order of the struct, one newline at the end, unknown keys kept and written after the known ones (sorted). The three refuse a document whose `v` is not 1 and are never taken as empty when they cannot be read. Golden tests pin them (`fotela-protocol/src/accounts.rs`, `links.rs`, `family.rs`). They only grow: what [accounts](../architecture/accounts.md) describes is how they are used.
+
+**`accounts.json`** (`{"v", "accounts", "devices"?, "groups"?}`). Each key added by `family-and-friends` is written after the keys that were there, and left out while empty, absent or false, so that a document that uses none is byte for byte what an older build wrote, and an older build keeps the keys it does not know when it writes the document back:
+
+- An account's new keys come after `grants`, in alphabetical order: `ends` (a time in UTC: from then the account is as disabled), `invitation` (the id of the link it was made with), `left` (ids of libraries the account left while a group still grants them), `removed` (true: only `account_id`, `name` and `created` still mean anything; `disabled` is true with it, the password is the text `removed` and the login is `gone-` and the id in lower case) and `seen_shared` (when the account last looked at what is shared with it).
+- A grant `{library_id, level}` may carry `since`, the time it was first given.
+- `groups` comes after `devices`: `[{"group_id", "name", "members": [account_id…], "grants": [grant…]}]`. A group's grants are its own; no account's `grants` holds what a group gives.
+
+**`links.json`** (`{"v", "links"}`). A link is `{link_id, kind, created, by?, ends?, used?, withdrawn?, token?, hash?, account_id?, name?, role?, groups?, grants?, own_library?, library_id?, relation?, account_ends?, album_id?}` in this order, each key left out while absent, empty or false. `kind` is free text: `invitation`, `reset`, `collect`, or one a later build adds, which is kept and not refused. Ids are ULIDs, times are UTC.
+
+- An invitation's `token` is `fi1_` and 64 lower-case hexadecimal characters (32 random bytes). It is stored while the invitation is live, so that it can be shown again, and erased when the invitation is used, has ended or is taken back, and by the hourly tidy; an erased token is never written back. A collect link's token is kept the same way (`fc1_`), with the link's `album_id` (a string, the album the link is on, written as the journal writes an album id, after the other known keys so that a build that does not know the key keeps it among the unknown ones with the same bytes); it is erased when the link is removed, which sets `withdrawn`, and the link's own state (when it ends, whether it is on) is the journal's, not this document's ([collecting by link](../architecture/collect-links.md)).
+- A reset link has no token in the document, only `hash`, `blake3:` and 64 lower-case hexadecimal characters of the BLAKE3 hash of its token (`fr1_` and 64 hex), as a device's token is kept. Nothing in the document, a log, an error or the journal ever holds a reset token.
+- `ends` is when the link stops working; `used` and `withdrawn` are when it was used and when an administrator took it back. A link that was used, taken back or ended stays 30 days and is then dropped. An account that carries an invitation's id in `invitation` makes the invitation count as used, whatever the document says.
+- `library_id` is the library made for an invitation with `own_library`, written before the account, so that a crash in joining finds it again.
+- `relation` is `{kind, of}` on an invitation: the person who joins is `kind` of the member `of` (`parent`: the person joining is that member's parent). `kind` is one of the five of `family.json`; `of` is a member id. Joining writes the member and the fact from it ([family](../architecture/family.md)). Keys it does not know are kept.
+
+**`family.json`** (`{"v", "members", "relations"}`, never taken as empty when it cannot be read, as the other two). Added by `family-and-friends`; a data directory without it has no members and no facts. `members` is a list of `{member_id, name, account_id?, gender?, memorial?, rename?, picture?}` in this order, each key after `name` left out while absent or false, and in the order members were made. `member_id` is a ULID. `account_id` is the account the member is. `gender` is `female` or `male`. `memorial` is true for a member no longer living. `rename` is `self`: only the member's own account and an administrator rename the people in photos linked to the member. `picture` is `{library_id, asset_id, box}`, a face named as `face.assign` names one (`box` is `[x, y, w, h]` in 1/10000 of the picture). `relations` is a list of `{kind, a, b}`: `a` is `kind` to `b`. `kind` is free text, so that a kind a later build adds is kept: `parent` (`a` is `b`'s parent), and the symmetric `partner`, `sibling`, `friend` and `relative`, stored with the smaller member id as `a`. What one member is to another is worked out from the facts and not stored. Keys unknown to the build are kept at each level and written after the known ones, sorted. A `v` newer than 1 is refused.
+
+---

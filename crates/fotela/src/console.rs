@@ -260,10 +260,12 @@ pub(crate) struct Started {
 /// are the setting in force at the next start; while a change waits to be
 /// kept, `pending` is that change: `{listen, origins, trust_proxy,
 /// seconds_left, here}`, `here` saying whether this page, where it is, can
-/// keep it.
+/// keep it. `folder_dialog`: whether this page may open the system's folder
+/// dialog (`POST /api/admin/folder-dialog`): it is on this computer, and the
+/// system has one.
 pub(crate) async fn server(
     State(app): State<Arc<App>>,
-    ConnectInfo(Peer { local, .. }): ConnectInfo<Peer>,
+    ConnectInfo(Peer { addr, local, .. }): ConnectInfo<Peer>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, Failure> {
     let libraries = blocking(&app, |v| v.library_counts()).await?;
@@ -288,6 +290,22 @@ pub(crate) async fn server(
     let now = app.reach();
     let reach = now.pending.as_ref().map_or(&now, |pending| &pending.before);
     let proxies: Vec<String> = reach.setting.trust_proxy.iter().map(ToString::to_string).collect();
+    // What it is while a change waits is what it was before: the change is in `pending`.
+    let share = match now.pending.as_ref().and_then(|pending| pending.share.as_ref()) {
+        Some(change) => change.before.clone(),
+        None => app.share(),
+    };
+    let share = share.as_deref();
+    let (share_listen, share_origins) = match share {
+        Some(share) => (
+            share.from.listen.answer(share.setting.listen.to_string().into()),
+            share.from.origins.answer(share.setting.origin_texts().into()),
+        ),
+        None => (
+            crate::listening::Source::Default.answer(serde_json::Value::Null),
+            crate::listening::Source::Default.answer(serde_json::json!([])),
+        ),
+    };
     let resources = crate::resources::Resources::answer(&app, &libraries);
     let mut body = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -298,12 +316,15 @@ pub(crate) async fn server(
         "listen": reach.from.listen.answer(reach.setting.listen.to_string().into()),
         "origins": reach.from.origins.answer(reach.setting.origin_texts().into()),
         "trust_proxy": reach.from.trust_proxy.answer(proxies.into()),
+        "share_listen": share_listen,
+        "share_origins": share_origins,
         "login": login,
         "helpers": { "heif": heif, "raw": raw, "video": video, "backup": app.backup.tool },
         "empty_trash": s.empty_trash,
         "recovery": s.recovery,
         "resources": resources,
         "libraries": libraries,
+        "folder_dialog": crate::folder_dialog::available() && crate::auth::on_this_computer(addr.ip(), &headers),
     });
     if let Some(pending) = &now.pending {
         let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
@@ -315,6 +336,11 @@ pub(crate) async fn server(
             "seconds_left": pending.seconds_left(),
             "here": pending.refusal(local, host, None).is_none(),
         });
+        if let Some(change) = &pending.share {
+            let after = change.after.as_ref();
+            body["pending"]["share_listen"] = after.map(|r| r.setting.listen.to_string()).into();
+            body["pending"]["share_origins"] = after.map(|r| r.setting.origin_texts()).unwrap_or_default().into();
+        }
     }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }

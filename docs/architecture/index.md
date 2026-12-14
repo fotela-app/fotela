@@ -1,7 +1,7 @@
 ---
 title: The index (SQLite)
 status: current
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-14
 applies_to: [crates/fotela-index/src/, crates/fotela-core/tests/equivalence.rs]
 ---
 
@@ -20,7 +20,7 @@ So it is a single `db/index.db` (under the cache folder when `FOTELA_CACHE` is s
 
 ### 7.2 Schema
 
-Below is the text of `crates/fotela-index/src/schema.sql` as it is; `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 14, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
+Below is the text of `crates/fotela-index/src/schema.sql` as it was at version 15 (what version 16 added for the family is described under "People linked to family members" below, and is not in the copy; what version 17 added for collect links is described under "Collect links and waiting files" below, and is not in the copy either); `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 17, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
 
 ```sql
 CREATE TABLE library (
@@ -116,7 +116,8 @@ CREATE TABLE album (
   album_id   TEXT PRIMARY KEY,
   library_id TEXT NOT NULL,
   title      TEXT NOT NULL,
-  shared     INTEGER NOT NULL DEFAULT 0,        -- album.share: shown to the accounts in album_grant
+  shared     INTEGER NOT NULL DEFAULT 0,        -- album.share: shown to the accounts and groups in album_grant
+  shared_at  TEXT,                              -- ts of the record that last turned sharing on
   changed_at TEXT,                              -- ts of the last record that changed the album
   changed_by TEXT                               -- its actor
 ) STRICT;
@@ -125,14 +126,23 @@ CREATE TABLE album_asset (
   asset_id TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
   PRIMARY KEY (album_id, asset_id)
 ) STRICT;
--- the accounts an album is shown to while album.shared is on (album.grant, album.revoke)
+-- the accounts (album.grant, album.revoke) and groups (album.grant_group, album.revoke_group) an
+-- album is shown to while album.shared is on
 CREATE TABLE album_grant (
   album_id   TEXT NOT NULL REFERENCES album ON DELETE CASCADE,
-  account_id TEXT NOT NULL,
+  kind       TEXT NOT NULL,                     -- 'account' or 'group'
+  grantee    TEXT NOT NULL,                     -- the account id or the group id
   level      TEXT NOT NULL,
+  granted_at TEXT NOT NULL,                     -- ts of the record that gave it; kept when given again
+  PRIMARY KEY (album_id, kind, grantee)
+) STRICT;
+CREATE INDEX album_grant_grantee ON album_grant (kind, grantee, album_id);
+-- accounts that left an album (album.leave): not shown it, whatever grant, until album.grant names them
+CREATE TABLE album_left (
+  album_id   TEXT NOT NULL REFERENCES album ON DELETE CASCADE,
+  account_id TEXT NOT NULL,
   PRIMARY KEY (album_id, account_id)
 ) STRICT;
-CREATE INDEX album_grant_account ON album_grant (account_id, album_id);
 
 -- the people of a library (person.create, .rename, .merge, .delete)
 CREATE TABLE person (
@@ -255,6 +265,14 @@ For the fields a user can override (`title`, `description`, `captured`, `gps`, `
 **Collections** (`query.rs`, version 8, OpenSpec `web-organise`): `collection` reads a page of one album, tag, the favourites or the undated, all not in the trash: first the dated, by `(captured_local DESC, asset_id)`, then the undated, by `(sort_ts DESC, asset_id)`; the cursor names which half it is in (`Dated` or `Undated` in `CollectionCursor`, `d.…`/`u.…` at the interface, §31), so a page may end among the dated and the next start among the undated. The filter is one `EXISTS` on `album_asset` or `asset_tag` (the tag as the journal folds it), or `favorite = 1`. Version 8 added two indexes for it: `asset_favorite`, partial on `favorite = 1 AND trashed_at IS NULL` in the timeline's order, which the favourites read names with `INDEXED BY` (without it SQLite chose `asset_local` and walked the whole library), and `asset_tag_tag (tag_id, asset_id)`, so that the tag list and a tag's members are not a scan of `asset_tag`. `collection_ids` gives every id in the same order (the page's select-all); `albums` lists a library's albums by folded title with the count not in the trash and the first item as cover, `tags` the tags some asset not in the trash carries, with counts. None of these were timed at 100,000 assets. Going from 7 to 8 rebuilds an existing index the first time it is opened, with the costs named above for 6 to 7.
 
 **Album sharing** (`apply.rs`, `query.rs`, version 9, OpenSpec `share-albums`; rules in [accounts](accounts.md)). The `album` table gained `shared` (`album.share`; 0 or 1), `changed_at` and `changed_by`; `album_grant` holds the accounts an album is shown to (`album.grant` inserts or replaces the level, `album.revoke` deletes the row). The grants are in the index and not in the account document, and `ON DELETE CASCADE` removes them with the album, so an album id used again starts with none. Switching sharing off keeps the rows. `changed_at` and `changed_by` are the `ts` and `actor` of the last record that created, renamed, added to, removed from, shared, granted on or revoked on the album, and only of a record that took effect (a missing album changes nothing). `album.grant` and `album.revoke` are `invalid` on replay when the account id is not an account id, and `album.grant` when the level is not `reader`; they do not check that the account exists, because replay keeps any grant. Each of the three stamps the album in the changes feed. The queries are `album_by_id`, `album_library`, `album_shown`, `shown_albums` (the albums shown to an account, across libraries), `asset_shown` (the asset is not in the trash and is in a shown album; the id of a merged asset counts as the asset it was merged into) and `albums_shown_holding`. Going from 8 to 9 rebuilds an existing index the first time it is opened.
+
+**Albums shown to groups, and left** (`apply.rs`, `query.rs`, version 15, OpenSpec `family-and-friends`; rules in [accounts](accounts.md) 27.10). `album_grant` holds a grantee of one of two kinds, `account` or `group`, in `kind` and `grantee` (the primary key is `album_id, kind, grantee`; the second index is on `kind, grantee, album_id`); `album.grant_group` and `album.revoke_group` insert, replace and delete the `group` rows as `album.grant` and `album.revoke` do for `account` rows, and are `invalid` on replay when the group id is not a group id, `album.grant_group` also when the level is not `reader`. A row also says when it was given, `granted_at` (the `ts` of the record), which giving it again keeps. `album.shared_at` is the `ts` of the record that last turned sharing from off to on (switching it on again while on keeps it). `album_left` holds the accounts that left an album (`album.leave` inserts, once; the primary key is `album_id, account_id`; it goes with the album). A grant applies to an account when it names the account or one of the groups the caller passes, and the account is not in `album_left` for the album; `album.grant` naming an account that left deletes its `album_left` row and its old `account` grant, so that the grant is new, with a new `granted_at`. A `group` grant does not undo a leave. The queries that said "shown" take the account's groups: `shown_albums_to` (each album with when it became shown to the account: the later of `shared_at` and the earliest `granted_at` of the grants that show it), `album_shown_to`, `asset_shown_to` and `albums_shown_holding_to`; the older names ask with no groups. The group ids come from the account document, which the index does not read: `serve` passes them in (`Auth::groups_of`). A group is not checked on replay, because it may have been removed since. The three operations stamp the album in the changes feed, and `album.leave` of an album that does not exist counts as a skipped reference. All of it is in the canonical dump. Going from 14 to 15 rebuilds an existing index the first time it is opened.
+
+**People linked to family members** (`apply.rs`, `query.rs`, version 16, OpenSpec `family-and-friends`; [family](family.md), [faces](faces.md)). `person` has a column `member_id TEXT`, null for a person who is no member of the family, and a partial index `person_member` on it, `WHERE member_id IS NOT NULL`. `person.link` sets it and `person.unlink` sets it to null, both for the person the id resolves to (through `person_alias`), and stamp the person (`changed_at`, `changed_by`) as the other person operations do. A person that does not exist is a skipped reference, and a `member_id` that is no ULID is `invalid` on replay. The member is not looked up: `family.json` is not read by the index (the server reads it, as it reads the account document), so a link may name a member removed since; the people list shows no `member` for it. `person.merge` keeps the survivor's member and takes the merged person's when the survivor has none; deleting a person takes the column with the row. `PersonRow` carries `member_id`; `persons_of_member` gives `(library, person)` for a member in every library, and `members_of_library` the members linked to anyone in a library, each once (what the family's reading rule adds to a reader's own family). The column is in the canonical dump. Going from 15 to 16 rebuilds an existing index the first time it is opened.
+
+**Collect links and waiting files** (`apply.rs`, `query.rs`, `detail.rs`, version 17, OpenSpec `family-and-friends`; [collect-links](collect-links.md)). A new table `album_collect` has one row per collect link ever made (`link_id` primary key, `library_id`, `album_id`, `ends` (RFC 3339, null: never), `on_`, `review`, `guests_see`, `removed`, `changed_at`, `changed_by`), with an index on `album_id`; it has no foreign key, so a row outlives its album. `album.collect` inserts the row or replaces its state, and first marks every other link of the album removed; it is a skipped reference on replay when the album does not exist or the link was removed or is another album's or library's, so an id never works again, and a live submission of any of the three is refused. `album.collect_remove` sets `removed` of a live link and is a skipped reference otherwise; live, it is refused when the album does not exist. `album.delete` sets `removed` on its links, so an album made later with the same id does not get them back. Both stamp the album in the changes feed, and `album.collect` also sets the album's `changed_at` and `changed_by`. The `asset` table gained `waiting` (0 or 1, default 0), `guest_link`, `guest_id` and `guest_name` (all null for an asset that came by no link), and a partial index `asset_guest` on `(guest_link, guest_id)` where `guest_link` is not null. `asset.guest` sets the four columns and `asset.release` sets `waiting` to 0; each is a skipped reference for an asset that does not exist, and each stamps the asset in the changes feed (the feed reports a waiting asset gone until it is let in). `asset.trash` and `asset.restore` do not touch `waiting`, so a waiting file that was left out and restored waits again.
+
+Every read of assets adds `waiting = 0`: the timeline and its counts, the months, collections (and the albums' counts), tags, the counts of people, the albums shown to accounts, and the face candidates; `trash` and `trash_count` take `with_waiting` and list waiting files only for a writer. The new queries are `collect_link` (a link by id, removed or not), `album_collect_link` (the album's link that is not removed), `waiting_in_album` (the album's links' files that wait and are not in the trash, oldest first), `guest_assets` (what one guest added through one link, not in the trash, with the mime, content hash and orientation that give the thumbnail's version), `collect_usage` (how many files came through a link, and their bytes, the trash included) and `asset_waiting`. `asset_detail` has `waiting` and `guest_name`. The canonical dump has the four columns and `album_collect`, so `equivalence`, which generates the four operations, holds live equal to rebuilt. The bump from 16 to 17 rebuilds an existing index the first time it is opened.
 
 **People and faces** (`apply.rs`, `query.rs`, versions 10 to 12, OpenSpec `face-clustering`; the operations in [the on-disk format](../reference/on-disk-format.md) §5.4). These tables hold only what a person decided, never what a model computed about a face. A face is its asset and its box (`x`, `y`, `w`, `h`, in 1/10000 of the displayed picture), never a model's identifier, so that a decision can outlive the model that found the face.
 

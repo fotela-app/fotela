@@ -1,8 +1,8 @@
 ---
 title: The app contract
 status: current
-last_reviewed: 2026-12-10
-applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
+last_reviewed: 2026-12-14
+applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/collect.rs, crates/fotela/src/invitations.rs, crates/fotela/src/sharing.rs, crates/fotela/src/family.rs, crates/fotela/src/admin.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/guest.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 
 # The app contract
@@ -33,8 +33,8 @@ A client follows four rules:
 - Within one version, only routes, fields, query parameters and kinds of change are **added**.
   The meaning of what exists does not change.
 - The server answers the current version and the one before it.
-- Not in the promise: the unversioned `/api/…` routes (setup, managing accounts, the password,
-  time zones, watched folders, backup). They serve the page that ships with the server.
+- Not in the promise: the unversioned `/api/…` routes (setup, time zones, watched folders,
+  backup). They serve the page that ships with the server.
 - `version_1_answers_have_exactly_these_fields` in `crates/fotela/tests/app_interface.rs` pins
   every answer field by field.
 
@@ -137,15 +137,16 @@ A device trades a password for a token once, then sends the token on every reque
 
 - `name` is 1 to 64 characters after trimming. A wrong name is 400 and does not count as a
   password guess.
-- One answer covers a wrong password, an unknown login and a disabled account: 401. Logins are
+- One answer covers a wrong password, an unknown login and an account that is disabled, past
+  its end or removed: 401. Logins are
   throttled per address and login (429), and at most 32 wait for a hashing permit (503).
 - 409 when the server has no account, and 409 when the account already has 50 devices. The
   oldest device is never pushed out.
 - The token is `fd1_` and 64 lowercase hex characters. It appears only in this one answer. The
   server stores only its hash.
 - A token does not expire. It stops working when it is revoked, when its account is disabled,
-  or when the account's password is changed or reset. Then every request answers 401, and the
-  app must log in again.
+  removed or reaches its end, or when the account's password is changed or reset. Then every
+  request answers 401, and the app must log in again.
 - A token has the permissions of its account. "Session" in the tables below means a cookie or
   a token.
 - The JSON body of the device login is part of its defence against other websites. A browser
@@ -238,16 +239,38 @@ How: [uploads](../architecture/uploads.md).
 | `GET /api/v1/libraries/{slug}/months/{month}?after=&limit=` | reader | A page of one month, `{month}` written `YYYY-MM`. A bad month is 400; an empty month is an empty page |
 | `GET /api/v1/libraries/{slug}/assets?<filter>&after=&limit=` | reader | A page of one collection. The filter is exactly one of `album=<id>`, `tag=<name>`, `person=<person_id>`, `favorite=1`, `undated=1`. `person` lists the assets with a face assigned to that person; a merged person's id lists the person it was merged into. Order: dated by capture time, newest first, then undated |
 | `GET /api/v1/libraries/{slug}/assets/ids?<filter>` | reader | `{"ids": [...]}`, every id of the collection, for "select all" |
-| `GET /api/v1/libraries/{slug}/albums` | reader | `{"albums": [{"album_id", "title", "count", "cover"?, "shared", "people", "changed"?}]}` |
+| `GET /api/v1/libraries/{slug}/albums` | reader | `{"albums": [{"album_id", "title", "count", "cover"?, "shared", "people", "groups", "changed"?}]}` |
 | `GET /api/v1/libraries/{slug}/tags` | reader | `{"tags": [{"name", "count"}]}` |
 | `GET /api/v1/libraries/{slug}/faces` | reader | `{"enabled", "model", "models": [{"name", "available", "personal_use_only"?, "reason"?}], "progress": {"done", "total", "running"}, "counts": {"people", "suggestions", "groups", "few", "skipped", "unmatched"}}`: whether faces are on, the model chosen, how far finding them has come (`running` is true until every photo is looked at and the questions are made from every face found), and how many questions wait, the same `counts` as the queue's (`suggestions` counts a face and those `alike` it once, `few` the groups of a few photos, `groups` the others, `skipped` the questions about skipped faces) |
-| `GET /api/v1/libraries/{slug}/people` | reader | `{"people": [{"person_id", "name", "faces", "cover"?}], "more": false}`, the most faces first; `cover` is a face, `{"asset", "box"}` |
+| `GET /api/v1/libraries/{slug}/people` | reader | `{"people": [{"person_id", "name", "faces", "cover"?, "member"?}], "more": false}`, the most faces first; `cover` is a face, `{"asset", "box"}`; `member` is present for a person linked to a family member (`person.link`, `person.unlink`) and is `{"member_id", "name", "has_account", "relation"?, "gender"?}`, whoever reads the library (`relation` is what the member is to the asker's own member, absent with none; `gender` is `"female"` or `"male"`, absent when not said). `person.link` naming a member that does not exist is 400 `no such member`; `person.rename` of a person linked to a member who keeps their name (`rename_self`) is 403 unless the sender is that member's account or an administrator (naming faces is not restricted) |
 | `GET /api/v1/libraries/{slug}/faces/queue?limit=` | reader | `{"suggestions": [{"person_id", "name", "faces": [{"asset", "box", "similarity", "alike": [{"asset", "box"}]}]}], "groups": [{"group_id", "faces", "size"}], "few": [...], "skipped": {"suggestions": [...], "groups": [...]}, "unmatched": [{"person_id", "verdict", "asset", "box"}], "counts", "more", "current"}`: the questions to ask a person next. Suggestions come person by person, the person with the most faces named first, each person's most similar face first; `alike` are faces near-identical to it, on other photos, that one answer may answer with it (send them in the same `face.assign`, `face.reject` or `face.ignore`); `groups` are the groups of 5 photos or more, largest first, and `few` the smaller ones, in the same shape, each list at most `limit` long; `skipped` holds the questions about faces skipped (`face.skip`), in the same shapes: a suggestion whose face asked about is skipped, and the skipped faces of a group as a group; `counts` are of the whole lists, as in `GET …/faces`, and `more` says one was cut. A face decided since the latest proposal leaves the lists and the counts at once. `current` is false while the server has not yet made its questions again from every answer recorded: what an answer implies (a "no" rules out faces like the one rejected) shows once it is true, within a moment; read again until it is |
 | `GET /api/v1/libraries/{slug}/trash?after=&limit=` | reader | A page of items, each with `trashed_at` and `kept_until` |
 | `GET /api/v1/assets/{asset_id}` | reader or shown | One asset in full (below) |
-| `GET /api/v1/shared` | session | `{"albums": [{"album_id", "title", "count", "cover"?}]}`: the albums of any library that are shown to this account. Empty for an administrator, and when the server has no accounts |
-| `GET /api/v1/people` | session | `{"people": [{"account_id", "name"}]}`: every other enabled account, for choosing whom to show an album to |
-| `GET /api/v1/albums/{album_id}` | reader or shown | One album, as in the library's album list. An account it is only shown to gets no `shared`, `people` or `changed` |
+| `GET /api/v1/shared` | session | `{"albums": [{"album_id", "title", "count", "cover"?, "new"}], "libraries": [{"slug", "name", "level", "new"}]}`: the albums of any library that are shown to this account, and the libraries given to it (by a grant of its own or its groups', not those it left). `new` says it became shown or given after `POST /api/v1/shared/seen` was last sent (never sent: all). Both lists are empty for an administrator, and when the server has no accounts |
+| `POST /api/v1/shared/seen` | session | `{}` → `{}`: this account has looked at what is shared with it; what is shared after this is `new`. 400 with no login |
+| `GET /api/v1/groups` | session | `{"groups": [{"group_id", "name", "members": [{"account_id", "name"}]}]}`, by name; never a login |
+| `GET /api/v1/libraries/{slug}/access` | owner | `{"accounts": [{"account_id", "name", "level"}], "groups": [{"group_id", "name", "level"}]}`: who has access by a grant of their own; no logins |
+| `POST /api/v1/libraries/{slug}/access` | owner | `{"account_id" or "group_id", "level": "reader" or "writer" or null}`: give or (with `null`) take away; answers the access list as above. 403 for `owner` and for an owner's access; 400 for an account that is disabled, ended or removed, or a group that does not exist |
+| `POST /api/v1/libraries/{slug}/leave` | reader | `{}` → `{}`: the account stops being given the library. 409 for an owner; 404 when it is not shared with it; 400 for an administrator, who has every library |
+| `POST /api/v1/albums/{album_id}/leave` | reader or shown | `{}` → `{}`: the account stops being shown the album, until it is shown it again (`album.leave` is sent only by this route, never through `…/ops`). 400 for an administrator |
+| `POST /api/v1/albums/{album_id}/collect` | writer | `{"ends"?, "review"?, "guests_see"?}` → 201 `{"link": {…}, "token": "fc1_…"}`: a collect link, through which people with no account add files to the album. `ends` is a time such as `2027-01-31T00:00:00Z`, `null` for never, or absent for 30 days; `review` defaults to true (a guest's files wait for a writer), `guests_see` to false. 409 when the album has a link that is not removed; 400 for an end that is not in the future. The link is `{"link_id", "album_id", "ends"?, "on", "review", "guests_see", "changed", "files"}` (`ends` absent for a link that never ends), never with the token. The page builds the address `<origin>/c#<token>`, `<origin>` being `share_origin` when the answer has it and the page's own origin otherwise; the token and `share_origin` are answered only here and by the next route, with `Cache-Control: no-store`, and the token is in no journal record. `share_origin` is the name the server was given with `--share-origin` (the address guests come in at, when `--share-listen` is given) and is absent when there is none |
+| `GET /api/v1/albums/{album_id}/collect` | writer | `{"link": {…}, "token", "share_origin"?}` while the link is not removed (`share_origin` as above); 404 when there is none |
+| `POST /api/v1/albums/{album_id}/collect/{link_id}` | writer | `{"ends"?, "on"?, "review"?, "guests_see"?}` → `{"link": {…}}`: what is given replaces what was. 404 for a link that is not this album's or was removed |
+| `POST /api/v1/albums/{album_id}/collect/{link_id}/remove` | writer | `{}` → `{}`: the link never works again and its token is forgotten. 404 as above |
+| `GET /api/v1/albums/{album_id}/waiting` | writer | `{"assets": [{"id", "version", "guest_name", "added"}]}`: the guests' files that wait for a writer, oldest first; their thumbnails are read from `/t/…` |
+| `POST /api/v1/albums/{album_id}/waiting/let-in` | writer | `{"assets": [ids]}` → `{"assets": [ids]}`: the files are let in and put in the album. 400 for an id that is not waiting in this album |
+| `POST /api/v1/albums/{album_id}/waiting/leave-out` | writer | `{"assets": [ids]}` → `{"assets": [ids]}`: the files go to the trash; restoring one makes it wait again. 400 as above |
+| `POST /api/admin/groups` | administrator | `{"name", "members": [account ids]}` → `{"group": {…}}`; 409 for a name in use |
+| `POST /api/admin/groups/{group_id}` | administrator | `{"name"?, "members"?}` → `{"group": {…}}` |
+| `POST /api/admin/groups/{group_id}/remove` | administrator | `{}` → `{}`; what the group was given goes with it |
+| `GET /api/v1/family` | session | `{"me"?: member id, absent when the account has no member, "members": [{"member_id", "name", "has_account", "gender"?, "memorial", "relation"?}], "relations": [{"kind", "a", "b"}]}`: the members this account reads (an administrator: all; otherwise its own member, everyone joined to it by `parent`, `partner`, `sibling` and `relative` facts at any distance, its direct friends, and the members linked to persons of the libraries it can read) and the facts whose two ends are both read. `relation` is what the member is to `me`: `parent`, `child`, `partner`, `sibling`, `grandparent`, `grandchild`, `parent_in_law`, `child_in_law`, `sibling_in_law`, `aunt_uncle`, `niece_nephew`, `cousin`, `relative` or `friend`, absent when none; the client chooses the words with `gender`. A member with an account has the account's name. Never a login |
+| `POST /api/v1/family/members` | session | `{"name", "gender"?: "female" or "male" or null}` → `{"member": {…}}`: a member without an account. 400 for a bad name or gender |
+| `POST /api/v1/family/members/{member_id}` | session | `{"name"?, "gender"?, "memorial"?, "rename_self"?, "picture"?}` → `{"member": {…}}`; `picture` is `{"library_id", "asset_id", "box"}` or `null`. 404 for a member this account cannot read; 403 for one that is not its own and has an account or no fact with its own member; 409 for a name given to a member with an account (the account's name is the account's); 400 for a bad value |
+| `POST /api/v1/family/members/{member_id}/remove` | session | `{}` → `{}`: a member without an account, and the facts that name it. 404, 403 as above; 409 for a member with an account |
+| `POST /api/v1/family/relations` | session | `{"kind": "parent" or "partner" or "sibling" or "friend" or "relative", "a", "b", "remove"?: bool}` → the family as `GET /api/v1/family` answers it. `a` is the parent for `parent`; either end may be `"me"`, this account's own member, made first when it has none. 403 when neither end is the account's own member and an end has an account or is not joined to it; 404 for a member that does not exist; 400 for a member related to themselves, for a member their own ancestor, for another kind, or for `"me"` without a login. A fact already there, or taken back when it is not there, is answered 200 and nothing is written |
+| `GET /api/v1/members/{member_id}/picture` | session | `?size=` 96 to 320, default 160 → a square JPEG, `Cache-Control: private, no-store`: the face the member shows as their picture, cut as `/t/{asset_id}/face` cuts one. 404 unless this account reads the member and the member has a picture whose face is still assigned to a person linked to them; it reaches nothing else of that photo or library, which an account without a grant on the library still answers 404 |
+| `GET /api/v1/people` | session | `{"people": [{"account_id", "name"}]}`: every other account that can be used (not disabled, past its end or removed), for choosing whom to show an album to |
+| `GET /api/v1/albums/{album_id}` | reader or shown | One album, as in the library's album list, with `groups` (`[{"group_id", "name"}]`) beside `people`. An account it is only shown to gets no `shared`, `people`, `groups` or `changed` |
 | `GET /api/v1/albums/{album_id}/assets?after=&limit=` | reader or shown | A page of one album |
 | `GET /api/v1/albums/{album_id}/archive` | reader or shown | The whole album as a streamed ZIP, with no length |
 
@@ -349,6 +372,143 @@ How: [the version 1 interface](../architecture/app-interface.md) §31.1 to §31.
 
 How: [serve](../architecture/serve.md), "The server's resources".
 
+## Accounts
+
+An administrator manages the accounts; every account changes its own name and password.
+
+| Route | Needs | Body | Answer |
+|---|---|---|---|
+| `GET /api/v1/accounts` | administrator | | `{"accounts": [account, ...]}`, every account, removed ones included, in the order they were made |
+| `POST /api/v1/accounts` | administrator | `{"login", "name", "role", "password"}` | 201 `{"account": account}` |
+| `POST /api/v1/accounts/{account_id}` | administrator | any of `{"name", "role", "disabled", "password", "grants", "ends"}` | 200 `{"account": account}`. `{}` changes nothing |
+| `POST /api/v1/accounts/{account_id}/remove` | administrator | `{"new_owners"?: [{"library", "account_id"}]}` | 200 `{"account": account}`, with `removed: true` |
+| `POST /api/v1/account/name` | session | `{"name"}` | 200 `{"account": account}`, the account that asked |
+| `POST /api/v1/account/password` | session | `{"current", "new"}` | 204. Every other session and every device token of the account stop |
+
+**An account** is `{"account_id", "login", "name", "role", "disabled", "removed", "ends"?,
+"created", "grants": [{"library", "level"}]}`. `role` is `administrator` or `member`, `level`
+is `reader`, `writer` or `owner`, and `library` is a slug. No answer holds a password or a hash.
+
+- `grants` replaces the whole list. A `password` set by the administrator stops the account's
+  sessions and tokens, as `disabled: true` does.
+- `ends` is a time in UTC written `2027-01-31T00:00:00Z`, or `null` to take the end away. From
+  that time the account is treated as disabled: its sessions and tokens answer 401 on their
+  next request and it cannot log in. An end at or before now stops them at once. Moving an end
+  that has passed into the future, or taking it away, lets the account log in again, but its
+  sessions and tokens from before stay stopped. Anything else is 400.
+- A removed account stays in the list with its id, its name and when it was made. Its login is
+  replaced, so the old login can be given to a new account, which gets a new id. Its grants,
+  sessions and tokens are gone. A removed account cannot be changed or removed again
+  (409).
+- An account that is the only owner of a library cannot be removed until `new_owners` names
+  another account, one that can be used, to own each such library: 409 names the library, 400
+  for a new owner who is not such an account or a library that does not exist.
+- 409 for a change or removal that would leave no administrator who can be used and has no
+  end, so the only administrator cannot be disabled, made a member, given an end or removed. An
+  administrator cannot remove their own account (409).
+- 404 for an unknown `account_id`. 409 when the login is taken. 400 for a body that is not as
+  above, or a name, login or password the server does not accept: a name is 1 to 64
+  characters, a login 1 to 32 of `a-z`, `0-9`, `.`, `_` and `-`, a password 8 to 256 bytes.
+- A member gets 403 (`not_allowed`) from the administrator's routes, its own account included:
+  a member changes only its name and its password.
+
+How: [accounts](../architecture/accounts.md).
+
+## Invitations and reset links
+
+An administrator invites a person by a link that works once, and gives a person who forgot
+their password a link that sets a new one once. The person chooses their own login and password;
+the administrator never knows either.
+
+| Route | Needs | Body | Answer |
+|---|---|---|---|
+| `POST /api/v1/invitations` | administrator | `{"name", "role", "grants"?: [{"library", "level"}], "groups"?: [group_id, ...], "own_library"?, "ends"?, "account_ends"?, "relation"?: {"kind", "of"}}` | 201 `{"invitation": invitation, "token"}` |
+| `GET /api/v1/invitations` | administrator | | `{"invitations": [invitation, ...]}`, newest first, no token |
+| `GET /api/v1/invitations/{link_id}` | administrator | | `{"invitation": invitation, "token"?}`, the token only while the invitation is live |
+| `POST /api/v1/invitations/{link_id}/remove` | administrator | `{}` | 200 `{"invitation": invitation}`, taken back |
+| `POST /api/v1/accounts/{account_id}/reset` | administrator | `{}` | 201 `{"token", "ends"}` |
+
+**An invitation** is `{"link_id", "name", "role", "created", "ends"?, "state", "grants":
+[{"library", "level"}], "groups": [{"group_id", "name"}], "own_library", "account_ends"?}`. `state` is `live`, `used`, `ended` or
+`withdrawn`.
+
+- The link is the app's or the page's own address with the token after a `#`:
+  `<origin>/join#fi1_…` for an invitation, `<origin>/reset#fr1_…` for a reset link. A token is
+  never put in a path or a query: the part after `#` is not sent to a server.
+  The pages at `/join` and `/reset` are not served yet; the web change adds them.
+- `own_library` is `true` unless given: the person gets a library of their own, which they own
+  and no one else is granted. Its address (slug) is made from their login and its name is
+  theirs. `ends` is when the link stops working, 7 days from now unless given; `account_ends` is
+  the end of the account it makes. Both are
+  times in UTC written `2027-01-31T00:00:00Z` and must be in the future (400). `"groups"` are
+  the ids of groups the account joins when the invitation is used, in the same write as the
+  account (400 for an id no group has); a group removed since is skipped. An invitation shows
+  `"groups": [{"group_id", "name"}]`, leaving out a group that no longer exists. `"relation"`
+  is `{"kind": "parent" or "partner" or "sibling" or "friend" or "relative", "of": member id}`:
+  what the person joining is to that member ("Wei is `of`'s parent" for `parent`). 400 for a
+  member that does not exist or another kind. Joining then makes the person's member and the
+  fact, after the account and before the invitation is marked used; a fact the checks refuse by
+  then is left out and the join goes on. An invitation shows `"relation": {"kind", "of"}` when it
+  has one. Removing an account keeps its member, with its name and relations, and `has_account`
+  is false.
+- An invitation's token is answered when it is made and again on `GET` while it is live. Once it
+  is used, has ended or is taken back, it is never answered again and the server forgets it.
+- A reset link's token is answered once, when it is made; the server keeps only its hash. It
+  works once and for 24 hours. Until it is used the old password keeps working; using it stops
+  every session and device token of the account. 409 for an account that is disabled, past its
+  end or removed; 404 for an unknown account or invitation.
+- A member gets 403 (`not_allowed`).
+
+Whoever holds a link uses it from the page, without a session (`POST /api/join/look`,
+`POST /api/join`, `POST /api/reset/look`, `POST /api/reset`, each with the token in its JSON
+body). A link that was used, has ended, was taken back or never existed is answered 404, `this
+link does not work`, the same for all four; wrong links from one address are slowed as wrong
+passwords are (429).
+
+## Guests
+
+A person who holds a writer's collect link of an album is a guest. They have no account, no
+session and no device token; none of those is looked at on these routes, and the link is no
+credential anywhere else. Nothing here is under `/api/v1`, and no token is ever in an address.
+Every answer is `Cache-Control: no-store`; thumbnails are `private, no-store`.
+
+| Route | Needs | Body | Answer |
+|---|---|---|---|
+| `POST /c/guest` | the link's token, in the header `X-Fotela-Link` | `{"name"}` | 200 `{"album", "guests_see", "name"}` and a cookie |
+| `OPTIONS /c/uploads` | a guest | none | 200, `Upload-Limit` |
+| `POST /c/uploads` | a guest | the file | as an account's upload, in the guest's terms below |
+| `HEAD /c/uploads/{id}`, `PATCH /c/uploads/{id}`, `DELETE /c/uploads/{id}` | the guest who began that upload | as for an account's upload | as there |
+| `GET /c/mine` | a guest | none | `[{"id", "version"?, "waiting"}]`, this guest's files through this link, not in the trash, oldest first |
+| `GET /c/album` | a guest of a link whose `guests_see` is true | none | `[{"id", "version"}]`, the album's files that are not waiting and not in the trash; 404 when the link does not let guests see |
+| `GET /c/t/{asset_id}/{edge}` | a guest | none | a JPEG thumbnail (`edge` 256 or 1440) of one of their own files, or with `guests_see` of one of the album's; 404 for any other |
+
+- `POST /c/guest` checks the link and sets the cookie `fotela_guest` (`HttpOnly`, `SameSite=Strict`,
+  `Path=/c`, 30 days, `Secure` from an https page): the link's id and a secret the server made,
+  whose hash is the guest's id. The server keeps nothing about a guest. `name` is 1 to 64
+  characters with no control character and no mark that turns text around (the bidirectional marks U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) (400): it is written to the journal for good. Asking again
+  makes a new guest. A link that does not exist is 404; one switched off is 403 with code
+  `link_off`; one past its end is 403 with code `link_ended`. Each of the three counts against the
+  asking address as a wrong password does (429 after several).
+- Every other route here answers 401 without the cookie, and the same 404, `link_off` and
+  `link_ended` answers while the link is not live, an upload in progress included; except that the
+  request that completes an upload whose link was removed while it was being sent is 403 with code
+  `link_gone` (the bytes are removed).
+- An upload carries the guest's name in the header `Fotela-Guest-Name` (percent-encoded UTF-8,
+  the same rule as `name`; 400 when it is missing) with `Fotela-Name`. Before any byte is stored it is refused when: the
+  file name does not end in an extension of a type the server takes (415); the whole length is not
+  stated, by `Content-Length` of the whole file or `Upload-Length` (400); the link has taken
+  all the files or bytes it may (403) or the disk, less what guests have begun and not yet sent,
+  is below its floor for guests (507); the address (an IPv6 one by its first 64 bits, an
+  IPv4-mapped one as IPv4) already has 4 uploads being received (429, `Retry-After`) or has begun
+  120 in the last hour (429). An upload that has not moved for 15 minutes counts only the bytes it
+  has received. `Location` is `/c/uploads/{id}`. The final answer never names an asset. A file the
+  library already has is not stored again and is never taken out of the trash by a guest:
+  `already_there` (200) when it is in the trash, waiting, or the link reviews files, `duplicate`
+  otherwise; a link that has stopped working
+  meanwhile gives 403 with its code and the bytes are removed.
+- A file that a link which reviews takes waits (`"waiting": true` in `/c/mine`) until a writer
+  lets it in, and no other read of the library shows it.
+
 ## Changing things
 
 | Route | Needs | Body | Answer |
@@ -369,7 +529,8 @@ How: [serve](../architecture/serve.md), "The server's resources".
   list operation (`tag.add`, `tag.remove`, `favorite.set`, `album.add`, `album.remove`,
   `asset.trash`, `asset.restore`) on up to 1,000 assets, leaves out the missing ones, and names
   them in `left_out`. It has no `seq` when nothing was left to record.
-- `album.grant` must name an enabled account (400 `no such account`).
+- `album.grant` must name an account that can be used: not disabled, past its end or removed
+  (400 `no such account`).
 
 ## Not settled before the first app release
 

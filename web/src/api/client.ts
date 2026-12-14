@@ -127,8 +127,10 @@ export async function sendJson<S extends Shape>(
   path: string,
   body: unknown,
   shape: S | null,
+  signal?: AbortSignal,
 ): Promise<Infer<S> | null> {
   const response = await request(method, path, {
+    signal,
     headers: {
       accept: "application/json",
       "content-type": "application/json",

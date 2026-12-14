@@ -94,17 +94,17 @@ fn text(reply: &Reply) -> String {
 
 fn people(server: &Server) -> People {
     let anna = server.setup("anna", "Anna", "anna-password-1");
-    let listed = server.request("/api/accounts", &with(&anna)).json();
+    let listed = server.request("/api/v1/accounts", &with(&anna)).json();
     let anna_id = listed["accounts"][0]["account_id"].as_str().unwrap().to_owned();
     let make = |name: &'static str, grant: Option<&str>| -> Person {
         let password = format!("{name}-password-1");
         let body = json!({ "login": name, "name": name, "role": "member", "password": password });
-        let created = server.post("/api/accounts", &body.to_string(), &with(&anna));
+        let created = server.post("/api/v1/accounts", &body.to_string(), &with(&anna));
         assert_eq!(created.status, 201, "creating {name}: {}", text(&created));
         let id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
         if let Some(level) = grant {
             let granted = server.post(
-                &format!("/api/accounts/{id}"),
+                &format!("/api/v1/accounts/{id}"),
                 &json!({ "grants": [{ "library": "family", "level": level }] }).to_string(),
                 &with(&anna),
             );
@@ -377,7 +377,7 @@ fn a_writer_whose_grant_is_removed_gets_not_found_on_its_next_request() {
     let people = people(&server);
     assert_eq!(get(&server, &people.finn, "/api/v1/libraries/family/timeline").status, 200);
     let removed = server.post(
-        &format!("/api/accounts/{}", people.finn.id),
+        &format!("/api/v1/accounts/{}", people.finn.id),
         &json!({ "grants": [] }).to_string(),
         &with(&people.anna.cookie),
     );
@@ -393,9 +393,13 @@ fn a_writer_cannot_hand_a_level_on() {
     let server = Server::start(&cli);
     let people = people(&server);
     let body = json!({ "grants": [{ "library": "family", "level": "reader" }] }).to_string();
-    let reply = server.post(&format!("/api/accounts/{}", people.eve.id), &body, &with(&people.cleo.cookie));
+    let reply = server.post(
+        &format!("/api/v1/accounts/{}", people.eve.id),
+        &body,
+        &with(&people.cleo.cookie),
+    );
     assert_eq!(reply.status, 403, "{}", text(&reply));
-    let listed = server.request("/api/accounts", &with(&people.anna.cookie)).json();
+    let listed = server.request("/api/v1/accounts", &with(&people.anna.cookie)).json();
     let eve = listed["accounts"]
         .as_array()
         .unwrap()
@@ -674,7 +678,7 @@ fn a_grant_to_an_account_that_does_not_exist_or_is_disabled_is_refused() {
     let people = people(&server);
     shown_to(&server, &people, &[]);
     let disabled = server.post(
-        &format!("/api/accounts/{}", people.gus.id),
+        &format!("/api/v1/accounts/{}", people.gus.id),
         &json!({ "disabled": true }).to_string(),
         &with(&people.anna.cookie),
     );
@@ -773,9 +777,517 @@ fn albums_of_two_libraries_are_shared_with_me_and_one_switched_off_is_not() {
     for album in &listed {
         let mut keys: Vec<&str> = album.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["album_id", "count", "cover", "title"], "{album}");
+        assert_eq!(keys, ["album_id", "count", "cover", "new", "title"], "{album}");
     }
     let body = get(&server, &people.eve, "/api/v1/shared").body;
     let body = String::from_utf8(body).unwrap();
     assert!(!body.contains("family") && !body.contains("trips"), "{body}");
+}
+
+// ---- Sharing a library, groups, leaving, and what is new ------------------------------------
+
+fn post_to(server: &Server, who: &Person, path: &str, body: Value) -> Reply {
+    ask(server, "POST", path, &body.to_string(), &who.cookie)
+}
+
+/// `finn` becomes an owner of `family`, and stays a member.
+fn finn_owns_family(server: &Server, people: &People) {
+    let reply = server.post(
+        &format!("/api/v1/accounts/{}", people.finn.id),
+        &json!({ "grants": [{ "library": "family", "level": "owner" }] }).to_string(),
+        &with(&people.anna.cookie),
+    );
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+}
+
+/// Make a group of `members` as the administrator; its id.
+fn group_of(server: &Server, people: &People, name: &str, members: &[&Person]) -> String {
+    let ids: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
+    let reply = post_to(
+        server,
+        &people.anna,
+        "/api/admin/groups",
+        json!({ "name": name, "members": ids }),
+    );
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    reply.json()["group"]["group_id"].as_str().unwrap().to_owned()
+}
+
+/// Give (or with `None` take) `level` on `slug` to the account or group `key: id`.
+fn give(server: &Server, by: &Person, slug: &str, key: &str, id: &str, level: Option<&str>) -> Reply {
+    post_to(
+        server,
+        by,
+        &format!("/api/v1/libraries/{slug}/access"),
+        json!({ key: id, "level": level }),
+    )
+}
+
+fn libraries_of(server: &Server, who: &Person) -> Vec<Value> {
+    let reply = get(server, who, "/api/v1/shared");
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    reply.json()["libraries"].as_array().unwrap().clone()
+}
+
+fn can_read_family(server: &Server, who: &Person) -> u16 {
+    get(server, who, "/api/v1/libraries/family/timeline").status
+}
+
+#[test]
+fn an_owner_gives_reader_to_an_account_and_it_reads_on_its_next_request() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    finn_owns_family(&server, &people);
+    assert_eq!(can_read_family(&server, &people.eve), 404);
+    let reply = give(&server, &people.finn, "family", "account_id", &people.eve.id, Some("reader"));
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    let listed = reply.json();
+    let eve = listed["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["account_id"] == people.eve.id.as_str())
+        .unwrap();
+    assert_eq!(eve["level"], "reader");
+    assert_eq!(can_read_family(&server, &people.eve), 200);
+    // As a reader it does not change anything.
+    let rename = op("album.create", json!({ "album_id": "x", "title": "x" }));
+    assert_eq!(send(&server, &people.eve, "family", &rename).status, 403);
+    let reply = give(&server, &people.finn, "family", "account_id", &people.eve.id, Some("writer"));
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    assert_eq!(send(&server, &people.eve, "family", &rename).status, 200);
+    let reply = give(&server, &people.finn, "family", "account_id", &people.eve.id, None);
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    assert_eq!(can_read_family(&server, &people.eve), 404);
+}
+
+#[test]
+fn a_writer_asking_who_has_access_or_giving_it_is_refused_and_nothing_is_written() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let before = std::fs::read(cli.data().join("meta/system/accounts.json")).unwrap();
+    assert_eq!(get(&server, &people.cleo, "/api/v1/libraries/family/access").status, 403);
+    let reply = give(&server, &people.cleo, "family", "account_id", &people.eve.id, Some("reader"));
+    assert_eq!(reply.status, 403, "{}", text(&reply));
+    assert_eq!(can_read_family(&server, &people.eve), 404);
+    assert_eq!(std::fs::read(cli.data().join("meta/system/accounts.json")).unwrap(), before);
+}
+
+#[test]
+fn an_owner_of_one_library_has_no_say_over_another() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    finn_owns_family(&server, &people);
+    assert_eq!(get(&server, &people.finn, "/api/v1/libraries/trips/access").status, 404);
+    let reply = give(&server, &people.finn, "trips", "account_id", &people.eve.id, Some("reader"));
+    assert_eq!(reply.status, 404, "{}", text(&reply));
+}
+
+#[test]
+fn an_owner_cannot_give_owner_or_touch_an_owners_access() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    finn_owns_family(&server, &people);
+    let reply = give(&server, &people.finn, "family", "account_id", &people.eve.id, Some("owner"));
+    assert_eq!(reply.status, 403, "{}", text(&reply));
+    assert_eq!(can_read_family(&server, &people.eve), 404);
+    // Anna makes cleo an owner too: finn cannot take it away.
+    let made = server.post(
+        &format!("/api/v1/accounts/{}", people.cleo.id),
+        &json!({ "grants": [{ "library": "family", "level": "owner" }] }).to_string(),
+        &with(&people.anna.cookie),
+    );
+    assert_eq!(made.status, 200, "{}", text(&made));
+    let reply = give(&server, &people.finn, "family", "account_id", &people.cleo.id, None);
+    assert_eq!(reply.status, 403, "{}", text(&reply));
+    assert_eq!(can_read_family(&server, &people.cleo), 200);
+}
+
+#[test]
+fn giving_access_to_a_disabled_account_or_one_that_is_not_is_refused() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    finn_owns_family(&server, &people);
+    let disabled = server.post(
+        &format!("/api/v1/accounts/{}", people.gus.id),
+        &json!({ "disabled": true }).to_string(),
+        &with(&people.anna.cookie),
+    );
+    assert_eq!(disabled.status, 200, "{}", text(&disabled));
+    let reply = give(&server, &people.finn, "family", "account_id", &people.gus.id, Some("reader"));
+    assert_eq!(reply.status, 400, "{}", text(&reply));
+    let reply = give(
+        &server,
+        &people.finn,
+        "family",
+        "account_id",
+        "01JDXNZZZZZZZZZZZZZZZZZZZZ",
+        Some("reader"),
+    );
+    assert_eq!(reply.status, 400, "{}", text(&reply));
+    let both = post_to(
+        &server,
+        &people.finn,
+        "/api/v1/libraries/family/access",
+        json!({ "account_id": people.eve.id, "group_id": people.eve.id, "level": "reader" }),
+    );
+    assert_eq!(both.status, 400, "{}", text(&both));
+}
+
+#[test]
+fn an_owner_who_is_a_member_sees_who_has_access_and_no_logins_nor_other_libraries() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    finn_owns_family(&server, &people);
+    let reply = get(&server, &people.finn, "/api/v1/libraries/family/access");
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    let body = reply.json();
+    let names: Vec<&str> = body["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["ben", "cleo", "finn"]);
+    let raw = text(&reply);
+    for key in ["login", "password", "role", "grants"] {
+        assert!(!raw.contains(&format!("\"{key}\"")), "{key} in {raw}");
+    }
+    assert!(!raw.contains("trips"), "{raw}");
+    let accounts = get(&server, &people.finn, "/api/v1/accounts");
+    assert_eq!(accounts.status, 403);
+}
+
+#[test]
+fn a_person_leaves_a_library_given_to_them_and_the_owner_gives_it_back() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    finn_owns_family(&server, &people);
+    give(&server, &people.finn, "family", "account_id", &people.eve.id, Some("reader"));
+    assert_eq!(libraries_of(&server, &people.eve).len(), 1);
+    let reply = post_to(&server, &people.eve, "/api/v1/libraries/family/leave", json!({}));
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    assert_eq!(can_read_family(&server, &people.eve), 404);
+    assert!(libraries_of(&server, &people.eve).is_empty());
+    // Leaving again: it is not shared with them.
+    let again = post_to(&server, &people.eve, "/api/v1/libraries/family/leave", json!({}));
+    assert_eq!(again.status, 404, "{}", text(&again));
+    let back = give(&server, &people.finn, "family", "account_id", &people.eve.id, Some("reader"));
+    assert_eq!(back.status, 200, "{}", text(&back));
+    assert_eq!(can_read_family(&server, &people.eve), 200);
+}
+
+#[test]
+fn a_person_leaves_what_a_group_gives_and_is_invited_back_by_an_owner() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let kin = group_of(&server, &people, "kin", &[&people.gus]);
+    let given = give(&server, &people.anna, "family", "group_id", &kin, Some("reader"));
+    assert_eq!(given.status, 200, "{}", text(&given));
+    assert_eq!(can_read_family(&server, &people.gus), 200);
+    let reply = post_to(&server, &people.gus, "/api/v1/libraries/family/leave", json!({}));
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    assert_eq!(can_read_family(&server, &people.gus), 404);
+    // The group still has it, and the others in it keep it.
+    assert_eq!(can_read_family(&server, &people.anna), 200);
+    let back = give(&server, &people.anna, "family", "account_id", &people.gus.id, Some("reader"));
+    assert_eq!(back.status, 200, "{}", text(&back));
+    assert_eq!(can_read_family(&server, &people.gus), 200);
+}
+
+#[test]
+fn an_owner_cannot_leave_and_an_administrator_has_nothing_to_leave() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    finn_owns_family(&server, &people);
+    let reply = post_to(&server, &people.finn, "/api/v1/libraries/family/leave", json!({}));
+    assert_eq!(reply.status, 409, "{}", text(&reply));
+    assert_eq!(can_read_family(&server, &people.finn), 200);
+    let reply = post_to(&server, &people.anna, "/api/v1/libraries/family/leave", json!({}));
+    assert_eq!(reply.status, 400, "{}", text(&reply));
+    assert!(text(&reply).contains("an administrator has every library"));
+}
+
+#[test]
+fn a_person_leaves_an_album_shown_to_them_and_cannot_make_another_leave() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    shown_to(&server, &people, &[&people.eve, &people.gus]);
+    let path = format!("/api/v1/albums/{ALBUM}/leave");
+    let reply = post_to(&server, &people.eve, &path, json!({}));
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    assert_eq!(get(&server, &people.eve, &format!("/api/v1/albums/{ALBUM}")).status, 404);
+    assert!(shared(&server, &people.eve).is_empty());
+    assert_eq!(shared(&server, &people.gus).len(), 1);
+    // The line says who sent it and whom it names.
+    let line = journal(&cli)
+        .into_iter()
+        .flat_map(|(_, b)| String::from_utf8(b).unwrap().lines().map(str::to_owned).collect::<Vec<_>>())
+        .find(|l| l.contains("album.leave"))
+        .unwrap();
+    assert!(
+        line.contains(&format!("user:{}", people.eve.id)) && line.contains(&people.eve.id),
+        "{line}"
+    );
+    // Naming somebody else, by the album's route or by the write route, is refused.
+    let named = post_to(&server, &people.gus, &path, json!({ "account_id": people.gus.id }));
+    assert_eq!(named.status, 400, "{}", text(&named));
+    let before = journal(&cli);
+    // Gus is no member of `family`, so the write route does not know it for him at all.
+    for (who, status) in [(&people.gus, 404), (&people.cleo, 400), (&people.anna, 400)] {
+        let sent = op("album.leave", json!({ "album_id": ALBUM, "account_id": people.gus.id }));
+        let reply = send(&server, who, "family", &sent);
+        assert_eq!(reply.status, status, "{}", text(&reply));
+    }
+    assert_eq!(journal(&cli), before);
+    assert_eq!(shared(&server, &people.gus).len(), 1);
+    // An administrator has every library, so there is nothing to leave.
+    let reply = post_to(&server, &people.anna, &path, json!({}));
+    assert_eq!(reply.status, 400, "{}", text(&reply));
+}
+
+#[test]
+fn what_is_new_to_one_account_is_not_new_to_another_and_looking_clears_it() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    shown_to(&server, &people, &[&people.eve]);
+    let before = shared(&server, &people.eve);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0]["new"], true);
+    let seen = post_to(&server, &people.eve, "/api/v1/shared/seen", json!({}));
+    assert_eq!(seen.status, 200, "{}", text(&seen));
+    assert_eq!(shared(&server, &people.eve)[0]["new"], false);
+    // Gus has not looked, and a later grant is new to the one who looked.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    done(
+        &server,
+        &people.cleo,
+        "album.create",
+        json!({ "album_id": "second", "title": "Second" }),
+    );
+    done(
+        &server,
+        &people.cleo,
+        "album.share",
+        json!({ "album_id": "second", "shared": true }),
+    );
+    grant(&server, &people.cleo, "second", &people.eve);
+    grant(&server, &people.cleo, "second", &people.gus);
+    let eve = shared(&server, &people.eve);
+    let flags: Vec<(&str, bool)> = eve
+        .iter()
+        .map(|a| (a["title"].as_str().unwrap(), a["new"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(flags, [("Holiday", false), ("Second", true)]);
+    let gus = shared(&server, &people.gus);
+    assert!(gus.iter().all(|a| a["new"] == true), "{gus:?}");
+    // An administrator has nothing from outside, and a library given is marked too.
+    assert!(shared(&server, &people.anna).is_empty());
+    let reply = give(&server, &people.anna, "family", "account_id", &people.gus.id, Some("reader"));
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    let libraries = libraries_of(&server, &people.gus);
+    assert_eq!(libraries.len(), 1);
+    assert_eq!(libraries[0]["slug"], "family");
+    assert_eq!(libraries[0]["new"], true);
+    let seen = post_to(&server, &people.gus, "/api/v1/shared/seen", json!({}));
+    assert_eq!(seen.status, 200, "{}", text(&seen));
+    assert_eq!(libraries_of(&server, &people.gus)[0]["new"], false);
+}
+
+#[test]
+fn a_member_cannot_change_a_group_and_an_administrator_can() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let kin = group_of(&server, &people, "kin", &[&people.gus]);
+    let before = std::fs::read(cli.data().join("meta/system/accounts.json")).unwrap();
+    for who in [&people.cleo, &people.eve] {
+        assert_eq!(
+            post_to(&server, who, &format!("/api/admin/groups/{kin}"), json!({ "name": "x" })).status,
+            403
+        );
+        assert_eq!(
+            post_to(&server, who, &format!("/api/admin/groups/{kin}/remove"), json!({})).status,
+            403
+        );
+        assert_eq!(
+            post_to(&server, who, "/api/admin/groups", json!({ "name": "y", "members": [] })).status,
+            403
+        );
+    }
+    assert_eq!(std::fs::read(cli.data().join("meta/system/accounts.json")).unwrap(), before);
+    // A member reads the groups, with names and no logins.
+    let listed = get(&server, &people.cleo, "/api/v1/groups");
+    assert_eq!(listed.status, 200, "{}", text(&listed));
+    assert_eq!(listed.json()["groups"][0]["name"], "kin");
+    assert!(!text(&listed).contains("login"));
+    // A name in use is refused with 409, and a member that does not exist with 400.
+    let again = post_to(
+        &server,
+        &people.anna,
+        "/api/admin/groups",
+        json!({ "name": "KIN", "members": [] }),
+    );
+    assert_eq!(again.status, 409, "{}", text(&again));
+    let ghost = post_to(
+        &server,
+        &people.anna,
+        &format!("/api/admin/groups/{kin}"),
+        json!({ "members": ["01JDXNZZZZZZZZZZZZZZZZZZZZ"] }),
+    );
+    assert_eq!(ghost.status, 400, "{}", text(&ghost));
+    let renamed = post_to(
+        &server,
+        &people.anna,
+        &format!("/api/admin/groups/{kin}"),
+        json!({ "name": "Kin" }),
+    );
+    assert_eq!(renamed.status, 200, "{}", text(&renamed));
+    assert_eq!(renamed.json()["group"]["name"], "Kin");
+}
+
+#[test]
+fn joining_a_group_later_gives_what_it_has_and_leaving_it_takes_it_away() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let kin = group_of(&server, &people, "kin", &[&people.eve]);
+    give(&server, &people.anna, "family", "group_id", &kin, Some("reader"));
+    assert_eq!(can_read_family(&server, &people.eve), 200);
+    assert_eq!(can_read_family(&server, &people.gus), 404);
+    let joined = post_to(
+        &server,
+        &people.anna,
+        &format!("/api/admin/groups/{kin}"),
+        json!({ "members": [people.eve.id, people.gus.id] }),
+    );
+    assert_eq!(joined.status, 200, "{}", text(&joined));
+    assert_eq!(can_read_family(&server, &people.gus), 200);
+    let out = post_to(
+        &server,
+        &people.anna,
+        &format!("/api/admin/groups/{kin}"),
+        json!({ "members": [people.eve.id] }),
+    );
+    assert_eq!(out.status, 200, "{}", text(&out));
+    assert_eq!(can_read_family(&server, &people.gus), 404);
+    assert_eq!(can_read_family(&server, &people.eve), 200);
+}
+
+#[test]
+fn an_account_with_two_sources_has_the_higher_and_a_removed_group_gives_nothing() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    let kin = group_of(&server, &people, "kin", &[&people.ben]);
+    give(&server, &people.anna, "family", "group_id", &kin, Some("writer"));
+    // Ben is a reader by his own grant and a writer by the group's.
+    let rename = op("album.create", json!({ "album_id": "x", "title": "x" }));
+    assert_eq!(send(&server, &people.ben, "family", &rename).status, 200);
+    let gone = post_to(&server, &people.anna, &format!("/api/admin/groups/{kin}/remove"), json!({}));
+    assert_eq!(gone.status, 200, "{}", text(&gone));
+    let rename = op("album.create", json!({ "album_id": "y", "title": "y" }));
+    assert_eq!(send(&server, &people.ben, "family", &rename).status, 403);
+    assert_eq!(can_read_family(&server, &people.ben), 200);
+    assert_eq!(get(&server, &people.anna, "/api/v1/groups").json()["groups"], json!([]));
+    let again = post_to(&server, &people.anna, &format!("/api/admin/groups/{kin}/remove"), json!({}));
+    assert_eq!(again.status, 400, "{}", text(&again));
+    // A group that is gone gave eve nothing.
+    let eve_group = group_of(&server, &people, "others", &[&people.eve]);
+    give(&server, &people.anna, "family", "group_id", &eve_group, Some("reader"));
+    assert_eq!(can_read_family(&server, &people.eve), 200);
+    post_to(
+        &server,
+        &people.anna,
+        &format!("/api/admin/groups/{eve_group}/remove"),
+        json!({}),
+    );
+    assert_eq!(can_read_family(&server, &people.eve), 404);
+}
+
+#[test]
+fn an_album_shown_to_a_group_is_seen_by_its_members_and_a_group_that_is_not_there_is_refused() {
+    let cli = world();
+    let server = Server::start(&cli);
+    let people = people(&server);
+    shown_to(&server, &people, &[]);
+    let kin = group_of(&server, &people, "kin", &[&people.gus]);
+    let path = format!("/api/v1/albums/{ALBUM}");
+    assert_eq!(get(&server, &people.gus, &path).status, 404);
+    let ghost = send(
+        &server,
+        &people.cleo,
+        "family",
+        &op(
+            "album.grant_group",
+            json!({ "album_id": ALBUM, "group_id": "01JDXNZZZZZZZZZZZZZZZZZZZZ", "level": "reader" }),
+        ),
+    );
+    assert_eq!(ghost.status, 400, "{}", text(&ghost));
+    assert!(text(&ghost).contains("no such group"));
+    done(
+        &server,
+        &people.cleo,
+        "album.grant_group",
+        json!({ "album_id": ALBUM, "group_id": kin, "level": "reader" }),
+    );
+    assert_eq!(get(&server, &people.gus, &path).status, 200);
+    assert_eq!(shared(&server, &people.gus).len(), 1);
+    assert_eq!(get(&server, &people.gus, "/api/v1/libraries/family/timeline").status, 404);
+    // A member of the library reads the groups the album is shown to, by name.
+    let album = get(&server, &people.cleo, &path).json();
+    assert_eq!(album["groups"], json!([{ "group_id": kin, "name": "kin" }]));
+    // Gus is taken out of the group: the album is gone for him.
+    let out = post_to(
+        &server,
+        &people.anna,
+        &format!("/api/admin/groups/{kin}"),
+        json!({ "members": [] }),
+    );
+    assert_eq!(out.status, 200, "{}", text(&out));
+    assert_eq!(get(&server, &people.gus, &path).status, 404);
+    let back = post_to(
+        &server,
+        &people.anna,
+        &format!("/api/admin/groups/{kin}"),
+        json!({ "members": [people.gus.id] }),
+    );
+    assert_eq!(back.status, 200, "{}", text(&back));
+    assert_eq!(get(&server, &people.gus, &path).status, 200);
+    // The album is deleted and made again with the same id: it is shown to nobody.
+    let ids = (1..=3)
+        .map(|n| named(&server, &people.cleo, "family", &format!("pic{n}.jpg")))
+        .collect::<Vec<_>>();
+    done(&server, &people.cleo, "album.delete", json!({ "album_id": ALBUM }));
+    done(
+        &server,
+        &people.cleo,
+        "album.create",
+        json!({ "album_id": ALBUM, "title": "Again" }),
+    );
+    done(
+        &server,
+        &people.cleo,
+        "album.add",
+        json!({ "album_id": ALBUM, "assets": [ids[0]] }),
+    );
+    done(
+        &server,
+        &people.cleo,
+        "album.share",
+        json!({ "album_id": ALBUM, "shared": true }),
+    );
+    assert_eq!(get(&server, &people.gus, &path).status, 404);
+    assert!(shared(&server, &people.gus).is_empty());
 }

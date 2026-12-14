@@ -88,7 +88,7 @@ fn names(dir: &Path) -> Vec<String> {
 /// Create a member; the cookie of the member and a device token of the member.
 fn member(server: &Server, admin: &str) -> (String, String) {
     let body = json!({ "login": "ben", "name": "Ben", "role": "member", "password": MEMBER_PASSWORD });
-    let reply = server.post("/api/accounts", &body.to_string(), &[("Cookie", admin)]);
+    let reply = server.post("/api/v1/accounts", &body.to_string(), &[("Cookie", admin)]);
     assert_eq!(reply.status, 201, "{}", text(&reply));
     let cookie = server.login("ben", MEMBER_PASSWORD);
     let (token, _) = server.device_login("ben", MEMBER_PASSWORD, "phone");

@@ -24,7 +24,7 @@ pub use fskind::{FsFamily, FsKind, fs_kind};
 pub use plain::{Durability, PlainStore};
 pub use probe::{FsChecks, PROBE_PREFIX, ProbeCheck, ProbeOps, RealOps, probe_dir};
 pub use stores::Stores;
-pub use upload::{UPLOAD_PREFIX, UploadArea, UploadEntry, UploadId, UploadState, UploadWrite};
+pub use upload::{GuestMark, UPLOAD_PREFIX, UploadArea, UploadEntry, UploadId, UploadState, UploadWrite};
 
 use fotela_protocol::{AssetId, ContentHash, FormatError, LibraryId, LocalDateTime, Locator, SidecarKey};
 use std::io::{Read, Seek};

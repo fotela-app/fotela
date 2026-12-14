@@ -75,7 +75,7 @@ pub fn list(inst: &Instance, slug: &str) -> Result<Vec<Listed>> {
     let mut out = Vec::new();
     let mut after: Option<index::TrashCursor> = None;
     loop {
-        let rows = index::trash(conn, &lib, after.as_ref(), PAGE)?;
+        let rows = index::trash(conn, &lib, after.as_ref(), PAGE, true)?;
         let Some(last) = rows.last() else { break };
         after = Some(index::TrashCursor {
             trashed_at: last.trashed_at.clone(),

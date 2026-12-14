@@ -296,7 +296,7 @@ fn the_trash_is_listed_in_pages_and_its_thumbnails_are_made_only_for_trashed_ass
     let mut seen = Vec::new();
     let mut after: Option<String> = None;
     loop {
-        let page = v.trash("family", after.as_deref(), 2).unwrap();
+        let page = v.trash("family", after.as_deref(), 2, true).unwrap();
         for item in &page.items {
             let seconds = |t: &str| fotela_protocol::Timestamp::parse(t).unwrap().unix_seconds();
             assert_eq!(seconds(&item.kept_until) - seconds(&item.trashed_at), 30 * 86_400);
@@ -311,8 +311,11 @@ fn the_trash_is_listed_in_pages_and_its_thumbnails_are_made_only_for_trashed_ass
     let mut expected = ids.clone();
     expected.sort();
     assert_eq!(seen, expected);
-    assert!(matches!(v.trash("family", Some("nonsense"), 2), Err(Error::Rejected(_))));
-    assert!(matches!(v.trash("nowhere", None, 2), Err(Error::Rejected(_))));
+    assert!(matches!(
+        v.trash("family", Some("nonsense"), 2, true),
+        Err(Error::Rejected(_))
+    ));
+    assert!(matches!(v.trash("nowhere", None, 2, true), Err(Error::Rejected(_))));
 
     let report = v.hashes("family", std::slice::from_ref(&hash)).unwrap();
     assert_eq!((report.trashed.len(), report.missing.len(), report.purged.len()), (1, 0, 0));

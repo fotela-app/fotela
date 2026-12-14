@@ -5,10 +5,10 @@ use crate::common;
 use common::*;
 use fotela_core::accounts::{
     ACCOUNTS_SHOWN, AccountChange, MAX_DEVICES, NewAccount, NewDevice, PasswordCost, Refusal, device_token_hash, device_views,
-    hash_password, new_device_token, verify_password, views,
+    hash_password, new_device_token, usable, verify_password, views,
 };
 use fotela_core::{Error, Instance, VerifyOptions};
-use fotela_protocol::{AccountId, AccountsDoc, DeviceId, Level, Role};
+use fotela_protocol::{AccountId, AccountsDoc, DeviceId, Grant, Group, GroupId, Level, Role, Timestamp};
 use std::fs;
 use std::path::PathBuf;
 
@@ -893,4 +893,455 @@ fn printing_a_new_device_for_debugging_shows_neither_hash() {
         !shown.contains("$argon2id$") && shown.contains("<hidden>") && shown.contains("phone"),
         "{shown}"
     );
+}
+
+fn at(secs: i64) -> Timestamp {
+    Timestamp::from_unix_seconds(secs)
+}
+
+/// Long before the test clock (2026-11-25) and long after it.
+const PAST: i64 = 1_000_000_000;
+const FUTURE: i64 = 4_000_000_000;
+
+fn ends(secs: Option<i64>) -> AccountChange {
+    AccountChange {
+        ends: Some(secs.map(at)),
+        ..Default::default()
+    }
+}
+
+fn grant(inst: &Instance, id: &AccountId, slug: &str, level: Level) {
+    change(
+        inst,
+        id,
+        AccountChange {
+            grants: Some(vec![(slug.to_owned(), level)]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+fn find<'a>(doc: &'a AccountsDoc, id: &AccountId) -> &'a fotela_protocol::Account {
+    doc.accounts.iter().find(|a| &a.account_id == id).unwrap()
+}
+
+#[test]
+fn an_account_is_usable_until_its_end_and_not_from_it() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let mut account = find(&inst.accounts().unwrap(), &anna).clone();
+    assert!(usable(&account, at(FUTURE)));
+    account.ends = Some(at(1000));
+    assert!(usable(&account, at(999)));
+    assert!(!usable(&account, at(1000)));
+    assert!(!usable(&account, at(1001)));
+}
+
+#[test]
+fn a_removed_or_disabled_account_is_never_usable() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let mut account = find(&inst.accounts().unwrap(), &anna).clone();
+    account.disabled = true;
+    assert!(!usable(&account, at(0)));
+    account.disabled = false;
+    account.removed = true;
+    assert!(!usable(&account, at(0)));
+    account.disabled = true;
+    assert!(!usable(&account, at(0)));
+}
+
+#[test]
+fn giving_the_only_administrator_without_an_end_an_end_is_refused() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Administrator);
+    let before = on_disk(&sb).unwrap();
+    // Another administrator with no end remains: fine.
+    assert!(change(&inst, &anna, ends(Some(FUTURE))).is_ok());
+    // Ben is now the only one without an end.
+    let before_ben = on_disk(&sb).unwrap();
+    assert_ne!(before, before_ben);
+    assert_eq!(change(&inst, &ben, ends(Some(FUTURE))), Err(Refusal::LastAdministrator));
+    assert_eq!(on_disk(&sb).unwrap(), before_ben);
+}
+
+#[test]
+fn an_end_can_be_moved_and_taken_away() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    let doc = change(&inst, &ben, ends(Some(FUTURE))).unwrap();
+    assert_eq!(find(&doc, &ben).ends, Some(at(FUTURE)));
+    let doc = change(&inst, &ben, ends(Some(FUTURE + 100))).unwrap();
+    assert_eq!(find(&doc, &ben).ends, Some(at(FUTURE + 100)));
+    let shown = views(&doc, inst.libraries());
+    assert_eq!(shown[1].ends, Some(at(FUTURE + 100)));
+    let doc = change(&inst, &ben, ends(None)).unwrap();
+    assert_eq!(find(&doc, &ben).ends, None);
+    assert_eq!(views(&doc, inst.libraries())[1].ends, None);
+    // A change that leaves the end alone keeps it.
+    change(&inst, &ben, ends(Some(FUTURE))).unwrap();
+    let doc = change(
+        &inst,
+        &ben,
+        AccountChange {
+            name: Some("Ben B".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(find(&doc, &ben).ends, Some(at(FUTURE)));
+    assert_eq!(find(&doc, &ben).name, "Ben B");
+}
+
+#[test]
+fn an_end_already_passed_drops_the_devices_and_a_later_one_does_not() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    add_device(&inst, &ben, "phone");
+    change(&inst, &ben, ends(Some(FUTURE))).unwrap();
+    assert_eq!(inst.accounts().unwrap().devices.len(), 1);
+    change(&inst, &ben, ends(Some(PAST))).unwrap();
+    assert!(inst.accounts().unwrap().devices.is_empty());
+}
+
+#[test]
+fn a_device_cannot_be_added_to_an_account_whose_end_has_passed() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    let new = device_for(&inst, &ben, "phone");
+    change(&inst, &ben, ends(Some(PAST))).unwrap();
+    assert_eq!(device_refusal(&inst, new), Refusal::NotVerified);
+}
+
+#[test]
+fn an_administrator_whose_end_has_passed_does_not_count_as_the_last_one() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Administrator);
+    // Hand-edit: Anna has an end in the past.
+    let mut doc = inst.accounts().unwrap();
+    doc.accounts[0].ends = Some(at(PAST));
+    fs::write(doc_path(&sb), doc.to_bytes()).unwrap();
+    assert_eq!(
+        change(
+            &inst,
+            &ben,
+            AccountChange {
+                role: Some(Role::Member),
+                ..Default::default()
+            }
+        ),
+        Err(Refusal::LastAdministrator)
+    );
+    assert_eq!(
+        inst.account_remove(&ben, None, vec![]).unwrap(),
+        Err(Refusal::LastAdministrator)
+    );
+    let _ = anna;
+}
+
+#[test]
+fn removing_leaves_only_the_id_name_and_creation_time() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    grant(&inst, &ben, "family", Level::Writer);
+    change(&inst, &ben, ends(Some(FUTURE))).unwrap();
+    add_device(&inst, &ben, "phone");
+    let created = find(&inst.accounts().unwrap(), &ben).created;
+    let doc = inst.account_remove(&ben, None, vec![]).unwrap().unwrap();
+    let gone = find(&doc, &ben);
+    assert!(gone.removed && gone.disabled);
+    assert_eq!(gone.name, "Person ben");
+    assert_eq!(gone.created, created);
+    assert_eq!(gone.login, format!("gone-{}", ben.as_str().to_ascii_lowercase()));
+    assert!(gone.grants.is_empty() && gone.left.is_empty() && gone.ends.is_none() && gone.seen_shared.is_none());
+    assert_eq!(gone.password, "removed");
+    assert!(doc.devices.is_empty());
+    assert_eq!(inst.accounts().unwrap(), doc);
+    let shown = &views(&doc, inst.libraries())[1];
+    assert!(shown.removed && shown.disabled && shown.grants.is_empty());
+}
+
+#[test]
+fn a_removed_accounts_login_is_free_for_a_new_account_with_another_id() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    inst.account_remove(&ben, None, vec![]).unwrap().unwrap();
+    let again = create(&inst, "ben", Role::Member);
+    assert_ne!(again, ben);
+    assert_eq!(find(&inst.accounts().unwrap(), &again).login, "ben");
+}
+
+#[test]
+fn a_removed_account_cannot_be_changed_or_removed_again() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    inst.account_remove(&ben, None, vec![]).unwrap().unwrap();
+    let before = on_disk(&sb).unwrap();
+    assert_eq!(
+        change(
+            &inst,
+            &ben,
+            AccountChange {
+                disabled: Some(false),
+                ..Default::default()
+            }
+        ),
+        Err(Refusal::Removed)
+    );
+    assert_eq!(change(&inst, &ben, ends(None)), Err(Refusal::Removed));
+    assert_eq!(inst.account_remove(&ben, None, vec![]).unwrap(), Err(Refusal::Removed));
+    assert_eq!(on_disk(&sb).unwrap(), before);
+}
+
+#[test]
+fn removing_an_account_that_does_not_exist_is_refused() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    create(&inst, "anna", Role::Administrator);
+    let nobody = AccountId::from_u128(999);
+    assert_eq!(
+        inst.account_remove(&nobody, None, vec![]).unwrap(),
+        Err(Refusal::NoSuchAccount)
+    );
+}
+
+#[test]
+fn an_administrator_cannot_remove_themselves() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    create(&inst, "ben", Role::Administrator);
+    let before = on_disk(&sb).unwrap();
+    assert_eq!(
+        inst.account_remove(&anna, Some(&anna), vec![]).unwrap(),
+        Err(Refusal::RemoveSelf)
+    );
+    assert_eq!(on_disk(&sb).unwrap(), before);
+}
+
+#[test]
+fn the_last_administrator_cannot_be_removed() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    let before = on_disk(&sb).unwrap();
+    assert_eq!(
+        inst.account_remove(&anna, None, vec![]).unwrap(),
+        Err(Refusal::LastAdministrator)
+    );
+    assert_eq!(
+        inst.account_remove(&anna, Some(&ben), vec![]).unwrap(),
+        Err(Refusal::LastAdministrator)
+    );
+    assert_eq!(on_disk(&sb).unwrap(), before);
+}
+
+#[test]
+fn removing_the_only_owner_of_a_library_needs_a_new_owner_and_gives_it_owner() {
+    let sb = Sandbox::new();
+    sb.open().create_library("trips", None).unwrap();
+    let inst = sb.open();
+    create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    let cat = create(&inst, "cat", Role::Member);
+    let dan = create(&inst, "dan", Role::Member);
+    grant(&inst, &ben, "family", Level::Owner);
+    grant(&inst, &cat, "family", Level::Reader);
+    let before = on_disk(&sb).unwrap();
+    assert_eq!(
+        inst.account_remove(&ben, None, vec![]).unwrap(),
+        Err(Refusal::NeedsNewOwner("family".into()))
+    );
+    assert_eq!(
+        inst.account_remove(&ben, None, vec![("nowhere".into(), cat.clone())])
+            .unwrap(),
+        Err(Refusal::NeedsNewOwner("family".into()))
+    );
+    assert_eq!(
+        inst.account_remove(
+            &ben,
+            None,
+            vec![("family".into(), cat.clone()), ("nowhere".into(), cat.clone())]
+        )
+        .unwrap(),
+        Err(Refusal::NoSuchLibrary("nowhere".into()))
+    );
+    for bad in [ben.clone(), AccountId::from_u128(999)] {
+        assert_eq!(
+            inst.account_remove(&ben, None, vec![("family".into(), bad)]).unwrap(),
+            Err(Refusal::BadNewOwner)
+        );
+    }
+    change(&inst, &dan, ends(Some(PAST))).unwrap();
+    let before = {
+        assert_ne!(on_disk(&sb).unwrap(), before);
+        on_disk(&sb).unwrap()
+    };
+    assert_eq!(
+        inst.account_remove(&ben, None, vec![("family".into(), dan.clone())]).unwrap(),
+        Err(Refusal::BadNewOwner)
+    );
+    assert_eq!(on_disk(&sb).unwrap(), before);
+    let doc = inst
+        .account_remove(&ben, None, vec![("family".into(), cat.clone())])
+        .unwrap()
+        .unwrap();
+    let family = inst.library("family").unwrap().library_id.clone();
+    let grants = &find(&doc, &cat).grants;
+    assert_eq!(grants.len(), 1);
+    assert_eq!((&grants[0].library_id, grants[0].level), (&family, Level::Owner));
+    // A library that another account owns needs no new owner.
+    let eve = create(&inst, "eve", Role::Member);
+    grant(&inst, &eve, "trips", Level::Owner);
+    let fay = create(&inst, "fay", Role::Member);
+    grant(&inst, &fay, "trips", Level::Owner);
+    assert!(inst.account_remove(&eve, None, vec![]).unwrap().is_ok());
+}
+
+#[test]
+fn a_new_owner_keeps_the_unknown_keys_of_the_grant_it_replaces() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    let cat = create(&inst, "cat", Role::Member);
+    grant(&inst, &cat, "family", Level::Reader);
+    let mut doc = inst.accounts().unwrap();
+    let account = doc.accounts.iter_mut().find(|a| a.account_id == cat).unwrap();
+    account.grants[0].extra.insert("note".into(), serde_json::json!("kept"));
+    fs::write(doc_path(&sb), doc.to_bytes()).unwrap();
+    let doc = inst
+        .account_remove(&ben, None, vec![("family".into(), cat.clone())])
+        .unwrap()
+        .unwrap();
+    let grant: &Grant = &find(&doc, &cat).grants[0];
+    assert_eq!(grant.level, Level::Owner);
+    assert_eq!(grant.extra.get("note"), Some(&serde_json::json!("kept")));
+}
+
+#[test]
+fn removing_takes_the_account_out_of_every_group_and_drops_its_devices() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    add_device(&inst, &ben, "phone");
+    add_device(&inst, &anna, "laptop");
+    let mut doc = inst.accounts().unwrap();
+    for n in [1u128, 2] {
+        doc.groups.push(Group {
+            group_id: GroupId::from_u128(n),
+            name: format!("Group {n}"),
+            members: vec![ben.clone(), anna.clone()],
+            grants: Vec::new(),
+            extra: Default::default(),
+        });
+    }
+    fs::write(doc_path(&sb), doc.to_bytes()).unwrap();
+    let doc = inst.account_remove(&ben, Some(&anna), vec![]).unwrap().unwrap();
+    assert!(doc.groups.iter().all(|g| g.members == vec![anna.clone()]));
+    assert_eq!(doc.devices.len(), 1);
+    assert_eq!(doc.devices[0].account_id, anna);
+}
+
+#[test]
+fn a_refused_removal_leaves_the_document_byte_for_byte() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    grant(&inst, &ben, "family", Level::Owner);
+    add_device(&inst, &ben, "phone");
+    let before = on_disk(&sb).unwrap();
+    assert!(inst.account_remove(&ben, None, vec![]).unwrap().is_err());
+    assert!(inst.account_remove(&anna, Some(&anna), vec![]).unwrap().is_err());
+    assert!(inst.account_remove(&anna, None, vec![]).unwrap().is_err());
+    assert!(
+        inst.account_remove(&AccountId::from_u128(999), None, vec![])
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(on_disk(&sb).unwrap(), before);
+}
+
+#[test]
+fn a_removed_accounts_password_never_verifies() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    let doc = inst.account_remove(&ben, None, vec![]).unwrap().unwrap();
+    let phc = &find(&doc, &ben).password;
+    assert!(!verify_password("a good password", phc));
+    assert!(!verify_password("removed", phc));
+    assert!(!verify_password("", phc));
+}
+
+#[test]
+fn a_persons_own_name_is_changed_with_only_the_name_set() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    let before = find(&inst.accounts().unwrap(), &ben).clone();
+    let doc = change(
+        &inst,
+        &ben,
+        AccountChange {
+            name: Some("Benjamin".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let after = find(&doc, &ben);
+    assert_eq!(after.name, "Benjamin");
+    assert_eq!(
+        fotela_protocol::Account {
+            name: before.name.clone(),
+            ..after.clone()
+        },
+        before
+    );
+}
+
+#[test]
+fn a_change_shown_for_debugging_carries_the_end() {
+    let shown = format!("{:?}", ends(Some(FUTURE)));
+    assert!(shown.contains("ends: Some(Some("), "{shown}");
+}
+
+#[test]
+fn moving_the_end_of_an_ended_account_drops_the_devices_it_had_before_its_end() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let _anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    inst.device_add(device_for(&inst, &ben, "phone")).unwrap().unwrap();
+    // Its end passed while the device was there (written as the time passing would leave it).
+    let mut doc = inst.accounts().unwrap();
+    doc.accounts.iter_mut().find(|a| a.account_id == ben).unwrap().ends = Some(at(1_000));
+    std::fs::write(sb.data().join("meta/system/accounts.json"), doc.to_bytes()).unwrap();
+    assert_eq!(inst.accounts().unwrap().devices.len(), 1);
+    let doc = inst.account_change(&ben, ends(Some(4_000_000_000))).unwrap().unwrap();
+    assert!(doc.devices.is_empty());
 }

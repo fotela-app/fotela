@@ -773,3 +773,305 @@ fn widening_to_every_address_on_the_same_port_keeps_the_page_and_its_session() {
     let host = format!("nas.local:{port}");
     assert_eq!(server.request("/", &[("Host", &host)]).status, 200);
 }
+
+// ---- The share address ----------------------------------------------------------------------
+
+/// `GET /api/admin/server`'s share fields, asked with `cookie`.
+fn share_served(server: &Server, cookie: &str) -> Value {
+    let answer = server.request("/api/admin/server", &[("Cookie", cookie)]);
+    assert_eq!(answer.status, 200, "{}", String::from_utf8_lossy(&answer.body));
+    let answer = answer.json();
+    json!({ "share_listen": answer["share_listen"], "share_origins": answer["share_origins"] })
+}
+
+/// A change of where the server listens that leaves it where it is and says `share` of the share address.
+fn share_at(server: &Server, cookie: &str, main: u16, share: Value) -> Reply {
+    let mut body = json!({
+        "listen": format!("127.0.0.1:{main}"),
+        "origins": [],
+        "trust_proxy": [],
+        "password": PASSWORD,
+    });
+    for (key, value) in share.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    server.post("/api/admin/listen", &body.to_string(), &[("Cookie", cookie)])
+}
+
+/// Whether the guests' routes answer at `port`: 200 where they do (they ask who is asking, and
+/// 401 or 403 says so), 404 where they are not.
+fn guests_at(server: &mut Server, port: u16) -> u16 {
+    match at(server, port, |s| s.get("/c/album").status) {
+        404 => 404,
+        _ => 200,
+    }
+}
+
+/// A saved setting on `main`, with the share address `share` written into its `[serve]` table by hand.
+fn saved_with_share(cli: &Cli, main: u16, share: u16) {
+    cli.run(&["listen", "set", "--port", &main.to_string()]).ok();
+    let mut text = config(cli);
+    text.push_str(&format!("share_listen = \"127.0.0.1:{share}\"\nshare_origins = []\n"));
+    std::fs::write(cli.data().join("config.toml"), text).unwrap();
+}
+
+#[test]
+fn a_saved_share_address_is_served_when_no_flag_is_given_and_listen_set_leaves_it_be() {
+    let cli = Cli::new();
+    create_account(&cli);
+    let (main, share) = (free_port(), free_port());
+    saved_with_share(&cli, main, share);
+    let other = free_port();
+    cli.run(&["listen", "set", "--port", &other.to_string()]).ok();
+    assert!(
+        config(&cli).contains(&format!("share_listen = \"127.0.0.1:{share}\"\n")),
+        "{}",
+        config(&cli)
+    );
+    cli.run(&["listen", "set", "--port", &main.to_string()]).ok();
+
+    let mut server = Server::start_listening(&cli, &[], NO_ENV);
+    let cookie = server.login("anna", PASSWORD);
+    assert_eq!(
+        share_served(&server, &cookie),
+        json!({
+            "share_listen": { "value": format!("127.0.0.1:{share}"), "from": "saved" },
+            "share_origins": { "value": [], "from": "saved" },
+        })
+    );
+    assert_eq!(guests_at(&mut server, share), 200, "guests come in at the saved address");
+    assert_eq!(guests_at(&mut server, main), 404, "and not at the server's own");
+    assert_eq!(at(&mut server, share, |s| s.get("/api/v1/albums").status), 404);
+    drop(server);
+
+    // A flag wins, and with it the saved share address is not read.
+    let mut server = Server::start_listening(&cli, &["--port", "0"], NO_ENV);
+    let cookie = server.login("anna", PASSWORD);
+    assert_eq!(
+        share_served(&server, &cookie),
+        json!({
+            "share_listen": { "value": null, "from": "default" },
+            "share_origins": { "value": [], "from": "default" },
+        })
+    );
+    let port: u16 = server.addr.rsplit(':').next().unwrap().parse().unwrap();
+    assert_eq!(guests_at(&mut server, port), 200, "the guests' door is the server's own");
+    drop(server);
+
+    let given = free_port();
+    let mut server = Server::start_listening(&cli, &["--share-listen", &format!("127.0.0.1:{given}")], NO_ENV);
+    let cookie = server.login("anna", PASSWORD);
+    assert_eq!(
+        share_served(&server, &cookie)["share_listen"],
+        json!({ "value": format!("127.0.0.1:{given}"), "from": "flag", "flag": "--share-listen" })
+    );
+    assert_eq!(guests_at(&mut server, given), 200);
+    until_refused(share);
+}
+
+#[test]
+fn a_saved_share_address_the_server_would_refuse_stops_a_start_that_gives_no_flag() {
+    let cli = Cli::new();
+    create_account(&cli);
+    let main = free_port();
+    cli.run(&["listen", "set", "--port", &main.to_string()]).ok();
+    let mut text = config(&cli);
+    text.push_str(&format!("share_listen = \"127.0.0.1:{main}\"\n"));
+    std::fs::write(cli.data().join("config.toml"), text).unwrap();
+    let run = cli.run(&["serve"]);
+    refused(&run, "the share address is the address of the server itself");
+    assert!(
+        run.stderr.contains("this is the share address saved in config.toml"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn a_share_address_added_from_the_page_is_kept_from_the_server_s_own_address_and_taken_away_with_null() {
+    let cli = Cli::new();
+    let main = free_port();
+    let (mut server, cookie) = saved_on(&cli, main);
+    let saved = config(&cli);
+    let share = free_port();
+    assert_eq!(
+        guests_at(&mut server, main),
+        200,
+        "no share address: the guests' door is the server's own"
+    );
+
+    let added = share_at(
+        &server,
+        &cookie,
+        main,
+        json!({ "share_listen": format!("127.0.0.1:{share}"), "share_origins": [] }),
+    );
+    assert_eq!(added.status, 200, "{}", error_of(&added));
+    assert_eq!(added.json()["share_listen"], json!(format!("127.0.0.1:{share}")));
+    assert_eq!(added.json()["share_origins"], json!([]));
+    assert_eq!(config(&cli), saved, "nothing is saved until it is kept");
+    assert_eq!(guests_at(&mut server, share), 200, "the new address answers while it waits");
+    assert_eq!(
+        pending(&server, &cookie, &[])["share_listen"],
+        json!(format!("127.0.0.1:{share}"))
+    );
+    // The page that is at the server's own address keeps it.
+    let kept = keep(&server, &cookie, &[]);
+    assert_eq!(kept.status, 204, "{}", error_of(&kept));
+    assert_eq!(pending(&server, &cookie, &[]), Value::Null);
+    assert_eq!(guests_at(&mut server, share), 200);
+    assert_eq!(guests_at(&mut server, main), 404, "the guests' door has moved");
+    assert_eq!(
+        at(&mut server, share, |s| s.get("/").status),
+        404,
+        "and nothing else is served there"
+    );
+    assert!(
+        config(&cli).contains(&format!("share_listen = \"127.0.0.1:{share}\"\nshare_origins = []\n")),
+        "{}",
+        config(&cli)
+    );
+    assert_eq!(
+        share_served(&server, &cookie)["share_listen"],
+        json!({ "value": format!("127.0.0.1:{share}"), "from": "saved" })
+    );
+
+    // Moved to another port, it is kept as the main address is, and the old one is let go.
+    let moved = free_port();
+    let reply = share_at(
+        &server,
+        &cookie,
+        main,
+        json!({ "share_listen": format!("127.0.0.1:{moved}") }),
+    );
+    assert_eq!(reply.status, 200, "{}", error_of(&reply));
+    assert_eq!(guests_at(&mut server, share), 200, "the old address answers while it waits");
+    assert_eq!(guests_at(&mut server, moved), 200);
+    assert_eq!(keep(&server, &cookie, &[]).status, 204);
+    until_refused(share);
+    assert_eq!(guests_at(&mut server, moved), 200);
+    assert!(config(&cli).contains(&format!("share_listen = \"127.0.0.1:{moved}\"")));
+
+    // Taken away: the guests' door is the server's own again, and the keys are gone from the file.
+    let gone = share_at(&server, &cookie, main, json!({ "share_listen": null }));
+    assert_eq!(gone.status, 200, "{}", error_of(&gone));
+    assert_eq!(gone.json()["share_listen"], Value::Null);
+    assert_eq!(keep(&server, &cookie, &[]).status, 204);
+    until_refused(moved);
+    assert_eq!(guests_at(&mut server, main), 200);
+    assert_eq!(config(&cli), saved, "as it was before there was a share address");
+    drop(server);
+    let server = Server::start_listening(&cli, &[], NO_ENV);
+    assert_eq!(server.addr, format!("127.0.0.1:{main}"));
+}
+
+#[test]
+fn a_share_change_not_kept_in_time_goes_back_with_the_main_one_and_nothing_was_saved() {
+    let cli = Cli::new();
+    let (main, share) = (free_port(), free_port());
+    cli.run(&["listen", "set", "--port", &main.to_string()]).ok();
+    let saved = config(&cli);
+    let mut server = Server::start_listening(&cli, &[], &going_back());
+    let cookie = server.setup("anna", "Anna", PASSWORD);
+    let added = share_at(
+        &server,
+        &cookie,
+        main,
+        json!({ "share_listen": format!("127.0.0.1:{share}") }),
+    );
+    assert_eq!(added.status, 200, "{}", error_of(&added));
+    assert_eq!(guests_at(&mut server, share), 200);
+    until_refused(share);
+    assert_eq!(pending(&server, &cookie, &[]), Value::Null);
+    assert_eq!(
+        guests_at(&mut server, main),
+        200,
+        "the guests' door is the server's own again"
+    );
+    assert_eq!(
+        share_served(&server, &cookie)["share_listen"],
+        json!({ "value": null, "from": "default" })
+    );
+    assert_eq!(config(&cli), saved, "nothing was saved");
+
+    // Taking one away that is not kept comes back too.
+    let share = free_port();
+    drop(server);
+    saved_with_share(&cli, main, share);
+    let mut server = Server::start_listening(&cli, &[], &going_back());
+    let cookie = server.login("anna", PASSWORD);
+    let saved = config(&cli);
+    assert_eq!(guests_at(&mut server, main), 404);
+    let gone = share_at(&server, &cookie, main, json!({ "share_listen": null }));
+    assert_eq!(gone.status, 200, "{}", error_of(&gone));
+    assert_eq!(guests_at(&mut server, share), 200, "it answers while it waits");
+    assert_eq!(guests_at(&mut server, main), 200, "and so does the server's own");
+    std::thread::sleep(std::time::Duration::from_millis(2600));
+    assert_eq!(guests_at(&mut server, main), 404);
+    assert_eq!(guests_at(&mut server, share), 200, "the share address is still there");
+    assert_eq!(config(&cli), saved);
+}
+
+#[test]
+fn the_page_cannot_change_a_share_address_a_flag_gave_nor_one_the_command_line_refuses() {
+    let cli = Cli::new();
+    let main = free_port();
+    let (server, cookie) = saved_on(&cli, main);
+    let saved = config(&cli);
+    for (share, said) in [
+        (
+            json!({ "share_listen": format!("127.0.0.1:{main}") }),
+            "the share address is the address of the server itself: give the guests a port of their own",
+        ),
+        (
+            json!({ "share_listen": "0.0.0.0:47123", "share_origins": [] }),
+            "listening on 0.0.0.0:47123, an address other than this computer's, needs an origin (--origin): the name people will type to reach the server, e.g. http://nas.local:47123",
+        ),
+        (
+            json!({ "share_listen": "127.0.0.1:0" }),
+            "port 0 picks a different port at every start and cannot be saved",
+        ),
+        (
+            json!({ "share_listen": "127.0.0.1:47124", "share_origins": ["share.example"] }),
+            "share.example is not an origin: write it as https://name or http://name:port",
+        ),
+        (
+            json!({ "share_listen": null, "share_origins": ["https://share.example"] }),
+            "\"share_origins\" names a share address that \"share_listen\" takes away",
+        ),
+        (
+            json!({ "share_origins": ["https://share.example"] }),
+            "there is no share address to give names to; send \"share_listen\" too",
+        ),
+        (json!({ "share_listen": 1 }), "\"share_listen\" is not a string or null"),
+    ] {
+        let reply = share_at(&server, &cookie, main, share.clone());
+        assert_eq!((reply.status, error_of(&reply)), (400, said.to_owned()), "{share}");
+    }
+    assert_eq!(config(&cli), saved, "nothing was saved");
+    drop(server);
+
+    let given = free_port();
+    let server = Server::start_listening(&cli, &["--share-listen", &format!("127.0.0.1:{given}")], NO_ENV);
+    let cookie = server.login("anna", PASSWORD);
+    let other = free_port();
+    let refused = share_at(
+        &server,
+        &cookie,
+        main,
+        json!({ "share_listen": format!("127.0.0.1:{other}") }),
+    );
+    assert_eq!(
+        (refused.status, error_of(&refused)),
+        (
+            409,
+            "the server was started with --share-listen, so where it serves guests is the command line's for this run; start it without --share-listen and --share-origin to change it here"
+                .to_owned()
+        )
+    );
+    // The main setting alone may change, and the share address in the file is what the file had.
+    let moved = share_at(&server, &cookie, main, json!({}));
+    assert_eq!(moved.status, 200, "{}", error_of(&moved));
+    assert_eq!(keep(&server, &cookie, &[]).status, 204);
+    assert_eq!(config(&cli), saved, "the flag's share address is not saved");
+}

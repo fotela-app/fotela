@@ -91,8 +91,9 @@ describe("the console's shapes", () => {
     const setting = { value: "127.0.0.1:8470", from: "flag", flag: "--port" };
     const state = {
       version: "0.0.1", data_dir: "/d", mode: "plain", lock: "flock", listen: setting, origins: { value: [], from: "default" },
-      trust_proxy: { value: [], from: "default" }, login: "accounts", helpers: { heif: null, raw: "fotela-raw (included)", video: null, backup: null },
-      empty_trash: false, recovery: [], libraries: [{ slug: "s", library_id: "L", name: "n", assets: 1, trashed: 0, blobs: 1, bytes: 9, albums: 0, journal_seq: 3 }],
+      trust_proxy: { value: [], from: "default" },
+      share_listen: { value: null, from: "default" }, share_origins: { value: [], from: "default" }, login: "accounts", helpers: { heif: null, raw: "fotela-raw (included)", video: null, backup: null },
+      empty_trash: false, folder_dialog: false, recovery: [], libraries: [{ slug: "s", library_id: "L", name: "n", assets: 1, trashed: 0, blobs: 1, bytes: 9, albums: 0, journal_seq: 3 }],
       uptime_seconds: 5,
       resources: {
         cpu_cores: 4, load_average: null, process_cpu_percent: null, memory_total: 8, memory_available: 2, process_memory: 1,

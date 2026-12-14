@@ -247,10 +247,20 @@ pub struct AlbumSummary {
     pub shared: bool,
     #[serde(skip)]
     pub people: Vec<String>,
+    /// The group ids the album is shown to (`album.grant_group`), sorted.
+    #[serde(skip)]
+    pub groups: Vec<String>,
     #[serde(skip)]
     pub changed_at: Option<String>,
     #[serde(skip)]
     pub changed_by: Option<String>,
+}
+
+/// An album shown to an account, and when it became shown to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShownAlbum {
+    pub album: AlbumSummary,
+    pub since: Option<String>,
 }
 
 /// What `Viewer::is_shown` asks about.
@@ -268,6 +278,7 @@ fn summary_of(a: index::AlbumRow) -> AlbumSummary {
         cover: a.cover.map(item_of),
         shared: a.shared,
         people: a.people,
+        groups: a.groups,
         changed_at: a.changed_at,
         changed_by: a.changed_by,
     }
@@ -490,7 +501,8 @@ impl Viewer {
         let mut out = Vec::new();
         for lib in &libraries {
             let (dated, undated) = index::timeline_counts(ix.conn(), &lib.library_id)?;
-            let trashed = index::trash_count(ix.conn(), &lib.library_id)?;
+            // What everyone sees: a guest's waiting file is a writer's business.
+            let trashed = index::trash_count(ix.conn(), &lib.library_id, false)?;
             out.push(LibrarySummary {
                 slug: lib.slug.to_string(),
                 name: lib.name.clone(),
@@ -655,12 +667,31 @@ impl Viewer {
         Ok(rows.into_iter().map(|(_, a)| summary_of(a)).collect())
     }
 
+    /// The albums shown to an account in `groups` (and not left by it), across libraries, by
+    /// title; with each the time it became shown to the account (RFC 3339, as the journal
+    /// writes it).
+    pub fn shown_albums_to(&self, account_id: &str, groups: &[String]) -> Result<Vec<ShownAlbum>> {
+        let rows = index::shown_albums_to(self.index.lock().unwrap().conn(), account_id, groups)?;
+        Ok(rows
+            .into_iter()
+            .map(|(_, a, since)| ShownAlbum {
+                album: summary_of(a),
+                since,
+            })
+            .collect())
+    }
+
     /// Whether the album, or the asset, is shown to the account.
     pub fn is_shown(&self, account_id: &str, what: Shown<'_>) -> Result<bool> {
+        self.is_shown_to(account_id, &[], what)
+    }
+
+    /// Whether the album, or the asset, is shown to the account in `groups`.
+    pub fn is_shown_to(&self, account_id: &str, groups: &[String], what: Shown<'_>) -> Result<bool> {
         let index = self.index.lock().unwrap();
         Ok(match what {
-            Shown::Album(id) => index::album_shown(index.conn(), id, account_id)?,
-            Shown::Asset(id) => index::asset_shown(index.conn(), id, account_id)?,
+            Shown::Album(id) => index::album_shown_to(index.conn(), id, account_id, groups)?,
+            Shown::Asset(id) => index::asset_shown_to(index.conn(), id, account_id, groups)?,
         })
     }
 
@@ -693,12 +724,19 @@ impl Viewer {
             .collect())
     }
 
-    /// One page of the trash of `slug`, most recently trashed first.
-    pub fn trash(&self, slug: &str, after: Option<&str>, limit: u32) -> Result<TrashPage> {
+    /// One page of the trash of `slug`, most recently trashed first; guests' waiting files that
+    /// were left out only `with_waiting` (for the library's writers).
+    pub fn trash(&self, slug: &str, after: Option<&str>, limit: u32, with_waiting: bool) -> Result<TrashPage> {
         let lib = &self.library(slug)?;
         let after = after.map(parse_trash_cursor).transpose()?;
         let limit = limit.clamp(1, MAX_PAGE);
-        let mut rows = index::trash(self.index.lock().unwrap().conn(), lib, after.as_ref(), limit + 1)?;
+        let mut rows = index::trash(
+            self.index.lock().unwrap().conn(),
+            lib,
+            after.as_ref(),
+            limit + 1,
+            with_waiting,
+        )?;
         let more = rows.len() > limit as usize;
         rows.truncate(limit as usize);
         let next = rows
@@ -783,6 +821,56 @@ impl Viewer {
         let lib = &self.library(slug)?;
         let index = self.index.lock().unwrap();
         Ok(index::find_blob(index.conn(), lib, hash)?.map(|row| row.asset_id))
+    }
+
+    /// The collect link `link_id` as the index has it, removed or not.
+    pub fn collect_link(&self, link_id: &str) -> Result<Option<index::CollectRow>> {
+        let index = self.index.lock().unwrap();
+        Ok(index::collect_link(index.conn(), link_id)?)
+    }
+
+    /// The album's collect link that is not removed, if it has one.
+    pub fn album_collect_link(&self, album_id: &str) -> Result<Option<index::CollectRow>> {
+        let index = self.index.lock().unwrap();
+        Ok(index::album_collect_link(index.conn(), album_id)?)
+    }
+
+    /// How many files came through a collect link, and their bytes, the trash included.
+    pub fn collect_usage(&self, link_id: &str) -> Result<(u64, u64)> {
+        let index = self.index.lock().unwrap();
+        Ok(index::collect_usage(index.conn(), link_id)?)
+    }
+
+    /// The files of the album's collect links that wait for a writer, oldest first; `None` when
+    /// there is no such album.
+    pub fn waiting_in_album(&self, album_id: &str) -> Result<Option<Vec<index::GuestAsset>>> {
+        let index = self.index.lock().unwrap();
+        let Some((lib, _)) = index::album_by_id(index.conn(), album_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(index::waiting_in_album(index.conn(), &lib, album_id)?))
+    }
+
+    /// The version `/t/` answers for a guest's file, as a list gives it; `None` when no thumbnail
+    /// can be made of it. Read from the index: nothing is decoded.
+    pub fn guest_version(asset: &index::GuestAsset) -> Option<String> {
+        fotela_media::can_thumbnail(&asset.mime).then(|| version_of(&asset.content_hash, asset.orientation))
+    }
+
+    /// What one guest added through one link, not in the trash, oldest first.
+    pub fn guest_assets(&self, link_id: &str, guest_id: &str) -> Result<Vec<index::GuestAsset>> {
+        let index = self.index.lock().unwrap();
+        Ok(index::guest_assets(index.conn(), link_id, guest_id)?)
+    }
+
+    /// The library of `asset_id`, and whether it is a guest's file that waits for a writer.
+    pub fn library_and_waiting_of(&self, asset_id: &str) -> Result<Option<(LibraryId, bool)>> {
+        let index = self.index.lock().unwrap();
+        let Some(lib) = index::asset_library(index.conn(), asset_id)? else {
+            return Ok(None);
+        };
+        let id = index::resolve_alias(index.conn(), &lib, asset_id)?;
+        Ok(Some((lib, index::asset_waiting(index.conn(), &id)?)))
     }
 
     /// The library `asset_id` belongs to (the id of a merged asset answers with the library of the

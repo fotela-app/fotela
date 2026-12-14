@@ -141,19 +141,27 @@ impl Viewer {
             return Ok(None);
         };
         let id = index::resolve_alias(conn, &lib, asset_id)?;
-        Ok(index::asset_detail(conn, &lib, &id)?.map(detail_of))
+        // A guest's file a writer has not let in is no one's to see yet.
+        Ok(index::asset_detail(conn, &lib, &id)?
+            .filter(|row| !row.waiting)
+            .map(detail_of))
     }
 
     /// The asset's detail as an account it is shown to sees it: `None` unless it is shown;
     /// `albums` only those shown to the account; `tags` empty; `favorite` false; no `rating`.
     pub fn asset_as_shown(&self, asset_id: &str, account_id: &str) -> Result<Option<AssetDetail>> {
+        self.asset_as_shown_to(asset_id, account_id, &[])
+    }
+
+    /// As [`Viewer::asset_as_shown`], for an account in `groups`.
+    pub fn asset_as_shown_to(&self, asset_id: &str, account_id: &str, groups: &[String]) -> Result<Option<AssetDetail>> {
         let ix = self.index.lock().unwrap();
         let conn = ix.conn();
         let Some(lib) = index::asset_library(conn, asset_id)? else {
             return Ok(None);
         };
         let id = index::resolve_alias(conn, &lib, asset_id)?;
-        let albums = index::albums_shown_holding(conn, &id, account_id)?;
+        let albums = index::albums_shown_holding_to(conn, &id, account_id, groups)?;
         if albums.is_empty() {
             return Ok(None);
         }

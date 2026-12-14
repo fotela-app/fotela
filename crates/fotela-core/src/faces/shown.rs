@@ -18,6 +18,9 @@ pub struct Person {
     /// Their largest such face; absent when they have none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover: Option<FaceRef>,
+    /// The family member they are (`person.link`); how it is shown is the server's.
+    #[serde(skip)]
+    pub member_id: Option<String>,
 }
 
 /// How a face of an asset stands.
@@ -67,6 +70,7 @@ impl Viewer {
                 person_id: p.person_id,
                 name: p.name,
                 faces: p.faces,
+                member_id: p.member_id,
             })
             .collect();
         people.sort_by_key(|p| std::cmp::Reverse(p.faces));
@@ -95,6 +99,20 @@ impl Viewer {
             recorded,
             names,
         }))
+    }
+
+    /// The persons linked to a family member, in every library: `(library, person id)`.
+    pub fn persons_of_member(&self, member_id: &str) -> Result<Vec<(LibraryId, String)>> {
+        let found = index::persons_of_member(self.index.lock().unwrap().conn(), member_id)?;
+        Ok(found
+            .into_iter()
+            .filter_map(|(lib, person)| LibraryId::parse(&lib).ok().map(|lib| (lib, person)))
+            .collect())
+    }
+
+    /// The family members linked to a person of the library, each once.
+    pub fn members_of_library(&self, library: &LibraryId) -> Result<Vec<String>> {
+        Ok(index::members_of_library(self.index.lock().unwrap().conn(), library)?)
     }
 
     /// Every decision about the faces of `slug`'s assets, those in the trash too.

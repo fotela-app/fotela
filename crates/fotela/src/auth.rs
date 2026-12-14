@@ -13,8 +13,9 @@ use crate::serve::Libraries;
 use crate::session::Sessions;
 use axum::http::HeaderMap;
 use axum::http::header;
-use fotela_core::accounts::device_token_hash;
-use fotela_protocol::{Account, AccountsDoc, DeviceId, Level, LibraryDoc, LibraryId, Role, Timestamp};
+use fotela_core::accounts::{device_token_hash, usable};
+use fotela_core::sharing::{effective_grants, groups_of};
+use fotela_protocol::{Account, AccountId, AccountsDoc, DeviceId, Level, LibraryDoc, LibraryId, Role, Timestamp};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -23,6 +24,15 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 const TOKEN_PREFIX: &str = "fd1_";
 /// `fd1_` and 64 lower-case hexadecimal characters.
 const TOKEN_LEN: usize = 68;
+
+/// The time an account's end is compared with: the system clock, to the second.
+pub(crate) fn now() -> Timestamp {
+    Timestamp::from_unix_seconds(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
+    )
+}
 
 /// Where a request names its library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +84,15 @@ pub enum Needs {
     /// it (`album.share`, `album.grant`), the asset not in the trash.
     Shown(Where),
     Writer(Where),
+    /// An administrator, or a member whose level on the library is `owner` (its own grant or a
+    /// group's): who may share a library.
+    Owner(Where),
     Administrator,
+    /// A guest of a live collect link (the `fotela_guest` cookie), and no one else: what is
+    /// under `/c/`. On every other route a guest is no one.
+    CollectLink,
+    /// As `CollectLink`, on an upload (the `id` path parameter) that guest created.
+    CollectUpload,
 }
 
 impl Needs {
@@ -85,7 +103,10 @@ impl Needs {
             Needs::Reader(_) => "reader",
             Needs::Shown(_) => "reader or shown",
             Needs::Writer(_) => "writer",
+            Needs::Owner(_) => "owner",
             Needs::Administrator => "administrator",
+            Needs::CollectLink => "guest",
+            Needs::CollectUpload => "guest's upload",
         }
     }
 }
@@ -97,6 +118,9 @@ pub enum From {
     Page,
     /// As `Page`, and also a request with no `Origin` header at all and no token: how a device logs in.
     PageOrDevice,
+    /// As `Page`, and only from the computer the server runs on, through no proxy
+    /// ([`on_this_computer`]): how a folder dialog is opened on that computer's screen.
+    ThisComputer,
 }
 
 impl From {
@@ -104,7 +128,47 @@ impl From {
         match self {
             From::Page => "page",
             From::PageOrDevice => "page or device",
+            From::ThisComputer => "this computer",
         }
+    }
+}
+
+/// Whether a request is from the computer the server runs on: it came from a loopback address,
+/// the page it is from (or the name it was sent to) is a loopback host, and it went through no
+/// proxy.
+/// A proxy on the same computer connects from a loopback address too, so a request that names
+/// one (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`) is not from here,
+/// whatever `trust_proxy` says. The page is the `Origin`, which the browser sets: a page reached
+/// through a name of the network has that name there, even when the connection is loopback. A
+/// browser sends no `Origin` with a `GET` of its own server, nor does a program with a token;
+/// then the `Host` stands for it. A change from a page always has its `Origin` (the guard wants it).
+pub fn on_this_computer(peer: std::net::IpAddr, headers: &HeaderMap) -> bool {
+    const PROXIES: [&str; 4] = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip"];
+    if !peer.to_canonical().is_loopback() || PROXIES.iter().any(|name| headers.contains_key(*name)) {
+        return false;
+    }
+    let one = |name| {
+        let mut values = headers.get_all(name).iter();
+        match (values.next(), values.next()) {
+            (Some(value), None) => Some(value.to_str().ok()),
+            (None, _) => None,
+            (Some(_), Some(_)) => Some(None),
+        }
+    };
+    let authority = match one(header::ORIGIN) {
+        Some(origin) => origin.and_then(|o| o.strip_prefix("http://").or_else(|| o.strip_prefix("https://"))),
+        None => one(header::HOST).flatten(),
+    };
+    let host = authority.and_then(|rest| match rest.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map(|(inside, _)| inside),
+        None => rest.split(':').next(),
+    });
+    match host {
+        Some(host) if host.eq_ignore_ascii_case("localhost") => true,
+        Some(host) => host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback()),
+        None => false,
     }
 }
 
@@ -148,7 +212,9 @@ impl Identity {
         }
     }
 
-    /// Open and administrators have every library as owners; a member has its grant.
+    /// Open and administrators have every library as owners; a member has its grant. The guard's
+    /// identities carry the account's effective grants (its own and its groups', design P10);
+    /// one built from the document's account alone counts its own grants only.
     pub fn level(&self, library: &LibraryId) -> Option<Level> {
         match self {
             Identity::Account(account) if account.role == Role::Member => account
@@ -170,6 +236,111 @@ impl Identity {
     }
 }
 
+/// The identity the guard hands on for an account: with its effective grants, its own and its
+/// groups' on libraries it has not left, so that every decision counts groups.
+pub(crate) fn as_guarded(doc: &AccountsDoc, account: &Account) -> Identity {
+    let mut account = account.clone();
+    account.grants = effective_grants(doc, &account);
+    Identity::Account(Arc::new(account))
+}
+
+/// The guest cookie's name; its path is `/c`.
+pub const GUEST_COOKIE: &str = "fotela_guest";
+
+/// A guest of a collect link: not an account, and nothing kept about it on the server. Made only
+/// from the [`GUEST_COOKIE`] of a request to a guest route, while its link is live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guest {
+    pub link_id: String,
+    /// The first 32 hexadecimal characters of the BLAKE3 hash of the guest's secret.
+    pub guest_id: String,
+    pub album_id: String,
+    pub library_id: LibraryId,
+    pub guests_see: bool,
+}
+
+impl Guest {
+    /// The owner an upload of this guest carries: only the same guest of the same link reaches it.
+    pub fn owner(&self) -> String {
+        format!("link:{}:{}", self.link_id, self.guest_id)
+    }
+}
+
+/// The guest id of a secret.
+pub fn guest_id_of(secret: &str) -> String {
+    blake3::hash(secret.as_bytes()).to_hex()[..32].to_owned()
+}
+
+/// A new guest secret: 64 lower-case hexadecimal characters from the system's random source.
+pub fn new_guest_secret() -> std::io::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The cookie's value: `<link_id>.<secret>`.
+pub fn guest_cookie_value(link_id: &str, secret: &str) -> String {
+    format!("{link_id}.{secret}")
+}
+
+/// The link and secret of the one [`GUEST_COOKIE`] a request carries, checked for form only.
+/// None, two of them, or one of another form: no guest.
+pub fn guest_cookie(headers: &HeaderMap) -> Option<(String, String)> {
+    let mut found = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .filter(|(name, _)| *name == GUEST_COOKIE)
+        .map(|(_, value)| value);
+    let (Some(value), None) = (found.next(), found.next()) else {
+        return None;
+    };
+    let (link, secret) = value.split_once('.')?;
+    let hex = |s: &str| s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    (fotela_protocol::LinkId::parse(link).is_ok() && secret.len() == 64 && hex(secret))
+        .then(|| (link.to_owned(), secret.to_owned()))
+}
+
+/// What the guard knows of a guest route's caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuestCheck {
+    /// No guest cookie, or not a guest route.
+    NoGuest,
+    /// The cookie's link is not one the index has live, or is another library's.
+    Dead,
+    Off,
+    Ended,
+    Guest(Guest),
+}
+
+/// The guest a cookie makes, judged by its link as the index has it now (`row`) at `now`.
+pub fn guest_check(cookie: Option<(String, String)>, row: Option<&fotela_core::CollectRow>, now: Timestamp) -> GuestCheck {
+    let Some((link_id, secret)) = cookie else {
+        return GuestCheck::NoGuest;
+    };
+    let Some(row) = row.filter(|r| r.link_id == link_id && !r.removed) else {
+        return GuestCheck::Dead;
+    };
+    if !row.on {
+        return GuestCheck::Off;
+    }
+    // A time that cannot be read is an end that has passed.
+    if let Some(ends) = &row.ends
+        && Timestamp::parse(ends).is_none_or(|ends| ends <= now)
+    {
+        return GuestCheck::Ended;
+    }
+    GuestCheck::Guest(Guest {
+        guest_id: guest_id_of(&secret),
+        link_id,
+        album_id: row.album_id.clone(),
+        library_id: row.library_id.clone(),
+        guests_see: row.guests_see,
+    })
+}
+
 /// The guard's answer: go on, 401, 404 or 403.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -180,6 +351,10 @@ pub enum Decision {
     Unauthorized,
     NotFound,
     Forbidden,
+    /// 403 for a guest whose link is switched off.
+    LinkOff,
+    /// 403 for a guest whose link has ended.
+    LinkEnded,
 }
 
 /// How a request that names a library was let in, put in its extensions beside the identity. A
@@ -234,6 +409,9 @@ pub fn decide(
         Needs::Administrator => return Decision::Forbidden,
         Needs::Reader(_) | Needs::Shown(_) => Level::Reader,
         Needs::Writer(_) => Level::Writer,
+        Needs::Owner(_) => Level::Owner,
+        // Only a guest is let in, and [`decide_all`] knows guests.
+        Needs::CollectLink | Needs::CollectUpload => return Decision::Unauthorized,
     };
     // The handler answers for a library or asset that does not exist as it always has.
     if identity.is_administrator() {
@@ -246,6 +424,45 @@ pub fn decide(
         None => Decision::NotFound,
         Some(level) if level < wanted => Decision::Forbidden,
         Some(_) => Decision::Allow,
+    }
+}
+
+/// [`decide`], with what the guard knows of guests and of a guest's file that waits.
+///
+/// On `CollectLink` and `CollectUpload` only `guest` counts (`identity` is no one: a session or
+/// a device token is not looked at); on every other route a guest is no one. `waiting`: the
+/// asset an asset route names is a guest's file that no writer has let in; only a writer of its
+/// library reaches it, so that writers see it in the waiting list.
+pub fn decide_all(
+    needs: Needs,
+    identity: Option<&Identity>,
+    guest: &GuestCheck,
+    library: Option<&LibraryId>,
+    upload: Option<&UploadOwner>,
+    shown: bool,
+    waiting: bool,
+) -> Decision {
+    if let Needs::CollectLink | Needs::CollectUpload = needs {
+        let guest = match guest {
+            GuestCheck::NoGuest => return Decision::Unauthorized,
+            GuestCheck::Dead => return Decision::NotFound,
+            GuestCheck::Off => return Decision::LinkOff,
+            GuestCheck::Ended => return Decision::LinkEnded,
+            GuestCheck::Guest(guest) => guest,
+        };
+        if needs == Needs::CollectUpload && upload != Some(&UploadOwner(Some(guest.owner()))) {
+            return Decision::NotFound;
+        }
+        return Decision::Allow;
+    }
+    let decision = decide(needs, identity, library, upload, shown);
+    if !waiting || !matches!(decision, Decision::Allow | Decision::AllowShown) {
+        return decision;
+    }
+    match identity {
+        Some(who) if who.is_administrator() => decision,
+        Some(who) if decision == Decision::Allow && library.and_then(|l| who.level(l)) >= Some(Level::Writer) => decision,
+        _ => Decision::NotFound,
     }
 }
 
@@ -361,18 +578,24 @@ impl Auth {
         let doc = self.accounts();
         let hash = device_token_hash(token);
         let device = doc.devices.iter().find(|d| d.token == hash)?;
+        let now = now();
         let account = doc
             .accounts
             .iter()
-            .find(|a| a.account_id == device.account_id && !a.disabled)?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+            .find(|a| a.account_id == device.account_id && usable(a, now))?;
         self.last_used
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(device.device_id.clone(), now);
-        Some(Identity::Account(Arc::new(account.clone())))
+            .insert(device.device_id.clone(), now.unix_seconds());
+        Some(as_guarded(&doc, account))
+    }
+
+    /// The groups that hold the account, by id: what an album shared with a group is asked with.
+    pub fn groups_of(&self, account: &AccountId) -> Vec<String> {
+        groups_of(&self.accounts(), account)
+            .into_iter()
+            .map(|g| g.to_string())
+            .collect()
     }
 
     /// When a device was last used since the server started.
@@ -396,9 +619,9 @@ impl Auth {
         let doc = self.accounts();
         if let Some(token) = Auth::token(headers, port)
             && let Some(id) = self.sessions().find(token, self.now_ms())
-            && let Some(account) = doc.accounts.iter().find(|a| a.account_id == id && !a.disabled)
+            && let Some(account) = doc.accounts.iter().find(|a| a.account_id == id && usable(a, now()))
         {
-            return Some(Identity::Account(Arc::new(account.clone())));
+            return Some(as_guarded(&doc, account));
         }
         if doc.accounts.is_empty() || self.no_login() {
             Some(Identity::Open)
@@ -447,9 +670,15 @@ mod tests {
                 .map(|&(library, level)| Grant {
                     library_id: library_id(library),
                     level,
+                    since: None,
                     extra: BTreeMap::new(),
                 })
                 .collect(),
+            ends: None,
+            invitation: None,
+            left: Vec::new(),
+            removed: false,
+            seen_shared: None,
             extra: BTreeMap::new(),
         }
     }
@@ -519,11 +748,13 @@ mod tests {
         match (needs, who) {
             (Needs::Nothing, _) => Allow,
             (_, "no one") => Unauthorized,
+            // Only a guest, which `decide` does not know.
+            (Needs::CollectLink | Needs::CollectUpload, _) => Unauthorized,
             (Needs::Session, _) => Allow,
             (Needs::Administrator, "open" | "administrator") => Allow,
             (Needs::Administrator, _) => Forbidden,
             (_, "open" | "administrator") => Allow,
-            (Needs::Reader(_) | Needs::Shown(_) | Needs::Writer(_), _) if !library_named => NotFound,
+            (Needs::Reader(_) | Needs::Shown(_) | Needs::Writer(_) | Needs::Owner(_), _) if !library_named => NotFound,
             (Needs::Reader(_), _) => level.map_or(NotFound, |_| Allow),
             (Needs::Shown(_), _) => match level {
                 Some(_) => Allow,
@@ -534,6 +765,11 @@ mod tests {
                 None => NotFound,
                 Some(Level::Reader) => Forbidden,
                 Some(_) => Allow,
+            },
+            (Needs::Owner(_), _) => match level {
+                None => NotFound,
+                Some(Level::Owner) => Allow,
+                Some(_) => Forbidden,
             },
         }
     }
@@ -550,6 +786,9 @@ mod tests {
             Needs::Shown(Where::Album),
             Needs::Writer(Where::Slug),
             Needs::Writer(Where::Asset),
+            Needs::Owner(Where::Slug),
+            Needs::CollectLink,
+            Needs::CollectUpload,
         ];
         let family = library_id(1);
         let mut cases = 0;
@@ -567,7 +806,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cases, 9 * 7 * 2 * 2);
+        assert_eq!(cases, 12 * 7 * 2 * 2);
     }
 
     #[test]
@@ -840,6 +1079,262 @@ mod tests {
         authorization(&[format!("Bearer {token}").as_bytes()])
     }
 
+    fn group(n: u128, members: &[u128], grants: &[(u128, Level)]) -> fotela_protocol::Group {
+        fotela_protocol::Group {
+            group_id: fotela_protocol::GroupId::from_u128(n),
+            name: format!("Group {n}"),
+            members: members.iter().map(|&m| AccountId::from_u128(m)).collect(),
+            grants: account(0, Role::Member, grants).grants,
+            extra: BTreeMap::new(),
+        }
+    }
+
+    const LINK: &str = "01JDXT00000000000000000001";
+    const OTHER_LINK: &str = "01JDXT00000000000000000002";
+
+    fn row(link: &str, on: bool, ends: Option<&str>, removed: bool) -> fotela_core::CollectRow {
+        fotela_core::CollectRow {
+            link_id: link.into(),
+            library_id: library_id(1),
+            album_id: "01JDXA00000000000000000001".into(),
+            ends: ends.map(str::to_owned),
+            on,
+            review: true,
+            guests_see: false,
+            removed,
+            changed_at: "2026-01-01T00:00:00Z".into(),
+            changed_by: "user:x".into(),
+        }
+    }
+
+    fn secret() -> String {
+        "ab".repeat(32)
+    }
+
+    fn guest_of(link: &str) -> GuestCheck {
+        guest_check(
+            Some((link.to_owned(), secret())),
+            Some(&row(link, true, None, false)),
+            Timestamp::from_unix_seconds(1_800_000_000),
+        )
+    }
+
+    #[test]
+    fn a_guest_cookie_is_one_link_and_a_secret_of_64_lower_case_hex_or_nothing() {
+        let value = guest_cookie_value(LINK, &secret());
+        let one = cookies(&[&format!("fotela_session_8470=x; {GUEST_COOKIE}={value}")]);
+        assert_eq!(guest_cookie(&one), Some((LINK.to_owned(), secret())));
+        let two = cookies(&[&format!("{GUEST_COOKIE}={value}"), &format!("{GUEST_COOKIE}={value}")]);
+        assert_eq!(guest_cookie(&two), None, "two of them");
+        for bad in [
+            format!("{LINK}.{}", "AB".repeat(32)),
+            format!("{LINK}.{}", "ab".repeat(31)),
+            format!("not-a-link.{}", secret()),
+            LINK.to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(guest_cookie(&cookies(&[&format!("{GUEST_COOKIE}={bad}")])), None, "{bad:?}");
+        }
+        assert_eq!(guest_cookie(&HeaderMap::new()), None);
+        let made = new_guest_secret().unwrap();
+        assert_eq!(made.len(), 64);
+        assert_ne!(made, new_guest_secret().unwrap());
+        assert_eq!(guest_id_of(&secret()).len(), 32);
+        assert_ne!(guest_id_of(&secret()), guest_id_of(&made));
+    }
+
+    #[test]
+    fn a_dead_link_is_answered_three_ways_and_no_cookie_is_no_guest() {
+        let now = Timestamp::from_unix_seconds(1_800_000_000);
+        let check = |r: Option<fotela_core::CollectRow>| guest_check(Some((LINK.to_owned(), secret())), r.as_ref(), now);
+        let at = |g: &GuestCheck| decide_all(Needs::CollectLink, None, g, None, None, false, false);
+        assert_eq!(at(&check(None)), Decision::NotFound);
+        assert_eq!(at(&check(Some(row(LINK, true, None, true)))), Decision::NotFound, "removed");
+        assert_eq!(at(&check(Some(row(OTHER_LINK, true, None, false)))), Decision::NotFound);
+        assert_eq!(at(&check(Some(row(LINK, false, None, false)))), Decision::LinkOff);
+        let past = Timestamp::from_unix_seconds(1_700_000_000).to_string();
+        assert_eq!(at(&check(Some(row(LINK, true, Some(&past), false)))), Decision::LinkEnded);
+        assert_eq!(at(&check(Some(row(LINK, true, Some("garbage"), false)))), Decision::LinkEnded);
+        let later = Timestamp::from_unix_seconds(1_900_000_000).to_string();
+        assert_eq!(at(&check(Some(row(LINK, true, Some(&later), false)))), Decision::Allow);
+        assert_eq!(at(&GuestCheck::NoGuest), Decision::Unauthorized);
+        let GuestCheck::Guest(guest) = guest_of(LINK) else { panic!() };
+        assert_eq!(guest.guest_id, guest_id_of(&secret()));
+        assert_eq!(guest.library_id, library_id(1));
+    }
+
+    #[test]
+    fn a_guest_is_no_one_on_every_route_but_a_guests_and_an_account_is_no_one_on_those() {
+        let guest = guest_of(LINK);
+        let family = library_id(1);
+        let admin = Identity::Account(Arc::new(account(1, Role::Administrator, &[])));
+        for needs in [
+            Needs::Session,
+            Needs::Administrator,
+            Needs::Reader(Where::Slug),
+            Needs::Shown(Where::Asset),
+            Needs::Writer(Where::Upload),
+            Needs::Owner(Where::Slug),
+        ] {
+            assert_eq!(
+                decide_all(needs, None, &guest, Some(&family), None, true, false),
+                Decision::Unauthorized,
+                "{needs:?}"
+            );
+        }
+        assert_eq!(
+            decide_all(Needs::Nothing, None, &guest, None, None, false, false),
+            Decision::Allow
+        );
+        // An administrator, and Open, are no one on a guest route.
+        for who in [&admin, &Identity::Open] {
+            assert_eq!(
+                decide_all(Needs::CollectLink, Some(who), &GuestCheck::NoGuest, None, None, false, false),
+                Decision::Unauthorized
+            );
+        }
+    }
+
+    #[test]
+    fn a_guests_upload_is_that_guests_only_and_never_an_accounts() {
+        let GuestCheck::Guest(rose) = guest_of(LINK) else { panic!() };
+        let mine = UploadOwner(Some(rose.owner()));
+        let at =
+            |g: &GuestCheck, upload: &UploadOwner| decide_all(Needs::CollectUpload, None, g, None, Some(upload), false, false);
+        assert_eq!(at(&guest_of(LINK), &mine), Decision::Allow);
+        // Another link's guest with the same secret, and another guest of the same link.
+        assert_eq!(at(&guest_of(OTHER_LINK), &mine), Decision::NotFound);
+        let other = guest_check(
+            Some((LINK.to_owned(), "cd".repeat(32))),
+            Some(&row(LINK, true, None, false)),
+            Timestamp::from_unix_seconds(1_800_000_000),
+        );
+        assert_eq!(at(&other, &mine), Decision::NotFound);
+        assert_eq!(
+            at(&guest_of(LINK), &UploadOwner(Some("01JDXA00000000000000000009".into()))),
+            Decision::NotFound
+        );
+        assert_eq!(at(&guest_of(LINK), &UploadOwner(None)), Decision::NotFound);
+        // An account, administrators too, never reaches a guest's upload.
+        for who in [
+            Identity::Account(Arc::new(account(1, Role::Administrator, &[]))),
+            Identity::Account(Arc::new(account(2, Role::Member, &[(1, Level::Owner)]))),
+            Identity::Open,
+        ] {
+            for needs in [Needs::Reader(Where::Upload), Needs::Writer(Where::Upload)] {
+                assert_eq!(
+                    decide_all(
+                        needs,
+                        Some(&who),
+                        &GuestCheck::NoGuest,
+                        Some(&library_id(1)),
+                        Some(&mine),
+                        false,
+                        false
+                    ),
+                    Decision::NotFound
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_guests_file_that_waits_is_reached_only_by_a_writer_of_its_library() {
+        let family = library_id(1);
+        let at = |who: &Identity, needs: Needs, shown: bool| {
+            decide_all(needs, Some(who), &GuestCheck::NoGuest, Some(&family), None, shown, true)
+        };
+        let member = |level| Identity::Account(Arc::new(account(2, Role::Member, &[(1, level)])));
+        let outsider = Identity::Account(Arc::new(account(3, Role::Member, &[])));
+        let admin = Identity::Account(Arc::new(account(1, Role::Administrator, &[])));
+        let read = Needs::Reader(Where::Asset);
+        assert_eq!(at(&member(Level::Writer), read, false), Decision::Allow);
+        assert_eq!(at(&member(Level::Owner), read, false), Decision::Allow);
+        assert_eq!(at(&admin, read, false), Decision::Allow);
+        assert_eq!(at(&Identity::Open, read, false), Decision::Allow);
+        assert_eq!(at(&member(Level::Reader), read, false), Decision::NotFound);
+        assert_eq!(at(&outsider, Needs::Shown(Where::Asset), true), Decision::NotFound);
+        // Not waiting: as before.
+        assert_eq!(
+            decide_all(
+                read,
+                Some(&member(Level::Reader)),
+                &GuestCheck::NoGuest,
+                Some(&family),
+                None,
+                false,
+                false
+            ),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn an_owner_route_admits_an_administrator_and_an_owner_and_refuses_a_writer() {
+        let family = library_id(1);
+        let at = |who: Identity| decide(Needs::Owner(Where::Slug), Some(&who), Some(&family), None, false);
+        let member = |grants: &[(u128, Level)]| Identity::Account(Arc::new(account(2, Role::Member, grants)));
+        assert_eq!(
+            at(Identity::Account(Arc::new(account(1, Role::Administrator, &[])))),
+            Decision::Allow
+        );
+        assert_eq!(at(Identity::Open), Decision::Allow);
+        assert_eq!(at(member(&[(1, Level::Owner)])), Decision::Allow);
+        assert_eq!(at(member(&[(1, Level::Writer)])), Decision::Forbidden);
+        assert_eq!(at(member(&[(2, Level::Owner)])), Decision::NotFound);
+        assert_eq!(Needs::Owner(Where::Slug).name(), "owner");
+    }
+
+    #[test]
+    fn a_member_reads_through_its_group_until_it_leaves_and_an_identity_without_its_groups_is_not_found() {
+        let family = library_id(1);
+        let reads = |who: &Identity| decide(Needs::Reader(Where::Slug), Some(who), Some(&family), None, false);
+        let mut ben = account(2, Role::Member, &[]);
+        let mut doc = doc(vec![account(1, Role::Administrator, &[]), ben.clone()]);
+        doc.groups.push(group(5, &[2], &[(1, Level::Writer)]));
+        let auth = auth(vec![], false);
+        auth.replace(doc.clone());
+        assert_eq!(
+            auth.groups_of(&ben.account_id),
+            [fotela_protocol::GroupId::from_u128(5).to_string()]
+        );
+
+        // What the guard hands on counts the group.
+        let token = auth.sessions().create(&ben.account_id, auth.now_ms());
+        let headers = cookies(&[&format!("{}={token}", cookie_name(PORT))]);
+        let guarded = auth.identify(&headers, PORT).unwrap();
+        assert_eq!(guarded.level(&family), Some(Level::Writer));
+        assert_eq!(reads(&guarded), Decision::Allow);
+        assert_eq!(
+            decide(Needs::Owner(Where::Slug), Some(&guarded), Some(&family), None, false),
+            Decision::Forbidden
+        );
+        // Built as an older build would, from the account alone: the group is not counted.
+        let older = Identity::Account(Arc::new(ben.clone()));
+        assert_eq!(reads(&older), Decision::NotFound);
+
+        // Having left the library, the group's grant on it is not the member's any more.
+        ben.left.push(family.clone());
+        doc.accounts[1] = ben;
+        auth.replace(doc);
+        let guarded = auth.identify(&headers, PORT).unwrap();
+        assert_eq!(reads(&guarded), Decision::NotFound);
+    }
+
+    #[test]
+    fn a_device_token_carries_its_accounts_group_grants() {
+        let auth = auth(vec![], false);
+        let mut doc = with_devices(
+            vec![account(1, Role::Administrator, &[]), account(2, Role::Member, &[])],
+            vec![device(20, 2, &device_token(2))],
+        );
+        doc.groups.push(group(5, &[2], &[(2, Level::Owner)]));
+        auth.replace(doc);
+        let who = auth.device(&device_token(2)).unwrap();
+        assert_eq!(who.level(&library_id(2)), Some(Level::Owner));
+        assert_eq!(who.level(&library_id(1)), None);
+    }
+
     #[test]
     fn a_bearer_token_of_an_enabled_accounts_device_is_that_account() {
         let auth = auth(vec![], false);
@@ -1060,5 +1555,65 @@ mod tests {
         let auth = auth(vec![], false);
         assert_eq!(auth.library("trips").map(|l| l.library_id), Some(library_id(2)));
         assert!(auth.library("nowhere").is_none());
+    }
+
+    #[test]
+    fn only_a_browser_on_this_computer_without_a_proxy_is_on_this_computer() {
+        let here = |peer: &str, lines: &[(&str, &str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in lines {
+                headers.append(
+                    axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                    value.parse().unwrap(),
+                );
+            }
+            on_this_computer(peer.parse().unwrap(), &headers)
+        };
+        for origin in [
+            "http://127.0.0.1:8470",
+            "http://localhost:5173",
+            "http://LOCALHOST",
+            "http://[::1]:8470",
+            "https://127.0.0.2",
+        ] {
+            assert!(here("127.0.0.1", &[("origin", origin)]), "{origin}");
+            assert!(here("::1", &[("origin", origin)]), "{origin}");
+            assert!(here("::ffff:127.0.0.1", &[("origin", origin)]), "{origin}");
+        }
+        // Another computer, even with a loopback Origin.
+        assert!(!here("192.168.1.20", &[("origin", "http://127.0.0.1:8470")]));
+        // A loopback connection from a page reached by a name of the network: a proxy here, or a tunnel.
+        for origin in [
+            "http://192.168.1.10:8470",
+            "https://photos.example.org",
+            "http://localhost.example.org",
+            "null",
+            "file://",
+        ] {
+            assert!(!here("127.0.0.1", &[("origin", origin)]), "{origin}");
+        }
+        for proxy in ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip"] {
+            assert!(
+                !here("127.0.0.1", &[("origin", "http://127.0.0.1:8470"), (proxy, "127.0.0.1")]),
+                "{proxy}"
+            );
+        }
+        assert!(!here("127.0.0.1", &[]));
+        assert!(!here(
+            "127.0.0.1",
+            &[("origin", "http://127.0.0.1"), ("origin", "http://127.0.0.1")]
+        ));
+        // A GET carries no Origin: the Host stands for it, and the Origin wins when there is one.
+        assert!(here("127.0.0.1", &[("host", "127.0.0.1:8470")]));
+        assert!(here("::1", &[("host", "localhost:8470")]));
+        assert!(!here("127.0.0.1", &[("host", "photos.example.org")]));
+        assert!(!here(
+            "127.0.0.1",
+            &[("host", "127.0.0.1:8470"), ("origin", "https://photos.example.org")]
+        ));
+        assert!(!here(
+            "127.0.0.1",
+            &[("host", "127.0.0.1:8470"), ("x-forwarded-for", "192.168.1.20")]
+        ));
     }
 }

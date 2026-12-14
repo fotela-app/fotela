@@ -22,7 +22,7 @@ const TABLES: &[(&str, &str)] = &[
                 width, height, orientation, duration_ms, lat, lon, camera_make, camera_model,
                 title, description, favorite, trashed_at, content_identifier, rotation,
                 rating, lens_model, focal_length_mm, focal_length_35mm, f_number, exposure_time, iso,
-                exposure_bias_ev
+                exposure_bias_ev, waiting, guest_link, guest_id, guest_name
          FROM asset ORDER BY asset_id",
     ),
     (
@@ -45,7 +45,7 @@ const TABLES: &[(&str, &str)] = &[
     ),
     (
         "album",
-        "SELECT album_id, library_id, title, shared, changed_at, changed_by FROM album ORDER BY album_id",
+        "SELECT album_id, library_id, title, shared, shared_at, changed_at, changed_by FROM album ORDER BY album_id",
     ),
     (
         "album_asset",
@@ -53,11 +53,20 @@ const TABLES: &[(&str, &str)] = &[
     ),
     (
         "album_grant",
-        "SELECT album_id, account_id, level FROM album_grant ORDER BY album_id, account_id",
+        "SELECT album_id, kind, grantee, level, granted_at FROM album_grant ORDER BY album_id, kind, grantee",
+    ),
+    (
+        "album_left",
+        "SELECT album_id, account_id FROM album_left ORDER BY album_id, account_id",
+    ),
+    (
+        "album_collect",
+        "SELECT link_id, library_id, album_id, ends, on_, review, guests_see, removed, changed_at, changed_by
+         FROM album_collect ORDER BY link_id",
     ),
     (
         "person",
-        "SELECT person_id, library_id, name, changed_at, changed_by FROM person ORDER BY person_id",
+        "SELECT person_id, library_id, name, changed_at, changed_by, member_id FROM person ORDER BY person_id",
     ),
     ("person_alias", "SELECT from_id, to_id FROM person_alias ORDER BY from_id"),
     (

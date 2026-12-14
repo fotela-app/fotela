@@ -11,8 +11,14 @@
 //! * A device token is stored only as its BLAKE3 hash. `devices` is not
 //!   written while there is none, so a document without devices is byte for
 //!   byte what it was before devices existed.
+//! * The keys added by `family-and-friends` (an account's `ends`,
+//!   `invitation`, `left`, `removed`, `seen_shared`; the top-level `groups`)
+//!   are left out while empty, and an account's come after `grants` in
+//!   alphabetical order: a build that does not know them keeps them as
+//!   unknown keys, written sorted after the known ones, so it writes such a
+//!   document back unchanged.
 
-use crate::{AccountId, DeviceId, FormatError, LibraryId, Timestamp};
+use crate::{AccountId, DeviceId, FormatError, GroupId, LibraryId, LinkId, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -44,6 +50,10 @@ pub struct Grant {
     /// The library by id, so that it survives whatever a slug may become.
     pub library_id: LibraryId,
     pub level: Level,
+    /// When the grant was first given (family-and-friends): what is shared with a person is
+    /// marked new from it. Left out while absent; grants from before have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -58,12 +68,30 @@ pub struct Account {
     pub role: Role,
     /// A PHC string (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`).
     pub password: String,
-    /// A disabled account cannot log in. Accounts are never removed: journal
-    /// records name them.
+    /// A disabled account cannot log in. Accounts are never deleted: journal
+    /// records name them. A removed one (`removed`) is disabled too.
     pub disabled: bool,
     pub created: Timestamp,
     #[serde(default)]
     pub grants: Vec<Grant>,
+    /// From this time on the account behaves as a disabled one. Absent: no end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<Timestamp>,
+    /// The invitation the account was made with: it counts as used whatever
+    /// `links.json` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation: Option<LinkId>,
+    /// Libraries the account left while a group still grants them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<LibraryId>,
+    /// Removed: only `account_id`, `name` and `created` still mean anything.
+    /// Always together with `disabled: true`, so that a build that does not
+    /// know the key sees a disabled account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
+    /// When the account last said it had looked at what is shared with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_shared: Option<Timestamp>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -80,6 +108,11 @@ impl fmt::Debug for Account {
             .field("disabled", &self.disabled)
             .field("created", &self.created)
             .field("grants", &self.grants)
+            .field("ends", &self.ends)
+            .field("invitation", &self.invitation)
+            .field("left", &self.left)
+            .field("removed", &self.removed)
+            .field("seen_shared", &self.seen_shared)
             .finish_non_exhaustive()
     }
 }
@@ -113,6 +146,22 @@ impl fmt::Debug for Device {
     }
 }
 
+/// A named set of accounts. What it is granted is its own, apart from every
+/// account's grants: a build that does not read `groups` gives nothing
+/// through a group.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    /// Never used again for another group.
+    pub group_id: GroupId,
+    pub name: String,
+    #[serde(default)]
+    pub members: Vec<AccountId>,
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountsDoc {
     pub v: u32,
@@ -120,6 +169,9 @@ pub struct AccountsDoc {
     /// Absent from the file while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<Device>,
+    /// Absent from the file while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -131,6 +183,7 @@ impl AccountsDoc {
             v: ACCOUNTS_VERSION,
             accounts: Vec::new(),
             devices: Vec::new(),
+            groups: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -176,6 +229,11 @@ mod tests {
             disabled: false,
             created: Timestamp::from_unix_seconds(0),
             grants,
+            ends: None,
+            invitation: None,
+            left: Vec::new(),
+            removed: false,
+            seen_shared: None,
             extra: BTreeMap::new(),
         }
     }
@@ -184,6 +242,7 @@ mod tests {
         Grant {
             library_id: LibraryId::from_u128(n),
             level,
+            since: None,
             extra: BTreeMap::new(),
         }
     }
@@ -404,6 +463,223 @@ mod tests {
         let text = format!("{:?}", doc_with_devices());
         assert!(!text.contains("blake3") && !text.contains("af1349b9"), "{text}");
         assert!(text.contains("Anna's iPhone"), "{text}");
+    }
+
+    fn doc_with_family() -> AccountsDoc {
+        let mut d = doc_with_devices();
+        let ben = &mut d.accounts[1];
+        ben.ends = Some(Timestamp::from_unix_seconds(1_800_000_000));
+        ben.invitation = Some(LinkId::from_u128(31));
+        ben.left = vec![LibraryId::from_u128(9)];
+        ben.seen_shared = Some(Timestamp::from_unix_seconds(1_790_000_000));
+        let mut gone = account(3, "gone-00000000000000000000000003", "Cleo", Role::Member, vec![]);
+        gone.password = "removed".into();
+        gone.disabled = true;
+        gone.removed = true;
+        d.accounts.push(gone);
+        d.groups = vec![Group {
+            group_id: GroupId::from_u128(41),
+            name: "Family".into(),
+            members: vec![AccountId::from_u128(1), AccountId::from_u128(2)],
+            grants: vec![grant(9, Level::Reader)],
+            extra: BTreeMap::new(),
+        }];
+        d
+    }
+
+    /// Every key `family-and-friends` added, in the order pinned here: an
+    /// account's after `grants`, alphabetical; `groups` after `devices`.
+    /// Changing a byte of this means existing data directories no longer read
+    /// back the same.
+    const GOLDEN_FAMILY: &str = r#"{
+  "v": 1,
+  "accounts": [
+    {
+      "account_id": "00000000000000000000000001",
+      "login": "anna",
+      "name": "Anna",
+      "role": "administrator",
+      "password": "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$RdescudvJCsgt3ub+b+dWRWJTmaaJObG",
+      "disabled": false,
+      "created": "1970-01-01T00:00:00Z",
+      "grants": []
+    },
+    {
+      "account_id": "00000000000000000000000002",
+      "login": "ben",
+      "name": "Ben 本",
+      "role": "member",
+      "password": "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$RdescudvJCsgt3ub+b+dWRWJTmaaJObG",
+      "disabled": true,
+      "created": "1970-01-01T00:00:00Z",
+      "grants": [
+        {
+          "library_id": "00000000000000000000000007",
+          "level": "reader"
+        },
+        {
+          "library_id": "00000000000000000000000008",
+          "level": "owner"
+        }
+      ],
+      "ends": "2027-01-15T08:00:00Z",
+      "invitation": "0000000000000000000000000Z",
+      "left": [
+        "00000000000000000000000009"
+      ],
+      "seen_shared": "2026-09-21T14:13:20Z"
+    },
+    {
+      "account_id": "00000000000000000000000003",
+      "login": "gone-00000000000000000000000003",
+      "name": "Cleo",
+      "role": "member",
+      "password": "removed",
+      "disabled": true,
+      "created": "1970-01-01T00:00:00Z",
+      "grants": [],
+      "removed": true
+    }
+  ],
+  "devices": [
+    {
+      "device_id": "0000000000000000000000000N",
+      "account_id": "00000000000000000000000001",
+      "name": "Anna's iPhone",
+      "token": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+      "created": "1970-01-02T00:00:00Z"
+    },
+    {
+      "device_id": "0000000000000000000000000P",
+      "account_id": "00000000000000000000000002",
+      "name": "本的手机",
+      "token": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+      "created": "1970-01-02T00:00:00Z"
+    }
+  ],
+  "groups": [
+    {
+      "group_id": "00000000000000000000000019",
+      "name": "Family",
+      "members": [
+        "00000000000000000000000001",
+        "00000000000000000000000002"
+      ],
+      "grants": [
+        {
+          "library_id": "00000000000000000000000009",
+          "level": "reader"
+        }
+      ]
+    }
+  ]
+}
+"#;
+
+    #[test]
+    fn a_document_with_every_family_key_is_written_byte_for_byte_as_pinned_and_reads_back() {
+        assert_eq!(String::from_utf8(doc_with_family().to_bytes()).unwrap(), GOLDEN_FAMILY);
+        assert_eq!(AccountsDoc::parse(GOLDEN_FAMILY.as_bytes()).unwrap(), doc_with_family());
+    }
+
+    /// The account document's structs as they were before `family-and-friends`,
+    /// copied: what an older build reads with.
+    mod before {
+        use super::super::{Device, Grant, Role};
+        use crate::{AccountId, Timestamp};
+        use serde::{Deserialize, Serialize};
+        use std::collections::BTreeMap;
+
+        #[derive(Serialize, Deserialize)]
+        pub struct Account {
+            pub account_id: AccountId,
+            pub login: String,
+            pub name: String,
+            pub role: Role,
+            pub password: String,
+            pub disabled: bool,
+            pub created: Timestamp,
+            #[serde(default)]
+            pub grants: Vec<Grant>,
+            #[serde(flatten)]
+            pub extra: BTreeMap<String, serde_json::Value>,
+        }
+
+        #[derive(Serialize, Deserialize)]
+        pub struct AccountsDoc {
+            pub v: u32,
+            pub accounts: Vec<Account>,
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            pub devices: Vec<Device>,
+            #[serde(flatten)]
+            pub extra: BTreeMap<String, serde_json::Value>,
+        }
+    }
+
+    /// An older build keeps every new key. The accounts come back byte for
+    /// byte; `groups`, an unknown object to it, comes back with each object's
+    /// keys sorted (its JSON maps keep no order), which reads as the same
+    /// document, and this build writes it back in its own order.
+    #[test]
+    fn a_build_from_before_the_family_keys_keeps_them_and_their_meaning() {
+        let old: before::AccountsDoc = serde_json::from_str(GOLDEN_FAMILY).unwrap();
+        let mut written = serde_json::to_vec_pretty(&old).unwrap();
+        written.push(b'\n');
+        let written = String::from_utf8(written).unwrap();
+        let accounts_part = |text: &str| text[..text.find("  \"groups\"").unwrap()].to_owned();
+        assert_eq!(accounts_part(&written), accounts_part(GOLDEN_FAMILY));
+        let read_back = AccountsDoc::parse(written.as_bytes()).unwrap();
+        assert_eq!(read_back, doc_with_family());
+        assert_eq!(String::from_utf8(read_back.to_bytes()).unwrap(), GOLDEN_FAMILY);
+    }
+
+    #[test]
+    fn a_build_from_before_removal_reads_a_removed_account_as_a_disabled_one_whose_password_is_no_hash() {
+        let old: before::AccountsDoc = serde_json::from_str(GOLDEN_FAMILY).unwrap();
+        let cleo = &old.accounts[2];
+        assert!(cleo.disabled, "an older build lets no one log in to it");
+        assert!(cleo.grants.is_empty());
+        assert!(!cleo.password.starts_with("$argon2id$"), "never verifies as a password");
+        assert_eq!(cleo.extra["removed"], true);
+        // No group key gives anything to an older build: it is an unknown top-level key.
+        assert!(old.extra.contains_key("groups"));
+    }
+
+    #[test]
+    fn a_document_without_the_family_keys_is_written_exactly_as_before() {
+        for golden in [GOLDEN.to_owned(), golden_with_devices()] {
+            let parsed = AccountsDoc::parse(golden.as_bytes()).unwrap();
+            assert!(parsed.groups.is_empty());
+            assert_eq!(String::from_utf8(parsed.to_bytes()).unwrap(), golden);
+        }
+    }
+
+    /// A grant's `since` comes after its level and is left out while absent.
+    #[test]
+    fn a_grants_since_is_written_after_its_level_as_pinned_and_left_out_while_absent() {
+        let mut given = grant(1, Level::Reader);
+        let without = serde_json::to_string(&given).unwrap();
+        assert_eq!(without, r#"{"library_id":"00000000000000000000000001","level":"reader"}"#);
+        given.since = Some(Timestamp::parse("2026-12-14T10:00:00Z").unwrap());
+        let with = serde_json::to_string(&given).unwrap();
+        assert_eq!(
+            with,
+            r#"{"library_id":"00000000000000000000000001","level":"reader","since":"2026-12-14T10:00:00Z"}"#
+        );
+        assert_eq!(serde_json::from_str::<Grant>(&with).unwrap(), given);
+        assert_eq!(serde_json::from_str::<Grant>(&without).unwrap().since, None);
+    }
+
+    #[test]
+    fn a_group_keeps_the_keys_this_build_does_not_know() {
+        let newer = GOLDEN_FAMILY.replace(
+            "      \"name\": \"Family\",",
+            "      \"colour\": \"green\",\n      \"name\": \"Family\",",
+        );
+        let parsed = AccountsDoc::parse(newer.as_bytes()).unwrap();
+        assert_eq!(parsed.groups[0].extra["colour"], "green");
+        let written = parsed.to_bytes();
+        assert_eq!(AccountsDoc::parse(&written).unwrap().to_bytes(), written);
     }
 
     #[test]

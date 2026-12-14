@@ -431,7 +431,7 @@ fn after_a_whole_session_nothing_secret_is_in_the_data_directory_or_the_output()
     let changed = as_page(
         &server,
         "POST",
-        "/api/account/password",
+        "/api/v1/account/password",
         &json!({ "current": PASSWORD, "new": new }).to_string(),
         &cookie,
     );

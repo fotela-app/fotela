@@ -9,6 +9,14 @@ import { freePort, makeData, savePort, start, type Running } from "./server.ts";
 
 /** Optional fields no answer here has, or always has, and why. Key: `<shape>.<path>`; a list's items add no `[]`. */
 export const NEVER_SEEN_HERE: Record<string, string> = {
+  "managedAccounts.accounts.ends": "no account in the contract has an end",
+  "serverState.pending.share_listen": "the contract never moves the share address; the Rust tests do",
+  "serverState.pending.share_origins": "the contract never moves the share address; the Rust tests do",
+  "moved.share_listen": "the contract never moves the share address; the Rust tests do",
+  "moved.share_origins": "the contract never moves the share address; the Rust tests do",
+  "serverState.share_listen.flag": "the contract starts no server with --share-listen; guest_door.rs does",
+  "serverState.share_origins.flag": "the contract starts no server with --share-origin; guest_door.rs does",
+  "oneAccount.account.ends": "no account in the contract has an end",
   "asset.trashed_at": "nothing is trashed in the samples, and the contract trashes nothing",
   "trashPage.next": "nothing is trashed in the samples, so the one page is the last",
   "asset.title": "no sample has a title",
@@ -317,6 +325,12 @@ async function consoleChecks(report: Report, api: Api, dir: string, password: st
     expectShape("server state", shapes.serverState, await ok(api.get("/api/admin/server"), "server"));
     expectShape("jobs (idle)", shapes.jobs, await ok(api.get("/api/admin/jobs"), "jobs"));
   });
+  await report.check("the server's folders, where it starts and in a folder it made, fit their shape", async () => {
+    expectShape("folders (start)", shapes.folderListing, await ok(api.get("/api/admin/folders"), "folders"));
+    const listed = await ok(api.get(`/api/admin/folders?path=${encodeURIComponent(dir)}`), "folders of the walk");
+    expectShape("folders", shapes.folderListing, listed);
+    if (!(listed as shapes.FolderListing).folders.some((folder) => folder.name === "samples")) throw new Error(`the walk's folder lists no samples: ${JSON.stringify(listed)}`);
+  });
   await report.check("a library of each kind is made, and a scan, a verify and emptying the trash end as jobs that fit their shape", async () => {
     expectShape("new library", shapes.createdLibrary, await ok(api.post("/api/admin/libraries", { slug: "contract-plain" }), "new library"));
     const folder = mkdtempSync(join(dir, "contract-external-"));
@@ -404,13 +418,13 @@ export async function contract(report: Report, dir: string, bin: string): Promis
           const set = await ok(api.post("/api/setup", { login: "anna", name: "Anna", password }), "setup");
           expectShape("setup answer", accountOnly, set);
           const added = await ok(
-            api.post("/api/accounts", { login: "ben", name: "Ben", role: "member", password }),
+            api.post("/api/v1/accounts", { login: "ben", name: "Ben", role: "member", password }),
             "add account",
           );
           expectShape("one account", shapes.oneAccount, added);
           const id = (added as { account: { account_id: string } }).account.account_id;
           const granted = await ok(
-            api.post(`/api/accounts/${id}`, { grants: [{ library: "family", level: "reader" }] }),
+            api.post(`/api/v1/accounts/${id}`, { grants: [{ library: "family", level: "reader" }] }),
             "grant",
           );
           expectShape("one account (changed)", shapes.oneAccount, granted);
@@ -453,7 +467,7 @@ export async function contract(report: Report, dir: string, bin: string): Promis
       );
       await report.check("the accounts fit their shape", () =>
         stoppedFrom(server, async () => {
-          expectShape("accounts", shapes.managedAccounts, await ok(api.get("/api/accounts"), "accounts"));
+          expectShape("accounts", shapes.managedAccounts, await ok(api.get("/api/v1/accounts"), "accounts"));
         }),
       );
       await report.check("the backup state of an administrator fits its shape", () =>
