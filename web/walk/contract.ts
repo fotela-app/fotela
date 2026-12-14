@@ -10,6 +10,12 @@ import { freePort, makeData, savePort, start, type Running } from "./server.ts";
 /** Optional fields no answer here has, or always has, and why. Key: `<shape>.<path>`; a list's items add no `[]`. */
 export const NEVER_SEEN_HERE: Record<string, string> = {
   "managedAccounts.accounts.ends": "no account in the contract has an end",
+  "serverState.pending.share_listen": "the contract never moves the share address; the Rust tests do",
+  "serverState.pending.share_origins": "the contract never moves the share address; the Rust tests do",
+  "moved.share_listen": "the contract never moves the share address; the Rust tests do",
+  "moved.share_origins": "the contract never moves the share address; the Rust tests do",
+  "serverState.share_listen.flag": "the contract starts no server with --share-listen; guest_door.rs does",
+  "serverState.share_origins.flag": "the contract starts no server with --share-origin; guest_door.rs does",
   "oneAccount.account.ends": "no account in the contract has an end",
   "asset.trashed_at": "nothing is trashed in the samples, and the contract trashes nothing",
   "trashPage.next": "nothing is trashed in the samples, so the one page is the last",
