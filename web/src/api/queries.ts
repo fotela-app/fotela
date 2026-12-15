@@ -60,10 +60,12 @@ import {
   trashPage,
   waiting,
   withdrawnInvitation,
+  signInStart,
+  signInWaited,
   zoneNames,
   type CollectAnswer,
 } from "./shapes.ts";
-import type { Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
+import type { SignInStart, SignInWaited, Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -707,6 +709,25 @@ export function useLogIn() {
       sendJson("POST", "/api/v1/session", body, null),
     onSuccess: startOver,
   });
+}
+
+/** What a sign-in with a phone does once the wait answers 200: the same as a password's. */
+export function useAfterSignIn() {
+  return useStartOver();
+}
+
+// Plain calls, not queries: the secret must not sit in the query cache.
+export function startSignIn(signal?: AbortSignal) {
+  return sendJson("POST", "/api/v1/sign-in", {}, signInStart, signal) as Promise<SignInStart>;
+}
+
+/** Held by the server for up to 25 s: `account` when signed in, else `state` "waiting". */
+export function waitSignIn(secret: string, signal?: AbortSignal) {
+  return sendJson("POST", "/api/v1/sign-in/wait", { secret }, signInWaited, signal) as Promise<SignInWaited>;
+}
+
+export function cancelSignIn(secret: string) {
+  return sendJson("POST", "/api/v1/sign-in/cancel", { secret }, null);
 }
 
 export function useLogOut() {

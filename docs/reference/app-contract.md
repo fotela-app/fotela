@@ -105,6 +105,8 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 | 403 | `not_allowed` | The account's level is too low |
 | | `not_from_page` | A change (`POST`, `PATCH`, `DELETE`, `OPTIONS`) with no token, except the device login and the upload preflight. To an app this means its token was not sent |
 | | `wrong_host` | A `Host` that is not one of the server's names |
+| | `refused` | A sign-in wait: the phone said no, or picked another number than the browser's |
+| | `wrong_number` | A sign-in approval with a number that is not the browser's; the request ends |
 | 404 | `not_found` | Not found, **or** found but the account has no grant on its library. The two answers are the same, so that an account cannot learn what exists |
 | 405 | `method_not_allowed` | A method the address does not take |
 | 409 | `conflict` | A conflict on a route outside the promise |
@@ -158,6 +160,40 @@ A device trades a password for a token once, then sends the token on every reque
 
 How: [listening and devices](../architecture/listening-and-devices.md) §28.2 to §28.4,
 [accounts](../architecture/accounts.md).
+
+## Signing in with a phone
+
+A browser shows a code, and a phone that is signed in approves it, so the person types no password
+in the browser. The browser starts a request and waits; the phone looks the code up and picks the
+number the browser shows; on approval the waiting browser has a session at once.
+
+| Route | Needs | Body | Answer |
+|---|---|---|---|
+| `POST /api/v1/sign-in` | nothing | `{}` | 201 `{"code", "secret", "number", "ends"}` |
+| `POST /api/v1/sign-in/wait` | nothing | `{"secret"}` | 200 `{"account"}` with the session cookie once approved; 202 `{"state": "waiting"}` while nothing happened; 403 `refused` |
+| `POST /api/v1/sign-in/cancel` | nothing | `{"secret"}` | 204, always |
+| `POST /api/v1/sign-in/look` | session | `{"code"}` | 200 `{"browser", "address", "started", "choices": [n, n, n]}` |
+| `POST /api/v1/sign-in/approve` | session | `{"code", "answer": "yes", "number"}` or `{"code", "answer": "no"}` | 204; 403 `wrong_number` |
+
+- The code is `si1_` and 64 lowercase hex characters, the secret 64 hex characters, `number` an
+  integer from 10 to 99, and `ends` a time. The browser alone keeps the secret and the number; only
+  the start answers them. The code is not enough to get a session: `wait` takes the secret.
+- The page shows the code as a link, `fotela://sign-in#o=<origin>&c=<code>`, for a QR code. `o` is
+  the address of the server the browser is on and `c` the code.
+- Number matching: `look` offers three different numbers, one of them the browser's. The person
+  picks the one the browser shows. The right number approves. A wrong one answers 403
+  `wrong_number` and ends the request, so a later right number finds none (404) and the waiting
+  browser gets 403 `refused`. `"answer": "no"` refuses the same way.
+- `wait` is held for up to 25 seconds and answers 202 while nothing happened; ask again. It
+  answers at once when the phone answers. The session is given once.
+- A request ends after 5 minutes or after one use. A code or secret that is unknown, used or
+  ended is the same 404, `this sign-in does not work`. An account that is disabled, removed or
+  past its end cannot approve (401), and a session is not made for it.
+- Starts and unknown codes count against the address like wrong passwords (429, `Retry-After`);
+  a session given by `wait` forgives them. At most 5 requests wait per address and 200 in all;
+  the oldest goes first. Nothing is written: a restart forgets every request.
+
+How: [accounts](../architecture/accounts.md) 27.11.
 
 ## Uploading
 
@@ -387,7 +423,7 @@ An administrator manages the accounts; every account changes its own name and pa
 | `GET /api/v1/accounts/{account_id}/devices` | administrator | | `{"devices": [...]}`, that account's devices as `GET /api/v1/devices` answers one's own; 404 for an unknown account |
 | `POST /api/v1/accounts/{account_id}/devices/{device_id}/remove` | administrator | `{}` | 204, the device's token stops; 404 for a device that is not that account's |
 | `POST /api/v1/account/name` | session | `{"name"}` | 200 `{"account": account}`, the account that asked |
-| `POST /api/v1/account/password` | session | `{"current", "new"}` | 204. Every other session and every device token of the account stop |
+| `POST /api/v1/account/password` | session | `{"current"?, "new"}` | 204. `current` may be left out only with a device token. With `current` from a browser, every other session and every device token of the account stop; from a device, every session and every other device token stop, and the device that asked keeps its token |
 
 **An account** is `{"account_id", "login", "name", "role", "disabled", "removed", "ends"?,
 "created", "grants": [{"library", "level"}]}`. `role` is `administrator` or `member`, `level`

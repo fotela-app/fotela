@@ -407,6 +407,82 @@ fn changing_the_password_ends_every_device_of_that_account_and_no_one_elses() {
     assert_eq!(by_token(&server, "GET", "/api/v1/libraries", &fresh).status, 200);
 }
 
+/// A password change as a phone sends it: its token, and a body.
+fn password_by_token(server: &Server, token: &str, body: &Value) -> Reply {
+    let authorization = bearer(token);
+    let body = body.to_string();
+    server.bare(
+        "POST",
+        "/api/v1/account/password",
+        &[("Authorization", authorization.as_str()), JSON],
+        Some(&body),
+    )
+}
+
+#[test]
+fn a_phone_sets_a_new_password_without_the_old_one_and_stays_signed_in() {
+    let cli = people();
+    let server = Server::start(&cli);
+    let (phone, _) = server.device_login("anna", ANNA, "phone");
+
+    let new = "anna's password from the phone";
+    let changed = password_by_token(&server, &phone, &json!({ "new": new }));
+    assert_eq!(changed.status, 204, "{}", text(&changed));
+    assert_eq!(log_in_page(&server, "anna", ANNA).status, 401);
+    assert_eq!(log_in_page(&server, "anna", new).status, 200);
+    let session = by_token(&server, "GET", "/api/v1/session", &phone);
+    assert_eq!(session.status, 200, "{}", text(&session));
+    assert!(text(&session).contains("anna"), "{}", text(&session));
+}
+
+#[test]
+fn the_other_devices_and_sessions_end_when_a_phone_sets_the_password() {
+    let cli = people();
+    let server = Server::start(&cli);
+    let (phone, _) = server.device_login("anna", ANNA, "phone");
+    let (tablet, _) = server.device_login("anna", ANNA, "tablet");
+    let cookie = server.login("anna", ANNA);
+    assert_eq!(by_cookie(&server, "GET", "/api/v1/libraries", &cookie).status, 200);
+
+    let changed = password_by_token(&server, &phone, &json!({ "new": "anna's password from the phone" }));
+    assert_eq!(changed.status, 204, "{}", text(&changed));
+    assert_eq!(by_token(&server, "GET", "/api/v1/libraries", &tablet).status, 401);
+    assert_eq!(by_cookie(&server, "GET", "/api/v1/libraries", &cookie).status, 401);
+    assert_eq!(by_token(&server, "GET", "/api/v1/session", &phone).status, 200);
+}
+
+#[test]
+fn a_browser_without_the_old_password_is_refused() {
+    let cli = people();
+    let server = Server::start(&cli);
+    let cookie = server.login("anna", ANNA);
+
+    let body = json!({ "new": "anna's password from a browser" }).to_string();
+    let refused = server.post("/api/v1/account/password", &body, &[("Cookie", &cookie)]);
+    assert_eq!(refused.status, 400, "{}", text(&refused));
+    assert!(
+        text(&refused).contains("the current password is needed"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(log_in_page(&server, "anna", ANNA).status, 200);
+}
+
+#[test]
+fn a_phone_that_sends_the_old_password_too_keeps_its_token() {
+    let cli = people();
+    let server = Server::start(&cli);
+    let (phone, _) = server.device_login("anna", ANNA, "phone");
+    let (tablet, _) = server.device_login("anna", ANNA, "tablet");
+
+    let new = "anna's password with the old one";
+    let changed = password_by_token(&server, &phone, &json!({ "current": ANNA, "new": new }));
+    assert_eq!(changed.status, 204, "{}", text(&changed));
+    assert_eq!(by_token(&server, "GET", "/api/v1/session", &phone).status, 200);
+    assert_eq!(by_token(&server, "GET", "/api/v1/libraries", &tablet).status, 401);
+    assert_eq!(log_in_page(&server, "anna", new).status, 200);
+}
+
 #[test]
 fn an_administrators_reset_and_a_disable_end_the_devices() {
     let cli = people();

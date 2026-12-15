@@ -232,6 +232,28 @@ fn the_copy_has_the_sources_index_tags_albums_trash_and_accounts_and_verifies_cl
 }
 
 #[test]
+fn a_backup_holds_no_kept_session() {
+    let Some(s) = Set::new(None) else { return };
+    // The file `serve` keeps its sessions in, beside the index: a cache, never backed up.
+    let marker = "a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1";
+    let kept = s.cli.data().join("db/sessions.json");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, format!("{{\"version\":1,\"sessions\":[{{\"hash\":\"{marker}\"}}]}}")).unwrap();
+    s.push();
+
+    let target = s.copy("copy");
+    let run = s.restore(&target, &["--full"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert!(!target.join("db/sessions.json").exists());
+    for (name, bytes) in folder_files(&target) {
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(marker),
+            "{name} holds a kept session"
+        );
+    }
+}
+
+#[test]
 fn the_timeline_of_the_copy_equals_the_sources() {
     let Some(s) = Set::new(None) else { return };
     s.push();

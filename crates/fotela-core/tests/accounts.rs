@@ -819,6 +819,79 @@ fn setting_a_password_drops_that_accounts_devices_in_the_same_document() {
 }
 
 #[test]
+fn a_password_change_that_keeps_a_device_drops_only_the_others() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    let asking = add_device(&inst, &anna, "one");
+    add_device(&inst, &anna, "three");
+    let bens = add_device(&inst, &ben, "two");
+    let fresh = hash_password("another password", CHEAP).unwrap();
+    change(
+        &inst,
+        &anna,
+        AccountChange {
+            password_hash: Some(fresh.clone()),
+            keep_device: Some(asking.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let doc = AccountsDoc::parse(&on_disk(&sb).unwrap()).unwrap();
+    assert_eq!(doc.accounts[0].password, fresh);
+    assert_eq!(doc.devices.len(), 2);
+    assert_eq!((&doc.devices[0].device_id, &doc.devices[0].account_id), (&asking, &anna));
+    assert_eq!((&doc.devices[1].device_id, &doc.devices[1].account_id), (&bens, &ben));
+}
+
+#[test]
+fn keeping_a_device_of_another_account_is_refused_and_writes_nothing() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    add_device(&inst, &anna, "one");
+    let bens = add_device(&inst, &ben, "two");
+    let before = on_disk(&sb);
+    let refused = inst
+        .account_change(
+            &anna,
+            AccountChange {
+                password_hash: Some(hash_password("another password", CHEAP).unwrap()),
+                keep_device: Some(bens),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(refused.unwrap_err(), Refusal::NoSuchDevice);
+    assert_eq!(on_disk(&sb), before);
+}
+
+#[test]
+fn without_keep_device_a_password_change_drops_every_device_as_before() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    add_device(&inst, &anna, "one");
+    add_device(&inst, &anna, "three");
+    let bens = add_device(&inst, &ben, "two");
+    change(
+        &inst,
+        &anna,
+        AccountChange {
+            password_hash: Some(hash_password("another password", CHEAP).unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let doc = AccountsDoc::parse(&on_disk(&sb).unwrap()).unwrap();
+    assert_eq!(doc.devices.len(), 1);
+    assert_eq!((&doc.devices[0].device_id, &doc.devices[0].account_id), (&bens, &ben));
+}
+
+#[test]
 fn disabling_an_account_drops_its_devices_and_enabling_it_brings_none_back() {
     let sb = Sandbox::new();
     let inst = sb.open();

@@ -46,6 +46,7 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
     index.db                    the index
     index_epoch                 the session that last brought this index up to date (§29.3)
     lease_epoch                 lease mode only (§29.9)
+    sessions.json               the browser sessions `serve` keeps across a restart, hashes only; deleting it signs everyone out (§27.4)
     backup-cut-*/               a temporary copy while a backup is made (§34)
   derived/<slug>/               cache: thumbnails, and the faces found on each photo (faces-<version>/)
 ```

@@ -808,7 +808,7 @@ fn a_disabled_account_cannot_log_in_and_gets_the_answer_of_a_wrong_password() {
 }
 
 #[test]
-fn a_session_ends_on_logout_on_disable_on_reset_and_on_restart() {
+fn a_session_ends_on_logout_on_disable_and_on_reset_but_not_on_restart() {
     let cli = family_and_trips();
     let server = Server::start(&cli);
     let people = people(&server);
@@ -851,13 +851,29 @@ fn a_session_ends_on_logout_on_disable_on_reset_and_on_restart() {
     for (how, who) in [("logout", &people.ben), ("disable", &people.cleo), ("reset", &people.dan)] {
         assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &who.cookie).status, 401, "{how}");
     }
-    // Restart: the token of eve, under the new server's cookie name.
+    // Restart: the tokens, under the new server's cookie name. A restart ends no session, and
+    // brings back none that had ended.
     assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.eve.cookie).status, 200);
-    let token = token_of(&people.eve.cookie).to_owned();
+    let tokens: Vec<(&str, String)> = [
+        ("logout", &people.ben),
+        ("disable", &people.cleo),
+        ("reset", &people.dan),
+        ("restart", &people.eve),
+    ]
+    .into_iter()
+    .map(|(how, who)| (how, token_of(&who.cookie).to_owned()))
+    .collect();
     drop(server);
     let server = Server::start(&cli);
-    let cookie = format!("fotela_session_{}={token}", port(&server));
-    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &cookie).status, 401, "restart");
+    for (how, token) in tokens {
+        let cookie = format!("fotela_session_{}={token}", port(&server));
+        let expected = if how == "restart" { 200 } else { 401 };
+        assert_eq!(
+            ask(&server, "GET", "/api/v1/libraries", "", &cookie).status,
+            expected,
+            "{how}"
+        );
+    }
 }
 
 #[test]
@@ -879,15 +895,20 @@ fn a_token_made_up_by_the_client_is_never_a_session() {
         );
     }
     assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.cleo.cookie).status, 200);
-    let old = token_of(&people.ben.cookie).to_owned();
+    // Made-up tokens are no session after a restart either, which brings back only real ones.
+    let zeros = "0".repeat(64);
+    let flipped = format!("{}{}", &cleo[..cleo.len() - 1], if last == '0' { '1' } else { '0' });
     drop(server);
     let server = Server::start(&cli);
-    let cookie = format!("fotela_session_{}={old}", port(&server));
-    assert_eq!(
-        ask(&server, "GET", "/api/v1/libraries", "", &cookie).status,
-        401,
-        "a token from before a restart"
-    );
+    let name = format!("fotela_session_{}", port(&server));
+    for (what, token) in [("zeros", zeros), ("one character changed", flipped)] {
+        let cookie = format!("{name}={token}");
+        assert_eq!(
+            ask(&server, "GET", "/api/v1/libraries", "", &cookie).status,
+            401,
+            "{what} after a restart"
+        );
+    }
 }
 
 // ---- Nothing secret is kept or said ---------------------------------------------------------
@@ -929,8 +950,20 @@ fn no_password_and_no_token_is_in_the_data_directory_or_the_servers_output() {
     assert_eq!(ask(&server, "DELETE", "/api/v1/session", "{}", &again).status, 204);
     people.ben.cookie.clear();
 
+    // A restart: the administrator's session is kept in the data directory, and used again.
     drop(server);
-    let output = captured.finish();
+    let mut output = captured.finish();
+    let (server, captured) = Server::start_captured(&cli, &[], &[]);
+    let port = server.addr.rsplit(':').next().unwrap();
+    let anna = format!("fotela_session_{port}={}", token_of(&people.anna.cookie));
+    let kept = ask(&server, "GET", "/api/v1/session", "", &anna);
+    assert_eq!(kept.status, 200, "{}", text(&kept));
+    assert!(
+        cli.files("").iter().any(|rel| rel.ends_with("sessions.json")),
+        "no kept sessions file"
+    );
+    drop(server);
+    output.extend(captured.finish());
     for secret in &secrets {
         assert!(!contains(&output, secret.as_bytes()), "the server's output holds {secret:?}");
     }
@@ -1722,6 +1755,11 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/join nothing from page body json",
         "POST /api/reset/look nothing from page body json",
         "POST /api/reset nothing from page body json",
+        "POST /api/v1/sign-in nothing from page body json",
+        "POST /api/v1/sign-in/wait nothing from page body json",
+        "POST /api/v1/sign-in/cancel nothing from page body json",
+        "POST /api/v1/sign-in/look session from page body json",
+        "POST /api/v1/sign-in/approve session from page body json",
         "POST /api/v1/devices nothing from page or device body json",
         "GET /api/v1/devices session from page body empty",
         "DELETE /api/v1/devices/{device_id} session from page body json",
@@ -1881,6 +1919,8 @@ fn body_for(method: &str, pattern: &str, asset: &str) -> String {
         ("POST", "/api/libraries/{slug}/time-zone") => json!({ "zone": "Europe/Berlin" }).to_string(),
         ("POST", "/api/v1/accounts/{account_id}/remove") => json!({ "new_owners": 0 }).to_string(),
         ("POST", "/api/v1/accounts/{account_id}/reset") => json!({ "walk": 0 }).to_string(),
+        // A start answers a new code each time, so the walk sends one that is refused alike.
+        ("POST", "/api/v1/sign-in") => json!({ "walk": 0 }).to_string(),
         // Leaving would take the walker's own access away from the routes after it.
         ("POST", "/api/v1/libraries/{slug}/leave" | "/api/v1/albums/{album_id}/leave") => json!({ "walk": 0 }).to_string(),
         _ => "{}".to_owned(),
@@ -2163,7 +2203,7 @@ fn a_made_up_token_is_401_on_every_route() {
 }
 
 #[test]
-fn changing_the_password_with_a_token_ends_that_token_and_the_other_devices() {
+fn changing_the_password_with_a_token_keeps_that_token_and_ends_the_other_devices() {
     let cli = family_and_trips();
     let server = Server::start(&cli);
     people(&server);
@@ -2174,10 +2214,10 @@ fn changing_the_password_with_a_token_ends_that_token_and_the_other_devices() {
     let body = json!({ "current": ANNA, "new": new }).to_string();
     let changed = by_token(&server, "POST", "/api/v1/account/password", &body, &one);
     assert_eq!(changed.status, 204, "{}", text(&changed));
-    for (which, token) in [("the token that asked", &one), ("the other device", &two)] {
+    for (which, token, status) in [("the token that asked", &one, 200), ("the other device", &two, 401)] {
         assert_eq!(
             by_token(&server, "GET", "/api/v1/libraries", "", token).status,
-            401,
+            status,
             "{which}"
         );
     }

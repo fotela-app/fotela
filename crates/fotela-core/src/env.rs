@@ -86,6 +86,10 @@ pub struct Tuning {
     /// two minutes, for the page to get there and the person to log in
     /// again by hand when the port changed.
     pub listen_keep_ms: u64,
+    /// A browser waiting to be signed in by a phone waits this long, then its request ends.
+    pub sign_in_life_ms: u64,
+    /// One long poll of such a browser is held open this long, then answers "still waiting".
+    pub sign_in_wait_ms: u64,
     /// At most this many logins wait for a hashing permit; one more is refused.
     pub login_queue: usize,
     /// A complete upload whose Live Photo partner has not come waits this long, then is imported alone.
@@ -146,6 +150,8 @@ impl Default for Tuning {
             login_lock_ms: 900_000,
             session_idle_ms: 30 * 24 * 3600 * 1000,
             listen_keep_ms: 120_000,
+            sign_in_life_ms: 300_000,
+            sign_in_wait_ms: 25_000,
             login_queue: 32,
             upload_pair_wait_ms: 24 * 3600 * 1000,
             upload_abandon_ms: 7 * 24 * 3600 * 1000,
