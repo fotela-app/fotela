@@ -400,8 +400,12 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// The throttle's login part for every sign-in route: no login name can be it.
+/// The throttle's login part for unknown codes and secrets: no login name can be it.
 const SIGN_IN_KEY: &str = "\u{0}sign-in";
+/// The throttle's login part for starts, apart from `SIGN_IN_KEY`: a burst of starts slows
+/// further starts, never the wait of the browser that made the last one, nor the phone that
+/// answers it from the same address (a home's one public address).
+const START_KEY: &str = "\u{0}sign-in-start";
 /// The one answer for a code or secret that is unknown, used or ended.
 const DEAD: &str = "this sign-in does not work";
 
@@ -459,11 +463,11 @@ pub(crate) async fn start(
         return bad_request(message);
     }
     let addr = client_addr(&app, peer, &headers);
-    if let Some(wait) = throttled(&app, addr) {
-        return wait;
-    }
     let now = app.auth.now_ms();
-    app.login.throttle.failed(addr, SIGN_IN_KEY, now);
+    if let Verdict::Wait { ms } = app.login.throttle.check(addr, START_KEY, now) {
+        return too_many(ms);
+    }
+    app.login.throttle.failed(addr, START_KEY, now);
     let browser = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
     let started = app.sign_ins.start(browser, addr, now);
     answer(
@@ -518,6 +522,7 @@ pub(crate) async fn wait(
                 return dead(&app, addr);
             }
             app.login.throttle.succeeded(addr, SIGN_IN_KEY);
+            app.login.throttle.succeeded(addr, START_KEY);
             session_opened(&app, account, &token, from_https(&headers), local.port())
         }
         Waited::Waiting => answer(StatusCode::ACCEPTED, serde_json::json!({ "state": "waiting" })),

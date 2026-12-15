@@ -189,8 +189,9 @@ number the browser shows; on approval the waiting browser has a session at once.
 - A request ends after 5 minutes or after one use. A code or secret that is unknown, used or
   ended is the same 404, `this sign-in does not work`. An account that is disabled, removed or
   past its end cannot approve (401), and a session is not made for it.
-- Starts and unknown codes count against the address like wrong passwords (429, `Retry-After`);
-  a session given by `wait` forgives them. At most 5 requests wait per address and 200 in all;
+- Starts and unknown codes count against the address like wrong passwords (429, `Retry-After`),
+  starts apart: many starts slow further starts, not the wait or the phone's answer of the
+  last one. A session given by `wait` forgives both. At most 5 requests wait per address and 200 in all;
   the oldest goes first. Nothing is written: a restart forgets every request.
 
 How: [accounts](../architecture/accounts.md) 27.11.

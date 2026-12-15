@@ -362,6 +362,28 @@ fn starting_too_many_requests_from_one_address_is_slowed() {
 }
 
 #[test]
+fn starts_slowed_from_one_address_slow_neither_the_last_browser_nor_a_phone_at_that_address() {
+    // Browser and phone both come from 127.0.0.1 here, as from a home's one public address.
+    let cli = people();
+    let server = serve(&cli, CHEAP);
+    let phone = phone(&server);
+    let mut last = Value::Null;
+    loop {
+        let reply = no_store(server.post("/api/v1/sign-in", "{}", &[]));
+        if reply.status == 429 {
+            break;
+        }
+        assert_eq!(reply.status, 201);
+        last = serde_json::from_slice(&reply.body).unwrap();
+    }
+    let code = last["code"].as_str().unwrap();
+    assert_eq!(look(&server, &phone, code).status, 200);
+    assert_eq!(answer(&server, &phone, code, last["number"].as_u64()).status, 204);
+    let taken = wait(&server, last["secret"].as_str().unwrap());
+    assert_eq!(taken.status, 200, "{}", text(&taken));
+}
+
+#[test]
 fn unknown_codes_and_secrets_from_one_address_are_slowed() {
     let cli = people();
     let server = serve(&cli, CHEAP);
