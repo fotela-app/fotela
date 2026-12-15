@@ -33,7 +33,7 @@ No journal record is written: the sidecar expresses that the asset exists.
 2. As in §8.2: list the sidecars, write the assets and the Exif layer, replay the journal from the first record (there are no checkpoints), work out the effective values, and replace the old file by rename. Both go through `put_sidecar` and `apply_record`, the same two functions live operations use.
 3. The `asset_id` and the locators come from the sidecars, so every reference that albums and tags make to assets still matches.
 4. Accounts and devices are not in the index at all: they are truth, in `meta/system/accounts.json`, and a rebuild neither reads nor changes them (§27).
-5. Login sessions are held in memory only (`serve` keeps them, never the index or the disk), so people must log in again after `serve` restarts; a rebuild of the index alone does not end them. Device tokens are in the account document and survive. A changes-feed position given before the rebuild is answered 410 (§31). The thumbnails are in `derived/` and stay in use if they were not deleted.
+5. Login sessions are kept by `serve` in `db/sessions.json` beside the index (hashes only, §27.4), so a restart does not log anyone out; a rebuild of the index alone does not end them, and deleting `db/` signs everyone out. Device tokens are in the account document and survive. A changes-feed position given before the rebuild is answered 410 (§31). The thumbnails are in `derived/` and stay in use if they were not deleted.
 
 ### 13.3 A crash in the middle of an import
 

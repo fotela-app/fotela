@@ -20,7 +20,7 @@ in use.
 | `fotela import <path> --library <slug>` | Imports a folder recursively, or a single file. It only copies and never changes the source folder; it does not follow symbolic links; it skips hidden files. Refuses an external library |
 | `fotela scan --library <slug> [--full] [--accept-empty]` | Indexes the folder of an external library (§24). While `serve` runs, an administrator scans from the page, as a job (§24.6) |
 | `fotela watch add <dir> --library <slug> [--delete-after-import]`, `watch list`, `watch remove <dir>`, `watch run [--once]` | Watched folders (§26) |
-| `fotela account create <login> [--name …] [--admin]`, `account list` | Accounts (§27); the password is read from the first line of standard input |
+| `fotela account create <login> [--name …] [--admin]`, `account password <login>`, `account list` | Accounts (§27); the password is read from the first line of standard input; `account password` sets a new one and signs the account's devices out |
 | `fotela device list [--login …]`, `device revoke <device_id>` | The devices logged in to accounts (§28) |
 | `fotela takeout <dir> --library <slug> [--apply]` | Fills in missing metadata from Google Takeout sidecars (§20) |
 | `fotela time-zone <zone> --library <slug> [--from D] [--to D] [--apply]` | Turns capture times recorded in UTC into local times (§20) |

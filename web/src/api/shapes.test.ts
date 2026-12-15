@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  access, backup, bool, collectAnswer, collectLink, movedAssets, oneCollectLink, waiting, family, groups, invitation, jobs, joinLook, list, madeInvitation, mismatch, namedPeople, oneMember, num, object, oneGroup, oneInvitation, orNull, resetLink, serverState, str,
+  access, backup, bool, collectAnswer, collectLink, movedAssets, oneCollectLink, waiting, family, groups, invitation, jobs, joinLook, list, madeInvitation, mismatch, namedPeople, oneMember, num, object, oneGroup, oneInvitation, orNull, resetLink, serverState, signInStart, signInWaited, str,
 } from "./shapes.ts";
 import type { Infer } from "./shapes.ts";
 
@@ -211,5 +211,13 @@ describe("the shapes of family and friends", () => {
     expect(mismatch(waiting, { assets: [] })).toBeNull();
     expect(mismatch(waiting, { assets: [{ id: "a1" }] })).not.toBeNull();
     expect(mismatch(movedAssets, { assets: ["a1", "a2"] })).toBeNull();
+  });
+});
+
+describe("the sign-in shapes", () => {
+  it("accepts the start, the waiting and the signed-in answers of the contract", () => {
+    expect(mismatch(signInStart, { code: `si1_${"a".repeat(64)}`, secret: "b".repeat(64), number: 47, ends: "2026-12-15T10:00:00Z" })).toBeNull();
+    expect(mismatch(signInWaited, { state: "waiting" })).toBeNull();
+    expect(mismatch(signInWaited, { account: { account_id: "a", login: "l", name: "n", role: "member" } })).toBeNull();
   });
 });

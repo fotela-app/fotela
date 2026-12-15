@@ -206,6 +206,8 @@ pub struct AccountChange {
     pub grants: Option<Vec<(String, Level)>>,
     /// `Some(None)` takes the end away.
     pub ends: Option<Option<Timestamp>>,
+    /// When the change drops the account's devices, the one device that stays: the one asking.
+    pub keep_device: Option<fotela_protocol::DeviceId>,
 }
 
 /// Never shows the hash, only whether there is one.
@@ -218,6 +220,7 @@ impl std::fmt::Debug for AccountChange {
             .field("password_hash", &self.password_hash.as_ref().map(|_| "<hidden>"))
             .field("grants", &self.grants)
             .field("ends", &self.ends)
+            .field("keep_device", &self.keep_device)
             .finish()
     }
 }
@@ -417,6 +420,13 @@ impl Instance {
         if account.removed {
             return Ok(Err(Refusal::Removed));
         }
+        let keep_device = change.keep_device;
+        if keep_device
+            .as_ref()
+            .is_some_and(|keep| !doc.devices.iter().any(|d| &d.device_id == keep && &d.account_id == id))
+        {
+            return Ok(Err(Refusal::NoSuchDevice));
+        }
         let now = self.env.clock.now();
         // An account whose end has passed keeps nothing from before it: a new end (or none)
         // lets it log in again, not its old devices.
@@ -471,7 +481,8 @@ impl Instance {
             account.grants = grants.into_values().collect();
         }
         if drops_devices {
-            doc.devices.retain(|d| &d.account_id != id);
+            doc.devices
+                .retain(|d| &d.account_id != id || Some(&d.device_id) == keep_device.as_ref());
         }
         if !has_enabled_administrator(&doc, now) {
             return Ok(Err(Refusal::LastAdministrator));

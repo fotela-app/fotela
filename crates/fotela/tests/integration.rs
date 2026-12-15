@@ -53,6 +53,7 @@ mod remote;
 mod sample_photos;
 mod serve;
 mod share;
+mod sign_in;
 mod takeout;
 mod test_programs;
 mod trash_cli;

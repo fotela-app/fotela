@@ -484,7 +484,7 @@ pub(crate) async fn join(
                     // Made here, in the writer's order: a disabling or a removal written after
                     // this ends it as it ends every other session of the account.
                     account.map(|account| {
-                        let session = app.auth.sessions().create(&account.account_id, app.auth.now_ms());
+                        let session = app.auth.sessions().create(&account, app.auth.now_ms());
                         (account, session)
                     })
                 }))

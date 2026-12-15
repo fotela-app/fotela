@@ -18,7 +18,7 @@ use fotela_core::sharing::{effective_grants, groups_of};
 use fotela_protocol::{Account, AccountId, AccountsDoc, DeviceId, Level, LibraryDoc, LibraryId, Role, Timestamp};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What every device token starts with.
 const TOKEN_PREFIX: &str = "fd1_";
@@ -32,6 +32,13 @@ pub(crate) fn now() -> Timestamp {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
     )
+}
+
+/// Unix time in milliseconds, from the system clock: what a session's last use is kept in.
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Where a request names its library.
@@ -469,11 +476,10 @@ pub fn decide_all(
 /// What the guard knows: the accounts, who is logged in, the libraries.
 pub struct Auth {
     accounts: RwLock<Arc<AccountsDoc>>,
-    sessions: Sessions,
+    sessions: Arc<Sessions>,
     no_login: bool,
     /// The server's one list, shared with the rest of it: a library created while it runs is here.
     libraries: Libraries,
-    start: Instant,
     /// Unix seconds of each device's last use since the server started; in memory only.
     last_used: Mutex<HashMap<DeviceId, i64>>,
 }
@@ -488,20 +494,25 @@ pub fn cookie_name(port: u16) -> String {
 }
 
 impl Auth {
+    #[cfg(test)]
     pub(crate) fn new(accounts: AccountsDoc, libraries: Libraries, no_login: bool, session_idle_ms: u64) -> Self {
+        Auth::with_sessions(accounts, libraries, no_login, Arc::new(Sessions::new(session_idle_ms)))
+    }
+
+    /// With the sessions `serve` loaded from the kept file.
+    pub(crate) fn with_sessions(accounts: AccountsDoc, libraries: Libraries, no_login: bool, sessions: Arc<Sessions>) -> Self {
         Auth {
             accounts: RwLock::new(Arc::new(accounts)),
-            sessions: Sessions::new(session_idle_ms),
+            sessions,
             no_login,
             libraries,
-            start: Instant::now(),
             last_used: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Milliseconds since `new`, from a clock that never goes back.
+    /// Unix time in milliseconds ([`now_ms`]). Users only compare two of its values.
     pub fn now_ms(&self) -> u64 {
-        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+        now_ms()
     }
 
     pub fn accounts(&self) -> Arc<AccountsDoc> {
@@ -708,7 +719,10 @@ mod tests {
     }
 
     fn session(auth: &Auth, n: u128) -> HeaderMap {
-        let token = auth.sessions().create(&AccountId::from_u128(n), auth.now_ms());
+        let doc = auth.accounts();
+        let found = doc.accounts.iter().find(|a| a.account_id == AccountId::from_u128(n));
+        let who = found.cloned().unwrap_or_else(|| account(n, Role::Member, &[]));
+        let token = auth.sessions().create(&who, auth.now_ms());
         cookies(&[&format!("{}={token}", cookie_name(PORT))])
     }
 
@@ -1300,7 +1314,7 @@ mod tests {
         );
 
         // What the guard hands on counts the group.
-        let token = auth.sessions().create(&ben.account_id, auth.now_ms());
+        let token = auth.sessions().create(&ben, auth.now_ms());
         let headers = cookies(&[&format!("{}={token}", cookie_name(PORT))]);
         let guarded = auth.identify(&headers, PORT).unwrap();
         assert_eq!(guarded.level(&family), Some(Level::Writer));

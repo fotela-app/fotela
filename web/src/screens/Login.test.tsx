@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
+import { t } from "../i18n";
 import { Login, crossesInTheClear } from "./Login";
 
 type Call = { url: string; method: string; body: unknown };
@@ -97,5 +98,19 @@ describe("the login form", () => {
     const field = screen.getByLabelText("Password");
     expect(field.getAttribute("type")).toBe("password");
     expect(field.getAttribute("autocomplete")).toBe("current-password");
+  });
+});
+
+describe("the forgotten-password note", () => {
+  it("the forgotten-password note names no account", () => {
+    const calls = stub(() => new Response(null, { status: 204 }));
+    render(wrap(createQueryClient(), <Login />));
+    fill("Login", "anna");
+    fireEvent.click(screen.getByRole("button", { name: "Forgot your password?" }));
+    const first = screen.getByText(t("login.forgotPhone"));
+    expect(screen.getByText(t("login.forgotAsk"))).toBeTruthy();
+    // The note is the two sentences of the catalogue and nothing else: not the login typed above.
+    expect(first.parentElement?.textContent).toBe(t("login.forgotPhone") + t("login.forgotAsk"));
+    expect(calls).toHaveLength(0);
   });
 });

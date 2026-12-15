@@ -594,6 +594,11 @@ impl Instance {
         &self.env.tuning
     }
 
+    /// The file where `serve` keeps its sessions, beside the index.
+    pub fn sessions_file(&self) -> fotela_store::SessionsFile {
+        fotela_store::SessionsFile::in_cache(&self.cache_dir, self.env.tuning.durable)
+    }
+
     /// What recovery did while this instance was opened.
     pub fn recovery_notes(&self) -> &[String] {
         &self.notes

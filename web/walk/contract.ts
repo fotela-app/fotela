@@ -465,6 +465,41 @@ export async function contract(report: Report, dir: string, bin: string): Promis
           expectShape("devices (used)", shapes.devices, await ok(api.get("/api/v1/devices"), "devices"));
         }),
       );
+      await report.check("signing in with a phone: the start and the waits, answered 202 and 200, fit their shapes", () =>
+        stoppedFrom(server, async () => {
+          const login = (await ok(api.post("/api/v1/devices", { login: "anna", password, name: "Sign-in phone" }), "device login")) as { token: string };
+          const phone = async (path: string, body: unknown): Promise<Answer> => {
+            const response = await fetch(server.url + path, {
+              method: "POST",
+              headers: { accept: "application/json", "content-type": "application/json", authorization: `Bearer ${login.token}` },
+              body: JSON.stringify(body),
+            });
+            const text = await response.text();
+            return { status: response.status, body: text === "" ? null : JSON.parse(text) };
+          };
+          const browser = () => client(server.url);
+          const begin = async (who: Api) => {
+            const started = await ok(who.post("/api/v1/sign-in", {}), "sign-in start");
+            expectShape("sign-in start", shapes.signInStart, started);
+            return started as shapes.SignInStart;
+          };
+          const idle = browser();
+          const first = await begin(idle);
+          const second = await begin(browser());
+          // The first is left alone: its wait ends after `sign_in_wait_ms` (3 s in the walks) with 202 (while the second is approved and answered 200).
+          const waiting = idle.post("/api/v1/sign-in/wait", { secret: first.secret });
+          const seen = await ok(phone("/api/v1/sign-in/look", { code: second.code }), "sign-in look");
+          if ((seen as { choices: number[] }).choices.length !== 3) throw new Error(`look offers ${JSON.stringify(seen)}, not three choices`);
+          const approved = await phone("/api/v1/sign-in/approve", { code: second.code, answer: "yes", number: second.number });
+          if (approved.status !== 204) throw new Error(`approve answered ${approved.status}: ${JSON.stringify(approved.body)}`);
+          const done = await ok(client(server.url).post("/api/v1/sign-in/wait", { secret: second.secret }), "sign-in wait (approved)");
+          expectShape("sign-in wait (approved)", shapes.signInWaited, done);
+          if ((done as { account?: unknown }).account === undefined) throw new Error("an approved wait has no account");
+          const held = await waiting;
+          if (held.status !== 202) throw new Error(`a wait nobody answered ended with ${held.status}: ${JSON.stringify(held.body)}`);
+          expectShape("sign-in wait (waiting)", shapes.signInWaited, held.body);
+        }),
+      );
       await report.check("the accounts fit their shape", () =>
         stoppedFrom(server, async () => {
           expectShape("accounts", shapes.managedAccounts, await ok(api.get("/api/v1/accounts"), "accounts"));

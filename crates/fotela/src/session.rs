@@ -1,6 +1,8 @@
-//! Who is logged in. In memory only: a restart logs everyone out.
+//! Who is logged in. Kept in `db/sessions.json` beside the index, so that a restart does not log
+//! everyone out; the file is a cache, and losing it costs a login and nothing else.
 
-use fotela_protocol::AccountId;
+use fotela_protocol::{Account, AccountId, AccountsDoc, Timestamp};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
@@ -10,6 +12,32 @@ const PER_ACCOUNT: usize = 10;
 const IN_ALL: usize = 1000;
 /// Length of a token: 32 bytes as lower-case hexadecimal.
 const TOKEN_LEN: usize = 64;
+/// A use moves the kept file at most this often.
+const SAVE_EVERY_MS: u64 = 60_000;
+/// The version of the kept file.
+const FILE_VERSION: u32 = 1;
+
+/// The kept file, as the two things done to it. The caller builds it from the instance's
+/// `SessionsFile`, so that nothing here knows a path.
+type Read = Box<dyn Fn() -> Result<Option<Vec<u8>>, String> + Send + Sync>;
+type Replace = Box<dyn Fn(&[u8]) -> Result<(), String> + Send + Sync>;
+
+pub struct Kept {
+    read: Read,
+    replace: Replace,
+}
+
+impl Kept {
+    pub fn new(
+        read: impl Fn() -> Result<Option<Vec<u8>>, String> + Send + Sync + 'static,
+        replace: impl Fn(&[u8]) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        Kept {
+            read: Box::new(read),
+            replace: Box::new(replace),
+        }
+    }
+}
 
 /// One session. The token is not here: the table is keyed by its hash.
 struct Session {
@@ -18,12 +46,18 @@ struct Session {
     last_ms: u64,
     /// Order of the last use, so the least recently used is defined when times are equal.
     last_seq: u64,
+    /// A fingerprint of the account's password hash when the session was made.
+    password: String,
 }
 
 #[derive(Default)]
 struct Table {
     by_hash: HashMap<[u8; 32], Session>,
     next_seq: u64,
+    /// A use moved a `last_ms` since the last save.
+    dirty: bool,
+    /// The `now_ms` of the last save that was given one.
+    saved_ms: u64,
 }
 
 impl Table {
@@ -42,23 +76,160 @@ impl Table {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct FileDoc {
+    version: u32,
+    sessions: Vec<FileEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileEntry {
+    hash: String,
+    account: AccountId,
+    last: u64,
+    password: String,
+}
+
+/// The first 16 hex characters of the BLAKE3 hash of the account's stored password hash: what a
+/// session remembers, so that a password changed anywhere ends it.
+fn fingerprint(account: &Account) -> String {
+    hex(&blake3::hash(account.password.as_bytes()).as_bytes()[..8])
+}
+
 pub struct Sessions {
     table: Mutex<Table>,
     idle_ms: u64,
+    file: Option<Kept>,
 }
 
 impl Sessions {
-    /// `idle_ms`: a session not used for this long is gone.
+    /// `idle_ms`: a session not used for this long is gone. Nothing is kept across a restart.
+    #[cfg(test)]
     pub fn new(idle_ms: u64) -> Self {
         Sessions {
             table: Mutex::new(Table::default()),
             idle_ms,
+            file: None,
+        }
+    }
+
+    /// The table kept in `file`, less what is no longer right: a session idle for more than
+    /// `idle_ms` before `now_ms`, of an account that is gone or cannot be used, or made with
+    /// another password; and what goes over the caps. A file that is missing is no sessions; one
+    /// that cannot be read is no sessions too, and said so.
+    pub fn load(idle_ms: u64, file: Kept, accounts: &AccountsDoc, now_ms: u64) -> Sessions {
+        let mut table = Table {
+            saved_ms: now_ms,
+            ..Table::default()
+        };
+        let mut dropped = false;
+        match (file.read)() {
+            Ok(None) => {}
+            Ok(Some(bytes)) => match serde_json::from_slice::<FileDoc>(&bytes) {
+                Ok(doc) if doc.version == FILE_VERSION => {
+                    let now = Timestamp::from_unix_seconds(i64::try_from(now_ms / 1000).unwrap_or(i64::MAX));
+                    let mut entries = doc.sessions;
+                    let total = entries.len();
+                    // Most recently used first, so the caps drop the least recently used.
+                    entries.sort_by_key(|e| std::cmp::Reverse(e.last));
+                    let mut per_account: HashMap<AccountId, usize> = HashMap::new();
+                    let mut kept = Vec::new();
+                    for entry in entries {
+                        let Some(key) = parse_key(&entry.hash) else { continue };
+                        if now_ms.saturating_sub(entry.last) > idle_ms {
+                            continue;
+                        }
+                        let Some(account) = accounts.accounts.iter().find(|a| a.account_id == entry.account) else {
+                            continue;
+                        };
+                        if !fotela_core::accounts::usable(account, now) || entry.password != fingerprint(account) {
+                            continue;
+                        }
+                        let n = per_account.entry(entry.account.clone()).or_insert(0);
+                        if *n >= PER_ACCOUNT || kept.len() >= IN_ALL {
+                            continue;
+                        }
+                        *n += 1;
+                        kept.push((key, entry));
+                    }
+                    dropped = kept.len() != total;
+                    // Oldest first, so that the order of use is the order of the file.
+                    for (key, entry) in kept.into_iter().rev() {
+                        let last_seq = table.tick();
+                        table.by_hash.insert(
+                            key,
+                            Session {
+                                account: entry.account,
+                                last_ms: entry.last,
+                                last_seq,
+                                password: entry.password,
+                            },
+                        );
+                    }
+                }
+                _ => eprintln!("fotela: the kept sessions could not be read; everyone logs in again"),
+            },
+            Err(_) => eprintln!("fotela: the kept sessions could not be read; everyone logs in again"),
+        }
+        let sessions = Sessions {
+            table: Mutex::new(table),
+            idle_ms,
+            file: Some(file),
+        };
+        if dropped {
+            let mut table = sessions.lock();
+            sessions.save(&mut table, None);
+        }
+        sessions
+    }
+
+    /// Write the table if a use has changed it since the last save.
+    pub fn flush(&self) {
+        let mut table = self.lock();
+        if table.dirty {
+            self.save(&mut table, None);
+        }
+    }
+
+    /// Write the table whole. A failure is said once on standard error and is not the request's.
+    /// Called with the table's lock held: the file is small.
+    fn save(&self, table: &mut Table, now_ms: Option<u64>) {
+        let Some(file) = &self.file else { return };
+        if let Some(now_ms) = now_ms {
+            table.saved_ms = now_ms;
+        }
+        let mut sessions: Vec<FileEntry> = table
+            .by_hash
+            .iter()
+            .map(|(key, s)| FileEntry {
+                hash: hex(key),
+                account: s.account.clone(),
+                last: s.last_ms,
+                password: s.password.clone(),
+            })
+            .collect();
+        sessions.sort_by(|a, b| a.hash.cmp(&b.hash));
+        let doc = FileDoc {
+            version: FILE_VERSION,
+            sessions,
+        };
+        let result = serde_json::to_vec(&doc)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| (file.replace)(&bytes));
+        // A failed save leaves the table dirty, so that `flush` tries again when `serve` stops.
+        match result {
+            Ok(()) => table.dirty = false,
+            Err(e) => {
+                table.dirty = true;
+                eprintln!("fotela: cannot keep the sessions: {e}");
+            }
         }
     }
 
     /// A new session for `account`; returns its token: 64 lower-case hexadecimal characters
-    /// (32 bytes from `getrandom::fill`). `now_ms` is any clock that never goes back.
-    pub fn create(&self, account: &AccountId, now_ms: u64) -> String {
+    /// (32 bytes from `getrandom::fill`). `now_ms` is Unix time in milliseconds (`Auth::now_ms`),
+    /// the clock the kept file's `last` is in.
+    pub fn create(&self, account: &Account, now_ms: u64) -> String {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).expect("the system has a source of randomness");
         let token = hex(&bytes);
@@ -67,8 +238,8 @@ impl Sessions {
         let mut table = self.lock();
         let idle_ms = self.idle_ms;
         table.by_hash.retain(|_, s| !expired(s, now_ms, idle_ms));
-        if table.by_hash.values().filter(|s| &s.account == account).count() >= PER_ACCOUNT
-            && let Some(key) = table.least_recent(|s| &s.account == account)
+        if table.by_hash.values().filter(|s| s.account == account.account_id).count() >= PER_ACCOUNT
+            && let Some(key) = table.least_recent(|s| s.account == account.account_id)
         {
             table.by_hash.remove(&key);
         }
@@ -81,11 +252,13 @@ impl Sessions {
         table.by_hash.insert(
             new_key,
             Session {
-                account: account.clone(),
+                account: account.account_id.clone(),
                 last_ms: now_ms,
                 last_seq,
+                password: fingerprint(account),
             },
         );
+        self.save(&mut table, Some(now_ms));
         token
     }
 
@@ -105,9 +278,17 @@ impl Sessions {
         let session = table.by_hash.get_mut(&key)?;
         // Two request threads may read the clock in one order and take the lock in the other;
         // the later use must not be moved back by the earlier one.
+        let moved = now_ms > session.last_ms;
         session.last_ms = session.last_ms.max(now_ms);
         session.last_seq = last_seq;
-        Some(session.account.clone())
+        let account = session.account.clone();
+        if moved {
+            table.dirty = true;
+            if now_ms.saturating_sub(table.saved_ms) > SAVE_EVERY_MS {
+                self.save(&mut table, Some(now_ms));
+            }
+        }
+        Some(account)
     }
 
     /// End one session. Unknown tokens are ignored.
@@ -116,15 +297,38 @@ impl Sessions {
             return;
         }
         let key = key_of(token);
-        self.lock().by_hash.remove(&key);
+        let mut table = self.lock();
+        if table.by_hash.remove(&key).is_some() {
+            self.save(&mut table, None);
+        }
     }
 
     /// End every session of `account`, except the one `keep` names (if any).
     pub fn end_account(&self, account: &AccountId, keep: Option<&str>) {
         let keep = keep.filter(|t| well_formed(t)).map(key_of);
-        self.lock()
+        let mut table = self.lock();
+        let before = table.by_hash.len();
+        table.by_hash.retain(|key, s| &s.account != account || Some(*key) == keep);
+        if table.by_hash.len() != before {
+            self.save(&mut table, None);
+        }
+    }
+
+    /// `account`'s password was changed by the person behind the session `keep`: end every other
+    /// session of it, and give the one kept the new password's fingerprint, so that it is still
+    /// right at the next start.
+    pub fn password_changed(&self, account: &Account, keep: Option<&str>) {
+        let keep = keep.filter(|t| well_formed(t)).map(key_of);
+        let mut table = self.lock();
+        table
             .by_hash
-            .retain(|key, s| &s.account != account || Some(*key) == keep);
+            .retain(|key, s| s.account != account.account_id || Some(*key) == keep);
+        if let Some(session) = keep.and_then(|key| table.by_hash.get_mut(&key))
+            && session.account == account.account_id
+        {
+            session.password = fingerprint(account);
+        }
+        self.save(&mut table, None);
     }
 
     /// How many sessions are held (for tests).
@@ -143,6 +347,27 @@ impl Sessions {
     fn keys(&self) -> Vec<[u8; 32]> {
         self.lock().by_hash.keys().copied().collect()
     }
+
+    /// A table kept in `file`, empty (for tests).
+    #[cfg(test)]
+    fn kept_in(idle_ms: u64, file: Kept) -> Self {
+        Sessions {
+            table: Mutex::new(Table::default()),
+            idle_ms,
+            file: Some(file),
+        }
+    }
+}
+
+fn parse_key(hash: &str) -> Option<[u8; 32]> {
+    if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    for (i, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(key)
 }
 
 /// True when the last use of `session` is more than `idle_ms` before `now_ms`.
@@ -180,13 +405,63 @@ mod tests {
         AccountId::from_u128(n)
     }
 
+    fn person(id: &AccountId) -> Account {
+        Account {
+            account_id: id.clone(),
+            login: "person".into(),
+            name: "Person".into(),
+            role: fotela_protocol::Role::Member,
+            password: "$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2g".into(),
+            disabled: false,
+            created: Timestamp::from_unix_seconds(0),
+            grants: Vec::new(),
+            ends: None,
+            invitation: None,
+            left: Vec::new(),
+            removed: false,
+            seen_shared: None,
+            extra: Default::default(),
+        }
+    }
+
+    fn doc(accounts: Vec<Account>) -> AccountsDoc {
+        AccountsDoc {
+            v: fotela_protocol::ACCOUNTS_VERSION,
+            accounts,
+            devices: Vec::new(),
+            groups: Vec::new(),
+            extra: Default::default(),
+        }
+    }
+
+    /// A kept file in memory: what was last written, and what `read` answers.
+    #[derive(Clone, Default)]
+    struct Memory(std::sync::Arc<Mutex<Option<Vec<u8>>>>);
+
+    impl Memory {
+        fn kept(&self) -> Kept {
+            let (a, b) = (self.clone(), self.clone());
+            Kept::new(
+                move || Ok(a.0.lock().unwrap().clone()),
+                move |bytes| {
+                    *b.0.lock().unwrap() = Some(bytes.to_vec());
+                    Ok(())
+                },
+            )
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone().unwrap_or_default()).unwrap()
+        }
+    }
+
     #[test]
     fn a_token_is_64_hex_characters_and_no_two_are_alike() {
         let sessions = Sessions::new(IDLE);
         let mut seen = HashSet::new();
         for i in 0..1000 {
             // One account each, so the per-account cap drops nothing.
-            let token = sessions.create(&account(i), 0);
+            let token = sessions.create(&person(&account(i)), 0);
             assert_eq!(token.len(), 64);
             assert!(token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
             assert!(seen.insert(token), "a token came out twice");
@@ -198,8 +473,8 @@ mod tests {
     fn a_session_is_found_by_its_token_and_by_nothing_else() {
         let sessions = Sessions::new(IDLE);
         let alice = account(1);
-        let token = sessions.create(&alice, 0);
-        let other = sessions.create(&account(2), 0);
+        let token = sessions.create(&person(&alice), 0);
+        let other = sessions.create(&person(&account(2)), 0);
         assert_eq!(sessions.find(&token, 1), Some(alice.clone()));
         assert_ne!(sessions.find(&other, 1), Some(alice.clone()));
 
@@ -219,7 +494,7 @@ mod tests {
     fn a_session_idle_for_too_long_is_gone() {
         let sessions = Sessions::new(IDLE);
         let alice = account(1);
-        let token = sessions.create(&alice, 100);
+        let token = sessions.create(&person(&alice), 100);
         assert_eq!(sessions.find(&token, 100 + IDLE), Some(alice.clone()));
         // The use above moved the last use to 100 + IDLE.
         assert_eq!(sessions.find(&token, 100 + 2 * IDLE + 1), None);
@@ -227,7 +502,7 @@ mod tests {
         // Gone for good, even at a time that would have been in range.
         assert_eq!(sessions.find(&token, 100), None);
 
-        let fresh = sessions.create(&alice, 5_000);
+        let fresh = sessions.create(&person(&alice), 5_000);
         assert_eq!(sessions.find(&fresh, 5_000 + IDLE + 1), None);
     }
 
@@ -235,7 +510,7 @@ mod tests {
     fn using_a_session_keeps_it_alive() {
         let sessions = Sessions::new(IDLE);
         let alice = account(1);
-        let token = sessions.create(&alice, 0);
+        let token = sessions.create(&person(&alice), 0);
         for step in 1..=20 {
             assert_eq!(sessions.find(&token, step * IDLE), Some(alice.clone()));
         }
@@ -246,9 +521,9 @@ mod tests {
     fn ending_a_session_ends_only_that_one() {
         let sessions = Sessions::new(IDLE);
         let alice = account(1);
-        let first = sessions.create(&alice, 0);
-        let second = sessions.create(&alice, 0);
-        let bob = sessions.create(&account(2), 0);
+        let first = sessions.create(&person(&alice), 0);
+        let second = sessions.create(&person(&alice), 0);
+        let bob = sessions.create(&person(&account(2)), 0);
         sessions.end(&first);
         sessions.end("not a token");
         sessions.end(&"f".repeat(64));
@@ -263,8 +538,8 @@ mod tests {
         let sessions = Sessions::new(IDLE);
         let alice = account(1);
         let bob = account(2);
-        let alices: Vec<String> = (0..3).map(|_| sessions.create(&alice, 0)).collect();
-        let bobs: Vec<String> = (0..2).map(|_| sessions.create(&bob, 0)).collect();
+        let alices: Vec<String> = (0..3).map(|_| sessions.create(&person(&alice), 0)).collect();
+        let bobs: Vec<String> = (0..2).map(|_| sessions.create(&person(&bob), 0)).collect();
         sessions.end_account(&alice, None);
         for token in &alices {
             assert_eq!(sessions.find(token, 1), None);
@@ -280,9 +555,9 @@ mod tests {
         let sessions = Sessions::new(IDLE);
         let alice = account(1);
         let bob = account(2);
-        let asking = sessions.create(&alice, 0);
-        let others: Vec<String> = (0..3).map(|_| sessions.create(&alice, 0)).collect();
-        let bobs = sessions.create(&bob, 0);
+        let asking = sessions.create(&person(&alice), 0);
+        let others: Vec<String> = (0..3).map(|_| sessions.create(&person(&alice), 0)).collect();
+        let bobs = sessions.create(&person(&bob), 0);
         sessions.end_account(&alice, Some(&asking));
         assert_eq!(sessions.find(&asking, 1), Some(alice));
         for token in &others {
@@ -300,11 +575,11 @@ mod tests {
     fn an_eleventh_session_of_one_account_replaces_its_least_recently_used() {
         let sessions = Sessions::new(IDLE);
         let alice = account(1);
-        let bob = sessions.create(&account(2), 0);
-        let tokens: Vec<String> = (0..10).map(|i| sessions.create(&alice, i)).collect();
+        let bob = sessions.create(&person(&account(2)), 0);
+        let tokens: Vec<String> = (0..10).map(|i| sessions.create(&person(&alice), i)).collect();
         // The oldest by creation is used again, so the second one is now the least recently used.
         assert_eq!(sessions.find(&tokens[0], 20), Some(alice.clone()));
-        let eleventh = sessions.create(&alice, 30);
+        let eleventh = sessions.create(&person(&alice), 30);
         assert_eq!(sessions.len(), 11);
         assert_eq!(sessions.find(&tokens[1], 31), None);
         assert_eq!(sessions.find(&tokens[0], 31), Some(alice.clone()));
@@ -318,21 +593,21 @@ mod tests {
     #[test]
     fn the_table_never_holds_more_than_a_thousand() {
         let sessions = Sessions::new(u64::MAX);
-        let first = sessions.create(&account(0), 0);
-        let second = sessions.create(&account(1), 1);
+        let first = sessions.create(&person(&account(0)), 0);
+        let second = sessions.create(&person(&account(1)), 1);
         for i in 2..1000u64 {
-            sessions.create(&account(u128::from(i)), i);
+            sessions.create(&person(&account(u128::from(i))), i);
         }
         assert_eq!(sessions.len(), 1000);
         // Using the first makes the second the least recently used of all.
         assert!(sessions.find(&first, 1000).is_some());
-        let newest = sessions.create(&account(5000), 1001);
+        let newest = sessions.create(&person(&account(5000)), 1001);
         assert_eq!(sessions.len(), 1000);
         assert_eq!(sessions.find(&second, 1002), None);
         assert!(sessions.find(&first, 1002).is_some());
         assert_eq!(sessions.find(&newest, 1002), Some(account(5000)));
         for i in 0..200u64 {
-            sessions.create(&account(10_000 + u128::from(i)), 2000 + i);
+            sessions.create(&person(&account(10_000 + u128::from(i))), 2000 + i);
         }
         assert_eq!(sessions.len(), 1000);
     }
@@ -341,8 +616,8 @@ mod tests {
     fn expired_sessions_are_dropped_before_any_cap_applies() {
         let sessions = Sessions::new(IDLE);
         let alice = account(1);
-        let old: Vec<String> = (0..10).map(|_| sessions.create(&alice, 0)).collect();
-        let fresh = sessions.create(&alice, IDLE + 1);
+        let old: Vec<String> = (0..10).map(|_| sessions.create(&person(&alice), 0)).collect();
+        let fresh = sessions.create(&person(&alice), IDLE + 1);
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions.find(&fresh, IDLE + 2), Some(alice));
         for token in &old {
@@ -354,7 +629,7 @@ mod tests {
     fn a_use_reported_with_an_earlier_time_does_not_move_the_last_use_back() {
         let sessions = Sessions::new(IDLE);
         let alice = account(1);
-        let token = sessions.create(&alice, 0);
+        let token = sessions.create(&person(&alice), 0);
         assert_eq!(sessions.find(&token, 500), Some(alice.clone()));
         // A request thread that read the clock before the one above took the lock after it.
         assert_eq!(sessions.find(&token, 400), Some(alice.clone()));
@@ -365,10 +640,10 @@ mod tests {
     fn among_sessions_used_at_the_same_time_the_earliest_used_is_evicted_first() {
         let sessions = Sessions::new(IDLE);
         let alice = account(1);
-        let tokens: Vec<String> = (0..10).map(|_| sessions.create(&alice, 7)).collect();
+        let tokens: Vec<String> = (0..10).map(|_| sessions.create(&person(&alice), 7)).collect();
         // Same time for all; the first one's use comes after every other creation.
         assert_eq!(sessions.find(&tokens[0], 7), Some(alice.clone()));
-        sessions.create(&alice, 7);
+        sessions.create(&person(&alice), 7);
         assert_eq!(sessions.find(&tokens[1], 7), None);
         for token in tokens.iter().filter(|t| *t != &tokens[1]) {
             assert_eq!(sessions.find(token, 7), Some(alice.clone()));
@@ -379,7 +654,7 @@ mod tests {
     fn ending_an_account_with_a_malformed_keep_ends_all_its_sessions() {
         let sessions = Sessions::new(IDLE);
         let alice = account(1);
-        let token = sessions.create(&alice, 0);
+        let token = sessions.create(&person(&alice), 0);
         sessions.end_account(&alice, Some(&token.to_uppercase()));
         assert_eq!(sessions.find(&token, 1), None);
         assert_eq!(sessions.len(), 0);
@@ -388,7 +663,7 @@ mod tests {
     #[test]
     fn the_table_keeps_no_token() {
         let sessions = Sessions::new(IDLE);
-        let token = sessions.create(&account(1), 0);
+        let token = sessions.create(&person(&account(1)), 0);
         let mut raw = [0u8; 32];
         for (i, byte) in raw.iter_mut().enumerate() {
             *byte = u8::from_str_radix(&token[2 * i..2 * i + 2], 16).unwrap();
@@ -401,5 +676,121 @@ mod tests {
             assert!(key[..] != token.as_bytes()[32..], "the token's text is stored");
             assert!(key == &key_of(&token), "the key is not the token's hash");
         }
+    }
+
+    #[test]
+    fn the_kept_file_holds_no_token() {
+        let memory = Memory::default();
+        let sessions = Sessions::kept_in(IDLE, memory.kept());
+        let token = sessions.create(&person(&account(1)), 0);
+        let text = memory.text();
+        assert!(!text.contains(&token), "the token is in the file");
+        assert!(text.contains(&hex(&key_of(&token))));
+        assert!(text.contains(r#""version":1"#));
+        assert!(!text.contains("argon2"), "the password hash is in the file");
+    }
+
+    #[test]
+    fn a_damaged_file_loads_as_no_sessions() {
+        for bytes in [&b"not json"[..], b"{\"version\":2,\"sessions\":[]}", b""] {
+            let memory = Memory(std::sync::Arc::new(Mutex::new(Some(bytes.to_vec()))));
+            let sessions = Sessions::load(IDLE, memory.kept(), &doc(vec![person(&account(1))]), 0);
+            assert_eq!(sessions.len(), 0);
+        }
+        let missing = Sessions::load(IDLE, Memory::default().kept(), &doc(vec![]), 0);
+        assert_eq!(missing.len(), 0);
+    }
+
+    #[test]
+    fn a_changed_password_drops_the_session_at_load() {
+        let memory = Memory::default();
+        let mut alice = person(&account(1));
+        let first = Sessions::kept_in(IDLE, memory.kept());
+        let token = first.create(&alice, 10);
+
+        let same = Sessions::load(IDLE, memory.kept(), &doc(vec![alice.clone()]), 20);
+        assert_eq!(same.find(&token, 20), Some(account(1)));
+
+        alice.password = "$argon2id$v=19$m=64,t=1,p=1$b3RoZXI$b3RoZXJoYXNo".into();
+        let changed = Sessions::load(IDLE, memory.kept(), &doc(vec![alice.clone()]), 20);
+        assert_eq!(changed.find(&token, 20), None);
+        assert_eq!(changed.len(), 0);
+        // What was dropped is not kept either.
+        assert!(memory.text().contains(r#""sessions":[]"#));
+
+        let mut disabled = person(&account(1));
+        let again = Sessions::kept_in(IDLE, memory.kept());
+        let token = again.create(&disabled, 30);
+        disabled.disabled = true;
+        let gone = Sessions::load(IDLE, memory.kept(), &doc(vec![disabled]), 31);
+        assert_eq!(gone.find(&token, 31), None);
+    }
+
+    #[test]
+    fn the_session_that_changed_its_password_is_still_kept_at_the_next_start() {
+        let memory = Memory::default();
+        let mut alice = person(&account(1));
+        let sessions = Sessions::kept_in(IDLE, memory.kept());
+        let asking = sessions.create(&alice, 10);
+        let other = sessions.create(&alice, 10);
+        let bob = person(&account(2));
+        let bobs = sessions.create(&bob, 10);
+
+        alice.password = "$argon2id$v=19$m=64,t=1,p=1$b3RoZXI$b3RoZXJoYXNo".into();
+        sessions.password_changed(&alice, Some(&asking));
+        assert_eq!(sessions.find(&other, 11), None);
+
+        let again = Sessions::load(IDLE, memory.kept(), &doc(vec![alice, bob]), 20);
+        assert_eq!(again.find(&asking, 20), Some(account(1)));
+        assert_eq!(again.find(&other, 20), None);
+        assert_eq!(again.find(&bobs, 20), Some(account(2)));
+    }
+
+    #[test]
+    fn a_save_that_failed_is_tried_again_by_flush() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let memory = Memory::default();
+        let failing = std::sync::Arc::new(AtomicBool::new(false));
+        let kept = {
+            let (read, write, failing) = (memory.clone(), memory.clone(), failing.clone());
+            Kept::new(
+                move || Ok(read.0.lock().unwrap().clone()),
+                move |bytes| {
+                    if failing.load(Ordering::SeqCst) {
+                        return Err("the disk is full".into());
+                    }
+                    *write.0.lock().unwrap() = Some(bytes.to_vec());
+                    Ok(())
+                },
+            )
+        };
+        let sessions = Sessions::kept_in(IDLE, kept);
+        let alice = person(&account(1));
+        let token = sessions.create(&alice, 0);
+        assert_eq!(memory.text().matches("\"hash\"").count(), 1);
+
+        failing.store(true, Ordering::SeqCst);
+        sessions.end(&token);
+        assert_eq!(memory.text().matches("\"hash\"").count(), 1, "the failed save wrote");
+
+        failing.store(false, Ordering::SeqCst);
+        sessions.flush();
+        assert_eq!(memory.text().matches("\"hash\"").count(), 0, "the logout was not kept");
+    }
+
+    #[test]
+    fn ending_a_session_saves_at_once() {
+        let memory = Memory::default();
+        let sessions = Sessions::kept_in(IDLE, memory.kept());
+        let alice = person(&account(1));
+        let first = sessions.create(&alice, 0);
+        let second = sessions.create(&alice, 0);
+        assert_eq!(memory.text().matches("\"hash\"").count(), 2);
+        sessions.end(&first);
+        assert_eq!(memory.text().matches("\"hash\"").count(), 1);
+        sessions.end_account(&account(1), Some(&second));
+        assert_eq!(memory.text().matches("\"hash\"").count(), 1);
+        sessions.end_account(&account(1), None);
+        assert_eq!(memory.text().matches("\"hash\"").count(), 0);
     }
 }

@@ -582,3 +582,10 @@ export type Moved = Infer<typeof moved>;
 
 /** The answer of a job that has begun (202). */
 export const begun = object({});
+
+/** `POST /api/v1/sign-in` (201): the browser keeps the secret and the number; the code goes to the phone in a link. */
+export const signInStart = object({ code: str, secret: str, number: num, ends: str });
+export type SignInStart = Infer<typeof signInStart>;
+/** `POST /api/v1/sign-in/wait`: 200 with `account` once the phone approved, 202 with `state` "waiting" while nothing happened. */
+export const signInWaited = object({ "account?": account, "state?": str });
+export type SignInWaited = Infer<typeof signInWaited>;

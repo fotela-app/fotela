@@ -244,22 +244,6 @@ fn logging_out_ends_the_session_and_clears_the_cookie() {
 }
 
 #[test]
-fn a_restart_logs_everyone_out() {
-    let cli = Cli::new();
-    create_account(&cli);
-    let token = {
-        let server = Server::start(&cli);
-        let cookie = server.login("anna", PASSWORD);
-        assert_eq!(server.request("/api/v1/libraries", &[("Cookie", &cookie)]).status, 200);
-        cookie.split_once('=').unwrap().1.to_owned()
-    };
-    let server = Server::start(&cli);
-    // The same token under the new server's cookie name: the name alone would refuse it otherwise.
-    let cookie = format!("fotela_session_{}={token}", port(&server));
-    assert_eq!(server.request("/api/v1/libraries", &[("Cookie", &cookie)]).status, 401);
-}
-
-#[test]
 fn after_a_few_failures_the_next_attempt_must_wait() {
     // The two attempts after the 3rd failure must both be checked within the
     // one-second delay it starts. A machine too loaded for that gets a fresh
@@ -499,4 +483,147 @@ fn ten_logins_at_once_all_succeed() {
     for cookie in &cookies {
         assert_eq!(server.request("/api/v1/libraries", &[("Cookie", cookie)]).status, 200);
     }
+}
+
+// ---- Sessions kept across a restart ---------------------------------------------------------
+
+/// The cookie `old` (made by another server) as `server` names it.
+fn carried(server: &Server, old: &str) -> String {
+    format!("fotela_session_{}={}", port(server), old.split_once('=').unwrap().1)
+}
+
+/// The account the session names, `null` when there is none.
+fn who(server: &Server, cookie: &str) -> serde_json::Value {
+    let reply = server.request("/api/v1/session", &[("Cookie", cookie)]);
+    assert_eq!(reply.status, 200);
+    reply.json()["account"].clone()
+}
+
+fn edit_account(cli: &Cli, index: usize, fields: serde_json::Value) {
+    let path = cli.data().join("meta/system/accounts.json");
+    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for (key, value) in fields.as_object().unwrap() {
+        doc["accounts"][index][key.as_str()] = value.clone();
+    }
+    let mut bytes = serde_json::to_vec_pretty(&doc).unwrap();
+    bytes.push(b'\n');
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn a_browser_stays_signed_in_across_a_restart() {
+    let (cli, server) = tuned();
+    let cookie = server.login("anna", PASSWORD);
+    let before = who(&server, &cookie);
+    assert_ne!(before, serde_json::Value::Null);
+    drop(server);
+
+    let (again, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))]);
+    assert_eq!(who(&again, &carried(&again, &cookie)), before);
+}
+
+/// A second administrator, `bob`, whose session stands beside anna's: a restart that kept no
+/// session at all would fail the tests that expect one of anna's to be gone.
+fn add_bob(cli: &Cli) {
+    cli.run_with_input(&["account", "create", "bob", "--admin"], "correct horse\n")
+        .ok();
+}
+
+#[test]
+fn logging_out_before_a_restart_stays_logged_out() {
+    let (cli, server) = tuned();
+    let cookie = server.login("anna", PASSWORD);
+    let other = server.login("anna", PASSWORD);
+    let before = who(&server, &other);
+    assert_eq!(log_out(&server, &cookie).status, 204);
+    drop(server);
+
+    let (again, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))]);
+    assert_eq!(who(&again, &carried(&again, &cookie)), serde_json::Value::Null);
+    assert_eq!(who(&again, &carried(&again, &other)), before, "the other session");
+}
+
+#[test]
+fn changing_ones_own_password_keeps_the_session_that_asked_across_a_restart() {
+    let (cli, server) = tuned();
+    let asking = server.login("anna", PASSWORD);
+    let other = server.login("anna", PASSWORD);
+    let before = who(&server, &asking);
+    assert_eq!(change_password(&server, &asking, PASSWORD, NEW_PASSWORD).status, 204);
+    drop(server);
+
+    let (again, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))]);
+    assert_eq!(who(&again, &carried(&again, &asking)), before);
+    assert_eq!(who(&again, &carried(&again, &other)), serde_json::Value::Null);
+}
+
+#[test]
+fn a_password_set_on_the_command_line_while_stopped_ends_the_old_sessions() {
+    let cli = Cli::new();
+    create_account(&cli);
+    add_bob(&cli);
+    let (server, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))]);
+    let cookie = server.login("anna", PASSWORD);
+    let bobs = server.login("bob", PASSWORD);
+    let bob = who(&server, &bobs);
+    drop(server);
+    cli.run_with_input(&["account", "password", "anna"], "battery staple\n").ok();
+
+    let (again, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))]);
+    assert_eq!(who(&again, &carried(&again, &cookie)), serde_json::Value::Null);
+    assert_eq!(who(&again, &carried(&again, &bobs)), bob, "bob's session");
+    assert_eq!(attempt(&again, "anna", NEW_PASSWORD).status, 200);
+}
+
+#[test]
+fn an_account_disabled_while_stopped_has_no_session_after_the_start() {
+    let cli = Cli::new();
+    create_account(&cli);
+    add_bob(&cli);
+    let (server, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))]);
+    let cookie = server.login("anna", PASSWORD);
+    let bobs = server.login("bob", PASSWORD);
+    let bob = who(&server, &bobs);
+    drop(server);
+    edit_account(&cli, 0, serde_json::json!({ "disabled": true }));
+
+    let (again, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))]);
+    assert_eq!(who(&again, &carried(&again, &cookie)), serde_json::Value::Null);
+    assert_eq!(who(&again, &carried(&again, &bobs)), bob, "bob's session");
+}
+
+#[test]
+fn deleting_db_signs_everyone_out_and_nothing_else() {
+    let (cli, server) = tuned();
+    let cookie = server.login("anna", PASSWORD);
+    let libraries = |server: &Server, cookie: &str| {
+        let reply = server.request("/api/v1/libraries", &[("Cookie", cookie)]);
+        assert_eq!(reply.status, 200);
+        reply.json()
+    };
+    let before = libraries(&server, &cookie);
+    drop(server);
+    std::fs::remove_dir_all(cli.data().join("db")).unwrap();
+
+    let (again, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))]);
+    assert_eq!(who(&again, &carried(&again, &cookie)), serde_json::Value::Null);
+    let fresh = again.login("anna", PASSWORD);
+    assert_eq!(libraries(&again, &fresh), before);
+}
+
+#[test]
+fn a_session_idle_too_long_is_gone_after_a_restart() {
+    let tuning = format!("{TUNED},session_idle_ms=3000");
+    let (cli, server) = served(&tuning);
+    let cookie = server.login("anna", PASSWORD);
+    std::thread::sleep(Duration::from_millis(3500));
+    // Made just before the stop: still within its time after the start, which leaves the
+    // restart three seconds.
+    let recent = server.login("anna", PASSWORD);
+    let before = who(&server, &recent);
+    drop(server);
+
+    let (again, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(&tuning))]);
+    assert_eq!(who(&again, &carried(&again, &cookie)), serde_json::Value::Null);
+    assert_eq!(who(&again, &carried(&again, &recent)), before, "the recent session");
 }

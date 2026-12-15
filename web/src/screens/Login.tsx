@@ -4,6 +4,7 @@ import { ApiError } from "../api/client";
 import { t } from "../i18n";
 import { errorMessage } from "../shell/ErrorText";
 import { Button, Field, inputClass, Mark, Notice } from "../ui";
+import { PhoneSignIn } from "./login/PhoneSignIn";
 
 /** Whether a password sent from a page at this address crosses the network unencrypted. */
 export function crossesInTheClear(protocol: string, hostname: string): boolean {
@@ -16,6 +17,7 @@ export function Login() {
   const [login, setLogin] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [panel, setPanel] = useState<"phone" | "forgot" | null>(null);
   const loginRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
 
@@ -87,6 +89,29 @@ export function Login() {
             {t("login.logIn")}
           </Button>
         </form>
+        <div className="flex flex-wrap justify-between gap-x-3">
+          <Button variant="bare" aria-expanded={panel === "phone"} onClick={() => setPanel(panel === "phone" ? null : "phone")}>
+            {t("login.phone")}
+          </Button>
+          <Button variant="bare" aria-expanded={panel === "forgot"} onClick={() => setPanel(panel === "forgot" ? null : "forgot")}>
+            {t("login.forgot")}
+          </Button>
+        </div>
+        {panel === "phone" ? (
+          <PhoneSignIn
+            onClose={() => {
+              setPanel(null);
+              // The button that closed the panel is gone with it: back to the form.
+              loginRef.current?.focus();
+            }}
+          />
+        ) : null}
+        {panel === "forgot" ? (
+          <div className="flex flex-col gap-2 rounded border border-edge p-4">
+            <p>{t("login.forgotPhone")}</p>
+            <p>{t("login.forgotAsk")}</p>
+          </div>
+        ) : null}
         {crossesInTheClear(window.location.protocol, window.location.hostname) ? (
           <Notice tone="warn" role="note">
             {t("login.clear")}

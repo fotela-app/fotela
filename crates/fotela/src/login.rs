@@ -6,7 +6,7 @@
 //! milliseconds, and a flood of attempts must queue rather than exhaust the
 //! machine. Guessing is slowed by the [`Throttle`], per address and login name.
 
-use crate::auth::{Auth, Identity};
+use crate::auth::{Auth, Carried, Identity};
 use crate::interim::Peer;
 use crate::serve::{App, Failure, Message, code, fail_stop, only_keys};
 use crate::throttle::{Limits, Throttle, Verdict};
@@ -321,7 +321,7 @@ pub(crate) async fn password_again(
 
 /// A new session for `account`, answered as a successful login.
 fn logged_in(app: &App, account: &Account, secure: bool, port: u16) -> Response {
-    let token = app.auth.sessions().create(&account.account_id, app.auth.now_ms());
+    let token = app.auth.sessions().create(account, app.auth.now_ms());
     session_opened(app, account, &token, secure, port)
 }
 
@@ -386,7 +386,7 @@ pub(crate) async fn log_in(
     let addr = client_addr(&app, peer, &headers);
     match attempt(&app, addr, login.clone(), password, None).await {
         Ok(Attempt::Right(account)) => {
-            let token = app.auth.sessions().create(&account.account_id, app.auth.now_ms());
+            let token = app.auth.sessions().create(&account, app.auth.now_ms());
             // The password was checked against the document of a moment ago. A
             // password change, a disabling, an end or a removal written since then
             // has already ended the account's sessions, but not this one, made
@@ -483,8 +483,23 @@ pub(crate) async fn setup(
     }
 }
 
-/// `POST /api/v1/account/password` `{"current", "new"}`: change one's own
-/// password; every other session of the account ends.
+/// `"new"` and, optionally, `"current"`.
+fn parse_new_password(body: &[u8]) -> Result<(Option<String>, String), String> {
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
+    let object = value.as_object().ok_or("the body is not a JSON object")?;
+    only_keys(object, &["current", "new"])?;
+    let text = |name: &str| match object.get(name) {
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("\"{name}\" is not a string")),
+        None => Ok(None),
+    };
+    let new = text("new")?.ok_or("\"new\" is missing")?;
+    Ok((text("current")?, new))
+}
+
+/// `POST /api/v1/account/password` `{"current"?, "new"}`: change one's own
+/// password; every other session of the account ends. `current` may be left out
+/// only by a device token, which stays signed in while every other device ends.
 pub(crate) async fn change_password(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
@@ -492,7 +507,7 @@ pub(crate) async fn change_password(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let [current, new] = match parse_strings(&body, ["current", "new"]) {
+    let (current, new) = match parse_new_password(&body) {
         Ok(fields) => fields,
         Err(message) => return bad_request(message),
     };
@@ -500,17 +515,38 @@ pub(crate) async fn change_password(
         return bad_request("log in to change a password".into());
     };
     let id = account.account_id.clone();
-    let addr = client_addr(&app, peer, &headers);
-    match attempt(&app, addr, account.login.clone(), current, Some(id.clone())).await {
-        // The current password proves who asks, as a login does: the failures counted
-        // for this address and login name are forgotten.
-        Ok(Attempt::Right(_)) => app.login.throttle.succeeded(addr, &account.login),
-        Ok(Attempt::Wrong) => {
-            return Failure(StatusCode::FORBIDDEN, "the current password is wrong".into()).into_response();
+    // The device the request came with, when it came with a device token of this account.
+    let device = match app.auth.carried(&headers) {
+        Carried::Token(token) => {
+            let hashed = accounts::device_token_hash(token);
+            app.auth
+                .accounts()
+                .devices
+                .iter()
+                .find(|d| d.token == hashed && d.account_id == id)
+                .map(|d| d.device_id.clone())
         }
-        Ok(Attempt::Wait { ms }) => return too_many(ms),
-        Ok(Attempt::Busy) => return busy(),
-        Err(failure) => return answer(failure),
+        _ => None,
+    };
+    match current {
+        Some(current) => {
+            let addr = client_addr(&app, peer, &headers);
+            match attempt(&app, addr, account.login.clone(), current, Some(id.clone())).await {
+                // The current password proves who asks, as a login does: the failures counted
+                // for this address and login name are forgotten.
+                Ok(Attempt::Right(_)) => app.login.throttle.succeeded(addr, &account.login),
+                Ok(Attempt::Wrong) => {
+                    return Failure(StatusCode::FORBIDDEN, "the current password is wrong".into()).into_response();
+                }
+                Ok(Attempt::Wait { ms }) => return too_many(ms),
+                Ok(Attempt::Busy) => return busy(),
+                Err(failure) => return answer(failure),
+            }
+        }
+        // A phone that is still signed in may set the password without the old one; a
+        // browser may not.
+        None if device.is_none() => return bad_request("the current password is needed".into()),
+        None => {}
     }
     if let Err(r) = check_password(&new) {
         return refusal(&r).into_response();
@@ -519,20 +555,33 @@ pub(crate) async fn change_password(
         Ok(phc) => phc,
         Err(failure) => return answer(failure),
     };
+    let from_device = device.is_some();
     let change = AccountChange {
         password_hash: Some(password_hash),
+        keep_device: device,
         ..Default::default()
     };
     let writer = app.writer.clone();
     let shared = app.clone();
-    let keep = Auth::token(&headers, local.port()).map(str::to_owned);
+    // A phone's own request ends every session of the account; a browser keeps its own.
+    let keep = if from_device {
+        None
+    } else {
+        Auth::token(&headers, local.port()).map(str::to_owned)
+    };
     // As in `setup`: the new document and the end of the other sessions take
     // effect on the writer thread, in order, whether or not the client waits.
     let result = tokio::task::spawn_blocking(move || {
         writer.run(move |inst| {
             Ok(inst.account_change(&id, change)?.map(|doc| {
+                // The session kept takes the new password's fingerprint, or the next start
+                // would end it.
+                let changed = doc.accounts.iter().find(|a| a.account_id == id).cloned();
                 shared.auth.replace(doc);
-                shared.auth.sessions().end_account(&id, keep.as_deref());
+                match changed {
+                    Some(account) => shared.auth.sessions().password_changed(&account, keep.as_deref()),
+                    None => shared.auth.sessions().end_account(&id, None),
+                }
             }))
         })
     })

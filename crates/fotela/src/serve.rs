@@ -27,6 +27,7 @@ use crate::listening::{Listeners, Listening, Reach, ReachCell, Sources};
 use crate::login::{self, Login};
 use crate::range::{self, Range};
 use crate::sharing;
+use crate::sign_in;
 use crate::upload;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
@@ -152,6 +153,10 @@ pub(crate) struct App {
     pub(crate) auth: Auth,
     /// Logging in: the throttle, the hashing permits.
     pub(crate) login: Login,
+    /// Browsers waiting for a phone to sign them in; in memory only.
+    pub(crate) sign_ins: crate::sign_in::SignIns,
+    /// How long one `wait` is held, in milliseconds.
+    pub(crate) sign_in_wait_ms: u64,
     /// Uploads in progress: the guard finds who created one. Replaced whole
     /// when a library is added; read through [`App::uploads`].
     uploads: RwLock<fotela_core::upload::Desk>,
@@ -335,6 +340,10 @@ pub(crate) mod code {
 
     /// 401 on a login: a wrong password, an unknown login and a disabled account alike.
     pub(crate) const WRONG_LOGIN: &str = "wrong_login";
+    /// 403 on a sign-in wait: the phone said no, or picked another number than the browser's.
+    pub(crate) const REFUSED: &str = "refused";
+    /// 403 on a sign-in approval with a number that is not the browser's.
+    pub(crate) const WRONG_NUMBER: &str = "wrong_number";
     /// 403 for a change that carries neither a device token nor the page's own origin: to an
     /// app, the token was not sent.
     pub(crate) const NOT_FROM_PAGE: &str = "not_from_page";
@@ -1522,6 +1531,11 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("POST", "/api/join", Nothing, post(invitations::join)),
         entry("POST", "/api/reset/look", Nothing, post(invitations::reset_look)),
         entry("POST", "/api/reset", Nothing, post(invitations::reset)),
+        entry("POST", "/api/v1/sign-in", Nothing, post(sign_in::start)),
+        entry("POST", "/api/v1/sign-in/wait", Nothing, post(sign_in::wait)),
+        entry("POST", "/api/v1/sign-in/cancel", Nothing, post(sign_in::cancel)),
+        entry("POST", "/api/v1/sign-in/look", Session, post(sign_in::look)),
+        entry("POST", "/api/v1/sign-in/approve", Session, post(sign_in::approve)),
         entry("GET", "/api/v1", Nothing, get(supported)),
         entry("GET", "/api/v1/session", Nothing, get(interface::session)),
         entry("GET", "/api/v1/server", Administrator, get(crate::resources::server)),
@@ -1904,6 +1918,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         instance.tuning().trash_retention_s,
     );
     let login = Login::new(instance.tuning()).map_err(std::io::Error::other)?;
+    let sign_ins = crate::sign_in::SignIns::new(instance.tuning().sign_in_life_ms);
+    let sign_in_wait_ms = instance.tuning().sign_in_wait_ms;
     let receiving = upload::Receiving::new(instance.tuning());
     let share_throttle = crate::throttle::Throttle::new(crate::throttle::Limits::from(instance.tuning()));
     let viewer = Viewer::beside(&instance).map_err(std::io::Error::other)?;
@@ -1922,11 +1938,26 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     if let Some(target) = backup_target {
         crate::backup::look(backup.clone(), target);
     }
+    // Before the instance goes to the writer: the sessions kept across a restart.
+    let sessions = {
+        let (read, replace) = (instance.sessions_file(), instance.sessions_file());
+        let kept = crate::session::Kept::new(
+            move || read.read().map_err(|e| e.to_string()),
+            move |bytes| replace.replace(bytes).map_err(|e| e.to_string()),
+        );
+        Arc::new(crate::session::Sessions::load(
+            session_idle_ms,
+            kept,
+            &accounts,
+            crate::auth::now_ms(),
+        ))
+    };
     let writer = Writer::start(instance);
     if lease.is_some() {
         // A signal stops the writer, which releases the lease after its last write.
-        let (w, desk) = (writer.clone(), backup.clone());
+        let (w, desk, kept) = (writer.clone(), backup.clone(), sessions.clone());
         crate::signals::on_stop(move || {
+            kept.flush();
             // Restic stops reading before the lease is released.
             desk.halt(Duration::from_secs(3));
             w.shutdown()
@@ -1941,7 +1972,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         .enable_io()
         .enable_time()
         .build()?;
-    runtime.block_on(async move {
+    let kept = sessions.clone();
+    let served = runtime.block_on(async move {
         let listener = tokio::net::TcpListener::bind(listening.listen).await?;
         let bound = listener.local_addr()?;
         let reach = ReachCell::new(Reach::new(listening, bound, from));
@@ -1980,8 +2012,10 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             decoders: Semaphore::new(cores.min(8)),
             reach: reach.clone(),
             listeners: Listeners::new(Duration::from_millis(listen_keep_ms)),
-            auth: Auth::new(accounts, libraries.clone(), no_login, session_idle_ms),
+            auth: Auth::with_sessions(accounts, libraries.clone(), no_login, sessions.clone()),
             login,
+            sign_ins,
+            sign_in_wait_ms,
             uploads: RwLock::new(uploads),
             libraries,
             backup,
@@ -2017,7 +2051,9 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         crate::faces::start(app.clone());
         // Served until the process is stopped, on whichever listener it has then.
         std::future::pending::<std::io::Result<()>>().await
-    })
+    });
+    kept.flush();
+    served
 }
 
 #[cfg(test)]
@@ -2135,6 +2171,8 @@ pub(crate) mod tests {
     fn every_error_code_is_one_lower_case_word_and_names_one_case() {
         let named = [
             code::WRONG_LOGIN,
+            code::REFUSED,
+            code::WRONG_NUMBER,
             code::NOT_FROM_PAGE,
             code::WRONG_HOST,
             code::NO_ACCOUNT,
@@ -2346,6 +2384,8 @@ pub(crate) mod tests {
                     60_000,
                 ),
                 login: Login::new(&quick_env().tuning).unwrap(),
+                sign_ins: crate::sign_in::SignIns::new(quick_env().tuning.sign_in_life_ms),
+                sign_in_wait_ms: quick_env().tuning.sign_in_wait_ms,
                 uploads: RwLock::new(uploads),
                 libraries,
                 backup,
@@ -2384,7 +2424,13 @@ pub(crate) mod tests {
         /// The token of a new session of account `n`.
         pub(crate) fn session(&self, n: u128) -> String {
             let auth = &self.app.auth;
-            auth.sessions().create(&AccountId::from_u128(n), auth.now_ms())
+            let doc = auth.accounts();
+            let account = doc
+                .accounts
+                .iter()
+                .find(|a| a.account_id == AccountId::from_u128(n))
+                .expect("the account has a session made for it");
+            auth.sessions().create(account, auth.now_ms())
         }
 
         /// Status and body; a `body` is sent the way the page sends a change.
@@ -3001,7 +3047,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 145 * 4 + 145 * 3);
+        assert_eq!(cases, 150 * 4 + 150 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3090,7 +3136,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (59, 2));
+        assert_eq!((changes, for_devices), (64, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3218,7 +3264,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 145);
+        assert_eq!(listed.len(), 150);
     }
 
     #[test]

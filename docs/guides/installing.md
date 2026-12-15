@@ -112,6 +112,10 @@ docker compose run --rm -it fotela account create anna --admin   # asks for the 
 docker compose up -d
 ```
 
+An administrator who forgot their password stops the container and sets a new one the same way:
+`docker compose stop`, then `docker compose run --rm -it fotela account password anna`, then
+`docker compose up -d`.
+
 - **Names.** Every name a browser or the phone app uses, with the port it sees, goes in an
   `--origin` in `command:`. The image keeps these flags, as a port inside a container means nothing
   outside it, so the page shows where fotela listens as set on the command line and does not
