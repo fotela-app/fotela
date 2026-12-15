@@ -1,4 +1,4 @@
-//! `fotela account create | list` as a user meets it.
+//! `fotela account create | password | list` as a user meets it.
 
 use crate::common;
 use common::*;
@@ -108,8 +108,12 @@ fn neither_the_password_nor_its_hash_is_printed() {
         cli.run_with_input(&["account", "create", "dave", "--json"], "short\n"),
         cli.run(&["account", "list"]),
         cli.run(&["account", "list", "--json"]),
+        cli.run_with_input(&["account", "password", "anna"], "correct horse\n"),
+        cli.run_with_input(&["account", "password", "bob", "--json"], "correct horse\n"),
     ];
     assert_eq!(outputs[3].code, 2);
+    assert_eq!(outputs[6].code, 0, "{}", outputs[6].stderr);
+    assert_eq!(outputs[7].code, 0, "{}", outputs[7].stderr);
     for run in &outputs {
         for text in [&run.stdout, &run.stderr] {
             assert!(!text.contains(password), "{text}");
@@ -214,4 +218,127 @@ fn the_json_list_says_removed_and_ends() {
     assert_eq!(accounts[0]["ends"], "2999-01-01T00:00:00Z", "{listed}");
     assert_eq!(accounts[1]["removed"], true, "{listed}");
     assert!(accounts[1].get("ends").is_none(), "{listed}");
+}
+
+// ---- A forgotten password -------------------------------------------------------------------
+
+/// Logging in with a password, as the page does: its HTTP status.
+fn login_status(server: &Server, login: &str, password: &str) -> u16 {
+    let body = serde_json::json!({ "login": login, "password": password }).to_string();
+    server.post("/api/v1/session", &body, &[]).status
+}
+
+#[test]
+fn a_forgotten_password_is_replaced_and_only_the_new_one_logs_in() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin"], "the forgotten one\n")
+        .ok();
+    let run = cli
+        .run_with_input(&["account", "password", "Anna"], "a new one to keep\n")
+        .ok();
+    assert_eq!(run.stdout.trim(), "new password set for anna; its devices are signed out");
+    let document = std::fs::read_to_string(cli.data().join("meta/system/accounts.json")).unwrap();
+    assert!(!document.contains("a new one to keep"), "{document}");
+    let server = Server::start(&cli);
+    assert_eq!(login_status(&server, "anna", "the forgotten one"), 401);
+    assert_eq!(login_status(&server, "anna", "a new one to keep"), 200);
+}
+
+#[test]
+fn a_new_password_signs_out_the_accounts_devices_and_no_others() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin"], "correct horse\n")
+        .ok();
+    cli.run_with_input(&["account", "create", "bob"], "correct horse\n").ok();
+    let (anna_token, bob_token) = {
+        let server = Server::start(&cli);
+        let (anna, _) = server.device_login("anna", "correct horse", "Anna's iPhone");
+        let (bob, _) = server.device_login("bob", "correct horse", "Bob's phone");
+        (anna, bob)
+    };
+    cli.run_with_input(&["account", "password", "anna"], "battery staple\n").ok();
+    let listed = cli.run(&["device", "list", "--json"]).ok().json();
+    let logins: Vec<&str> = listed["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["login"].as_str().unwrap())
+        .collect();
+    assert_eq!(logins, ["bob"], "{listed}");
+    let server = Server::start(&cli);
+    let with = |token: &str| {
+        let bearer = format!("Bearer {token}");
+        server
+            .bare("GET", "/api/v1/libraries", &[("Authorization", bearer.as_str())], None)
+            .status
+    };
+    assert_eq!(with(&anna_token), 401);
+    assert_eq!(with(&bob_token), 200);
+}
+
+#[test]
+fn a_password_is_not_set_while_a_server_runs_exit_code_2() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin"], "correct horse\n")
+        .ok();
+    let before = accounts_file(&cli);
+    let server = Server::start(&cli);
+    let run = cli.run_with_input(&["account", "password", "anna"], "battery staple\n");
+    assert_eq!(run.code, 2, "stdout:\n{}\nstderr:\n{}", run.stdout, run.stderr);
+    assert_eq!(accounts_file(&cli), before);
+    assert_eq!(login_status(&server, "anna", "correct horse"), 200);
+}
+
+#[test]
+fn a_password_for_a_login_nobody_has_is_refused_exit_code_2() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin"], "correct horse\n")
+        .ok();
+    let before = accounts_file(&cli);
+    let run = cli.run_with_input(&["account", "password", "bob"], "battery staple\n");
+    assert_eq!(run.code, 2, "stdout:\n{}\nstderr:\n{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("no account has the login bob"), "{}", run.stderr);
+    assert_eq!(accounts_file(&cli), before);
+}
+
+#[test]
+fn a_removed_account_gets_no_password_exit_code_2() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin"], "correct horse\n")
+        .ok();
+    cli.run_with_input(&["account", "create", "bob"], "correct horse\n").ok();
+    edit_account(&cli, 1, serde_json::json!({ "removed": true, "disabled": true }));
+    let before = accounts_file(&cli);
+    let run = cli.run_with_input(&["account", "password", "bob"], "battery staple\n");
+    assert_eq!(run.code, 2, "stdout:\n{}\nstderr:\n{}", run.stdout, run.stderr);
+    assert_eq!(accounts_file(&cli), before);
+}
+
+#[test]
+fn a_turned_off_or_ended_account_gets_no_password_exit_code_2() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin"], "correct horse\n")
+        .ok();
+    cli.run_with_input(&["account", "create", "bob"], "correct horse\n").ok();
+    cli.run_with_input(&["account", "create", "carol"], "correct horse\n").ok();
+    edit_account(&cli, 1, serde_json::json!({ "disabled": true }));
+    edit_account(&cli, 2, serde_json::json!({ "ends": "2000-01-01T00:00:00Z" }));
+    let before = accounts_file(&cli);
+    for login in ["bob", "carol"] {
+        let run = cli.run_with_input(&["account", "password", login], "battery staple\n");
+        assert_eq!(run.code, 2, "{login}: stdout:\n{}\nstderr:\n{}", run.stdout, run.stderr);
+        assert!(run.stderr.contains("cannot log in"), "{login}: {}", run.stderr);
+    }
+    assert_eq!(accounts_file(&cli), before);
+}
+
+#[test]
+fn a_new_password_that_is_too_short_is_refused_before_anything_is_written_exit_code_2() {
+    let cli = Cli::new();
+    cli.run_with_input(&["account", "create", "anna", "--admin"], "correct horse\n")
+        .ok();
+    let before = accounts_file(&cli);
+    let run = cli.run_with_input(&["account", "password", "anna"], "short\n");
+    assert_eq!(run.code, 2, "stdout:\n{}\nstderr:\n{}", run.stdout, run.stderr);
+    assert_eq!(accounts_file(&cli), before);
 }

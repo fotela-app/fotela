@@ -430,6 +430,13 @@ enum AccountCommand {
         #[arg(long)]
         admin: bool,
     },
+    /// Set the password of an account, read from the first line of standard input;
+    /// how an administrator who forgot theirs gets back in. Only while no server runs.
+    /// The account's devices are signed out.
+    Password {
+        /// The account's login name.
+        login: String,
+    },
     /// List the accounts
     List,
 }
@@ -594,6 +601,28 @@ fn print<T: Serialize>(json: bool, value: &T, human: impl FnOnce()) {
     } else {
         human();
     }
+}
+
+/// The first line of standard input without its line end, checked as a password.
+fn read_password() -> Result<String, Failure> {
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        use std::io::Write;
+        eprint!("Password (it will be shown as you type): ");
+        let _ = std::io::stderr().flush();
+    }
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| Failure::Usage(format!("cannot read standard input: {e}")))?;
+    let password = match line.strip_suffix('\n') {
+        Some(rest) => rest.strip_suffix('\r').unwrap_or(rest),
+        None => line.as_str(),
+    };
+    if password.is_empty() {
+        return Err(Failure::Usage("no password on standard input".into()));
+    }
+    fotela_core::accounts::check_password(password).map_err(|r| Failure::Usage(r.to_string()))?;
+    Ok(password.to_owned())
 }
 
 /// `-300` as `UTC-05:00`.
@@ -869,27 +898,11 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 let login = fotela_core::accounts::check_login(&login).map_err(|r| Failure::Usage(r.to_string()))?;
                 let name = name.unwrap_or_else(|| login.clone());
                 fotela_core::accounts::check_name(&name).map_err(|r| Failure::Usage(r.to_string()))?;
-                if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                    use std::io::Write;
-                    eprint!("Password (it will be shown as you type): ");
-                    let _ = std::io::stderr().flush();
-                }
-                let mut line = String::new();
-                std::io::stdin()
-                    .read_line(&mut line)
-                    .map_err(|e| Failure::Usage(format!("cannot read standard input: {e}")))?;
-                let password = match line.strip_suffix('\n') {
-                    Some(rest) => rest.strip_suffix('\r').unwrap_or(rest),
-                    None => line.as_str(),
-                };
-                if password.is_empty() {
-                    return Err(Failure::Usage("no password on standard input".into()));
-                }
-                fotela_core::accounts::check_password(password).map_err(|r| Failure::Usage(r.to_string()))?;
+                let password = read_password()?;
                 let inst = Instance::open(&data()?, env()?)?;
                 note_recovery(&inst);
                 let cost = fotela_core::accounts::PasswordCost::from(inst.tuning());
-                let password_hash = fotela_core::accounts::hash_password(password, cost)?;
+                let password_hash = fotela_core::accounts::hash_password(&password, cost)?;
                 let new = fotela_core::accounts::NewAccount {
                     login,
                     name,
@@ -922,6 +935,38 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                             view.login
                         );
                     }
+                });
+            }
+            AccountCommand::Password { login } => {
+                let login = fotela_core::accounts::check_login(&login).map_err(|r| Failure::Usage(r.to_string()))?;
+                let password = read_password()?;
+                let inst = Instance::open(&data()?, env()?)?;
+                note_recovery(&inst);
+                let doc = inst.accounts()?;
+                let Some(account) = doc.accounts.iter().find(|a| a.login.to_ascii_lowercase() == login) else {
+                    return Err(Failure::Usage(format!("no account has the login {login}")));
+                };
+                let now = fotela_protocol::Timestamp::from_unix_seconds(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64),
+                );
+                if !fotela_core::accounts::usable(account, now) {
+                    return Err(Failure::Usage(format!(
+                        "{login} cannot log in (removed, turned off or ended): an administrator turns it on again on the page first"
+                    )));
+                }
+                let id = account.account_id.clone();
+                let cost = fotela_core::accounts::PasswordCost::from(inst.tuning());
+                let change = fotela_core::accounts::AccountChange {
+                    password_hash: Some(fotela_core::accounts::hash_password(&password, cost)?),
+                    ..Default::default()
+                };
+                if let Err(refusal) = inst.account_change(&id, change)? {
+                    return Err(Failure::Usage(refusal.to_string()));
+                }
+                print(json, &serde_json::json!({ "login": login }), || {
+                    println!("new password set for {login}; its devices are signed out");
                 });
             }
             AccountCommand::List => {
