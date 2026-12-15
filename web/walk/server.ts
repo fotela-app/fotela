@@ -7,7 +7,8 @@ import { delimiter, join, resolve } from "node:path";
 
 export const repoRoot = resolve(import.meta.dirname, "..", "..");
 
-const TUNING = "durable=0,password_memory_kib=64,password_passes=1";
+// A sign-in wait is held 3 s, not 25 s, so a walk that waits for a "still waiting" answer is quick.
+const TUNING = "durable=0,password_memory_kib=64,password_passes=1,sign_in_wait_ms=3000";
 
 /** Reads the pretty-printed JSON a server announces itself with, up to its line `}`. Gives its `url` once the line has come, in however many chunks. */
 export function announcementReader(): { push(chunk: string): { url: string } | null } {

@@ -14,6 +14,7 @@ import { people } from "./scenarios/people.ts";
 import { collect, collectShare } from "./scenarios/collect.ts";
 import { sharing } from "./scenarios/sharing.ts";
 import { join as joinWalk } from "./scenarios/join.ts";
+import { signIn } from "./scenarios/signIn.ts";
 import { backup } from "./scenarios/backup.ts";
 import { app } from "./scenarios/app.ts";
 import { adminConsole } from "./scenarios/console.ts";
@@ -180,7 +181,8 @@ export function freshData(ctx: Ctx): string {
   return copy;
 }
 
-const TUNING = "durable=0,password_memory_kib=64,password_passes=1";
+// A sign-in wait is held 3 s, not 25 s, so a walk that waits for a "still waiting" answer is quick.
+const TUNING = "durable=0,password_memory_kib=64,password_passes=1,sign_in_wait_ms=3000";
 
 /** Runs the binary on a data directory, once; throws when it fails. */
 export function fotela(ctx: Ctx, data: string, args: string[]): string {
@@ -350,6 +352,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["collect", collect],
   ["collect-share", collectShare],
   ["join", joinWalk],
+  ["sign-in", signIn],
   ["zones", zones],
   ["devices", devices],
   ["app", app],

@@ -3047,7 +3047,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 145 * 4 + 145 * 3);
+        assert_eq!(cases, 150 * 4 + 150 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3136,7 +3136,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (59, 2));
+        assert_eq!((changes, for_devices), (64, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3264,7 +3264,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 145);
+        assert_eq!(listed.len(), 150);
     }
 
     #[test]
