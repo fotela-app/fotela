@@ -261,7 +261,8 @@ export async function people(report: Report, ctx: Ctx): Promise<void> {
           });
           report.exercised("cleo chose her face after joining: linked, picture loaded, and only she may rename her");
           await quiet(guest);
-          guest.expectClean(designed);
+          // The question's faces still loading when she answers are cancelled as it closes: by design.
+          guest.expectClean([...designed, { path: /^\/t\/[0-9A-Z]+\/face$/, status: "aborted" }]);
           await guest.close();
         },
       ],
