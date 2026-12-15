@@ -256,7 +256,7 @@ export function Family() {
   if (session.data === undefined) return session.isError ? <main className="p-4"><ErrorText error={session.error} /></main> : <LoadingPage />;
   return (
     <main className="flex min-w-0 flex-col items-start gap-4 p-4">
-      <div className="min-w-0">
+      <div className="w-full min-w-0">
         <h1 className="break-words text-2xl font-semibold">{t("family.title")}</h1>
         {administrator && <p className="break-words text-muted">{t("family.lead")}</p>}
       </div>
