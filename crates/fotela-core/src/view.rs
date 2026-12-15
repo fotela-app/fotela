@@ -150,8 +150,10 @@ pub struct LibrarySummary {
     pub dated: u64,
     /// Assets without one.
     pub undated: u64,
-    /// Assets in the trash.
+    /// Assets in the trash, not counting a guest's file left out: what a reader sees.
     pub trashed: u64,
+    /// Assets in the trash, a guest's file left out included: what a writer's trash lists.
+    pub trashed_with_waiting: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -501,14 +503,16 @@ impl Viewer {
         let mut out = Vec::new();
         for lib in &libraries {
             let (dated, undated) = index::timeline_counts(ix.conn(), &lib.library_id)?;
-            // What everyone sees: a guest's waiting file is a writer's business.
+            // A guest's file left out is a writer's business: a reader's count leaves it out.
             let trashed = index::trash_count(ix.conn(), &lib.library_id, false)?;
+            let trashed_with_waiting = index::trash_count(ix.conn(), &lib.library_id, true)?;
             out.push(LibrarySummary {
                 slug: lib.slug.to_string(),
                 name: lib.name.clone(),
                 dated,
                 undated,
                 trashed,
+                trashed_with_waiting,
             });
         }
         Ok(out)

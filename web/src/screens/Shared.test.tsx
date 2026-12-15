@@ -124,6 +124,26 @@ describe("the shared screens", () => {
     expect(screen.getByRole("button", { name: "Leave Holiday" })).toBeTruthy();
   });
 
+  it("leaves out a library the account owns", async () => {
+    sharedLibraries = [
+      { slug: "mine", name: "My own photos", level: "owner" },
+      { slug: "ben", name: "Ben's photos", level: "reader" },
+    ];
+    start("/shared");
+    await screen.findByText("Ben's photos");
+    expect(screen.queryByText("My own photos")).toBeNull();
+    expect(screen.getByRole("button", { name: "Leave Ben's photos" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Leave My own photos" })).toBeNull();
+  });
+
+  it("says nothing is shared when the only library listed is the account's own", async () => {
+    sharedList = [];
+    sharedLibraries = [{ slug: "mine", name: "My own photos", level: "owner" }];
+    start("/shared");
+    expect(await screen.findByText("Nothing is shared with you.")).toBeTruthy();
+    expect(screen.queryByText("My own photos")).toBeNull();
+  });
+
   it("says it has looked once, and keeps the marks while the screen is open", async () => {
     newIds = new Set(["A"]);
     start("/shared");

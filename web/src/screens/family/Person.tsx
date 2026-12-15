@@ -14,6 +14,7 @@ import {
 import type { FamilyMember, Library, ManagedAccount } from "../../api/shapes";
 import { formatDates, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
+import { endAfterDays, localDay, startOfLocalDay, tomorrowDay } from "../../sharing/ends";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { ErrorPage, LoadingPage, NotFound } from "../../shell/states";
 import { Button, Field, inputClass } from "../../ui";
@@ -24,13 +25,13 @@ import { relationWord } from "./relation";
 import { RemoveDialog, usable } from "./RemoveDialog";
 import { ResetLinkDialog } from "./ResetLinkDialog";
 
-const DAY = 86_400_000;
-
-/** The 00:00 UTC that starts the day after `ms`, written as the server reads it. */
-const nextMidnight = (ms: number): string => new Date((Math.floor(ms / DAY) + 1) * DAY).toISOString().replace(".000Z", "Z");
-
 /** A day of an instant, as the language writes it. */
 const day = (instant: string): string => formatDates(instant.slice(0, 10), instant.slice(0, 10)) || instant;
+/** An end is an instant: its day on the browser's calendar. */
+const endDay = (instant: string): string => {
+  const local = localDay(Date.parse(instant));
+  return formatDates(local, local) || instant;
+};
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   const id = useId();
@@ -263,19 +264,19 @@ function EndsRow({ account, locked }: { account: ManagedAccount; locked: boolean
   const change = useChangeAccount();
   const [choosing, setChoosing] = useState(false);
   const [date, setDate] = useState("");
-  const [tomorrow] = useState(() => new Date(Date.now() + DAY).toISOString().slice(0, 10));
+  const [tomorrow] = useState(() => tomorrowDay());
   const send = (ends: string | null) => change.mutate({ id: account.account_id, ends }, { onSuccess: () => setChoosing(false) });
   const choice = choosing ? "date" : account.ends !== undefined ? "current" : "never";
   const pick = (value: string) => {
     if (value === "never") send(null);
-    else if (value === "week") send(nextMidnight(Date.now() + 7 * DAY));
-    else if (value === "month") send(nextMidnight(Date.now() + 30 * DAY));
+    else if (value === "week") send(endAfterDays(7));
+    else if (value === "month") send(endAfterDays(30));
     else if (value === "date") setChoosing(true);
   };
   return (
     <Row title={t("person.ends")} hint={t("person.endsHint")}>
       <select aria-label={t("person.ends")} className={`${inputClass} w-auto`} value={choice} disabled={locked || change.isPending} onChange={(event) => pick(event.target.value)}>
-        {account.ends !== undefined ? <option value="current">{t("person.endsOn", { date: day(account.ends) })}</option> : null}
+        {account.ends !== undefined ? <option value="current">{t("person.endsOn", { date: endDay(account.ends) })}</option> : null}
         <option value="never">{t("person.never")}</option>
         <option value="week">{t("person.inAWeek")}</option>
         <option value="month">{t("person.inAMonth")}</option>
@@ -284,7 +285,7 @@ function EndsRow({ account, locked }: { account: ManagedAccount; locked: boolean
       {choosing ? (
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <input aria-label={t("person.endDate")} type="date" className={`${inputClass} w-auto`} min={tomorrow} value={date} onChange={(event) => setDate(event.target.value)} />
-          <Button disabled={date === "" || change.isPending} onClick={() => send(`${date}T00:00:00Z`)}>
+          <Button disabled={date === "" || change.isPending} onClick={() => send(startOfLocalDay(date))}>
             {t("common.save")}
           </Button>
         </div>

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { createQueryClient } from "../../api/queries";
+import { startOfLocalDay } from "../../sharing/ends";
 import { InvitationPanel } from "./InvitationPanel";
 import { InviteDialog } from "./InviteDialog";
 import { LinkBox } from "./LinkBox";
@@ -160,7 +161,7 @@ describe("inviting someone", () => {
     expect(again[0]!.body).toEqual({ name: "Maya", role: "member", own_library: true, relation: { kind: "friend", of: "M8" } });
   });
 
-  it("sends an end on a date as that day at midnight UTC", async () => {
+  it("sends an end on a date as that day at the browser's midnight", async () => {
     const sent = world({ "POST /api/v1/invitations": { status: 201, body: { invitation: invitation(), token: TOKEN } } });
     open(<InviteDialog onClose={() => {}} />);
     type("Name", "Maya");
@@ -168,7 +169,7 @@ describe("inviting someone", () => {
     fireEvent.change(screen.getByLabelText("Date the account ends"), { target: { value: "2099-01-05" } });
     make();
     await screen.findByLabelText("The link");
-    expect(sent[0]?.body).toEqual({ name: "Maya", role: "member", own_library: true, account_ends: "2099-01-05T00:00:00Z" });
+    expect(sent[0]?.body).toEqual({ name: "Maya", role: "member", own_library: true, account_ends: startOfLocalDay("2099-01-05") });
   });
 
   it("keeps the form and says why when the server refuses", async () => {

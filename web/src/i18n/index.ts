@@ -117,6 +117,12 @@ function wall(format: Intl.DateTimeFormat, captured: string): string | null {
 export const formatMonth = (captured: string): string | null => wall(monthFormat, captured);
 export const formatMoment = (captured: string): string | null => wall(momentFormat, captured);
 export const formatDay = (captured: string): string | null => wall(dayFormat, captured);
+const endDayFormat = new Intl.DateTimeFormat(dateLanguage, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+/** The day an end (an instant) falls on in the browser's own time zone. */
+export const formatEndDay = (instant: string): string | null => {
+  const ms = Date.parse(instant);
+  return Number.isNaN(ms) ? null : endDayFormat.format(new Date(ms));
+};
 export const formatTime = (captured: string): string | null => wall(timeFormat, captured);
 /** The day in short, for a phone's narrow lines: "21 Nov 2026" (en-GB), "Nov 21, 2026" (en-US). */
 export const formatShortDay = (captured: string): string | null => wall(shortDayFormat, captured);

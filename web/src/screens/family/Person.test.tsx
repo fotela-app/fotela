@@ -3,6 +3,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../../api/queries";
+import { startOfLocalDay } from "../../sharing/ends";
 import { FamilyPerson } from "./Person";
 
 beforeAll(() => {
@@ -103,14 +104,14 @@ describe("one person's page", () => {
     type("Account ends", "week");
     await waitFor(() => expect(sent).toHaveLength(3));
     const ends = (sent[2]!.body as { ends: string }).ends;
-    expect(ends).toMatch(/^\d{4}-\d\d-\d\dT00:00:00Z$/);
+    expect(ends).toMatch(/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/);
     expect(Date.parse(ends)).toBeGreaterThan(Date.now() + 6 * 86_400_000);
 
     type("Account ends", "date");
     fireEvent.change(screen.getByLabelText("Date the account ends"), { target: { value: "2099-01-05" } });
     fireEvent.click(within(screen.getByLabelText("Date the account ends").parentElement as HTMLElement).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(sent).toHaveLength(4));
-    expect(sent[3]?.body).toEqual({ ends: "2099-01-05T00:00:00Z" });
+    expect(sent[3]?.body).toEqual({ ends: startOfLocalDay("2099-01-05") });
 
     type("Account ends", "never");
     await waitFor(() => expect(sent).toHaveLength(5));

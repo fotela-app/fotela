@@ -19,7 +19,7 @@ export function Shared() {
   const [leaving, setLeaving] = useState<Leaving | null>(null);
   const looked = useRef(false);
   const albums = query.data?.albums;
-  const libraries = query.data?.libraries ?? [];
+  const libraries = (query.data?.libraries ?? []).filter((library) => library.level !== "owner");
   const hasAccount = session.data?.account !== undefined;
 
   useEffect(() => {

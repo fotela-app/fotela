@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useAccounts, useFamily, useGroups, useInvitations, useLibraries, useOwnMember, useSession } from "../../api/queries";
 import type { FamilyMember, Group, Invitation, Library, ManagedAccount } from "../../api/shapes";
-import { formatDay, t } from "../../i18n";
+import { formatEndDay, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { LoadingPage } from "../../shell/states";
@@ -48,7 +48,7 @@ function seesLine(account: Pick<ManagedAccount, "role" | "grants">, libraries: L
 
 function accountState(account: ManagedAccount): string | null {
   if (account.removed) return t("family.removed");
-  if (account.ends !== undefined && Date.parse(account.ends) > Date.now() && !account.disabled) return t("family.ends", { date: formatDay(account.ends) ?? account.ends });
+  if (account.ends !== undefined && Date.parse(account.ends) > Date.now() && !account.disabled) return t("family.ends", { date: formatEndDay(account.ends) ?? account.ends });
   if (account.disabled || account.ends !== undefined) return t("family.off");
   return null;
 }
@@ -198,7 +198,7 @@ function AdministratorList() {
               <Row
                 name={invitation.name}
                 line={seesLine(invitation, known)}
-                state={invitation.ends !== undefined ? t("family.invited", { date: formatDay(invitation.ends) ?? invitation.ends }) : t("family.invitedOpen")}
+                state={invitation.ends !== undefined ? t("family.invited", { date: formatEndDay(invitation.ends) ?? invitation.ends }) : t("family.invitedOpen")}
               />
             </button>
           </li>

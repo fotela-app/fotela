@@ -1,28 +1,23 @@
 import { type ReactNode, useState } from "react";
 import type { CollectAnswer } from "../api/shapes";
 import { collectAddress, useChangeCollect, useCollect, useMakeCollect, useRemoveCollect } from "../api/queries";
-import { formatAgo, formatDay, t } from "../i18n";
+import { formatAgo, formatEndDay, t } from "../i18n";
+import { endAfterDays, startOfLocalDay, tomorrowDay } from "../sharing/ends";
 import { ErrorText } from "../shell/ErrorText";
 import { Button, inputClass } from "../ui";
 import { QrCode } from "../ui/QrCode";
 import { LinkBox } from "../screens/family/LinkBox";
-
-const DAY = 86_400_000;
-
-/** The 00:00 UTC that starts the day after `ms`, written as the server reads it. */
-const nextMidnight = (ms: number): string => new Date((Math.floor(ms / DAY) + 1) * DAY).toISOString().replace(".000Z", "Z");
 
 type End = "tomorrow" | "week" | "days30" | "date" | "never";
 const CHOICES: readonly End[] = ["tomorrow", "week", "days30", "date", "never"];
 
 /** The end a choice stands for: an ISO time, null for never, undefined while a date is not yet chosen. */
 function endOf(choice: End, date: string): string | null | undefined {
-  const now = Date.now();
-  if (choice === "tomorrow") return nextMidnight(now + DAY);
-  if (choice === "week") return nextMidnight(now + 7 * DAY);
-  if (choice === "days30") return nextMidnight(now + 30 * DAY);
+  if (choice === "tomorrow") return endAfterDays(1);
+  if (choice === "week") return endAfterDays(7);
+  if (choice === "days30") return endAfterDays(30);
   if (choice === "never") return null;
-  return date === "" ? undefined : `${date}T00:00:00Z`;
+  return date === "" ? undefined : startOfLocalDay(date);
 }
 
 function Option({ checked, onChange, label, hint }: { checked: boolean; onChange(on: boolean): void; label: string; hint: string }) {
@@ -40,7 +35,7 @@ function Option({ checked, onChange, label, hint }: { checked: boolean; onChange
 /** The choices of when a link ends; a date field shows when "On a date…" is chosen. `onPick` hears each finished choice. */
 function EndChoices({ name, value, onChoose, onPick }: { name: string; value: End | null; onChoose(choice: End): void; onPick?: (ends: string | null) => void }) {
   const [date, setDate] = useState("");
-  const [tomorrow] = useState(() => new Date(Date.now() + DAY).toISOString().slice(0, 10));
+  const [tomorrow] = useState(() => tomorrowDay());
   return (
     <fieldset className="m-0 flex min-w-0 flex-col gap-1 border-0 p-0">
       <legend className="p-0 font-semibold">{t("collect.ends")}</legend>
@@ -84,7 +79,7 @@ function NoLink({ albumId }: { albumId: string }) {
   const [date, setDate] = useState("");
   const [review, setReview] = useState(true);
   const [see, setSee] = useState(false);
-  const [tomorrow] = useState(() => new Date(Date.now() + DAY).toISOString().slice(0, 10));
+  const [tomorrow] = useState(() => tomorrowDay());
   const ends = endOf(choice, date);
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -126,7 +121,7 @@ function Link({ albumId, answer }: { albumId: string; answer: CollectAnswer }) {
   let current: ReactNode;
   if (ended) current = <span>{t("collect.ended")}</span>;
   else if (link.ends === undefined) current = <span>{t("collect.never")}</span>;
-  else current = <time dateTime={link.ends}>{formatDay(link.ends) ?? link.ends}</time>;
+  else current = <time dateTime={link.ends}>{formatEndDay(link.ends) ?? link.ends}</time>;
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <div className="flex min-w-0 items-start justify-between gap-3">
