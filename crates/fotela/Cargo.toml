@@ -36,6 +36,9 @@ sysinfo = { workspace = true, features = ["disk"] }
 [dev-dependencies]
 fotela-media = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
+# A stand-in for a search helper on another computer, in `search.rs`'s tests.
+rustls.workspace = true
+rcgen.workspace = true
 
 [[test]]
 name = "integration"

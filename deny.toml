@@ -33,6 +33,25 @@ ignore = true
 crate = "matchit"
 allow = ["BSD-3-Clause"]
 
+# TLS for the remote search helper (OpenSpec semantic-search, decision 10): ring and the
+# certificate code under it are ISC, approved by the user on 2026-12-17 for these crates.
+[[licenses.exceptions]]
+crate = "ring"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+crate = "rustls-webpki"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+crate = "untrusted"
+allow = ["ISC"]
+
+# Constant-time comparisons, under rustls and the pairing token's check (approved 2026-12-17).
+[[licenses.exceptions]]
+crate = "subtle"
+allow = ["BSD-3-Clause"]
+
 # The RAW developer behind DNG thumbnails (plan D16). Copyleft, so it is
 # linked into the `fotela-raw` helper only, a separate program that fotela
 # runs as a child process; the ban below keeps it out of everything else.

@@ -21,6 +21,7 @@ pub mod helper;
 mod icc;
 mod isobmff;
 pub mod raw;
+pub mod remote;
 pub mod search;
 mod sniff;
 #[cfg(any(test, feature = "testkit"))]

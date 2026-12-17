@@ -307,7 +307,7 @@ fn the_real_helper_finds_each_known_photo_by_its_description() {
             )
             .ok_or_else(|| "no folder to look in".to_owned())
         })
-        .and_then(|helper| helper.works("eg2"));
+        .and_then(|helper| helper.works("eg2").map_err(String::from));
     let engine = match found {
         Ok(engine) => engine,
         Err(why) => {

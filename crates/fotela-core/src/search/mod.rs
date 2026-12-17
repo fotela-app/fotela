@@ -8,7 +8,10 @@ mod library;
 mod rank;
 
 pub use fotela_index::{Filters, SearchCandidate};
-pub use fotela_media::search::{DIR_ENV, KNOWN, PHOTO_EDGE, PackInfo, SearchEngine, SearchHelper, helper_in, this_helper};
+pub use fotela_media::remote::{Pairing, Trouble};
+pub use fotela_media::search::{
+    DIR_ENV, HelperFailure, KNOWN, PHOTO_EDGE, PackInfo, SearchEngine, SearchHelper, helper_in, this_helper,
+};
 pub use fotela_store::{SearchFolder, StoreError, VectorSpace};
 pub use library::{Embedded, LibraryVectors, PIXELS};
 pub use rank::{Cursor, Page, Ranked, rank, search};

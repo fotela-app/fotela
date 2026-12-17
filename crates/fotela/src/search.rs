@@ -20,15 +20,20 @@
 //! the new one's vector ([`Worker::plan`], [`Worker::move_over`]). A query's
 //! text is never logged or kept but in the query cache.
 
+use crate::auth::Identity;
+use crate::interim::Peer;
+use crate::login::{bad_request, password_again};
 use crate::serve::{App, Failure, Message, Path, Query, blocking, only_keys};
+use axum::Extension;
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fotela_core::search::SearchFolder;
 use fotela_core::search::{
-    Cursor, Embedded, Filters, LibraryVectors, PackInfo, Page, SearchEngine, SearchHelper, VectorSpace, this_helper,
+    Cursor, Embedded, Filters, HelperFailure, LibraryVectors, PackInfo, Page, Pairing, SearchEngine, SearchHelper, Trouble,
+    VectorSpace, this_helper,
 };
 use fotela_core::{Error, IndexReader};
 use fotela_protocol::LibraryId;
@@ -113,6 +118,8 @@ struct Settings {
     speed: Speed,
     /// `serving`, while a switch runs: the pack and the identity search answers under.
     serving: Option<(String, String)>,
+    /// `helper`: a paired helper on another computer; none is the one here.
+    helper: Option<Pairing>,
     object: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -137,7 +144,14 @@ impl Settings {
             let identity = text(s.get("identity"))?;
             Some((pack, identity))
         });
+        let helper = object.get("helper").and_then(|h| {
+            let pairing = Pairing::from_parts(&text(h.get("address"))?, &text(h.get("token"))?, &text(h.get("fingerprint"))?);
+            pairing
+                .map_err(|why| eprintln!("search: settings.json: the remote helper: {why}; the one here is used"))
+                .ok()
+        });
         Settings {
+            helper,
             pack: text(object.get("model")),
             speed: text(object.get("speed")).and_then(|s| Speed::named(&s)).unwrap_or_default(),
             serving,
@@ -161,6 +175,16 @@ impl Settings {
         match &s.serving {
             Some((pack, identity)) => o.insert("serving".into(), serde_json::json!({ "pack": pack, "identity": identity })),
             None => o.remove("serving"),
+        };
+        // Only when it changed: a pairing this build cannot read is kept as it is.
+        match &s.helper {
+            _ if s.helper == self.helper => None,
+            Some(pairing) => {
+                let (address, token, fingerprint) = pairing.parts();
+                let helper = serde_json::json!({ "address": address, "token": token, "fingerprint": fingerprint });
+                o.insert("helper".into(), helper)
+            }
+            None => o.remove("helper"),
         };
         s
     }
@@ -265,6 +289,10 @@ enum Off {
     Check,
     /// The helper failed on photo after photo.
     Failing,
+    /// The paired helper on another computer cannot be reached.
+    Unreachable,
+    /// The helper at the paired address is not the paired one, or refused the pairing.
+    NotPaired,
 }
 
 impl Off {
@@ -278,6 +306,29 @@ impl Off {
                 "The search model did not find its known photos correctly when it was checked; it is checked again within ten minutes."
             }
             Off::Failing => "The search helper failed on photo after photo; it is checked again within ten minutes.",
+            Off::Unreachable => "The search helper on the other computer cannot be reached; it is tried again.",
+            Off::NotPaired => {
+                "The search helper at the paired address is not the paired one, or no longer takes its pairing: pair it again."
+            }
+        }
+    }
+
+    /// The trouble a failure was, as a reason, else `otherwise`.
+    fn of(failure: &HelperFailure, otherwise: Off) -> Off {
+        match failure.trouble {
+            Some(Trouble::Unreachable) => Off::Unreachable,
+            Some(Trouble::NotPaired) => Off::NotPaired,
+            None => otherwise,
+        }
+    }
+
+    /// When to try again after the `tries`th time in a row: an unreachable helper after 10 s,
+    /// 1 min, then every 10 min; anything else after [`RECHECK`].
+    fn again_after(self, tries: u32) -> Duration {
+        match (self, tries) {
+            (Off::Unreachable, 0 | 1) => Duration::from_secs(10),
+            (Off::Unreachable, 2) => Duration::from_secs(60),
+            _ => RECHECK,
         }
     }
 }
@@ -303,12 +354,13 @@ struct Published {
 type KeptQuery = (String, String, Arc<Vec<f32>>);
 
 /// How an engine is made of a pack: checked ([`SearchHelper::works`]); unchecked in tests.
-type Make = fn(&SearchHelper, &str) -> Result<SearchEngine, String>;
+type Make = fn(&SearchHelper, &str) -> Result<SearchEngine, HelperFailure>;
 
 /// Search for every library, between the worker and the routes.
 pub(crate) struct SearchDesk {
     folder: SearchFolder,
-    helper: Option<SearchHelper>,
+    /// The helper here, or the paired one on another computer.
+    helper: RwLock<Option<SearchHelper>>,
     make: Make,
     engine: RwLock<Engine>,
     settings: RwLock<Settings>,
@@ -320,6 +372,8 @@ pub(crate) struct SearchDesk {
     queries: Mutex<VecDeque<KeptQuery>>,
     /// A pack was deleted: the worker removes the vectors no installed pack has.
     retidy: AtomicBool,
+    /// Another helper was paired: the worker checks search again with it.
+    recheck: AtomicBool,
     /// Set by [`SearchDesk::changed`]; the worker takes it.
     woken: Mutex<bool>,
     wake: Condvar,
@@ -329,20 +383,16 @@ impl SearchDesk {
     /// The helper beside the executable (or in `FOTELA_SEARCH_DIR`), with its packs in `folder`;
     /// checked by [`start`], not here.
     pub(crate) fn new(folder: SearchFolder) -> SearchDesk {
-        let helper = this_helper(folder.for_helper());
+        let settings = read_settings(&folder);
+        let helper = helper_for(&folder, &settings);
         SearchDesk::with(folder, helper, SearchHelper::works)
     }
 
+    /// `helper` instead of the one the settings name.
     pub(crate) fn with(folder: SearchFolder, helper: Option<SearchHelper>, make: Make) -> SearchDesk {
-        let settings = match folder.read_settings() {
-            Ok(bytes) => Settings::parse(bytes.as_deref()),
-            Err(e) => {
-                eprintln!("search: settings.json cannot be read ({e}); the default settings are used");
-                Settings::default()
-            }
-        };
+        let settings = read_settings(&folder);
         SearchDesk {
-            helper,
+            helper: RwLock::new(helper),
             make,
             folder,
             engine: RwLock::new(Engine::Checking),
@@ -352,6 +402,7 @@ impl SearchDesk {
             per_photo: RwLock::new(None),
             queries: Mutex::new(VecDeque::new()),
             retidy: AtomicBool::new(false),
+            recheck: AtomicBool::new(false),
             woken: Mutex::new(false),
             wake: Condvar::new(),
         }
@@ -373,6 +424,10 @@ impl SearchDesk {
 
     fn settings(&self) -> Settings {
         self.settings.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn helper(&self) -> Option<SearchHelper> {
+        self.helper.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// What searches are answered with now, else why not.
@@ -440,20 +495,45 @@ impl SearchDesk {
             Some(p) if !p.installed => Err(Off::NotInstalled),
             Some(_) => match (self.make)(helper, id) {
                 Ok(engine) => Ok(Side::new(id, engine)),
-                Err(why) => {
-                    eprintln!("search: {id}: {why}");
-                    Err(Off::Check)
+                Err(failure) => {
+                    eprintln!("search: {id}: {failure}");
+                    Err(Off::of(&failure, Off::Check))
                 }
             },
         }
     }
 
     /// The packs, asked of the helper again.
-    fn packs_now(&self, helper: &SearchHelper) -> Result<Vec<PackInfo>, String> {
+    fn packs_now(&self, helper: &SearchHelper) -> Result<Vec<PackInfo>, HelperFailure> {
         let packs = helper.packs()?;
         *self.packs.write().unwrap_or_else(|p| p.into_inner()) = packs.clone();
         Ok(packs)
     }
+}
+
+/// The settings in `folder`; the defaults when they cannot be read.
+fn read_settings(folder: &SearchFolder) -> Settings {
+    match folder.read_settings() {
+        Ok(bytes) => Settings::parse(bytes.as_deref()),
+        Err(e) => {
+            eprintln!("search: settings.json cannot be read ({e}); the default settings are used");
+            Settings::default()
+        }
+    }
+}
+
+/// The helper `settings` name: the paired one on another computer, else the one beside fotela.
+fn helper_for(folder: &SearchFolder, settings: &Settings) -> Option<SearchHelper> {
+    let models = folder.for_helper();
+    match &settings.helper {
+        Some(pairing) => Some(SearchHelper::remote(pairing.clone(), models)),
+        None => this_helper(models),
+    }
+}
+
+/// The helper the commands of `fotela search` use: the one `serve` uses.
+pub(crate) fn helper_of(folder: &SearchFolder) -> Option<SearchHelper> {
+    helper_for(folder, &read_settings(folder))
 }
 
 /// Why the settings were not saved.
@@ -529,8 +609,11 @@ struct Worker {
     failures: HashMap<String, u32>,
     /// When search was turned off, to check again.
     off_since: Option<Instant>,
-    /// The pack a switch to is held, and since when, to try it again.
-    held: Option<(String, Instant)>,
+    /// The pack a switch to is held, why, and since when, to try it again.
+    held: Option<(String, Off, Instant)>,
+    /// Times in a row search was off, or a switch held, for the same reason: an unreachable helper
+    /// is tried again sooner at first.
+    tries: u32,
     /// The photos the helper failed on under the target were tried once more.
     retried: bool,
     /// The vectors no engine or installed pack uses were removed.
@@ -540,12 +623,17 @@ struct Worker {
 impl Worker {
     fn turn(&mut self, app: &Arc<App>) {
         let desk = &app.search;
+        if desk.recheck.swap(false, Ordering::SeqCst) {
+            self.tries = 0;
+            self.check(app);
+            return;
+        }
         let engines = match desk.engine() {
             Engine::Checking => {
                 self.check(app);
                 return;
             }
-            Engine::Off(_) if self.off_since.is_none_or(|t| t.elapsed() >= RECHECK) => {
+            Engine::Off(off) if self.off_since.is_none_or(|t| t.elapsed() >= off.again_after(self.tries)) => {
                 self.check(app);
                 return;
             }
@@ -604,9 +692,12 @@ impl Worker {
             }
             if let Some(off) = e.held {
                 eprintln!("search: the switch to {} is held: {}", desk.settings().pack(), off.reason());
-                self.held = Some((desk.settings().pack().to_owned(), Instant::now()));
+                let again = self.held.as_ref().is_some_and(|(_, was, _)| *was == off);
+                self.tries = if again { self.tries + 1 } else { 1 };
+                self.held = Some((desk.settings().pack().to_owned(), off, Instant::now()));
             } else {
                 self.held = None;
+                self.tries = 0;
             }
         } else {
             self.libraries.clear();
@@ -621,12 +712,24 @@ impl Worker {
     /// Checks the chosen pack, and the one search answered with while a switch ran.
     fn check(&mut self, app: &Arc<App>) {
         let desk = &app.search;
+        let was = match desk.engine() {
+            Engine::Off(off) => Some(off),
+            _ => None,
+        };
         let (engine, settle) = check(desk);
         self.off_since = matches!(engine, Engine::Off(_)).then(Instant::now);
+        let tries = self.tries;
         if let Engine::Off(off) = engine {
             eprintln!("search: off: {}", off.reason());
         }
+        let off = match engine {
+            Engine::Off(off) => Some(off),
+            _ => None,
+        };
         self.engines_changed(app, engine);
+        if off.is_some() {
+            self.tries = if off == was { tries + 1 } else { 1 };
+        }
         if settle {
             // The pack search answered with is gone or is the chosen one: the switch is over.
             let _ = save(app, |s| s.serving = None);
@@ -665,15 +768,16 @@ impl Worker {
         if engines.target.as_ref().is_some_and(|t| t.pack == chosen) {
             return false;
         }
+        let tries = self.tries;
         let waiting = self
             .held
             .as_ref()
-            .is_some_and(|(pack, since)| *pack == chosen && since.elapsed() < RECHECK);
+            .is_some_and(|(pack, off, since)| *pack == chosen && since.elapsed() < off.again_after(tries));
         if engines.target.is_none() && waiting {
             return false;
         }
         // Another pack: the one being switched to, if any, is given up for it.
-        let Some(helper) = desk.helper.clone() else {
+        let Some(helper) = desk.helper() else {
             return false;
         };
         if let Some(target) = &engines.target {
@@ -681,9 +785,9 @@ impl Worker {
         }
         let target = match desk.packs_now(&helper) {
             Ok(packs) => desk.side(&helper, &packs, &chosen),
-            Err(why) => {
-                eprintln!("search: {why}");
-                Err(Off::Check)
+            Err(failure) => {
+                eprintln!("search: {failure}");
+                Err(Off::of(&failure, Off::Check))
             }
         };
         let was = (serving.pack.clone(), serving.identity().to_owned());
@@ -831,6 +935,16 @@ impl Worker {
                         library.failed = 0;
                         *failures = 0;
                     }
+                    Embedded::Helper(why) if side.engine.trouble().is_some() => {
+                        // The connection's fault, not the photo's: nothing is passed over.
+                        eprintln!("search: {why}");
+                        let off = match side.engine.trouble() {
+                            Some(Trouble::NotPaired) => Off::NotPaired,
+                            _ => Off::Unreachable,
+                        };
+                        self.stopped(app, engines, side, off);
+                        return Ok(Some(REFRESH));
+                    }
                     Embedded::Helper(why) => {
                         eprintln!("search: {why}");
                         library.failed += 1;
@@ -840,7 +954,12 @@ impl Worker {
                             library.failed = 0;
                         }
                         if *failures >= FAILURES {
-                            self.failing(app, engines, side);
+                            eprintln!(
+                                "search: the helper failed on {FAILURES} photos in a row under {}; trying it again in {} minutes",
+                                side.identity(),
+                                RECHECK.as_secs() / 60
+                            );
+                            self.stopped(app, engines, side, Off::Failing);
                             return Ok(Some(REFRESH));
                         }
                     }
@@ -929,23 +1048,23 @@ impl Worker {
         true
     }
 
-    /// The helper failed on photo after photo under `side`: search is off when it is the serving
-    /// side, the switch is held when it is the target.
-    fn failing(&mut self, app: &App, engines: &Engines, side: &Side) {
-        eprintln!(
-            "search: the helper failed on {FAILURES} photos in a row under {}; trying it again in {} minutes",
-            side.identity(),
-            RECHECK.as_secs() / 60
-        );
+    /// The helper cannot go on under `side` (`off` says why): search is off when it is the
+    /// serving side, the switch is held when it is the target.
+    fn stopped(&mut self, app: &App, engines: &Engines, side: &Side, off: Off) {
         side.engine.rest();
         if side.identity() == engines.serving.identity() {
+            eprintln!("search: off: {}", off.reason());
+            let again = matches!(app.search.engine(), Engine::Off(was) if was == off);
+            self.tries = if again { self.tries + 1 } else { 1 };
+            let tries = self.tries;
             self.off_since = Some(Instant::now());
-            self.engines_changed(app, Engine::Off(Off::Failing));
+            self.engines_changed(app, Engine::Off(off));
+            self.tries = tries;
         } else {
             let held = Engines {
                 serving: engines.serving.clone(),
                 target: None,
-                held: Some(Off::Failing),
+                held: Some(off),
             };
             self.engines_changed(app, Engine::Ready(Arc::new(held)));
         }
@@ -981,14 +1100,15 @@ fn progress_of(vectors: &LibraryVectors) -> Progress {
 /// Checks the chosen pack, and the one a switch answers with; says what search uses, and whether
 /// the settings still name a switch that is over.
 fn check(desk: &SearchDesk) -> (Engine, bool) {
-    let Some(helper) = desk.helper.as_ref().filter(|h| h.program().is_file()) else {
+    let Some(helper) = desk.helper().filter(SearchHelper::is_present) else {
         return (Engine::Off(Off::NoHelper), false);
     };
+    let helper = &helper;
     let packs = match desk.packs_now(helper) {
         Ok(packs) => packs,
-        Err(why) => {
-            eprintln!("search: {why}");
-            return (Engine::Off(Off::Check), false);
+        Err(failure) => {
+            eprintln!("search: {failure}");
+            return (Engine::Off(Off::of(&failure, Off::Check)), false);
         }
     };
     let settings = desk.settings();
@@ -1220,15 +1340,22 @@ pub(crate) async fn search(
         .space()
         .map_err(|_| off("The search model has a name or size that cannot be used."))?;
     let asking = app.clone();
-    let vector = match tokio::task::spawn_blocking(move || asking.search.query(&side, &text)).await {
-        Ok(Ok(vector)) => vector,
-        Ok(Err(why)) => {
-            // What the helper said, never the query.
-            eprintln!("search: a query failed: {why}");
-            return Err(off("The search helper failed; try again."));
-        }
-        Err(_) => return Err(abandoned()),
-    };
+    let vector =
+        match tokio::task::spawn_blocking(move || asking.search.query(&side, &text).map_err(|why| (why, side.engine.trouble())))
+            .await
+        {
+            Ok(Ok(vector)) => vector,
+            Ok(Err((why, trouble))) => {
+                // What the helper said, never the query.
+                eprintln!("search: a query failed: {why}");
+                return Err(off(match trouble {
+                    Some(Trouble::Unreachable) => Off::Unreachable.reason(),
+                    Some(Trouble::NotPaired) => Off::NotPaired.reason(),
+                    None => "The search helper failed; try again.",
+                }));
+            }
+            Err(_) => return Err(abandoned()),
+        };
     let found = blocking(&app, move |v| v.search(&slug, (&space, &vector), &filters, &page)).await?;
     let found = found.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album or person".into()))?;
     let mut body = serde_json::json!({
@@ -1282,6 +1409,11 @@ fn admin_state(app: &App) -> serde_json::Value {
         })
         .collect();
     body["speeds"] = Speed::ALL.iter().map(|s| s.name()).collect();
+    // Never the token.
+    body["helper"] = match desk.settings().helper {
+        Some(pairing) => serde_json::json!({ "where": "remote", "address": pairing.address() }),
+        None => serde_json::json!({ "where": "this" }),
+    };
     body
 }
 
@@ -1326,12 +1458,12 @@ pub(crate) async fn indexing(State(app): State<Arc<App>>, body: Bytes) -> Result
 /// answered with gives a switch up. The pack must be installed.
 pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
     let id = one_text(&body, "model")?;
-    let helper = app.search.helper.clone().ok_or_else(|| off(Off::NoHelper.reason()))?;
+    let helper = app.search.helper().ok_or_else(|| off(Off::NoHelper.reason()))?;
     let asking = app.clone();
     let packs = match tokio::task::spawn_blocking(move || asking.search.packs_now(&helper)).await {
         Ok(Ok(packs)) => packs,
-        Ok(Err(why)) => {
-            eprintln!("search: {why}");
+        Ok(Err(failure)) => {
+            eprintln!("search: {failure}");
             return Err(off("The search helper cannot be asked which models it has."));
         }
         Err(_) => return Err(abandoned()),
@@ -1372,12 +1504,12 @@ pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<R
 /// then removes its vectors. A pack is installed again from its files, as at first.
 pub(crate) async fn remove_pack(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
     let id = one_text(&body, "model")?;
-    let helper = app.search.helper.clone().ok_or_else(|| off(Off::NoHelper.reason()))?;
+    let helper = app.search.helper().ok_or_else(|| off(Off::NoHelper.reason()))?;
     let asking = app.clone();
     let removed = tokio::task::spawn_blocking(move || {
         let desk = &asking.search;
-        let packs = desk.packs_now(&helper).map_err(|why| {
-            eprintln!("search: {why}");
+        let packs = desk.packs_now(&helper).map_err(|failure| {
+            eprintln!("search: {failure}");
             off("The search helper cannot be asked which models it has.")
         })?;
         let pack = packs
@@ -1415,6 +1547,75 @@ pub(crate) async fn remove_pack(State(app): State<Arc<App>>, body: Bytes) -> Res
     Ok(no_store(admin_state(&app)))
 }
 
+/// `POST /api/admin/search/helper` `{"password", "where": "this"}` or `{"password", "address",
+/// "code"}`, with the password again: the helper beside fotela, or one on another computer, paired
+/// with the code it printed. A remote helper is tried (reached, its certificate, its token, its
+/// packs) before it is kept; the code and the token are never answered or logged.
+pub(crate) async fn pair(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Asked {
+        password: String,
+        #[serde(rename = "where")]
+        place: Option<String>,
+        address: Option<String>,
+        code: Option<String>,
+    }
+    // A fixed message: what serde says may quote the body, and the body holds the code.
+    let shape = "the body is {\"password\", \"where\": \"this\"} or {\"password\", \"address\", \"code\"}";
+    let Ok(asked) = serde_json::from_slice::<Asked>(&body) else {
+        return bad_request(shape.into());
+    };
+    let pairing = match (asked.place.as_deref(), asked.address, asked.code) {
+        (Some("this"), None, None) => None,
+        (None | Some("remote"), Some(address), Some(code)) => match Pairing::new(&address, &code) {
+            Ok(pairing) => Some(pairing),
+            Err(why) => return bad_request(why),
+        },
+        _ => return bad_request(shape.into()),
+    };
+    let refused = "log in to choose where search runs";
+    if let Some(refusal) = password_again(&app, &identity, peer, &headers, asked.password, refused).await {
+        return refusal;
+    }
+    if let Some(pairing) = &pairing {
+        let helper = SearchHelper::remote(pairing.clone(), app.search.folder.for_helper());
+        let tried = tokio::task::spawn_blocking(move || helper.packs()).await;
+        match tried {
+            Ok(Ok(_)) => {}
+            Ok(Err(failure)) => return bad_request(failure.message),
+            Err(_) => return abandoned().into_response(),
+        }
+    }
+    let kept = pairing.clone();
+    let save = move |s: &mut Settings| {
+        if kept.is_none() {
+            // Also a pairing this build could not read.
+            s.object.remove("helper");
+        }
+        s.helper = kept;
+    };
+    if let Err(failure) = save_for(&app, save).await {
+        return failure.into_response();
+    }
+    let desk = &app.search;
+    let helper = helper_for(&desk.folder, &desk.settings());
+    *desk.helper.write().unwrap_or_else(|p| p.into_inner()) = helper;
+    match &pairing {
+        Some(pairing) => eprintln!("search: the helper at {} is paired", pairing.address()),
+        None => eprintln!("search: the helper beside fotela is used"),
+    }
+    desk.recheck.store(true, Ordering::SeqCst);
+    desk.changed();
+    no_store(admin_state(&app))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1427,12 +1628,16 @@ mod tests {
             let s = Settings::parse(Some(damaged));
             assert_eq!((s.pack(), s.speed), (DEFAULT_PACK, Speed::Low));
         }
-        let s = Settings::parse(Some(br#"{"model":"eg2","speed":"warp","helper":{"address":"x"}}"#));
+        let s = Settings::parse(Some(
+            br#"{"model":"eg2","speed":"warp","later":{"a":"x"},"helper":{"address":"x"}}"#,
+        ));
         assert_eq!(s.speed, Speed::Low, "an unknown speed is the default");
+        assert!(s.helper.is_none(), "a pairing that cannot be read: the helper here");
         let written = s.with(|s| s.speed = Speed::Full).bytes();
         let back: serde_json::Value = serde_json::from_slice(&written).unwrap();
         assert_eq!(back["speed"], "full");
-        assert_eq!(back["helper"]["address"], "x");
+        assert_eq!(back["later"]["a"], "x");
+        assert_eq!(back["helper"]["address"], "x", "kept as it was");
         assert_eq!(back["model"], "eg2");
     }
 
@@ -1621,6 +1826,11 @@ while (my $line = <STDIN>) {
         /// The search's first page, with `after`.
         fn search(&self, after: &str) -> (u16, Value) {
             self.get(&format!("/api/v1/libraries/family/search?q=a+cat&after={after}"))
+        }
+
+        fn settings_file(&self) -> Option<Value> {
+            let path = Path::new(&self.lib.app.started.data_dir).join("db/models/settings.json");
+            std::fs::read(path).ok().map(|b| serde_json::from_slice(&b).unwrap())
         }
 
         fn settings(&self) -> Value {
@@ -1876,5 +2086,275 @@ while (my $line = <STDIN>) {
             "switched back: settled"
         );
         assert_eq!(at_start(r#"{"model":"b"}"#, &["eg2", "b"]), (s("b-1"), None, false));
+    }
+
+    /// A helper on "another computer": TLS 1.3 on the loopback, with the same two packs as the
+    /// stand-in above. While `down`, it closes every connection, as one that cannot be reached.
+    struct Remote {
+        address: String,
+        code: String,
+        token: String,
+        down: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// The kinds of request it was asked, in order.
+        asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl Remote {
+        fn start() -> Remote {
+            use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+            use std::sync::Arc;
+            let key = rcgen::KeyPair::generate().unwrap();
+            let certificate = rcgen::CertificateParams::new(vec!["fotela-search".to_owned()])
+                .unwrap()
+                .self_signed(&key)
+                .unwrap();
+            let token = "ab".repeat(16);
+            let code = fotela_media::remote::code(&token, certificate.der());
+            let config = rustls::ServerConfig::builder_with_provider(fotela_media::remote::provider())
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![certificate.der().clone()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+                )
+                .unwrap();
+            let config = Arc::new(config);
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let remote = Remote {
+                address: listener.local_addr().unwrap().to_string(),
+                code,
+                token: token.clone(),
+                down: Arc::default(),
+                asked: Arc::default(),
+            };
+            let (down, asked) = (remote.down.clone(), remote.asked.clone());
+            std::thread::spawn(move || {
+                for tcp in listener.incoming() {
+                    let Ok(tcp) = tcp else { return };
+                    let (config, token, down, asked) = (config.clone(), token.clone(), down.clone(), asked.clone());
+                    std::thread::spawn(move || Remote::serve(tcp, config, &token, &down, &asked));
+                }
+            });
+            remote
+        }
+
+        fn serve(
+            tcp: std::net::TcpStream,
+            config: std::sync::Arc<rustls::ServerConfig>,
+            token: &str,
+            down: &std::sync::atomic::AtomicBool,
+            asked: &std::sync::Mutex<Vec<String>>,
+        ) {
+            use std::io::{BufRead, Read, Write};
+            use std::sync::atomic::Ordering;
+            if down.load(Ordering::SeqCst) {
+                return;
+            }
+            let tls = rustls::ServerConnection::new(config).unwrap();
+            let mut stream = std::io::BufReader::new(rustls::StreamOwned::new(tls, tcp));
+            let say = |stream: &mut std::io::BufReader<rustls::StreamOwned<_, _>>, line: String| {
+                let s = stream.get_mut();
+                s.write_all(line.as_bytes())
+                    .and_then(|()| s.write_all(b"\n"))
+                    .and_then(|()| s.flush())
+            };
+            let mut line = String::new();
+            if stream.read_line(&mut line).is_err() {
+                return;
+            }
+            let first: Value = serde_json::from_str(&line).unwrap_or_default();
+            if first["token"] != token {
+                let _ = say(&mut stream, r#"{"error":"refused"}"#.into());
+                return;
+            }
+            let _ = say(&mut stream, r#"{"paired":"stand-in"}"#.into());
+            let identity = |pack: &str| if pack == "eg2" { "eg2-1" } else { "b-1" };
+            let vector = |pack: &str| {
+                let mut v = [0; 8];
+                v[usize::from(pack != "eg2")] = 1;
+                serde_json::json!({ "identity": identity(pack), "vector": v }).to_string()
+            };
+            let mut loaded = String::new();
+            loop {
+                line.clear();
+                if !matches!(stream.read_line(&mut line), Ok(n) if n > 0) || down.load(Ordering::SeqCst) {
+                    return;
+                }
+                let request: Value = serde_json::from_str(&line).unwrap_or_default();
+                let kind = ["hello", "load", "photo", "text", "threads", "remove"]
+                    .into_iter()
+                    .find(|k| request.get(k).is_some())
+                    .unwrap_or("?");
+                asked.lock().unwrap().push(kind.to_owned());
+                let answer = match kind {
+                    "hello" => {
+                        let pack = |id: &str| {
+                            serde_json::json!({ "id": id, "name": id, "family": id, "dim": 8, "licence": "Apache-2.0",
+                                "size": 1, "identity": identity(id), "installed": true })
+                        };
+                        serde_json::json!({ "helper": "0", "pipeline": "p", "packs": [pack("eg2"), pack("b")] }).to_string()
+                    }
+                    "load" => {
+                        loaded = request["load"].as_str().unwrap_or_default().to_owned();
+                        serde_json::json!({ "identity": identity(&loaded), "dim": 8 }).to_string()
+                    }
+                    "photo" => {
+                        let mut body = vec![0; request["bytes"].as_u64().unwrap_or(0) as usize];
+                        if stream.read_exact(&mut body).is_err() {
+                            return;
+                        }
+                        vector(&loaded)
+                    }
+                    "text" => vector(&loaded),
+                    "threads" => serde_json::json!({ "threads": request["threads"] }).to_string(),
+                    "remove" => r#"{"removed":true}"#.to_owned(),
+                    _ => r#"{"error":"not understood"}"#.to_owned(),
+                };
+                if say(&mut stream, answer).is_err() {
+                    return;
+                }
+            }
+        }
+
+        fn asked(&self, kind: &str) -> usize {
+            self.asked.lock().unwrap().iter().filter(|k| *k == kind).count()
+        }
+
+        fn set_down(&self, down: bool) {
+            self.down.store(down, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl World {
+        /// The administrator's password made "correct horse", for the routes that ask it again.
+        fn with_password(self) -> World {
+            let mut doc = (*self.lib.app.auth.accounts()).clone();
+            let cost = fotela_core::accounts::PasswordCost {
+                memory_kib: 64,
+                passes: 1,
+            };
+            doc.accounts[0].password = fotela_core::accounts::hash_password("correct horse", cost).unwrap();
+            self.lib.app.auth.replace(doc);
+            World {
+                admin: self.lib.session(1),
+                ..self
+            }
+        }
+
+        fn pair(&self, body: Value) -> (u16, Value) {
+            self.post("/api/admin/search/helper", &body.to_string())
+        }
+
+        fn pair_with(&self, remote: &Remote) {
+            let body = serde_json::json!({ "password": "correct horse", "address": remote.address, "code": remote.code });
+            let (status, answer) = self.pair(body);
+            assert_eq!(status, 200, "{answer}");
+        }
+
+        #[track_caller]
+        fn state(&self, done: impl Fn(&Value) -> bool) -> Value {
+            let began = Instant::now();
+            loop {
+                let (_, state) = self.get("/api/v1/libraries/family/search/state");
+                if done(&state) {
+                    return state;
+                }
+                assert!(began.elapsed() < Duration::from_secs(60), "{state}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    #[test]
+    fn a_remote_helper_is_paired_with_its_code_and_answers_as_the_one_here() {
+        let w = World::new().with_password();
+        w.serving("eg2-1");
+        let remote = Remote::start();
+        let good = |extra: Value| {
+            let mut body = serde_json::json!({ "password": "correct horse", "address": remote.address, "code": remote.code });
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            body
+        };
+        let wrong = serde_json::json!({ "password": "wrong", "address": remote.address, "code": remote.code });
+        assert_eq!(w.pair(wrong).0, 403);
+        let (status, answer) = w.pair(good(serde_json::json!({ "code": "fs1.nothing" })));
+        assert_eq!(status, 400, "{answer}");
+        assert!(!answer.to_string().contains("nothing"), "the code is not said back: {answer}");
+        let gone = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .to_string();
+        let (status, answer) = w.pair(good(serde_json::json!({ "address": gone })));
+        assert_eq!(status, 400, "{answer}");
+        assert!(answer["error"].as_str().unwrap().contains("cannot be reached"), "{answer}");
+        let other_token = remote.code.replace(&remote.token, &"cd".repeat(16));
+        let (status, answer) = w.pair(good(serde_json::json!({ "code": other_token })));
+        assert_eq!(status, 400, "{answer}");
+        assert!(answer["error"].as_str().unwrap().contains("refused the pairing"), "{answer}");
+        assert_eq!(w.pair(good(serde_json::json!({ "x": 1 }))).0, 400);
+        assert!(w.settings_file().is_none_or(|s| s.get("helper").is_none()), "nothing kept");
+
+        let (status, answer) = w.pair(good(serde_json::json!({})));
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(
+            answer["helper"],
+            serde_json::json!({ "where": "remote", "address": remote.address })
+        );
+        assert!(!answer.to_string().contains(&remote.token), "never the token: {answer}");
+        assert_eq!(w.settings()["helper"]["address"], remote.address.as_str());
+        // Checked again with the remote helper: the same model, so every vector is kept.
+        let began = Instant::now();
+        while remote.asked("load") == 0 {
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "not checked with the remote helper"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        w.serving("eg2-1");
+        assert_eq!(remote.asked("photo"), 0, "nothing indexed again");
+        let (status, _) = w.search("");
+        assert_eq!(status, 200);
+        assert_eq!(remote.asked("text"), 1, "the query went to the remote helper");
+        w.more_photos(1);
+        w.serving_all("eg2-1", 2);
+        assert_eq!(remote.asked("photo"), 1, "a new photo is indexed there");
+
+        // And back to the one here.
+        let (status, answer) = w.pair(serde_json::json!({ "password": "correct horse", "where": "this" }));
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["helper"], serde_json::json!({ "where": "this" }));
+        assert!(w.settings().get("helper").is_none());
+        w.serving_all("eg2-1", 2);
+    }
+
+    #[test]
+    fn a_remote_helper_that_cannot_be_reached_passes_nothing_over_and_is_tried_again() {
+        let w = World::new().with_password();
+        w.serving("eg2-1");
+        let remote = Remote::start();
+        w.pair_with(&remote);
+        let began = Instant::now();
+        while remote.asked("load") == 0 {
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "not checked with the remote helper"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        w.serving("eg2-1");
+        remote.set_down(true);
+        w.more_photos(2);
+        let state = w.state(|s| s["ready"] == false);
+        assert!(state["reason"].as_str().unwrap().contains("cannot be reached"), "{state}");
+        assert_eq!(state["progress"]["passed_over"], 0, "{state}");
+        let (status, answer) = w.search("");
+        assert_eq!(status, 503, "{answer}");
+        remote.set_down(false);
+        // Tried again after 10 s at first.
+        let state = w.state(|s| s["ready"] == true && s["progress"]["done"] == 3 && s["progress"]["running"] == false);
+        assert_eq!(state["progress"]["passed_over"], 0, "{state}");
     }
 }

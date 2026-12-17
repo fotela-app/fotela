@@ -15,6 +15,7 @@
 //! photo's.
 
 use crate::helper::{HelperCommand, HelperSession};
+use crate::remote::{Pairing, RemoteSession, Trouble};
 use image::{ImageFormat, RgbImage};
 use serde::Deserialize;
 use std::ffi::{OsStr, OsString};
@@ -121,6 +122,30 @@ pub struct SearchHelper {
     models: PathBuf,
     low_priority: bool,
     timeout: Duration,
+    /// A helper on another computer: no program is started here, and its packs are its own.
+    remote: Option<Pairing>,
+}
+
+/// Why the helper could not do what was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperFailure {
+    /// When it is the connection to a remote helper's fault.
+    pub trouble: Option<Trouble>,
+    pub message: String,
+}
+
+impl std::fmt::Display for HelperFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HelperFailure {}
+
+impl From<HelperFailure> for String {
+    fn from(failure: HelperFailure) -> String {
+        failure.message
+    }
 }
 
 impl SearchHelper {
@@ -133,7 +158,26 @@ impl SearchHelper {
             models: models.to_path_buf(),
             low_priority: true,
             timeout: TIMEOUT,
+            remote: None,
         }
+    }
+
+    /// The helper `pairing` names, on another computer; `models` is this computer's, unused.
+    pub fn remote(pairing: Pairing, models: &Path) -> SearchHelper {
+        SearchHelper {
+            remote: Some(pairing),
+            ..SearchHelper::in_folder(Path::new(""), models)
+        }
+    }
+
+    /// The remote helper's pairing, when it is one.
+    pub fn pairing(&self) -> Option<&Pairing> {
+        self.remote.as_ref()
+    }
+
+    /// Whether there is a helper to ask: a remote one, or the program here.
+    pub fn is_present(&self) -> bool {
+        self.remote.is_some() || self.program.is_file()
     }
 
     /// The same helper at normal priority (the Full speed).
@@ -153,13 +197,20 @@ impl SearchHelper {
     }
 
     /// The packs the helper knows and whether each is installed.
-    pub fn packs(&self) -> Result<Vec<PackInfo>, String> {
-        SearchSession::new(self.clone()).packs()
+    pub fn packs(&self) -> Result<Vec<PackInfo>, HelperFailure> {
+        let mut session = SearchSession::new(self.clone());
+        session.packs().map_err(|e| session.failure(e))
     }
 
     /// Installs a pack from its files (offline): the helper checks each
     /// against its SHA-256. Returns the pack's id.
     pub fn install(&self, files: &[PathBuf]) -> Result<String, String> {
+        if let Some(pairing) = &self.remote {
+            return Err(format!(
+                "the search helper runs on {}: install the pack there, with fotela-search install",
+                pairing.address()
+            ));
+        }
         let mut args = self.prefix.clone();
         args.extend(["install".into(), "--models".into(), self.models.clone().into_os_string()]);
         args.extend(files.iter().map(|f| f.clone().into_os_string()));
@@ -174,16 +225,34 @@ impl SearchHelper {
     }
 
     /// Removes pack `id`'s folder; says whether it was installed.
-    pub fn remove(&self, id: &str) -> Result<bool, String> {
+    pub fn remove(&self, id: &str) -> Result<bool, HelperFailure> {
         let mut session = SearchSession::new(self.clone());
-        let removed: Removed = parse(&session.process.ask(line(serde_json::json!({ "remove": id })))?)?;
-        Ok(removed.removed)
+        let removed = session
+            .process
+            .ask(line(serde_json::json!({ "remove": id })))
+            .and_then(|answer| parse::<Removed>(&answer));
+        removed.map(|r| r.removed).map_err(|e| session.failure(e))
     }
 
     /// Loads pack `id` and checks it on [`KNOWN`]. The helper is kept running
     /// for the engine's first request.
-    pub fn works(&self, id: &str) -> Result<SearchEngine, String> {
+    pub fn works(&self, id: &str) -> Result<SearchEngine, HelperFailure> {
         let mut session = SearchSession::new(self.clone());
+        match session.checked(id) {
+            Ok(loaded) => Ok(SearchEngine {
+                identity: loaded.identity,
+                dim: loaded.dim,
+                session: Mutex::new(session),
+            }),
+            Err(e) => Err(session.failure(e)),
+        }
+    }
+}
+
+impl SearchSession {
+    /// Loads pack `id` and checks it on [`KNOWN`].
+    fn checked(&mut self, id: &str) -> Result<LoadAnswer, String> {
+        let session = self;
         let loaded = session.load(id)?;
         let expected = EXPECTED
             .iter()
@@ -193,11 +262,7 @@ impl SearchHelper {
             serde_json::from_str(expected.1).map_err(|e| format!("the known vectors cannot be read: {e}"))?;
         let (photos, texts) = session.known(&loaded)?;
         check(&photos, &texts, &expected)?;
-        Ok(SearchEngine {
-            identity: loaded.identity,
-            dim: loaded.dim,
-            session: Mutex::new(session),
-        })
+        Ok(loaded)
     }
 }
 
@@ -214,9 +279,9 @@ impl SearchHelper {
 
     /// For tests: pack `id` loaded with no check, as a stand-in helper has
     /// no known vectors.
-    pub fn unchecked(&self, id: &str) -> Result<SearchEngine, String> {
+    pub fn unchecked(&self, id: &str) -> Result<SearchEngine, HelperFailure> {
         let mut session = SearchSession::new(self.clone());
-        let loaded = session.load(id)?;
+        let loaded = session.load(id).map_err(|e| session.failure(e))?;
         Ok(SearchEngine {
             identity: loaded.identity,
             dim: loaded.dim,
@@ -300,11 +365,49 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
-/// A helper process kept running between requests.
+/// How requests reach the helper: a process here, or a connection to another computer.
+#[derive(Debug)]
+enum Link {
+    Local(HelperSession),
+    Remote(Box<RemoteSession>),
+}
+
+impl Link {
+    fn ask(&mut self, request: Vec<u8>) -> Result<Vec<u8>, String> {
+        match self {
+            Link::Local(process) => process.ask(request),
+            Link::Remote(remote) => remote.ask(&request),
+        }
+    }
+
+    /// Ends the helper's process, here or for this connection there.
+    fn end(&mut self) {
+        match self {
+            Link::Local(process) => process.end(),
+            Link::Remote(remote) => remote.end(),
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        match self {
+            Link::Local(process) => process.is_running(),
+            Link::Remote(remote) => remote.is_running(),
+        }
+    }
+
+    fn trouble(&self) -> Option<Trouble> {
+        match self {
+            Link::Local(_) => None,
+            Link::Remote(remote) => remote.trouble(),
+        }
+    }
+}
+
+/// A helper kept running between requests.
 #[derive(Debug)]
 pub struct SearchSession {
     helper: SearchHelper,
-    process: HelperSession,
+    process: Link,
     /// The pack asked for, loaded again when the process is started again.
     pack: Option<String>,
     threads: usize,
@@ -328,6 +431,13 @@ impl SearchSession {
             self.process.end();
             self.helper.low_priority = low;
             self.process = process_of(&self.helper);
+        }
+    }
+
+    fn failure(&self, message: String) -> HelperFailure {
+        HelperFailure {
+            trouble: self.process.trouble(),
+            message,
         }
     }
 
@@ -402,19 +512,27 @@ struct Removed {
     removed: bool,
 }
 
-fn process_of(helper: &SearchHelper) -> HelperSession {
+fn process_of(helper: &SearchHelper) -> Link {
+    if let Some(pairing) = &helper.remote {
+        return Link::Remote(Box::new(RemoteSession::new(
+            pairing.clone(),
+            helper.low_priority,
+            helper.timeout,
+            MAX_ANSWER,
+        )));
+    }
     let mut args = helper.prefix.clone();
     args.extend(["serve".into(), "--models".into(), helper.models.clone().into_os_string()]);
     if helper.low_priority {
         args.push("--low-priority".into());
     }
-    HelperSession::new(HelperCommand {
+    Link::Local(HelperSession::new(HelperCommand {
         name: "fotela-search",
         program: helper.program.clone(),
         args,
         timeout: helper.timeout,
         max_answer: MAX_ANSWER,
-    })
+    }))
 }
 
 fn line(request: serde_json::Value) -> Vec<u8> {
@@ -501,6 +619,11 @@ impl SearchEngine {
         self.session().process.is_running()
     }
 
+    /// Why the last request failed, when it was the connection to a remote helper's fault.
+    pub fn trouble(&self) -> Option<Trouble> {
+        self.session().process.trouble()
+    }
+
     fn session(&self) -> MutexGuard<'_, SearchSession> {
         // A panic while the session was held leaves nothing half done that
         // matters: at worst its helper is ended and started again.
@@ -565,7 +688,7 @@ mod tests {
                 )
                 .ok_or_else(|| "no folder to look in".to_owned())
             })
-            .and_then(|helper| helper.works("eg2"));
+            .and_then(|helper| helper.works("eg2").map_err(String::from));
         match found {
             Ok(engine) => {
                 assert_eq!(engine.identity(), "eg2-6fdcc303");

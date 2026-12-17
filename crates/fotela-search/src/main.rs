@@ -24,12 +24,19 @@
 //!   - `{"remove": "<id>"}`: removes that pack's folder (let go first when
 //!     it is in use): `{"removed": true}`, or `false` when it was not there;
 //!   - a request that fails is answered `{"error": "..."}`.
+//! - `fotela-search serve --listen <address> --models <dir>` is the same
+//!   helper for fotela on another computer, over TLS 1.3 (`listen.rs`): it
+//!   prints the pairing code that fotela's administrator gives fotela.
+//! - `fotela-search pair --models <dir> [--reset]` prints the pairing code
+//!   again; `--reset` makes a new token, which unpairs every fotela that had
+//!   the old one.
 //! - `fotela-search install --models <dir> <file>…` installs the pack whose
 //!   files are given, each checked against its SHA-256.
 //! - `fotela-search --version` prints the version.
 
 mod eg2;
 mod family;
+mod listen;
 mod pack;
 mod resize;
 mod speed;
@@ -47,12 +54,16 @@ const MAX_SIDE: usize = 4096;
 const MAX_TEXT: usize = 4096;
 
 const USAGE: &str = "usage: fotela-search serve --models <dir> [--low-priority]
+       fotela-search serve --listen <address> --models <dir>
+       fotela-search pair --models <dir> [--reset]
        fotela-search install --models <dir> <file>...
        fotela-search --version";
 
 #[derive(Debug, PartialEq)]
 enum Command {
     Serve { models: PathBuf, low_priority: bool },
+    Listen { address: String, models: PathBuf },
+    Pair { models: PathBuf, reset: bool },
     Install { models: PathBuf, files: Vec<PathBuf> },
 }
 
@@ -82,6 +93,17 @@ fn main() -> ExitCode {
     };
     let done = match command {
         Command::Serve { models, low_priority } => serve(&models, low_priority),
+        Command::Listen { address, models } => std::env::current_exe()
+            .map_err(|e| format!("this program cannot be found to run for each connection: {e}"))
+            .and_then(|helper| listen::listen(&address, &models, &helper)),
+        Command::Pair { models, reset } => {
+            let identity = if reset {
+                listen::Identity::reset_token(&models)
+            } else {
+                listen::Identity::load_or_make(&models)
+            };
+            identity.map(|identity| println!("pairing code: {}", identity.code()))
+        }
         Command::Install { models, files } => pack::install_from(&models, &files).map(|known| {
             let answer = serde_json::json!({ "installed": known.id, "identity": known.identity() });
             println!("{answer}");
@@ -99,10 +121,19 @@ fn main() -> ExitCode {
 fn parse_args(args: &[String]) -> Option<Command> {
     let (command, mut rest) = args.split_first()?;
     let (mut models, mut low_priority, mut files) = (None, false, Vec::new());
+    let (mut address, mut reset) = (None, false);
     loop {
         match rest {
             [flag, value, tail @ ..] if flag == "--models" => {
                 models = Some(PathBuf::from(value));
+                rest = tail;
+            }
+            [flag, value, tail @ ..] if flag == "--listen" && command == "serve" => {
+                address = Some(value.clone());
+                rest = tail;
+            }
+            [flag, tail @ ..] if flag == "--reset" && command == "pair" => {
+                reset = true;
                 rest = tail;
             }
             [flag, tail @ ..] if flag == "--low-priority" && command == "serve" => {
@@ -118,6 +149,13 @@ fn parse_args(args: &[String]) -> Option<Command> {
         }
     }
     match command.as_str() {
+        // The priority is each connection's, as fotela asks.
+        "serve" if address.is_some() && !low_priority => Some(Command::Listen {
+            address: address?,
+            models: models?,
+        }),
+        "serve" if address.is_some() => None,
+        "pair" => Some(Command::Pair { models: models?, reset }),
         "serve" => Some(Command::Serve {
             models: models?,
             low_priority,
@@ -271,6 +309,23 @@ mod tests {
         assert_eq!(parse_args(&args("embed --models /m")), None);
         assert_eq!(parse_args(&args("serve --models /m --other")), None);
         assert_eq!(parse_args(&args("serve --models /m a.onnx")), None);
+        assert_eq!(
+            parse_args(&args("serve --listen 0.0.0.0:8471 --models /m")),
+            Some(Command::Listen {
+                address: "0.0.0.0:8471".into(),
+                models: "/m".into()
+            })
+        );
+        assert_eq!(parse_args(&args("serve --listen 0.0.0.0:8471")), None);
+        assert_eq!(parse_args(&args("serve --listen a:1 --models /m --low-priority")), None);
+        assert_eq!(
+            parse_args(&args("pair --models /m --reset")),
+            Some(Command::Pair {
+                models: "/m".into(),
+                reset: true
+            })
+        );
+        assert_eq!(parse_args(&args("pair --models /m --listen a:1")), None);
     }
 
     #[test]

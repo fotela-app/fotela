@@ -116,14 +116,7 @@ impl HelperSession {
                 return Err(gone.ended(name));
             }
         };
-        #[derive(Deserialize)]
-        struct Refused {
-            error: String,
-        }
-        if let Ok(refused) = serde_json::from_slice::<Refused>(&line) {
-            return Err(format!("{name}: {}", refused.error));
-        }
-        Ok(line)
+        refusal(name, line)
     }
 
     fn start(&self) -> Result<Running, String> {
@@ -184,6 +177,18 @@ impl HelperSession {
             complaint,
             complained,
         })
+    }
+}
+
+/// The answer `line`, unless it is `{"error": ...}`: a refusal of the request.
+pub(crate) fn refusal(name: &str, line: Vec<u8>) -> Result<Vec<u8>, String> {
+    #[derive(Deserialize)]
+    struct Refused {
+        error: String,
+    }
+    match serde_json::from_slice::<Refused>(&line) {
+        Ok(refused) => Err(format!("{name}: {}", refused.error)),
+        Err(_) => Ok(line),
     }
 }
 

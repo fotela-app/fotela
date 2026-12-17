@@ -1739,6 +1739,7 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /api/admin/search/model administrator from page body empty",
         "POST /api/admin/search/model administrator from page body json",
         "POST /api/admin/search/packs/remove administrator from page body json",
+        "POST /api/admin/search/helper administrator from page body json",
         "POST /api/admin/search/indexing administrator from page body json",
         "POST /api/admin/listen administrator from page body json",
         "POST /api/admin/listen/confirm administrator from page body json",

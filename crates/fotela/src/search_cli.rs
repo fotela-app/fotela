@@ -6,9 +6,7 @@
 
 use crate::{Failure, env, print};
 use clap::Subcommand;
-use fotela_core::search::{
-    Embedded, Filters, LibraryVectors, PackInfo, Page, SearchEngine, SearchHelper, VectorSpace, search, this_helper,
-};
+use fotela_core::search::{Embedded, Filters, LibraryVectors, PackInfo, Page, SearchEngine, SearchHelper, VectorSpace, search};
 use fotela_core::{Instance, Viewer};
 use serde::Serialize;
 use std::io::IsTerminal;
@@ -121,7 +119,7 @@ struct Answer {
 }
 
 fn helper(inst: &Instance) -> Result<SearchHelper, Failure> {
-    this_helper(inst.search_folder().for_helper())
+    crate::search::helper_of(&inst.search_folder())
         .ok_or_else(|| Failure::Usage("there is no folder to look for fotela-search in".into()))
 }
 
@@ -150,12 +148,12 @@ pub fn run(command: SearchCommand, json: bool, data: Option<PathBuf>) -> Result<
     let viewer = Viewer::beside(&inst)?;
     match command {
         SearchCommand::Status => {
-            let found = helper(&inst).and_then(|h| h.packs().map_err(Failure::Usage));
+            let found = helper(&inst).and_then(|h| h.packs().map_err(|f| Failure::Usage(f.message)));
             let (packs, unavailable, engine) = match found {
                 Err(Failure::Usage(why) | Failure::Data(why)) => (Vec::new(), Some(why), None),
                 Ok(packs) => match helper(&inst)?.works(DEFAULT_PACK) {
                     Ok(engine) => (packs, None, Some(engine)),
-                    Err(why) => (packs, Some(why), None),
+                    Err(why) => (packs, Some(why.message), None),
                 },
             };
             let reader = viewer.reader()?;
