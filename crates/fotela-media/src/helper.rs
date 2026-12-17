@@ -30,6 +30,21 @@ pub struct HelperCommand {
     pub timeout: Duration,
     /// A longer answer line is not read.
     pub max_answer: u64,
+    /// Started in the idle priority class on Windows, where the helper cannot lower its own
+    /// priority without unsafe code; elsewhere it lowers its own (`--low-priority`).
+    pub idle: bool,
+}
+
+/// `command` started in the idle priority class (Windows only; elsewhere nothing).
+pub fn idle_class(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// `IDLE_PRIORITY_CLASS` (winbase.h).
+        const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+        command.creation_flags(IDLE_PRIORITY_CLASS);
+    }
+    command
 }
 
 /// A helper process kept running between requests, started when the first
@@ -121,7 +136,11 @@ impl HelperSession {
 
     fn start(&self) -> Result<Running, String> {
         let name = self.command.name;
-        let mut child = Command::new(&self.command.program)
+        let mut command = Command::new(&self.command.program);
+        if self.command.idle {
+            idle_class(&mut command);
+        }
+        let mut child = command
             .args(&self.command.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -221,5 +240,28 @@ impl Running {
             Some(status) => format!("{name} failed ({status}): {said}"),
             None => format!("{name} stopped answering: {said}"),
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_helper_started_idle_runs_in_the_idle_priority_class() {
+        let mut command = Command::new("ping");
+        command.args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null());
+        let mut child = idle_class(&mut command).spawn().unwrap();
+        let asked = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("(Get-Process -Id {}).PriorityClass", child.id()),
+            ])
+            .output()
+            .unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(String::from_utf8_lossy(&asked.stdout).trim(), "Idle");
     }
 }

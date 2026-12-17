@@ -604,6 +604,7 @@ fn process_of(helper: &SearchHelper) -> Link {
         args,
         timeout: helper.timeout,
         max_answer: MAX_ANSWER,
+        idle: helper.low_priority,
     }))
 }
 

@@ -281,6 +281,7 @@ impl FaceSession {
             args,
             timeout: helper.timeout,
             max_answer: MAX_ANSWER,
+            idle: false,
         });
         FaceSession { helper, process }
     }

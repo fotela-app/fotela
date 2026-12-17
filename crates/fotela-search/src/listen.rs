@@ -269,6 +269,13 @@ fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: 
     command.arg("serve").arg("--models").arg(models);
     if first.low_priority {
         command.arg("--low-priority");
+        #[cfg(windows)]
+        {
+            // The idle priority class, as fotela starts a helper there: the helper cannot lower
+            // its own on Windows without unsafe code.
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0000_0040);
+        }
     }
     let child = command
         .stdin(Stdio::piped())

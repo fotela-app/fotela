@@ -5,7 +5,8 @@
 //! that a query never waits behind a pause.
 
 /// The lowest CPU priority for this process: nice 19 on Unix. On Windows
-/// `fotela` starts the helper in the idle priority class instead.
+/// whoever starts the helper (`fotela`, or the `--listen` front) starts it in
+/// the idle priority class instead.
 pub fn lower_priority() -> Result<(), String> {
     #[cfg(unix)]
     {
