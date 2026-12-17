@@ -15,9 +15,9 @@ The packs the helper knows are listed in the helper itself (`src/pack.rs`), with
 each file's SHA-256 and size and where it is published: a helper on another
 computer downloads and checks a pack on its own. `--models <dir>` names the
 folder packs are installed in, one folder each (`<dir>/eg2/`); `installed.json`
-is written into it last, naming the pack's identity, so a folder that was not
-fully installed, or was installed by a helper that knew the pack otherwise, is
-not used.
+is written into it last, naming a hash of the files' names, SHA-256s and sizes,
+so a folder that was not fully installed, or holds other files, is not used. A
+new pipeline or new parameters for the same files keep it installed.
 
 The identity is the pack's id and the first eight hex digits of BLAKE3 over the
 helper's pipeline name and the pack's entry (its family, length, files with

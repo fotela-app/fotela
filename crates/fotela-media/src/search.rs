@@ -136,15 +136,6 @@ impl SearchHelper {
         }
     }
 
-    /// A stand-in program, for tests: `program prefix… serve --models …`.
-    pub fn stand_in(program: &Path, prefix: &[&str], models: &Path) -> SearchHelper {
-        SearchHelper {
-            program: program.to_path_buf(),
-            prefix: prefix.iter().map(OsString::from).collect(),
-            ..SearchHelper::in_folder(Path::new(""), models)
-        }
-    }
-
     /// The same helper at normal priority (the Full speed).
     pub fn at_normal_priority(self) -> SearchHelper {
         SearchHelper {
@@ -172,17 +163,13 @@ impl SearchHelper {
         let mut args = self.prefix.clone();
         args.extend(["install".into(), "--models".into(), self.models.clone().into_os_string()]);
         args.extend(files.iter().map(|f| f.clone().into_os_string()));
-        let output = std::process::Command::new(&self.program)
-            .args(&args)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("fotela-search cannot be started: {e}"))?;
-        if !output.status.success() {
-            let said = String::from_utf8_lossy(&output.stderr);
+        let (status, stdout, stderr) = run_for(&self.program, &args, INSTALL_TIMEOUT)?;
+        if !status.success() {
+            let said = String::from_utf8_lossy(&stderr);
             return Err(said.lines().last().unwrap_or("fotela-search install failed").to_owned());
         }
         let installed: Installed =
-            serde_json::from_slice(&output.stdout).map_err(|e| format!("fotela-search install answered oddly: {e}"))?;
+            serde_json::from_slice(&stdout).map_err(|e| format!("fotela-search install answered oddly: {e}"))?;
         Ok(installed.installed)
     }
 
@@ -209,6 +196,15 @@ impl SearchHelper {
 
 #[cfg(any(test, feature = "testkit"))]
 impl SearchHelper {
+    /// A stand-in program, for tests: `program prefix… serve --models …`.
+    pub fn stand_in(program: &Path, prefix: &[&str], models: &Path) -> SearchHelper {
+        SearchHelper {
+            program: program.to_path_buf(),
+            prefix: prefix.iter().map(OsString::from).collect(),
+            ..SearchHelper::in_folder(Path::new(""), models)
+        }
+    }
+
     /// For tests: pack `id` loaded with no check, as a stand-in helper has
     /// no known vectors.
     pub fn unchecked(&self, id: &str) -> Result<SearchEngine, String> {
@@ -220,6 +216,44 @@ impl SearchHelper {
             session: Mutex::new(session),
         })
     }
+}
+
+/// Runs `program args`, ended if it runs longer than `timeout`; its status
+/// and what it wrote.
+fn run_for(program: &Path, args: &[OsString], timeout: Duration) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("fotela-search cannot be started: {e}"))?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait().map_err(|e| format!("fotela-search: {e}"))? {
+            Some(status) => break status,
+            None if started.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("fotela-search: gave up after {} s", timeout.as_secs()));
+            }
+            None => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    Ok((status, out.join().unwrap_or_default(), err.join().unwrap_or_default()))
 }
 
 /// Whether the vectors the helper gave are the ones expected, and each photo
@@ -562,6 +596,27 @@ mod tests {
                 .unwrap_err()
                 .contains("nearer")
         );
+    }
+
+    #[test]
+    fn every_file_of_known_vectors_is_listed() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/search");
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if let Some(identity) = name.strip_suffix(".json") {
+                assert!(EXPECTED.iter().any(|(i, _)| *i == identity), "{name} is not in EXPECTED");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_install_that_takes_too_long_is_ended() {
+        let args: Vec<OsString> = vec!["-c".into(), "sleep 5".into()];
+        let started = std::time::Instant::now();
+        let ended = run_for(Path::new("/bin/sh"), &args, Duration::from_millis(300));
+        assert!(ended.unwrap_err().contains("gave up"));
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[test]

@@ -17,7 +17,10 @@ use std::path::{Path, PathBuf};
 /// before is known to be stale.
 pub const PIPELINE: &str = "fotela-search pipeline 1";
 
-/// Written last into an installed pack's folder: `{"identity": "..."}`.
+/// Written last into an installed pack's folder: `{"files": "<hash>"}`, the
+/// hash of its files' names, SHA-256s and sizes ([`Known::files_hash`]). Not
+/// the identity: a new pipeline or new parameters for the same files change
+/// the identity, and must not make anyone download the files again.
 pub const MARK: &str = "installed.json";
 
 /// A pack: its files and what its family needs. Everything but its name, its
@@ -180,9 +183,17 @@ impl Known {
         self.files.iter().map(|f| f.size).sum()
     }
 
-    /// Whether `<models>/<id>/` holds this pack, as installed: by its mark only.
+    /// The hash of the files' names, SHA-256s and sizes: what an
+    /// installed pack's mark names.
+    pub fn files_hash(&self) -> String {
+        let hash = blake3::hash(&serde_json::to_vec(self.files).unwrap_or_default());
+        hash.to_hex()[..16].to_owned()
+    }
+
+    /// Whether `<models>/<id>/` holds this pack's files, as installed: by its
+    /// mark only.
     pub fn installed(&self, models: &Path) -> bool {
-        read_mark(&models.join(self.id)).is_some_and(|m| m == self.identity())
+        read_mark(&models.join(self.id)).is_some_and(|m| m == self.files_hash())
     }
 }
 
@@ -198,7 +209,7 @@ fn identity_of(entry: &Known, pipeline: &str) -> String {
 fn read_mark(dir: &Path) -> Option<String> {
     let bytes = fs::read(dir.join(MARK)).ok()?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    value.get("identity")?.as_str().map(str::to_owned)
+    value.get("files")?.as_str().map(str::to_owned)
 }
 
 /// An installed pack, ready to load.
@@ -215,13 +226,13 @@ impl Pack {
         Pack::open_known(models, Known::find(id)?)
     }
 
-    /// `<models>/<id>/`, when its mark names `known`'s identity and every
-    /// file has its size.
+    /// `<models>/<id>/`, when its mark names `known`'s files and every file
+    /// has its size.
     pub fn open_known(models: &Path, known: &'static Known) -> Result<Pack, String> {
         let dir = models.join(known.id);
         let identity = known.identity();
         match read_mark(&dir) {
-            Some(mark) if mark == identity => {}
+            Some(mark) if mark == known.files_hash() => {}
             Some(_) => {
                 return Err(format!(
                     "{} holds another version of {}: install it again",
@@ -289,7 +300,7 @@ pub fn install(
             fetch(file, &mut into)?;
             into.sync_all().map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         }
-        let mark = serde_json::json!({ "identity": known.identity() });
+        let mark = serde_json::json!({ "files": known.files_hash() });
         fs::write(staging.join(MARK), serde_json::to_vec(&mark).map_err(|e| e.to_string())?)
             .map_err(|e| format!("cannot write the mark: {e}"))?;
         let dir = models.join(known.id);
@@ -343,7 +354,8 @@ pub fn copy_checked(mut from: impl Read, into: &mut fs::File, file: &KnownFile) 
 mod tests {
     use super::*;
 
-    static SMALL: Known = Known {
+    static SMALL: Known = SMALL_FIELDS;
+    const SMALL_FIELDS: Known = Known {
         id: "small",
         name: "Small",
         family: "none",
@@ -398,7 +410,12 @@ mod tests {
     fn eg2s_identity_is_fixed() {
         // A change here makes every library index its photos again: make it
         // only with the pack or the pipeline.
-        assert_eq!(Known::find("eg2").unwrap().identity(), "eg2-6fdcc303");
+        let identity = Known::find("eg2").unwrap().identity();
+        assert_eq!(identity, "eg2-6fdcc303");
+        // fotela uses a pack only with the vectors its known photos must give
+        // under this identity.
+        let known = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../fotela-media/assets/search/{identity}.json"));
+        assert!(known.is_file(), "{} is missing", known.display());
         assert!(KNOWN.iter().all(|k| k.files.iter().all(|f| f.url.ends_with(f.name))));
     }
 
@@ -425,6 +442,11 @@ mod tests {
         assert!(SMALL.installed(models));
         assert_eq!(fs::read(models.join("small").join("a.bin")).unwrap(), b"abc");
         assert!(!models.join(".install-small").exists());
+        // Installed files stay installed when only the pipeline or the
+        // parameters change.
+        static RETUNED: Known = Known { dim: 3, ..SMALL_FIELDS };
+        assert!(RETUNED.installed(models));
+        assert_ne!(RETUNED.identity(), SMALL.identity());
         // A file of another size is found at open.
         fs::write(models.join("small").join("a.bin"), b"ab").unwrap();
         assert!(Pack::open_known(models, &SMALL).is_err());

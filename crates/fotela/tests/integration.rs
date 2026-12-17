@@ -51,6 +51,7 @@ mod proxy;
 mod reextract;
 mod remote;
 mod sample_photos;
+mod search_cli;
 mod serve;
 mod share;
 mod sign_in;
