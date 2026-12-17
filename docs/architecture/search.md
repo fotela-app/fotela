@@ -2,7 +2,7 @@
 title: Search
 status: current
 last_reviewed: 2026-12-17
-applies_to: [crates/fotela-search/, crates/fotela-media/src/search.rs, crates/fotela-media/assets/search/, crates/fotela-core/src/search/, crates/fotela-store/src/search_folder.rs, crates/fotela-store/src/vectors.rs, crates/fotela/src/search.rs, crates/fotela/src/search_cli.rs, crates/fotela/tests/search_serve.rs, crates/fotela/tests/search_cli.rs, crates/fotela-core/tests/search.rs, scripts/build-search-pack.sh, scripts/search-pack/]
+applies_to: [crates/fotela-search/, crates/fotela-media/src/search.rs, crates/fotela-media/src/remote.rs, crates/fotela-media/assets/search/, crates/fotela-core/src/search/, crates/fotela-store/src/search_folder.rs, crates/fotela-store/src/vectors.rs, crates/fotela/src/search.rs, crates/fotela/src/search_cli.rs, crates/fotela/tests/search_serve.rs, crates/fotela/tests/search_cli.rs, crates/fotela-core/tests/search.rs, scripts/build-search-pack.sh, scripts/search-pack/]
 ---
 
 # Search
@@ -68,10 +68,33 @@ and identity.
 - query vectors are kept by identity and text (64 of them), so every page of one search ranks
   against the same vector. The text is never logged.
 
-The settings are `settings.json` in the models folder (`{"speed", "model"?, "serving"?}`, keys a later build wrote kept), read at start (a damaged file is read as the defaults)
-and written whole only through the writer thread, from an administrator's
-`POST /api/admin/search/indexing` and `POST /api/admin/search/model`, and by the worker as a
-switch goes.
+The settings are `settings.json` in the models folder (`{"speed", "model"?, "serving"?,
+"helper"?}`, keys a later build wrote kept), read at start (a damaged file is read as the
+defaults) and written whole only through the writer thread, from an administrator's
+`POST /api/admin/search/indexing`, `/model` and `/helper`, and by the worker as a switch goes.
+
+### The helper on another computer
+
+For a computer too small for the model, the helper runs on another one
+(`fotela-search serve --listen`, [its README](../../crates/fotela-search/README.md); the Docker
+image runs it too). `fotela_media::remote` is the client: TLS 1.3 with ring, the certificate
+accepted only when its SHA-256 is the paired one and the handshake is signed with its key, then the
+token as the first line. A `SearchHelper` is local or remote; nothing above it differs, but a
+remote helper installs no pack from here (`fotela search install` says to install it there) and its
+CPU priority is asked per connection.
+
+- `POST /api/admin/search/helper`, with the password again, takes `{"where": "this"}` or an
+  `address` and the `code` the helper printed. The pairing is tried first (reached, certificate,
+  token, its packs) and refused with why; then it is kept in `settings.json`
+  (`helper: {address, token, fingerprint}`) and the worker checks search again with it. The same
+  model on both gives the same vectors, so nothing is indexed again.
+- The token and the code are never answered, printed or logged: the admin answer says
+  `{"where": "this"}` or `{"where": "remote", "address"}`. `fotela search` uses the same helper as
+  `serve`.
+- A helper that cannot be reached turns search off (or holds a switch) with its own reason, and is
+  tried again after 10 s, 1 min, then every 10 min. A photo is never passed over because of it,
+  and there is no fallback to a helper here. One that is not the paired one (another certificate,
+  a token refused) says to pair it again.
 
 ### Switching the model
 
@@ -105,6 +128,7 @@ photo has a vector under the new one:
 | `POST /api/admin/search/indexing` `{"speed"}` | administrator | the same, after the speed is saved |
 | `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; 400 for a pack the helper does not know or has not installed |
 | `POST /api/admin/search/packs/remove` `{"model"}` | administrator | the same, after the pack is deleted; 409 for a pack in use, 400 for one not installed |
+| `POST /api/admin/search/helper` `{"password", "where": "this"}` or `{"password", "address", "code"}` | administrator, password again | the same, with `helper`, after the pairing was tried and kept; 400 with why when it cannot be used |
 
 A search computes its candidates again on every page (`fotela_index::search_candidates`: the
 library's images not in the trash and not waiting, with the filters), ranks them by exact dot
@@ -119,9 +143,16 @@ cursor of the last score's exact bits and asset id.
 - `crates/fotela/src/search.rs` (`switching`): a switch run by the worker with a two-pack stand-in
   whose packs are taken without their check; the start-up after a stop mid-switch is tested on
   `check` itself, not by killing the real binary.
+- `crates/fotela-search/tests/listen.rs`: the real `--listen` front with fotela's client: the
+  packs over TLS, another token, another certificate, the certificate without its key (a bad
+  handshake signature), unreachable, four connections and the 10 s deadline; with the real pack,
+  the same vectors local and remote (NOT TESTED without `FOTELA_SEARCH_MODELS`).
+- `crates/fotela/src/search.rs` (`switching`): pairing through the route against a TLS stand-in
+  (wrong password, a malformed code never said back, unreachable, a refused token), and a helper
+  that goes away: nothing passed over, search back after the retry.
 - `crates/fotela-core/tests/search.rs` and `fotela-media`'s unit tests: the real helper and pack
   with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
   they print NOT TESTED.
 
 Still to come (OpenSpec `semantic-search`): upgrades that keep search answering (and no second
-model in memory below 8 GB), the remote helper, the download, and the page.
+model in memory below 8 GB), the download (here and on a remote helper), and the page.

@@ -131,6 +131,16 @@ An administrator who forgot their password stops the container and sets a new on
 - **Commands** run in a container of their own while the server is stopped:
   `docker compose stop`, then `docker compose run --rm fotela <command>`, then `docker compose up -d`.
 - **Upgrading.** `docker compose pull && docker compose up -d`.
+- **Search on another computer.** The same image runs the search helper for a fotela whose
+  computer is too small for the model ([search](../architecture/search.md)); the service is in
+  `docker/compose.yaml`, commented out. Its key, certificate, token and models are in the volume
+  `/models`; it prints its pairing code when it starts (`docker compose logs fotela-search`, or
+  `fotela-search pair --models /models`). Until fotela downloads models, install the model there
+  with its files in a mounted folder, naming each file of the pack:
+  `docker compose run --rm -v "$PWD/pack:/pack" fotela-search install --models /models /pack/<file>...`.
+  An administrator then gives fotela the helper's address (`host:8471`) and the code, with their
+  password again (`POST /api/admin/search/helper`). Only a fotela with that code is answered;
+  publish the port only where fotela can reach it.
 
 A tag `v<version>` pushes `:<version>`, and `:latest` unless the version is a prerelease. This
 happens when the tag is pushed, before a person publishes the draft release. The first push makes

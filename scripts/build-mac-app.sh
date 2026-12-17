@@ -3,7 +3,7 @@
 #
 #   scripts/build-mac-app.sh <version>
 #
-# Builds the page and the release fotela, fotela-raw and fotela-faces, packs
+# Builds the page and the release fotela, fotela-raw, fotela-faces and fotela-search, packs
 # them with the helpers and face models into the folder the macos-arm64 archive ships (package-release.sh),
 # and builds the app (apps/mac) around that folder with Tauri's bundler: the
 # folder goes in Contents/Resources/fotela/, the app's own licences in
@@ -39,7 +39,7 @@ BUNDLE=$APP/target/release/bundle
 
 cargo tauri --version >/dev/null 2>&1 || cargo install tauri-cli --version 2.13.0 --locked
 (cd "$ROOT/web" && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
-(cd "$ROOT" && FOTELA_REQUIRE_WEB=1 cargo build --release --locked -p fotela -p fotela-raw -p fotela-faces)
+(cd "$ROOT" && FOTELA_REQUIRE_WEB=1 cargo build --release --locked -p fotela -p fotela-raw -p fotela-faces -p fotela-search)
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE/licenses"

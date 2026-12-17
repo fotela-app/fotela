@@ -10,6 +10,9 @@
 #
 # The data directory is the volume /data. Listening on every address needs
 # an account and the names fotela is reached by: see docs/guides/installing.md.
+# The same image runs the search helper for a fotela on another computer
+# (`--entrypoint fotela-search`, `serve --listen 0.0.0.0:8471 --models /models`),
+# its models and pairing in the volume /models.
 FROM debian:trixie-slim
 
 ARG TARGETPLATFORM
@@ -26,12 +29,12 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends tini \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 1000 --user-group --home-dir /data --no-create-home fotela \
- && mkdir /data && chown fotela:fotela /data
+ && mkdir /data /models && chown fotela:fotela /data /models
 
 COPY ${TARGETPLATFORM}/fotela/ /opt/fotela/
 ENV FOTELA_DATA=/data PATH=/opt/fotela:$PATH
 VOLUME /data
 USER fotela
-EXPOSE 8470
+EXPOSE 8470 8471
 ENTRYPOINT ["tini", "--", "fotela"]
 CMD ["serve", "--listen", "0.0.0.0:8470", "--origin", "http://localhost:8470"]

@@ -134,7 +134,7 @@ jobs:
         with:
           path: face-models-work
           key: face-models-${{ hashFiles('scripts/face-models/pins.sh', 'scripts/fetch-face-models.sh') }}
-      - run: cargo build --release --locked -p fotela -p fotela-raw -p fotela-faces
+      - run: cargo build --release --locked -p fotela -p fotela-raw -p fotela-faces -p fotela-search
       - run: sh scripts/package-release.sh "$VERSION" "$TARGET" dist --bundles bundles
         env:
           FOTELA_FACE_MODELS_WORK: ${{ github.workspace }}/face-models-work
@@ -151,6 +151,7 @@ jobs:
           FOTELA_RAW_DIR=$shipped \
           FOTELA_BACKUP_TOOL_DIR=$shipped/fotela-backup \
           FOTELA_FACES_DIR=$shipped \
+          FOTELA_SEARCH_DIR=$shipped \
           FOTELA_TEST_HEIF=included=works \
           FOTELA_TEST_VIDEO=included=works \
           FOTELA_TEST_RAW=works \

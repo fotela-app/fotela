@@ -3,7 +3,8 @@
 The helper program behind fotela's search. It turns a photo or a search text
 into a vector, so that fotela can rank photos by how well they match a
 description. fotela starts it, sends it requests, and ends it when it has been
-idle; people never run it themselves.
+idle. People run it themselves only on another computer, for a fotela whose
+own computer is too small for the model (below).
 
 It is a program of its own so that the neural-network runtime (tract) is never
 linked into fotela, and a crash or a memory spike while a model runs ends this
@@ -55,6 +56,31 @@ so a query never waits behind a pause.
 are given (found by their names): each is copied into a staging folder and
 checked against its SHA-256 as it is copied, and the folder is renamed into
 place only when all match. It prints `{"installed": "eg2", "identity": ...}`.
+
+## On another computer
+
+`fotela-search serve --listen <address> --models <dir>` is the same helper for
+a fotela on another computer, over TLS 1.3 (`src/listen.rs`):
+
+- At its first start it makes a key, a self-signed certificate and a token in
+  `<dir>/remote/` (readable by their owner only) and prints, on stdout, the
+  address it listens on and its pairing code: `fs1.<token>.<SHA-256 of the
+  certificate>`. `fotela-search pair --models <dir>` prints the code again;
+  `--reset` makes a new token, which unpairs every fotela that had the old one.
+- fotela checks the certificate by its SHA-256 and the handshake's signature
+  with it; no certificate authority is involved.
+- On each connection the first line must be `{"token", "low_priority"}`, sent
+  within 10 seconds of connecting, handshake included; the token is compared in
+  constant time and nothing else is read before it. It is answered
+  `{"paired": "fotela-search <version>"}`, or `{"error": ...}` and the
+  connection is closed.
+- Then the front runs `fotela-search serve --models <dir>` (with
+  `--low-priority` when asked) for that connection and passes requests and
+  answers as above. A closed connection ends that process, giving its memory
+  back; a request it cannot read ends that connection, answered
+  `{"error": "fotela-search failed on this request"}`, never the front.
+- At most four connections at once (a model switch holds two); one more is
+  closed at once. A connection with no request for an hour is closed.
 
 `fotela-search --version` prints the version.
 

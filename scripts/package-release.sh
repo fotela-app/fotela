@@ -5,12 +5,13 @@
 #
 # <target> is linux-x86_64, linux-arm64 or macos-arm64: the machine this runs
 # on, which is the one the archive is for (nothing is cross-compiled). Needs
-# `cargo build --release -p fotela -p fotela-raw -p fotela-faces` done first,
+# `cargo build --release -p fotela -p fotela-raw -p fotela-faces -p fotela-search` done first,
 # with the page built (FOTELA_REQUIRE_WEB=1). Produces
 #
 #   <out-dir>/fotela-<version>-<target>/
 #     fotela, fotela-raw       the program and its RAW helper
 #     fotela-faces             the face helper
+#     fotela-search            the search helper (its model is installed by an administrator)
 #     fotela-heif/             the HEIC decoder (scripts/build-heif-bundle.sh)
 #     fotela-video/            the video decoder (scripts/build-video-bundle.sh)
 #     fotela-backup/           restic (scripts/fetch-restic.sh)
@@ -50,7 +51,7 @@ STAGE=$OUTDIR/$NAME
 rm -rf "$STAGE" "$STAGE.tar.gz"
 mkdir -p "$STAGE/licenses"
 
-for exe in fotela fotela-raw fotela-faces; do
+for exe in fotela fotela-raw fotela-faces fotela-search; do
   [ -f "$BIN/$exe" ] || { echo "$BIN/$exe is missing: build it first" >&2; exit 1; }
   cp "$BIN/$exe" "$STAGE/$exe"
   strip "$STAGE/$exe"
@@ -90,6 +91,9 @@ together: fotela looks for its helpers next to itself.
   fotela          the program: command line and web server
   fotela-raw      develops DNG photos (a separate program; LGPL-2.1, see licenses/)
   fotela-faces    finds faces and tells people apart (a separate program)
+  fotela-search   finds photos by describing them (a separate program; its model is
+                  installed by an administrator, or it runs on another computer:
+                  fotela-search serve --listen)
   fotela-heif/    decodes HEIC photos (see its MANIFEST.txt)
   fotela-video/   takes a frame of a video for its thumbnail (see its MANIFEST.txt)
   fotela-backup/  restic, which makes backups (see its MANIFEST.txt)

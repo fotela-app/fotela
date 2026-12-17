@@ -81,6 +81,11 @@ each one reads is in [HEIC](../architecture/heic.md), [DNG](../architecture/dng.
 [video](../architecture/video.md), [faces](../architecture/faces.md) and
 [backup](../architecture/backup.md).
 
+`fotela-search`, the search helper, is built by `cargo build` beside `fotela` (`FOTELA_SEARCH_DIR`
+names another folder) and takes its models from the models folder (`db/models/` in the cache
+folder), or runs on another computer with `fotela-search serve --listen <address> --models <dir>`,
+paired by an administrator ([search](../architecture/search.md)).
+
 `fotela-faces`, the face helper, is built by `cargo build` beside `fotela` and reads its models
 from `fotela-face-models/` beside itself; `FOTELA_FACES_DIR` names one folder holding both. A model
 is used only after it finds the faces in four known photographs and tells their people apart;
