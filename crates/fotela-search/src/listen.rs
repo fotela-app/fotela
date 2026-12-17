@@ -38,6 +38,9 @@ const IDLE: Duration = Duration::from_secs(3600);
 const MAX_FIRST: u64 = 1024;
 /// The longest answer of the child: a vector.
 const MAX_ANSWER: u64 = 1 << 20;
+/// How often a connection waiting for the helper's answer is looked at, to end the helper when it
+/// was closed.
+const WATCH: Duration = Duration::from_millis(200);
 const CODE_PREFIX: &str = "fs1";
 
 /// The helper's own key, certificate and token.
@@ -287,7 +290,19 @@ fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: 
     let (Some(mut to_child), Some(from_child)) = (child.0.stdin.take(), child.0.stdout.take()) else {
         return Err("the helper's pipes are missing".into());
     };
-    let mut from_child = BufReader::new(from_child);
+    // Answers are read by a thread of their own, so that a connection closed while the helper
+    // works (a search on the other side cut in) ends it at once, not when it answers.
+    let (lines, answers) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut from_child = BufReader::new(from_child);
+        loop {
+            let line = read_line(&mut from_child, MAX_ANSWER);
+            let last = line.is_err();
+            if lines.send(line).is_err() || last {
+                return;
+            }
+        }
+    });
     loop {
         let request = match read_line(&mut stream, crate::MAX_REQUEST_LINE) {
             Ok(line) => line,
@@ -310,9 +325,19 @@ fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: 
             .write_all(&request)
             .and_then(|()| to_child.write_all(&body))
             .and_then(|()| to_child.flush());
-        let answered = given
-            .map_err(|e| e.to_string())
-            .and_then(|()| read_line(&mut from_child, MAX_ANSWER));
+        let answered = match given {
+            Ok(()) => loop {
+                match answers.recv_timeout(WATCH) {
+                    Ok(line) => break line,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("ended".into()),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) if closed(&stream.get_ref().sock.tcp) => {
+                        return Ok(());
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            },
+            Err(e) => Err(e.to_string()),
+        };
         match answered {
             Ok(line) => answer(&mut stream, line.trim_ascii_end())?,
             Err(_) => {
@@ -321,6 +346,20 @@ fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: 
                 return Ok(());
             }
         }
+    }
+}
+
+/// Whether the other side closed `tcp`; nothing is read from it.
+fn closed(tcp: &TcpStream) -> bool {
+    if tcp.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let peeked = tcp.peek(&mut [0u8; 1]);
+    let _ = tcp.set_nonblocking(false);
+    match peeked {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted),
     }
 }
 
@@ -356,6 +395,29 @@ fn read_line(stream: &mut impl BufRead, max: u64) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_is_seen_closed_only_once_the_other_side_closed_it_and_nothing_is_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        assert!(!closed(&server));
+        (&client).write_all(b"x").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!closed(&server), "data waiting is not a close");
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        // The byte sent is still there to be read, so the close is not seen before it is.
+        let mut byte = [0u8; 1];
+        (&server).read_exact(&mut byte).unwrap();
+        let began = Instant::now();
+        while !closed(&server) {
+            assert!(began.elapsed() < Duration::from_secs(5), "never seen closed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Blocking again for the reads that follow.
+        server.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        assert_eq!((&server).read(&mut byte).unwrap(), 0);
+    }
 
     #[test]
     fn the_identity_is_made_once_kept_private_and_a_reset_changes_only_the_token() {

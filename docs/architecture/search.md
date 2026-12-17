@@ -62,6 +62,16 @@ and identity.
   | `normal` | half the cores | none |
   | `full` | every core, the helper at the normal CPU priority | none |
 
+- a search waits at most a second for a helper at the lowest priority (the photo in flight, then
+  its own text): past it, `SearchDesk::text`'s timer has `SearchEngine::cut` end the request in
+  flight (the helper here killed, or the connection to a remote one closed, whose `--listen` front
+  then ends that connection's helper within 0.2 s), and the text is asked at normal priority. On
+  a Linux server with every core busy a search otherwise took about 100 s, a photo at nice 19 some
+  200 s; at normal priority it took about 4 s, the model loaded again (2026-12-17). The searches
+  after it are answered at normal priority too, photos waiting, until a minute passes with none
+  (`SearchEngine::searches_hold`); then the helper goes back to the lowest priority. The cut photo
+  is not passed over (`Trouble::Cut`): it is taken again. Below 8 GB during a switch the target's
+  photo is cut the same way. At `full` nothing is cut: the helper is already at normal priority;
 - a photo no picture can be made of, or one the helper fails on twice, is passed over until the
   server starts again; five failures in a row turn search off until the pack passes its check
   again, ten minutes later;
@@ -188,9 +198,15 @@ cursor of the last score's exact bits and asset id.
   (wrong password, a malformed code never said back, unreachable, a refused token), and a helper
   that goes away: nothing passed over, search back after the retry; one started again: the next
   request reconnects with the model loaded again.
+- `crates/fotela/src/search.rs` (`switching`): the second's patience, with stand-ins whose photos
+  and texts never end at the lowest priority while a file is there (or a flag, remote): a search
+  ends the photo in flight (its process gone), is answered at normal priority within 1 to 5 s, the
+  next at once, and the photo is taken again once searches are quiet; a search whose own text
+  hangs; a remote helper's photo; below 8 GB the target's photo. The `--listen` front's closed
+  connection is a unit test of `listen.rs`.
 - `crates/fotela-core/tests/search.rs` and `fotela-media`'s unit tests: the real helper and pack
   with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
   they print NOT TESTED.
 
-Still to come (OpenSpec `semantic-search`): upgrades that keep search answering (and no second
-model in memory below 8 GB), the download (here and on a remote helper), and the page.
+Still to come (OpenSpec `semantic-search`): the download (here and on a remote helper), and the
+page.

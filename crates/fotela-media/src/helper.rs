@@ -63,9 +63,31 @@ impl std::fmt::Debug for HelperSession {
     }
 }
 
+/// Ends a running helper, or a remote helper's connection, from another thread while its
+/// session waits for an answer: the request in flight fails.
+#[derive(Debug)]
+pub(crate) enum Stopper {
+    Process(Arc<Mutex<Child>>),
+    Connection(std::net::TcpStream),
+}
+
+impl Stopper {
+    pub(crate) fn stop(&self) {
+        match self {
+            Stopper::Process(child) => {
+                let _ = child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).kill();
+            }
+            Stopper::Connection(tcp) => {
+                let _ = tcp.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+}
+
 /// A started helper and the threads that feed and read it.
 struct Running {
-    child: Child,
+    /// Shared with a [`Stopper`].
+    child: Arc<Mutex<Child>>,
     /// Whole requests, written by a thread of their own.
     requests: mpsc::Sender<Vec<u8>>,
     /// Answer lines as they come, or why no more will.
@@ -79,8 +101,9 @@ struct Running {
 impl Drop for Running {
     fn drop(&mut self) {
         // An idle helper is ended, not asked: it holds nothing to save.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -104,14 +127,25 @@ impl HelperSession {
         self.running = None;
     }
 
+    /// Starts the helper when it is not running.
+    pub(crate) fn start(&mut self) -> Result<(), String> {
+        if self.running.is_none() {
+            self.running = Some(self.spawn()?);
+        }
+        Ok(())
+    }
+
+    /// What ends the running helper from another thread.
+    pub(crate) fn stopper(&self) -> Option<Stopper> {
+        self.running.as_ref().map(|r| Stopper::Process(Arc::clone(&r.child)))
+    }
+
     /// Sends `request` and returns the answer line, its newline included. A
     /// helper that fails to answer is ended, so the next request starts
     /// another; one that answers `{"error": ...}` is kept.
     pub fn ask(&mut self, request: Vec<u8>) -> Result<Vec<u8>, String> {
         let name = self.command.name;
-        if self.running.is_none() {
-            self.running = Some(self.start()?);
-        }
+        self.start()?;
         let running = self.running.as_mut().expect("started above");
         let answered = match running.requests.send(request) {
             Ok(()) => running.answers.recv_timeout(self.command.timeout),
@@ -134,7 +168,7 @@ impl HelperSession {
         refusal(name, line)
     }
 
-    fn start(&self) -> Result<Running, String> {
+    fn spawn(&self) -> Result<Running, String> {
         let name = self.command.name;
         let mut command = Command::new(&self.command.program);
         if self.command.idle {
@@ -190,7 +224,7 @@ impl HelperSession {
             }
         });
         Ok(Running {
-            child,
+            child: Arc::new(Mutex::new(child)),
             requests,
             answers,
             complaint,
@@ -227,7 +261,12 @@ impl Running {
     fn ended(&mut self, name: &str) -> String {
         let deadline = Instant::now() + Duration::from_millis(500);
         let status = loop {
-            match self.child.try_wait() {
+            let exited = self
+                .child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .try_wait();
+            match exited {
                 Ok(Some(status)) => break Some(status),
                 Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
                 _ => break None,

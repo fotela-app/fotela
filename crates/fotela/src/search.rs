@@ -59,6 +59,12 @@ const RECHECK: Duration = Duration::from_secs(600);
 const ERRORS: u32 = 3;
 /// The helper is ended after this long with nothing to do, to give its memory back.
 const REST: Duration = Duration::from_secs(600);
+/// How long a search waits for a helper at the lowest priority (the photo in flight, then its own
+/// text) before it is ended and the search answered at normal priority (the user, 2026-12-17: on a
+/// Linux server with every core busy a search otherwise took about 100 s)...
+const PATIENCE: Duration = Duration::from_secs(1);
+/// ...as are the searches after it, while photos wait, until this long passes with none.
+const QUIET: Duration = Duration::from_secs(60);
 /// Below this much memory on the helper's computer, two models are never in memory together
 /// during a switch (the user, 2026-12-17: below 8 GB). A computer sold with 8 GB shows a little
 /// less; one that does not say counts as below.
@@ -340,7 +346,7 @@ impl Off {
         match failure.trouble {
             Some(Trouble::Unreachable) => Off::Unreachable,
             Some(Trouble::NotPaired) => Off::NotPaired,
-            None => otherwise,
+            Some(Trouble::Cut) | None => otherwise,
         }
     }
 
@@ -405,6 +411,8 @@ pub(crate) struct SearchDesk {
     alone: Mutex<()>,
     /// How long a helper asked nothing is kept, in milliseconds: [`REST`], shorter in tests.
     rest_ms: AtomicU64,
+    /// [`QUIET`] in milliseconds, shorter in tests.
+    quiet_ms: AtomicU64,
     progress: RwLock<HashMap<LibraryId, Published>>,
     /// The time one photo takes at the speed now, rest included, as last measured.
     per_photo: RwLock<Option<Duration>>,
@@ -440,6 +448,7 @@ impl SearchDesk {
             about: RwLock::new(None),
             alone: Mutex::new(()),
             rest_ms: AtomicU64::new(REST.as_millis() as u64),
+            quiet_ms: AtomicU64::new(QUIET.as_millis() as u64),
             progress: RwLock::new(HashMap::new()),
             per_photo: RwLock::new(None),
             queries: Mutex::new(VecDeque::new()),
@@ -523,13 +532,47 @@ impl SearchDesk {
             }
         }
         side.use_now();
-        let turn = self.turn(side);
-        let vector = Arc::new(side.engine.text(text)?);
-        drop(turn);
+        let vector = Arc::new(self.text(side, text)?);
         let mut kept = self.queries.lock().unwrap_or_else(|p| p.into_inner());
         kept.push_front((identity.to_owned(), text.to_owned(), vector.clone()));
         kept.truncate(QUERIES);
         Ok(vector)
+    }
+
+    /// The vector of `text`, asked of `side`'s helper. One at the lowest priority that has not
+    /// answered within [`PATIENCE`] (a photo in flight, then the text) is ended, with the photo
+    /// of the target that holds the computer below 8 GB, and the text asked at normal priority.
+    fn text(&self, side: &Side, text: &str) -> Result<Vec<f32>, HelperFailure> {
+        // Below 8 GB the target's photo holds the computer too ([`SearchDesk::turn`]).
+        let small = self.small_memory();
+        let in_the_way: Vec<Arc<Side>> = match self.engine() {
+            Engine::Ready(engines) => [Some(Arc::clone(&engines.serving)), engines.target.clone()]
+                .into_iter()
+                .flatten()
+                .filter(|s| small || s.identity() == side.identity())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let (answered, waiting) = std::sync::mpsc::channel::<()>();
+        let timer = std::thread::Builder::new().name("search-patience".into()).spawn(move || {
+            if waiting.recv_timeout(PATIENCE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                for side in &in_the_way {
+                    side.engine.cut();
+                }
+            }
+        });
+        if let Err(e) = timer {
+            eprintln!("search: {e}");
+        }
+        let turn = self.turn(side);
+        let mut vector = side.engine.text(text);
+        if matches!(&vector, Err(f) if f.trouble == Some(Trouble::Cut)) {
+            // Its own text, cut: asked again at normal priority.
+            vector = side.engine.text(text);
+        }
+        drop(answered);
+        drop(turn);
+        vector
     }
 
     /// The pack `id` as an engine under `identity` (one kept from before; its own when none or
@@ -572,6 +615,10 @@ impl SearchDesk {
 
     fn rest(&self) -> Duration {
         Duration::from_millis(self.rest_ms.load(Ordering::SeqCst))
+    }
+
+    fn quiet(&self) -> Duration {
+        Duration::from_millis(self.quiet_ms.load(Ordering::SeqCst))
     }
 
     /// Whether the helper's computer has less than 8 GB, or did not say.
@@ -1057,6 +1104,8 @@ impl Worker {
         }
 
         let mut more = false;
+        // Searches answered at normal priority, one having cut in: photos wait until they are quiet.
+        let mut hold = None;
         for doc in libraries.iter() {
             let lib = &doc.library_id;
             for side in &sides {
@@ -1072,6 +1121,11 @@ impl Worker {
             self.publish(desk, lib, engines);
             for _ in 0..TURN {
                 if speed == Speed::Paused || desk.woken(false) {
+                    break;
+                }
+                // Each, as below 8 GB a search may have cut the target's photo.
+                hold = sides.iter().filter_map(|s| s.engine.searches_hold(desk.quiet())).max();
+                if hold.is_some() {
                     break;
                 }
                 let waits = |side: &Side| small && (side.identity() == engines.serving.identity()) != serving_now;
@@ -1121,6 +1175,14 @@ impl Worker {
                         *failures = 0;
                     }
                     Embedded::Helper(HelperFailure {
+                        trouble: Some(Trouble::Cut),
+                        ..
+                    }) => {
+                        // A search ended it, to be answered at normal priority: the photo is
+                        // taken again later.
+                        break;
+                    }
+                    Embedded::Helper(HelperFailure {
                         trouble: Some(trouble),
                         message,
                     }) => {
@@ -1128,7 +1190,7 @@ impl Worker {
                         eprintln!("search: {message}");
                         let off = match trouble {
                             Trouble::NotPaired => Off::NotPaired,
-                            Trouble::Unreachable => Off::Unreachable,
+                            Trouble::Unreachable | Trouble::Cut => Off::Unreachable,
                         };
                         self.stopped(app, engines, side, off);
                         return Ok(Some(REFRESH));
@@ -1194,6 +1256,9 @@ impl Worker {
                 self.refreshed = None;
                 return Ok(None);
             }
+        }
+        if let Some(hold) = hold {
+            return Ok(Some(hold.min(REFRESH)));
         }
         Ok((!more).then_some(REFRESH))
     }
@@ -1615,7 +1680,7 @@ pub(crate) async fn search(
             return Err(off(match trouble {
                 Some(Trouble::Unreachable) => Off::Unreachable.reason(),
                 Some(Trouble::NotPaired) => Off::NotPaired.reason(),
-                None => "The search helper failed; try again.",
+                Some(Trouble::Cut) | None => "The search helper failed; try again.",
             }));
         }
         Err(_) => return Err(abandoned()),
@@ -1962,6 +2027,14 @@ sub ident { my $id = shift; return $id eq 'eg2' ? (-e "$dir/upgraded" ? 'eg2-2' 
 sub previous { my $id = shift; return ($id eq 'eg2' && -e "$dir/upgraded") ? '["eg2-1"]' : '[]'; }
 my %axis = ('eg2' => 0, 'b' => 1);
 my ($loaded, $as);
+my $low = (grep { $_ eq '--low-priority' } @ARGV) ? 'low' : 'normal';
+# Stuck: at the lowest priority a photo or a text does not end while the file is there, as on a
+# computer whose every core is busy.
+sub stuck {
+  return unless $low eq 'low' && -e "$dir/stuck";
+  open(my $f, '>', "$dir/stuck-pid") or die; print $f $$; close $f;
+  select(undef, undef, undef, 0.05) while -e "$dir/stuck";
+}
 sub vec_of { my @v = (0) x 8; $v[$axis{$_[0]}] = 1; return '[' . join(',', @v) . ']'; }
 sub pack_json {
   my $id = shift;
@@ -1993,6 +2066,7 @@ while (my $line = <STDIN>) {
     $as = $asked // ident($loaded);
     open(my $f, '>', "$dir/alive/$$") or die; print $f $as; close $f;
     open(my $l, '>>', "$dir/loads.log") or die; print $l "$as\n"; close $l;
+    open(my $p, '>>', "$dir/priority.log") or die; print $p "$as $low\n"; close $p;
     together();
     print qq({"identity":"$as","dim":8}\n);
   } elsif ($line =~ /"remove":"(\w+)"/) {
@@ -2008,9 +2082,11 @@ while (my $line = <STDIN>) {
     while ($got < $n) { my $r = read(STDIN, $buf, $n - $got); die "short" unless $r; $got += $r; }
     if (-e "$dir/fail-$loaded") { print qq({"error":"it cannot"}\n); next; }
     select(undef, undef, undef, 0.3) if -e "$dir/slow-$loaded";
+    stuck();
     together();
     print qq({"identity":"$as","vector":) . vec_of($loaded) . "}\n";
   } elsif ($line =~ /"text"/) {
+    stuck();
     together();
     print qq({"identity":"$as","vector":) . vec_of($loaded) . "}\n";
   } else {
@@ -2469,6 +2545,41 @@ while (my $line = <STDIN>) {
     }
 
     #[test]
+    fn below_8_gb_a_search_ends_the_new_models_photo_at_the_lowest_priority_and_is_answered_by_the_old_at_normal() {
+        let w = World::new();
+        w.more_photos(3);
+        w.serving_all("eg2-1", 4);
+        let desk = &w.lib.app.search;
+        desk.rest_ms.store(300, Ordering::SeqCst);
+        desk.quiet_ms.store(1500, Ordering::SeqCst);
+        let helper = w.helper.path().to_owned();
+        std::fs::write(helper.join("small-memory"), "").unwrap();
+        w.speed("paused");
+        let (status, body) = w.choose("b");
+        assert_eq!(status, 200, "{body}");
+        w.until("the switch begun", |m| m["switch"]["model"] == "b");
+        std::fs::write(helper.join("stuck"), "").unwrap();
+        w.speed("normal");
+        soon("the new model's photo is taken", || helper.join("stuck-pid").exists());
+        let pid = std::fs::read_to_string(helper.join("stuck-pid")).unwrap();
+        let began = Instant::now();
+        let (status, found) = w.search("");
+        let took = began.elapsed();
+        assert_eq!(status, 200, "{found}");
+        assert!(
+            took >= super::PATIENCE && took < Duration::from_secs(5),
+            "answered in {took:?}"
+        );
+        assert!(!alive(&pid), "the new model's helper was ended");
+        let priorities = std::fs::read_to_string(helper.join("priority.log")).unwrap();
+        assert_eq!(priorities.lines().last(), Some("eg2-1 normal"), "{priorities}");
+        std::fs::remove_file(helper.join("stuck")).unwrap();
+        w.serving_all("b-1", 4);
+        let together = std::fs::read_to_string(helper.join("together.log")).unwrap_or_default();
+        assert_eq!(together, "", "two models were in memory together");
+    }
+
+    #[test]
     fn a_switch_under_way_when_the_server_stopped_goes_on_when_it_starts() {
         let switching = r#"{"model":"b","serving":{"pack":"eg2","identity":"eg2-1"}}"#;
         let s = |x: &str| Some(x.to_owned());
@@ -2510,8 +2621,11 @@ while (my $line = <STDIN>) {
         generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
         /// eg2's pipeline is new (eg2-2) on connections from now on, the one before (eg2-1) kept.
         upgraded: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        /// The kinds of request it was asked, in order.
+        /// The kinds of request it was asked, in order, each with "low" when its connection asked
+        /// for the lowest priority.
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        /// A photo on a connection at the lowest priority does not end while it is set.
+        stuck: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Remote {
@@ -2544,16 +2658,20 @@ while (my $line = <STDIN>) {
                 generation: Arc::default(),
                 upgraded: Arc::default(),
                 asked: Arc::default(),
+                stuck: Arc::default(),
             };
             let (down, generation, asked) = (remote.down.clone(), remote.generation.clone(), remote.asked.clone());
-            let upgraded = remote.upgraded.clone();
+            let (upgraded, stuck) = (remote.upgraded.clone(), remote.stuck.clone());
             std::thread::spawn(move || {
                 for tcp in listener.incoming() {
                     let Ok(tcp) = tcp else { return };
                     let (config, token, down, generation, asked) =
                         (config.clone(), token.clone(), down.clone(), generation.clone(), asked.clone());
                     let upgraded = upgraded.load(std::sync::atomic::Ordering::SeqCst);
-                    std::thread::spawn(move || Remote::serve(tcp, config, &token, &down, &generation, upgraded, &asked));
+                    let stuck = stuck.clone();
+                    std::thread::spawn(move || {
+                        Remote::serve(tcp, config, &token, (&down, &generation, &stuck), upgraded, &asked)
+                    });
                 }
             });
             remote
@@ -2563,8 +2681,11 @@ while (my $line = <STDIN>) {
             tcp: std::net::TcpStream,
             config: std::sync::Arc<rustls::ServerConfig>,
             token: &str,
-            down: &std::sync::atomic::AtomicBool,
-            generation: &std::sync::atomic::AtomicU64,
+            (down, generation, stuck): (
+                &std::sync::atomic::AtomicBool,
+                &std::sync::atomic::AtomicU64,
+                &std::sync::atomic::AtomicBool,
+            ),
             upgraded: bool,
             asked: &std::sync::Mutex<Vec<String>>,
         ) {
@@ -2592,6 +2713,7 @@ while (my $line = <STDIN>) {
                 return;
             }
             let _ = say(&mut stream, r#"{"paired":"stand-in"}"#.into());
+            let low = first["low_priority"] == true;
             let identity = |pack: &str| match pack {
                 "eg2" if upgraded => "eg2-2",
                 "eg2" => "eg2-1",
@@ -2618,7 +2740,10 @@ while (my $line = <STDIN>) {
                     .into_iter()
                     .find(|k| request.get(k).is_some())
                     .unwrap_or("?");
-                asked.lock().unwrap().push(kind.to_owned());
+                asked
+                    .lock()
+                    .unwrap()
+                    .push(if low { format!("{kind} low") } else { kind.to_owned() });
                 let answer = match kind {
                     "hello" => {
                         let pack = |id: &str| {
@@ -2652,6 +2777,9 @@ while (my $line = <STDIN>) {
                         if stream.read_exact(&mut body).is_err() {
                             return;
                         }
+                        while low && stuck.load(Ordering::SeqCst) {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
                         vector(&loaded, &as_identity)
                     }
                     "text" => vector(&loaded, &as_identity),
@@ -2665,7 +2793,19 @@ while (my $line = <STDIN>) {
             }
         }
 
+        /// The requests of `kind`, at any priority.
         fn asked(&self, kind: &str) -> usize {
+            let low = format!("{kind} low");
+            self.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|k| **k == kind || **k == low)
+                .count()
+        }
+
+        /// The requests of `kind` on connections at normal priority.
+        fn asked_at_normal(&self, kind: &str) -> usize {
             self.asked.lock().unwrap().iter().filter(|k| *k == kind).count()
         }
 
@@ -2875,6 +3015,111 @@ while (my $line = <STDIN>) {
         remote.set_down(false);
         // Tried again after 10 s at first.
         let state = w.state(|s| s["ready"] == true && s["progress"]["done"] == 3 && s["progress"]["running"] == false);
+        assert_eq!(state["progress"]["passed_over"], 0, "{state}");
+    }
+
+    fn alive(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[track_caller]
+    fn soon(what: &str, done: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed() < Duration::from_secs(30), "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_search_waits_at_most_a_second_for_the_lowest_priority_then_is_answered_at_normal_priority_and_no_photo_is_passed_over() {
+        let w = World::new();
+        w.serving("eg2-1");
+        w.lib.app.search.quiet_ms.store(1500, Ordering::SeqCst);
+        let helper = w.helper.path().to_owned();
+        let priorities = || std::fs::read_to_string(helper.join("priority.log")).unwrap_or_default();
+        let last = || priorities().lines().last().unwrap_or_default().to_owned();
+        assert_eq!(last(), "eg2-1 low", "indexing is at the lowest priority");
+        std::fs::write(helper.join("stuck"), "").unwrap();
+        w.more_photos(1);
+        soon("the photo is taken", || helper.join("stuck-pid").exists());
+        let pid = std::fs::read_to_string(helper.join("stuck-pid")).unwrap();
+        std::fs::remove_file(helper.join("stuck-pid")).unwrap();
+
+        let began = Instant::now();
+        let (status, found) = w.search("");
+        let took = began.elapsed();
+        assert_eq!(status, 200, "{found}");
+        assert!(
+            took >= super::PATIENCE && took < Duration::from_secs(5),
+            "answered in {took:?}"
+        );
+        assert!(!alive(&pid), "the photo's helper was ended");
+        assert_eq!(last(), "eg2-1 normal");
+        // The searches after it are answered at normal priority at once, photos waiting.
+        let began = Instant::now();
+        let (status, _) = w.get("/api/v1/libraries/family/search?q=a+dog");
+        assert_eq!((status, began.elapsed() < super::PATIENCE), (200, true));
+
+        // Once searches are quiet, photos go on at the lowest priority, the cut one taken again.
+        soon("back at the lowest priority", || last() == "eg2-1 low");
+        std::fs::remove_file(helper.join("stuck")).unwrap();
+        w.serving_all("eg2-1", 2);
+        let (_, state) = w.get("/api/v1/libraries/family/search/state");
+        assert_eq!(state["progress"]["passed_over"], 0, "{state}");
+    }
+
+    #[test]
+    fn a_search_whose_own_text_is_not_answered_within_a_second_is_asked_again_at_normal_priority() {
+        let w = World::new();
+        w.serving("eg2-1");
+        let helper = w.helper.path().to_owned();
+        std::fs::write(helper.join("stuck"), "").unwrap();
+        let began = Instant::now();
+        let (status, found) = w.search("");
+        let took = began.elapsed();
+        assert_eq!(status, 200, "{found}");
+        assert!(
+            took >= super::PATIENCE && took < Duration::from_secs(5),
+            "answered in {took:?}"
+        );
+        let priorities = std::fs::read_to_string(helper.join("priority.log")).unwrap();
+        assert_eq!(priorities.lines().last(), Some("eg2-1 normal"), "{priorities}");
+    }
+
+    #[test]
+    fn a_search_ends_a_remote_helpers_photo_at_the_lowest_priority_and_is_answered_at_normal_priority() {
+        let w = World::new().with_password();
+        w.serving("eg2-1");
+        let remote = Remote::start();
+        w.pair_with(&remote);
+        soon("checked with the remote helper", || remote.asked("load") > 0);
+        w.serving("eg2-1");
+        w.lib.app.search.quiet_ms.store(1500, Ordering::SeqCst);
+        remote.stuck.store(true, Ordering::SeqCst);
+        let photos = remote.asked("photo");
+        w.more_photos(1);
+        soon("the photo is sent", || remote.asked("photo") > photos);
+        let began = Instant::now();
+        let (status, found) = w.search("");
+        let took = began.elapsed();
+        assert_eq!(status, 200, "{found}");
+        assert!(
+            took >= super::PATIENCE && took < Duration::from_secs(5),
+            "answered in {took:?}"
+        );
+        assert_eq!(
+            remote.asked_at_normal("text"),
+            1,
+            "the text asked on a connection at normal priority: {:?}",
+            remote.asked.lock().unwrap()
+        );
+        remote.stuck.store(false, Ordering::SeqCst);
+        let state = w.state(|s| s["progress"]["done"] == 2 && s["progress"]["running"] == false);
         assert_eq!(state["progress"]["passed_over"], 0, "{state}");
     }
 }

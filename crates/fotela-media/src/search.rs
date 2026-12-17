@@ -14,14 +14,14 @@
 //! processors), and each photo is nearer its own description than the other
 //! photo's.
 
-use crate::helper::{HelperCommand, HelperSession};
+use crate::helper::{HelperCommand, HelperSession, Stopper};
 use crate::remote::{Pairing, RemoteSession, Trouble};
 use image::{ImageFormat, RgbImage};
 use serde::Deserialize;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Names the folder holding the helper (for packagers and tests). When set
 /// and not empty, it is the only place looked in.
@@ -268,11 +268,7 @@ impl SearchHelper {
     pub fn works_as(&self, id: &str, identity: Option<&str>) -> Result<SearchEngine, HelperFailure> {
         let mut session = SearchSession::new(self.clone());
         match session.checked(id, identity) {
-            Ok(loaded) => Ok(SearchEngine {
-                identity: loaded.identity,
-                dim: loaded.dim,
-                session: Mutex::new(session),
-            }),
+            Ok(loaded) => Ok(SearchEngine::of(loaded, session)),
             Err(e) => Err(session.failure(e)),
         }
     }
@@ -316,11 +312,7 @@ impl SearchHelper {
     pub fn unchecked_as(&self, id: &str, identity: Option<&str>) -> Result<SearchEngine, HelperFailure> {
         let mut session = SearchSession::new(self.clone());
         let loaded = session.load(id, identity).map_err(|e| session.failure(e))?;
-        Ok(SearchEngine {
-            identity: loaded.identity,
-            dim: loaded.dim,
-            session: Mutex::new(session),
-        })
+        Ok(SearchEngine::of(loaded, session))
     }
 }
 
@@ -414,6 +406,21 @@ impl Link {
         }
     }
 
+    /// Starts the helper, or connects to it.
+    fn start(&mut self) -> Result<(), String> {
+        match self {
+            Link::Local(process) => process.start(),
+            Link::Remote(remote) => remote.start(),
+        }
+    }
+
+    fn stopper(&self) -> Option<Stopper> {
+        match self {
+            Link::Local(process) => process.stopper(),
+            Link::Remote(remote) => remote.stopper(),
+        }
+    }
+
     /// Ends the helper's process, here or for this connection there.
     fn end(&mut self) {
         match self {
@@ -437,11 +444,30 @@ impl Link {
     }
 }
 
+/// The request a session is waiting on, for [`SearchEngine::cut`] from another thread.
+#[derive(Debug, Default)]
+struct InFlight {
+    /// What ends it, while one is in flight.
+    stopper: Option<Stopper>,
+    /// Whether the helper runs at the lowest priority.
+    low: bool,
+    /// It was ended by a cut.
+    cut: bool,
+    /// When a search last cut in, until a search takes the helper at normal priority.
+    search_waits: Option<Instant>,
+}
+
 /// A helper kept running between requests.
 #[derive(Debug)]
 pub struct SearchSession {
     helper: SearchHelper,
     process: Link,
+    in_flight: Arc<Mutex<InFlight>>,
+    /// The last request failed because a search cut it short.
+    cut: bool,
+    /// Searches are answered at normal priority, one having cut in, since this was set at the
+    /// lowest one: the last search then ([`SearchEngine::searches_hold`]).
+    searched: Option<Instant>,
     /// The pack asked for, the identity it was loaded under, and whether that identity was asked
     /// for (one kept from before): loaded again when the process is started again.
     pack: Option<(String, String, bool)>,
@@ -454,7 +480,13 @@ impl SearchSession {
     pub fn new(helper: SearchHelper) -> SearchSession {
         SearchSession {
             process: process_of(&helper),
+            in_flight: Arc::new(Mutex::new(InFlight {
+                low: helper.low_priority,
+                ..InFlight::default()
+            })),
             helper,
+            cut: false,
+            searched: None,
             pack: None,
             upgraded: false,
             threads: 1,
@@ -469,14 +501,42 @@ impl SearchSession {
             self.process.end();
             self.helper.low_priority = low;
             self.process = process_of(&self.helper);
+            lock(&self.in_flight).low = low;
         }
     }
 
     fn failure(&self, message: String) -> HelperFailure {
         HelperFailure {
-            trouble: self.process.trouble(),
+            trouble: if self.cut {
+                Some(Trouble::Cut)
+            } else {
+                self.process.trouble()
+            },
             message,
         }
+    }
+
+    /// Sends `request`, the helper started first, while [`SearchEngine::cut`] can end it. A request
+    /// cut short fails, the helper ended, even if its answer came just then.
+    fn send(&mut self, request: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.process.start()?;
+        {
+            let mut in_flight = lock(&self.in_flight);
+            in_flight.stopper = self.process.stopper();
+            in_flight.cut = false;
+        }
+        let answer = self.process.ask(request);
+        let cut = {
+            let mut in_flight = lock(&self.in_flight);
+            in_flight.stopper = None;
+            std::mem::take(&mut in_flight.cut)
+        };
+        if cut {
+            self.process.end();
+            self.cut = true;
+            return Err("fotela-search: ended for a search".into());
+        }
+        answer
     }
 
     /// Sends `request`. A connection to a remote helper kept from before that turns out closed
@@ -484,12 +544,13 @@ impl SearchSession {
     /// the pack and threads loaded on it first: each connection there is a helper process of its
     /// own.
     fn ask(&mut self, request: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.cut = false;
         let again = matches!(self.process, Link::Remote(_)) && self.process.is_running();
         let kept = again.then(|| request.clone());
-        match (self.process.ask(request), kept) {
-            (Err(_), Some(request)) if self.process.trouble().is_some() => {
+        match (self.send(request), kept) {
+            (Err(_), Some(request)) if !self.cut && self.process.trouble().is_some() => {
                 self.ready()?;
-                self.process.ask(request)
+                self.send(request)
             }
             (answered, _) => answered,
         }
@@ -532,7 +593,7 @@ impl SearchSession {
             self.load(&id, (remote || asked).then_some(identity.as_str()))?;
             if self.threads > 1 {
                 let threads = self.threads;
-                self.process.ask(line(serde_json::json!({ "threads": threads })))?;
+                self.send(line(serde_json::json!({ "threads": threads })))?;
             }
         }
         Ok(())
@@ -640,10 +701,25 @@ fn vector(answer: VectorAnswer, identity: &str, dim: usize) -> Result<Vec<f32>, 
 pub struct SearchEngine {
     identity: String,
     dim: usize,
+    /// The session's, reached without it.
+    in_flight: Arc<Mutex<InFlight>>,
     session: Mutex<SearchSession>,
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl SearchEngine {
+    fn of(loaded: LoadAnswer, session: SearchSession) -> SearchEngine {
+        SearchEngine {
+            identity: loaded.identity,
+            dim: loaded.dim,
+            in_flight: Arc::clone(&session.in_flight),
+            session: Mutex::new(session),
+        }
+    }
+
     /// The pack's identity: every vector it gives is of this space.
     pub fn identity(&self) -> &str {
         &self.identity
@@ -668,6 +744,15 @@ impl SearchEngine {
     /// The vector of a search text.
     pub fn text(&self, text: &str) -> Result<Vec<f32>, HelperFailure> {
         let mut session = self.session();
+        // A search cut in while this one waited for the session (it may be this one): searches
+        // are answered at normal priority from now on.
+        if lock(&self.in_flight).search_waits.take().is_some() && session.helper.low_priority {
+            session.reprioritise(false);
+            session.searched = Some(Instant::now());
+        }
+        if session.searched.is_some() {
+            session.searched = Some(Instant::now());
+        }
         let answer = session.text(text).map_err(|why| session.failure(why))?;
         vector(answer, &self.identity, self.dim).map_err(HelperFailure::of)
     }
@@ -679,9 +764,48 @@ impl SearchEngine {
 
     /// Runs the helper at the lowest CPU priority (`true`) or at the normal
     /// one, from the next request on: a change ends the helper, which the
-    /// next request starts again with the same pack and threads.
+    /// next request starts again with the same pack and threads. Searches
+    /// answered at normal priority after a cut are so no more.
     pub fn set_low_priority(&self, low: bool) {
-        self.session().reprioritise(low);
+        let mut session = self.session();
+        session.searched = None;
+        session.reprioritise(low);
+    }
+
+    /// For a search that waited too long, when the helper runs at the lowest priority: ends the
+    /// request in flight, if any, which fails with [`Trouble::Cut`], the helper ended; and the next
+    /// search text is asked at normal priority, as are those after it until a quiet time passes
+    /// with none ([`SearchEngine::searches_hold`]). Called from another thread than the one
+    /// waiting, without the session. Whether a request was ended.
+    pub fn cut(&self) -> bool {
+        let mut in_flight = lock(&self.in_flight);
+        if !in_flight.low {
+            return false;
+        }
+        in_flight.search_waits = Some(Instant::now());
+        let Some(stopper) = &in_flight.stopper else {
+            return false;
+        };
+        stopper.stop();
+        in_flight.cut = true;
+        true
+    }
+
+    /// While a search waits after a cut, or searches are answered at normal priority, how much of
+    /// `quiet` is left since: photos wait. Once it has passed with no search, the helper goes back
+    /// to the lowest priority.
+    pub fn searches_hold(&self, quiet: Duration) -> Option<Duration> {
+        let waits = lock(&self.in_flight).search_waits;
+        let mut session = self.session();
+        let since = waits.into_iter().chain(session.searched).max()?;
+        let left = quiet.checked_sub(since.elapsed()).filter(|d| !d.is_zero());
+        if left.is_none() {
+            lock(&self.in_flight).search_waits = None;
+            if session.searched.take().is_some() {
+                session.reprioritise(true);
+            }
+        }
+        left
     }
 
     /// Ends the helper while there is nothing to ask it, to give its memory
@@ -810,11 +934,13 @@ mod tests {
         let mut session = SearchSession::new(helper);
         session.load("eg2", None).unwrap();
         session.process.end();
-        let engine = SearchEngine {
-            identity: "eg2-00000000".into(),
-            dim: 2,
-            session: Mutex::new(session),
-        };
+        let engine = SearchEngine::of(
+            LoadAnswer {
+                identity: "eg2-00000000".into(),
+                dim: 2,
+            },
+            session,
+        );
         let picture = RgbImage::from_raw(2, 1, vec![1, 2, 3, 4, 5, 6]).unwrap();
         assert_eq!(engine.photo(&picture).unwrap(), vec![0.6, 0.8]);
     }

@@ -34,6 +34,9 @@ pub enum Trouble {
     Unreachable,
     /// It answered, but is not the paired helper (another certificate) or refused the token.
     NotPaired,
+    /// Not the connection's fault, nor the helper's: a search ended the request in flight, to be
+    /// answered at normal priority. The request is asked again later.
+    Cut,
 }
 
 /// A remote helper, as paired: where it is, its certificate's SHA-256 and its token.
@@ -236,6 +239,27 @@ impl RemoteSession {
     /// Why the last request failed, when it was the connection's fault.
     pub(crate) fn trouble(&self) -> Option<Trouble> {
         self.trouble
+    }
+
+    /// Connects when there is no connection.
+    pub(crate) fn start(&mut self) -> Result<(), String> {
+        if self.stream.is_none() {
+            self.trouble = None;
+            match self.connect() {
+                Ok(stream) => self.stream = Some(stream),
+                Err((trouble, why)) => {
+                    self.trouble = Some(trouble);
+                    return Err(format!("the search helper at {}: {why}", self.pairing.address));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What closes the connection from another thread.
+    pub(crate) fn stopper(&self) -> Option<crate::helper::Stopper> {
+        let tcp = self.stream.as_ref()?.get_ref().sock.try_clone().ok()?;
+        Some(crate::helper::Stopper::Connection(tcp))
     }
 
     /// Sends `request` and returns the answer line, connecting first when there is no connection.
