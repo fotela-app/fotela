@@ -70,6 +70,7 @@ while (my $line = <STDIN>) {{
     vector($photo{{"${{w}}x${{h}}"}} // onehot($w));
   }} elsif ($line =~ /"text":"((?:[^"\\]|\\.)*)"/) {{
     my $t = $1;
+    if ($t =~ /^fail/) {{ print '{{"error":"the tokenizer cannot read it"}}' . "\n"; next; }}
     vector($text{{$t}} // ($t =~ /^width (\d+)$/ ? onehot($1) : onehot(511)));
   }} else {{
     print '{{"error":"not understood"}}' . "\n";
@@ -309,7 +310,23 @@ fn the_speed_is_an_administrators_kept_in_the_settings_and_read_again_at_start()
     let admin = server.login("anna", "anna-password-1");
     let state = indexed(&server, &admin);
     assert_eq!(state["speed"], "full", "{state}");
+    // With nothing to index, a search keeps the helper for the next one, seconds later.
+    let starts = || {
+        std::fs::read_to_string(helper.path().join("started.log"))
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("serve"))
+            .count()
+    };
+    let before = starts();
     assert_eq!(search(&server, &admin, "three men").json()["searched"], 2);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(search(&server, &admin, "width 8").status, 200);
+    assert!(
+        starts() <= before + 1,
+        "{}",
+        std::fs::read_to_string(helper.path().join("started.log")).unwrap()
+    );
 }
 
 #[test]
@@ -336,4 +353,116 @@ fn without_a_helper_search_says_why_and_answers_503() {
         !text(&reply).contains(&*empty.path().to_string_lossy()),
         "no path is answered"
     );
+}
+
+/// The file under `dir` with these bytes.
+fn file_with(dir: &std::path::Path, bytes: &[u8]) -> Option<std::path::PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = file_with(&path, bytes) {
+                return Some(found);
+            }
+        } else if std::fs::read(&path).ok().as_deref() == Some(bytes) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[test]
+fn an_original_gone_from_the_disk_is_passed_over_and_the_others_are_searched() {
+    let cli = world();
+    let apollo = file_with(&cli.data().join("originals/family"), KNOWN[0].jpeg).unwrap();
+    std::fs::remove_file(apollo).unwrap();
+    let helper = stand_in();
+    let (server, captured) = Server::start_captured(&cli, &[], &[("FOTELA_SEARCH_DIR", helper.path().as_os_str())]);
+    let admin = server.setup("anna", "Anna", "anna-password-1");
+    let state = indexed(&server, &admin);
+    assert_eq!(state["progress"]["done"], 1, "{state}");
+    let page = search(&server, &admin, KNOWN[1].text).json();
+    assert_eq!(names(&page), [KNOWN[1].file], "{page}");
+    drop(server);
+    let said = String::from_utf8_lossy(&captured.finish()).into_owned();
+    assert!(!said.contains("search: off"), "{said}");
+    assert!(said.lines().filter(|l| l.starts_with("search:")).count() <= 2, "{said}");
+}
+
+#[test]
+fn a_speed_that_cannot_be_saved_is_refused_and_the_server_goes_on() {
+    let cli = world();
+    // A folder where the file should be: it cannot be replaced.
+    std::fs::create_dir_all(cli.data().join("db/models/settings.json/x")).unwrap();
+    let helper = stand_in();
+    let server = serve(&cli, helper.path());
+    let admin = server.setup("anna", "Anna", "anna-password-1");
+    let reply = server.post("/api/admin/search/indexing", r#"{"speed":"full"}"#, &with(&admin));
+    assert_eq!(reply.status, 500, "{}", text(&reply));
+    assert!(!text(&reply).contains("db/models"), "no path is answered: {}", text(&reply));
+    let state = get_ok(&server, "/api/v1/libraries/family/search/state", &admin);
+    assert_eq!(state["speed"], "low", "{state}");
+    // The writer did not stop.
+    let id = indexed(&server, &admin);
+    let first = search(&server, &admin, "three men").json()["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let op = json!({ "op_id": "01JDXS00000000000000000002", "op": "favorite.set", "args": { "assets": [first], "value": true } });
+    let done = server.post("/api/v1/libraries/family/ops", &op.to_string(), &with(&admin));
+    assert_eq!(done.status, 200, "{id}: {}", text(&done));
+}
+
+#[test]
+fn only_a_reader_of_the_library_may_search_it_and_the_text_is_never_logged() {
+    let cli = world();
+    let helper = stand_in();
+    let (server, captured) = Server::start_captured(&cli, &[], &[("FOTELA_SEARCH_DIR", helper.path().as_os_str())]);
+    let admin = server.setup("anna", "Anna", "anna-password-1");
+    let make = |login: &str| -> (String, String) {
+        let password = format!("{login}-password-1");
+        let body = json!({ "login": login, "name": login, "role": "member", "password": password });
+        let created = server.post("/api/v1/accounts", &body.to_string(), &with(&admin));
+        assert_eq!(created.status, 201, "{login}: {}", text(&created));
+        let id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
+        (server.login(login, &password), id)
+    };
+    let (shown, shown_id) = make("sam");
+    indexed(&server, &admin);
+    // An album of `family` shown to sam, who has no grant on the library.
+    let williams = search(&server, &admin, KNOWN[1].text).json()["items"][0]["id"].clone();
+    for (i, (name, args)) in [
+        ("album.create", json!({ "album_id": "crew", "title": "Crew" })),
+        ("album.add", json!({ "album_id": "crew", "assets": [williams] })),
+        ("album.share", json!({ "album_id": "crew", "shared": true })),
+        (
+            "album.grant",
+            json!({ "album_id": "crew", "account_id": shown_id, "level": "reader" }),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let op = json!({ "op_id": format!("01JDXS0000000000000000010{i}"), "op": name, "args": args });
+        let reply = server.post("/api/v1/libraries/family/ops", &op.to_string(), &with(&admin));
+        assert_eq!(reply.status, 200, "{name}: {}", text(&reply));
+    }
+    for path in [
+        "/api/v1/libraries/family/search?q=three%20men",
+        "/api/v1/libraries/family/search/state",
+    ] {
+        assert_eq!(server.request(path, &with(&shown)).status, 404, "{path}");
+        assert_eq!(server.request(path, &[]).status, 401, "{path}");
+    }
+    assert_eq!(server.request("/api/admin/search/model", &with(&shown)).status, 403);
+
+    let secret = "zebra quokka xylophone";
+    assert_eq!(search(&server, &admin, secret).status, 200);
+    let failed = search(&server, &admin, &format!("fail {secret}"));
+    assert_eq!(failed.status, 503, "{}", text(&failed));
+    assert!(!text(&failed).contains("zebra"), "{}", text(&failed));
+
+    drop(server);
+    let said = String::from_utf8_lossy(&captured.finish()).into_owned();
+    assert!(said.contains("a query failed"), "{said}");
+    assert!(!said.contains("zebra"), "the text is not logged: {said}");
 }

@@ -45,6 +45,9 @@ const REFRESH: Duration = Duration::from_secs(2);
 const FAILURES: u32 = 5;
 /// ...which it is asked to do this long after; and a pack not installed is looked for again.
 const RECHECK: Duration = Duration::from_secs(600);
+/// After this many photos in a row whose vector could not be stored, the worker reads everything
+/// again a minute later.
+const ERRORS: u32 = 3;
 /// The helper is ended after this long with nothing to do, to give its memory back.
 const REST: Duration = Duration::from_secs(600);
 /// Query vectors kept, by pack identity and text: the pages of one search rank against the same
@@ -216,6 +219,9 @@ pub(crate) struct SearchDesk {
     /// The time one photo takes at the speed now, rest included, as last measured.
     per_photo: RwLock<Option<Duration>>,
     queries: Mutex<VecDeque<KeptQuery>>,
+    /// When the helper was last asked something, by the worker or a search: it is ended after
+    /// [`REST`] of neither.
+    used: Mutex<Option<Instant>>,
     /// Set by [`SearchDesk::changed`]; the worker takes it.
     woken: Mutex<bool>,
     wake: Condvar,
@@ -241,6 +247,7 @@ impl SearchDesk {
             progress: RwLock::new(HashMap::new()),
             per_photo: RwLock::new(None),
             queries: Mutex::new(VecDeque::new()),
+            used: Mutex::new(None),
             woken: Mutex::new(false),
             wake: Condvar::new(),
         }
@@ -302,6 +309,18 @@ impl SearchDesk {
         std::mem::take(&mut *woken)
     }
 
+    fn use_helper(&self) {
+        *self.used.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+    }
+
+    /// Whether the helper has been asked nothing for [`REST`].
+    fn idle(&self) -> bool {
+        self.used
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none_or(|t| t.elapsed() >= REST)
+    }
+
     /// The vector of `text` under `engine`'s pack: kept from an earlier search, or asked of the
     /// helper (while the worker's photo, if any, finishes).
     fn query(&self, engine: &SearchEngine, text: &str) -> Result<Arc<Vec<f32>>, String> {
@@ -315,6 +334,7 @@ impl SearchDesk {
                 return Ok(vector);
             }
         }
+        self.use_helper();
         let vector = Arc::new(engine.text(text)?);
         let mut kept = self.queries.lock().unwrap_or_else(|p| p.into_inner());
         kept.push_front((identity.to_owned(), text.to_owned(), vector.clone()));
@@ -341,6 +361,8 @@ struct Library {
     vectors: LibraryVectors,
     /// Times the helper failed on the photo that is next.
     failed: u32,
+    /// Photos in a row whose vector could not be stored.
+    errors: u32,
     /// Its photos have been listed once.
     listed: bool,
 }
@@ -356,8 +378,6 @@ struct Worker {
     failures: u32,
     /// When search was turned off, to check again.
     off_since: Option<Instant>,
-    /// When the helper was last asked something by the worker.
-    worked: Option<Instant>,
     /// The speed the engine was last set to, and the engine it was set on.
     applied: Option<(Speed, usize)>,
 }
@@ -383,7 +403,7 @@ impl Worker {
         match self.step(app, &engine) {
             Ok(None) => {}
             Ok(Some(wait)) => {
-                if engine.awake() && self.worked.is_none_or(|t| t.elapsed() >= REST) {
+                if engine.awake() && desk.idle() {
                     engine.rest();
                 }
                 if desk.wait_wake(wait) {
@@ -443,6 +463,7 @@ impl Worker {
                     Library {
                         vectors,
                         failed: 0,
+                        errors: 0,
                         listed: false,
                     },
                 );
@@ -450,8 +471,7 @@ impl Worker {
         }
 
         let mut more = false;
-        let mut broken = Vec::new();
-        'libraries: for doc in libraries.iter() {
+        for doc in libraries.iter() {
             let lib = &doc.library_id;
             let library = self.libraries.get_mut(lib).expect("kept above");
             if refresh || !library.listed {
@@ -465,15 +485,22 @@ impl Worker {
                 }
                 app.requests.wait_quiet();
                 let began = Instant::now();
-                self.worked = Some(began);
+                desk.use_helper();
                 let embedded = match library.vectors.embed(viewer, reader, engine) {
-                    Ok(embedded) => embedded,
+                    Ok(embedded) => {
+                        library.errors = 0;
+                        embedded
+                    }
                     Err(e) => {
-                        // The table was removed or cannot be written: it is opened again next
-                        // round, and the others go on.
+                        // The photo is passed over; after a few in a row, the library's vectors
+                        // cannot be written: everything is read again a minute later.
+                        library.vectors.skip();
+                        library.errors += 1;
+                        if library.errors >= ERRORS {
+                            return Err(e);
+                        }
                         eprintln!("search: {e}");
-                        broken.push(lib.clone());
-                        continue 'libraries;
+                        continue;
                     }
                 };
                 match embedded {
@@ -519,10 +546,6 @@ impl Worker {
             let progress = progress_of(&library.vectors);
             more |= progress.left && speed != Speed::Paused;
             desk.publish(lib, Some(progress));
-        }
-        for lib in broken {
-            self.libraries.remove(&lib);
-            more = true;
         }
         if refresh {
             self.refreshed = Some(Instant::now());
@@ -782,18 +805,40 @@ pub(crate) async fn indexing(State(app): State<Arc<App>>, body: Bytes) -> Result
         .and_then(|s| s.as_str())
         .and_then(Speed::named)
         .ok_or_else(|| bad("\"speed\" is not paused, low, normal or full"))?;
-    let settings = app.search.settings().with_speed(speed);
-    let bytes = settings.bytes();
-    let folder = app.search.folder.clone();
     let writer = app.writer.clone();
-    let saved =
-        tokio::task::spawn_blocking(move || writer.run(move |_| folder.replace_settings(&bytes).map_err(Error::from))).await;
+    let on_writer = app.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        writer.run(move |_| {
+            // Made and written on the writer thread, one change after another, so that none is
+            // lost; answered whatever happens, so that the writer goes on.
+            let desk = &on_writer.search;
+            let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let settings = desk.settings().with_speed(speed);
+                desk.folder.replace_settings(&settings.bytes())?;
+                *desk.settings.write().unwrap_or_else(|p| p.into_inner()) = settings;
+                Ok::<_, fotela_core::search::StoreError>(())
+            }));
+            Ok(match saved {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(_) => Err("a panic".to_owned()),
+            })
+        })
+    })
+    .await;
     match saved {
-        Ok(Ok(())) => {}
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(why))) => {
+            eprintln!("search: settings.json could not be written: {why}");
+            return Err(Failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the setting could not be saved; the server's log says why".into(),
+            ));
+        }
+        // Only a writer that had stopped before.
         Ok(Err(e)) => return Err(crate::serve::fail_stop(&app, &e)),
         Err(_) => return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
     }
-    *app.search.settings.write().unwrap_or_else(|p| p.into_inner()) = settings;
     app.search.changed();
     Ok(no_store(admin_state(&app)))
 }

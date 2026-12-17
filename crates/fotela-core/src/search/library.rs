@@ -175,6 +175,10 @@ impl LibraryVectors {
             Err(e) if viewer.folder_is_gone(&blob.library_id, &e) => {
                 return Ok(Embedded::Unreadable("the library's folder is not there".into()));
             }
+            // Gone from the disk without being purged: `verify` says so; it has no picture.
+            Err(fotela_store::StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Embedded::Unreadable("the original is missing".into()));
+            }
             Err(e) => return Err(e.into()),
         };
         let stored = fotela_media::Stored {
