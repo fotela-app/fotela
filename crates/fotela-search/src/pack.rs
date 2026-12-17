@@ -17,6 +17,12 @@ use std::path::{Path, PathBuf};
 /// before is known to be stale.
 pub const PIPELINE: &str = "fotela-search pipeline 1";
 
+/// The pipelines before [`PIPELINE`] this helper still runs, newest first. After a new pipeline,
+/// the one before is kept for one release: `load` answers a pack's identity under it, so that
+/// fotela searches with the old vectors while it makes the new ones in the background. Each
+/// family's code runs every pipeline listed here (`Pack::pipeline`).
+pub const PREVIOUS: &[&str] = &[];
+
 /// Written last into an installed pack's folder: `{"files": "<hash>"}`, the
 /// hash of its files' names, SHA-256s and sizes ([`Known::files_hash`]). Not
 /// the identity: a new pipeline or new parameters for the same files change
@@ -178,6 +184,18 @@ impl Known {
         identity_of(self, PIPELINE)
     }
 
+    /// Its identities under the pipelines kept from before ([`PREVIOUS`]).
+    pub fn previous(&self) -> Vec<String> {
+        PREVIOUS.iter().map(|p| identity_of(self, p)).collect()
+    }
+
+    /// The pipeline that gives `identity`: [`PIPELINE`] or one kept from before.
+    pub fn pipeline_of(&self, identity: &str) -> Option<&'static str> {
+        std::iter::once(PIPELINE)
+            .chain(PREVIOUS.iter().copied())
+            .find(|p| identity_of(self, p) == identity)
+    }
+
     /// The bytes of every file.
     pub fn size(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
@@ -218,12 +236,29 @@ pub struct Pack {
     pub dir: PathBuf,
     pub known: &'static Known,
     pub identity: String,
+    /// [`PIPELINE`], or one kept from before when that identity was asked for.
+    pub pipeline: &'static str,
 }
 
 impl Pack {
-    /// `<models>/<id>/`, when it holds the pack `id` as this helper knows it.
-    pub fn open(models: &Path, id: &str) -> Result<Pack, String> {
-        Pack::open_known(models, Known::find(id)?)
+    /// `<models>/<id>/`, when it holds the pack `id` as this helper knows it, under `identity` (one of [`Known::identity`] and [`Known::previous`]).
+    pub fn open_as(models: &Path, id: &str, identity: &str) -> Result<Pack, String> {
+        let known = Known::find(id)?;
+        let pipeline = known.pipeline_of(identity).ok_or_else(|| {
+            format!(
+                "this helper cannot load {identity}: it runs {} under {}",
+                known.id,
+                std::iter::once(known.identity())
+                    .chain(known.previous())
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            )
+        })?;
+        Ok(Pack {
+            identity: identity.to_owned(),
+            pipeline,
+            ..Pack::open_known(models, known)?
+        })
     }
 
     /// `<models>/<id>/`, when its mark names `known`'s files and every file
@@ -251,7 +286,12 @@ impl Pack {
                 return Err(format!("{} is {size} bytes, not {}", path.display(), file.size));
             }
         }
-        Ok(Pack { dir, known, identity })
+        Ok(Pack {
+            dir,
+            known,
+            identity,
+            pipeline: PIPELINE,
+        })
     }
 
     /// The path of the pack's file `name`, which its entry must list.
@@ -419,6 +459,11 @@ mod tests {
             a
         );
         assert_ne!(identity_of(&SMALL, "fotela-search pipeline 2"), a);
+        assert_eq!(SMALL.pipeline_of(&a), Some(PIPELINE));
+        assert_eq!(SMALL.pipeline_of(&identity_of(&SMALL, "fotela-search pipeline 0")), None);
+        for (pipeline, identity) in PREVIOUS.iter().zip(SMALL.previous()) {
+            assert_eq!(SMALL.pipeline_of(&identity), Some(*pipeline));
+        }
     }
 
     #[test]

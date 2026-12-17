@@ -54,6 +54,15 @@ impl Viewer {
         Ok(removed)
     }
 
+    /// How many photos of `lib` have a vector under `space`: none when it has no table.
+    pub fn vector_count(&self, lib: &LibraryId, space: &VectorSpace) -> Result<u64> {
+        let stores = self.stores();
+        if !stores.vector_spaces(lib)?.iter().any(|i| i == space.identity()) {
+            return Ok(0);
+        }
+        Ok(stores.vectors(lib, space)?.len() as u64)
+    }
+
     /// Removes the vectors of the photos of `slug` under every model (they
     /// are made again), and says how many models' vectors were removed.
     pub fn clear_search(&self, slug: &str) -> Result<u32> {

@@ -13,9 +13,11 @@
 //!   on stdin until it ends, using the packs installed in `<dir>`. Each
 //!   request is one line of JSON, followed by `bytes` bytes when it says so;
 //!   each answer is one line of JSON:
-//!   - `{"hello": 1}`: the helper's version and the packs it knows, each
-//!     with its identity and whether it is installed;
-//!   - `{"load": "<id>"}`: loads that pack: `{"identity", "dim"}`;
+//!   - `{"hello": 1}`: the helper's version, its computer's memory and the
+//!     packs it knows, each with its identity, those of the pipelines kept
+//!     from before (`previous`) and whether it is installed;
+//!   - `{"load": "<id>"}`: loads that pack: `{"identity", "dim"}`; with
+//!     `"identity"`, under one of `previous`;
 //!   - `{"photo": [width, height], "bytes": width × height × 3}` and the
 //!     photo's pixels, upright, RGB, rows top to bottom:
 //!     `{"identity", "vector"}`, of unit length;
@@ -73,6 +75,8 @@ enum Command {
 struct Request {
     hello: Option<u32>,
     load: Option<String>,
+    /// With `load`: one of the pack's identities (a pipeline kept from before); else its own.
+    identity: Option<String>,
     photo: Option<[usize; 2]>,
     text: Option<String>,
     threads: Option<usize>,
@@ -222,7 +226,10 @@ fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &
         request.threads.is_some(),
         request.remove.is_some(),
     ];
-    if kinds.iter().filter(|k| **k).count() != 1 || (request.photo.is_none() && request.bytes != 0) {
+    if kinds.iter().filter(|k| **k).count() != 1
+        || (request.photo.is_none() && request.bytes != 0)
+        || (request.load.is_none() && request.identity.is_some())
+    {
         return Err("a request has one of hello, load, photo (with its bytes), text, threads or remove".into());
     }
     if let Some(id) = &request.remove {
@@ -244,6 +251,7 @@ fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &
                     "licence": k.licence,
                     "size": k.size(),
                     "identity": k.identity(),
+                    "previous": k.previous(),
                     "installed": k.installed(models),
                 })
             })
@@ -251,14 +259,22 @@ fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &
         return Ok(serde_json::json!({
             "helper": env!("CARGO_PKG_VERSION"),
             "pipeline": pack::PIPELINE,
+            "memory": memory(),
             "packs": packs,
         }));
     }
     if let Some(id) = &request.load {
-        if loaded.as_ref().is_none_or(|l| l.pack.known.id != id) {
+        let identity = match &request.identity {
+            Some(identity) => identity.clone(),
+            None => pack::Known::find(id)?.identity(),
+        };
+        if loaded
+            .as_ref()
+            .is_none_or(|l| l.pack.known.id != id || l.pack.identity != identity)
+        {
             // The one in use is let go first: two would not fit in memory.
             *loaded = None;
-            let pack = pack::Pack::open(models, id)?;
+            let pack = pack::Pack::open_as(models, id, &identity)?;
             let model = family::open(&pack)?;
             *loaded = Some(Loaded { pack, model });
         }
@@ -286,6 +302,18 @@ fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &
         l.model.embed_text(text)?
     };
     Ok(serde_json::json!({ "identity": l.pack.identity, "vector": vector }))
+}
+
+/// The memory of the computer this runs on, or of its container when that has less: fotela keeps
+/// two models from being in memory together below 8 GB.
+fn memory() -> u64 {
+    use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+    let system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
+    let total = system.total_memory();
+    match system.cgroup_limits() {
+        Some(limits) if limits.total_memory > 0 => total.min(limits.total_memory),
+        _ => total,
+    }
 }
 
 #[cfg(test)]
@@ -376,5 +404,35 @@ mod tests {
         let packs = answer(dir.path(), &mut loaded, &hello, &[]).unwrap();
         assert_eq!(packs["packs"][0]["id"], "eg2");
         assert_eq!(packs["packs"][0]["installed"], false);
+        assert_eq!(
+            packs["packs"][0]["previous"],
+            serde_json::json!(pack::Known::find("eg2").unwrap().previous())
+        );
+        assert!(packs["memory"].as_u64().is_some_and(|m| m > 0), "{packs}");
+    }
+
+    #[test]
+    fn a_pack_is_loaded_under_its_own_identity_or_one_kept_from_before_and_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut loaded = None;
+        let load = |identity: &str| Request {
+            load: Some("eg2".into()),
+            identity: Some(identity.into()),
+            ..Request::default()
+        };
+        let refused = answer(dir.path(), &mut loaded, &load("eg2-00000000"), &[]).unwrap_err();
+        assert!(refused.contains("cannot load eg2-00000000"), "{refused}");
+        // Its own identity is known; the pack is not installed here.
+        let own = pack::Known::find("eg2").unwrap().identity();
+        let refused = answer(dir.path(), &mut loaded, &load(&own), &[]).unwrap_err();
+        assert!(refused.contains("not installed"), "{refused}");
+        let alone = Request {
+            identity: Some(own),
+            ..Request::default()
+        };
+        assert!(
+            answer(dir.path(), &mut loaded, &alone, &[]).is_err(),
+            "an identity goes with load"
+        );
     }
 }

@@ -20,6 +20,10 @@ is written into it last, naming a hash of the files' names, SHA-256s and sizes,
 so a folder that was not fully installed, or holds other files, is not used. A
 new pipeline or new parameters for the same files keep it installed.
 
+After a new pipeline the one before is kept for one release (`pack::PREVIOUS`,
+matched with its code in `family.rs`), so that fotela searches under the old
+identity while it makes the new vectors.
+
 The identity is the pack's id and the first eight hex digits of BLAKE3 over the
 helper's pipeline name and the pack's entry (its family, length, files with
 their hashes and sizes, and the family's parameters; not its name, licence or
@@ -38,8 +42,9 @@ it says so; each answer is one line of JSON.
 
 | Request | Answer |
 | --- | --- |
-| `{"hello": 1}` | `{"helper": "<version>", "pipeline": "...", "packs": [{"id", "name", "family", "dim", "licence", "size", "identity", "installed"}]}` |
+| `{"hello": 1}` | `{"helper": "<version>", "pipeline": "...", "memory": <bytes>, "packs": [{"id", "name", "family", "dim", "licence", "size", "identity", "previous", "installed"}]}`: `memory` is the computer's (its container's limit when less); `previous`, the pack's identities under the pipelines kept from before |
 | `{"load": "eg2"}` | `{"identity": "eg2-6fdcc303", "dim": 512}`; the pack in use is let go first |
+| `{"load": "eg2", "identity": "…"}` | the same under one of `previous` (or its own identity); another is refused |
 | `{"remove": "eg2"}` | `{"removed": true}`, or `false` when it was not installed; the pack is let go first when it is in use. The folder is moved aside, then removed |
 | `{"photo": [w, h], "bytes": w*h*3}` then the pixels (upright RGB, rows top to bottom; each side 1 to 4096) | `{"identity": ..., "vector": [...]}`, of unit length |
 | `{"text": "..."}` (1 to 4096 bytes) | the same |

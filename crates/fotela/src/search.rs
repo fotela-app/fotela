@@ -39,8 +39,8 @@ use fotela_core::{Error, IndexReader};
 use fotela_protocol::LibraryId;
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 /// The pack chosen when the settings name none.
@@ -59,6 +59,10 @@ const RECHECK: Duration = Duration::from_secs(600);
 const ERRORS: u32 = 3;
 /// The helper is ended after this long with nothing to do, to give its memory back.
 const REST: Duration = Duration::from_secs(600);
+/// Below this much memory on the helper's computer, two models are never in memory together
+/// during a switch (the user, 2026-12-17: below 8 GB). A computer sold with 8 GB shows a little
+/// less; one that does not say counts as below.
+const SMALL_MEMORY: u64 = 15 * (1 << 30) / 2;
 /// Query vectors kept, by pack identity and text: the pages of one search rank against the same
 /// vector, bit for bit, and a search asked again costs nothing.
 const QUERIES: usize = 64;
@@ -109,6 +113,16 @@ impl Speed {
     }
 }
 
+/// `serving` in `settings.json`, while a switch runs: the pack and the identity search answers
+/// under, and whether an upgrade began the switch (`"why": "upgrade"`) rather than an
+/// administrator's choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Serving {
+    pack: String,
+    identity: String,
+    upgrade: bool,
+}
+
 /// `settings.json`, as read: the keys this build knows, and the whole object, so that a key a
 /// later build wrote is kept when the file is written again.
 #[derive(Debug, Clone, Default)]
@@ -116,8 +130,8 @@ struct Settings {
     /// `model`: the pack chosen.
     pack: Option<String>,
     speed: Speed,
-    /// `serving`, while a switch runs: the pack and the identity search answers under.
-    serving: Option<(String, String)>,
+    /// `serving`, while a switch runs.
+    serving: Option<Serving>,
     /// `helper`: a paired helper on another computer; none is the one here.
     helper: Option<Pairing>,
     object: serde_json::Map<String, serde_json::Value>,
@@ -140,9 +154,11 @@ impl Settings {
         };
         let text = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).map(str::to_owned);
         let serving = object.get("serving").and_then(|s| {
-            let pack = text(s.get("pack"))?;
-            let identity = text(s.get("identity"))?;
-            Some((pack, identity))
+            Some(Serving {
+                pack: text(s.get("pack"))?,
+                identity: text(s.get("identity"))?,
+                upgrade: text(s.get("why")).as_deref() == Some("upgrade"),
+            })
         });
         let helper = object.get("helper").and_then(|h| {
             let pairing = Pairing::from_parts(&text(h.get("address"))?, &text(h.get("token"))?, &text(h.get("fingerprint"))?);
@@ -173,7 +189,13 @@ impl Settings {
         }
         o.insert("speed".into(), s.speed.name().into());
         match &s.serving {
-            Some((pack, identity)) => o.insert("serving".into(), serde_json::json!({ "pack": pack, "identity": identity })),
+            Some(v) => {
+                let mut serving = serde_json::json!({ "pack": v.pack, "identity": v.identity });
+                if v.upgrade {
+                    serving["why"] = "upgrade".into();
+                }
+                o.insert("serving".into(), serving)
+            }
             None => o.remove("serving"),
         };
         // Only when it changed: a pairing this build cannot read is kept as it is.
@@ -200,7 +222,7 @@ impl Settings {
 struct Side {
     pack: String,
     engine: SearchEngine,
-    /// When its helper was last asked something: it is ended after [`REST`] of nothing.
+    /// When its helper was last asked something: it is ended after the desk's idle time ([`REST`]).
     used: Mutex<Option<Instant>>,
     /// The speed its helper was last set to.
     applied: Mutex<Option<Speed>>,
@@ -230,13 +252,13 @@ impl Side {
         *self.used.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
     }
 
-    /// Ends the helper when it has been asked nothing for [`REST`].
-    fn rest_if_idle(&self) {
+    /// Ends the helper when it has been asked nothing for `rest`.
+    fn rest_if_idle(&self, rest: Duration) {
         let idle = self
             .used
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .is_none_or(|t| t.elapsed() >= REST);
+            .is_none_or(|t| t.elapsed() >= rest);
         if idle && self.engine.awake() {
             self.engine.rest();
         }
@@ -353,8 +375,19 @@ struct Published {
 /// A query's vector, by the pack identity and the text it was made of.
 type KeptQuery = (String, String, Arc<Vec<f32>>);
 
-/// How an engine is made of a pack: checked ([`SearchHelper::works`]); unchecked in tests.
-type Make = fn(&SearchHelper, &str) -> Result<SearchEngine, HelperFailure>;
+/// How an engine is made of a pack, under one of its identities kept from before or its own (none):
+/// checked ([`SearchHelper::works_as`]); unchecked in tests.
+type Make = fn(&SearchHelper, &str, Option<&str>) -> Result<SearchEngine, HelperFailure>;
+
+/// Whether an engine's helper may run now: below 8 GB during a switch, only one at a time.
+enum Turn<'a> {
+    /// No such rule now.
+    Free,
+    /// The other is ended; it stays so while this is held.
+    Mine(#[allow(dead_code, reason = "held, not read: the other waits while it lives")] MutexGuard<'a, ()>),
+    /// The target waits: a search uses the serving helper.
+    Wait,
+}
 
 /// Search for every library, between the worker and the routes.
 pub(crate) struct SearchDesk {
@@ -366,6 +399,12 @@ pub(crate) struct SearchDesk {
     settings: RwLock<Settings>,
     /// The packs the helper knows, as it last said.
     packs: RwLock<Vec<PackInfo>>,
+    /// The helper's version and its computer's memory, as it last said.
+    about: RwLock<Option<(String, Option<u64>)>>,
+    /// Held while an engine's helper runs below 8 GB during a switch ([`Turn`]).
+    alone: Mutex<()>,
+    /// How long a helper asked nothing is kept, in milliseconds: [`REST`], shorter in tests.
+    rest_ms: AtomicU64,
     progress: RwLock<HashMap<LibraryId, Published>>,
     /// The time one photo takes at the speed now, rest included, as last measured.
     per_photo: RwLock<Option<Duration>>,
@@ -385,7 +424,7 @@ impl SearchDesk {
     pub(crate) fn new(folder: SearchFolder) -> SearchDesk {
         let settings = read_settings(&folder);
         let helper = helper_for(&folder, &settings);
-        SearchDesk::with(folder, helper, SearchHelper::works)
+        SearchDesk::with(folder, helper, SearchHelper::works_as)
     }
 
     /// `helper` instead of the one the settings name.
@@ -398,6 +437,9 @@ impl SearchDesk {
             engine: RwLock::new(Engine::Checking),
             settings: RwLock::new(settings),
             packs: RwLock::new(Vec::new()),
+            about: RwLock::new(None),
+            alone: Mutex::new(()),
+            rest_ms: AtomicU64::new(REST.as_millis() as u64),
             progress: RwLock::new(HashMap::new()),
             per_photo: RwLock::new(None),
             queries: Mutex::new(VecDeque::new()),
@@ -481,33 +523,90 @@ impl SearchDesk {
             }
         }
         side.use_now();
+        let turn = self.turn(side);
         let vector = Arc::new(side.engine.text(text)?);
+        drop(turn);
         let mut kept = self.queries.lock().unwrap_or_else(|p| p.into_inner());
         kept.push_front((identity.to_owned(), text.to_owned(), vector.clone()));
         kept.truncate(QUERIES);
         Ok(vector)
     }
 
-    /// The pack `id` as an engine, when the helper knows it, it is installed and it passes.
-    fn side(&self, helper: &SearchHelper, packs: &[PackInfo], id: &str) -> Result<Side, Off> {
+    /// The pack `id` as an engine under `identity` (one kept from before; its own when none or
+    /// the same), when the helper knows it, it is installed and it passes.
+    fn side(&self, helper: &SearchHelper, packs: &[PackInfo], id: &str, identity: Option<&str>) -> Result<Side, Off> {
         match packs.iter().find(|p| p.id == id) {
             None => Err(Off::Unknown),
             Some(p) if !p.installed => Err(Off::NotInstalled),
-            Some(_) => match (self.make)(helper, id) {
-                Ok(engine) => Ok(Side::new(id, engine)),
-                Err(failure) => {
-                    eprintln!("search: {id}: {failure}");
-                    Err(Off::of(&failure, Off::Check))
+            Some(p) => {
+                let identity = identity.filter(|i| *i != p.identity);
+                if identity.is_some_and(|i| !p.previous.iter().any(|kept| kept == i)) {
+                    return Err(Off::Unknown);
                 }
-            },
+                match (self.make)(helper, id, identity) {
+                    Ok(engine) => Ok(Side::new(id, engine)),
+                    Err(failure) => {
+                        eprintln!("search: {id}: {failure}");
+                        Err(Off::of(&failure, Off::Check))
+                    }
+                }
+            }
         }
     }
 
-    /// The packs, asked of the helper again.
+    /// The packs, asked of the helper again, with what it says of itself.
     fn packs_now(&self, helper: &SearchHelper) -> Result<Vec<PackInfo>, HelperFailure> {
-        let packs = helper.packs()?;
-        *self.packs.write().unwrap_or_else(|p| p.into_inner()) = packs.clone();
-        Ok(packs)
+        let hello = helper.hello()?;
+        *self.packs.write().unwrap_or_else(|p| p.into_inner()) = hello.packs.clone();
+        *self.about.write().unwrap_or_else(|p| p.into_inner()) = Some((hello.version, hello.memory));
+        Ok(hello.packs)
+    }
+
+    /// The pack chosen, and its identity now when the helper said.
+    fn wanted(&self) -> (String, Option<String>) {
+        let chosen = self.settings().pack().to_owned();
+        let packs = self.packs.read().unwrap_or_else(|p| p.into_inner());
+        let identity = packs.iter().find(|p| p.id == chosen).map(|p| p.identity.clone());
+        (chosen, identity)
+    }
+
+    fn rest(&self) -> Duration {
+        Duration::from_millis(self.rest_ms.load(Ordering::SeqCst))
+    }
+
+    /// Whether the helper's computer has less than 8 GB, or did not say.
+    fn small_memory(&self) -> bool {
+        let about = self.about.read().unwrap_or_else(|p| p.into_inner());
+        about
+            .as_ref()
+            .and_then(|(_, memory)| *memory)
+            .is_none_or(|m| m < SMALL_MEMORY)
+    }
+
+    /// Whether `side`'s helper may run now. Below 8 GB during a switch the other is ended first,
+    /// and the target waits while the serving helper is in use: a search ends the target's, and
+    /// the target goes on once the serving helper rested.
+    fn turn(&self, side: &Side) -> Turn<'_> {
+        if !self.small_memory() {
+            return Turn::Free;
+        }
+        // Also while a switch's engine is being made and checked (`Worker::plan`, `check`).
+        let alone = self.alone.lock().unwrap_or_else(|p| p.into_inner());
+        let Engine::Ready(engines) = self.engine() else {
+            return Turn::Mine(alone);
+        };
+        let Some(target) = &engines.target else {
+            return Turn::Mine(alone);
+        };
+        let is_target = side.identity() == target.identity();
+        let other = if is_target { &engines.serving } else { target };
+        if is_target && other.engine.awake() {
+            return Turn::Wait;
+        }
+        if other.engine.awake() {
+            other.engine.rest();
+        }
+        Turn::Mine(alone)
     }
 }
 
@@ -658,9 +757,9 @@ impl Worker {
         match self.step(app, &engines) {
             Ok(None) => {}
             Ok(Some(wait)) => {
-                engines.serving.rest_if_idle();
+                engines.serving.rest_if_idle(desk.rest());
                 if let Some(target) = &engines.target {
-                    target.rest_if_idle();
+                    target.rest_if_idle(desk.rest());
                 }
                 if desk.wait_wake(wait) {
                     self.refreshed = None;
@@ -716,7 +815,43 @@ impl Worker {
             Engine::Off(off) => Some(off),
             _ => None,
         };
-        let (engine, settle) = check(desk);
+        let vectors = |identity: &str, dim: usize| -> u64 {
+            let Ok(space) = u16::try_from(dim)
+                .map_err(|_| ())
+                .and_then(|d| VectorSpace::new(identity, d).map_err(|_| ()))
+            else {
+                return 0;
+            };
+            let libraries = app.libraries.now();
+            libraries
+                .iter()
+                .map(|doc| match app.viewer.vector_count(&doc.library_id, &space) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        eprintln!("search: {e}");
+                        0
+                    }
+                })
+                .sum()
+        };
+        if desk.small_memory()
+            && let Engine::Ready(engines) = desk.engine()
+        {
+            // Below 8 GB, the engines checked again are not in memory beside these.
+            engines.serving.engine.rest();
+            if let Some(target) = &engines.target {
+                target.engine.rest();
+            }
+        }
+        let (engine, record) = check(desk, &vectors);
+        if let Record::Begin(serving) = &record {
+            let serving = serving.clone();
+            eprintln!(
+                "search: an upgrade: {} answers searches until every photo has its vector under the model now",
+                serving.identity
+            );
+            let _ = save(app, move |s| s.serving = Some(serving));
+        }
         self.off_since = matches!(engine, Engine::Off(_)).then(Instant::now);
         let tries = self.tries;
         if let Engine::Off(off) = engine {
@@ -730,7 +865,7 @@ impl Worker {
         if off.is_some() {
             self.tries = if off == was { tries + 1 } else { 1 };
         }
-        if settle {
+        if matches!(record, Record::Settle) {
             // The pack search answered with is gone or is the chosen one: the switch is over.
             let _ = save(app, |s| s.serving = None);
         }
@@ -741,9 +876,12 @@ impl Worker {
     fn plan(&mut self, app: &Arc<App>, engines: &Engines) -> bool {
         let desk = &app.search;
         let settings = desk.settings();
-        let chosen = settings.pack().to_owned();
+        let wanted = desk.wanted();
+        let chosen = wanted.0.clone();
+        let is_wanted =
+            |side: &Side| side.pack == wanted.0 && wanted.1.as_deref().is_none_or(|identity| identity == side.identity());
         let serving = &engines.serving;
-        if chosen == serving.pack {
+        if is_wanted(serving) {
             if engines.target.is_none() && engines.held.is_none() {
                 if settings.serving.is_some() {
                     let _ = save(app, |s| s.serving = None);
@@ -765,7 +903,7 @@ impl Worker {
             self.engines_changed(app, Engine::Ready(Arc::new(back)));
             return true;
         }
-        if engines.target.as_ref().is_some_and(|t| t.pack == chosen) {
+        if engines.target.as_deref().is_some_and(is_wanted) {
             return false;
         }
         let tries = self.tries;
@@ -784,13 +922,28 @@ impl Worker {
             target.engine.rest();
         }
         let target = match desk.packs_now(&helper) {
-            Ok(packs) => desk.side(&helper, &packs, &chosen),
+            Ok(packs) => {
+                // Below 8 GB the target's check loads its model: the serving one is ended first.
+                let _alone = desk.small_memory().then(|| {
+                    let alone = desk.alone.lock().unwrap_or_else(|p| p.into_inner());
+                    serving.engine.rest();
+                    alone
+                });
+                desk.side(&helper, &packs, &chosen, None)
+            }
             Err(failure) => {
                 eprintln!("search: {failure}");
                 Err(Off::of(&failure, Off::Check))
             }
         };
-        let was = (serving.pack.clone(), serving.identity().to_owned());
+        let was = Serving {
+            pack: serving.pack.clone(),
+            identity: serving.identity().to_owned(),
+            upgrade: settings
+                .serving
+                .as_ref()
+                .is_some_and(|s| s.upgrade && s.identity == serving.identity()),
+        };
         if save(app, move |s| {
             // From the engine itself: a choice saved while search moved may name the pack before.
             s.serving = Some(was);
@@ -821,7 +974,10 @@ impl Worker {
             keep.push(target.identity().to_owned());
         }
         let packs = desk.packs.read().unwrap_or_else(|p| p.into_inner()).clone();
-        keep.extend(packs.iter().filter(|p| p.installed).map(|p| p.identity.clone()));
+        for p in packs.iter().filter(|p| p.installed) {
+            keep.push(p.identity.clone());
+            keep.extend(p.previous.iter().cloned());
+        }
         let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
         for doc in app.libraries.now().iter() {
             match app.viewer.keep_vectors(&doc.library_id, &keep) {
@@ -848,6 +1004,18 @@ impl Worker {
             self.refreshed = None;
         }
         let speed = desk.settings().speed;
+        // Below 8 GB during a switch: the target at the lowest speed, and only once the serving
+        // helper rested (a search uses it meanwhile).
+        let small = engines.target.is_some() && desk.small_memory();
+        let mut target_waits = small && engines.serving.engine.awake();
+        let speed_of = |side: &Side| {
+            let target = engines.target.as_ref().is_some_and(|t| t.identity() == side.identity());
+            if small && target && speed != Speed::Paused {
+                Speed::Low
+            } else {
+                speed
+            }
+        };
         if self.reader.is_none() {
             self.reader = Some(viewer.reader()?);
             self.refreshed = None;
@@ -898,18 +1066,27 @@ impl Worker {
                 if speed == Speed::Paused || desk.woken(false) {
                     break;
                 }
+                let waits = |side: &Side| target_waits && side.identity() != engines.serving.identity();
                 let next = sides.iter().find(|side| {
-                    self.libraries
-                        .get(&(lib.clone(), side.identity().to_owned()))
-                        .is_some_and(|l| l.vectors.has_next())
+                    !waits(side)
+                        && self
+                            .libraries
+                            .get(&(lib.clone(), side.identity().to_owned()))
+                            .is_some_and(|l| l.vectors.has_next())
                 });
                 let Some(side) = next else {
                     break;
                 };
                 let identity = side.identity().to_owned();
                 let library = self.libraries.get_mut(&(lib.clone(), identity.clone())).expect("kept above");
-                side.apply(speed);
+                let side_speed = speed_of(side);
                 app.requests.wait_quiet();
+                let turn = desk.turn(side);
+                if matches!(turn, Turn::Wait) {
+                    target_waits = true;
+                    continue;
+                }
+                side.apply(side_speed);
                 let began = Instant::now();
                 side.use_now();
                 let embedded = match library.vectors.embed(viewer, reader, &side.engine) {
@@ -968,22 +1145,23 @@ impl Worker {
                     }
                     Embedded::Nothing => break,
                 }
+                drop(turn);
                 self.publish(desk, lib, engines);
                 let took = began.elapsed();
-                let rested = speed == Speed::Low && !desk.wait_wake(took);
+                let rested = side_speed == Speed::Low && !desk.wait_wake(took);
                 let per_photo = if rested { 2 * took } else { took };
                 let mut measured = desk.per_photo.write().unwrap_or_else(|p| p.into_inner());
                 // An average over the last few photos or so.
                 *measured = Some(measured.map_or(per_photo, |m| (m * 7 + per_photo) / 8));
                 drop(measured);
-                if speed == Speed::Low && !rested {
+                if side_speed == Speed::Low && !rested {
                     // Woken during the rest: a setting changed.
                     self.refreshed = None;
                     break;
                 }
             }
             let published = self.publish(desk, lib, engines);
-            let left = published.serving.left || published.target.is_some_and(|t| t.left);
+            let left = published.serving.left || published.target.is_some_and(|t| t.left && !target_waits);
             more |= left && speed != Speed::Paused;
         }
         if refresh {
@@ -1100,23 +1278,41 @@ fn progress_of(vectors: &LibraryVectors) -> Progress {
     }
 }
 
-/// Checks the chosen pack, and the one a switch answers with; says what search uses, and whether
-/// the settings still name a switch that is over.
-fn check(desk: &SearchDesk) -> (Engine, bool) {
+/// What [`check`] found the settings should say of a switch.
+enum Record {
+    /// Nothing changes.
+    Keep,
+    /// The settings name a switch that is over.
+    Settle,
+    /// An upgrade begins a switch from this.
+    Begin(Serving),
+}
+
+/// Checks the chosen pack, and the one a switch answers with; says what search uses, and what the
+/// settings should say of a switch. `vectors` counts the photos with a vector under an identity
+/// (of that length) in every library.
+fn check(desk: &SearchDesk, vectors: &dyn Fn(&str, usize) -> u64) -> (Engine, Record) {
     let Some(helper) = desk.helper().filter(SearchHelper::is_present) else {
-        return (Engine::Off(Off::NoHelper), false);
+        return (Engine::Off(Off::NoHelper), Record::Keep);
     };
     let helper = &helper;
     let packs = match desk.packs_now(helper) {
         Ok(packs) => packs,
         Err(failure) => {
             eprintln!("search: {failure}");
-            return (Engine::Off(Off::of(&failure, Off::Check)), false);
+            return (Engine::Off(Off::of(&failure, Off::Check)), Record::Keep);
         }
     };
     let settings = desk.settings();
     let chosen = settings.pack();
-    let target = desk.side(helper, &packs, chosen);
+    // Below 8 GB, one model in memory at a time while the engines are checked: each is ended
+    // once it passed.
+    let small = desk.small_memory();
+    let _held = small.then(|| desk.alone.lock().unwrap_or_else(|p| p.into_inner()));
+    let target = desk.side(helper, &packs, chosen, None);
+    if let (true, Ok(side)) = (small, &target) {
+        side.engine.rest();
+    }
     let ready = |serving: Side, target: Option<Side>, held: Option<Off>| {
         Engine::Ready(Arc::new(Engines {
             serving: Arc::new(serving),
@@ -1124,33 +1320,65 @@ fn check(desk: &SearchDesk) -> (Engine, bool) {
             held,
         }))
     };
-    let Some((pack, identity)) = settings.serving.clone() else {
+    let alone = |target: Result<Side, Off>, record| match target {
+        Ok(side) => (ready(side, None, None), record),
+        Err(off) => (Engine::Off(off), Record::Keep),
+    };
+    let Some(serving) = settings.serving.clone() else {
+        let Some((pack, identity)) = upgrade_from(&packs, chosen, vectors) else {
+            return alone(target, Record::Keep);
+        };
+        let Ok(from) = desk.side(helper, &packs, &pack, Some(&identity)) else {
+            return alone(target, Record::Keep);
+        };
+        let begin = Record::Begin(Serving {
+            pack,
+            identity,
+            upgrade: true,
+        });
         return match target {
-            Ok(side) => (ready(side, None, None), false),
-            Err(off) => (Engine::Off(off), false),
+            Ok(side) => (ready(from, Some(side), None), begin),
+            Err(off) => (ready(from, None, Some(off)), begin),
         };
     };
-    if pack == chosen {
+    let now = packs.iter().find(|p| p.id == chosen).map(|p| p.identity.as_str());
+    if serving.pack == chosen && now.is_none_or(|identity| identity == serving.identity) {
         // Switched back before the move was written down.
-        return match target {
-            Ok(side) => (ready(side, None, None), true),
-            Err(off) => (Engine::Off(off), false),
-        };
+        return alone(target, Record::Settle);
     }
-    let serving = desk.side(helper, &packs, &pack).and_then(|side| {
-        if side.identity() == identity {
-            Ok(side)
-        } else {
-            Err(Off::Check)
-        }
-    });
-    match (serving, target) {
-        (Ok(serving), Ok(target)) => (ready(serving, Some(target), None), false),
-        (Ok(serving), Err(off)) => (ready(serving, None, Some(off)), false),
+    let from = desk.side(helper, &packs, &serving.pack, Some(&serving.identity));
+    match (from, target) {
+        (Ok(from), Ok(target)) => (ready(from, Some(target), None), Record::Keep),
+        (Ok(from), Err(off)) => (ready(from, None, Some(off)), Record::Keep),
         // What search answered with is gone: the chosen pack answers, with what it has.
-        (Err(_), Ok(target)) => (ready(target, None, None), true),
-        (Err(_), Err(off)) => (Engine::Off(off), false),
+        (Err(_), Ok(target)) => (ready(target, None, None), Record::Settle),
+        (Err(_), Err(off)) => (Engine::Off(off), Record::Keep),
     }
+}
+
+/// What an upgrade switches from, as (pack, identity): when the chosen pack's identity now has no
+/// vector in any library (a new pipeline, or a new pack chosen by default), the identity the
+/// helper still loads (an installed pack's, or one of a pipeline kept from before) with the most,
+/// the chosen pack's first among equals. None on a new library or a first start: nothing has a
+/// vector.
+fn upgrade_from(packs: &[PackInfo], chosen: &str, vectors: &dyn Fn(&str, usize) -> u64) -> Option<(String, String)> {
+    let now = packs.iter().find(|p| p.id == chosen);
+    if now.is_some_and(|p| vectors(&p.identity, p.dim) > 0) {
+        return None;
+    }
+    let mut best: Option<((u64, bool), String, String)> = None;
+    for p in packs.iter().filter(|p| p.installed) {
+        for identity in std::iter::once(&p.identity).chain(&p.previous) {
+            if now.is_some_and(|n| n.identity == *identity) {
+                continue;
+            }
+            let rank = (vectors(identity, p.dim), p.id == chosen);
+            if rank.0 > 0 && best.as_ref().is_none_or(|(b, _, _)| rank > *b) {
+                best = Some((rank, p.id.clone(), identity.clone()));
+            }
+        }
+    }
+    best.map(|(_, pack, identity)| (pack, identity))
 }
 
 // --- The routes.
@@ -1217,12 +1445,18 @@ fn switching(app: &App) -> Option<serde_json::Value> {
     let Engine::Ready(engines) = desk.engine() else {
         return None;
     };
+    let settings = desk.settings();
+    let why = if settings.serving.as_ref().is_some_and(|s| s.upgrade) {
+        "upgrade"
+    } else {
+        "chosen"
+    };
     if let Some(target) = &engines.target {
-        return Some(serde_json::json!({ "model": target.pack, "identity": target.identity() }));
+        return Some(serde_json::json!({ "model": target.pack, "identity": target.identity(), "why": why }));
     }
     engines
         .held
-        .map(|off| serde_json::json!({ "model": desk.settings().pack(), "held": off.reason() }))
+        .map(|off| serde_json::json!({ "model": settings.pack(), "held": off.reason(), "why": why }))
 }
 
 fn progress_json(p: Progress) -> serde_json::Value {
@@ -1414,6 +1648,11 @@ fn admin_state(app: &App) -> serde_json::Value {
         Some(pairing) => serde_json::json!({ "where": "remote", "address": pairing.address() }),
         None => serde_json::json!({ "where": "this" }),
     };
+    // A helper of another version than fotela's: a remote one not yet upgraded.
+    if let Some((version, _)) = desk.about.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        body["helper"]["version"] = version.as_str().into();
+        body["helper"]["outdated"] = (version != env!("CARGO_PKG_VERSION")).into();
+    }
     body
 }
 
@@ -1423,7 +1662,7 @@ fn in_use(app: &App) -> Vec<String> {
     let desk = &app.search;
     let settings = desk.settings();
     let mut packs = vec![settings.pack().to_owned()];
-    packs.extend(settings.serving.map(|(pack, _)| pack));
+    packs.extend(settings.serving.map(|s| s.pack));
     if let Engine::Ready(engines) = desk.engine() {
         packs.push(engines.serving.pack.clone());
         packs.extend(engines.target.as_ref().map(|t| t.pack.clone()));
@@ -1480,7 +1719,11 @@ pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<R
     }
     if app.search.settings().pack() != id {
         let serving = match app.search.engine() {
-            Engine::Ready(engines) => Some((engines.serving.pack.clone(), engines.serving.identity().to_owned())),
+            Engine::Ready(engines) => Some(Serving {
+                pack: engines.serving.pack.clone(),
+                identity: engines.serving.identity().to_owned(),
+                upgrade: false,
+            }),
             _ => None,
         };
         let chosen = id.clone();
@@ -1488,7 +1731,7 @@ pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<R
             s.pack = Some(chosen.clone());
             match serving {
                 // Back to what search answers with: the worker gives the switch up.
-                Some((pack, _)) if pack == chosen => {}
+                Some(was) if was.pack == chosen => {}
                 Some(was) if s.serving.is_none() => s.serving = Some(was),
                 _ => {}
             }
@@ -1664,7 +1907,7 @@ mod tests {
 /// `settings.json`, read again at start by [`check`]).
 #[cfg(all(test, unix))]
 mod switching {
-    use super::{Engine, SearchDesk, SearchFolder, SearchHelper, check};
+    use super::{Engine, Ordering, Record, SearchDesk, SearchFolder, SearchHelper, check};
     use crate::serve::tests::Library;
     use fotela_protocol::accounts::Role;
     use serde_json::Value;
@@ -1684,21 +1927,43 @@ my $dir = dirname($0);
 binmode STDIN;
 binmode STDOUT;
 $| = 1;
-my %identity = ('eg2' => 'eg2-1', 'b' => 'b-1');
+# Upgraded: eg2's pipeline is new (eg2-2), and the one before (eg2-1) is kept.
+sub ident { my $id = shift; return $id eq 'eg2' ? (-e "$dir/upgraded" ? 'eg2-2' : 'eg2-1') : "$id-1"; }
+sub previous { my $id = shift; return ($id eq 'eg2' && -e "$dir/upgraded") ? '["eg2-1"]' : '[]'; }
 my %axis = ('eg2' => 0, 'b' => 1);
-my $loaded;
+my ($loaded, $as);
 sub vec_of { my @v = (0) x 8; $v[$axis{$_[0]}] = 1; return '[' . join(',', @v) . ']'; }
 sub pack_json {
   my $id = shift;
   my $installed = -e "$dir/installed-$id" ? 'true' : 'false';
-  return qq({"id":"$id","name":"$id","family":"$id","dim":8,"licence":"Apache-2.0","size":1,"identity":"$identity{$id}","installed":$installed});
+  my ($i, $p) = (ident($id), previous($id));
+  return qq({"id":"$id","name":"$id","family":"$id","dim":8,"licence":"Apache-2.0","size":1,"identity":"$i","previous":$p,"installed":$installed});
+}
+# Each process with a pack loaded is listed in alive/; one that finds another, of another pack,
+# still running writes it down: two models in memory together.
+mkdir "$dir/alive";
+sub together {
+  opendir(my $d, "$dir/alive") or return;
+  for my $pid (grep { /^\d+$/ } readdir $d) {
+    next if $pid == $$ || !kill(0, $pid);
+    open(my $f, '<', "$dir/alive/$pid") or next; my $other = <$f>; close $f;
+    if ($other ne $as) { open(my $l, '>>', "$dir/together.log") or die; print $l "$as $other\n"; close $l; }
+  }
 }
 while (my $line = <STDIN>) {
   if ($line =~ /"hello"/) {
-    print '{"helper":"0","pipeline":"p","packs":[' . pack_json('eg2') . ',' . pack_json('b') . "]}\n";
+    my $memory = -e "$dir/small-memory" ? 4294967296 : 17179869184;
+    print '{"helper":"0","pipeline":"p","memory":' . $memory . ',"packs":[' . pack_json('eg2') . ',' . pack_json('b') . "]}\n";
   } elsif ($line =~ /"load":"(\w+)"/) {
     $loaded = $1;
-    print qq({"identity":"$identity{$loaded}","dim":8}\n);
+    my ($asked) = $line =~ /"identity":"([\w-]+)"/;
+    if (defined $asked && $asked ne ident($loaded) && index(previous($loaded), qq("$asked")) < 0) {
+      print qq({"error":"cannot load $asked"}\n); next;
+    }
+    $as = $asked // ident($loaded);
+    open(my $f, '>', "$dir/alive/$$") or die; print $f $as; close $f;
+    together();
+    print qq({"identity":"$as","dim":8}\n);
   } elsif ($line =~ /"remove":"(\w+)"/) {
     my $id = $1;
     open(my $f, '>>', "$dir/removed.log") or die; print $f "$id\n"; close $f;
@@ -1711,9 +1976,12 @@ while (my $line = <STDIN>) {
     my ($got, $buf) = (0, '');
     while ($got < $n) { my $r = read(STDIN, $buf, $n - $got); die "short" unless $r; $got += $r; }
     if (-e "$dir/fail-$loaded") { print qq({"error":"it cannot"}\n); next; }
-    print qq({"identity":"$identity{$loaded}","vector":) . vec_of($loaded) . "}\n";
+    select(undef, undef, undef, 0.3) if -e "$dir/slow-$loaded";
+    together();
+    print qq({"identity":"$as","vector":) . vec_of($loaded) . "}\n";
   } elsif ($line =~ /"text"/) {
-    print qq({"identity":"$identity{$loaded}","vector":) . vec_of($loaded) . "}\n";
+    together();
+    print qq({"identity":"$as","vector":) . vec_of($loaded) . "}\n";
   } else {
     print qq({"error":"not understood"}\n);
   }
@@ -2030,7 +2298,21 @@ while (my $line = <STDIN>) {
     /// What `check` finds at start, `settings.json` saying `settings`: the identity searches are
     /// answered with, the one switched to, and whether the settings are settled.
     fn at_start(settings: &str, installed: &[&str]) -> (Option<String>, Option<String>, bool) {
+        let (serving, target, record) = at_start_with(settings, installed, false, &|_, _| 0);
+        (serving, target, matches!(record, Record::Settle))
+    }
+
+    /// The same, with `vectors` photos counted under each identity.
+    fn at_start_with(
+        settings: &str,
+        installed: &[&str],
+        upgraded: bool,
+        vectors: &dyn Fn(&str, usize) -> u64,
+    ) -> (Option<String>, Option<String>, Record) {
         let (helper, program) = stand_in();
+        if upgraded {
+            std::fs::write(helper.path().join("upgraded"), "").unwrap();
+        }
         for id in ["eg2", "b"] {
             if !installed.contains(&id) {
                 std::fs::remove_file(helper.path().join(format!("installed-{id}"))).unwrap();
@@ -2041,8 +2323,8 @@ while (my $line = <STDIN>) {
         folder.replace_settings(settings.as_bytes()).unwrap();
         let models = folder.for_helper().to_path_buf();
         let stand_in = SearchHelper::stand_in(&program, &[], &models);
-        let desk = SearchDesk::with(folder, Some(stand_in), SearchHelper::unchecked);
-        let (engine, settle) = check(&desk);
+        let desk = SearchDesk::with(folder, Some(stand_in), SearchHelper::unchecked_as);
+        let (engine, settle) = check(&desk, vectors);
         match engine {
             Engine::Ready(e) => (
                 Some(e.serving.identity().to_owned()),
@@ -2055,6 +2337,93 @@ while (my $line = <STDIN>) {
             Engine::Off(off) => (Some(format!("off {off:?}")), None, settle),
             Engine::Checking => unreachable!(),
         }
+    }
+
+    #[test]
+    fn an_upgrade_is_noticed_at_start_from_the_vectors_and_goes_on_after_a_crash() {
+        let s = |x: &str| Some(x.to_owned());
+        let had = |of: &'static str| move |identity: &str, _: usize| if identity == of { 5 } else { 0 };
+        let begun = |record: Record| match record {
+            Record::Begin(serving) => Some((serving.pack, serving.identity, serving.upgrade)),
+            _ => None,
+        };
+        // A new pipeline: the old one answers, the new one is made.
+        let (serving, target, record) = at_start_with("{}", &["eg2", "b"], true, &had("eg2-1"));
+        assert_eq!((serving, target), (s("eg2-1"), s("eg2-2")));
+        assert_eq!(begun(record), Some(("eg2".into(), "eg2-1".into(), true)));
+        // Not upgraded, or a first start: nothing to switch from.
+        let (serving, target, record) = at_start_with("{}", &["eg2", "b"], false, &had("eg2-1"));
+        assert_eq!((serving, target, begun(record)), (s("eg2-1"), None, None));
+        let (serving, target, record) = at_start_with("{}", &["eg2", "b"], true, &|_, _| 0);
+        assert_eq!((serving, target, begun(record)), (s("eg2-2"), None, None));
+        // Some vectors under the new one already: no upgrade (it was one that finished).
+        let both = |identity: &str, _: usize| if identity.starts_with("eg2") { 5 } else { 0 };
+        let (serving, target, record) = at_start_with("{}", &["eg2", "b"], true, &both);
+        assert_eq!((serving, target, begun(record)), (s("eg2-2"), None, None));
+        // A new pack by default that is not installed: the old one answers, the switch held.
+        let (serving, target, record) = at_start_with(r#"{"model":"b"}"#, &["eg2"], false, &had("eg2-1"));
+        assert_eq!((serving, target), (s("eg2-1"), s("held NotInstalled")));
+        assert_eq!(begun(record), Some(("eg2".into(), "eg2-1".into(), true)));
+        // A crash during the upgrade: the settings name it, and it goes on.
+        let recorded = r#"{"serving":{"pack":"eg2","identity":"eg2-1","why":"upgrade"}}"#;
+        let (serving, target, record) = at_start_with(recorded, &["eg2", "b"], true, &both);
+        assert_eq!((serving, target), (s("eg2-1"), s("eg2-2")));
+        assert!(matches!(record, Record::Keep));
+    }
+
+    #[test]
+    fn an_upgrade_answers_under_the_old_pipeline_until_every_photo_has_the_new_ones_then_moves() {
+        let w = World::new();
+        w.more_photos(2);
+        w.serving_all("eg2-1", 3);
+        w.speed("paused");
+        std::fs::write(w.helper.path().join("upgraded"), "").unwrap();
+        w.lib.app.search.recheck.store(true, Ordering::SeqCst);
+        w.lib.app.search.changed();
+        let model = w.until("the upgrade begun", |m| m["switch"]["identity"] == "eg2-2");
+        assert_eq!(model["switch"]["why"], "upgrade", "{model}");
+        assert_eq!(model["identity"], "eg2-1", "searches answered as before: {model}");
+        assert_eq!(
+            w.settings()["serving"],
+            serde_json::json!({ "pack": "eg2", "identity": "eg2-1", "why": "upgrade" })
+        );
+        let (status, found) = w.search("");
+        assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(3)), "{found}");
+        w.speed("low");
+        w.serving_all("eg2-2", 3);
+        assert!(w.settings().get("serving").is_none());
+        assert!(w.model().get("switch").is_none());
+        // The pipeline before is still the helper's: its vectors stay until it is not.
+        assert!(w.vectors("eg2-1") && w.vectors("eg2-2"));
+    }
+
+    #[test]
+    fn below_8_gb_the_two_models_are_never_in_memory_together_and_a_search_is_answered_by_the_old() {
+        let w = World::new();
+        w.more_photos(3);
+        w.serving_all("eg2-1", 4);
+        let desk = &w.lib.app.search;
+        desk.rest_ms.store(300, Ordering::SeqCst);
+        std::fs::write(w.helper.path().join("small-memory"), "").unwrap();
+        w.speed("paused");
+        let (status, body) = w.choose("b");
+        assert_eq!(status, 200, "{body}");
+        w.until("the switch begun", |m| m["switch"]["model"] == "b");
+        std::fs::write(w.helper.path().join("slow-b"), "").unwrap();
+        w.speed("normal");
+        // A search while the new model indexes ends its helper and is answered by the old; the new
+        // one goes on once the old one rested.
+        for done in 1..=2 {
+            let model = w.until("the new model indexing", |m| {
+                m["switch"]["progress"]["done"].as_u64() >= Some(done)
+            });
+            assert_eq!(model["identity"], "eg2-1", "{model}");
+            let (status, found) = w.get(&format!("/api/v1/libraries/family/search?q=search+{done}"));
+            assert_eq!(status, 200, "{found}");
+        }
+        w.serving_all("b-1", 4);
+        let together = std::fs::read_to_string(w.helper.path().join("together.log")).unwrap_or_default();
+        assert_eq!(together, "", "two models were in memory together");
     }
 
     #[test]
@@ -2202,7 +2571,7 @@ while (my $line = <STDIN>) {
                             serde_json::json!({ "id": id, "name": id, "family": id, "dim": 8, "licence": "Apache-2.0",
                                 "size": 1, "identity": identity(id), "installed": true })
                         };
-                        serde_json::json!({ "helper": "0", "pipeline": "p", "packs": [pack("eg2"), pack("b")] }).to_string()
+                        serde_json::json!({ "helper": "0", "pipeline": "p", "memory": 17_179_869_184_u64, "packs": [pack("eg2"), pack("b")] }).to_string()
                     }
                     "load" => {
                         loaded = request["load"].as_str().unwrap_or_default().to_owned();
@@ -2322,8 +2691,8 @@ while (my $line = <STDIN>) {
         let (status, answer) = w.pair(good(serde_json::json!({})));
         assert_eq!(status, 200, "{answer}");
         assert_eq!(
-            answer["helper"],
-            serde_json::json!({ "where": "remote", "address": remote.address })
+            (&answer["helper"]["where"], &answer["helper"]["address"]),
+            (&Value::from("remote"), &Value::from(remote.address.as_str()))
         );
         assert!(!answer.to_string().contains(&remote.token), "never the token: {answer}");
         assert_eq!(w.settings()["helper"]["address"], remote.address.as_str());
@@ -2348,7 +2717,7 @@ while (my $line = <STDIN>) {
         // And back to the one here.
         let (status, answer) = w.pair(serde_json::json!({ "password": "correct horse", "where": "this" }));
         assert_eq!(status, 200, "{answer}");
-        assert_eq!(answer["helper"], serde_json::json!({ "where": "this" }));
+        assert_eq!(answer["helper"]["where"], "this");
         assert!(w.settings().get("helper").is_none());
         w.serving_all("eg2-1", 2);
     }

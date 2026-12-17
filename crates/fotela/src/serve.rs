@@ -2460,7 +2460,11 @@ pub(crate) mod tests {
                     Some(program) => {
                         let models = search_folder.for_helper().to_path_buf();
                         let helper = fotela_core::search::SearchHelper::stand_in(program, &[], &models);
-                        crate::search::SearchDesk::with(search_folder, Some(helper), fotela_core::search::SearchHelper::unchecked)
+                        crate::search::SearchDesk::with(
+                            search_folder,
+                            Some(helper),
+                            fotela_core::search::SearchHelper::unchecked_as,
+                        )
                     }
                 },
                 folder_dialog: Default::default(),

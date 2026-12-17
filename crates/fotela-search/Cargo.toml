@@ -27,6 +27,8 @@ rustls.workspace = true
 rcgen.workspace = true
 subtle.workspace = true
 getrandom.workspace = true
+# The memory of the computer it runs on (or its container's limit), said in `hello`.
+sysinfo.workspace = true
 # The version EmbeddingGemma 2's pack was checked against (2026-12-17): every
 # query vector equal to PyTorch's, photos at a median cosine of 0.99998.
 tract-onnx = "=0.23.11"

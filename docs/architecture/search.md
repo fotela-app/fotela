@@ -111,6 +111,13 @@ photo has a vector under the new one:
   way to the chosen one;
 - the worker holds two engines, each its own helper process, and gives a new photo its vector
   under the serving model first, then the chosen one (so two models are in memory meanwhile);
+- below 8 GB on the helper's computer (as its `hello` says; one that does not say counts as
+  below), the two are never in memory together: a desk lock (`Turn`) lets one engine's helper run
+  at a time and ends the other first; a search ends the new model's helper and is answered by the
+  old one; the new one is taken at the lowest speed only once the old one's helper rested (its idle
+  time, ten minutes); a new photo gets its vector from the one in memory. The new model's check,
+  when the switch begins, ends the old one's helper first. The switch is slower there, never
+  heavier;
 - the switch is done when, after a fresh look at the index, every library has every photo it can
   have under the chosen model, the photos the helper failed on having been tried once more; one
   write of `settings.json` drops `serving`, and searches move;
@@ -124,11 +131,32 @@ photo has a vector under the new one:
   one switched to); the helper removes its folder (`{"remove": id}`), and the worker then removes
   the vectors of identities no engine and no installed pack has.
 
+### Upgrades
+
+An upgrade of fotela never makes search answer less or differently while it settles
+(decision 8a of the OpenSpec change). It is noticed from the vectors, nothing being recorded for it:
+when search starts with no switch in `settings.json` and the chosen pack's identity now has no
+vector in any library while another identity the helper still loads has some, an upgrade switch
+begins from the one with the most (the chosen pack's first among equals): `serving` is written with
+`"why": "upgrade"`, and it goes on as any switch.
+
+- **A new pipeline** (the helper's `PIPELINE` changed): the helper keeps the one before for one
+  release (`pack::PREVIOUS`), lists its identities in `hello` (`previous`) and loads one with
+  `{"load": id, "identity": …}`. Search answers under the old identity, with the old pipeline's
+  query vectors, while the new vectors are made; the same files, so nothing is downloaded. The
+  vectors of a pipeline kept from before stay until the helper no longer lists it.
+- **A new pack by default** that is not installed: the switch is held as target trouble holds one,
+  and search answers with the old pack; the download (to come) installs it.
+- **A remote helper not upgraded** keeps answering under its own identity; the admin answer's
+  `helper.outdated` says its version is not fotela's.
+- `fotela-media`'s real-pack test checks every pipeline the helper keeps against its known
+  vectors, so a kept one cannot break unnoticed.
+
 | Route | Needs | Answer |
 | --- | --- | --- |
 | `GET /api/v1/libraries/{slug}/search?q=…` | reader | a page of photos, the nearest first ([app contract](../reference/app-contract.md)) |
 | `GET /api/v1/libraries/{slug}/search/state` | reader | whether search can be used, the speed, the library's progress |
-| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library, the speeds |
+| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library and `why` (`chosen` or `upgrade`), the speeds, `helper` (where it runs, its `version`, `outdated`) |
 | `POST /api/admin/search/indexing` `{"speed"}` | administrator | the same, after the speed is saved |
 | `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; 400 for a pack the helper does not know or has not installed |
 | `POST /api/admin/search/packs/remove` `{"model"}` | administrator | the same, after the pack is deleted; 409 for a pack in use, 400 for one not installed |

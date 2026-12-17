@@ -11,10 +11,12 @@ pub trait Family {
     fn embed_text(&mut self, text: &str) -> Result<Vec<f32>, String>;
 }
 
-/// The code of the pack's family, with its files loaded.
+/// The code of the pack's family, with its files loaded, under the pack's pipeline. A pipeline
+/// kept from before (`pack::PREVIOUS`) is matched here with the code that runs it.
 pub fn open(pack: &Pack) -> Result<Box<dyn Family>, String> {
-    match pack.known.family {
-        "eg2" => Ok(Box::new(crate::eg2::Eg2::open(pack)?)),
-        other => Err(format!("this helper does not run models of the family {other:?}")),
+    match (pack.known.family, pack.pipeline) {
+        ("eg2", crate::pack::PIPELINE) => Ok(Box::new(crate::eg2::Eg2::open(pack)?)),
+        ("eg2", other) => Err(format!("this helper has no code for {other} in the family eg2")),
+        (other, _) => Err(format!("this helper does not run models of the family {other:?}")),
     }
 }

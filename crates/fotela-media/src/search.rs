@@ -88,12 +88,24 @@ pub struct PackInfo {
     /// The bytes of all its files.
     pub size: u64,
     pub identity: String,
+    /// Its identities under the pipelines the helper keeps from before (one release), which it
+    /// still loads.
+    #[serde(default)]
+    pub previous: Vec<String>,
     pub installed: bool,
 }
 
-#[derive(Debug, Deserialize)]
-struct Hello {
-    packs: Vec<PackInfo>,
+/// What the helper says of itself and its packs.
+#[derive(Debug, Clone, Deserialize)]
+pub struct HelperInfo {
+    /// Its version.
+    #[serde(rename = "helper")]
+    pub version: String,
+    /// The memory of the computer it runs on (its container's when that has less), in bytes; a
+    /// helper before this said none.
+    #[serde(default)]
+    pub memory: Option<u64>,
+    pub packs: Vec<PackInfo>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -205,8 +217,13 @@ impl SearchHelper {
 
     /// The packs the helper knows and whether each is installed.
     pub fn packs(&self) -> Result<Vec<PackInfo>, HelperFailure> {
+        self.hello().map(|h| h.packs)
+    }
+
+    /// What the helper says of itself and its packs.
+    pub fn hello(&self) -> Result<HelperInfo, HelperFailure> {
         let mut session = SearchSession::new(self.clone());
-        session.packs().map_err(|e| session.failure(e))
+        session.hello().map_err(|e| session.failure(e))
     }
 
     /// Installs a pack from its files (offline): the helper checks each
@@ -244,8 +261,13 @@ impl SearchHelper {
     /// Loads pack `id` and checks it on [`KNOWN`]. The helper is kept running
     /// for the engine's first request.
     pub fn works(&self, id: &str) -> Result<SearchEngine, HelperFailure> {
+        self.works_as(id, None)
+    }
+
+    /// The same under `identity`, one of the pack's [`PackInfo::previous`]; none is its own.
+    pub fn works_as(&self, id: &str, identity: Option<&str>) -> Result<SearchEngine, HelperFailure> {
         let mut session = SearchSession::new(self.clone());
-        match session.checked(id) {
+        match session.checked(id, identity) {
             Ok(loaded) => Ok(SearchEngine {
                 identity: loaded.identity,
                 dim: loaded.dim,
@@ -258,9 +280,9 @@ impl SearchHelper {
 
 impl SearchSession {
     /// Loads pack `id` and checks it on [`KNOWN`].
-    fn checked(&mut self, id: &str) -> Result<LoadAnswer, String> {
+    fn checked(&mut self, id: &str, identity: Option<&str>) -> Result<LoadAnswer, String> {
         let session = self;
-        let loaded = session.load(id)?;
+        let loaded = session.load(id, identity)?;
         let expected = EXPECTED
             .iter()
             .find(|(identity, _)| *identity == loaded.identity)
@@ -287,8 +309,13 @@ impl SearchHelper {
     /// For tests: pack `id` loaded with no check, as a stand-in helper has
     /// no known vectors.
     pub fn unchecked(&self, id: &str) -> Result<SearchEngine, HelperFailure> {
+        self.unchecked_as(id, None)
+    }
+
+    /// For tests: the same under `identity`.
+    pub fn unchecked_as(&self, id: &str, identity: Option<&str>) -> Result<SearchEngine, HelperFailure> {
         let mut session = SearchSession::new(self.clone());
-        let loaded = session.load(id).map_err(|e| session.failure(e))?;
+        let loaded = session.load(id, identity).map_err(|e| session.failure(e))?;
         Ok(SearchEngine {
             identity: loaded.identity,
             dim: loaded.dim,
@@ -415,8 +442,9 @@ impl Link {
 pub struct SearchSession {
     helper: SearchHelper,
     process: Link,
-    /// The pack asked for, loaded again when the process is started again.
-    pack: Option<String>,
+    /// The pack asked for and the identity, if not its own, loaded again when the process is
+    /// started again.
+    pack: Option<(String, Option<String>)>,
     threads: usize,
 }
 
@@ -464,23 +492,33 @@ impl SearchSession {
         }
     }
 
-    fn packs(&mut self) -> Result<Vec<PackInfo>, String> {
-        let hello: Hello = parse(&self.ask(line(serde_json::json!({ "hello": 1 })))?)?;
-        Ok(hello.packs)
+    fn hello(&mut self) -> Result<HelperInfo, String> {
+        parse(&self.ask(line(serde_json::json!({ "hello": 1 })))?)
     }
 
-    fn load(&mut self, id: &str) -> Result<LoadAnswer, String> {
-        let answer: LoadAnswer = parse(&self.ask(line(serde_json::json!({ "load": id })))?)?;
-        self.pack = Some(id.to_owned());
+    fn load(&mut self, id: &str, identity: Option<&str>) -> Result<LoadAnswer, String> {
+        let request = match identity {
+            Some(identity) => serde_json::json!({ "load": id, "identity": identity }),
+            None => serde_json::json!({ "load": id }),
+        };
+        let answer: LoadAnswer = parse(&self.ask(line(request))?)?;
+        if identity.is_some_and(|i| i != answer.identity) {
+            return Err(format!(
+                "fotela-search loaded {} when {} was asked for",
+                answer.identity,
+                identity.unwrap_or_default()
+            ));
+        }
+        self.pack = Some((id.to_owned(), identity.map(str::to_owned)));
         Ok(answer)
     }
 
     /// Starts the helper again with its pack and threads when it was ended.
     fn ready(&mut self) -> Result<(), String> {
         if !self.process.is_running()
-            && let Some(id) = self.pack.clone()
+            && let Some((id, identity)) = self.pack.clone()
         {
-            self.load(&id)?;
+            self.load(&id, identity.as_deref())?;
             if self.threads > 1 {
                 let threads = self.threads;
                 self.process.ask(line(serde_json::json!({ "threads": threads })))?;
@@ -684,7 +722,7 @@ mod tests {
         let var = |name: &str| std::env::var_os(name).unwrap_or_else(|| panic!("{name} is not set"));
         let helper = SearchHelper::in_folder(Path::new(&var(DIR_ENV)), Path::new(&var("FOTELA_SEARCH_MODELS")));
         let mut session = SearchSession::new(helper);
-        let loaded = session.load(var("FOTELA_SEARCH_PACK").to_str().unwrap()).unwrap();
+        let loaded = session.load(var("FOTELA_SEARCH_PACK").to_str().unwrap(), None).unwrap();
         let (photos, texts) = session.known(&loaded).unwrap();
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/search/{}.json", loaded.identity));
         let json = serde_json::json!({ "photos": photos, "texts": texts });
@@ -709,10 +747,20 @@ mod tests {
                 )
                 .ok_or_else(|| "no folder to look in".to_owned())
             })
-            .and_then(|helper| helper.works("eg2").map_err(String::from));
+            .and_then(|helper| Ok((helper.works("eg2").map_err(String::from)?, helper)));
         match found {
-            Ok(engine) => {
+            Ok((engine, helper)) => {
                 assert_eq!(engine.identity(), "eg2-6fdcc303");
+                // Every pipeline the helper keeps from before gives its own known vectors.
+                let previous = helper.packs().unwrap().into_iter().find(|p| p.id == "eg2").unwrap().previous;
+                for identity in &previous {
+                    let kept = helper.works_as("eg2", Some(identity)).unwrap();
+                    assert_eq!(kept.identity(), identity);
+                }
+                eprintln!(
+                    "fotela-search: checked eg2 under {} pipeline(s) kept from before",
+                    previous.len()
+                );
                 let a = engine.text("three men").unwrap();
                 engine.rest();
                 // Started again with its pack.
@@ -742,7 +790,7 @@ mod tests {
             cat >/dev/null"#;
         let helper = SearchHelper::stand_in(Path::new("/bin/sh"), &["-c", script, "fotela-search"], Path::new("/m"));
         let mut session = SearchSession::new(helper);
-        session.load("eg2").unwrap();
+        session.load("eg2", None).unwrap();
         session.process.end();
         let engine = SearchEngine {
             identity: "eg2-00000000".into(),
