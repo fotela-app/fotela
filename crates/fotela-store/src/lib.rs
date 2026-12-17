@@ -15,6 +15,7 @@ mod probe;
 pub mod session_file;
 mod stores;
 mod upload;
+mod vectors;
 
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
@@ -27,6 +28,7 @@ pub use probe::{FsChecks, PROBE_PREFIX, ProbeCheck, ProbeOps, RealOps, probe_dir
 pub use session_file::SessionsFile;
 pub use stores::Stores;
 pub use upload::{GuestMark, UPLOAD_PREFIX, UploadArea, UploadEntry, UploadId, UploadState, UploadWrite};
+pub use vectors::{MAX_DIM, Slot, VectorSpace, VectorStore, VectorTable};
 
 use fotela_protocol::{AssetId, ContentHash, FormatError, LibraryId, LocalDateTime, Locator, SidecarKey};
 use std::io::{Read, Seek};

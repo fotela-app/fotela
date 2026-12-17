@@ -224,6 +224,18 @@ impl MetaStore for Stores {
     }
 }
 
+impl crate::VectorStore for Stores {
+    fn vectors(&self, lib: &LibraryId, space: &crate::VectorSpace) -> Result<std::sync::Arc<crate::VectorTable>> {
+        self.plain.vectors(lib, space)
+    }
+    fn vector_spaces(&self, lib: &LibraryId) -> Result<Vec<String>> {
+        self.plain.vector_spaces(lib)
+    }
+    fn remove_vector_space(&self, lib: &LibraryId, identity: &str) -> Result<bool> {
+        self.plain.remove_vector_space(lib, identity)
+    }
+}
+
 impl DerivedStore for Stores {
     fn put_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash, bytes: &[u8]) -> Result<()> {
         self.plain.put_derived(lib, kind, of, bytes)

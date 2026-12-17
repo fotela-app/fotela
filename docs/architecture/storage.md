@@ -1,7 +1,7 @@
 ---
 title: The storage layer
 status: current
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-17
 applies_to: [crates/fotela-store/src/]
 ---
 
@@ -139,6 +139,8 @@ The storage layer writes segment headers itself (the format is in §5.4 and defi
 **The sidecars of an external library go under fotela's own `meta/`. Nothing is written into the user's folder.**
 
 **DerivedStore.** Thumbnails and the faces found on a photo go through a third trait, `DerivedStore`: `put_derived`, `get_derived` and `remove_derived` (every kind of one hash, for a purge), addressed by a library, a `kind` and the content hash of the blob they come from, and `remove_derived_kinds` (every entry of the kinds whose name starts with a prefix, `faces-` for `fotela faces clear`; a symbolic link is never followed). It is a cache: nothing in it is flushed, and everything can be deleted and is made again on demand. `PlainStore` keeps it under `derived/` in the cache folder (§29.3).
+
+**VectorStore.** Search vectors go through a fourth trait (`vectors.rs`): `vectors(lib, space)` gives the one `VectorTable` of a library and a `VectorSpace` (a model identity and a vector length), opened once per process and kept; `vector_spaces` lists the identities a library has tables of, and `remove_vector_space` removes one (a model switch, `fotela search clear`). A table is two files under `derived/<slug>/vectors-<identity>/`: `rows` (a 64-byte header, then 36 bytes a slot: the content hash, a live byte, the orientation and the pixel version) and `vectors` (the same header, then the vectors as little-endian `f32`). An append writes the vector and then the row, which is the commit point; a kill clears the live byte in place; a scan reads the slots asked for in chunks of 4 MB under the read lock, with no mmap (`unsafe` is forbidden). At open a torn tail is cut off, and the files are rewritten without their dead rows when more than a quarter are dead, both headers taking the next generation, so that a rewrite cut short gives headers that disagree and a table started afresh rather than a mixed one. A vector that is not of unit length (the zeros a power cut can leave) is never scanned and is killed, so it is made again. `remove_derived` kills the photo's vector in every table of the library, opening those not opened yet, so a purge leaves none, also one appended while it ran. Nothing is flushed: it is a cache like the thumbnails.
 
 ---
 
