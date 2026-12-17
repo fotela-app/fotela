@@ -1,0 +1,565 @@
+//! Search vectors through the `fotela-search` helper program.
+//!
+//! The helper turns a photo or a search text into a vector with a model pack
+//! (`crates/fotela-search`); the neural network runs in that process only.
+//! Like the face helper, it is looked for only next to the executable (or in
+//! the folder `FOTELA_SEARCH_DIR` names), never on `PATH`. The packs it can
+//! use are installed in a models folder that fotela gives it; the list of
+//! packs, with each file's SHA-256, is the helper's own.
+//!
+//! One helper process is kept running and answers request after request.
+//! A pack is used only after it has passed [`SearchHelper::works`]: the
+//! photos and texts of [`KNOWN`] give the vectors stored for its identity
+//! (within [`KNOWN_COSINE`], as the matrix kernels differ between
+//! processors), and each photo is nearer its own description than the other
+//! photo's.
+
+use crate::helper::{HelperCommand, HelperSession};
+use image::{ImageFormat, RgbImage};
+use serde::Deserialize;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+/// Names the folder holding the helper (for packagers and tests). When set
+/// and not empty, it is the only place looked in.
+pub const DIR_ENV: &str = "FOTELA_SEARCH_DIR";
+/// For a helper that hangs, not for a slow request: loading a pack takes
+/// about a second and a photo well under one, on one thread.
+pub const TIMEOUT: Duration = Duration::from_secs(120);
+/// An installation copies and hashes about 1.8 GB.
+pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(1800);
+/// The pixels fotela sends: the 1440-pixel preview's size.
+pub const PHOTO_EDGE: u32 = 1440;
+/// The longest side the helper takes.
+pub const MAX_SIDE: u32 = 4096;
+/// An answer is a vector of at most a few thousand numbers.
+const MAX_ANSWER: u64 = 1 << 20;
+/// The least cosine between a known vector and the one the helper gives.
+pub const KNOWN_COSINE: f32 = 0.999;
+
+/// A photo and a text that describes it, for the check.
+pub struct KnownPair {
+    pub file: &'static str,
+    pub jpeg: &'static [u8],
+    pub text: &'static str,
+}
+
+/// Public-domain photographs (`assets/faces/README.md`), each with a text
+/// that describes it and not the other.
+pub const KNOWN: [KnownPair; 2] = [
+    KnownPair {
+        file: "apollo11.jpg",
+        jpeg: include_bytes!("../assets/faces/apollo11.jpg"),
+        text: "three men",
+    },
+    KnownPair {
+        file: "williams-2004.jpg",
+        jpeg: include_bytes!("../assets/faces/williams-2004.jpg"),
+        text: "a woman astronaut in front of a flag",
+    },
+];
+
+/// The vectors the known photos and texts give, by pack identity: written
+/// by the helper on the machine the pack was made on
+/// (`assets/search/README.md`). A pack without an entry is not used.
+const EXPECTED: &[(&str, &str)] = &[("eg2-6fdcc303", include_str!("../assets/search/eg2-6fdcc303.json"))];
+
+#[derive(Debug, Deserialize)]
+struct Expected {
+    photos: Vec<Vec<f32>>,
+    texts: Vec<Vec<f32>>,
+}
+
+fn executable(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// A pack the helper knows, as it says in its answer to hello.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PackInfo {
+    pub id: String,
+    pub name: String,
+    pub family: String,
+    pub dim: usize,
+    pub licence: String,
+    /// The bytes of all its files.
+    pub size: u64,
+    pub identity: String,
+    pub installed: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct Hello {
+    packs: Vec<PackInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LoadAnswer {
+    identity: String,
+    dim: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct VectorAnswer {
+    identity: String,
+    vector: Vec<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Installed {
+    installed: String,
+}
+
+/// Where the helper is, where its packs are installed, and how it is started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHelper {
+    program: PathBuf,
+    /// Arguments before the helper's own (stand-ins in tests only).
+    prefix: Vec<OsString>,
+    models: PathBuf,
+    low_priority: bool,
+    timeout: Duration,
+}
+
+impl SearchHelper {
+    /// `dir/fotela-search` (+ EXE_SUFFIX), its packs in `models`, at the
+    /// lowest CPU priority. Whether it exists is not checked here.
+    pub fn in_folder(dir: &Path, models: &Path) -> SearchHelper {
+        SearchHelper {
+            program: dir.join(executable("fotela-search")),
+            prefix: Vec::new(),
+            models: models.to_path_buf(),
+            low_priority: true,
+            timeout: TIMEOUT,
+        }
+    }
+
+    /// A stand-in program, for tests: `program prefix… serve --models …`.
+    pub fn stand_in(program: &Path, prefix: &[&str], models: &Path) -> SearchHelper {
+        SearchHelper {
+            program: program.to_path_buf(),
+            prefix: prefix.iter().map(OsString::from).collect(),
+            ..SearchHelper::in_folder(Path::new(""), models)
+        }
+    }
+
+    /// The same helper at normal priority (the Full speed).
+    pub fn at_normal_priority(self) -> SearchHelper {
+        SearchHelper {
+            low_priority: false,
+            ..self
+        }
+    }
+
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    pub fn models(&self) -> &Path {
+        &self.models
+    }
+
+    /// The packs the helper knows and whether each is installed.
+    pub fn packs(&self) -> Result<Vec<PackInfo>, String> {
+        SearchSession::new(self.clone()).packs()
+    }
+
+    /// Installs a pack from its files (offline): the helper checks each
+    /// against its SHA-256. Returns the pack's id.
+    pub fn install(&self, files: &[PathBuf]) -> Result<String, String> {
+        let mut args = self.prefix.clone();
+        args.extend(["install".into(), "--models".into(), self.models.clone().into_os_string()]);
+        args.extend(files.iter().map(|f| f.clone().into_os_string()));
+        let output = std::process::Command::new(&self.program)
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("fotela-search cannot be started: {e}"))?;
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            return Err(said.lines().last().unwrap_or("fotela-search install failed").to_owned());
+        }
+        let installed: Installed =
+            serde_json::from_slice(&output.stdout).map_err(|e| format!("fotela-search install answered oddly: {e}"))?;
+        Ok(installed.installed)
+    }
+
+    /// Loads pack `id` and checks it on [`KNOWN`]. The helper is kept running
+    /// for the engine's first request.
+    pub fn works(&self, id: &str) -> Result<SearchEngine, String> {
+        let mut session = SearchSession::new(self.clone());
+        let loaded = session.load(id)?;
+        let expected = EXPECTED
+            .iter()
+            .find(|(identity, _)| *identity == loaded.identity)
+            .ok_or_else(|| format!("{} has no known vectors to be checked against", loaded.identity))?;
+        let expected: Expected =
+            serde_json::from_str(expected.1).map_err(|e| format!("the known vectors cannot be read: {e}"))?;
+        let (photos, texts) = session.known(&loaded)?;
+        check(&photos, &texts, &expected)?;
+        Ok(SearchEngine {
+            identity: loaded.identity,
+            dim: loaded.dim,
+            session: Mutex::new(session),
+        })
+    }
+}
+
+/// Whether the vectors the helper gave are the ones expected, and each photo
+/// nearer its own text than the other's.
+fn check(photos: &[Vec<f32>], texts: &[Vec<f32>], expected: &Expected) -> Result<(), String> {
+    let given = photos.iter().chain(texts);
+    let wanted = expected.photos.iter().chain(&expected.texts);
+    if photos.len() != expected.photos.len() || texts.len() != expected.texts.len() {
+        return Err("the known vectors are not one per photo and text".into());
+    }
+    for ((got, want), what) in given.zip(wanted).zip(KNOWN.iter().map(|k| k.file).chain(KNOWN.iter().map(|k| k.text))) {
+        let cosine = dot(got, want);
+        if got.len() != want.len() || cosine.is_nan() || cosine < KNOWN_COSINE {
+            return Err(format!("{what} gives another vector than it should (cosine {cosine:.4})"));
+        }
+    }
+    for (i, photo) in photos.iter().enumerate() {
+        for (j, text) in texts.iter().enumerate() {
+            if i != j && dot(photo, text) >= dot(photo, &texts[i]) {
+                return Err(format!(
+                    "{} is nearer {:?} than {:?}",
+                    KNOWN[i].file, KNOWN[j].text, KNOWN[i].text
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One vector each.
+type Vectors = Vec<Vec<f32>>;
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// A helper process kept running between requests.
+#[derive(Debug)]
+pub struct SearchSession {
+    helper: SearchHelper,
+    process: HelperSession,
+    /// The pack asked for, loaded again when the process is started again.
+    pack: Option<String>,
+    threads: usize,
+}
+
+impl SearchSession {
+    pub fn new(helper: SearchHelper) -> SearchSession {
+        let mut args = helper.prefix.clone();
+        args.extend(["serve".into(), "--models".into(), helper.models.clone().into_os_string()]);
+        if helper.low_priority {
+            args.push("--low-priority".into());
+        }
+        let process = HelperSession::new(HelperCommand {
+            name: "fotela-search",
+            program: helper.program.clone(),
+            args,
+            timeout: helper.timeout,
+            max_answer: MAX_ANSWER,
+        });
+        SearchSession {
+            helper,
+            process,
+            pack: None,
+            threads: 1,
+        }
+    }
+
+    fn packs(&mut self) -> Result<Vec<PackInfo>, String> {
+        let hello: Hello = parse(&self.process.ask(line(serde_json::json!({ "hello": 1 })))?)?;
+        Ok(hello.packs)
+    }
+
+    fn load(&mut self, id: &str) -> Result<LoadAnswer, String> {
+        let answer: LoadAnswer = parse(&self.process.ask(line(serde_json::json!({ "load": id })))?)?;
+        self.pack = Some(id.to_owned());
+        Ok(answer)
+    }
+
+    /// Starts the helper again with its pack and threads when it was ended.
+    fn ready(&mut self) -> Result<(), String> {
+        if !self.process.is_running()
+            && let Some(id) = self.pack.clone()
+        {
+            self.load(&id)?;
+            if self.threads > 1 {
+                let threads = self.threads;
+                self.process.ask(line(serde_json::json!({ "threads": threads })))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn photo(&mut self, picture: &RgbImage) -> Result<VectorAnswer, String> {
+        let (width, height) = picture.dimensions();
+        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+            return Err(format!(
+                "fotela-search: a {width} x {height} picture is refused; each side must be 1 to {MAX_SIDE}"
+            ));
+        }
+        self.ready()?;
+        let mut request = line(serde_json::json!({ "photo": [width, height], "bytes": picture.as_raw().len() }));
+        request.extend_from_slice(picture.as_raw());
+        parse(&self.process.ask(request)?)
+    }
+
+    fn text(&mut self, text: &str) -> Result<VectorAnswer, String> {
+        self.ready()?;
+        parse(&self.process.ask(line(serde_json::json!({ "text": text })))?)
+    }
+
+    fn threads(&mut self, threads: usize) -> Result<(), String> {
+        if self.process.is_running() {
+            self.process.ask(line(serde_json::json!({ "threads": threads })))?;
+        }
+        self.threads = threads;
+        Ok(())
+    }
+
+    /// The known photos' and texts' vectors under `loaded`.
+    fn known(&mut self, loaded: &LoadAnswer) -> Result<(Vectors, Vectors), String> {
+        let mut photos = Vec::new();
+        let mut texts = Vec::new();
+        for known in &KNOWN {
+            let picture = image::load_from_memory_with_format(known.jpeg, ImageFormat::Jpeg)
+                .map_err(|e| format!("{}: {e}", known.file))?
+                .into_rgb8();
+            photos.push(vector(self.photo(&picture)?, &loaded.identity, loaded.dim)?);
+            texts.push(vector(self.text(known.text)?, &loaded.identity, loaded.dim)?);
+        }
+        Ok((photos, texts))
+    }
+}
+
+fn line(request: serde_json::Value) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec(&request).expect("a request serialises");
+    bytes.push(b'\n');
+    bytes
+}
+
+fn parse<T: for<'a> Deserialize<'a>>(answer: &[u8]) -> Result<T, String> {
+    serde_json::from_slice(answer).map_err(|e| format!("fotela-search answered something it should not: {e}"))
+}
+
+/// The answer's vector, when it is under `identity`, of length `dim` and of
+/// unit length.
+fn vector(answer: VectorAnswer, identity: &str, dim: usize) -> Result<Vec<f32>, String> {
+    if answer.identity != identity {
+        return Err(format!(
+            "fotela-search answered under {}, not {identity}: its pack changed",
+            answer.identity
+        ));
+    }
+    let length = answer.vector.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt();
+    if answer.vector.len() != dim || !answer.vector.iter().all(|v| v.is_finite()) || (length - 1.0).abs() > 1e-3 {
+        return Err("fotela-search gave a vector of another length, or not of unit length".into());
+    }
+    Ok(answer.vector)
+}
+
+/// A helper whose pack passed its check, kept running for the next request.
+/// Shared between threads, it answers one at a time.
+#[derive(Debug)]
+pub struct SearchEngine {
+    identity: String,
+    dim: usize,
+    session: Mutex<SearchSession>,
+}
+
+impl SearchEngine {
+    /// The pack's identity: every vector it gives is of this space.
+    pub fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    pub fn dim(&self) -> usize {
+        self.dim
+    }
+
+    pub fn helper(&self) -> SearchHelper {
+        self.session().helper.clone()
+    }
+
+    /// The vector of a photo, upright, at most [`MAX_SIDE`] a side.
+    pub fn photo(&self, picture: &RgbImage) -> Result<Vec<f32>, String> {
+        let answer = self.session().photo(picture)?;
+        vector(answer, &self.identity, self.dim)
+    }
+
+    /// The vector of a search text.
+    pub fn text(&self, text: &str) -> Result<Vec<f32>, String> {
+        let answer = self.session().text(text)?;
+        vector(answer, &self.identity, self.dim)
+    }
+
+    /// The threads of the matrix products, from the next request on.
+    pub fn set_threads(&self, threads: usize) -> Result<(), String> {
+        self.session().threads(threads.max(1))
+    }
+
+    /// Ends the helper while there is nothing to ask it, to give its memory
+    /// back; the next request starts it again with the same pack.
+    pub fn rest(&self) {
+        self.session().process.end();
+    }
+
+    /// Whether the helper is running.
+    pub fn awake(&self) -> bool {
+        self.session().process.is_running()
+    }
+
+    fn session(&self) -> MutexGuard<'_, SearchSession> {
+        // A panic while the session was held leaves nothing half done that
+        // matters: at worst its helper is ended and started again.
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The helper in the folder `set` (the value of `FOTELA_SEARCH_DIR`) names,
+/// or else beside `exe`, with its packs in `models`.
+pub fn helper_in(set: Option<&OsStr>, exe: Option<&Path>, models: &Path) -> Option<SearchHelper> {
+    crate::raw::helper_folder(set, exe).map(|dir| SearchHelper::in_folder(&dir, models))
+}
+
+/// The helper this program uses, with its packs in `models`: in
+/// `FOTELA_SEARCH_DIR`, or else beside the running program after symbolic
+/// links.
+pub fn this_helper(models: &Path) -> Option<SearchHelper> {
+    helper_in(std::env::var_os(DIR_ENV).as_deref(), crate::running_exe().as_deref(), models)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit(n: usize, at: usize) -> Vec<f32> {
+        let mut v = vec![0.0; n];
+        v[at] = 1.0;
+        v
+    }
+
+    /// Writes `assets/search/<identity>.json` from the helper in
+    /// `FOTELA_SEARCH_DIR` and the pack `FOTELA_SEARCH_PACK` installed in
+    /// `FOTELA_SEARCH_MODELS`.
+    #[test]
+    #[ignore = "writes the known vectors of a pack; run by hand on the machine the pack was made on"]
+    fn write_the_known_vectors() {
+        let var = |name: &str| std::env::var_os(name).unwrap_or_else(|| panic!("{name} is not set"));
+        let helper = SearchHelper::in_folder(Path::new(&var(DIR_ENV)), Path::new(&var("FOTELA_SEARCH_MODELS")));
+        let mut session = SearchSession::new(helper);
+        let loaded = session.load(var("FOTELA_SEARCH_PACK").to_str().unwrap()).unwrap();
+        let (photos, texts) = session.known(&loaded).unwrap();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/search/{}.json", loaded.identity));
+        let json = serde_json::json!({ "photos": photos, "texts": texts });
+        std::fs::write(&path, format!("{json}\n")).unwrap();
+        eprintln!("written: {}", path.display());
+    }
+
+    /// `FOTELA_TEST_SEARCH=works` says the helper beside the test programs
+    /// (or in `FOTELA_SEARCH_DIR`) and EmbeddingGemma 2 installed in
+    /// `FOTELA_SEARCH_MODELS` must pass; without it a missing one prints NOT
+    /// TESTED.
+    #[test]
+    fn the_helper_that_comes_with_fotela_passes_its_check_when_said_to() {
+        let promised = std::env::var("FOTELA_TEST_SEARCH").is_ok_and(|v| v == "works");
+        let found = std::env::var_os("FOTELA_SEARCH_MODELS")
+            .ok_or_else(|| "FOTELA_SEARCH_MODELS is not set".to_owned())
+            .and_then(|models| {
+                helper_in(
+                    std::env::var_os(DIR_ENV).as_deref(),
+                    std::env::current_exe().ok().as_deref(),
+                    Path::new(&models),
+                )
+                .ok_or_else(|| "no folder to look in".to_owned())
+            })
+            .and_then(|helper| helper.works("eg2"));
+        match found {
+            Ok(engine) => {
+                assert_eq!(engine.identity(), "eg2-6fdcc303");
+                let a = engine.text("three men").unwrap();
+                engine.rest();
+                // Started again with its pack.
+                let b = engine.text("three men").unwrap();
+                assert!(dot(&a, &b) > 0.9999);
+            }
+            Err(why) => {
+                assert!(!promised, "FOTELA_TEST_SEARCH says the helper works: {why}");
+                eprintln!("fotela-search: NOT TESTED ({why})");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_helper_is_given_its_pack_again_when_it_is_started_again() {
+        // Answers only when its arguments and requests are as fotela-search
+        // expects them: the pack first, then a photo of 2 x 1 pixels.
+        let script = r#"[ "$*" = "serve --models /m --low-priority" ] || exit 3
+            IFS= read -r request
+            [ "$request" = '{"load":"eg2"}' ] || exit 4
+            echo '{"identity":"eg2-00000000","dim":2}'
+            IFS= read -r request
+            [ "$request" = '{"bytes":6,"photo":[2,1]}' ] || exit 5
+            [ "$(head -c 6 | od -An -tu1 | tr -d ' \n')" = "123456" ] || exit 6
+            echo '{"identity":"eg2-00000000","vector":[0.6,0.8]}'
+            cat >/dev/null"#;
+        let helper = SearchHelper::stand_in(Path::new("/bin/sh"), &["-c", script, "fotela-search"], Path::new("/m"));
+        let mut session = SearchSession::new(helper);
+        session.load("eg2").unwrap();
+        session.process.end();
+        let engine = SearchEngine {
+            identity: "eg2-00000000".into(),
+            dim: 2,
+            session: Mutex::new(session),
+        };
+        let picture = RgbImage::from_raw(2, 1, vec![1, 2, 3, 4, 5, 6]).unwrap();
+        assert_eq!(engine.photo(&picture).unwrap(), vec![0.6, 0.8]);
+    }
+
+    #[test]
+    fn a_pack_passes_with_the_known_vectors_and_each_photo_nearest_its_own_text() {
+        let expected = Expected {
+            photos: vec![unit(4, 0), unit(4, 1)],
+            texts: vec![unit(4, 0), unit(4, 1)],
+        };
+        assert!(check(&expected.photos, &expected.texts, &expected).is_ok());
+        // Another vector for the first text.
+        let texts = vec![unit(4, 2), unit(4, 1)];
+        assert!(check(&expected.photos, &texts, &expected).unwrap_err().contains("three men"));
+        // The right vectors but the texts swapped.
+        let swapped = Expected {
+            photos: expected.photos.clone(),
+            texts: vec![unit(4, 1), unit(4, 0)],
+        };
+        assert!(check(&expected.photos, &swapped.texts, &swapped).unwrap_err().contains("nearer"));
+    }
+
+    #[test]
+    fn the_known_vectors_of_every_pack_listed_can_be_read() {
+        for (identity, json) in EXPECTED {
+            let expected: Expected = serde_json::from_str(json).unwrap();
+            assert_eq!((expected.photos.len(), expected.texts.len()), (KNOWN.len(), KNOWN.len()), "{identity}");
+            assert!(check(&expected.photos, &expected.texts, &expected).is_ok(), "{identity}");
+        }
+    }
+
+    #[test]
+    fn an_answer_under_another_identity_or_not_of_unit_length_is_refused() {
+        let answer = |identity: &str, vector: Vec<f32>| VectorAnswer {
+            identity: identity.into(),
+            vector,
+        };
+        assert!(vector(answer("eg2-00000000", unit(4, 0)), "eg2-00000000", 4).is_ok());
+        assert!(vector(answer("eg2-11111111", unit(4, 0)), "eg2-00000000", 4).is_err());
+        assert!(vector(answer("eg2-00000000", unit(3, 0)), "eg2-00000000", 4).is_err());
+        assert!(vector(answer("eg2-00000000", vec![0.5; 4].into_iter().map(|x| x * 1.5).collect()), "eg2-00000000", 4).is_err());
+    }
+}
