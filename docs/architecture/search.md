@@ -68,8 +68,7 @@ and identity.
 - query vectors are kept by identity and text (64 of them), so every page of one search ranks
   against the same vector. The text is never logged.
 
-The settings are `settings.json` in the models folder (`{"speed", "model"?, "serving"?,
-"remove"?}`, keys a later build wrote kept), read at start (a damaged file is read as the defaults)
+The settings are `settings.json` in the models folder (`{"speed", "model"?, "serving"?}`, keys a later build wrote kept), read at start (a damaged file is read as the defaults)
 and written whole only through the writer thread, from an administrator's
 `POST /api/admin/search/indexing` and `POST /api/admin/search/model`, and by the worker as a
 switch goes.
@@ -92,17 +91,20 @@ photo has a vector under the new one:
 - a chosen pack that fails its check or fails on photo after photo holds the switch (`held`, tried
   again ten minutes later) and never stops search; choosing the serving pack again gives the
   switch up;
-- only the worker removes anything: the vectors of identities no engine uses and the chosen pack
-  does not name, and the folders of packs listed in `remove` (the pack switched from, or one given
-  up), through the helper's `remove`, once no engine uses them.
+- nothing is removed by a switch: every installed pack keeps its vectors, so going back to a pack
+  whose photos all have theirs is at once. An administrator deletes a pack with
+  `POST /api/admin/search/packs/remove` (refused, 409, for the pack chosen, the one serving and the
+  one switched to); the helper removes its folder (`{"remove": id}`), and the worker then removes
+  the vectors of identities no engine and no installed pack has.
 
 | Route | Needs | Answer |
 | --- | --- | --- |
 | `GET /api/v1/libraries/{slug}/search?q=…` | reader | a page of photos, the nearest first ([app contract](../reference/app-contract.md)) |
 | `GET /api/v1/libraries/{slug}/search/state` | reader | whether search can be used, the speed, the library's progress |
-| `GET /api/admin/search/model` | administrator | the packs the helper knows, the chosen one, the one serving and its identity, a switch's progress over every library, the speeds |
+| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library, the speeds |
 | `POST /api/admin/search/indexing` `{"speed"}` | administrator | the same, after the speed is saved |
 | `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; 400 for a pack the helper does not know or has not installed |
+| `POST /api/admin/search/packs/remove` `{"model"}` | administrator | the same, after the pack is deleted; 409 for a pack in use, 400 for one not installed |
 
 A search computes its candidates again on every page (`fotela_index::search_candidates`: the
 library's images not in the trash and not waiting, with the filters), ranks them by exact dot

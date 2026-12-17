@@ -34,6 +34,7 @@ use fotela_core::{Error, IndexReader};
 use fotela_protocol::LibraryId;
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -112,8 +113,6 @@ struct Settings {
     speed: Speed,
     /// `serving`, while a switch runs: the pack and the identity search answers under.
     serving: Option<(String, String)>,
-    /// `remove`: packs whose folders go once no engine uses them.
-    remove: Vec<String>,
     object: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -138,16 +137,10 @@ impl Settings {
             let identity = text(s.get("identity"))?;
             Some((pack, identity))
         });
-        let remove = object
-            .get("remove")
-            .and_then(|r| r.as_array())
-            .map(|r| r.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default();
         Settings {
             pack: text(object.get("model")),
             speed: text(object.get("speed")).and_then(|s| Speed::named(&s)).unwrap_or_default(),
             serving,
-            remove,
             object,
         }
     }
@@ -160,7 +153,6 @@ impl Settings {
     fn with(&self, change: impl FnOnce(&mut Settings)) -> Settings {
         let mut s = self.clone();
         change(&mut s);
-        s.remove.dedup();
         let o = &mut s.object;
         if let Some(pack) = &s.pack {
             o.insert("model".into(), pack.as_str().into());
@@ -170,11 +162,6 @@ impl Settings {
             Some((pack, identity)) => o.insert("serving".into(), serde_json::json!({ "pack": pack, "identity": identity })),
             None => o.remove("serving"),
         };
-        if s.remove.is_empty() {
-            o.remove("remove");
-        } else {
-            o.insert("remove".into(), s.remove.clone().into());
-        }
         s
     }
 
@@ -331,6 +318,8 @@ pub(crate) struct SearchDesk {
     /// The time one photo takes at the speed now, rest included, as last measured.
     per_photo: RwLock<Option<Duration>>,
     queries: Mutex<VecDeque<KeptQuery>>,
+    /// A pack was deleted: the worker removes the vectors no installed pack has.
+    retidy: AtomicBool,
     /// Set by [`SearchDesk::changed`]; the worker takes it.
     woken: Mutex<bool>,
     wake: Condvar,
@@ -362,6 +351,7 @@ impl SearchDesk {
             progress: RwLock::new(HashMap::new()),
             per_photo: RwLock::new(None),
             queries: Mutex::new(VecDeque::new()),
+            retidy: AtomicBool::new(false),
             woken: Mutex::new(false),
             wake: Condvar::new(),
         }
@@ -543,7 +533,7 @@ struct Worker {
     held: Option<(String, Instant)>,
     /// The photos the helper failed on under the target were tried once more.
     retried: bool,
-    /// The vectors and packs no engine uses were removed.
+    /// The vectors no engine or installed pack uses were removed.
     tidied: bool,
 }
 
@@ -570,6 +560,9 @@ impl Worker {
         };
         if self.plan(app, &engines) {
             return;
+        }
+        if desk.retidy.swap(false, Ordering::SeqCst) {
+            self.tidied = false;
         }
         if !self.tidied {
             self.tidy(app, &engines);
@@ -634,12 +627,9 @@ impl Worker {
             eprintln!("search: off: {}", off.reason());
         }
         self.engines_changed(app, engine);
-        if let Some(gone) = settle {
+        if settle {
             // The pack search answered with is gone or is the chosen one: the switch is over.
-            let _ = save(app, move |s| {
-                s.serving = None;
-                s.remove.extend(gone);
-            });
+            let _ = save(app, |s| s.serving = None);
         }
     }
 
@@ -657,17 +647,11 @@ impl Worker {
                 }
                 return false;
             }
-            // Given up: what was made for the target goes.
-            let gone = engines.target.as_ref().map(|t| t.pack.clone()).filter(|p| *p != chosen);
+            // Given up: what was made for the target stays, for a switch to it later.
             if let Some(target) = &engines.target {
                 target.engine.rest();
             }
-            if save(app, move |s| {
-                s.serving = None;
-                s.remove.extend(gone);
-            })
-            .is_err()
-            {
+            if save(app, |s| s.serving = None).is_err() {
                 return false;
             }
             let back = Engines {
@@ -692,11 +676,6 @@ impl Worker {
         let Some(helper) = desk.helper.clone() else {
             return false;
         };
-        let gone = engines
-            .target
-            .as_ref()
-            .map(|t| t.pack.clone())
-            .filter(|p| *p != chosen && *p != serving.pack);
         if let Some(target) = &engines.target {
             target.engine.rest();
         }
@@ -711,7 +690,6 @@ impl Worker {
         if save(app, move |s| {
             // From the engine itself: a choice saved while search moved may name the pack before.
             s.serving = Some(was);
-            s.remove.extend(gone);
         })
         .is_err()
         {
@@ -730,46 +708,29 @@ impl Worker {
         true
     }
 
-    /// Removes the vectors of identities no engine uses, and the folders of packs to be removed
-    /// that no engine uses. Safe to repeat.
+    /// Removes the vectors of identities neither an engine nor an installed pack has (a pack
+    /// deleted, or one an upgrade changed). Safe to repeat.
     fn tidy(&mut self, app: &Arc<App>, engines: &Engines) {
         let desk = &app.search;
-        let settings = desk.settings();
         let mut keep: Vec<String> = vec![engines.serving.identity().to_owned()];
         if let Some(target) = &engines.target {
             keep.push(target.identity().to_owned());
         }
-        // A held switch keeps what it made.
         let packs = desk.packs.read().unwrap_or_else(|p| p.into_inner()).clone();
-        if let Some(chosen) = packs.iter().find(|p| p.id == settings.pack()) {
-            keep.push(chosen.identity.clone());
-        }
+        keep.extend(packs.iter().filter(|p| p.installed).map(|p| p.identity.clone()));
         let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
         for doc in app.libraries.now().iter() {
             match app.viewer.keep_vectors(&doc.library_id, &keep) {
                 Ok(0) => {}
-                Ok(n) => eprintln!("search: removed the vectors of {n} other model(s) in {}", doc.slug),
+                Ok(n) => eprintln!(
+                    "search: removed the vectors of {n} model(s) no longer installed in {}",
+                    doc.slug
+                ),
                 Err(e) => {
                     eprintln!("search: {e}");
                     return;
                 }
             }
-        }
-        let in_use = |p: &String| *p == engines.serving.pack || engines.target.as_ref().is_some_and(|t| t.pack == *p);
-        let mut removed = Vec::new();
-        if let Some(helper) = &desk.helper {
-            for pack in settings.remove.iter().filter(|p| !in_use(p)) {
-                match helper.remove(pack) {
-                    Ok(_) => removed.push(pack.clone()),
-                    Err(why) => eprintln!("search: {pack} cannot be removed: {why}"),
-                }
-            }
-        }
-        // In use again, it stays.
-        let used: Vec<String> = settings.remove.iter().filter(|p| in_use(p)).cloned().collect();
-        if !removed.is_empty() || !used.is_empty() {
-            let _ = desk.packs_now(desk.helper.as_ref().expect("removed through it"));
-            let _ = save(app, move |s| s.remove.retain(|p| !removed.contains(p) && !used.contains(p)));
         }
         self.tidied = true;
     }
@@ -952,17 +913,10 @@ impl Worker {
         true
     }
 
-    /// Search moves to `target`: one write of the settings, then the engines; the old pack's
-    /// vectors and folder go after. Says whether it moved.
+    /// Search moves to `target`: one write of the settings, then the engines. The old pack stays
+    /// installed, with its vectors. Says whether it moved.
     fn move_over(&mut self, app: &Arc<App>, engines: &Engines, target: &Arc<Side>) -> bool {
-        let old = engines.serving.pack.clone();
-        let gone = (old != target.pack).then_some(old);
-        if save(app, move |s| {
-            s.serving = None;
-            s.remove.extend(gone);
-        })
-        .is_err()
-        {
+        if save(app, |s| s.serving = None).is_err() {
             return false;
         }
         engines.serving.engine.rest();
@@ -1024,17 +978,17 @@ fn progress_of(vectors: &LibraryVectors) -> Progress {
     }
 }
 
-/// Checks the chosen pack, and the one a switch answers with; says what search uses, and, when
-/// the settings still name a switch that is over, the pack to remove, if any, to settle them.
-fn check(desk: &SearchDesk) -> (Engine, Option<Option<String>>) {
+/// Checks the chosen pack, and the one a switch answers with; says what search uses, and whether
+/// the settings still name a switch that is over.
+fn check(desk: &SearchDesk) -> (Engine, bool) {
     let Some(helper) = desk.helper.as_ref().filter(|h| h.program().is_file()) else {
-        return (Engine::Off(Off::NoHelper), None);
+        return (Engine::Off(Off::NoHelper), false);
     };
     let packs = match desk.packs_now(helper) {
         Ok(packs) => packs,
         Err(why) => {
             eprintln!("search: {why}");
-            return (Engine::Off(Off::Check), None);
+            return (Engine::Off(Off::Check), false);
         }
     };
     let settings = desk.settings();
@@ -1049,15 +1003,15 @@ fn check(desk: &SearchDesk) -> (Engine, Option<Option<String>>) {
     };
     let Some((pack, identity)) = settings.serving.clone() else {
         return match target {
-            Ok(side) => (ready(side, None, None), None),
-            Err(off) => (Engine::Off(off), None),
+            Ok(side) => (ready(side, None, None), false),
+            Err(off) => (Engine::Off(off), false),
         };
     };
     if pack == chosen {
         // Switched back before the move was written down.
         return match target {
-            Ok(side) => (ready(side, None, None), Some(None)),
-            Err(off) => (Engine::Off(off), None),
+            Ok(side) => (ready(side, None, None), true),
+            Err(off) => (Engine::Off(off), false),
         };
     }
     let serving = desk.side(helper, &packs, &pack).and_then(|side| {
@@ -1068,11 +1022,11 @@ fn check(desk: &SearchDesk) -> (Engine, Option<Option<String>>) {
         }
     });
     match (serving, target) {
-        (Ok(serving), Ok(target)) => (ready(serving, Some(target), None), None),
-        (Ok(serving), Err(off)) => (ready(serving, None, Some(off)), None),
+        (Ok(serving), Ok(target)) => (ready(serving, Some(target), None), false),
+        (Ok(serving), Err(off)) => (ready(serving, None, Some(off)), false),
         // What search answered with is gone: the chosen pack answers, with what it has.
-        (Err(_), Ok(target)) => (ready(target, None, None), Some(Some(pack))),
-        (Err(_), Err(off)) => (Engine::Off(off), None),
+        (Err(_), Ok(target)) => (ready(target, None, None), true),
+        (Err(_), Err(off)) => (Engine::Off(off), false),
     }
 }
 
@@ -1316,17 +1270,33 @@ fn admin_state(app: &App) -> serde_json::Value {
         body["switch"] = switch;
     }
     let packs = desk.packs.read().unwrap_or_else(|p| p.into_inner()).clone();
+    let in_use = in_use(app);
     body["packs"] = packs
         .iter()
         .map(|p| {
             serde_json::json!({
                 "id": p.id, "name": p.name, "family": p.family, "dim": p.dim,
                 "licence": p.licence, "size": p.size, "installed": p.installed,
+                "removable": p.installed && !in_use.contains(&p.id),
             })
         })
         .collect();
     body["speeds"] = Speed::ALL.iter().map(|s| s.name()).collect();
     body
+}
+
+/// The packs that may not be deleted: the one chosen, the one searches are answered with and the
+/// one switched to.
+fn in_use(app: &App) -> Vec<String> {
+    let desk = &app.search;
+    let settings = desk.settings();
+    let mut packs = vec![settings.pack().to_owned()];
+    packs.extend(settings.serving.map(|(pack, _)| pack));
+    if let Engine::Ready(engines) = desk.engine() {
+        packs.push(engines.serving.pack.clone());
+        packs.extend(engines.target.as_ref().map(|t| t.pack.clone()));
+    }
+    packs
 }
 
 /// The body's one key `key`, a string, and no other.
@@ -1394,6 +1364,54 @@ pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<R
         .await?;
         app.search.changed();
     }
+    Ok(no_store(admin_state(&app)))
+}
+
+/// `POST /api/admin/search/packs/remove` `{"model"}`: deletes an installed pack that search does
+/// not use, is not switched to and is not chosen (409 for those), through the helper; the worker
+/// then removes its vectors. A pack is installed again from its files, as at first.
+pub(crate) async fn remove_pack(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
+    let id = one_text(&body, "model")?;
+    let helper = app.search.helper.clone().ok_or_else(|| off(Off::NoHelper.reason()))?;
+    let asking = app.clone();
+    let removed = tokio::task::spawn_blocking(move || {
+        let desk = &asking.search;
+        let packs = desk.packs_now(&helper).map_err(|why| {
+            eprintln!("search: {why}");
+            off("The search helper cannot be asked which models it has.")
+        })?;
+        let pack = packs
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| bad(format!("{id:?} is not a search model this server knows")))?;
+        if !pack.installed {
+            return Err(bad(format!("{} is not installed", pack.name)));
+        }
+        if in_use(&asking).contains(&id) {
+            return Err(Failure(
+                StatusCode::CONFLICT,
+                format!(
+                    "{} is in use: choose another model and let the switch finish first",
+                    pack.name
+                )
+                .into(),
+            ));
+        }
+        let removed = helper.remove(&id);
+        let _ = desk.packs_now(&helper);
+        removed.map_err(|why| {
+            eprintln!("search: {id} cannot be removed: {why}");
+            Failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the model could not be deleted; the server's log says why".into(),
+            )
+        })
+    })
+    .await
+    .map_err(|_| abandoned())?;
+    removed?;
+    app.search.retidy.store(true, Ordering::SeqCst);
+    app.search.changed();
     Ok(no_store(admin_state(&app)))
 }
 
@@ -1624,7 +1642,7 @@ while (my $line = <STDIN>) {
     const CURSOR: &str = "3f800000.01JDXK3M8Q4T7W2N5R9B6C0FHZ";
 
     #[test]
-    fn a_switch_answers_with_the_old_model_until_every_photo_has_the_new_ones_then_moves_and_removes_the_old() {
+    fn a_switch_answers_with_the_old_model_until_every_photo_has_the_new_ones_then_moves_and_keeps_the_old() {
         let w = World::new();
         w.serving("eg2-1");
         let (status, found) = w.search("");
@@ -1672,18 +1690,18 @@ while (my $line = <STDIN>) {
         let next = found["next"].as_str().map(str::to_owned);
         assert!(next.as_deref().is_none_or(|n| n.starts_with("b-1.")), "{next:?}");
 
-        // The old pack's vectors and folder go once nothing uses them.
-        let began = Instant::now();
-        while w.vectors("eg2-1") || w.removed() != "eg2\n" || w.settings().get("remove").is_some() {
-            assert!(began.elapsed() < Duration::from_secs(30), "not removed: {}", w.removed());
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(w.vectors("b-1"));
-        let settings = w.settings();
-        assert!(settings.get("remove").is_none(), "{settings}");
+        // The old pack stays installed, with its vectors.
+        assert!(w.vectors("eg2-1") && w.vectors("b-1"));
+        assert_eq!(w.removed(), "");
         let model = w.model();
         let eg2 = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "eg2").unwrap();
-        assert_eq!(eg2["installed"], false, "{model}");
+        assert_eq!(
+            (eg2["installed"].clone(), eg2["removable"].clone()),
+            (true.into(), true.into()),
+            "{model}"
+        );
+        let b = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "b").unwrap();
+        assert_eq!(b["removable"], false, "in use: {model}");
     }
 
     #[test]
@@ -1697,31 +1715,67 @@ while (my $line = <STDIN>) {
     }
 
     #[test]
-    fn going_back_before_the_move_gives_the_switch_up_and_removes_what_it_made() {
+    fn a_switch_given_up_keeps_what_it_made_and_going_back_to_a_kept_model_is_at_once() {
         let w = World::new();
         w.serving("eg2-1");
-        w.choose("b");
+        w.speed("paused");
+        assert_eq!(w.choose("b").0, 200);
+        w.until("the switch begun", |m| m["switch"]["model"] == "b");
+        // Given up: nothing is removed.
+        assert_eq!(w.choose("eg2").0, 200);
+        w.until("given up", |m| m.get("switch").is_none() && m["identity"] == "eg2-1");
+        let settings = w.settings();
+        assert_eq!(settings["model"], "eg2");
+        assert!(settings.get("serving").is_none(), "{settings}");
+        assert_eq!(w.removed(), "");
+
+        w.speed("low");
+        assert_eq!(w.choose("b").0, 200);
         w.serving("b-1");
-        // b serves now; a switch back to eg2 (installed again) is given up half way.
-        std::fs::write(w.helper.path().join("installed-eg2"), "").unwrap();
+        // Every photo has its vector under eg2 still: back at once, even paused.
         w.speed("paused");
         assert_eq!(w.choose("eg2").0, 200);
-        w.until("the switch begun", |m| m["switch"]["model"] == "eg2");
+        w.until("back", |m| m.get("switch").is_none() && m["identity"] == "eg2-1");
+        assert!(w.settings().get("serving").is_none());
+        assert!(w.vectors("eg2-1") && w.vectors("b-1"));
+        assert_eq!(w.removed(), "");
+        assert_eq!(w.search("").0, 200);
+    }
+
+    #[test]
+    fn an_administrator_deletes_a_model_search_does_not_use_and_its_vectors_go() {
+        let w = World::new();
+        w.serving("eg2-1");
+        let remove = |model: &str| w.post("/api/admin/search/packs/remove", &format!(r#"{{"model":"{model}"}}"#));
+        assert_eq!(remove("eg2").0, 409, "the model in use");
+        w.speed("paused");
         assert_eq!(w.choose("b").0, 200);
-        w.until("given up", |m| m.get("switch").is_none() && m["identity"] == "b-1");
+        w.until("the switch begun", |m| m["switch"]["model"] == "b");
+        assert_eq!(remove("b").0, 409, "the model switched to");
+        assert_eq!(remove("eg2").0, 409, "the model searches are answered with");
+        w.speed("low");
+        w.serving("b-1");
+        assert!(w.vectors("eg2-1"));
+
+        let (status, model) = remove("eg2");
+        assert_eq!(status, 200, "{model}");
+        assert_eq!(w.removed(), "eg2\n");
+        let eg2 = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "eg2").unwrap();
+        assert_eq!(
+            (eg2["installed"].clone(), eg2["removable"].clone()),
+            (false.into(), false.into()),
+            "{model}"
+        );
         let began = Instant::now();
-        while w.removed() != "eg2\neg2\n" || w.settings().get("remove").is_some() {
-            assert!(began.elapsed() < Duration::from_secs(30), "not removed: {}", w.removed());
+        while w.vectors("eg2-1") {
+            assert!(began.elapsed() < Duration::from_secs(30), "its vectors stay");
             std::thread::sleep(Duration::from_millis(50));
         }
-        let settings = w.settings();
-        assert_eq!(settings["model"], "b");
-        assert!(
-            settings.get("serving").is_none() && settings.get("remove").is_none(),
-            "{settings}"
-        );
-        assert!(!w.vectors("eg2-1"));
-        assert_eq!(w.search("").0, 200);
+        assert!(w.vectors("b-1"));
+        assert_eq!(remove("eg2").0, 400, "not installed");
+        assert_eq!(remove("zz").0, 400, "not known");
+        assert_eq!(w.post("/api/admin/search/packs/remove", r#"{"model":"eg2","x":1}"#).0, 400);
+        assert_eq!(w.search("").0, 200, "search goes on");
     }
 
     #[test]
@@ -1764,8 +1818,8 @@ while (my $line = <STDIN>) {
     }
 
     /// What `check` finds at start, `settings.json` saying `settings`: the identity searches are
-    /// answered with, the one switched to, and the pack the settings are settled with.
-    fn at_start(settings: &str, installed: &[&str]) -> (Option<String>, Option<String>, Option<Option<String>>) {
+    /// answered with, the one switched to, and whether the settings are settled.
+    fn at_start(settings: &str, installed: &[&str]) -> (Option<String>, Option<String>, bool) {
         let (helper, program) = stand_in();
         for id in ["eg2", "b"] {
             if !installed.contains(&id) {
@@ -1797,30 +1851,30 @@ while (my $line = <STDIN>) {
     fn a_switch_under_way_when_the_server_stopped_goes_on_when_it_starts() {
         let switching = r#"{"model":"b","serving":{"pack":"eg2","identity":"eg2-1"}}"#;
         let s = |x: &str| Some(x.to_owned());
-        assert_eq!(at_start(switching, &["eg2", "b"]), (s("eg2-1"), s("b-1"), None));
+        assert_eq!(at_start(switching, &["eg2", "b"]), (s("eg2-1"), s("b-1"), false));
         assert_eq!(
             at_start(switching, &["eg2"]),
-            (s("eg2-1"), s("held NotInstalled"), None),
+            (s("eg2-1"), s("held NotInstalled"), false),
             "held, search goes on"
         );
         assert_eq!(
             at_start(switching, &["b"]),
-            (s("b-1"), None, Some(s("eg2"))),
+            (s("b-1"), None, true),
             "the old pack gone: the chosen one answers with what it has"
         );
-        assert_eq!(at_start(switching, &[]), (s("off NotInstalled"), None, None));
+        assert_eq!(at_start(switching, &[]), (s("off NotInstalled"), None, false));
         let another = r#"{"model":"b","serving":{"pack":"eg2","identity":"eg2-9"}}"#;
         assert_eq!(
             at_start(another, &["eg2", "b"]),
-            (s("b-1"), None, Some(s("eg2"))),
+            (s("b-1"), None, true),
             "the pack searches were answered with is another model now: its vectors cannot be used"
         );
         let back = r#"{"model":"eg2","serving":{"pack":"eg2","identity":"eg2-1"}}"#;
         assert_eq!(
             at_start(back, &["eg2", "b"]),
-            (s("eg2-1"), None, Some(None)),
+            (s("eg2-1"), None, true),
             "switched back: settled"
         );
-        assert_eq!(at_start(r#"{"model":"b"}"#, &["eg2", "b"]), (s("b-1"), None, None));
+        assert_eq!(at_start(r#"{"model":"b"}"#, &["eg2", "b"]), (s("b-1"), None, false));
     }
 }
