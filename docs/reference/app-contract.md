@@ -118,7 +118,7 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 | | `upload_offset` | A `PATCH` at another offset than the upload's; `Upload-Offset` says the right one |
 | | `upload_complete` | A `PATCH` to an upload that is complete |
 | | `taken_over` | A newer request on the same upload took it over |
-| 410 | `start_over` | A changes position that cannot be continued |
+| 410 | `start_over` | A changes position that cannot be continued, or a search's cursor from before search moved to another model |
 | 411 | `length_required` | An upload without `Content-Length` |
 | 413 | `too_large` | An upload over 100 GiB |
 | 415 | `not_json` | A route that takes JSON got another `Content-Type`. With a token this is checked before the account's level |

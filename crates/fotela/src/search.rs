@@ -12,10 +12,13 @@
 //! the pack passes its check again, [`RECHECK`] later; a photo that makes it
 //! fail twice is passed over until the server starts again.
 //!
-//! The settings (`settings.json` in the models folder: the chosen pack and the
-//! speed) are a cache, read at start (a damaged file is read as the defaults)
-//! and written only on an administrator's request, through the writer
-//! thread. A query's text is never logged or kept but in the query cache.
+//! The settings (`settings.json` in the models folder: the chosen pack, the
+//! speed and a switch under way) are a cache, read at start (a damaged file is
+//! read as the defaults) and written only through the writer thread, on an
+//! administrator's request and by the worker as a switch goes. A switch runs
+//! two engines, searches answering with the one before until every photo has
+//! the new one's vector ([`Worker::plan`], [`Worker::move_over`]). A query's
+//! text is never logged or kept but in the query cache.
 
 use crate::serve::{App, Failure, Message, Path, Query, blocking, only_keys};
 use axum::Json;
@@ -706,9 +709,8 @@ impl Worker {
         };
         let was = (serving.pack.clone(), serving.identity().to_owned());
         if save(app, move |s| {
-            if s.serving.is_none() {
-                s.serving = Some(was);
-            }
+            // From the engine itself: a choice saved while search moved may name the pack before.
+            s.serving = Some(was);
             s.remove.extend(gone);
         })
         .is_err()
@@ -904,10 +906,22 @@ impl Worker {
         if refresh {
             self.refreshed = Some(Instant::now());
             self.stale = false;
-            if let Some(target) = &engines.target
-                && self.target_done(target)
+        }
+        if let Some(target) = &engines.target {
+            if refresh {
+                if self.target_done(target) {
+                    // A move that could not be saved is tried again a minute later.
+                    let moved = self.move_over(app, engines, target);
+                    return Ok((!moved).then_some(Duration::from_secs(60)));
+                }
+            } else if !self
+                .libraries
+                .iter()
+                .any(|((_, i), l)| i == target.identity() && l.vectors.has_next())
             {
-                self.move_over(app, engines, target);
+                // The last photo was taken on a round that did not look at the index: the next
+                // one does, and decides.
+                self.refreshed = None;
                 return Ok(None);
             }
         }
@@ -939,8 +953,8 @@ impl Worker {
     }
 
     /// Search moves to `target`: one write of the settings, then the engines; the old pack's
-    /// vectors and folder go after.
-    fn move_over(&mut self, app: &Arc<App>, engines: &Engines, target: &Arc<Side>) {
+    /// vectors and folder go after. Says whether it moved.
+    fn move_over(&mut self, app: &Arc<App>, engines: &Engines, target: &Arc<Side>) -> bool {
         let old = engines.serving.pack.clone();
         let gone = (old != target.pack).then_some(old);
         if save(app, move |s| {
@@ -949,8 +963,7 @@ impl Worker {
         })
         .is_err()
         {
-            // Tried again at the next look.
-            return;
+            return false;
         }
         engines.serving.engine.rest();
         let moved = Engines {
@@ -959,6 +972,7 @@ impl Worker {
             held: None,
         };
         self.engines_changed(app, Engine::Ready(Arc::new(moved)));
+        true
     }
 
     /// The helper failed on photo after photo under `side`: search is off when it is the serving
@@ -1534,9 +1548,32 @@ while (my $line = <STDIN>) {
             }
         }
 
+        /// `n` more photos in `family`.
+        fn more_photos(&self, n: usize) {
+            use fotela_media::testkit::{JpegSpec, photo_jpeg};
+            let src = self.helper.path().join("more");
+            std::fs::create_dir_all(&src).unwrap();
+            for i in 0..n {
+                let payload = format!("more {i}");
+                let spec = JpegSpec {
+                    date_time_original: Some("2022:05:01 10:00:00"),
+                    payload: payload.as_bytes(),
+                    ..Default::default()
+                };
+                std::fs::write(src.join(format!("more-{i}.jpg")), photo_jpeg(&spec, 64, 32)).unwrap();
+            }
+            self.lib.app.writer.run_mut(move |inst| inst.import("family", &src)).unwrap();
+        }
+
         /// Search answers under `identity`, and every photo has a vector under it.
         #[track_caller]
         fn serving(&self, identity: &str) {
+            self.serving_all(identity, 1);
+        }
+
+        /// As [`World::serving`], with `family` holding `photos`.
+        #[track_caller]
+        fn serving_all(&self, identity: &str, photos: u64) {
             self.until(&format!("serving {identity}"), |m| {
                 m["identity"] == identity && m.get("switch").is_none()
             });
@@ -1544,7 +1581,8 @@ while (my $line = <STDIN>) {
             for slug in ["family", "trips"] {
                 loop {
                     let (_, state) = self.get(&format!("/api/v1/libraries/{slug}/search/state"));
-                    if state["progress"]["done"] == 1 && state["progress"]["running"] == false {
+                    let want = if slug == "family" { photos } else { 1 };
+                    if state["progress"]["done"] == want && state["progress"]["running"] == false {
                         break;
                     }
                     assert!(began.elapsed() < Duration::from_secs(60), "{slug} not indexed: {state}");
@@ -1646,6 +1684,16 @@ while (my $line = <STDIN>) {
         let model = w.model();
         let eg2 = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "eg2").unwrap();
         assert_eq!(eg2["installed"], false, "{model}");
+    }
+
+    #[test]
+    fn a_switch_over_more_photos_than_one_round_takes_moves_once_the_last_has_its_vector() {
+        let w = World::new();
+        w.more_photos(11);
+        w.serving_all("eg2-1", 12);
+        assert_eq!(w.choose("b").0, 200);
+        w.serving_all("b-1", 12);
+        assert!(w.settings().get("serving").is_none());
     }
 
     #[test]
