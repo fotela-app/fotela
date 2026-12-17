@@ -442,9 +442,11 @@ impl Link {
 pub struct SearchSession {
     helper: SearchHelper,
     process: Link,
-    /// The pack asked for and the identity, if not its own, loaded again when the process is
-    /// started again.
-    pack: Option<(String, Option<String>)>,
+    /// The pack asked for, the identity it was loaded under, and whether that identity was asked
+    /// for (one kept from before): loaded again when the process is started again.
+    pack: Option<(String, String, bool)>,
+    /// A remote helper, connected to again, gives the pack another identity now: it was upgraded.
+    upgraded: bool,
     threads: usize,
 }
 
@@ -454,6 +456,7 @@ impl SearchSession {
             process: process_of(&helper),
             helper,
             pack: None,
+            upgraded: false,
             threads: 1,
         }
     }
@@ -509,16 +512,24 @@ impl SearchSession {
                 identity.unwrap_or_default()
             ));
         }
-        self.pack = Some((id.to_owned(), identity.map(str::to_owned)));
+        self.pack = Some((id.to_owned(), answer.identity.clone(), identity.is_some()));
         Ok(answer)
     }
 
     /// Starts the helper again with its pack and threads when it was ended.
     fn ready(&mut self) -> Result<(), String> {
         if !self.process.is_running()
-            && let Some((id, identity)) = self.pack.clone()
+            && let Some((id, identity, asked)) = self.pack.clone()
         {
-            self.load(&id, identity.as_deref())?;
+            let remote = matches!(self.process, Link::Remote(_));
+            if remote {
+                // A helper there may have been upgraded since: it is loaded under the identity in
+                // use (one it keeps from before), and the upgrade is said.
+                let now = self.hello()?.packs.into_iter().find(|p| p.id == id).map(|p| p.identity);
+                self.upgraded |= now.is_some_and(|now| now != identity);
+            }
+            // The program here is the same: its pack's own identity, unless another was asked.
+            self.load(&id, (remote || asked).then_some(identity.as_str()))?;
             if self.threads > 1 {
                 let threads = self.threads;
                 self.process.ask(line(serde_json::json!({ "threads": threads })))?;
@@ -676,6 +687,12 @@ impl SearchEngine {
     /// back; the next request starts it again with the same pack.
     pub fn rest(&self) {
         self.session().process.end();
+    }
+
+    /// Whether a remote helper, connected to again, was found upgraded since the last time this
+    /// was asked: it still answers under this engine's identity, a pipeline it keeps from before.
+    pub fn upgraded(&self) -> bool {
+        std::mem::take(&mut self.session().upgraded)
     }
 
     /// Whether the helper is running.

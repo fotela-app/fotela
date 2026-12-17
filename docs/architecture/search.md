@@ -111,13 +111,13 @@ photo has a vector under the new one:
   way to the chosen one;
 - the worker holds two engines, each its own helper process, and gives a new photo its vector
   under the serving model first, then the chosen one (so two models are in memory meanwhile);
-- below 8 GB on the helper's computer (as its `hello` says; one that does not say counts as
-  below), the two are never in memory together: a desk lock (`Turn`) lets one engine's helper run
-  at a time and ends the other first; a search ends the new model's helper and is answered by the
-  old one; the new one is taken at the lowest speed only once the old one's helper rested (its idle
-  time, ten minutes); a new photo gets its vector from the one in memory. The new model's check,
-  when the switch begins, ends the old one's helper first. The switch is slower there, never
-  heavier;
+- below 8 GB on the helper's computer (as its `hello` says, a container's limit when less; one
+  that does not say counts as below), the two are never in memory together: a desk lock (`Turn`)
+  lets one engine's helper run at a time and ends the other first; a search ends the new model's
+  helper and is answered by the old one; the new one is taken at the lowest speed only once the old
+  one's helper rested (its idle time, ten minutes); a new photo gets its vector from the one in
+  memory. Making and checking engines (a switch begun, search checked again) happens under the
+  same lock, each ended once it passed. The switch is slower there, never heavier;
 - the switch is done when, after a fresh look at the index, every library has every photo it can
   have under the chosen model, the photos the helper failed on having been tried once more; one
   write of `settings.json` drops `serving`, and searches move;
@@ -148,7 +148,12 @@ begins from the one with the most (the chosen pack's first among equals): `servi
 - **A new pack by default** that is not installed: the switch is held as target trouble holds one,
   and search answers with the old pack; the download (to come) installs it.
 - **A remote helper not upgraded** keeps answering under its own identity; the admin answer's
-  `helper.outdated` says its version is not fotela's.
+  `helper.outdated` says its version is not fotela's. **One upgraded while `serve` runs** is
+  noticed when fotela connects to it again: the connection loads the identity in use (a pipeline it
+  keeps) and asks `hello`; another identity for the pack makes the worker check search again,
+  which begins the upgrade switch.
+- A helper reloaded after its rest loads the identity it was asked for, so an engine of a pipeline
+  kept from before stays one.
 - `fotela-media`'s real-pack test checks every pipeline the helper keeps against its known
   vectors, so a kept one cannot break unnoticed.
 

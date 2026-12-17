@@ -745,6 +745,14 @@ impl Worker {
             }
             Engine::Ready(engines) => engines,
         };
+        let upgraded = |side: &Side| side.engine.upgraded();
+        if upgraded(&engines.serving) | engines.target.as_deref().is_some_and(upgraded) {
+            // A remote helper upgraded while the server runs: checked again, an upgrade begins.
+            eprintln!("search: the search helper was upgraded; search is checked again");
+            self.tries = 0;
+            self.check(app);
+            return;
+        }
         if self.plan(app, &engines) {
             return;
         }
@@ -834,15 +842,6 @@ impl Worker {
                 })
                 .sum()
         };
-        if desk.small_memory()
-            && let Engine::Ready(engines) = desk.engine()
-        {
-            // Below 8 GB, the engines checked again are not in memory beside these.
-            engines.serving.engine.rest();
-            if let Some(target) = &engines.target {
-                target.engine.rest();
-            }
-        }
         let (engine, record) = check(desk, &vectors);
         if let Record::Begin(serving) = &record {
             let serving = serving.clone();
@@ -924,12 +923,19 @@ impl Worker {
         let target = match desk.packs_now(&helper) {
             Ok(packs) => {
                 // Below 8 GB the target's check loads its model: the serving one is ended first.
-                let _alone = desk.small_memory().then(|| {
+                let small = desk.small_memory();
+                let _alone = small.then(|| {
                     let alone = desk.alone.lock().unwrap_or_else(|p| p.into_inner());
                     serving.engine.rest();
                     alone
                 });
-                desk.side(&helper, &packs, &chosen, None)
+                let side = desk.side(&helper, &packs, &chosen, None);
+                if let (true, Ok(side)) = (small, &side) {
+                    // Ended too, before the lock goes: a search until the engines change is
+                    // answered by the serving one, which must find it ended.
+                    side.engine.rest();
+                }
+                side
             }
             Err(failure) => {
                 eprintln!("search: {failure}");
@@ -1007,7 +1013,9 @@ impl Worker {
         // Below 8 GB during a switch: the target at the lowest speed, and only once the serving
         // helper rested (a search uses it meanwhile).
         let small = engines.target.is_some() && desk.small_memory();
-        let mut target_waits = small && engines.serving.engine.awake();
+        // Below 8 GB, photos are taken by the one in memory: the serving one while a search uses
+        // it (new photos only), else the target.
+        let mut serving_now = small && engines.serving.engine.awake();
         let speed_of = |side: &Side| {
             let target = engines.target.as_ref().is_some_and(|t| t.identity() == side.identity());
             if small && target && speed != Speed::Paused {
@@ -1066,7 +1074,7 @@ impl Worker {
                 if speed == Speed::Paused || desk.woken(false) {
                     break;
                 }
-                let waits = |side: &Side| target_waits && side.identity() != engines.serving.identity();
+                let waits = |side: &Side| small && (side.identity() == engines.serving.identity()) != serving_now;
                 let next = sides.iter().find(|side| {
                     !waits(side)
                         && self
@@ -1083,7 +1091,7 @@ impl Worker {
                 app.requests.wait_quiet();
                 let turn = desk.turn(side);
                 if matches!(turn, Turn::Wait) {
-                    target_waits = true;
+                    serving_now = true;
                     continue;
                 }
                 side.apply(side_speed);
@@ -1161,7 +1169,8 @@ impl Worker {
                 }
             }
             let published = self.publish(desk, lib, engines);
-            let left = published.serving.left || published.target.is_some_and(|t| t.left && !target_waits);
+            let left = (published.serving.left && !(small && !serving_now))
+                || published.target.is_some_and(|t| t.left && !(small && serving_now));
             more |= left && speed != Speed::Paused;
         }
         if refresh {
@@ -1295,21 +1304,42 @@ fn check(desk: &SearchDesk, vectors: &dyn Fn(&str, usize) -> u64) -> (Engine, Re
     let Some(helper) = desk.helper().filter(SearchHelper::is_present) else {
         return (Engine::Off(Off::NoHelper), Record::Keep);
     };
-    let helper = &helper;
-    let packs = match desk.packs_now(helper) {
+    let packs = match desk.packs_now(&helper) {
         Ok(packs) => packs,
         Err(failure) => {
             eprintln!("search: {failure}");
             return (Engine::Off(Off::of(&failure, Off::Check)), Record::Keep);
         }
     };
-    let settings = desk.settings();
-    let chosen = settings.pack();
-    // Below 8 GB, one model in memory at a time while the engines are checked: each is ended
-    // once it passed.
+    // Below 8 GB, one model in memory at a time while the engines are checked, and none once they
+    // are, until one is used under the lock again.
     let small = desk.small_memory();
     let _held = small.then(|| desk.alone.lock().unwrap_or_else(|p| p.into_inner()));
-    let target = desk.side(helper, &packs, chosen, None);
+    let rest = |engine: &Engine| {
+        if let (true, Engine::Ready(engines)) = (small, engine) {
+            engines.serving.engine.rest();
+            if let Some(target) = &engines.target {
+                target.engine.rest();
+            }
+        }
+    };
+    rest(&desk.engine());
+    let checked = check_with(desk, &helper, &packs, small, vectors);
+    rest(&checked.0);
+    checked
+}
+
+/// [`check`] with the helper and its packs.
+fn check_with(
+    desk: &SearchDesk,
+    helper: &SearchHelper,
+    packs: &[PackInfo],
+    small: bool,
+    vectors: &dyn Fn(&str, usize) -> u64,
+) -> (Engine, Record) {
+    let settings = desk.settings();
+    let chosen = settings.pack();
+    let target = desk.side(helper, packs, chosen, None);
     if let (true, Ok(side)) = (small, &target) {
         side.engine.rest();
     }
@@ -1325,10 +1355,10 @@ fn check(desk: &SearchDesk, vectors: &dyn Fn(&str, usize) -> u64) -> (Engine, Re
         Err(off) => (Engine::Off(off), Record::Keep),
     };
     let Some(serving) = settings.serving.clone() else {
-        let Some((pack, identity)) = upgrade_from(&packs, chosen, vectors) else {
+        let Some((pack, identity)) = upgrade_from(packs, chosen, vectors) else {
             return alone(target, Record::Keep);
         };
-        let Ok(from) = desk.side(helper, &packs, &pack, Some(&identity)) else {
+        let Ok(from) = desk.side(helper, packs, &pack, Some(&identity)) else {
             return alone(target, Record::Keep);
         };
         let begin = Record::Begin(Serving {
@@ -1346,7 +1376,7 @@ fn check(desk: &SearchDesk, vectors: &dyn Fn(&str, usize) -> u64) -> (Engine, Re
         // Switched back before the move was written down.
         return alone(target, Record::Settle);
     }
-    let from = desk.side(helper, &packs, &serving.pack, Some(&serving.identity));
+    let from = desk.side(helper, packs, &serving.pack, Some(&serving.identity));
     match (from, target) {
         (Ok(from), Ok(target)) => (ready(from, Some(target), None), Record::Keep),
         (Ok(from), Err(off)) => (ready(from, None, Some(off)), Record::Keep),
@@ -1962,6 +1992,7 @@ while (my $line = <STDIN>) {
     }
     $as = $asked // ident($loaded);
     open(my $f, '>', "$dir/alive/$$") or die; print $f $as; close $f;
+    open(my $l, '>>', "$dir/loads.log") or die; print $l "$as\n"; close $l;
     together();
     print qq({"identity":"$as","dim":8}\n);
   } elsif ($line =~ /"remove":"(\w+)"/) {
@@ -2409,6 +2440,11 @@ while (my $line = <STDIN>) {
         let (status, body) = w.choose("b");
         assert_eq!(status, 200, "{body}");
         w.until("the switch begun", |m| m["switch"]["model"] == "b");
+        let loads = || {
+            let log = std::fs::read_to_string(w.helper.path().join("loads.log")).unwrap_or_default();
+            log.lines().filter(|l| *l == "eg2-1").count()
+        };
+        let before = loads();
         std::fs::write(w.helper.path().join("slow-b"), "").unwrap();
         w.speed("normal");
         // A search while the new model indexes ends its helper and is answered by the old; the new
@@ -2421,7 +2457,13 @@ while (my $line = <STDIN>) {
             let (status, found) = w.get(&format!("/api/v1/libraries/family/search?q=search+{done}"));
             assert_eq!(status, 200, "{found}");
         }
-        w.serving_all("b-1", 4);
+        // A photo imported while the new model is in memory is taken by it, not by the old one.
+        w.until("the new model indexing", |m| {
+            m["switch"]["progress"]["done"].as_u64() >= Some(3)
+        });
+        w.more_photos(4); // the first three are those imported above: one more
+        w.serving_all("b-1", 5);
+        assert_eq!(loads() - before, 2, "the old model loaded for the two searches only");
         let together = std::fs::read_to_string(w.helper.path().join("together.log")).unwrap_or_default();
         assert_eq!(together, "", "two models were in memory together");
     }
@@ -2466,6 +2508,8 @@ while (my $line = <STDIN>) {
         down: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// Raised to close every connection open, as a helper started again does.
         generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        /// eg2's pipeline is new (eg2-2) on connections from now on, the one before (eg2-1) kept.
+        upgraded: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// The kinds of request it was asked, in order.
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
@@ -2498,15 +2542,18 @@ while (my $line = <STDIN>) {
                 token: token.clone(),
                 down: Arc::default(),
                 generation: Arc::default(),
+                upgraded: Arc::default(),
                 asked: Arc::default(),
             };
             let (down, generation, asked) = (remote.down.clone(), remote.generation.clone(), remote.asked.clone());
+            let upgraded = remote.upgraded.clone();
             std::thread::spawn(move || {
                 for tcp in listener.incoming() {
                     let Ok(tcp) = tcp else { return };
                     let (config, token, down, generation, asked) =
                         (config.clone(), token.clone(), down.clone(), generation.clone(), asked.clone());
-                    std::thread::spawn(move || Remote::serve(tcp, config, &token, &down, &generation, &asked));
+                    let upgraded = upgraded.load(std::sync::atomic::Ordering::SeqCst);
+                    std::thread::spawn(move || Remote::serve(tcp, config, &token, &down, &generation, upgraded, &asked));
                 }
             });
             remote
@@ -2518,6 +2565,7 @@ while (my $line = <STDIN>) {
             token: &str,
             down: &std::sync::atomic::AtomicBool,
             generation: &std::sync::atomic::AtomicU64,
+            upgraded: bool,
             asked: &std::sync::Mutex<Vec<String>>,
         ) {
             let born = generation.load(std::sync::atomic::Ordering::SeqCst);
@@ -2544,11 +2592,17 @@ while (my $line = <STDIN>) {
                 return;
             }
             let _ = say(&mut stream, r#"{"paired":"stand-in"}"#.into());
-            let identity = |pack: &str| if pack == "eg2" { "eg2-1" } else { "b-1" };
-            let vector = |pack: &str| {
+            let identity = |pack: &str| match pack {
+                "eg2" if upgraded => "eg2-2",
+                "eg2" => "eg2-1",
+                _ => "b-1",
+            };
+            let previous = |pack: &str| if pack == "eg2" && upgraded { vec!["eg2-1"] } else { vec![] };
+            let mut as_identity = String::new();
+            let vector = |pack: &str, as_identity: &str| {
                 let mut v = [0; 8];
                 v[usize::from(pack != "eg2")] = 1;
-                serde_json::json!({ "identity": identity(pack), "vector": v }).to_string()
+                serde_json::json!({ "identity": as_identity, "vector": v }).to_string()
             };
             let mut loaded = String::new();
             loop {
@@ -2569,13 +2623,20 @@ while (my $line = <STDIN>) {
                     "hello" => {
                         let pack = |id: &str| {
                             serde_json::json!({ "id": id, "name": id, "family": id, "dim": 8, "licence": "Apache-2.0",
-                                "size": 1, "identity": identity(id), "installed": true })
+                                "size": 1, "identity": identity(id), "previous": previous(id), "installed": true })
                         };
                         serde_json::json!({ "helper": "0", "pipeline": "p", "memory": 17_179_869_184_u64, "packs": [pack("eg2"), pack("b")] }).to_string()
                     }
                     "load" => {
-                        loaded = request["load"].as_str().unwrap_or_default().to_owned();
-                        serde_json::json!({ "identity": identity(&loaded), "dim": 8 }).to_string()
+                        let pack = request["load"].as_str().unwrap_or_default().to_owned();
+                        let asked_as = request["identity"].as_str().unwrap_or(identity(&pack)).to_owned();
+                        if asked_as != identity(&pack) && !previous(&pack).contains(&asked_as.as_str()) {
+                            format!(r#"{{"error":"cannot load {asked_as}"}}"#)
+                        } else {
+                            loaded = pack;
+                            as_identity = asked_as;
+                            serde_json::json!({ "identity": as_identity, "dim": 8 }).to_string()
+                        }
                     }
                     "photo" | "text" if loaded.is_empty() => {
                         if kind == "photo" {
@@ -2591,9 +2652,9 @@ while (my $line = <STDIN>) {
                         if stream.read_exact(&mut body).is_err() {
                             return;
                         }
-                        vector(&loaded)
+                        vector(&loaded, &as_identity)
                     }
-                    "text" => vector(&loaded),
+                    "text" => vector(&loaded, &as_identity),
                     "threads" => serde_json::json!({ "threads": request["threads"] }).to_string(),
                     "remove" => r#"{"removed":true}"#.to_owned(),
                     _ => r#"{"error":"not understood"}"#.to_owned(),
@@ -2611,6 +2672,11 @@ while (my $line = <STDIN>) {
         /// Every connection open is closed at its next request, as by a helper started again.
         fn restart(&self) {
             self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn upgrade(&self) {
+            self.upgraded.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.restart();
         }
 
         fn set_down(&self, down: bool) {
@@ -2747,6 +2813,41 @@ while (my $line = <STDIN>) {
         let state = w.state(|s| s["progress"]["done"] == 2 && s["progress"]["running"] == false);
         assert_eq!(state["progress"]["passed_over"], 0, "{state}");
         assert_eq!(state["ready"], true, "{state}");
+    }
+
+    #[test]
+    fn a_remote_helper_upgraded_while_the_server_runs_answers_under_the_old_pipeline_then_moves() {
+        let w = World::new().with_password();
+        w.serving("eg2-1");
+        let remote = Remote::start();
+        w.pair_with(&remote);
+        let began = Instant::now();
+        while remote.asked("load") == 0 {
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "not checked with the remote helper"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        w.serving("eg2-1");
+        assert_eq!(w.search("").0, 200);
+        remote.upgrade();
+        let (status, answer) = w.get("/api/v1/libraries/family/search?q=a+dog");
+        assert_eq!(status, 200, "answered under the pipeline kept from before: {answer}");
+        let model = w.until("the upgrade begun or done", |m| {
+            m["switch"]["why"] == "upgrade" || m["identity"] == "eg2-2"
+        });
+        assert_eq!(
+            w.settings()
+                .get("serving")
+                .map(|s| s["why"].clone())
+                .unwrap_or("upgrade".into()),
+            "upgrade",
+            "{model}"
+        );
+        w.serving("eg2-2");
+        let (status, _) = w.search("");
+        assert_eq!(status, 200);
     }
 
     #[test]
