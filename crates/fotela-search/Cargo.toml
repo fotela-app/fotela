@@ -1,0 +1,36 @@
+[package]
+name = "fotela-search"
+description = "Turns photos and search text into vectors, for fotela's search. Runs as its own process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A program only, like fotela-faces: there is no library target, so no other
+# crate can link it, and the neural-network runtime stays out of every
+# executable but the helpers (deny.toml bans tract-onnx elsewhere). A crash or
+# a memory spike while a model runs takes down this process, never fotela.
+
+[lints]
+workspace = true
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The version EmbeddingGemma 2's pack was checked against (2026-12-17): every
+# query vector equal to PyTorch's, photos at a median cosine of 0.99998.
+tract-onnx = "=0.23.11"
+# Threads for the matrix products: the indexing speed sets how many.
+tract-linalg = { version = "=0.23.11", features = ["multithread-mm"] }
+# fancy-regex, not onig: Oniguruma is BSD-2-Clause, which is not on the
+# allow-list. The token ids are the same (checked on the bake-off's queries).
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+
+[target.'cfg(unix)'.dependencies]
+# The lowest CPU priority while indexing, without unsafe code.
+rustix = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,3 +1,6 @@
 # The fixture is bytes, not text: no checkout may rewrite its line endings.
 # Sidecars and journal segments are hashed and chained byte for byte.
 crates/fotela/tests/fixtures/** -text
+
+# Pixels made by torchvision, compared byte for byte.
+crates/fotela-search/tests/fixtures/*.rgb -text

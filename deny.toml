@@ -112,7 +112,7 @@ multiple-versions = "warn"
 # model cannot take `serve` down (crates/fotela-faces).
 deny = [
     { crate = "rawler", wrappers = ["fotela-raw"] },
-    { crate = "tract-onnx", wrappers = ["fotela-faces"] },
+    { crate = "tract-onnx", wrappers = ["fotela-faces", "fotela-search"] },
 ]
 
 [sources]
