@@ -182,6 +182,8 @@ pub(crate) struct App {
     pub(crate) feed_view: String,
     /// What has been in the trash this long, or longer, is emptied: 30 days, unless tuned for tests.
     pub(crate) trash_retention_s: u64,
+    /// The requests being answered, which background work gives way to.
+    pub(crate) requests: crate::quiet::Requests,
     /// The faces found in the background, and the latest proposal of each library.
     pub(crate) faces: crate::faces::FaceDesk,
     /// Whether a folder dialog is open on this computer: one at a time.
@@ -1293,10 +1295,10 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
 /// a route for devices when the request has no `Origin` at all. Then the
 /// route's needs are checked against who asks ([`admit`]).
 async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    // Faces are looked for while no request is being answered. A file being
+    // Faces and search work while no request is being answered. A file being
     // received lasts as long as the network takes, and holds nothing back.
     let receiving = route_of(&app, &request).is_some_and(|r| r.body == BodyKind::File);
-    let _asked = (!receiving).then(|| app.faces.asked());
+    let _asked = (!receiving).then(|| app.requests.asked());
     let headers = request.headers();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     // `OPTIONS` counts as a change: a browser's preflight from another site
@@ -2027,6 +2029,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             routes: routes(),
             feed_view: fotela_core::feed_view(),
             trash_retention_s: trash_timing.2,
+            requests: crate::quiet::Requests::new(),
             faces: crate::faces::FaceDesk::new(),
             folder_dialog: Default::default(),
             resources,
@@ -2128,7 +2131,7 @@ pub(crate) mod tests {
         };
         let waited = || {
             let began = std::time::Instant::now();
-            lib.app.faces.wait_quiet();
+            lib.app.requests.wait_quiet();
             began.elapsed()
         };
 
@@ -2403,6 +2406,7 @@ pub(crate) mod tests {
                 routes: routes(),
                 feed_view: String::from("test"),
                 trash_retention_s: 30 * 86_400,
+                requests: crate::quiet::Requests::new(),
                 faces: crate::faces::FaceDesk::new(),
                 folder_dialog: Default::default(),
                 resources: crate::resources::Resources::new(data.to_path_buf()),

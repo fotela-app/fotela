@@ -17,6 +17,7 @@
 mod child;
 pub mod faces;
 mod heif;
+pub mod helper;
 mod icc;
 mod isobmff;
 pub mod raw;

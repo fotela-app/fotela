@@ -22,14 +22,13 @@
 //! offered at all; EdgeFace is offered only when its file is there and it
 //! passes too.
 
+use crate::helper::{HelperCommand, HelperSession};
 use image::{ImageFormat, RgbImage};
 use serde::Deserialize;
 use std::ffi::{OsStr, OsString};
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 /// Names the folder holding the helper and [`MODELS_DIR`] (for packagers and
 /// tests). When set and not empty, it is the only place looked in.
@@ -256,7 +255,7 @@ impl FaceHelper {
                 models.push((model, checked.version));
             }
         }
-        session.running = None;
+        session.process.end();
         Ok(FaceEngine {
             models,
             session: Mutex::new(session),
@@ -266,45 +265,24 @@ impl FaceHelper {
 
 /// A helper process kept running between requests, started when the first
 /// one comes. Requests are answered one at a time, in order.
+#[derive(Debug)]
 pub struct FaceSession {
     helper: FaceHelper,
-    running: Option<Running>,
-}
-
-impl std::fmt::Debug for FaceSession {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FaceSession")
-            .field("helper", &self.helper)
-            .field("running", &self.running.is_some())
-            .finish()
-    }
-}
-
-/// A started `fotela-faces serve` and the threads that feed and read it, so
-/// that no pipe is ever left full and every wait has a time limit.
-struct Running {
-    child: Child,
-    /// Whole requests, written by a thread of their own.
-    requests: mpsc::Sender<Vec<u8>>,
-    /// Answer lines as they come, or why no more will.
-    answers: mpsc::Receiver<Result<Vec<u8>, String>>,
-    /// The last line written on stderr that was not blank.
-    complaint: Arc<Mutex<String>>,
-    /// Disconnected once stderr has been read to its end.
-    complained: mpsc::Receiver<()>,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        // An idle helper is ended, not asked: it holds nothing to save.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+    process: HelperSession,
 }
 
 impl FaceSession {
     pub fn new(helper: FaceHelper) -> FaceSession {
-        FaceSession { helper, running: None }
+        let mut args = helper.prefix.clone();
+        args.extend(["serve".into(), "--models".into(), helper.models.clone().into_os_string()]);
+        let process = HelperSession::new(HelperCommand {
+            name: "fotela-faces",
+            program: helper.program.clone(),
+            args,
+            timeout: helper.timeout,
+            max_answer: MAX_ANSWER,
+        });
+        FaceSession { helper, process }
     }
 
     pub fn helper(&self) -> &FaceHelper {
@@ -409,128 +387,7 @@ impl FaceSession {
         request.reserve(ppm.len() + picture.as_raw().len());
         request.extend_from_slice(ppm.as_bytes());
         request.extend_from_slice(picture.as_raw());
-
-        if self.running.is_none() {
-            self.running = Some(self.start()?);
-        }
-        let running = self.running.as_mut().expect("started above");
-        let answered = match running.requests.send(request) {
-            Ok(()) => running.answers.recv_timeout(self.helper.timeout),
-            Err(_) => Err(mpsc::RecvTimeoutError::Disconnected),
-        };
-        let line = match answered {
-            Ok(Ok(line)) => line,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.running = None;
-                return Err(format!(
-                    "fotela-faces: gave up: no answer after {} s",
-                    self.helper.timeout.as_secs()
-                ));
-            }
-            Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let mut gone = self.running.take().expect("running");
-                return Err(gone.ended());
-            }
-        };
-        #[derive(Deserialize)]
-        struct Refused {
-            error: String,
-        }
-        if let Ok(refused) = serde_json::from_slice::<Refused>(&line) {
-            return Err(format!("fotela-faces: {}", refused.error));
-        }
-        Ok(line)
-    }
-
-    fn start(&self) -> Result<Running, String> {
-        let mut child = Command::new(&self.helper.program)
-            .args(&self.helper.prefix)
-            .args(["serve".as_ref(), "--models".as_ref(), self.helper.models.as_os_str()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("fotela-faces cannot be started: {e}"))?;
-        let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-        let (Some(stdin), Some(stdout), Some(stderr)) = (stdin, stdout, stderr) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("fotela-faces cannot be started: its pipes are missing".into());
-        };
-        let (requests, to_write) = mpsc::channel::<Vec<u8>>();
-        std::thread::spawn(move || feed(stdin, &to_write));
-        let (answer, answers) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                let mut line = Vec::new();
-                let read = (&mut reader).take(MAX_ANSWER).read_until(b'\n', &mut line);
-                let next = match read {
-                    Ok(_) if line.last() == Some(&b'\n') => Ok(line),
-                    Ok(0) => Err("it ended".to_owned()),
-                    Ok(_) => Err("its answer was cut short or too long".to_owned()),
-                    Err(e) => Err(e.to_string()),
-                };
-                let last = next.is_err();
-                if answer.send(next).is_err() || last {
-                    return;
-                }
-            }
-        });
-        let complaint = Arc::new(Mutex::new(String::new()));
-        let said = Arc::clone(&complaint);
-        let (complaining, complained) = mpsc::channel::<()>();
-        // Read as it comes, so that a chatty helper cannot block on a full pipe.
-        std::thread::spawn(move || {
-            let _complaining = complaining;
-            for line in BufReader::new(stderr).lines() {
-                let Ok(line) = line else { return };
-                if !line.trim().is_empty()
-                    && let Ok(mut last) = said.lock()
-                {
-                    *last = line.trim().chars().take(1000).collect();
-                }
-            }
-        });
-        Ok(Running {
-            child,
-            requests,
-            answers,
-            complaint,
-            complained,
-        })
-    }
-}
-
-/// Writes each request whole, until the helper stops reading or the session
-/// lets go of it.
-fn feed(mut stdin: ChildStdin, requests: &mpsc::Receiver<Vec<u8>>) {
-    for request in requests {
-        if stdin.write_all(&request).and_then(|()| stdin.flush()).is_err() {
-            return;
-        }
-    }
-}
-
-impl Running {
-    /// Why a helper that stopped answering did: its exit status and its last
-    /// complaint. It is given a moment to exit, then ended.
-    fn ended(&mut self) -> String {
-        let deadline = Instant::now() + Duration::from_millis(500);
-        let status = loop {
-            match self.child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
-                _ => break None,
-            }
-        };
-        // Its last words may still be on their way through the pipe.
-        let _ = self.complained.recv_timeout(Duration::from_millis(500));
-        let said = self.complaint.lock().map(|s| s.clone()).unwrap_or_default();
-        match status {
-            Some(status) => format!("fotela-faces failed ({status}): {said}"),
-            None => format!("fotela-faces stopped answering: {said}"),
-        }
+        self.process.ask(request)
     }
 }
 
@@ -679,12 +536,12 @@ impl FaceEngine {
     /// Ends the helper while there is nothing to ask it, to give its memory
     /// back; the next request starts it again.
     pub fn rest(&self) {
-        self.session().running = None;
+        self.session().process.end();
     }
 
     /// Whether the helper is running.
     pub fn awake(&self) -> bool {
-        self.session().running.is_some()
+        self.session().process.is_running()
     }
 
     fn offered(&self, model: FaceModel) -> Result<&str, String> {

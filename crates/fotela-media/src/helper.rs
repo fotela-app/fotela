@@ -1,0 +1,220 @@
+//! A helper program kept running between requests: the supervision that the
+//! face helper and the search helper share.
+//!
+//! The program is started on the first request and answers request after
+//! request on its standard input and output: each request is written whole,
+//! and its answer is one line. A program that crashes, stops answering within
+//! the time limit or writes something that is not a whole line is ended; that
+//! request fails, and the next one starts the program again. An answer
+//! `{"error": ...}` is a refusal: the request fails and the program is kept.
+//!
+//! Every pipe is fed or read by a thread of its own, so that no pipe is ever
+//! left full, and every wait has a time limit.
+
+use serde::Deserialize;
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+/// How to start a helper and how long to wait for each answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperCommand {
+    /// As people and error messages name it, for example `fotela-faces`.
+    pub name: &'static str,
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    /// For a helper that hangs, not for a slow request.
+    pub timeout: Duration,
+    /// A longer answer line is not read.
+    pub max_answer: u64,
+}
+
+/// A helper process kept running between requests, started when the first
+/// one comes. Requests are answered one at a time, in order.
+pub struct HelperSession {
+    command: HelperCommand,
+    running: Option<Running>,
+}
+
+impl std::fmt::Debug for HelperSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HelperSession")
+            .field("command", &self.command)
+            .field("running", &self.running.is_some())
+            .finish()
+    }
+}
+
+/// A started helper and the threads that feed and read it.
+struct Running {
+    child: Child,
+    /// Whole requests, written by a thread of their own.
+    requests: mpsc::Sender<Vec<u8>>,
+    /// Answer lines as they come, or why no more will.
+    answers: mpsc::Receiver<Result<Vec<u8>, String>>,
+    /// The last line written on stderr that was not blank.
+    complaint: Arc<Mutex<String>>,
+    /// Disconnected once stderr has been read to its end.
+    complained: mpsc::Receiver<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // An idle helper is ended, not asked: it holds nothing to save.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl HelperSession {
+    pub fn new(command: HelperCommand) -> HelperSession {
+        HelperSession { command, running: None }
+    }
+
+    pub fn command(&self) -> &HelperCommand {
+        &self.command
+    }
+
+    /// Whether the helper is running.
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Ends the helper, to give its memory back; the next request starts it
+    /// again.
+    pub fn end(&mut self) {
+        self.running = None;
+    }
+
+    /// Sends `request` and returns the answer line, its newline included. A
+    /// helper that fails to answer is ended, so the next request starts
+    /// another; one that answers `{"error": ...}` is kept.
+    pub fn ask(&mut self, request: Vec<u8>) -> Result<Vec<u8>, String> {
+        let name = self.command.name;
+        if self.running.is_none() {
+            self.running = Some(self.start()?);
+        }
+        let running = self.running.as_mut().expect("started above");
+        let answered = match running.requests.send(request) {
+            Ok(()) => running.answers.recv_timeout(self.command.timeout),
+            Err(_) => Err(mpsc::RecvTimeoutError::Disconnected),
+        };
+        let line = match answered {
+            Ok(Ok(line)) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.running = None;
+                return Err(format!(
+                    "{name}: gave up: no answer after {} s",
+                    self.command.timeout.as_secs()
+                ));
+            }
+            Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let mut gone = self.running.take().expect("running");
+                return Err(gone.ended(name));
+            }
+        };
+        #[derive(Deserialize)]
+        struct Refused {
+            error: String,
+        }
+        if let Ok(refused) = serde_json::from_slice::<Refused>(&line) {
+            return Err(format!("{name}: {}", refused.error));
+        }
+        Ok(line)
+    }
+
+    fn start(&self) -> Result<Running, String> {
+        let name = self.command.name;
+        let mut child = Command::new(&self.command.program)
+            .args(&self.command.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{name} cannot be started: {e}"))?;
+        let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let (Some(stdin), Some(stdout), Some(stderr)) = (stdin, stdout, stderr) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{name} cannot be started: its pipes are missing"));
+        };
+        let (requests, to_write) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || feed(stdin, &to_write));
+        let (answer, answers) = mpsc::channel();
+        let max_answer = self.command.max_answer;
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = Vec::new();
+                let read = (&mut reader).take(max_answer).read_until(b'\n', &mut line);
+                let next = match read {
+                    Ok(_) if line.last() == Some(&b'\n') => Ok(line),
+                    Ok(0) => Err("it ended".to_owned()),
+                    Ok(_) => Err("its answer was cut short or too long".to_owned()),
+                    Err(e) => Err(e.to_string()),
+                };
+                let last = next.is_err();
+                if answer.send(next).is_err() || last {
+                    return;
+                }
+            }
+        });
+        let complaint = Arc::new(Mutex::new(String::new()));
+        let said = Arc::clone(&complaint);
+        let (complaining, complained) = mpsc::channel::<()>();
+        // Read as it comes, so that a chatty helper cannot block on a full pipe.
+        std::thread::spawn(move || {
+            let _complaining = complaining;
+            for line in BufReader::new(stderr).lines() {
+                let Ok(line) = line else { return };
+                if !line.trim().is_empty()
+                    && let Ok(mut last) = said.lock()
+                {
+                    *last = line.trim().chars().take(1000).collect();
+                }
+            }
+        });
+        Ok(Running {
+            child,
+            requests,
+            answers,
+            complaint,
+            complained,
+        })
+    }
+}
+
+/// Writes each request whole, until the helper stops reading or the session
+/// lets go of it.
+fn feed(mut stdin: ChildStdin, requests: &mpsc::Receiver<Vec<u8>>) {
+    for request in requests {
+        if stdin.write_all(&request).and_then(|()| stdin.flush()).is_err() {
+            return;
+        }
+    }
+}
+
+impl Running {
+    /// Why a helper that stopped answering did: its exit status and its last
+    /// complaint. It is given a moment to exit, then ended.
+    fn ended(&mut self, name: &str) -> String {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                _ => break None,
+            }
+        };
+        // Its last words may still be on their way through the pipe.
+        let _ = self.complained.recv_timeout(Duration::from_millis(500));
+        let said = self.complaint.lock().map(|s| s.clone()).unwrap_or_default();
+        match status {
+            Some(status) => format!("{name} failed ({status}): {said}"),
+            None => format!("{name} stopped answering: {said}"),
+        }
+    }
+}
