@@ -6,8 +6,11 @@ Run by scripts/build-search-pack.sh in its own virtual environment, with -I:
 
 Writes into <dir>:
 
-- backbone.onnx (+ backbone.onnx_data): plain ONNX for tract (eager attention, no
-  ONNX Runtime fused operators), the sequence length symbolic.
+- backbone.onnx: plain ONNX for tract (eager attention, no ONNX Runtime fused
+  operators), the sequence length symbolic, in one file. The exporter traces two
+  independent parts of the graph (the local and the global rotary embeddings) in
+  an order that changes from run to run; the graph is written in a canonical
+  order with canonical names, so the same model always gives the same bytes.
       inputs:  embeds [1, S, 512] f32, attention_mask [1, S] i64
       output:  embedding [1, 768] f32, unit length
   The language model over `embeds`, mean pooling over `attention_mask` and L2
@@ -22,8 +25,12 @@ Writes into <dir>:
 Checks the graph against sentence-transformers on a query before writing it.
 """
 import argparse
+import heapq
 import os
 import shutil
+from collections import defaultdict
+
+import onnx
 
 import torch
 from sentence_transformers import SentenceTransformer
@@ -42,6 +49,73 @@ class Backbone(torch.nn.Module):
         w = attention_mask.unsqueeze(-1).to(h.dtype)
         v = (h * w).sum(1) / w.sum(1)
         return v / v.norm(dim=-1, keepdim=True)
+
+
+RANDOM = {"RandomNormal", "RandomNormalLike", "RandomUniform", "RandomUniformLike", "Multinomial", "Bernoulli"}
+
+
+def canonical(model):
+    """The same graph, its nodes in an order that depends only on what they
+    compute and its values named by that order. Nodes that compute the same
+    thing from the same inputs are one node: the exporter makes many equal
+    constants, which would otherwise be told apart only by the order it traced
+    them in."""
+    g = model.graph
+    kept = {o.name for o in g.output}
+    nodes = list(g.node)
+    produced = {o for n in nodes for o in n.output if o}
+    waiting = [len({x for x in n.input if x in produced}) for n in nodes]
+    consumers = defaultdict(list)
+    for k, n in enumerate(nodes):
+        for x in {x for x in n.input if x in produced}:
+            consumers[x].append(k)
+    names = {}
+
+    def key(k):
+        n = nodes[k]
+        attributes = b"".join(a.SerializeToString() for a in n.attribute)
+        return (n.op_type, n.domain, attributes, tuple(names.get(x, x) for x in n.input), k)
+
+    if any(n.op_type in RANDOM for n in nodes):
+        raise SystemExit("the exported graph draws random numbers: its nodes cannot be merged")
+    ready = [key(k) for k, w in enumerate(waiting) if w == 0]
+    heapq.heapify(ready)
+    ordered = []
+    made = {}
+    while ready:
+        popped = heapq.heappop(ready)
+        k = popped[-1]
+        n = nodes[k]
+        same = made.get(popped[:-1])
+        if same is not None and len(same.output) == len(n.output) and not kept.intersection(n.output):
+            for o, earlier in zip(n.output, same.output):
+                if o:
+                    names[o] = names[earlier]
+        else:
+            i = len(ordered)
+            n.name = f"n{i}"
+            for j, o in enumerate(n.output):
+                if o:
+                    names[o] = o if o in kept else f"v{i}_{j}"
+            made[popped[:-1]] = n
+            ordered.append(n)
+        for o in {o for o in n.output if o}:
+            for c in consumers[o]:
+                waiting[c] -= 1
+                if waiting[c] == 0:
+                    heapq.heappush(ready, key(c))
+    if any(w > 0 for w in waiting):
+        raise SystemExit("the exported graph has a cycle")
+    for n in ordered:
+        n.input[:] = [names.get(x, x) for x in n.input]
+        n.output[:] = [names.get(x, x) for x in n.output]
+    del g.node[:]
+    g.node.extend(ordered)
+    initializers = sorted(g.initializer, key=lambda t: t.name)
+    del g.initializer[:]
+    g.initializer.extend(initializers)
+    del g.value_info[:]
+    return model
 
 
 def main():
@@ -74,10 +148,11 @@ def main():
         raise SystemExit("the backbone does not give sentence-transformers' vector")
 
     os.makedirs(o.out, exist_ok=True)
+    traced = os.path.join(o.out, "backbone.traced.onnx")
     torch.onnx.export(
         backbone,
         (embeds, mask),
-        os.path.join(o.out, "backbone.onnx"),
+        traced,
         input_names=["embeds", "attention_mask"],
         output_names=["embedding"],
         dynamic_axes={"embeds": {1: "S"}, "attention_mask": {1: "S"}},
@@ -85,6 +160,10 @@ def main():
         dynamo=False,
         external_data=True,
     )
+    onnx.save(canonical(onnx.load(traced)), os.path.join(o.out, "backbone.onnx"))
+    for leftover in (traced, traced + ".data", traced + "_data"):
+        if os.path.exists(leftover):
+            os.remove(leftover)
     vocabulary = table.weight.shape[0]
     with open(os.path.join(o.out, "words.f32"), "wb") as f, torch.no_grad():
         for start in range(0, vocabulary, CHUNK):
