@@ -1,7 +1,7 @@
 ---
 title: The index (SQLite)
 status: current
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-17
 applies_to: [crates/fotela-index/src/, crates/fotela-core/tests/equivalence.rs]
 ---
 
@@ -287,6 +287,8 @@ Every read of assets adds `waiting = 0`: the timeline and its counts, the months
 - **People are not in the changes feed yet.** None of these eleven operations stamps `feed_change`, so a client that follows the feed sees no change of a person or a face. Adding them is left to the change that gives clients people.
 
 The queries are `persons` (by name case-folded, with the number of faces assigned on assets not in the trash), `face_decisions` (every decision, ignored face and skipped face of a library, assets in the trash included: what clustering must keep to), `face_decisions_on` (the same for some assets; a merged asset's old id answers for the asset it was merged into) and `face_settings` (the face switch and the face model, the defaults for a library that does not exist). Since the face routes (no schema change): `face_candidates` (the photos faces are looked for on: a library's assets not in the trash whose primary file is an image, newest first, with the primary file's content hash, orientation, stored width and height, and when it was taken), `person_covers` (each person's largest assigned face on an asset not in the trash), `has_person` and the collection `Person` (the assets with a face assigned to a person, a merged id standing for the survivor, in collection order and not in the trash). Going from 9 to 10, from 10 to 11 and from 11 to 12, rebuilds an existing index the first time it is opened.
+
+For search (the semantic-search change, no schema change): `search_candidates(conn, lib, &Filters)` gives the photos a search may answer with, newest first, each with its primary file's content hash and orientation: the same photos as `face_candidates` (the `photos!` predicate the two share: not in the trash, not waiting, the primary file an image), narrowed by every filter that is set, all of which must hold: `from` and `to` (whole days of `captured_local`, which leaves out a photo with no date), `person` (a face assigned, a merged id standing for the survivor), `album`, `tag` (case-folded) and `favorite`. Every value is bound, never written into the statement. Search vectors are not in the index: they are a cache under `derived/` (storage.md, `VectorStore`).
 
 **Ratings** (`apply.rs`, version 13, OpenSpec `web-icloud-look`): `asset.rating` is the effective `rating` field, set by `field.set` and emptied by `field.clear` through `resolve_asset`, as for a title. A value other than an integer from 1 to 5 is refused live and `invalid` on replay. `asset_detail` reads it, and the canonical dump compares it. The bump from 12 to 13 is also what keeps a build that does not know `rating` from sharing an index with one that does: each rebuilds an index the other made (see [the on-disk format](../reference/on-disk-format.md) §5.4). Going from 12 to 13 rebuilds an existing index the first time it is opened.
 

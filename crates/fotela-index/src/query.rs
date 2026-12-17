@@ -1392,6 +1392,16 @@ pub fn face_settings(conn: &Connection, lib: &LibraryId) -> Result<FaceSettings>
         .unwrap_or_default())
 }
 
+/// The photos background work looks at: the library's assets that are
+/// neither in the trash nor waiting, whose primary file is an image. `a` is
+/// the asset, `b` its primary blob, `?1` the library, `?2` the primary role.
+macro_rules! photos {
+    () => {
+        "FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0 AND b.mime LIKE 'image/%'"
+    };
+}
+
 /// A photo faces are looked for on: an asset of the library that is not in
 /// the trash whose primary file is an image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1409,13 +1419,12 @@ pub struct FaceCandidate {
 
 /// The library's photos faces are looked for on, the newest first.
 pub fn face_candidates(conn: &Connection, lib: &LibraryId) -> Result<Vec<FaceCandidate>> {
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(concat!(
         "SELECT a.asset_id, b.content_hash, a.orientation,
-                CASE WHEN a.captured_local IS NULL THEN NULL ELSE a.sort_ts END, a.width, a.height
-         FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?2
-         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0 AND b.mime LIKE 'image/%'
-         ORDER BY a.sort_ts DESC, a.asset_id",
-    )?;
+                    CASE WHEN a.captured_local IS NULL THEN NULL ELSE a.sort_ts END, a.width, a.height ",
+        photos!(),
+        " ORDER BY a.sort_ts DESC, a.asset_id"
+    ))?;
     let rows = stmt
         .query_map(params![lib.as_str(), role::PRIMARY], |r| {
             Ok((
@@ -1440,6 +1449,101 @@ pub fn face_candidates(conn: &Connection, lib: &LibraryId) -> Result<Vec<FaceCan
             })
         })
         .collect()
+}
+
+/// What a search is narrowed to before anything is ranked: each filter that
+/// is set must hold, on top of the photos background work looks at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filters {
+    /// Taken on this day or later, `YYYY-MM-DD` in the photo's own time.
+    pub from: Option<String>,
+    /// Taken on this day or earlier, `YYYY-MM-DD` in the photo's own time.
+    pub to: Option<String>,
+    /// A `person_id` with a face assigned on the photo; a merged person's id
+    /// stands for the person it was merged into.
+    pub person: Option<String>,
+    /// An `album_id` the photo is in.
+    pub album: Option<String>,
+    /// A tag on the photo, as a person wrote it; matched case-folded.
+    pub tag: Option<String>,
+    /// Only favourites.
+    pub favorite: bool,
+}
+
+impl Filters {
+    /// Whether no filter is set.
+    pub fn is_empty(&self) -> bool {
+        *self == Filters::default()
+    }
+}
+
+/// A photo a search may answer with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchCandidate {
+    pub asset_id: String,
+    pub content_hash: ContentHash,
+    /// The EXIF orientation the photo is turned by.
+    pub orientation: Option<u32>,
+}
+
+/// The photos of `lib` that `filters` allow, the newest first: what a search
+/// ranks, and what the search worker embeds (with no filter). A date filter
+/// leaves out the photos whose date is not known.
+pub fn search_candidates(conn: &Connection, lib: &LibraryId, filters: &Filters) -> Result<Vec<SearchCandidate>> {
+    let mut sql = String::from(concat!("SELECT a.asset_id, b.content_hash, a.orientation ", photos!()));
+    // Every value is bound, never written into the statement.
+    let mut values: Vec<(&str, String)> = Vec::new();
+    if let Some(from) = &filters.from {
+        sql.push_str(" AND a.captured_local >= :from");
+        values.push((":from", from.clone()));
+    }
+    if let Some(to) = &filters.to {
+        // '~' sorts after every character of a time, so the whole day counts.
+        sql.push_str(" AND a.captured_local < :to");
+        values.push((":to", format!("{to}~")));
+    }
+    if let Some(person) = &filters.person {
+        sql.push_str(
+            " AND a.asset_id IN (SELECT asset_id FROM face_decision WHERE verdict = 'assign'
+                 AND person_id = coalesce((SELECT to_id FROM person_alias WHERE from_id = :person), :person))",
+        );
+        values.push((":person", person.clone()));
+    }
+    if let Some(album) = &filters.album {
+        sql.push_str(" AND a.asset_id IN (SELECT asset_id FROM album_asset WHERE album_id = :album)");
+        values.push((":album", album.clone()));
+    }
+    if let Some(tag) = &filters.tag {
+        sql.push_str(
+            " AND a.asset_id IN (SELECT x.asset_id FROM asset_tag x JOIN tag t ON t.tag_id = x.tag_id
+                 WHERE t.library_id = ?1 AND t.fold = :tag)",
+        );
+        values.push((":tag", fold(tag)));
+    }
+    if filters.favorite {
+        sql.push_str(" AND a.favorite = 1");
+    }
+    sql.push_str(" ORDER BY a.sort_ts DESC, a.asset_id");
+    let mut stmt = conn.prepare_cached(&sql)?;
+    stmt.raw_bind_parameter(1, lib.as_str())?;
+    stmt.raw_bind_parameter(2, role::PRIMARY)?;
+    for (name, value) in &values {
+        let index = stmt
+            .parameter_index(name)?
+            .ok_or_else(|| IndexError::Other(format!("no parameter {name}")))?;
+        stmt.raw_bind_parameter(index, value)?;
+    }
+    let mut rows = stmt.raw_query();
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let hash: String = r.get(1)?;
+        out.push(SearchCandidate {
+            asset_id: r.get(0)?,
+            content_hash: ContentHash::parse(&hash).map_err(|e| IndexError::Other(e.to_string()))?,
+            orientation: r.get::<_, Option<i64>>(2)?.and_then(|o| u32::try_from(o).ok()),
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1593,6 +1697,163 @@ mod tests {
                 assert_eq!(collection_walk(&ix, &which, page), expected, "{which:?} page size {page}");
             }
         }
+    }
+
+    fn searched(ix: &Index, filters: &Filters) -> Vec<String> {
+        search_candidates(ix.conn(), &lib(), filters)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.asset_id)
+            .collect()
+    }
+
+    #[test]
+    fn search_candidates_are_the_photos_newest_first_without_the_trash_or_a_video() {
+        let ix = fixture();
+        let c = ix.conn();
+        c.execute(
+            "INSERT INTO asset (asset_id, library_id, sidecar_key, imported_at, sort_ts) VALUES ('V', ?1, 'V.json', 't', 8000)",
+            [lib().as_str()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO blob (library_id, content_hash, asset_id, role, locator, size, mime)
+             VALUES (?1, ?2, 'V', 'primary', 'p:V', 10, 'video/mp4')",
+            params![lib().as_str(), ContentHash::from_bytes(&fake_hash("V")).as_str()],
+        )
+        .unwrap();
+        assert_eq!(
+            searched(&ix, &Filters::default()),
+            ["D1", "U1", "U2", "U3", "T1", "T2", "T3", "T4", "T5", "D2"]
+        );
+        let first = &search_candidates(c, &lib(), &Filters::default()).unwrap()[0];
+        assert_eq!(first.content_hash, ContentHash::from_bytes(&fake_hash("D1")));
+        assert_eq!(first.orientation, Some(6));
+    }
+
+    #[test]
+    fn each_search_filter_narrows_the_candidates_and_filters_set_together_all_hold() {
+        let ix = fixture();
+        let only = |f: Filters| searched(&ix, &f);
+        assert_eq!(
+            only(Filters {
+                album: Some("A1".into()),
+                ..Default::default()
+            }),
+            ["D1", "U1", "U2", "T2"]
+        );
+        assert_eq!(
+            only(Filters {
+                tag: Some(" BEACH ".into()),
+                ..Default::default()
+            }),
+            ["D1", "U1", "T3"]
+        );
+        assert_eq!(
+            only(Filters {
+                favorite: true,
+                ..Default::default()
+            }),
+            ["U3", "T1", "D2"]
+        );
+        // Whole days, and a photo with no date is left out.
+        assert_eq!(
+            only(Filters {
+                from: Some("2020-01-02".into()),
+                ..Default::default()
+            }),
+            ["D1", "T1", "T2", "T3", "T4", "T5"]
+        );
+        assert_eq!(
+            only(Filters {
+                to: Some("2020-01-02".into()),
+                ..Default::default()
+            }),
+            ["T1", "T2", "T3", "T4", "T5", "D2"]
+        );
+        assert_eq!(
+            only(Filters {
+                from: Some("2020-01-02".into()),
+                to: Some("2020-01-02".into()),
+                ..Default::default()
+            }),
+            ["T1", "T2", "T3", "T4", "T5"]
+        );
+        assert_eq!(
+            only(Filters {
+                album: Some("A1".into()),
+                tag: Some("beach".into()),
+                ..Default::default()
+            }),
+            ["D1", "U1"]
+        );
+        assert!(
+            only(Filters {
+                album: Some("A2".into()),
+                ..Default::default()
+            })
+            .is_empty(),
+            "only a trashed photo"
+        );
+        assert!(
+            only(Filters {
+                album: Some("1 OR 1=1".into()),
+                ..Default::default()
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_person_filter_takes_the_photos_with_a_face_assigned_to_them_and_a_merged_id_counts() {
+        let ix = fixture();
+        let c = ix.conn();
+        for person in ["MUM", "OLD"] {
+            c.execute(
+                "INSERT INTO person (person_id, library_id, name, changed_at, changed_by) VALUES (?1, ?2, ?1, 't', 'a')",
+                params![person, lib().as_str()],
+            )
+            .unwrap();
+        }
+        for (asset, person, verdict) in [
+            ("D1", "MUM", "assign"),
+            ("T3", "MUM", "reject"),
+            ("GONE", "MUM", "assign"),
+            ("U2", "OLD", "assign"),
+        ] {
+            c.execute(
+                "INSERT INTO face_decision (asset_id, x, y, w, h, person_id, verdict) VALUES (?1, 0, 0, 1000, 1000, ?2, ?3)",
+                params![asset, person, verdict],
+            )
+            .unwrap();
+        }
+        let person = |id: &str| {
+            searched(
+                &ix,
+                &Filters {
+                    person: Some(id.into()),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(person("MUM"), ["D1"]);
+        c.execute("UPDATE face_decision SET person_id = 'MUM' WHERE person_id = 'OLD'", [])
+            .unwrap();
+        c.execute("DELETE FROM person WHERE person_id = 'OLD'", []).unwrap();
+        c.execute("INSERT INTO person_alias (from_id, to_id) VALUES ('OLD', 'MUM')", [])
+            .unwrap();
+        assert_eq!(person("OLD"), ["D1", "U2"]);
+        assert_eq!(
+            searched(
+                &ix,
+                &Filters {
+                    person: Some("MUM".into()),
+                    favorite: true,
+                    ..Default::default()
+                }
+            ),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
