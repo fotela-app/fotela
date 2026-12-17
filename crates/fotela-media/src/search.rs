@@ -142,6 +142,13 @@ impl std::fmt::Display for HelperFailure {
 
 impl std::error::Error for HelperFailure {}
 
+impl HelperFailure {
+    /// A failure that is not the connection's.
+    fn of(message: String) -> HelperFailure {
+        HelperFailure { trouble: None, message }
+    }
+}
+
 impl From<HelperFailure> for String {
     fn from(failure: HelperFailure) -> String {
         failure.message
@@ -441,13 +448,29 @@ impl SearchSession {
         }
     }
 
+    /// Sends `request`. A connection to a remote helper kept from before that turns out closed
+    /// (the helper there started again, or it closed an idle connection) is made again once, with
+    /// the pack and threads loaded on it first: each connection there is a helper process of its
+    /// own.
+    fn ask(&mut self, request: Vec<u8>) -> Result<Vec<u8>, String> {
+        let again = matches!(self.process, Link::Remote(_)) && self.process.is_running();
+        let kept = again.then(|| request.clone());
+        match (self.process.ask(request), kept) {
+            (Err(_), Some(request)) if self.process.trouble().is_some() => {
+                self.ready()?;
+                self.process.ask(request)
+            }
+            (answered, _) => answered,
+        }
+    }
+
     fn packs(&mut self) -> Result<Vec<PackInfo>, String> {
-        let hello: Hello = parse(&self.process.ask(line(serde_json::json!({ "hello": 1 })))?)?;
+        let hello: Hello = parse(&self.ask(line(serde_json::json!({ "hello": 1 })))?)?;
         Ok(hello.packs)
     }
 
     fn load(&mut self, id: &str) -> Result<LoadAnswer, String> {
-        let answer: LoadAnswer = parse(&self.process.ask(line(serde_json::json!({ "load": id })))?)?;
+        let answer: LoadAnswer = parse(&self.ask(line(serde_json::json!({ "load": id })))?)?;
         self.pack = Some(id.to_owned());
         Ok(answer)
     }
@@ -476,17 +499,17 @@ impl SearchSession {
         self.ready()?;
         let mut request = line(serde_json::json!({ "photo": [width, height], "bytes": picture.as_raw().len() }));
         request.extend_from_slice(picture.as_raw());
-        parse(&self.process.ask(request)?)
+        parse(&self.ask(request)?)
     }
 
     fn text(&mut self, text: &str) -> Result<VectorAnswer, String> {
         self.ready()?;
-        parse(&self.process.ask(line(serde_json::json!({ "text": text })))?)
+        parse(&self.ask(line(serde_json::json!({ "text": text })))?)
     }
 
     fn threads(&mut self, threads: usize) -> Result<(), String> {
         if self.process.is_running() {
-            self.process.ask(line(serde_json::json!({ "threads": threads })))?;
+            self.ask(line(serde_json::json!({ "threads": threads })))?;
         }
         self.threads = threads;
         Ok(())
@@ -585,15 +608,18 @@ impl SearchEngine {
     }
 
     /// The vector of a photo, upright, at most [`MAX_SIDE`] a side.
-    pub fn photo(&self, picture: &RgbImage) -> Result<Vec<f32>, String> {
-        let answer = self.session().photo(picture)?;
-        vector(answer, &self.identity, self.dim)
+    /// A failure says whether the connection to a remote helper was at fault.
+    pub fn photo(&self, picture: &RgbImage) -> Result<Vec<f32>, HelperFailure> {
+        let mut session = self.session();
+        let answer = session.photo(picture).map_err(|why| session.failure(why))?;
+        vector(answer, &self.identity, self.dim).map_err(HelperFailure::of)
     }
 
     /// The vector of a search text.
-    pub fn text(&self, text: &str) -> Result<Vec<f32>, String> {
-        let answer = self.session().text(text)?;
-        vector(answer, &self.identity, self.dim)
+    pub fn text(&self, text: &str) -> Result<Vec<f32>, HelperFailure> {
+        let mut session = self.session();
+        let answer = session.text(text).map_err(|why| session.failure(why))?;
+        vector(answer, &self.identity, self.dim).map_err(HelperFailure::of)
     }
 
     /// The threads of the matrix products, from the next request on.
@@ -617,11 +643,6 @@ impl SearchEngine {
     /// Whether the helper is running.
     pub fn awake(&self) -> bool {
         self.session().process.is_running()
-    }
-
-    /// Why the last request failed, when it was the connection to a remote helper's fault.
-    pub fn trouble(&self) -> Option<Trouble> {
-        self.session().process.trouble()
     }
 
     fn session(&self) -> MutexGuard<'_, SearchSession> {

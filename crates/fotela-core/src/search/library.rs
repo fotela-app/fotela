@@ -8,7 +8,7 @@
 use crate::scan::ORIGINAL_MISSING;
 use crate::{IndexReader, Result, Viewer};
 use fotela_index::{self as index, Filters, SearchCandidate};
-use fotela_media::search::{PHOTO_EDGE, SearchEngine};
+use fotela_media::search::{HelperFailure, PHOTO_EDGE, SearchEngine};
 use fotela_protocol::{ContentHash, LibraryId};
 use fotela_store::{BlobStore, VectorSpace, VectorStore, VectorTable};
 use std::collections::{HashSet, VecDeque};
@@ -34,8 +34,9 @@ pub enum Embedded {
     /// is now.
     Gone,
     /// The helper failed on it. The photo stays next; the caller decides
-    /// whether to try again or [`LibraryVectors::skip`] it.
-    Helper(String),
+    /// whether to try again or [`LibraryVectors::skip`] it, or, when the
+    /// connection to a remote helper was at fault, to wait for it.
+    Helper(HelperFailure),
     /// Every photo has its vector.
     Nothing,
 }
@@ -177,11 +178,10 @@ impl LibraryVectors {
         c: &SearchCandidate,
     ) -> Result<Embedded> {
         if engine.identity() != self.table.space().identity() {
-            return Ok(Embedded::Helper(format!(
-                "the helper runs {}, not {}",
-                engine.identity(),
-                self.table.space().identity()
-            )));
+            return Ok(Embedded::Helper(HelperFailure {
+                trouble: None,
+                message: format!("the helper runs {}, not {}", engine.identity(), self.table.space().identity()),
+            }));
         }
         let conn = reader.conn();
         let Some(blob) = index::primary_blob(conn, &c.asset_id)? else {

@@ -50,7 +50,8 @@ and identity.
 `crates/fotela/src/search.rs`. One background worker, a thread of its own as the face worker is:
 
 - after the server answers it checks the chosen pack; until it passes, the search routes answer
-  503 `search_off` with why (no helper, the model not installed, a failed check);
+  503 `search_off` with why (no helper, the model not installed, a failed check, a remote helper
+  unreachable or not paired);
 - it takes a few photos of one library at a time, each once no request is being answered
   (`quiet::Requests`), at the speed an administrator chose:
 
@@ -91,6 +92,9 @@ CPU priority is asked per connection.
 - The token and the code are never answered, printed or logged: the admin answer says
   `{"where": "this"}` or `{"where": "remote", "address"}`. `fotela search` uses the same helper as
   `serve`.
+- Each connection there is a helper process of its own: a kept connection found closed (the helper
+  started again, or an idle connection closed) is made again once, the model and threads loaded on
+  it before the request is sent again (`SearchSession::ask`).
 - A helper that cannot be reached turns search off (or holds a switch) with its own reason, and is
   tried again after 10 s, 1 min, then every 10 min. A photo is never passed over because of it,
   and there is no fallback to a helper here. One that is not the paired one (another certificate,
@@ -149,7 +153,8 @@ cursor of the last score's exact bits and asset id.
   the same vectors local and remote (NOT TESTED without `FOTELA_SEARCH_MODELS`).
 - `crates/fotela/src/search.rs` (`switching`): pairing through the route against a TLS stand-in
   (wrong password, a malformed code never said back, unreachable, a refused token), and a helper
-  that goes away: nothing passed over, search back after the retry.
+  that goes away: nothing passed over, search back after the retry; one started again: the next
+  request reconnects with the model loaded again.
 - `crates/fotela-core/tests/search.rs` and `fotela-media`'s unit tests: the real helper and pack
   with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
   they print NOT TESTED.

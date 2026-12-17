@@ -98,6 +98,24 @@ fn another_token_or_another_certificate_is_not_the_paired_helper() {
 }
 
 #[test]
+fn a_new_token_unpairs_a_running_helper_at_once() {
+    let front = Front::start();
+    front.helper().packs().unwrap();
+    let reset = std::process::Command::new(PROGRAM)
+        .args(["pair", "--reset", "--models"])
+        .arg(front.models.path())
+        .output()
+        .unwrap();
+    assert!(reset.status.success(), "{}", String::from_utf8_lossy(&reset.stderr));
+    let code = String::from_utf8(reset.stdout).unwrap();
+    let code = code.trim().strip_prefix("pairing code: ").unwrap();
+    assert_ne!(code, front.code);
+    let failure = front.helper().packs().unwrap_err();
+    assert_eq!(failure.trouble, Some(Trouble::NotPaired), "{failure}");
+    front.helper_with(code).packs().unwrap();
+}
+
+#[test]
 fn a_copy_of_the_certificate_without_its_key_is_not_the_paired_helper() {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use std::sync::Arc;
@@ -185,6 +203,7 @@ fn at_most_four_connections_are_served_and_a_silent_one_is_closed_after_ten_seco
 
 /// A photo and a text give the same vectors from a helper on this computer and from the same
 /// helper listening, with the real pack.
+#[cfg(unix)]
 #[test]
 fn the_real_pack_gives_the_same_vectors_local_and_remote() {
     let promised = std::env::var("FOTELA_TEST_SEARCH").is_ok_and(|v| v == "works");
@@ -208,13 +227,7 @@ fn the_real_pack_gives_the_same_vectors_local_and_remote() {
     };
     // The pack's own folder, not a copy; the remote's identity in a folder of its own.
     let models = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
     std::os::unix::fs::symlink(installed.join("eg2"), models.path().join("eg2")).unwrap();
-    #[cfg(windows)]
-    {
-        eprintln!("fotela-search: NOT TESTED (the pack is not linked on Windows)");
-        return;
-    }
     let front = Front::with(models);
     let remote = front.helper().works("eg2").unwrap();
     assert_eq!(remote.identity(), local.identity());

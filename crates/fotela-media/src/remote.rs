@@ -238,19 +238,12 @@ impl RemoteSession {
         self.trouble
     }
 
-    /// Sends `request` and returns the answer line. A connection kept from before that turns out
-    /// closed is made again, once.
+    /// Sends `request` and returns the answer line, connecting first when there is no connection.
+    /// A failed connection is closed: the next request makes a new one, a helper process of its own
+    /// there, which the caller loads first (`SearchSession::ask`).
     pub(crate) fn ask(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
         self.trouble = None;
-        let kept = self.stream.is_some();
-        let answered = match self.exchange(request) {
-            Err(_) if kept => {
-                self.stream = None;
-                self.exchange(request)
-            }
-            answered => answered,
-        };
-        match answered {
+        match self.exchange(request) {
             Ok(line) => crate::helper::refusal("fotela-search", line),
             Err((trouble, why)) => {
                 self.stream = None;

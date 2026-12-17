@@ -66,7 +66,8 @@ a fotela on another computer, over TLS 1.3 (`src/listen.rs`):
   `<dir>/remote/` (readable by their owner only) and prints, on stdout, the
   address it listens on and its pairing code: `fs1.<token>.<SHA-256 of the
   certificate>`. `fotela-search pair --models <dir>` prints the code again;
-  `--reset` makes a new token, which unpairs every fotela that had the old one.
+  `--reset` makes a new token, which unpairs every fotela that had the old one
+  at once (the token is read again for each connection).
 - fotela checks the certificate by its SHA-256 and the handshake's signature
   with it; no certificate authority is involved.
 - On each connection the first line must be `{"token", "low_priority"}`, sent

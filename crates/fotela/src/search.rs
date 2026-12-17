@@ -469,7 +469,7 @@ impl SearchDesk {
 
     /// The vector of `text` under `side`'s pack: kept from an earlier search, or asked of the
     /// helper (while the worker's photo, if any, finishes).
-    fn query(&self, side: &Side, text: &str) -> Result<Arc<Vec<f32>>, String> {
+    fn query(&self, side: &Side, text: &str) -> Result<Arc<Vec<f32>>, HelperFailure> {
         let identity = side.identity();
         {
             let mut kept = self.queries.lock().unwrap_or_else(|p| p.into_inner());
@@ -935,12 +935,15 @@ impl Worker {
                         library.failed = 0;
                         *failures = 0;
                     }
-                    Embedded::Helper(why) if side.engine.trouble().is_some() => {
+                    Embedded::Helper(HelperFailure {
+                        trouble: Some(trouble),
+                        message,
+                    }) => {
                         // The connection's fault, not the photo's: nothing is passed over.
-                        eprintln!("search: {why}");
-                        let off = match side.engine.trouble() {
-                            Some(Trouble::NotPaired) => Off::NotPaired,
-                            _ => Off::Unreachable,
+                        eprintln!("search: {message}");
+                        let off = match trouble {
+                            Trouble::NotPaired => Off::NotPaired,
+                            Trouble::Unreachable => Off::Unreachable,
                         };
                         self.stopped(app, engines, side, off);
                         return Ok(Some(REFRESH));
@@ -1340,22 +1343,19 @@ pub(crate) async fn search(
         .space()
         .map_err(|_| off("The search model has a name or size that cannot be used."))?;
     let asking = app.clone();
-    let vector =
-        match tokio::task::spawn_blocking(move || asking.search.query(&side, &text).map_err(|why| (why, side.engine.trouble())))
-            .await
-        {
-            Ok(Ok(vector)) => vector,
-            Ok(Err((why, trouble))) => {
-                // What the helper said, never the query.
-                eprintln!("search: a query failed: {why}");
-                return Err(off(match trouble {
-                    Some(Trouble::Unreachable) => Off::Unreachable.reason(),
-                    Some(Trouble::NotPaired) => Off::NotPaired.reason(),
-                    None => "The search helper failed; try again.",
-                }));
-            }
-            Err(_) => return Err(abandoned()),
-        };
+    let vector = match tokio::task::spawn_blocking(move || asking.search.query(&side, &text)).await {
+        Ok(Ok(vector)) => vector,
+        Ok(Err(HelperFailure { trouble, message })) => {
+            // What the helper said, never the query.
+            eprintln!("search: a query failed: {message}");
+            return Err(off(match trouble {
+                Some(Trouble::Unreachable) => Off::Unreachable.reason(),
+                Some(Trouble::NotPaired) => Off::NotPaired.reason(),
+                None => "The search helper failed; try again.",
+            }));
+        }
+        Err(_) => return Err(abandoned()),
+    };
     let found = blocking(&app, move |v| v.search(&slug, (&space, &vector), &filters, &page)).await?;
     let found = found.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album or person".into()))?;
     let mut body = serde_json::json!({
@@ -2095,6 +2095,8 @@ while (my $line = <STDIN>) {
         code: String,
         token: String,
         down: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Raised to close every connection open, as a helper started again does.
+        generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
         /// The kinds of request it was asked, in order.
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
@@ -2126,14 +2128,16 @@ while (my $line = <STDIN>) {
                 code,
                 token: token.clone(),
                 down: Arc::default(),
+                generation: Arc::default(),
                 asked: Arc::default(),
             };
-            let (down, asked) = (remote.down.clone(), remote.asked.clone());
+            let (down, generation, asked) = (remote.down.clone(), remote.generation.clone(), remote.asked.clone());
             std::thread::spawn(move || {
                 for tcp in listener.incoming() {
                     let Ok(tcp) = tcp else { return };
-                    let (config, token, down, asked) = (config.clone(), token.clone(), down.clone(), asked.clone());
-                    std::thread::spawn(move || Remote::serve(tcp, config, &token, &down, &asked));
+                    let (config, token, down, generation, asked) =
+                        (config.clone(), token.clone(), down.clone(), generation.clone(), asked.clone());
+                    std::thread::spawn(move || Remote::serve(tcp, config, &token, &down, &generation, &asked));
                 }
             });
             remote
@@ -2144,8 +2148,10 @@ while (my $line = <STDIN>) {
             config: std::sync::Arc<rustls::ServerConfig>,
             token: &str,
             down: &std::sync::atomic::AtomicBool,
+            generation: &std::sync::atomic::AtomicU64,
             asked: &std::sync::Mutex<Vec<String>>,
         ) {
+            let born = generation.load(std::sync::atomic::Ordering::SeqCst);
             use std::io::{BufRead, Read, Write};
             use std::sync::atomic::Ordering;
             if down.load(Ordering::SeqCst) {
@@ -2178,7 +2184,10 @@ while (my $line = <STDIN>) {
             let mut loaded = String::new();
             loop {
                 line.clear();
-                if !matches!(stream.read_line(&mut line), Ok(n) if n > 0) || down.load(Ordering::SeqCst) {
+                if !matches!(stream.read_line(&mut line), Ok(n) if n > 0)
+                    || down.load(Ordering::SeqCst)
+                    || generation.load(Ordering::SeqCst) != born
+                {
                     return;
                 }
                 let request: Value = serde_json::from_str(&line).unwrap_or_default();
@@ -2198,6 +2207,15 @@ while (my $line = <STDIN>) {
                     "load" => {
                         loaded = request["load"].as_str().unwrap_or_default().to_owned();
                         serde_json::json!({ "identity": identity(&loaded), "dim": 8 }).to_string()
+                    }
+                    "photo" | "text" if loaded.is_empty() => {
+                        if kind == "photo" {
+                            let mut body = vec![0; request["bytes"].as_u64().unwrap_or(0) as usize];
+                            if stream.read_exact(&mut body).is_err() {
+                                return;
+                            }
+                        }
+                        r#"{"error":"no pack is loaded"}"#.to_owned()
                     }
                     "photo" => {
                         let mut body = vec![0; request["bytes"].as_u64().unwrap_or(0) as usize];
@@ -2219,6 +2237,11 @@ while (my $line = <STDIN>) {
 
         fn asked(&self, kind: &str) -> usize {
             self.asked.lock().unwrap().iter().filter(|k| *k == kind).count()
+        }
+
+        /// Every connection open is closed at its next request, as by a helper started again.
+        fn restart(&self) {
+            self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
 
         fn set_down(&self, down: bool) {
@@ -2328,6 +2351,33 @@ while (my $line = <STDIN>) {
         assert_eq!(answer["helper"], serde_json::json!({ "where": "this" }));
         assert!(w.settings().get("helper").is_none());
         w.serving_all("eg2-1", 2);
+    }
+
+    #[test]
+    fn a_remote_helper_started_again_is_reconnected_with_its_model_loaded_again() {
+        let w = World::new().with_password();
+        w.serving("eg2-1");
+        let remote = Remote::start();
+        w.pair_with(&remote);
+        let began = Instant::now();
+        while remote.asked("load") == 0 {
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "not checked with the remote helper"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        w.serving("eg2-1");
+        assert_eq!(w.search("").0, 200);
+        let loads = remote.asked("load");
+        remote.restart();
+        let (status, answer) = w.get("/api/v1/libraries/family/search?q=a+dog");
+        assert_eq!(status, 200, "{answer}");
+        assert!(remote.asked("load") > loads, "the model is loaded on the new connection");
+        w.more_photos(1);
+        let state = w.state(|s| s["progress"]["done"] == 2 && s["progress"]["running"] == false);
+        assert_eq!(state["progress"]["passed_over"], 0, "{state}");
+        assert_eq!(state["ready"], true, "{state}");
     }
 
     #[test]

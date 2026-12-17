@@ -56,17 +56,13 @@ impl Identity {
     pub fn load_or_make(models: &Path) -> Result<Identity, String> {
         let dir = Identity::folder(models);
         let read = |name: &str| std::fs::read(dir.join(name));
-        if let (Ok(key), Ok(certificate), Ok(token)) = (read("key.der"), read("certificate.der"), read("token")) {
-            let token = String::from_utf8(token)
-                .ok()
-                .map(|t| t.trim().to_owned())
-                .filter(|t| valid_token(t))
-                .ok_or_else(|| {
-                    format!(
-                        "{} cannot be read: make another with pair --reset",
-                        dir.join("token").display()
-                    )
-                })?;
+        if let (Ok(key), Ok(certificate)) = (read("key.der"), read("certificate.der")) {
+            let token = Identity::token(models).ok_or_else(|| {
+                format!(
+                    "{} cannot be read: make another with pair --reset",
+                    dir.join("token").display()
+                )
+            })?;
             return Ok(Identity { key, certificate, token });
         }
         let key = rcgen::KeyPair::generate().map_err(|e| format!("no key could be made: {e}"))?;
@@ -85,6 +81,16 @@ impl Identity {
         write_private(&dir.join("certificate.der"), &identity.certificate)?;
         write_private(&dir.join("token"), identity.token.as_bytes())?;
         Ok(identity)
+    }
+
+    /// The token as kept now, read again for each connection so that `pair --reset` unpairs at
+    /// once, without starting the helper again.
+    fn token(models: &Path) -> Option<String> {
+        let token = std::fs::read(Identity::folder(models).join("token")).ok()?;
+        String::from_utf8(token)
+            .ok()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| valid_token(t))
     }
 
     /// A new token: every fotela paired with the old one must be paired again.
@@ -158,7 +164,6 @@ pub fn listen(address: &str, models: &Path, helper: &Path) -> Result<(), String>
     let _ = writeln!(out, "pairing code: {}", identity.code());
     let _ = out.flush();
     drop(out);
-    let token = Arc::new(identity.token);
     let open = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
@@ -167,16 +172,10 @@ pub fn listen(address: &str, models: &Path, helper: &Path) -> Result<(), String>
             eprintln!("fotela-search: a connection was closed: {MAX_CONNECTIONS} are open already");
             continue;
         }
-        let (config, token, open, models, helper) = (
-            config.clone(),
-            token.clone(),
-            open.clone(),
-            models.to_path_buf(),
-            helper.to_path_buf(),
-        );
+        let (config, open, models, helper) = (config.clone(), open.clone(), models.to_path_buf(), helper.to_path_buf());
         let spawned = std::thread::Builder::new().name("connection".into()).spawn(move || {
             let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
-            if let Err(why) = connection(stream, config, &token, &models, &helper) {
+            if let Err(why) = connection(stream, config, &models, &helper) {
                 eprintln!("fotela-search: {peer}: {why}");
             }
             open.fetch_sub(1, Ordering::SeqCst);
@@ -237,7 +236,7 @@ impl Write for Socket {
 
 type Tls = BufReader<StreamOwned<ServerConnection, Socket>>;
 
-fn connection(tcp: TcpStream, config: Arc<ServerConfig>, token: &str, models: &Path, helper: &Path) -> Result<(), String> {
+fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: &Path) -> Result<(), String> {
     let _ = tcp.set_nodelay(true);
     let tls = ServerConnection::new(config).map_err(|e| e.to_string())?;
     let socket = Socket {
@@ -247,9 +246,11 @@ fn connection(tcp: TcpStream, config: Arc<ServerConfig>, token: &str, models: &P
     let mut stream = BufReader::new(StreamOwned::new(tls, socket));
     let first = read_line(&mut stream, MAX_FIRST).map_err(|why| format!("no token: {why}"))?;
     let first = serde_json::from_slice::<First>(&first).ok();
-    let paired = first
-        .as_ref()
-        .is_some_and(|f| bool::from(f.token.as_bytes().ct_eq(token.as_bytes())));
+    let token = Identity::token(models).unwrap_or_default();
+    let paired = !token.is_empty()
+        && first
+            .as_ref()
+            .is_some_and(|f| bool::from(f.token.as_bytes().ct_eq(token.as_bytes())));
     let Some(first) = first.filter(|_| paired) else {
         let _ = answer(&mut stream, br#"{"error":"refused: not this helper's token"}"#);
         return Err("refused: not this helper's token".into());
