@@ -9,13 +9,28 @@ mod rank;
 
 pub use fotela_index::{Filters, SearchCandidate};
 pub use fotela_media::search::{DIR_ENV, KNOWN, PHOTO_EDGE, PackInfo, SearchEngine, SearchHelper, helper_in, this_helper};
-pub use fotela_store::VectorSpace;
+pub use fotela_store::{SearchFolder, VectorSpace};
 pub use library::{Embedded, LibraryVectors, PIXELS};
 pub use rank::{Cursor, Page, Ranked, rank, search};
 
+use crate::view::{TimelineItem, item_of};
 use crate::{IndexReader, Result, Viewer};
+use fotela_index::Collection;
 use fotela_protocol::LibraryId;
 use fotela_store::VectorStore;
+
+/// One page of a search, as a timeline shows its photos.
+#[derive(Debug, Clone)]
+pub struct SearchPage {
+    /// The best first.
+    pub items: Vec<TimelineItem>,
+    /// Where the next page starts ([`Cursor::encode`]); `None` on the last.
+    pub next: Option<String>,
+    /// The photos the filters allow that have a vector, and were ranked.
+    pub searched: u64,
+    /// The photos the filters allow that have no vector yet.
+    pub waiting: u64,
+}
 
 /// How many photos of `lib` a search can find: its images not in the trash.
 pub fn photos(reader: &IndexReader, lib: &LibraryId) -> Result<u64> {
@@ -35,5 +50,38 @@ impl Viewer {
             }
         }
         Ok(removed)
+    }
+
+    /// A page of the photos of `slug` that `filters` allow, ranked against
+    /// `query` in `space`. `None` when the album or person a filter names is
+    /// not the library's.
+    pub fn search(
+        &self,
+        slug: &str,
+        (space, query): (&VectorSpace, &[f32]),
+        filters: &Filters,
+        page: &Page,
+    ) -> Result<Option<SearchPage>> {
+        let lib = self.library(slug)?;
+        let named = [
+            filters.album.clone().map(Collection::Album),
+            filters.person.clone().map(Collection::Person),
+        ];
+        for which in named.iter().flatten() {
+            if !self.has_collection(&lib, which)? {
+                return Ok(None);
+            }
+        }
+        let candidates = fotela_index::search_candidates(self.index.lock().unwrap().conn(), &lib, filters)?;
+        let table = self.stores().vectors(&lib, space)?;
+        let ranked = rank(&table, &candidates, query, page)?;
+        let ids: Vec<String> = ranked.hits.into_iter().map(|(id, _)| id).collect();
+        let rows = fotela_index::rows_of(self.index.lock().unwrap().conn(), &lib, &ids)?;
+        Ok(Some(SearchPage {
+            items: rows.into_iter().map(item_of).collect(),
+            next: ranked.next.map(|c| c.encode()),
+            searched: ranked.searched,
+            waiting: ranked.waiting,
+        }))
     }
 }

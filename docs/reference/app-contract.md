@@ -44,7 +44,7 @@ A client follows four rules:
 
 ```json
 { "versions": [1], "limits": { "timeline": 500, "changes": 500 },
-  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found"] }
+  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found", "search"] }
 ```
 
 It does not give the software version, the libraries or the accounts. A feature word appears
@@ -54,7 +54,8 @@ library (`/api/v1/shared`, `/api/v1/people`, `/api/v1/albums/…`, and the opera
 `album.share`, `album.grant`, `album.revoke`); `archive` an album as a ZIP; `jpeg` the JPEG
 copy; `faces` people and faces (the face routes below, `person=`, the asset's `faces`, and
 `/t/{asset_id}/face`); `server` the server's resources for an administrator (below); `found`
-the asset ids in the answer of `has` (below).
+the asset ids in the answer of `has` (below); `search` finding photos by describing them
+(`/api/v1/libraries/{slug}/search` and `…/search/state`, below).
 
 **TLS.** `serve` does no TLS. A reverse proxy in front of it does. Use Caddy or Tailscale serve
 for phones; both forward the upload `104`. nginx turns the `104` into a final answer, so Apple's
@@ -125,6 +126,7 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 | 429 | `too_many_attempts` | Too many login attempts; `Retry-After` says how many seconds to wait |
 | 500 | `server_error` | The server failed; the details are only in its log |
 | 503 | `busy` | The server is busy (`Retry-After`): a full login queue (1 second) or 8 uploads already being received (30 seconds) |
+| | `search_off` | Search cannot be used now: no search helper, no model, or a model that failed its check; `error` says which, and whether it is checked again |
 | 507 | `no_space` | Not enough disk space for an upload |
 
 ## Logging in as a device
@@ -282,6 +284,8 @@ How: [uploads](../architecture/uploads.md).
 | `GET /api/v1/libraries/{slug}/faces` | reader | `{"enabled", "model", "models": [{"name", "available", "personal_use_only"?, "reason"?}], "progress": {"done", "total", "running"}, "counts": {"people", "suggestions", "groups", "few", "skipped", "unmatched"}}`: whether faces are on, the model chosen, how far finding them has come (`running` is true until every photo is looked at and the questions are made from every face found), and how many questions wait, the same `counts` as the queue's (`suggestions` counts a face and those `alike` it once, `few` the groups of a few photos, `groups` the others, `skipped` the questions about skipped faces) |
 | `GET /api/v1/libraries/{slug}/people` | reader | `{"people": [{"person_id", "name", "faces", "cover"?, "member"?}], "more": false}`, the most faces first; `cover` is a face, `{"asset", "box"}`; `member` is present for a person linked to a family member (`person.link`, `person.unlink`) and is `{"member_id", "name", "has_account", "relation"?, "gender"?}`, whoever reads the library (`relation` is what the member is to the asker's own member, absent with none; `gender` is `"female"` or `"male"`, absent when not said). `person.link` naming a member that does not exist is 400 `no such member`; `person.rename` of a person linked to a member who keeps their name (`rename_self`) is 403 unless the sender is that member's account or an administrator (naming faces is not restricted) |
 | `GET /api/v1/libraries/{slug}/faces/queue?limit=` | reader | `{"suggestions": [{"person_id", "name", "faces": [{"asset", "box", "similarity", "alike": [{"asset", "box"}]}]}], "groups": [{"group_id", "faces", "size"}], "few": [...], "skipped": {"suggestions": [...], "groups": [...]}, "unmatched": [{"person_id", "verdict", "asset", "box"}], "counts", "more", "current"}`: the questions to ask a person next. Suggestions come person by person, the person with the most faces named first, each person's most similar face first; `alike` are faces near-identical to it, on other photos, that one answer may answer with it (send them in the same `face.assign`, `face.reject` or `face.ignore`); `groups` are the groups of 5 photos or more, largest first, and `few` the smaller ones, in the same shape, each list at most `limit` long; `skipped` holds the questions about faces skipped (`face.skip`), in the same shapes: a suggestion whose face asked about is skipped, and the skipped faces of a group as a group; `counts` are of the whole lists, as in `GET …/faces`, and `more` says one was cut. A face decided since the latest proposal leaves the lists and the counts at once. `current` is false while the server has not yet made its questions again from every answer recorded: what an answer implies (a "no" rules out faces like the one rejected) shows once it is true, within a moment; read again until it is |
+| `GET /api/v1/libraries/{slug}/search?q=&from=&to=&person=&album=&tag=&favorite=&after=&size=&limit=` | reader | `{"items", "more", "next"?, "searched", "waiting"}`: the photos the filters allow (as `GET …/assets` filters them, `from` and `to` days `YYYY-MM-DD` in the photo's own time, `favorite=1`), the nearest to the description `q` first; items as in the timeline, no score; `size` a page (50, at most 200), `limit` the whole search (200, at most 1,000); `searched` the photos ranked, `waiting` those with no vector yet. 400 for an empty `q`, one over 1,000 characters, a malformed day or cursor; 404 for an album or person the library does not have; 503 `search_off` with why while search cannot be used (no helper, no model, a model that failed its check). The text is never logged (feature `search`) |
+| `GET /api/v1/libraries/{slug}/search/state` | reader | `{"ready", "reason"?, "model", "speed", "progress": {"done", "total", "passed_over", "running", "seconds_left"?}}`: whether search can be used and why not, the model chosen, the indexing speed (`paused`, `low`, `normal`, `full`), and the library's photos with a vector, of those a search can find; `passed_over` are those no picture could be made of; `seconds_left` an estimate while running |
 | `GET /api/v1/libraries/{slug}/trash?after=&limit=` | reader | A page of items, each with `trashed_at` and `kept_until` |
 | `GET /api/v1/assets/{asset_id}` | reader or shown | One asset in full (below) |
 | `GET /api/v1/shared` | session | `{"albums": [{"album_id", "title", "count", "cover"?, "new"}], "libraries": [{"slug", "name", "level", "new"}]}`: the albums of any library that are shown to this account, and the libraries given to it (by a grant of its own or its groups', not those it left). `new` says it became shown or given after `POST /api/v1/shared/seen` was last sent (never sent: all). Both lists are empty for an administrator, and when the server has no accounts |

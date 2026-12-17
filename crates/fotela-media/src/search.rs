@@ -305,23 +305,22 @@ pub struct SearchSession {
 
 impl SearchSession {
     pub fn new(helper: SearchHelper) -> SearchSession {
-        let mut args = helper.prefix.clone();
-        args.extend(["serve".into(), "--models".into(), helper.models.clone().into_os_string()]);
-        if helper.low_priority {
-            args.push("--low-priority".into());
-        }
-        let process = HelperSession::new(HelperCommand {
-            name: "fotela-search",
-            program: helper.program.clone(),
-            args,
-            timeout: helper.timeout,
-            max_answer: MAX_ANSWER,
-        });
         SearchSession {
+            process: process_of(&helper),
             helper,
-            process,
             pack: None,
             threads: 1,
+        }
+    }
+
+    /// Ends the helper and starts it again at the lowest CPU priority or at
+    /// the normal one, with its pack and threads, at the next request; the
+    /// pack is not checked again, as the program and its files are the same.
+    fn reprioritise(&mut self, low: bool) {
+        if self.helper.low_priority != low {
+            self.process.end();
+            self.helper.low_priority = low;
+            self.process = process_of(&self.helper);
         }
     }
 
@@ -391,6 +390,21 @@ impl SearchSession {
     }
 }
 
+fn process_of(helper: &SearchHelper) -> HelperSession {
+    let mut args = helper.prefix.clone();
+    args.extend(["serve".into(), "--models".into(), helper.models.clone().into_os_string()]);
+    if helper.low_priority {
+        args.push("--low-priority".into());
+    }
+    HelperSession::new(HelperCommand {
+        name: "fotela-search",
+        program: helper.program.clone(),
+        args,
+        timeout: helper.timeout,
+        max_answer: MAX_ANSWER,
+    })
+}
+
 fn line(request: serde_json::Value) -> Vec<u8> {
     let mut bytes = serde_json::to_vec(&request).expect("a request serialises");
     bytes.push(b'\n');
@@ -455,6 +469,13 @@ impl SearchEngine {
     /// The threads of the matrix products, from the next request on.
     pub fn set_threads(&self, threads: usize) -> Result<(), String> {
         self.session().threads(threads.max(1))
+    }
+
+    /// Runs the helper at the lowest CPU priority (`true`) or at the normal
+    /// one, from the next request on: a change ends the helper, which the
+    /// next request starts again with the same pack and threads.
+    pub fn set_low_priority(&self, low: bool) {
+        self.session().reprioritise(low);
     }
 
     /// Ends the helper while there is nothing to ask it, to give its memory

@@ -742,6 +742,28 @@ pub fn collection(
     Ok(out)
 }
 
+/// The rows of `ids` in `lib`, in the order given: those not in the trash
+/// and not waiting, as a timeline shows them (the answer of a search, whose
+/// order is its own). An id that is not such an asset of `lib` is left out.
+pub fn rows_of(conn: &Connection, lib: &LibraryId, ids: &[String]) -> Result<Vec<TimelineRow>> {
+    let sql = with_row_columns(
+        "SELECT {ROW}
+         FROM asset a JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
+         WHERE a.asset_id = ?1 AND a.library_id = ?4 AND a.trashed_at IS NULL AND a.waiting = 0",
+        2,
+        3,
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let row = stmt
+            .query_row(params![id, role::PRIMARY, role::LIVE_VIDEO, lib.as_str()], row_of)
+            .optional()?;
+        out.extend(row);
+    }
+    Ok(out)
+}
+
 /// Every asset id of the collection, in the same order: the queries of
 /// `collection` reading only the id, so a select-all of a large collection
 /// builds no rows.

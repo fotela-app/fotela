@@ -1,0 +1,97 @@
+---
+title: Search
+status: current
+last_reviewed: 2026-12-17
+applies_to: [crates/fotela-search/, crates/fotela-media/src/search.rs, crates/fotela-media/assets/search/, crates/fotela-core/src/search/, crates/fotela-store/src/search_folder.rs, crates/fotela-store/src/vectors.rs, crates/fotela/src/search.rs, crates/fotela/src/search_cli.rs, crates/fotela/tests/search_serve.rs, crates/fotela/tests/search_cli.rs, crates/fotela-core/tests/search.rs, scripts/build-search-pack.sh, scripts/search-pack/]
+---
+
+# Search
+
+Finding photos by describing them, in any language the model reads (OpenSpec `semantic-search`).
+Each photo gets a vector from a model; a search turns the description into a vector of the same
+space and ranks the photos its filters allow by how near they are. Nothing about it is truth:
+the vectors, the model and its settings are caches, made again when lost.
+
+## The helper and its packs
+
+A separate program, `fotela-search` (`crates/fotela-search`), runs the model, as `fotela-faces`
+runs the face models: a crash or a memory spike ends that process, never `serve`. It is the only
+crate besides `fotela-faces` that may depend on `tract-onnx` (`deny.toml`).
+
+- **Packs.** The helper knows its packs (`pack.rs`): each file's name, SHA-256, size and address.
+  v1 has one, EmbeddingGemma 2 (`eg2`): Google's published photo encoder, a backbone and token
+  table exported by `scripts/build-search-pack.sh` with pinned versions (the export is written in
+  a canonical order, so the bytes and their hashes are the same on every run), the tokenizer, the
+  Apache-2.0 licence and a notice naming the Gemma Prohibited Use Policy.
+- **Identity.** A pack's identity names the pack and the preparation of photos and texts
+  (`eg2-6fdcc303`): vectors of one identity are never compared with another's.
+- **Installing.** `fotela-search install --models <dir> <file>…` (and `fotela search install`)
+  copies the files into a staging folder, checking each SHA-256 as it copies, and renames it into
+  `<dir>/<id>/` with `installed.json` (a hash of the files) last. The models folder is
+  `<cache>/db/models/` (`fotela_store::SearchFolder`): not backed up.
+- **The check.** Before a pack is used, fotela has the helper embed two public-domain photographs
+  and two texts (`fotela_media::search::KNOWN`); each vector must be within cosine 0.999 of the one stored
+  for the identity (`crates/fotela-media/assets/search/`), and each photo nearer its own text. A
+  pack that fails is not used. Checked on Apple M5 and on x86_64 Linux (2026-12-17).
+- **Speed.** The helper runs at the lowest CPU priority (nice 19 on Unix) unless asked otherwise,
+  and uses the threads it is told.
+
+## Vectors
+
+`fotela-store` keeps two files per library and identity under `derived/` (`vectors.rs`): the rows
+(hash, live byte, orientation, pixel version) and a bare array of 512 little-endian `f32` per
+photo. A photo's picture is its upright original decoded in memory at 1440 pixels
+(`fotela_media::upright`), never a thumbnail; a photo turned another way since gets a new vector.
+A purge kills the photo's vector. `serve`'s worker and its read side share one table per library
+and identity.
+
+## In `serve`
+
+`crates/fotela/src/search.rs`. One background worker, a thread of its own as the face worker is:
+
+- after the server answers it checks the chosen pack; until it passes, the search routes answer
+  503 `search_off` with why (no helper, the model not installed, a failed check);
+- it takes a few photos of one library at a time, each once no request is being answered
+  (`quiet::Requests`), at the speed an administrator chose:
+
+  | Speed | Threads | Rest |
+  | --- | --- | --- |
+  | `paused` | | no photo is taken |
+  | `low` (default) | 2 | after each photo, as long as it took, decoding included |
+  | `normal` | half the cores | none |
+  | `full` | every core, the helper at the normal CPU priority | none |
+
+- a photo no picture can be made of, or one the helper fails on twice, is passed over until the
+  server starts again; five failures in a row turn search off until the pack passes its check
+  again, ten minutes later;
+- the helper is ended after ten minutes with nothing to do, to give its memory back;
+- query vectors are kept by identity and text (64 of them), so every page of one search ranks
+  against the same vector. The text is never logged.
+
+The settings are `settings.json` in the models folder (`{"speed", "model"?}`, keys a later build
+wrote kept), read at start (a damaged file is read as the defaults) and written whole only through
+the writer thread, from an administrator's `POST /api/admin/search/indexing`.
+
+| Route | Needs | Answer |
+| --- | --- | --- |
+| `GET /api/v1/libraries/{slug}/search?q=…` | reader | a page of photos, the nearest first ([app contract](../reference/app-contract.md)) |
+| `GET /api/v1/libraries/{slug}/search/state` | reader | whether search can be used, the speed, the library's progress |
+| `GET /api/admin/search/model` | administrator | the packs the helper knows, the chosen one, its identity, the speeds |
+| `POST /api/admin/search/indexing` `{"speed"}` | administrator | the same, after the speed is saved |
+
+A search computes its candidates again on every page (`fotela_index::search_candidates`: the
+library's images not in the trash and not waiting, with the filters), ranks them by exact dot
+product (the vectors are unit length), the highest first and then by asset id, and pages with a
+cursor of the last score's exact bits and asset id.
+
+## Tests
+
+- `crates/fotela/tests/search_serve.rs`: the routes against the real `fotela serve`, with a
+  stand-in helper (a Perl script) that answers the known photos and texts with their stored
+  vectors, so the server's check passes as it does for the real pack.
+- `crates/fotela-core/tests/search.rs` and `fotela-media`'s unit tests: the real helper and pack
+  with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
+  they print NOT TESTED.
+
+Still to come (OpenSpec `semantic-search`): switching the model from the console, upgrades that
+keep search answering, the remote helper, the download, and the page.

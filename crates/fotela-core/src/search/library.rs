@@ -107,6 +107,13 @@ impl LibraryVectors {
         (self.done.min(self.total), self.total)
     }
 
+    /// How many photos were passed over: no picture could be made of them,
+    /// or the helper failed on them twice. They are taken again by a new
+    /// value, as when the server starts again.
+    pub fn passed_over(&self) -> u64 {
+        self.skipped.len() as u64
+    }
+
     /// Whether a photo is left to take.
     pub fn has_next(&self) -> bool {
         !self.todo.is_empty()

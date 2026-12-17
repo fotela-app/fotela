@@ -1,0 +1,339 @@
+//! Search asked of the real `fotela serve` (the semantic-search change), with a
+//! stand-in helper that answers as EmbeddingGemma 2 does for the known photos
+//! and texts (their stored vectors, so the server's check of the pack passes
+//! as it does for the real one), and for any other photo a vector fixed by
+//! its width. The real helper and pack are exercised by `fotela-core`'s and
+//! `fotela-media`'s search tests.
+//!
+//! The stand-in is a Perl script: Perl is on every Unix these tests run on.
+
+#![cfg(unix)]
+
+use crate::common::*;
+use fotela_media::search::KNOWN;
+use serde_json::{Value, json};
+use std::ffi::OsStr;
+use std::time::{Duration, Instant};
+
+const IDENTITY: &str = "eg2-6fdcc303";
+
+/// A folder holding the stand-in `fotela-search`. It writes the arguments of each start, and each
+/// threads request, to `started.log` beside it.
+fn stand_in() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let expected: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../fotela-media/assets/search/{IDENTITY}.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // The sizes of the known photos, as decoded: they are under 1440 pixels, so imported and
+    // turned upright they come at the same size.
+    let sizes = ["640x503", "512x640"];
+    let mut photos = String::new();
+    let mut texts = String::new();
+    for (i, known) in KNOWN.iter().enumerate() {
+        photos.push_str(&format!("  '{}' => '{}',\n", sizes[i], expected["photos"][i]));
+        texts.push_str(&format!("  '{}' => '{}',\n", known.text, expected["texts"][i]));
+    }
+    let script = format!(
+        r#"#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename;
+my $log = dirname($0) . "/started.log";
+sub note {{ open(my $f, '>>', $log) or die; print $f "@_\n"; close $f; }}
+note(join(' ', @ARGV));
+binmode STDIN;
+binmode STDOUT;
+$| = 1;
+my %photo = (
+{photos});
+my %text = (
+{texts});
+sub onehot {{ my @v = (0) x 512; $v[$_[0] % 512] = 1; return '[' . join(',', @v) . ']'; }}
+sub vector {{ print '{{"identity":"{IDENTITY}","vector":' . $_[0] . "}}\n"; }}
+while (my $line = <STDIN>) {{
+  if ($line =~ /"hello"/) {{
+    print '{{"helper":"0","pipeline":"p","packs":[{{"id":"eg2","name":"EmbeddingGemma 2","family":"eg2","dim":512,"licence":"Apache-2.0","size":10,"identity":"{IDENTITY}","installed":true}}]}}' . "\n";
+  }} elsif ($line =~ /"load"/) {{
+    print '{{"identity":"{IDENTITY}","dim":512}}' . "\n";
+  }} elsif ($line =~ /"threads":(\d+)/) {{
+    note("threads $1");
+    print "{{\"threads\":$1}}\n";
+  }} elsif ($line =~ /"photo":\[(\d+),(\d+)\]/) {{
+    my ($w, $h) = ($1, $2);
+    my ($n) = $line =~ /"bytes":(\d+)/;
+    my ($got, $buf) = (0, '');
+    while ($got < $n) {{ my $r = read(STDIN, $buf, $n - $got); die "short" unless $r; $got += $r; }}
+    vector($photo{{"${{w}}x${{h}}"}} // onehot($w));
+  }} elsif ($line =~ /"text":"((?:[^"\\]|\\.)*)"/) {{
+    my $t = $1;
+    vector($text{{$t}} // ($t =~ /^width (\d+)$/ ? onehot($1) : onehot(511)));
+  }} else {{
+    print '{{"error":"not understood"}}' . "\n";
+  }}
+}}
+"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fotela-search");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}
+
+/// `family` with the usual files and the two known photographs.
+fn world() -> Cli {
+    let cli = Cli::new();
+    for known in &KNOWN {
+        cli.write(&format!("known/{}", known.file), known.jpeg);
+    }
+    cli.import().ok();
+    cli
+}
+
+fn serve(cli: &Cli, helper: &std::path::Path) -> Server {
+    let env: [(&str, &OsStr); 1] = [("FOTELA_SEARCH_DIR", helper.as_os_str())];
+    Server::start_plain(cli, &env).0
+}
+
+fn with(cookie: &str) -> Vec<(&str, &str)> {
+    vec![("Cookie", cookie)]
+}
+
+fn text(reply: &Reply) -> String {
+    String::from_utf8_lossy(&reply.body).into_owned()
+}
+
+#[track_caller]
+fn get_ok(server: &Server, path: &str, cookie: &str) -> Value {
+    let reply = server.request(path, &with(cookie));
+    assert_eq!(reply.status, 200, "{path}: {}", text(&reply));
+    reply.json()
+}
+
+/// Waits until every photo of `family` has its vector.
+#[track_caller]
+fn indexed(server: &Server, cookie: &str) -> Value {
+    let began = Instant::now();
+    loop {
+        let state = get_ok(server, "/api/v1/libraries/family/search/state", cookie);
+        let progress = &state["progress"];
+        if state["ready"] == true && progress["running"] == false {
+            return state;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "not indexed: {state}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn search(server: &Server, cookie: &str, query: &str) -> Reply {
+    let q: String = query
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    server.request(&format!("/api/v1/libraries/family/search?q={q}"), &with(cookie))
+}
+
+fn names(page: &Value) -> Vec<String> {
+    page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_photo_is_found_by_its_description_once_the_server_has_given_it_a_vector() {
+    let cli = world();
+    let helper = stand_in();
+    let server = serve(&cli, helper.path());
+    let admin = server.setup("anna", "Anna", "anna-password-1");
+    let state = indexed(&server, &admin);
+    // The usual files are not pictures that decode: they are passed over, and only the known
+    // photographs are searched.
+    let progress = &state["progress"];
+    let total = progress["done"].as_u64().unwrap();
+    assert_eq!(total, 2, "{state}");
+    assert_eq!(
+        total + progress["passed_over"].as_u64().unwrap(),
+        progress["total"].as_u64().unwrap()
+    );
+    assert_eq!(state["model"], "eg2");
+    assert_eq!(state["speed"], "low");
+
+    for known in &KNOWN {
+        let reply = search(&server, &admin, known.text);
+        assert_eq!(reply.status, 200, "{}", text(&reply));
+        assert_eq!(reply.header("cache-control"), Some("no-store"));
+        let page = reply.json();
+        assert_eq!(names(&page)[0], known.file, "{}: {page}", known.text);
+        assert_eq!(page["searched"], total, "{page}");
+        assert_eq!(page["waiting"], progress["passed_over"], "{page}");
+        assert!(page["items"][0].get("score").is_none(), "no score is answered");
+    }
+
+    // Pages: one at a time, in the order of the whole list, and none twice.
+    let whole = names(&search(&server, &admin, "three men").json());
+    assert_eq!(whole.len() as u64, total);
+    let mut paged = Vec::new();
+    let mut after = String::new();
+    loop {
+        let page = get_ok(
+            &server,
+            &format!("/api/v1/libraries/family/search?q=three%20men&size=1&after={after}"),
+            &admin,
+        );
+        paged.extend(names(&page));
+        match page["next"].as_str() {
+            Some(next) => {
+                assert_eq!(page["more"], true);
+                after = next.to_owned();
+            }
+            None => {
+                assert_eq!(page["more"], false);
+                break;
+            }
+        }
+    }
+    assert_eq!(paged, whole);
+    let limited = get_ok(&server, "/api/v1/libraries/family/search?q=three%20men&limit=1", &admin);
+    assert_eq!(names(&limited), whole[..1]);
+    assert_eq!(limited["more"], false, "the limit bounds the whole search");
+}
+
+#[test]
+fn filters_choose_what_is_ranked_and_an_album_the_library_does_not_have_is_not_found() {
+    let cli = world();
+    let helper = stand_in();
+    let server = serve(&cli, helper.path());
+    let admin = server.setup("anna", "Anna", "anna-password-1");
+    indexed(&server, &admin);
+    // A favourite: only it is ranked.
+    let williams = search(&server, &admin, "a woman astronaut in front of a flag").json()["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let op =
+        json!({ "op_id": "01JDXS00000000000000000001", "op": "favorite.set", "args": { "assets": [williams], "value": true } });
+    let reply = server.post("/api/v1/libraries/family/ops", &op.to_string(), &with(&admin));
+    assert_eq!(reply.status, 200, "{}", text(&reply));
+    let page = get_ok(&server, "/api/v1/libraries/family/search?q=three%20men&favorite=1", &admin);
+    assert_eq!(names(&page), ["williams-2004.jpg"], "{page}");
+    assert_eq!(page["searched"], 1);
+
+    for (query, status) in [
+        ("q=three%20men&album=01JNOALBUM000000000000000", 404),
+        ("q=three%20men&person=01JNOBODY00000000000000000", 404),
+        ("q=%20%20", 400),
+        ("q=three%20men&from=2024-1-1", 400),
+        ("q=three%20men&after=nonsense", 400),
+        ("q=three%20men&favorite=yes", 400),
+        ("from=2024-01-01", 400),
+    ] {
+        let reply = server.request(&format!("/api/v1/libraries/family/search?{query}"), &with(&admin));
+        assert_eq!(reply.status, status, "{query}: {}", text(&reply));
+    }
+}
+
+#[test]
+fn the_speed_is_an_administrators_kept_in_the_settings_and_read_again_at_start() {
+    let cli = world();
+    let helper = stand_in();
+    let settings = cli.data().join("db/models/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"speed":"paused","later":1}"#).unwrap();
+    let server = serve(&cli, helper.path());
+    let admin = server.setup("anna", "Anna", "anna-password-1");
+    let body = json!({ "login": "rita", "name": "Rita", "role": "member", "password": "rita-password-1" });
+    let created = server.post("/api/v1/accounts", &body.to_string(), &with(&admin));
+    assert_eq!(created.status, 201, "{}", text(&created));
+    let id = created.json()["account"]["account_id"].as_str().unwrap().to_owned();
+    let grant = json!({ "grants": [{ "library": "family", "level": "reader" }] });
+    let granted = server.post(&format!("/api/v1/accounts/{id}"), &grant.to_string(), &with(&admin));
+    assert_eq!(granted.status, 200, "{}", text(&granted));
+    let rita = server.login("rita", "rita-password-1");
+
+    // Paused from the start: the pack is checked, and no photo is given a vector.
+    let began = Instant::now();
+    while get_ok(&server, "/api/admin/search/model", &admin)["ready"] != true {
+        assert!(began.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let state = get_ok(&server, "/api/v1/libraries/family/search/state", &rita);
+    assert_eq!(state["speed"], "paused", "{state}");
+    assert_eq!(state["progress"]["running"], false, "{state}");
+    let page = search(&server, &admin, "three men").json();
+    assert_eq!(page["searched"], 0, "{page}");
+    assert!(page["waiting"].as_u64().unwrap() > 0, "{page}");
+
+    let model = get_ok(&server, "/api/admin/search/model", &admin);
+    assert_eq!(model["packs"][0]["id"], "eg2", "{model}");
+    assert_eq!(model["identity"], IDENTITY, "{model}");
+    assert_eq!(model["speeds"], json!(["paused", "low", "normal", "full"]));
+    let refused = server.post("/api/admin/search/indexing", r#"{"speed":"low"}"#, &with(&rita));
+    assert_eq!(refused.status, 403, "{}", text(&refused));
+    for wrong in [r#"{"speed":"warp"}"#, r#"{"speed":"low","threads":4}"#, "[]"] {
+        let reply = server.post("/api/admin/search/indexing", wrong, &with(&admin));
+        assert_eq!(reply.status, 400, "{wrong}: {}", text(&reply));
+    }
+
+    // Full: the helper is started again at the normal priority, with every core, and the photos
+    // are given their vectors.
+    let set = server.post("/api/admin/search/indexing", r#"{"speed":"full"}"#, &with(&admin));
+    assert_eq!(set.status, 200, "{}", text(&set));
+    assert_eq!(set.json()["speed"], "full");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        json!({ "speed": "full", "later": 1 }),
+        "a key of a later build is kept"
+    );
+    indexed(&server, &admin);
+    let log = std::fs::read_to_string(helper.path().join("started.log")).unwrap();
+    let last_start = log.lines().rfind(|l| l.starts_with("serve")).unwrap();
+    assert!(!last_start.contains("--low-priority"), "{log}");
+    let cores = std::thread::available_parallelism().unwrap().get();
+    assert!(cores <= 1 || log.lines().any(|l| *l == format!("threads {cores}")), "{log}");
+    drop(server);
+
+    // Started again: the speed is read again, and the vectors are kept.
+    let server = serve(&cli, helper.path());
+    let admin = server.login("anna", "anna-password-1");
+    let state = indexed(&server, &admin);
+    assert_eq!(state["speed"], "full", "{state}");
+    assert_eq!(search(&server, &admin, "three men").json()["searched"], 2);
+}
+
+#[test]
+fn without_a_helper_search_says_why_and_answers_503() {
+    let cli = world();
+    let empty = tempfile::tempdir().unwrap();
+    let server = serve(&cli, empty.path());
+    let admin = server.setup("anna", "Anna", "anna-password-1");
+    let began = Instant::now();
+    let state = loop {
+        let state = get_ok(&server, "/api/v1/libraries/family/search/state", &admin);
+        if state["reason"].as_str().is_some_and(|r| !r.contains("starting")) {
+            break state;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "{state}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(state["ready"], false);
+    assert!(state["reason"].as_str().unwrap().contains("not beside it"), "{state}");
+    let reply = search(&server, &admin, "three men");
+    assert_eq!(reply.status, 503, "{}", text(&reply));
+    assert_eq!(reply.json()["code"], "search_off");
+    assert!(
+        !text(&reply).contains(&*empty.path().to_string_lossy()),
+        "no path is answered"
+    );
+}
