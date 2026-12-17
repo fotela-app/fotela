@@ -3,22 +3,27 @@
 //!
 //! fotela runs this program as a separate process, so that the
 //! neural-network runtime is never linked into fotela itself, and a crash or
-//! a memory spike while a model runs cannot take fotela down.
+//! a memory spike while a model runs cannot take fotela down. The same
+//! program runs on another computer when fotela is told to use one; only
+//! the stream its requests come over differs.
 //!
 //! Contract (`README.md` has it in full):
 //!
-//! - `fotela-search serve --model <dir> [--low-priority]` reads the pack in
-//!   `<dir>` (its `pack.json`), loads its model, and answers requests on
-//!   stdin until it ends. Each request is one line of JSON, followed by
-//!   `bytes` bytes when it says so; each answer is one line of JSON:
-//!   - `{"hello": 1}`: `{"identity": "<id>-<8 hex>", "dim": n, "name": "..."}`;
+//! - `fotela-search serve --models <dir> [--low-priority]` answers requests
+//!   on stdin until it ends, using the packs installed in `<dir>`. Each
+//!   request is one line of JSON, followed by `bytes` bytes when it says so;
+//!   each answer is one line of JSON:
+//!   - `{"hello": 1}`: the helper's version and the packs it knows, each
+//!     with its identity and whether it is installed;
+//!   - `{"load": "<id>"}`: loads that pack: `{"identity", "dim"}`;
 //!   - `{"photo": [width, height], "bytes": width × height × 3}` and the
 //!     photo's pixels, upright, RGB, rows top to bottom:
-//!     `{"identity": ..., "vector": [...]}`, of unit length;
+//!     `{"identity", "vector"}`, of unit length;
 //!   - `{"text": "..."}`: the same for a search text;
-//!   - `{"speed": {"threads": n, "busy": 0..1}}`: `{"speed": {...}}`, the
-//!     speed for the photos from now on;
+//!   - `{"threads": n}`: the threads of the matrix products from now on;
 //!   - a request that fails is answered `{"error": "..."}`.
+//! - `fotela-search install --models <dir> <file>…` installs the pack whose
+//!   files are given, each checked against its SHA-256.
 //! - `fotela-search --version` prints the version.
 
 mod eg2;
@@ -28,11 +33,9 @@ mod resize;
 mod speed;
 
 use serde::Deserialize;
-use speed::Speed;
 use std::io::{BufRead, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
 
 /// The longest request line `serve` reads.
 const MAX_REQUEST_LINE: u64 = 1 << 16;
@@ -41,31 +44,27 @@ const MAX_SIDE: usize = 4096;
 /// The longest search text, in bytes.
 const MAX_TEXT: usize = 4096;
 
-const USAGE: &str = "usage: fotela-search serve --model <dir> [--low-priority]";
+const USAGE: &str = "usage: fotela-search serve --models <dir> [--low-priority]
+       fotela-search install --models <dir> <file>...
+       fotela-search --version";
 
 #[derive(Debug, PartialEq)]
-struct Serve {
-    model: PathBuf,
-    low_priority: bool,
+enum Command {
+    Serve { models: PathBuf, low_priority: bool },
+    Install { models: PathBuf, files: Vec<PathBuf> },
 }
 
 /// One request; exactly one of its kinds.
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Request {
     hello: Option<u32>,
+    load: Option<String>,
     photo: Option<[usize; 2]>,
     text: Option<String>,
-    speed: Option<SpeedRequest>,
+    threads: Option<usize>,
     #[serde(default)]
     bytes: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SpeedRequest {
-    threads: usize,
-    busy: f64,
 }
 
 fn main() -> ExitCode {
@@ -78,7 +77,14 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    match serve(&command) {
+    let done = match command {
+        Command::Serve { models, low_priority } => serve(&models, low_priority),
+        Command::Install { models, files } => pack::install_from(&models, &files).map(|known| {
+            let answer = serde_json::json!({ "installed": known.id, "identity": known.identity() });
+            println!("{answer}");
+        }),
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("fotela-search: {message}");
@@ -87,40 +93,49 @@ fn main() -> ExitCode {
     }
 }
 
-fn parse_args(args: &[String]) -> Option<Serve> {
+fn parse_args(args: &[String]) -> Option<Command> {
     let (command, mut rest) = args.split_first()?;
-    if command != "serve" {
-        return None;
-    }
-    let (mut model, mut low_priority) = (None, false);
+    let (mut models, mut low_priority, mut files) = (None, false, Vec::new());
     loop {
         match rest {
-            [flag, value, tail @ ..] if flag == "--model" => {
-                model = Some(PathBuf::from(value));
+            [flag, value, tail @ ..] if flag == "--models" => {
+                models = Some(PathBuf::from(value));
                 rest = tail;
             }
-            [flag, tail @ ..] if flag == "--low-priority" => {
+            [flag, tail @ ..] if flag == "--low-priority" && command == "serve" => {
                 low_priority = true;
+                rest = tail;
+            }
+            [file, tail @ ..] if command == "install" && !file.starts_with("--") => {
+                files.push(PathBuf::from(file));
                 rest = tail;
             }
             [] => break,
             _ => return None,
         }
     }
-    Some(Serve {
-        model: model?,
-        low_priority,
-    })
+    match command.as_str() {
+        "serve" => Some(Command::Serve {
+            models: models?,
+            low_priority,
+        }),
+        "install" if !files.is_empty() => Some(Command::Install { models: models?, files }),
+        _ => None,
+    }
 }
 
-fn serve(command: &Serve) -> Result<(), String> {
-    if command.low_priority {
+/// The pack in use.
+struct Loaded {
+    pack: pack::Pack,
+    model: Box<dyn family::Family>,
+}
+
+fn serve(models: &Path, low_priority: bool) -> Result<(), String> {
+    if low_priority {
         speed::lower_priority()?;
     }
-    let pack = pack::Pack::open(&command.model)?;
-    let mut speed = Speed::default();
-    speed.apply();
-    let mut model = family::open(&pack)?;
+    speed::set_threads(1)?;
+    let mut loaded: Option<Loaded> = None;
     let mut input = std::io::stdin().lock();
     let mut out = std::io::stdout().lock();
     loop {
@@ -147,79 +162,81 @@ fn serve(command: &Serve) -> Result<(), String> {
         input
             .read_exact(&mut body)
             .map_err(|e| format!("cannot read {} bytes: {e}", request.bytes))?;
-        let started = Instant::now();
-        let answer = match answer(&pack, model.as_mut(), &mut speed, &request, &body) {
-            Ok(json) => json,
-            Err(message) => serde_json::json!({ "error": message }),
-        };
-        drop(body);
+        let answer =
+            answer(models, &mut loaded, &request, &body).unwrap_or_else(|message| serde_json::json!({ "error": message }));
         let mut bytes = serde_json::to_vec(&answer).map_err(|e| e.to_string())?;
         bytes.push(b'\n');
         out.write_all(&bytes)
             .and_then(|()| out.flush())
             .map_err(|e| format!("cannot write an answer: {e}"))?;
-        if request.photo.is_some() {
-            std::thread::sleep(speed.rest_after(started.elapsed()));
-        }
     }
 }
 
-fn answer(
-    pack: &pack::Pack,
-    model: &mut dyn family::Family,
-    speed: &mut Speed,
-    request: &Request,
-    body: &[u8],
-) -> Result<serde_json::Value, String> {
-    let vector = |v: Vec<f32>| serde_json::json!({ "identity": pack.identity, "vector": v });
-    match request {
-        Request {
-            hello: Some(1),
-            photo: None,
-            text: None,
-            speed: None,
-            bytes: 0,
-        } => Ok(serde_json::json!({ "identity": pack.identity, "dim": pack.manifest.dim, "name": pack.manifest.name })),
-        Request {
-            hello: None,
-            photo: Some([width, height]),
-            text: None,
-            speed: None,
-            bytes,
-        } => {
-            let (width, height) = (*width, *height);
-            if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE || *bytes != width * height * 3 {
-                return Err(format!(
-                    "a {width} x {height} photo of {bytes} bytes is refused; each side must be 1 to {MAX_SIDE}"
-                ));
-            }
-            Ok(vector(model.embed_photo(body, width, height)?))
-        }
-        Request {
-            hello: None,
-            photo: None,
-            text: Some(text),
-            speed: None,
-            bytes: 0,
-        } => {
-            if text.trim().is_empty() || text.len() > MAX_TEXT {
-                return Err(format!("a text must have 1 to {MAX_TEXT} bytes"));
-            }
-            Ok(vector(model.embed_text(text)?))
-        }
-        Request {
-            hello: None,
-            photo: None,
-            text: None,
-            speed: Some(asked),
-            bytes: 0,
-        } => {
-            *speed = Speed::new(asked.threads, asked.busy)?;
-            speed.apply();
-            Ok(serde_json::json!({ "speed": { "threads": speed.threads, "busy": speed.busy } }))
-        }
-        _ => Err("a request has one of hello, photo (with its bytes), text or speed".into()),
+fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &[u8]) -> Result<serde_json::Value, String> {
+    let kinds = [
+        request.hello.is_some(),
+        request.load.is_some(),
+        request.photo.is_some(),
+        request.text.is_some(),
+        request.threads.is_some(),
+    ];
+    if kinds.iter().filter(|k| **k).count() != 1 || (request.photo.is_none() && request.bytes != 0) {
+        return Err("a request has one of hello, load, photo (with its bytes), text or threads".into());
     }
+    if request.hello.is_some() {
+        let packs: Vec<_> = pack::KNOWN
+            .iter()
+            .map(|k| {
+                serde_json::json!({
+                    "id": k.id,
+                    "name": k.name,
+                    "family": k.family,
+                    "dim": k.dim,
+                    "licence": k.licence,
+                    "size": k.size(),
+                    "identity": k.identity(),
+                    "installed": k.installed(models),
+                })
+            })
+            .collect();
+        return Ok(serde_json::json!({
+            "helper": env!("CARGO_PKG_VERSION"),
+            "pipeline": pack::PIPELINE,
+            "packs": packs,
+        }));
+    }
+    if let Some(id) = &request.load {
+        if loaded.as_ref().is_none_or(|l| l.pack.known.id != id) {
+            // The one in use is let go first: two would not fit in memory.
+            *loaded = None;
+            let pack = pack::Pack::open(models, id)?;
+            let model = family::open(&pack)?;
+            *loaded = Some(Loaded { pack, model });
+        }
+        let l = loaded.as_ref().ok_or("no pack is loaded")?;
+        return Ok(serde_json::json!({ "identity": l.pack.identity, "dim": l.pack.known.dim }));
+    }
+    if let Some(threads) = request.threads {
+        speed::set_threads(threads)?;
+        return Ok(serde_json::json!({ "threads": threads }));
+    }
+    let l = loaded.as_mut().ok_or("no pack is loaded: send load first")?;
+    let vector = if let Some([width, height]) = request.photo {
+        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE || request.bytes != width * height * 3 {
+            return Err(format!(
+                "a {width} x {height} photo of {} bytes is refused; each side must be 1 to {MAX_SIDE}",
+                request.bytes
+            ));
+        }
+        l.model.embed_photo(body, width, height)?
+    } else {
+        let text = request.text.as_deref().unwrap_or_default();
+        if text.trim().is_empty() || text.len() > MAX_TEXT {
+            return Err(format!("a text must have 1 to {MAX_TEXT} bytes"));
+        }
+        l.model.embed_text(text)?
+    };
+    Ok(serde_json::json!({ "identity": l.pack.identity, "vector": vector }))
 }
 
 #[cfg(test)]
@@ -231,24 +248,67 @@ mod tests {
     }
 
     #[test]
-    fn serve_takes_a_model_folder_and_may_take_the_lowest_priority() {
-        assert_eq!(
-            parse_args(&args("serve --model /m")),
-            Some(Serve {
-                model: "/m".into(),
-                low_priority: false
-            })
-        );
-        assert_eq!(
-            parse_args(&args("serve --low-priority --model /m")),
-            Some(Serve {
-                model: "/m".into(),
-                low_priority: true
-            })
-        );
+    fn serve_takes_a_models_folder_and_may_take_the_lowest_priority() {
+        let serve = |low_priority| Command::Serve {
+            models: "/m".into(),
+            low_priority,
+        };
+        assert_eq!(parse_args(&args("serve --models /m")), Some(serve(false)));
+        assert_eq!(parse_args(&args("serve --low-priority --models /m")), Some(serve(true)));
         assert_eq!(parse_args(&args("serve")), None);
-        assert_eq!(parse_args(&args("serve --model")), None);
-        assert_eq!(parse_args(&args("embed --model /m")), None);
-        assert_eq!(parse_args(&args("serve --model /m --other")), None);
+        assert_eq!(parse_args(&args("serve --models")), None);
+        assert_eq!(parse_args(&args("embed --models /m")), None);
+        assert_eq!(parse_args(&args("serve --models /m --other")), None);
+        assert_eq!(parse_args(&args("serve --models /m a.onnx")), None);
+    }
+
+    #[test]
+    fn install_takes_a_models_folder_and_files() {
+        assert_eq!(
+            parse_args(&args("install --models /m a.onnx b.json")),
+            Some(Command::Install {
+                models: "/m".into(),
+                files: vec!["a.onnx".into(), "b.json".into()]
+            })
+        );
+        assert_eq!(parse_args(&args("install --models /m")), None);
+        assert_eq!(parse_args(&args("install --low-priority --models /m a")), None);
+    }
+
+    #[test]
+    fn a_request_of_two_kinds_or_with_no_pack_loaded_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut loaded = None;
+        let two = Request {
+            hello: Some(1),
+            threads: Some(2),
+            ..Request::default()
+        };
+        assert!(answer(dir.path(), &mut loaded, &two, &[]).is_err());
+        let text = Request {
+            text: Some("a dog".into()),
+            ..Request::default()
+        };
+        assert!(
+            answer(dir.path(), &mut loaded, &text, &[])
+                .unwrap_err()
+                .contains("no pack is loaded")
+        );
+        let load = Request {
+            load: Some("eg2".into()),
+            ..Request::default()
+        };
+        assert!(
+            answer(dir.path(), &mut loaded, &load, &[])
+                .unwrap_err()
+                .contains("not installed")
+        );
+        let hello = Request {
+            hello: Some(1),
+            ..Request::default()
+        };
+        let packs = answer(dir.path(), &mut loaded, &hello, &[]).unwrap();
+        assert_eq!(packs["packs"][0]["id"], "eg2");
+        assert_eq!(packs["packs"][0]["installed"], false);
     }
 }

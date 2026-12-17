@@ -33,9 +33,9 @@ fn tract(e: impl std::fmt::Display) -> String {
 
 impl Eg2 {
     pub fn open(pack: &Pack) -> Result<Eg2, String> {
-        let params = pack.manifest.eg2.clone().ok_or("the pack has no eg2 parameters")?;
+        let params = pack.known.eg2.ok_or("the pack has no eg2 parameters")?;
         let p = &params;
-        if p.patch == 0 || p.pool == 0 || p.soft_tokens == 0 || p.width == 0 || pack.manifest.dim > p.output {
+        if p.patch == 0 || p.pool == 0 || p.soft_tokens == 0 || p.width == 0 || pack.known.dim > p.output {
             return Err("the pack's eg2 parameters are not usable".into());
         }
         let patches = p.soft_tokens * p.pool * p.pool;
@@ -43,7 +43,7 @@ impl Eg2 {
         let vision = tract_onnx::onnx()
             .with_ignore_output_shapes(true)
             .with_ignore_value_info(true)
-            .model_for_path(pack.file(&p.vision_encoder)?)
+            .model_for_path(pack.file(p.vision_encoder)?)
             .and_then(|m| m.with_input_fact(0, f32::fact([1, patches, patch_len]).into()))
             .and_then(|m| m.with_input_fact(1, i64::fact([1, patches, 2]).into()))
             .and_then(|m| m.into_optimized())
@@ -53,7 +53,7 @@ impl Eg2 {
         // symbolic length: it is not ignored, as the photo encoder's is. The
         // length is a symbol of the model's own scope.
         let backbone = (|| {
-            let model = tract_onnx::onnx().model_for_path(pack.file(&p.backbone).map_err(|e| format_err!("{e}"))?)?;
+            let model = tract_onnx::onnx().model_for_path(pack.file(p.backbone).map_err(|e| format_err!("{e}"))?)?;
             let length = model.symbols.sym("S");
             model
                 .with_input_fact(0, f32::fact([1.to_dim(), length.to_dim(), p.width.to_dim()]).into())?
@@ -62,18 +62,18 @@ impl Eg2 {
                 .into_runnable()
         })()
         .map_err(|e| format!("the backbone cannot be run: {}", tract(e)))?;
-        let words_path = pack.file(&p.words)?;
+        let words_path = pack.file(p.words)?;
         let words = File::open(&words_path).map_err(|e| format!("cannot open {}: {e}", words_path.display()))?;
         let want = u64::from(p.vocabulary) * p.width as u64 * 4;
         let size = words.metadata().map_err(|e| e.to_string())?.len();
         if size != want {
             return Err(format!("{} is {size} bytes, not {want}", words_path.display()));
         }
-        let tokenizer = tokenizers::Tokenizer::from_file(pack.file(&p.tokenizer)?)
+        let tokenizer = tokenizers::Tokenizer::from_file(pack.file(p.tokenizer)?)
             .map_err(|e| format!("the tokenizer cannot be read: {e}"))?;
         Ok(Eg2 {
             params,
-            dim: pack.manifest.dim,
+            dim: pack.known.dim,
             vision,
             backbone,
             words,

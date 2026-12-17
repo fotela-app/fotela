@@ -1,59 +1,70 @@
-//! A model pack: the folder `fotela` installs a model into, and the
-//! `pack.json` it writes there from the list of packs it knows. The helper
-//! reads only what the manifest says, so another pack of a family it knows
-//! needs no new helper.
+//! The model packs this helper knows, and their folders in a models folder.
+//!
+//! The list is the helper's, not fotela's: a helper on another computer
+//! downloads and checks a pack on its own, so it has to know each file's
+//! SHA-256. A pack is installed into `<models>/<id>/` only once every file
+//! matches, and `installed.json` is written there last; a folder without it,
+//! or with another identity in it, is not a pack.
 
-use serde::Deserialize;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Names how the helper turns pixels and text into a vector beyond what the
-/// manifest says: change it when that changes, so that every vector made
+/// Names how the helper turns pixels and text into a vector beyond what a
+/// pack's entry says: change it when that changes, so that every vector made
 /// before is known to be stale.
 pub const PIPELINE: &str = "fotela-search pipeline 1";
 
-/// The manifest's file name in a pack's folder.
-pub const MANIFEST: &str = "pack.json";
+/// Written last into an installed pack's folder: `{"identity": "..."}`.
+pub const MARK: &str = "installed.json";
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Manifest {
-    /// The manifest's own format: 1.
-    pub pack: u32,
-    /// Short, `a-z0-9`, the start of the identity: `eg2`.
-    pub id: String,
-    /// For people: `EmbeddingGemma 2`.
-    pub name: String,
+/// A pack: its files and what its family needs. Everything but its name, its
+/// licence and the addresses of its files goes into its identity.
+#[derive(Debug, Serialize)]
+pub struct Known {
+    /// Short, `a-z0-9`, the start of the identity and the folder's name.
+    pub id: &'static str,
+    /// For people.
+    #[serde(skip)]
+    pub name: &'static str,
     /// Which code runs it.
-    pub family: String,
-    /// The length of the vectors the pack gives.
+    pub family: &'static str,
+    /// The length of the vectors it gives.
     pub dim: usize,
-    /// Every file of the pack.
-    pub files: Vec<PackFile>,
-    /// What the `eg2` family needs, when it is that family.
-    #[serde(default)]
+    /// For people: the licence, and any policy that goes with it.
+    #[serde(skip)]
+    pub licence: &'static str,
+    pub files: &'static [KnownFile],
     pub eg2: Option<Eg2Params>,
 }
 
-/// A file of the pack. Its SHA-256 and address are fotela's, which checks
-/// them when it installs the pack; the helper checks the size.
-#[derive(Debug, Clone, Deserialize)]
-pub struct PackFile {
-    pub name: String,
+#[derive(Debug, Serialize)]
+pub struct KnownFile {
+    pub name: &'static str,
+    pub sha256: &'static str,
     pub size: u64,
+    /// Where it is downloaded from.
+    #[serde(skip)]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "read by the download, which comes with the TLS crates")
+    )]
+    pub url: &'static str,
 }
 
 /// EmbeddingGemma 2: a photo encoder, and a backbone that photos and queries
 /// share (`scripts/search-pack/export_eg2.py`).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct Eg2Params {
-    pub vision_encoder: String,
-    pub backbone: String,
+    pub vision_encoder: &'static str,
+    pub backbone: &'static str,
     /// The token table, `vocabulary` rows of `width` little-endian f32.
-    pub words: String,
-    pub tokenizer: String,
+    pub words: &'static str,
+    pub tokenizer: &'static str,
     /// Put before a query's text.
-    pub query_prompt: String,
+    pub query_prompt: &'static str,
     /// The length of a token's embedding and of a photo's soft token.
     pub width: usize,
     pub vocabulary: u32,
@@ -73,68 +84,349 @@ pub struct Eg2Params {
     pub image_end: u32,
 }
 
-/// A pack's folder and its manifest, as read.
-#[derive(Debug, Clone)]
+/// One file of the EmbeddingGemma 2 pack, published as a release of fotela
+/// (`PACK_RELEASE` in `scripts/search-pack/pins.sh`).
+macro_rules! eg2_file {
+    ($name:literal, $sha256:literal, $size:literal) => {
+        KnownFile {
+            name: $name,
+            sha256: $sha256,
+            size: $size,
+            url: concat!("https://github.com/fotela-app/fotela/releases/download/search-eg2-1/", $name),
+        }
+    };
+}
+
+/// Every pack this helper knows; the hashes are `scripts/search-pack/pins.sh`'s.
+pub const KNOWN: &[Known] = &[Known {
+    id: "eg2",
+    name: "EmbeddingGemma 2",
+    family: "eg2",
+    dim: 512,
+    licence: "Apache-2.0, with the Gemma Prohibited Use Policy",
+    files: &[
+        eg2_file!(
+            "vision_encoder.onnx",
+            "a3fb44f8b5b152cfee6afe16e2cd69e774b7e1d3b822d1db1190ddf7b08b575e",
+            121253
+        ),
+        eg2_file!(
+            "vision_encoder.onnx_data",
+            "ca8d28c99feb8129618f141978a27adae25090e0dadb68a30c235e191c01e37e",
+            671026176
+        ),
+        eg2_file!(
+            "backbone.onnx",
+            "d2e320325621cfd72d3bb5d36fa2d6789541eaf1b1b3a8bd25cd43b17fabef14",
+            547347360
+        ),
+        eg2_file!(
+            "words.f32",
+            "8939336f0b95ffdb32aac7076458f94833a82e2cd951efc82a1d9536c8c98631",
+            536870912
+        ),
+        eg2_file!(
+            "tokenizer.json",
+            "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+            32170510
+        ),
+        eg2_file!(
+            "LICENSE-EmbeddingGemma2",
+            "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+            11358
+        ),
+        eg2_file!(
+            "NOTICE-EmbeddingGemma2",
+            "7f6b0dacdc7c118113e44d869db06d60bbfdd1c54a7c8b3c1b207613bbf5d722",
+            653
+        ),
+    ],
+    eg2: Some(Eg2Params {
+        vision_encoder: "vision_encoder.onnx",
+        backbone: "backbone.onnx",
+        words: "words.f32",
+        tokenizer: "tokenizer.json",
+        query_prompt: "task: search result | query: ",
+        width: 512,
+        vocabulary: 262144,
+        output: 768,
+        patch: 16,
+        pool: 3,
+        soft_tokens: 70,
+        max_text_tokens: 256,
+        bos: 2,
+        eos: 1,
+        image_start: 255999,
+        image_end: 258882,
+    }),
+}];
+
+impl Known {
+    pub fn find(id: &str) -> Result<&'static Known, String> {
+        KNOWN
+            .iter()
+            .find(|k| k.id == id)
+            .ok_or_else(|| format!("this helper knows no pack {id:?}"))
+    }
+
+    /// `<id>-<8 hex>`: [`PIPELINE`] and the entry, hashed. Vectors of two
+    /// identities are never compared.
+    pub fn identity(&self) -> String {
+        identity_of(self, PIPELINE)
+    }
+
+    /// The bytes of every file.
+    pub fn size(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+
+    /// Whether `<models>/<id>/` holds this pack, as installed: by its mark only.
+    pub fn installed(&self, models: &Path) -> bool {
+        read_mark(&models.join(self.id)).is_some_and(|m| m == self.identity())
+    }
+}
+
+fn identity_of(entry: &Known, pipeline: &str) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(pipeline.as_bytes());
+    hasher.update(b"\n");
+    // Serialising a struct of fixed fields gives the same bytes every time.
+    hasher.update(&serde_json::to_vec(entry).unwrap_or_default());
+    format!("{}-{}", entry.id, &hasher.finalize().to_hex()[..8])
+}
+
+fn read_mark(dir: &Path) -> Option<String> {
+    let bytes = fs::read(dir.join(MARK)).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    value.get("identity")?.as_str().map(str::to_owned)
+}
+
+/// An installed pack, ready to load.
+#[derive(Debug)]
 pub struct Pack {
     pub dir: PathBuf,
-    pub manifest: Manifest,
-    /// `<id>-<8 hex>`: the manifest's bytes and [`PIPELINE`], hashed. Vectors
-    /// of two identities are never compared.
+    pub known: &'static Known,
     pub identity: String,
 }
 
 impl Pack {
-    /// Reads `dir/pack.json` and checks that every file it names is there,
-    /// with its size.
-    pub fn open(dir: &Path) -> Result<Pack, String> {
-        let path = dir.join(MANIFEST);
-        let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let manifest: Manifest =
-            serde_json::from_slice(&bytes).map_err(|e| format!("{} is not a pack manifest: {e}", path.display()))?;
-        if manifest.pack != 1 {
-            return Err(format!("{} is a pack of format {}, not 1", path.display(), manifest.pack));
-        }
-        let short =
-            (1..=16).contains(&manifest.id.len()) && manifest.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-        if !short || manifest.dim == 0 {
-            return Err(format!("{} names no usable id or length", path.display()));
-        }
-        for file in &manifest.files {
-            let simple = !file.name.is_empty()
-                && file
-                    .name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
-                && !file.name.starts_with('.');
-            if !simple {
-                return Err(format!("{} names a file {:?}", path.display(), file.name));
-            }
-            let on_disk = dir.join(&file.name);
-            let size = std::fs::metadata(&on_disk)
-                .map_err(|e| format!("{} is missing: {e}", on_disk.display()))?
-                .len();
-            if size != file.size {
-                return Err(format!("{} is {size} bytes, not {}", on_disk.display(), file.size));
-            }
-        }
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(PIPELINE.as_bytes());
-        hasher.update(b"\n");
-        hasher.update(&bytes);
-        let hash = hasher.finalize().to_hex();
-        Ok(Pack {
-            dir: dir.to_path_buf(),
-            identity: format!("{}-{}", manifest.id, &hash[..8]),
-            manifest,
-        })
+    /// `<models>/<id>/`, when it holds the pack `id` as this helper knows it.
+    pub fn open(models: &Path, id: &str) -> Result<Pack, String> {
+        Pack::open_known(models, Known::find(id)?)
     }
 
-    /// The path of the pack's file `name`, which the manifest must list.
+    /// `<models>/<id>/`, when its mark names `known`'s identity and every
+    /// file has its size.
+    pub fn open_known(models: &Path, known: &'static Known) -> Result<Pack, String> {
+        let dir = models.join(known.id);
+        let identity = known.identity();
+        match read_mark(&dir) {
+            Some(mark) if mark == identity => {}
+            Some(_) => {
+                return Err(format!(
+                    "{} holds another version of {}: install it again",
+                    dir.display(),
+                    known.name
+                ));
+            }
+            None => return Err(format!("{} is not installed in {}", known.name, models.display())),
+        }
+        for file in known.files {
+            let path = dir.join(file.name);
+            let size = fs::metadata(&path)
+                .map_err(|e| format!("{} is missing: {e}", path.display()))?
+                .len();
+            if size != file.size {
+                return Err(format!("{} is {size} bytes, not {}", path.display(), file.size));
+            }
+        }
+        Ok(Pack { dir, known, identity })
+    }
+
+    /// The path of the pack's file `name`, which its entry must list.
     pub fn file(&self, name: &str) -> Result<PathBuf, String> {
-        if self.manifest.files.iter().any(|f| f.name == name) {
+        if self.known.files.iter().any(|f| f.name == name) {
             Ok(self.dir.join(name))
         } else {
             Err(format!("the pack does not list {name}"))
         }
+    }
+}
+
+/// Installs the pack whose files are among `files` (found by their names)
+/// into `<models>/<id>/`. Returns the pack.
+pub fn install_from(models: &Path, files: &[PathBuf]) -> Result<&'static Known, String> {
+    let named = |name: &str| files.iter().find(|f| f.file_name().is_some_and(|n| n == name));
+    let known = KNOWN
+        .iter()
+        .find(|k| k.files.iter().all(|f| named(f.name).is_some()))
+        .ok_or("the files given are not every file of a pack this helper knows")?;
+    install(models, known, |file, into| {
+        let from = named(file.name).ok_or("a file went missing")?;
+        let source = fs::File::open(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+        copy_checked(source, into, file)
+    })?;
+    Ok(known)
+}
+
+/// Installs `known` into `<models>/<id>/`: `fetch` writes each file into the
+/// staging folder and checks it ([`copy_checked`]); then the mark is written
+/// and the folder renamed into place, replacing what was there. On an error
+/// the staging folder is removed and what was installed stays.
+pub fn install(
+    models: &Path,
+    known: &'static Known,
+    mut fetch: impl FnMut(&KnownFile, &mut fs::File) -> Result<(), String>,
+) -> Result<(), String> {
+    fs::create_dir_all(models).map_err(|e| format!("cannot make {}: {e}", models.display()))?;
+    let staging = models.join(format!(".install-{}", known.id));
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir(&staging).map_err(|e| format!("cannot make {}: {e}", staging.display()))?;
+    let made = (|| {
+        for file in known.files {
+            let path = staging.join(file.name);
+            let mut into = fs::File::create(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            fetch(file, &mut into)?;
+            into.sync_all().map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        }
+        let mark = serde_json::json!({ "identity": known.identity() });
+        fs::write(staging.join(MARK), serde_json::to_vec(&mark).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("cannot write the mark: {e}"))?;
+        let dir = models.join(known.id);
+        let old = models.join(format!(".old-{}", known.id));
+        let _ = fs::remove_dir_all(&old);
+        if dir.exists() {
+            fs::rename(&dir, &old).map_err(|e| format!("cannot move {} aside: {e}", dir.display()))?;
+        }
+        fs::rename(&staging, &dir).map_err(|e| format!("cannot move the pack into {}: {e}", dir.display()))?;
+        let _ = fs::remove_dir_all(&old);
+        Ok(())
+    })();
+    if made.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    made
+}
+
+/// Copies `from` into `into`, refusing it unless its size and SHA-256 are
+/// `file`'s.
+pub fn copy_checked(mut from: impl Read, into: &mut fs::File, file: &KnownFile) -> Result<(), String> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut size = 0u64;
+    loop {
+        let n = from
+            .read(&mut buffer)
+            .map_err(|e| format!("cannot read {}: {e}", file.name))?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        if size > file.size {
+            return Err(format!("{} is longer than {} bytes", file.name, file.size));
+        }
+        hasher.update(&buffer[..n]);
+        into.write_all(&buffer[..n])
+            .map_err(|e| format!("cannot write {}: {e}", file.name))?;
+    }
+    let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if size != file.size || got != file.sha256 {
+        return Err(format!(
+            "{} is not the published file: {size} bytes with SHA-256 {got}, not {} bytes with {}",
+            file.name, file.size, file.sha256
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static SMALL: Known = Known {
+        id: "small",
+        name: "Small",
+        family: "none",
+        dim: 2,
+        licence: "",
+        files: &[KnownFile {
+            name: "a.bin",
+            // SHA-256 of "abc".
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            size: 3,
+            url: "",
+        }],
+        eg2: None,
+    };
+
+    #[test]
+    fn the_identity_changes_with_the_files_and_the_pipeline_but_not_the_name_or_the_address() {
+        let a = SMALL.identity();
+        assert!(a.starts_with("small-") && a.len() == "small-".len() + 8, "{a}");
+        let renamed = Known {
+            name: "Other",
+            licence: "x",
+            files: SMALL.files,
+            ..SMALL
+        };
+        assert_eq!(renamed.identity(), a);
+        static MOVED: [KnownFile; 1] = [KnownFile {
+            name: "a.bin",
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            size: 3,
+            url: "https://elsewhere/a.bin",
+        }];
+        assert_eq!(Known { files: &MOVED, ..SMALL }.identity(), a);
+        static CHANGED: [KnownFile; 1] = [KnownFile {
+            name: "a.bin",
+            sha256: "00",
+            size: 3,
+            url: "",
+        }];
+        assert_ne!(
+            Known {
+                files: &CHANGED,
+                ..SMALL
+            }
+            .identity(),
+            a
+        );
+        assert_ne!(identity_of(&SMALL, "fotela-search pipeline 2"), a);
+    }
+
+    #[test]
+    fn eg2s_identity_is_fixed() {
+        // A change here makes every library index its photos again: make it
+        // only with the pack or the pipeline.
+        assert_eq!(Known::find("eg2").unwrap().identity(), "eg2-6fdcc303");
+        assert!(KNOWN.iter().all(|k| k.files.iter().all(|f| f.url.ends_with(f.name))));
+    }
+
+    #[test]
+    fn a_file_is_installed_only_with_its_hash_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let into = dir.path().join("x");
+        let mut f = fs::File::create(&into).unwrap();
+        assert!(copy_checked(&b"abc"[..], &mut f, &SMALL.files[0]).is_ok());
+        let mut f = fs::File::create(&into).unwrap();
+        assert!(copy_checked(&b"abd"[..], &mut f, &SMALL.files[0]).is_err());
+        let mut f = fs::File::create(&into).unwrap();
+        assert!(copy_checked(&b"abcd"[..], &mut f, &SMALL.files[0]).is_err());
+    }
+
+    #[test]
+    fn an_install_that_fails_leaves_what_was_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path();
+        install(models, &SMALL, |file, into| copy_checked(&b"abc"[..], into, file)).unwrap();
+        assert!(SMALL.installed(models));
+        assert!(Pack::open_known(models, &SMALL).is_ok());
+        assert!(install(models, &SMALL, |file, into| copy_checked(&b"xyz"[..], into, file)).is_err());
+        assert!(SMALL.installed(models));
+        assert_eq!(fs::read(models.join("small").join("a.bin")).unwrap(), b"abc");
+        assert!(!models.join(".install-small").exists());
+        // A file of another size is found at open.
+        fs::write(models.join("small").join("a.bin"), b"ab").unwrap();
+        assert!(Pack::open_known(models, &SMALL).is_err());
     }
 }

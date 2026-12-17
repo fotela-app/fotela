@@ -13,7 +13,7 @@ pub trait Family {
 
 /// The code of the pack's family, with its files loaded.
 pub fn open(pack: &Pack) -> Result<Box<dyn Family>, String> {
-    match pack.manifest.family.as_str() {
+    match pack.known.family {
         "eg2" => Ok(Box::new(crate::eg2::Eg2::open(pack)?)),
         other => Err(format!("this helper does not run models of the family {other:?}")),
     }

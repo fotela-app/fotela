@@ -19,6 +19,8 @@ workspace = true
 blake3.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The SHA-256 of each file of a pack, checked as it is installed.
+sha2 = "0.10"
 # The version EmbeddingGemma 2's pack was checked against (2026-12-17): every
 # query vector equal to PyTorch's, photos at a median cosine of 0.99998.
 tract-onnx = "=0.23.11"

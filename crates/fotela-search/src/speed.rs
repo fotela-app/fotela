@@ -1,9 +1,8 @@
-//! How hard the helper works while it embeds photos, so that the rest of the
-//! computer stays responsive: the lowest CPU priority (chosen at start, as it
-//! cannot be raised again), the threads of the matrix products, and how much
-//! of the time it is busy (after a photo it waits in proportion).
-
-use std::time::Duration;
+//! How hard the helper works, so that the rest of the computer stays
+//! responsive: the lowest CPU priority (chosen at start, as it cannot be
+//! raised again) and the threads of the matrix products. How much of the
+//! time it is busy is the caller's to decide: it waits between photos, so
+//! that a query never waits behind a pause.
 
 /// The lowest CPU priority for this process: nice 19 on Unix. On Windows
 /// `fotela` starts the helper in the idle priority class instead.
@@ -18,57 +17,21 @@ pub fn lower_priority() -> Result<(), String> {
     }
 }
 
-/// What `fotela` asks for, kept by the helper.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Speed {
-    /// Threads for the matrix products, at least 1.
-    pub threads: usize,
-    /// The share of the time spent embedding photos, above 0 and at most 1.
-    pub busy: f64,
-}
+/// The most threads a request may ask for.
+pub const MAX_THREADS: usize = 256;
 
-impl Default for Speed {
-    fn default() -> Speed {
-        Speed { threads: 1, busy: 1.0 }
+/// Makes the matrix products use `threads` threads from the next request on,
+/// also in plans already built (measured: 430 ms a photo on one thread, 351
+/// ms after a change to four, on the M5).
+pub fn set_threads(threads: usize) -> Result<(), String> {
+    use tract_linalg::multithread::{Executor, set_default_executor};
+    if threads == 0 || threads > MAX_THREADS {
+        return Err(format!("{threads} threads: from 1 to {MAX_THREADS}"));
     }
-}
-
-impl Speed {
-    pub fn new(threads: usize, busy: f64) -> Result<Speed, String> {
-        if threads == 0 || threads > 256 || !(busy > 0.0 && busy <= 1.0) {
-            return Err(format!("{threads} threads busy {busy} of the time is not a speed"));
-        }
-        Ok(Speed { threads, busy })
-    }
-
-    /// Makes the matrix products use this many threads from now on.
-    pub fn apply(&self) {
-        use tract_linalg::multithread::{Executor, set_default_executor};
-        set_default_executor(if self.threads > 1 {
-            Executor::multithread(self.threads)
-        } else {
-            Executor::SingleThread
-        });
-    }
-
-    /// How long to wait after a photo that took `took`, to be busy only
-    /// `busy` of the time.
-    pub fn rest_after(&self, took: Duration) -> Duration {
-        took.mul_f64((1.0 - self.busy) / self.busy)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn busy_half_the_time_waits_as_long_as_the_photo_took() {
-        let half = Speed::new(2, 0.5).unwrap();
-        assert_eq!(half.rest_after(Duration::from_millis(800)), Duration::from_millis(800));
-        assert_eq!(Speed::default().rest_after(Duration::from_secs(1)), Duration::ZERO);
-        assert!(Speed::new(0, 0.5).is_err());
-        assert!(Speed::new(2, 0.0).is_err());
-        assert!(Speed::new(2, 1.5).is_err());
-    }
+    set_default_executor(if threads > 1 {
+        Executor::multithread(threads)
+    } else {
+        Executor::SingleThread
+    });
+    Ok(())
 }
