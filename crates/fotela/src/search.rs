@@ -104,8 +104,13 @@ impl Speed {
 /// later build wrote is kept when the file is written again.
 #[derive(Debug, Clone, Default)]
 struct Settings {
+    /// `model`: the pack chosen.
     pack: Option<String>,
     speed: Speed,
+    /// `serving`, while a switch runs: the pack and the identity search answers under.
+    serving: Option<(String, String)>,
+    /// `remove`: packs whose folders go once no engine uses them.
+    remove: Vec<String>,
     object: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -124,10 +129,22 @@ impl Settings {
                 return Settings::default();
             }
         };
-        let text = |key: &str| object.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+        let text = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).map(str::to_owned);
+        let serving = object.get("serving").and_then(|s| {
+            let pack = text(s.get("pack"))?;
+            let identity = text(s.get("identity"))?;
+            Some((pack, identity))
+        });
+        let remove = object
+            .get("remove")
+            .and_then(|r| r.as_array())
+            .map(|r| r.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
         Settings {
-            pack: text("model"),
-            speed: text("speed").and_then(|s| Speed::named(&s)).unwrap_or_default(),
+            pack: text(object.get("model")),
+            speed: text(object.get("speed")).and_then(|s| Speed::named(&s)).unwrap_or_default(),
+            serving,
+            remove,
             object,
         }
     }
@@ -136,15 +153,26 @@ impl Settings {
         self.pack.as_deref().unwrap_or(DEFAULT_PACK)
     }
 
-    /// The file, with `speed` set.
-    fn with_speed(&self, speed: Speed) -> Settings {
-        let mut object = self.object.clone();
-        object.insert("speed".into(), speed.name().into());
-        Settings {
-            pack: self.pack.clone(),
-            speed,
-            object,
+    /// These settings with `change` made, the object's keys written again from the fields.
+    fn with(&self, change: impl FnOnce(&mut Settings)) -> Settings {
+        let mut s = self.clone();
+        change(&mut s);
+        s.remove.dedup();
+        let o = &mut s.object;
+        if let Some(pack) = &s.pack {
+            o.insert("model".into(), pack.as_str().into());
         }
+        o.insert("speed".into(), s.speed.name().into());
+        match &s.serving {
+            Some((pack, identity)) => o.insert("serving".into(), serde_json::json!({ "pack": pack, "identity": identity })),
+            None => o.remove("serving"),
+        };
+        if s.remove.is_empty() {
+            o.remove("remove");
+        } else {
+            o.insert("remove".into(), s.remove.clone().into());
+        }
+        s
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -154,18 +182,88 @@ impl Settings {
     }
 }
 
+/// A pack in use: its engine, which passed its check, and its helper's use.
+struct Side {
+    pack: String,
+    engine: SearchEngine,
+    /// When its helper was last asked something: it is ended after [`REST`] of nothing.
+    used: Mutex<Option<Instant>>,
+    /// The speed its helper was last set to.
+    applied: Mutex<Option<Speed>>,
+}
+
+impl Side {
+    fn new(pack: &str, engine: SearchEngine) -> Side {
+        Side {
+            pack: pack.to_owned(),
+            engine,
+            used: Mutex::new(None),
+            applied: Mutex::new(None),
+        }
+    }
+
+    fn identity(&self) -> &str {
+        self.engine.identity()
+    }
+
+    fn space(&self) -> fotela_core::Result<VectorSpace> {
+        let dim =
+            u16::try_from(self.engine.dim()).map_err(|_| Error::Environment("the search model's vectors are too long".into()))?;
+        VectorSpace::new(self.identity(), dim).map_err(|e| Error::Environment(e.to_string()))
+    }
+
+    fn use_now(&self) {
+        *self.used.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+    }
+
+    /// Ends the helper when it has been asked nothing for [`REST`].
+    fn rest_if_idle(&self) {
+        let idle = self
+            .used
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none_or(|t| t.elapsed() >= REST);
+        if idle && self.engine.awake() {
+            self.engine.rest();
+        }
+    }
+
+    /// Sets the helper's threads and priority for `speed`, when they changed.
+    fn apply(&self, speed: Speed) {
+        let mut applied = self.applied.lock().unwrap_or_else(|p| p.into_inner());
+        if *applied == Some(speed) {
+            return;
+        }
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        self.engine.set_low_priority(speed != Speed::Full);
+        if let Err(why) = self.engine.set_threads(speed.threads(cores)) {
+            eprintln!("search: {why}");
+        }
+        *applied = Some(speed);
+    }
+}
+
+/// The engines search uses.
+struct Engines {
+    /// What every search is answered with, and what new photos are given their vectors under first.
+    serving: Arc<Side>,
+    /// The pack being switched to, once it passed its check.
+    target: Option<Arc<Side>>,
+    /// Why the switch to the chosen pack is held, when it is.
+    held: Option<Off>,
+}
+
 /// Where the model stands for the whole server.
 #[derive(Clone)]
 enum Engine {
     /// The check runs (it starts once the server answers).
     Checking,
-    /// The pack passed its check.
-    Ready(Arc<SearchEngine>),
+    Ready(Arc<Engines>),
     Off(Off),
 }
 
-/// Why search is off for the whole server.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Why search is off for the whole server, or a switch is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Off {
     /// No folder to look for the helper in, or no helper there.
     NoHelper,
@@ -194,7 +292,7 @@ impl Off {
     }
 }
 
-/// One library's progress, as the routes see it, replaced whole.
+/// One library's progress under one identity, as the routes see it.
 #[derive(Debug, Clone, Copy, Default)]
 struct Progress {
     done: u64,
@@ -204,24 +302,32 @@ struct Progress {
     left: bool,
 }
 
+/// One library's progress, replaced whole: under the serving identity, and the target's.
+#[derive(Debug, Clone, Copy, Default)]
+struct Published {
+    serving: Progress,
+    target: Option<Progress>,
+}
+
 /// A query's vector, by the pack identity and the text it was made of.
 type KeptQuery = (String, String, Arc<Vec<f32>>);
+
+/// How an engine is made of a pack: checked ([`SearchHelper::works`]); unchecked in tests.
+type Make = fn(&SearchHelper, &str) -> Result<SearchEngine, String>;
 
 /// Search for every library, between the worker and the routes.
 pub(crate) struct SearchDesk {
     folder: SearchFolder,
     helper: Option<SearchHelper>,
+    make: Make,
     engine: RwLock<Engine>,
     settings: RwLock<Settings>,
-    /// The packs the helper knows, as it said at the last check.
+    /// The packs the helper knows, as it last said.
     packs: RwLock<Vec<PackInfo>>,
-    progress: RwLock<HashMap<LibraryId, Progress>>,
+    progress: RwLock<HashMap<LibraryId, Published>>,
     /// The time one photo takes at the speed now, rest included, as last measured.
     per_photo: RwLock<Option<Duration>>,
     queries: Mutex<VecDeque<KeptQuery>>,
-    /// When the helper was last asked something, by the worker or a search: it is ended after
-    /// [`REST`] of neither.
-    used: Mutex<Option<Instant>>,
     /// Set by [`SearchDesk::changed`]; the worker takes it.
     woken: Mutex<bool>,
     wake: Condvar,
@@ -231,6 +337,11 @@ impl SearchDesk {
     /// The helper beside the executable (or in `FOTELA_SEARCH_DIR`), with its packs in `folder`;
     /// checked by [`start`], not here.
     pub(crate) fn new(folder: SearchFolder) -> SearchDesk {
+        let helper = this_helper(folder.for_helper());
+        SearchDesk::with(folder, helper, SearchHelper::works)
+    }
+
+    pub(crate) fn with(folder: SearchFolder, helper: Option<SearchHelper>, make: Make) -> SearchDesk {
         let settings = match folder.read_settings() {
             Ok(bytes) => Settings::parse(bytes.as_deref()),
             Err(e) => {
@@ -239,7 +350,8 @@ impl SearchDesk {
             }
         };
         SearchDesk {
-            helper: this_helper(folder.for_helper()),
+            helper,
+            make,
             folder,
             engine: RwLock::new(Engine::Checking),
             settings: RwLock::new(settings),
@@ -247,7 +359,6 @@ impl SearchDesk {
             progress: RwLock::new(HashMap::new()),
             per_photo: RwLock::new(None),
             queries: Mutex::new(VecDeque::new()),
-            used: Mutex::new(None),
             woken: Mutex::new(false),
             wake: Condvar::new(),
         }
@@ -271,25 +382,24 @@ impl SearchDesk {
         self.settings.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    /// The engine when search can be used now, else why not.
-    fn ready(&self) -> Result<Arc<SearchEngine>, &'static str> {
+    /// What searches are answered with now, else why not.
+    fn ready(&self) -> Result<Arc<Side>, &'static str> {
         match self.engine() {
-            Engine::Ready(engine) => Ok(engine),
+            Engine::Ready(engines) => Ok(engines.serving.clone()),
             Engine::Checking => Err("Search is starting: its model is being checked."),
             Engine::Off(off) => Err(off.reason()),
         }
     }
 
-    fn publish(&self, lib: &LibraryId, progress: Option<Progress>) {
-        let mut all = self.progress.write().unwrap_or_else(|p| p.into_inner());
-        match progress {
-            Some(p) => all.insert(lib.clone(), p),
-            None => all.remove(lib),
-        };
+    fn publish(&self, lib: &LibraryId, published: Published) {
+        self.progress
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(lib.clone(), published);
     }
 
     /// The library's progress; before the worker's first look at it, none.
-    fn progress(&self, lib: &LibraryId) -> Option<Progress> {
+    fn progress(&self, lib: &LibraryId) -> Option<Published> {
         self.progress.read().unwrap_or_else(|p| p.into_inner()).get(lib).copied()
     }
 
@@ -309,22 +419,10 @@ impl SearchDesk {
         std::mem::take(&mut *woken)
     }
 
-    fn use_helper(&self) {
-        *self.used.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
-    }
-
-    /// Whether the helper has been asked nothing for [`REST`].
-    fn idle(&self) -> bool {
-        self.used
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_none_or(|t| t.elapsed() >= REST)
-    }
-
-    /// The vector of `text` under `engine`'s pack: kept from an earlier search, or asked of the
+    /// The vector of `text` under `side`'s pack: kept from an earlier search, or asked of the
     /// helper (while the worker's photo, if any, finishes).
-    fn query(&self, engine: &SearchEngine, text: &str) -> Result<Arc<Vec<f32>>, String> {
-        let identity = engine.identity();
+    fn query(&self, side: &Side, text: &str) -> Result<Arc<Vec<f32>>, String> {
+        let identity = side.identity();
         {
             let mut kept = self.queries.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(at) = kept.iter().position(|(i, t, _)| i == identity && t == text) {
@@ -334,12 +432,71 @@ impl SearchDesk {
                 return Ok(vector);
             }
         }
-        self.use_helper();
-        let vector = Arc::new(engine.text(text)?);
+        side.use_now();
+        let vector = Arc::new(side.engine.text(text)?);
         let mut kept = self.queries.lock().unwrap_or_else(|p| p.into_inner());
         kept.push_front((identity.to_owned(), text.to_owned(), vector.clone()));
         kept.truncate(QUERIES);
         Ok(vector)
+    }
+
+    /// The pack `id` as an engine, when the helper knows it, it is installed and it passes.
+    fn side(&self, helper: &SearchHelper, packs: &[PackInfo], id: &str) -> Result<Side, Off> {
+        match packs.iter().find(|p| p.id == id) {
+            None => Err(Off::Unknown),
+            Some(p) if !p.installed => Err(Off::NotInstalled),
+            Some(_) => match (self.make)(helper, id) {
+                Ok(engine) => Ok(Side::new(id, engine)),
+                Err(why) => {
+                    eprintln!("search: {id}: {why}");
+                    Err(Off::Check)
+                }
+            },
+        }
+    }
+
+    /// The packs, asked of the helper again.
+    fn packs_now(&self, helper: &SearchHelper) -> Result<Vec<PackInfo>, String> {
+        let packs = helper.packs()?;
+        *self.packs.write().unwrap_or_else(|p| p.into_inner()) = packs.clone();
+        Ok(packs)
+    }
+}
+
+/// Why the settings were not saved.
+enum Unsaved {
+    /// Writing them failed (logged): the server goes on.
+    Failed,
+    /// The writer had stopped before.
+    Stopped(Error),
+}
+
+/// Writes the settings `change` makes of the ones now, on the writer thread (one change after
+/// another, so that none is lost), and keeps them. Answered whatever happens, so that the writer
+/// goes on. Blocks.
+fn save(app: &Arc<App>, change: impl FnOnce(&mut Settings) + Send + 'static) -> Result<(), Unsaved> {
+    let on_writer = app.clone();
+    let saved = app.writer.run(move |_| {
+        let desk = &on_writer.search;
+        let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let settings = desk.settings().with(change);
+            desk.folder.replace_settings(&settings.bytes())?;
+            *desk.settings.write().unwrap_or_else(|p| p.into_inner()) = settings;
+            Ok::<_, fotela_core::search::StoreError>(())
+        }));
+        Ok(match saved {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("a panic".to_owned()),
+        })
+    });
+    match saved {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(why)) => {
+            eprintln!("search: settings.json could not be written: {why}");
+            Err(Unsaved::Failed)
+        }
+        Err(e) => Err(Unsaved::Stopped(e)),
     }
 }
 
@@ -356,7 +513,7 @@ pub(crate) fn start(app: Arc<App>) {
     }
 }
 
-/// What the worker keeps of one library.
+/// What the worker keeps of one library under one identity.
 struct Library {
     vectors: LibraryVectors,
     /// Times the helper failed on the photo that is next.
@@ -370,41 +527,56 @@ struct Library {
 #[derive(Default)]
 struct Worker {
     reader: Option<IndexReader>,
-    libraries: HashMap<LibraryId, Library>,
+    /// By library and identity.
+    libraries: HashMap<(LibraryId, String), Library>,
     refreshed: Option<Instant>,
     /// The index changed since the libraries were last listed.
     stale: bool,
-    /// Photos in a row the helper failed on.
-    failures: u32,
+    /// Photos in a row the helper failed on, by identity.
+    failures: HashMap<String, u32>,
     /// When search was turned off, to check again.
     off_since: Option<Instant>,
-    /// The speed the engine was last set to, and the engine it was set on.
-    applied: Option<(Speed, usize)>,
+    /// The pack a switch to is held, and since when, to try it again.
+    held: Option<(String, Instant)>,
+    /// The photos the helper failed on under the target were tried once more.
+    retried: bool,
+    /// The vectors and packs no engine uses were removed.
+    tidied: bool,
 }
 
 impl Worker {
-    fn turn(&mut self, app: &App) {
+    fn turn(&mut self, app: &Arc<App>) {
         let desk = &app.search;
-        let engine = match desk.engine() {
+        let engines = match desk.engine() {
             Engine::Checking => {
-                self.check(desk);
+                self.check(app);
                 return;
             }
             Engine::Off(_) if self.off_since.is_none_or(|t| t.elapsed() >= RECHECK) => {
-                self.check(desk);
+                self.check(app);
                 return;
             }
             Engine::Off(_) => {
-                desk.wait_wake(REFRESH);
+                if desk.wait_wake(REFRESH) {
+                    // A setting changed: the chosen pack may be another.
+                    self.off_since = None;
+                }
                 return;
             }
-            Engine::Ready(engine) => engine,
+            Engine::Ready(engines) => engines,
         };
-        match self.step(app, &engine) {
+        if self.plan(app, &engines) {
+            return;
+        }
+        if !self.tidied {
+            self.tidy(app, &engines);
+        }
+        match self.step(app, &engines) {
             Ok(None) => {}
             Ok(Some(wait)) => {
-                if engine.awake() && desk.idle() {
-                    engine.rest();
+                engines.serving.rest_if_idle();
+                if let Some(target) = &engines.target {
+                    target.rest_if_idle();
                 }
                 if desk.wait_wake(wait) {
                     self.refreshed = None;
@@ -421,25 +593,194 @@ impl Worker {
         }
     }
 
-    /// Runs the check, and starts over: the vectors of another pack are another table.
-    fn check(&mut self, desk: &SearchDesk) {
-        check(desk);
-        self.libraries.clear();
-        self.applied = None;
-        self.failures = 0;
-        self.off_since = matches!(desk.engine(), Engine::Off(_)).then(Instant::now);
+    /// The engines changed: what was kept for the old ones is let go.
+    fn engines_changed(&mut self, app: &App, engines: Engine) {
+        let desk = &app.search;
+        if let Engine::Ready(e) = &engines {
+            let keep: Vec<&str> = [Some(e.serving.identity()), e.target.as_ref().map(|t| t.identity())]
+                .into_iter()
+                .flatten()
+                .collect();
+            self.libraries.retain(|(_, identity), _| keep.contains(&identity.as_str()));
+            match &e.target {
+                Some(t) => eprintln!("search: {}, switching to {}", e.serving.identity(), t.identity()),
+                None => eprintln!("search: {}", e.serving.identity()),
+            }
+            if let Some(off) = e.held {
+                eprintln!("search: the switch to {} is held: {}", desk.settings().pack(), off.reason());
+                self.held = Some((desk.settings().pack().to_owned(), Instant::now()));
+            } else {
+                self.held = None;
+            }
+        } else {
+            self.libraries.clear();
+        }
+        desk.set_engine(engines);
+        self.failures.clear();
+        self.retried = false;
+        self.tidied = false;
+        self.refreshed = None;
+    }
+
+    /// Checks the chosen pack, and the one search answered with while a switch ran.
+    fn check(&mut self, app: &Arc<App>) {
+        let desk = &app.search;
+        let (engine, settle) = check(desk);
+        self.off_since = matches!(engine, Engine::Off(_)).then(Instant::now);
+        if let Engine::Off(off) = engine {
+            eprintln!("search: off: {}", off.reason());
+        }
+        self.engines_changed(app, engine);
+        if let Some(gone) = settle {
+            // The pack search answered with is gone or is the chosen one: the switch is over.
+            let _ = save(app, move |s| {
+                s.serving = None;
+                s.remove.extend(gone);
+            });
+        }
+    }
+
+    /// Follows the chosen pack: a switch begun, given up or held. Says whether the engines
+    /// changed.
+    fn plan(&mut self, app: &Arc<App>, engines: &Engines) -> bool {
+        let desk = &app.search;
+        let settings = desk.settings();
+        let chosen = settings.pack().to_owned();
+        let serving = &engines.serving;
+        if chosen == serving.pack {
+            if engines.target.is_none() && engines.held.is_none() {
+                if settings.serving.is_some() {
+                    let _ = save(app, |s| s.serving = None);
+                }
+                return false;
+            }
+            // Given up: what was made for the target goes.
+            let gone = engines.target.as_ref().map(|t| t.pack.clone()).filter(|p| *p != chosen);
+            if let Some(target) = &engines.target {
+                target.engine.rest();
+            }
+            if save(app, move |s| {
+                s.serving = None;
+                s.remove.extend(gone);
+            })
+            .is_err()
+            {
+                return false;
+            }
+            let back = Engines {
+                serving: serving.clone(),
+                target: None,
+                held: None,
+            };
+            self.engines_changed(app, Engine::Ready(Arc::new(back)));
+            return true;
+        }
+        if engines.target.as_ref().is_some_and(|t| t.pack == chosen) {
+            return false;
+        }
+        let waiting = self
+            .held
+            .as_ref()
+            .is_some_and(|(pack, since)| *pack == chosen && since.elapsed() < RECHECK);
+        if engines.target.is_none() && waiting {
+            return false;
+        }
+        // Another pack: the one being switched to, if any, is given up for it.
+        let Some(helper) = desk.helper.clone() else {
+            return false;
+        };
+        let gone = engines
+            .target
+            .as_ref()
+            .map(|t| t.pack.clone())
+            .filter(|p| *p != chosen && *p != serving.pack);
+        if let Some(target) = &engines.target {
+            target.engine.rest();
+        }
+        let target = match desk.packs_now(&helper) {
+            Ok(packs) => desk.side(&helper, &packs, &chosen),
+            Err(why) => {
+                eprintln!("search: {why}");
+                Err(Off::Check)
+            }
+        };
+        let was = (serving.pack.clone(), serving.identity().to_owned());
+        if save(app, move |s| {
+            if s.serving.is_none() {
+                s.serving = Some(was);
+            }
+            s.remove.extend(gone);
+        })
+        .is_err()
+        {
+            return false;
+        }
+        let (target, held) = match target {
+            Ok(side) => (Some(Arc::new(side)), None),
+            Err(off) => (None, Some(off)),
+        };
+        let next = Engines {
+            serving: serving.clone(),
+            target,
+            held,
+        };
+        self.engines_changed(app, Engine::Ready(Arc::new(next)));
+        true
+    }
+
+    /// Removes the vectors of identities no engine uses, and the folders of packs to be removed
+    /// that no engine uses. Safe to repeat.
+    fn tidy(&mut self, app: &Arc<App>, engines: &Engines) {
+        let desk = &app.search;
+        let settings = desk.settings();
+        let mut keep: Vec<String> = vec![engines.serving.identity().to_owned()];
+        if let Some(target) = &engines.target {
+            keep.push(target.identity().to_owned());
+        }
+        // A held switch keeps what it made.
+        let packs = desk.packs.read().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(chosen) = packs.iter().find(|p| p.id == settings.pack()) {
+            keep.push(chosen.identity.clone());
+        }
+        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+        for doc in app.libraries.now().iter() {
+            match app.viewer.keep_vectors(&doc.library_id, &keep) {
+                Ok(0) => {}
+                Ok(n) => eprintln!("search: removed the vectors of {n} other model(s) in {}", doc.slug),
+                Err(e) => {
+                    eprintln!("search: {e}");
+                    return;
+                }
+            }
+        }
+        let in_use = |p: &String| *p == engines.serving.pack || engines.target.as_ref().is_some_and(|t| t.pack == *p);
+        let mut removed = Vec::new();
+        if let Some(helper) = &desk.helper {
+            for pack in settings.remove.iter().filter(|p| !in_use(p)) {
+                match helper.remove(pack) {
+                    Ok(_) => removed.push(pack.clone()),
+                    Err(why) => eprintln!("search: {pack} cannot be removed: {why}"),
+                }
+            }
+        }
+        // In use again, it stays.
+        let used: Vec<String> = settings.remove.iter().filter(|p| in_use(p)).cloned().collect();
+        if !removed.is_empty() || !used.is_empty() {
+            let _ = desk.packs_now(desk.helper.as_ref().expect("removed through it"));
+            let _ = save(app, move |s| s.remove.retain(|p| !removed.contains(p) && !used.contains(p)));
+        }
+        self.tidied = true;
     }
 
     /// One round: the libraries, new photos, a few taken. `None` when there is more to do at
     /// once, or how long to wait for something to do.
-    fn step(&mut self, app: &App, engine: &Arc<SearchEngine>) -> fotela_core::Result<Option<Duration>> {
+    fn step(&mut self, app: &Arc<App>, engines: &Engines) -> fotela_core::Result<Option<Duration>> {
         let desk = &app.search;
         let viewer = &app.viewer;
         if desk.woken(true) {
             self.refreshed = None;
         }
         let speed = desk.settings().speed;
-        self.apply(engine, speed);
         if self.reader.is_none() {
             self.reader = Some(viewer.reader()?);
             self.refreshed = None;
@@ -449,44 +790,62 @@ impl Worker {
         let refresh = self.refreshed.is_none() || (self.stale && self.refreshed.is_some_and(|t| t.elapsed() >= REFRESH));
         let reader = self.reader.as_ref().expect("opened above");
 
-        let dim =
-            u16::try_from(engine.dim()).map_err(|_| Error::Environment("the search model's vectors are too long".into()))?;
-        let space = VectorSpace::new(engine.identity(), dim).map_err(|e| Error::Environment(e.to_string()))?;
+        // The serving side first: a photo new during a switch is found at once.
+        let sides: Vec<&Arc<Side>> = [Some(&engines.serving), engines.target.as_ref()]
+            .into_iter()
+            .flatten()
+            .collect();
         let libraries = app.libraries.now();
-        self.libraries.retain(|lib, _| libraries.iter().any(|d| &d.library_id == lib));
+        self.libraries
+            .retain(|(lib, _), _| libraries.iter().any(|d| &d.library_id == lib));
         for doc in libraries.iter() {
-            let lib = &doc.library_id;
-            if !self.libraries.contains_key(lib) {
-                let vectors = LibraryVectors::open(viewer, lib.clone(), &space)?;
-                self.libraries.insert(
-                    lib.clone(),
-                    Library {
+            for side in &sides {
+                let key = (doc.library_id.clone(), side.identity().to_owned());
+                if let std::collections::hash_map::Entry::Vacant(entry) = self.libraries.entry(key) {
+                    let vectors = LibraryVectors::open(viewer, doc.library_id.clone(), &side.space()?)?;
+                    entry.insert(Library {
                         vectors,
                         failed: 0,
                         errors: 0,
                         listed: false,
-                    },
-                );
+                    });
+                }
             }
         }
 
         let mut more = false;
         for doc in libraries.iter() {
             let lib = &doc.library_id;
-            let library = self.libraries.get_mut(lib).expect("kept above");
-            if refresh || !library.listed {
-                library.vectors.refresh(reader)?;
-                library.listed = true;
+            for side in &sides {
+                let library = self
+                    .libraries
+                    .get_mut(&(lib.clone(), side.identity().to_owned()))
+                    .expect("kept above");
+                if refresh || !library.listed {
+                    library.vectors.refresh(reader)?;
+                    library.listed = true;
+                }
             }
-            desk.publish(lib, Some(progress_of(&library.vectors)));
+            self.publish(desk, lib, engines);
             for _ in 0..TURN {
-                if speed == Speed::Paused || !library.vectors.has_next() || desk.woken(false) {
+                if speed == Speed::Paused || desk.woken(false) {
                     break;
                 }
+                let next = sides.iter().find(|side| {
+                    self.libraries
+                        .get(&(lib.clone(), side.identity().to_owned()))
+                        .is_some_and(|l| l.vectors.has_next())
+                });
+                let Some(side) = next else {
+                    break;
+                };
+                let identity = side.identity().to_owned();
+                let library = self.libraries.get_mut(&(lib.clone(), identity.clone())).expect("kept above");
+                side.apply(speed);
                 app.requests.wait_quiet();
                 let began = Instant::now();
-                desk.use_helper();
-                let embedded = match library.vectors.embed(viewer, reader, engine) {
+                side.use_now();
+                let embedded = match library.vectors.embed(viewer, reader, &side.engine) {
                     Ok(embedded) => {
                         library.errors = 0;
                         embedded
@@ -503,33 +862,28 @@ impl Worker {
                         continue;
                     }
                 };
+                let failures = self.failures.entry(identity.clone()).or_default();
                 match embedded {
                     Embedded::Stored | Embedded::Unreadable(_) | Embedded::Gone => {
                         library.failed = 0;
-                        self.failures = 0;
+                        *failures = 0;
                     }
                     Embedded::Helper(why) => {
                         eprintln!("search: {why}");
                         library.failed += 1;
-                        self.failures += 1;
+                        *failures += 1;
                         if library.failed >= 2 {
                             library.vectors.skip();
                             library.failed = 0;
                         }
-                        if self.failures >= FAILURES {
-                            eprintln!(
-                                "search: off: the helper failed on {FAILURES} photos in a row; checking it again in {} minutes",
-                                RECHECK.as_secs() / 60
-                            );
-                            desk.set_engine(Engine::Off(Off::Failing));
-                            self.failures = 0;
-                            self.off_since = Some(Instant::now());
+                        if *failures >= FAILURES {
+                            self.failing(app, engines, side);
                             return Ok(Some(REFRESH));
                         }
                     }
                     Embedded::Nothing => break,
                 }
-                desk.publish(lib, Some(progress_of(&library.vectors)));
+                self.publish(desk, lib, engines);
                 let took = began.elapsed();
                 let rested = speed == Speed::Low && !desk.wait_wake(took);
                 let per_photo = if rested { 2 * took } else { took };
@@ -543,30 +897,106 @@ impl Worker {
                     break;
                 }
             }
-            let progress = progress_of(&library.vectors);
-            more |= progress.left && speed != Speed::Paused;
-            desk.publish(lib, Some(progress));
+            let published = self.publish(desk, lib, engines);
+            let left = published.serving.left || published.target.is_some_and(|t| t.left);
+            more |= left && speed != Speed::Paused;
         }
         if refresh {
             self.refreshed = Some(Instant::now());
             self.stale = false;
+            if let Some(target) = &engines.target
+                && self.target_done(target)
+            {
+                self.move_over(app, engines, target);
+                return Ok(None);
+            }
         }
         Ok((!more).then_some(REFRESH))
     }
 
-    /// Sets the engine's threads and priority for `speed`, when they changed.
-    fn apply(&mut self, engine: &Arc<SearchEngine>, speed: Speed) {
-        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        let threads = speed.threads(cores);
-        let key = Arc::as_ptr(engine) as usize;
-        if self.applied == Some((speed, key)) {
+    /// Whether every library has every photo it can have under `target`, once the photos the
+    /// helper failed on were tried once more.
+    fn target_done(&mut self, target: &Side) -> bool {
+        let mut under = self.libraries.iter_mut().filter(|((_, i), _)| i == target.identity());
+        if under.any(|(_, l)| l.vectors.has_next() || !l.listed) {
+            return false;
+        }
+        let failed = self
+            .libraries
+            .iter()
+            .any(|((_, i), l)| i == target.identity() && l.vectors.has_failed());
+        if failed && !self.retried {
+            for ((_, i), l) in self.libraries.iter_mut() {
+                if i == target.identity() {
+                    l.vectors.retry();
+                }
+            }
+            self.retried = true;
+            self.refreshed = None;
+            return false;
+        }
+        true
+    }
+
+    /// Search moves to `target`: one write of the settings, then the engines; the old pack's
+    /// vectors and folder go after.
+    fn move_over(&mut self, app: &Arc<App>, engines: &Engines, target: &Arc<Side>) {
+        let old = engines.serving.pack.clone();
+        let gone = (old != target.pack).then_some(old);
+        if save(app, move |s| {
+            s.serving = None;
+            s.remove.extend(gone);
+        })
+        .is_err()
+        {
+            // Tried again at the next look.
             return;
         }
-        engine.set_low_priority(speed != Speed::Full);
-        if let Err(why) = engine.set_threads(threads) {
-            eprintln!("search: {why}");
+        engines.serving.engine.rest();
+        let moved = Engines {
+            serving: target.clone(),
+            target: None,
+            held: None,
+        };
+        self.engines_changed(app, Engine::Ready(Arc::new(moved)));
+    }
+
+    /// The helper failed on photo after photo under `side`: search is off when it is the serving
+    /// side, the switch is held when it is the target.
+    fn failing(&mut self, app: &App, engines: &Engines, side: &Side) {
+        eprintln!(
+            "search: the helper failed on {FAILURES} photos in a row under {}; trying it again in {} minutes",
+            side.identity(),
+            RECHECK.as_secs() / 60
+        );
+        side.engine.rest();
+        if side.identity() == engines.serving.identity() {
+            self.off_since = Some(Instant::now());
+            self.engines_changed(app, Engine::Off(Off::Failing));
+        } else {
+            let held = Engines {
+                serving: engines.serving.clone(),
+                target: None,
+                held: Some(Off::Failing),
+            };
+            self.engines_changed(app, Engine::Ready(Arc::new(held)));
         }
-        self.applied = Some((speed, key));
+    }
+
+    /// Publishes the library's progress, and gives it.
+    fn publish(&self, desk: &SearchDesk, lib: &LibraryId, engines: &Engines) -> Published {
+        let of = |side: &Side| {
+            self.libraries
+                .get(&(lib.clone(), side.identity().to_owned()))
+                .map(|l| progress_of(&l.vectors))
+                .unwrap_or_default()
+        };
+        let published = Published {
+            serving: of(&engines.serving),
+            target: engines.target.as_deref().map(of),
+        };
+        desk.publish(lib, published);
+        published
     }
 }
 
@@ -580,32 +1010,55 @@ fn progress_of(vectors: &LibraryVectors) -> Progress {
     }
 }
 
-/// Runs the check of the chosen pack, and says what it found.
-fn check(desk: &SearchDesk) {
-    let pack = desk.settings().pack().to_owned();
-    let checked = match &desk.helper {
-        Some(helper) if helper.program().is_file() => checked(desk, helper, &pack),
-        _ => Err((Off::NoHelper, "there is no fotela-search to use".to_owned())),
+/// Checks the chosen pack, and the one a switch answers with; says what search uses, and, when
+/// the settings still name a switch that is over, the pack to remove, if any, to settle them.
+fn check(desk: &SearchDesk) -> (Engine, Option<Option<String>>) {
+    let Some(helper) = desk.helper.as_ref().filter(|h| h.program().is_file()) else {
+        return (Engine::Off(Off::NoHelper), None);
     };
-    match checked {
-        Ok(engine) => {
-            eprintln!("search: {}", engine.identity());
-            desk.set_engine(Engine::Ready(Arc::new(engine)));
+    let packs = match desk.packs_now(helper) {
+        Ok(packs) => packs,
+        Err(why) => {
+            eprintln!("search: {why}");
+            return (Engine::Off(Off::Check), None);
         }
-        Err((off, why)) => {
-            eprintln!("search: off: {why}");
-            desk.set_engine(Engine::Off(off));
-        }
+    };
+    let settings = desk.settings();
+    let chosen = settings.pack();
+    let target = desk.side(helper, &packs, chosen);
+    let ready = |serving: Side, target: Option<Side>, held: Option<Off>| {
+        Engine::Ready(Arc::new(Engines {
+            serving: Arc::new(serving),
+            target: target.map(Arc::new),
+            held,
+        }))
+    };
+    let Some((pack, identity)) = settings.serving.clone() else {
+        return match target {
+            Ok(side) => (ready(side, None, None), None),
+            Err(off) => (Engine::Off(off), None),
+        };
+    };
+    if pack == chosen {
+        // Switched back before the move was written down.
+        return match target {
+            Ok(side) => (ready(side, None, None), Some(None)),
+            Err(off) => (Engine::Off(off), None),
+        };
     }
-}
-
-fn checked(desk: &SearchDesk, helper: &SearchHelper, pack: &str) -> Result<SearchEngine, (Off, String)> {
-    let packs = helper.packs().map_err(|why| (Off::Check, why))?;
-    *desk.packs.write().unwrap_or_else(|p| p.into_inner()) = packs.clone();
-    match packs.iter().find(|p| p.id == pack) {
-        None => Err((Off::Unknown, format!("the helper does not know the pack {pack:?}"))),
-        Some(p) if !p.installed => Err((Off::NotInstalled, format!("{} is not installed", p.name))),
-        Some(_) => helper.works(pack).map_err(|why| (Off::Check, why)),
+    let serving = desk.side(helper, &packs, &pack).and_then(|side| {
+        if side.identity() == identity {
+            Ok(side)
+        } else {
+            Err(Off::Check)
+        }
+    });
+    match (serving, target) {
+        (Ok(serving), Ok(target)) => (ready(serving, Some(target), None), None),
+        (Ok(serving), Err(off)) => (ready(serving, None, Some(off)), None),
+        // What search answered with is gone: the chosen pack answers, with what it has.
+        (Err(_), Ok(target)) => (ready(target, None, None), Some(Some(pack))),
+        (Err(_), Err(off)) => (Engine::Off(off), None),
     }
 }
 
@@ -627,6 +1080,10 @@ fn off(why: &str) -> Failure {
     )
 }
 
+fn abandoned() -> Failure {
+    Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())
+}
+
 fn library_of(app: &App, slug: &str) -> Result<LibraryId, Failure> {
     app.auth
         .library(slug)
@@ -634,7 +1091,21 @@ fn library_of(app: &App, slug: &str) -> Result<LibraryId, Failure> {
         .ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such library".into()))
 }
 
-/// Where search stands: ready or why not, the pack, the speed.
+/// Writes a change of the settings for a route.
+async fn save_for(app: &Arc<App>, change: impl FnOnce(&mut Settings) + Send + 'static) -> Result<(), Failure> {
+    let on = app.clone();
+    match tokio::task::spawn_blocking(move || save(&on, change)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(Unsaved::Failed)) => Err(Failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the setting could not be saved; the server's log says why".into(),
+        )),
+        Ok(Err(Unsaved::Stopped(e))) => Err(crate::serve::fail_stop(app, &e)),
+        Err(_) => Err(abandoned()),
+    }
+}
+
+/// Where search stands: ready or why not, the pack chosen, the speed.
 fn standing(app: &App) -> serde_json::Value {
     let desk = &app.search;
     let settings = desk.settings();
@@ -649,28 +1120,49 @@ fn standing(app: &App) -> serde_json::Value {
     body
 }
 
-/// `GET /api/v1/libraries/{slug}/search/state`: whether search can be used, and how far the
-/// library's photos are.
+/// The switch under way, if any: the pack switched to, and why it is held when it is.
+fn switching(app: &App) -> Option<serde_json::Value> {
+    let desk = &app.search;
+    let Engine::Ready(engines) = desk.engine() else {
+        return None;
+    };
+    if let Some(target) = &engines.target {
+        return Some(serde_json::json!({ "model": target.pack, "identity": target.identity() }));
+    }
+    engines
+        .held
+        .map(|off| serde_json::json!({ "model": desk.settings().pack(), "held": off.reason() }))
+}
+
+fn progress_json(p: Progress) -> serde_json::Value {
+    serde_json::json!({ "done": p.done, "total": p.total, "passed_over": p.passed_over })
+}
+
+/// `GET /api/v1/libraries/{slug}/search/state`: whether search can be used, how far the library's
+/// photos are, and a switch's progress in it.
 pub(crate) async fn state(State(app): State<Arc<App>>, Path(slug): Path<String>) -> Result<Response, Failure> {
     let lib = library_of(&app, &slug)?;
     let desk = &app.search;
     let published = desk.progress(&lib);
-    let progress = published.unwrap_or_default();
+    let progress = published.map(|p| p.serving).unwrap_or_default();
     let speed = desk.settings().speed;
+    let indexing = desk.ready().is_ok() && speed != Speed::Paused;
     // Not yet looked at: whether photos are left is not known, so it runs until it is.
-    let left = published.is_none_or(|p| p.left);
-    let running = left && desk.ready().is_ok() && speed != Speed::Paused;
+    let running = indexing && published.is_none_or(|p| p.serving.left);
     let mut body = standing(&app);
-    body["progress"] = serde_json::json!({
-        "done": progress.done,
-        "total": progress.total,
-        "passed_over": progress.passed_over,
-        "running": running,
-    });
+    body["progress"] = progress_json(progress);
+    body["progress"]["running"] = running.into();
     let per_photo = *desk.per_photo.read().unwrap_or_else(|p| p.into_inner());
     if running && let Some(per_photo) = per_photo {
         let left = progress.total.saturating_sub(progress.done + progress.passed_over);
         body["progress"]["seconds_left"] = (per_photo.as_secs_f64() * left as f64).ceil().into();
+    }
+    if let Some(mut switch) = switching(&app) {
+        if let Some(target) = published.and_then(|p| p.target) {
+            switch["progress"] = progress_json(target);
+            switch["progress"]["running"] = (indexing && target.left).into();
+        }
+        body["switch"] = switch;
     }
     Ok(no_store(body))
 }
@@ -703,9 +1195,16 @@ fn day(name: &str, value: Option<String>) -> Result<Option<String>, Failure> {
     }
 }
 
+/// A search's cursor: the identity it ranked under, then where its page ended.
+fn cursor_of(after: &str) -> Option<(&str, Cursor)> {
+    let (identity, rest) = after.split_once('.')?;
+    Some((identity, Cursor::decode(rest)?))
+}
+
 /// `GET /api/v1/libraries/{slug}/search?q=…`: a page of the photos the filters allow (`from` and
 /// `to` days, `person`, `album`, `tag`, `favorite=1`), the nearest to the description first, at
-/// most `limit` in all (200; 1,000 at most), `size` a page (50; 200 at most).
+/// most `limit` in all (200; 1,000 at most), `size` a page (50; 200 at most). A cursor of a search
+/// under another model (search moved meanwhile) is 410: the search starts again.
 pub(crate) async fn search(
     State(app): State<Arc<App>>,
     Path(slug): Path<String>,
@@ -734,25 +1233,33 @@ pub(crate) async fn search(
     };
     let after = match q.after.as_deref().filter(|a| !a.is_empty()) {
         None => None,
-        Some(after) => Some(Cursor::decode(after).ok_or_else(|| bad("\"after\" is not a cursor of a search"))?),
+        Some(after) => Some(cursor_of(after).ok_or_else(|| bad("\"after\" is not a cursor of a search"))?),
     };
+    let side = app.search.ready().map_err(off)?;
+    let identity = side.identity().to_owned();
+    if after.as_ref().is_some_and(|(of, _)| *of != identity) {
+        return Err(Failure(
+            StatusCode::GONE,
+            "search uses another model since this search began; start it again".into(),
+        ));
+    }
     let page = Page {
-        after,
+        after: after.map(|(_, cursor)| cursor),
         size: q.size.unwrap_or(PAGE.0).clamp(1, PAGE.1),
         limit: q.limit.unwrap_or(LIMIT.0).clamp(1, LIMIT.1),
     };
-    let engine = app.search.ready().map_err(off)?;
-    let dim = u16::try_from(engine.dim()).map_err(|_| off("The search model's vectors are too long."))?;
-    let space = VectorSpace::new(engine.identity(), dim).map_err(|_| off("The search model has a name that cannot be used."))?;
+    let space = side
+        .space()
+        .map_err(|_| off("The search model has a name or size that cannot be used."))?;
     let asking = app.clone();
-    let vector = match tokio::task::spawn_blocking(move || asking.search.query(&engine, &text)).await {
+    let vector = match tokio::task::spawn_blocking(move || asking.search.query(&side, &text)).await {
         Ok(Ok(vector)) => vector,
         Ok(Err(why)) => {
             // What the helper said, never the query.
             eprintln!("search: a query failed: {why}");
             return Err(off("The search helper failed; try again."));
         }
-        Err(_) => return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
+        Err(_) => return Err(abandoned()),
     };
     let found = blocking(&app, move |v| v.search(&slug, (&space, &vector), &filters, &page)).await?;
     let found = found.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album or person".into()))?;
@@ -763,13 +1270,13 @@ pub(crate) async fn search(
         "waiting": found.waiting,
     });
     if let Some(next) = found.next {
-        body["next"] = next.into();
+        body["next"] = format!("{identity}.{next}").into();
     }
     Ok(no_store(body))
 }
 
-/// `GET /api/admin/search/model`: the packs the helper knows, the chosen one, whether search can
-/// be used, and the speed.
+/// `GET /api/admin/search/model`: the packs the helper knows, the chosen one, the one searches are
+/// answered with, a switch's progress over every library, whether search can be used, the speed.
 pub(crate) async fn model(State(app): State<Arc<App>>) -> Result<Response, Failure> {
     Ok(no_store(admin_state(&app)))
 }
@@ -777,8 +1284,22 @@ pub(crate) async fn model(State(app): State<Arc<App>>) -> Result<Response, Failu
 fn admin_state(app: &App) -> serde_json::Value {
     let desk = &app.search;
     let mut body = standing(app);
-    if let Ok(engine) = desk.ready() {
-        body["identity"] = engine.identity().into();
+    if let Ok(side) = desk.ready() {
+        body["identity"] = side.identity().into();
+        body["serving"] = side.pack.as_str().into();
+    }
+    if let Some(mut switch) = switching(app) {
+        let all = desk.progress.read().unwrap_or_else(|p| p.into_inner());
+        let mut sum = Progress::default();
+        for target in all.values().filter_map(|p| p.target) {
+            sum.done += target.done;
+            sum.total += target.total;
+            sum.passed_over += target.passed_over;
+        }
+        if switch.get("held").is_none() {
+            switch["progress"] = progress_json(sum);
+        }
+        body["switch"] = switch;
     }
     let packs = desk.packs.read().unwrap_or_else(|p| p.into_inner()).clone();
     body["packs"] = packs
@@ -794,52 +1315,71 @@ fn admin_state(app: &App) -> serde_json::Value {
     body
 }
 
+/// The body's one key `key`, a string, and no other.
+fn one_text(body: &[u8], key: &str) -> Result<String, Failure> {
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
+    let object = value.as_object().ok_or_else(|| bad("the body is not a JSON object"))?;
+    only_keys(object, &[key]).map_err(bad)?;
+    object
+        .get(key)
+        .and_then(|s| s.as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| bad(format!("\"{key}\" is not a string")))
+}
+
 /// `POST /api/admin/search/indexing` `{"speed"}`: how fast photos are given their vectors, kept in
 /// `settings.json`.
 pub(crate) async fn indexing(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
-    let value: serde_json::Value = serde_json::from_slice(&body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
-    let object = value.as_object().ok_or_else(|| bad("the body is not a JSON object"))?;
-    only_keys(object, &["speed"]).map_err(bad)?;
-    let speed = object
-        .get("speed")
-        .and_then(|s| s.as_str())
-        .and_then(Speed::named)
-        .ok_or_else(|| bad("\"speed\" is not paused, low, normal or full"))?;
-    let writer = app.writer.clone();
-    let on_writer = app.clone();
-    let saved = tokio::task::spawn_blocking(move || {
-        writer.run(move |_| {
-            // Made and written on the writer thread, one change after another, so that none is
-            // lost; answered whatever happens, so that the writer goes on.
-            let desk = &on_writer.search;
-            let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let settings = desk.settings().with_speed(speed);
-                desk.folder.replace_settings(&settings.bytes())?;
-                *desk.settings.write().unwrap_or_else(|p| p.into_inner()) = settings;
-                Ok::<_, fotela_core::search::StoreError>(())
-            }));
-            Ok(match saved {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(e)) => Err(e.to_string()),
-                Err(_) => Err("a panic".to_owned()),
-            })
-        })
-    })
-    .await;
-    match saved {
-        Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(why))) => {
-            eprintln!("search: settings.json could not be written: {why}");
-            return Err(Failure(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "the setting could not be saved; the server's log says why".into(),
-            ));
-        }
-        // Only a writer that had stopped before.
-        Ok(Err(e)) => return Err(crate::serve::fail_stop(&app, &e)),
-        Err(_) => return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
-    }
+    let speed = Speed::named(&one_text(&body, "speed")?).ok_or_else(|| bad("\"speed\" is not paused, low, normal or full"))?;
+    save_for(&app, move |s| s.speed = speed).await?;
     app.search.changed();
+    Ok(no_store(admin_state(&app)))
+}
+
+/// `POST /api/admin/search/model` `{"model"}`: the pack search uses. Another pack than the one
+/// searches are answered with starts a switch: its photos are given their vectors under it while
+/// search answers as before, and search moves once every photo has one. The one searches are
+/// answered with gives a switch up. The pack must be installed.
+pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
+    let id = one_text(&body, "model")?;
+    let helper = app.search.helper.clone().ok_or_else(|| off(Off::NoHelper.reason()))?;
+    let asking = app.clone();
+    let packs = match tokio::task::spawn_blocking(move || asking.search.packs_now(&helper)).await {
+        Ok(Ok(packs)) => packs,
+        Ok(Err(why)) => {
+            eprintln!("search: {why}");
+            return Err(off("The search helper cannot be asked which models it has."));
+        }
+        Err(_) => return Err(abandoned()),
+    };
+    let pack = packs
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| bad(format!("{id:?} is not a search model this server knows")))?;
+    if !pack.installed {
+        return Err(bad(format!(
+            "{} is not installed: install it with fotela search install",
+            pack.name
+        )));
+    }
+    if app.search.settings().pack() != id {
+        let serving = match app.search.engine() {
+            Engine::Ready(engines) => Some((engines.serving.pack.clone(), engines.serving.identity().to_owned())),
+            _ => None,
+        };
+        let chosen = id.clone();
+        save_for(&app, move |s| {
+            s.pack = Some(chosen.clone());
+            match serving {
+                // Back to what search answers with: the worker gives the switch up.
+                Some((pack, _)) if pack == chosen => {}
+                Some(was) if s.serving.is_none() => s.serving = Some(was),
+                _ => {}
+            }
+        })
+        .await?;
+        app.search.changed();
+    }
     Ok(no_store(admin_state(&app)))
 }
 
@@ -857,7 +1397,7 @@ mod tests {
         }
         let s = Settings::parse(Some(br#"{"model":"eg2","speed":"warp","helper":{"address":"x"}}"#));
         assert_eq!(s.speed, Speed::Low, "an unknown speed is the default");
-        let written = s.with_speed(Speed::Full).bytes();
+        let written = s.with(|s| s.speed = Speed::Full).bytes();
         let back: serde_json::Value = serde_json::from_slice(&written).unwrap();
         assert_eq!(back["speed"], "full");
         assert_eq!(back["helper"]["address"], "x");
@@ -879,5 +1419,360 @@ mod tests {
         for bad in ["2024-2-29", "20240229", "2024-02-2x", "２０２４-02-29"] {
             assert!(day("from", Some(bad.into())).is_err(), "{bad}");
         }
+    }
+}
+
+/// A switch from one pack to another, run by the worker against a stand-in helper whose packs are
+/// taken without their check (the real binary is not killed mid-switch: a switch's state is
+/// `settings.json`, read again at start by [`check`]).
+#[cfg(all(test, unix))]
+mod switching {
+    use super::{Engine, SearchDesk, SearchFolder, SearchHelper, check};
+    use crate::serve::tests::Library;
+    use fotela_protocol::accounts::Role;
+    use serde_json::Value;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    /// A helper with two packs, `eg2` (`eg2-1`) and `b` (`b-1`): a pack is installed while
+    /// `installed-<id>` is beside it, and fails on every photo while `fail-<id>` is. Each photo's
+    /// vector says the pack, and so does each text's. It writes what it removed to `removed.log`.
+    fn stand_in() -> (tempfile::TempDir, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = r#"#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename;
+my $dir = dirname($0);
+binmode STDIN;
+binmode STDOUT;
+$| = 1;
+my %identity = ('eg2' => 'eg2-1', 'b' => 'b-1');
+my %axis = ('eg2' => 0, 'b' => 1);
+my $loaded;
+sub vec_of { my @v = (0) x 8; $v[$axis{$_[0]}] = 1; return '[' . join(',', @v) . ']'; }
+sub pack_json {
+  my $id = shift;
+  my $installed = -e "$dir/installed-$id" ? 'true' : 'false';
+  return qq({"id":"$id","name":"$id","family":"$id","dim":8,"licence":"Apache-2.0","size":1,"identity":"$identity{$id}","installed":$installed});
+}
+while (my $line = <STDIN>) {
+  if ($line =~ /"hello"/) {
+    print '{"helper":"0","pipeline":"p","packs":[' . pack_json('eg2') . ',' . pack_json('b') . "]}\n";
+  } elsif ($line =~ /"load":"(\w+)"/) {
+    $loaded = $1;
+    print qq({"identity":"$identity{$loaded}","dim":8}\n);
+  } elsif ($line =~ /"remove":"(\w+)"/) {
+    my $id = $1;
+    open(my $f, '>>', "$dir/removed.log") or die; print $f "$id\n"; close $f;
+    my $was = unlink("$dir/installed-$id") ? 'true' : 'false';
+    print qq({"removed":$was}\n);
+  } elsif ($line =~ /"threads":(\d+)/) {
+    print "{\"threads\":$1}\n";
+  } elsif ($line =~ /"photo":\[(\d+),(\d+)\]/) {
+    my ($n) = $line =~ /"bytes":(\d+)/;
+    my ($got, $buf) = (0, '');
+    while ($got < $n) { my $r = read(STDIN, $buf, $n - $got); die "short" unless $r; $got += $r; }
+    if (-e "$dir/fail-$loaded") { print qq({"error":"it cannot"}\n); next; }
+    print qq({"identity":"$identity{$loaded}","vector":) . vec_of($loaded) . "}\n";
+  } elsif ($line =~ /"text"/) {
+    print qq({"identity":"$identity{$loaded}","vector":) . vec_of($loaded) . "}\n";
+  } else {
+    print qq({"error":"not understood"}\n);
+  }
+}
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("fotela-search");
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for id in ["eg2", "b"] {
+            std::fs::write(dir.path().join(format!("installed-{id}")), "").unwrap();
+        }
+        (dir, program)
+    }
+
+    struct World {
+        lib: Library,
+        helper: tempfile::TempDir,
+        admin: String,
+    }
+
+    impl World {
+        fn new() -> World {
+            let (helper, program) = stand_in();
+            let lib = Library::searching(vec![(1, Role::Administrator, vec![])], &program);
+            let admin = lib.session(1);
+            World { lib, helper, admin }
+        }
+
+        fn get(&self, path: &str) -> (u16, Value) {
+            self.lib.get(path, &self.admin)
+        }
+
+        fn post(&self, path: &str, body: &str) -> (u16, Value) {
+            let (status, body) = self.lib.send("POST", path, &self.admin, Some(body));
+            (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+        }
+
+        fn model(&self) -> Value {
+            let (status, body) = self.get("/api/admin/search/model");
+            assert_eq!(status, 200, "{body}");
+            body
+        }
+
+        #[track_caller]
+        fn until(&self, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+            let began = Instant::now();
+            loop {
+                let model = self.model();
+                if done(&model) {
+                    return model;
+                }
+                assert!(began.elapsed() < Duration::from_secs(60), "{what}: {model}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        /// Search answers under `identity`, and every photo has a vector under it.
+        #[track_caller]
+        fn serving(&self, identity: &str) {
+            self.until(&format!("serving {identity}"), |m| {
+                m["identity"] == identity && m.get("switch").is_none()
+            });
+            let began = Instant::now();
+            for slug in ["family", "trips"] {
+                loop {
+                    let (_, state) = self.get(&format!("/api/v1/libraries/{slug}/search/state"));
+                    if state["progress"]["done"] == 1 && state["progress"]["running"] == false {
+                        break;
+                    }
+                    assert!(began.elapsed() < Duration::from_secs(60), "{slug} not indexed: {state}");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+
+        fn speed(&self, speed: &str) {
+            let (status, body) = self.post("/api/admin/search/indexing", &format!(r#"{{"speed":"{speed}"}}"#));
+            assert_eq!(status, 200, "{body}");
+        }
+
+        fn choose(&self, model: &str) -> (u16, Value) {
+            self.post("/api/admin/search/model", &format!(r#"{{"model":"{model}"}}"#))
+        }
+
+        /// The search's first page, with `after`.
+        fn search(&self, after: &str) -> (u16, Value) {
+            self.get(&format!("/api/v1/libraries/family/search?q=a+cat&after={after}"))
+        }
+
+        fn settings(&self) -> Value {
+            let path = Path::new(&self.lib.app.started.data_dir).join("db/models/settings.json");
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        }
+
+        fn vectors(&self, identity: &str) -> bool {
+            Path::new(&self.lib.app.started.data_dir)
+                .join(format!("derived/family/vectors-{identity}"))
+                .is_dir()
+        }
+
+        fn removed(&self) -> String {
+            std::fs::read_to_string(self.helper.path().join("removed.log")).unwrap_or_default()
+        }
+    }
+
+    const CURSOR: &str = "3f800000.01JDXK3M8Q4T7W2N5R9B6C0FHZ";
+
+    #[test]
+    fn a_switch_answers_with_the_old_model_until_every_photo_has_the_new_ones_then_moves_and_removes_the_old() {
+        let w = World::new();
+        w.serving("eg2-1");
+        let (status, found) = w.search("");
+        assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(1)), "{found}");
+        assert!(w.vectors("eg2-1"));
+
+        // Paused, the switch waits with search answering as before.
+        w.speed("paused");
+        let (status, body) = w.choose("b");
+        assert_eq!(status, 200, "{body}");
+        let model = w.until("the switch begun", |m| m["switch"]["model"] == "b");
+        assert_eq!(model["model"], "b", "the chosen pack");
+        assert_eq!(
+            (model["serving"].clone(), model["identity"].clone()),
+            ("eg2".into(), "eg2-1".into())
+        );
+        assert_eq!(model["switch"]["progress"]["done"], 0, "{model}");
+        assert_eq!(model["switch"]["progress"]["total"], 2, "{model}");
+        let settings = w.settings();
+        assert_eq!(settings["model"], "b");
+        assert_eq!(settings["serving"], serde_json::json!({ "pack": "eg2", "identity": "eg2-1" }));
+        assert_eq!(w.search("").0, 200, "search goes on");
+        assert_eq!(
+            w.search(&format!("eg2-1.{CURSOR}")).0,
+            200,
+            "a cursor of the model searches use"
+        );
+        let (_, state) = w.get("/api/v1/libraries/family/search/state");
+        assert_eq!(state["switch"]["model"], "b", "{state}");
+        assert_eq!(state["switch"]["progress"]["running"], false, "paused: {state}");
+
+        w.speed("low");
+        w.serving("b-1");
+        let settings = w.settings();
+        assert!(settings.get("serving").is_none(), "{settings}");
+        assert_eq!(settings["model"], "b");
+        let (status, gone) = w.search(&format!("eg2-1.{CURSOR}"));
+        assert_eq!(
+            (status, gone["start_over"].clone()),
+            (410, true.into()),
+            "a search begun under the old model starts again"
+        );
+        let (status, found) = w.search("");
+        assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(1)), "{found}");
+        let next = found["next"].as_str().map(str::to_owned);
+        assert!(next.as_deref().is_none_or(|n| n.starts_with("b-1.")), "{next:?}");
+
+        // The old pack's vectors and folder go once nothing uses them.
+        let began = Instant::now();
+        while w.vectors("eg2-1") || w.removed() != "eg2\n" || w.settings().get("remove").is_some() {
+            assert!(began.elapsed() < Duration::from_secs(30), "not removed: {}", w.removed());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(w.vectors("b-1"));
+        let settings = w.settings();
+        assert!(settings.get("remove").is_none(), "{settings}");
+        let model = w.model();
+        let eg2 = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "eg2").unwrap();
+        assert_eq!(eg2["installed"], false, "{model}");
+    }
+
+    #[test]
+    fn going_back_before_the_move_gives_the_switch_up_and_removes_what_it_made() {
+        let w = World::new();
+        w.serving("eg2-1");
+        w.choose("b");
+        w.serving("b-1");
+        // b serves now; a switch back to eg2 (installed again) is given up half way.
+        std::fs::write(w.helper.path().join("installed-eg2"), "").unwrap();
+        w.speed("paused");
+        assert_eq!(w.choose("eg2").0, 200);
+        w.until("the switch begun", |m| m["switch"]["model"] == "eg2");
+        assert_eq!(w.choose("b").0, 200);
+        w.until("given up", |m| m.get("switch").is_none() && m["identity"] == "b-1");
+        let began = Instant::now();
+        while w.removed() != "eg2\neg2\n" || w.settings().get("remove").is_some() {
+            assert!(began.elapsed() < Duration::from_secs(30), "not removed: {}", w.removed());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let settings = w.settings();
+        assert_eq!(settings["model"], "b");
+        assert!(
+            settings.get("serving").is_none() && settings.get("remove").is_none(),
+            "{settings}"
+        );
+        assert!(!w.vectors("eg2-1"));
+        assert_eq!(w.search("").0, 200);
+    }
+
+    #[test]
+    fn a_model_that_fails_holds_the_switch_and_search_goes_on_with_the_old_one() {
+        let w = World::new();
+        w.serving("eg2-1");
+        std::fs::write(w.helper.path().join("fail-b"), "").unwrap();
+        assert_eq!(w.choose("b").0, 200);
+        let model = w.until("held", |m| m["switch"]["held"].is_string());
+        assert_eq!(
+            (model["identity"].clone(), model["switch"]["model"].clone()),
+            ("eg2-1".into(), "b".into())
+        );
+        assert_eq!(model["ready"], true, "{model}");
+        assert_eq!(w.search("").0, 200, "search goes on");
+        assert_eq!(w.settings()["serving"]["pack"], "eg2", "the switch is still asked for");
+        assert_eq!(w.removed(), "", "nothing is removed");
+        assert!(w.vectors("eg2-1"));
+    }
+
+    #[test]
+    fn only_a_pack_the_helper_has_installed_can_be_chosen() {
+        let w = World::new();
+        w.serving("eg2-1");
+        std::fs::remove_file(w.helper.path().join("installed-b")).unwrap();
+        for (body, said) in [
+            (r#"{"model":"b"}"#, "not installed"),
+            (r#"{"model":"zz"}"#, "not a search model"),
+            (r#"{"model":"b","x":1}"#, "x"),
+            (r#"{"model":1}"#, "not a string"),
+        ] {
+            let (status, answer) = w.post("/api/admin/search/model", body);
+            assert_eq!(status, 400, "{body}: {answer}");
+            assert!(answer["error"].as_str().unwrap_or("").contains(said), "{body}: {answer}");
+        }
+        assert_eq!(w.choose("eg2").0, 200, "the pack in use, again: nothing changes");
+        let settings = Path::new(&w.lib.app.started.data_dir).join("db/models/settings.json");
+        assert!(!settings.exists(), "nothing was written");
+        assert!(w.model().get("switch").is_none());
+    }
+
+    /// What `check` finds at start, `settings.json` saying `settings`: the identity searches are
+    /// answered with, the one switched to, and the pack the settings are settled with.
+    fn at_start(settings: &str, installed: &[&str]) -> (Option<String>, Option<String>, Option<Option<String>>) {
+        let (helper, program) = stand_in();
+        for id in ["eg2", "b"] {
+            if !installed.contains(&id) {
+                std::fs::remove_file(helper.path().join(format!("installed-{id}"))).unwrap();
+            }
+        }
+        let cache = tempfile::tempdir().unwrap();
+        let folder = SearchFolder::in_cache(cache.path(), false);
+        folder.replace_settings(settings.as_bytes()).unwrap();
+        let models = folder.for_helper().to_path_buf();
+        let stand_in = SearchHelper::stand_in(&program, &[], &models);
+        let desk = SearchDesk::with(folder, Some(stand_in), SearchHelper::unchecked);
+        let (engine, settle) = check(&desk);
+        match engine {
+            Engine::Ready(e) => (
+                Some(e.serving.identity().to_owned()),
+                e.target
+                    .as_ref()
+                    .map(|t| t.identity().to_owned())
+                    .or(e.held.map(|o| format!("held {o:?}"))),
+                settle,
+            ),
+            Engine::Off(off) => (Some(format!("off {off:?}")), None, settle),
+            Engine::Checking => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_switch_under_way_when_the_server_stopped_goes_on_when_it_starts() {
+        let switching = r#"{"model":"b","serving":{"pack":"eg2","identity":"eg2-1"}}"#;
+        let s = |x: &str| Some(x.to_owned());
+        assert_eq!(at_start(switching, &["eg2", "b"]), (s("eg2-1"), s("b-1"), None));
+        assert_eq!(
+            at_start(switching, &["eg2"]),
+            (s("eg2-1"), s("held NotInstalled"), None),
+            "held, search goes on"
+        );
+        assert_eq!(
+            at_start(switching, &["b"]),
+            (s("b-1"), None, Some(s("eg2"))),
+            "the old pack gone: the chosen one answers with what it has"
+        );
+        assert_eq!(at_start(switching, &[]), (s("off NotInstalled"), None, None));
+        let another = r#"{"model":"b","serving":{"pack":"eg2","identity":"eg2-9"}}"#;
+        assert_eq!(
+            at_start(another, &["eg2", "b"]),
+            (s("b-1"), None, Some(s("eg2"))),
+            "the pack searches were answered with is another model now: its vectors cannot be used"
+        );
+        let back = r#"{"model":"eg2","serving":{"pack":"eg2","identity":"eg2-1"}}"#;
+        assert_eq!(
+            at_start(back, &["eg2", "b"]),
+            (s("eg2-1"), None, Some(None)),
+            "switched back: settled"
+        );
+        assert_eq!(at_start(r#"{"model":"b"}"#, &["eg2", "b"]), (s("b-1"), None, None));
     }
 }

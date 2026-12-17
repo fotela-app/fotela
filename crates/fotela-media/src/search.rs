@@ -173,6 +173,13 @@ impl SearchHelper {
         Ok(installed.installed)
     }
 
+    /// Removes pack `id`'s folder; says whether it was installed.
+    pub fn remove(&self, id: &str) -> Result<bool, String> {
+        let mut session = SearchSession::new(self.clone());
+        let removed: Removed = parse(&session.process.ask(line(serde_json::json!({ "remove": id })))?)?;
+        Ok(removed.removed)
+    }
+
     /// Loads pack `id` and checks it on [`KNOWN`]. The helper is kept running
     /// for the engine's first request.
     pub fn works(&self, id: &str) -> Result<SearchEngine, String> {
@@ -388,6 +395,11 @@ impl SearchSession {
         }
         Ok((photos, texts))
     }
+}
+
+#[derive(Deserialize)]
+struct Removed {
+    removed: bool,
 }
 
 fn process_of(helper: &SearchHelper) -> HelperSession {

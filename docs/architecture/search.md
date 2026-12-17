@@ -68,16 +68,41 @@ and identity.
 - query vectors are kept by identity and text (64 of them), so every page of one search ranks
   against the same vector. The text is never logged.
 
-The settings are `settings.json` in the models folder (`{"speed", "model"?}`, keys a later build
-wrote kept), read at start (a damaged file is read as the defaults) and written whole only through
-the writer thread, from an administrator's `POST /api/admin/search/indexing`.
+The settings are `settings.json` in the models folder (`{"speed", "model"?, "serving"?,
+"remove"?}`, keys a later build wrote kept), read at start (a damaged file is read as the defaults)
+and written whole only through the writer thread, from an administrator's
+`POST /api/admin/search/indexing` and `POST /api/admin/search/model`, and by the worker as a
+switch goes.
+
+### Switching the model
+
+Choosing another installed pack starts a switch; searches go on with the model before until every
+photo has a vector under the new one:
+
+- `settings.json` gets `model` (the pack chosen) and `serving` (the pack and identity searches are
+  answered with), written before anything else, so a server stopped mid-switch takes it up again:
+  at start both packs are loaded, and a `serving` pack that is gone or is another model now gives
+  way to the chosen one;
+- the worker holds two engines, each its own helper process, and gives a new photo its vector
+  under the serving model first, then the chosen one (so two models are in memory meanwhile);
+- the switch is done when, after a fresh look at the index, every library has every photo it can
+  have under the chosen model, the photos the helper failed on having been tried once more; one
+  write of `settings.json` drops `serving`, and searches move;
+- a search's cursor names its identity: a cursor from before the move is 410 `start_over`;
+- a chosen pack that fails its check or fails on photo after photo holds the switch (`held`, tried
+  again ten minutes later) and never stops search; choosing the serving pack again gives the
+  switch up;
+- only the worker removes anything: the vectors of identities no engine uses and the chosen pack
+  does not name, and the folders of packs listed in `remove` (the pack switched from, or one given
+  up), through the helper's `remove`, once no engine uses them.
 
 | Route | Needs | Answer |
 | --- | --- | --- |
 | `GET /api/v1/libraries/{slug}/search?q=…` | reader | a page of photos, the nearest first ([app contract](../reference/app-contract.md)) |
 | `GET /api/v1/libraries/{slug}/search/state` | reader | whether search can be used, the speed, the library's progress |
-| `GET /api/admin/search/model` | administrator | the packs the helper knows, the chosen one, its identity, the speeds |
+| `GET /api/admin/search/model` | administrator | the packs the helper knows, the chosen one, the one serving and its identity, a switch's progress over every library, the speeds |
 | `POST /api/admin/search/indexing` `{"speed"}` | administrator | the same, after the speed is saved |
+| `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; 400 for a pack the helper does not know or has not installed |
 
 A search computes its candidates again on every page (`fotela_index::search_candidates`: the
 library's images not in the trash and not waiting, with the filters), ranks them by exact dot
@@ -89,9 +114,12 @@ cursor of the last score's exact bits and asset id.
 - `crates/fotela/tests/search_serve.rs`: the routes against the real `fotela serve`, with a
   stand-in helper (a Perl script) that answers the known photos and texts with their stored
   vectors, so the server's check passes as it does for the real pack.
+- `crates/fotela/src/search.rs` (`switching`): a switch run by the worker with a two-pack stand-in
+  whose packs are taken without their check; the start-up after a stop mid-switch is tested on
+  `check` itself, not by killing the real binary.
 - `crates/fotela-core/tests/search.rs` and `fotela-media`'s unit tests: the real helper and pack
   with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
   they print NOT TESTED.
 
-Still to come (OpenSpec `semantic-search`): switching the model from the console, upgrades that
-keep search answering, the remote helper, the download, and the page.
+Still to come (OpenSpec `semantic-search`): upgrades that keep search answering (and no second
+model in memory below 8 GB), the remote helper, the download, and the page.

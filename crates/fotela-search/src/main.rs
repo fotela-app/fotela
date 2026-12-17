@@ -21,6 +21,8 @@
 //!     `{"identity", "vector"}`, of unit length;
 //!   - `{"text": "..."}`: the same for a search text;
 //!   - `{"threads": n}`: the threads of the matrix products from now on;
+//!   - `{"remove": "<id>"}`: removes that pack's folder (let go first when
+//!     it is in use): `{"removed": true}`, or `false` when it was not there;
 //!   - a request that fails is answered `{"error": "..."}`.
 //! - `fotela-search install --models <dir> <file>…` installs the pack whose
 //!   files are given, each checked against its SHA-256.
@@ -63,6 +65,7 @@ struct Request {
     photo: Option<[usize; 2]>,
     text: Option<String>,
     threads: Option<usize>,
+    remove: Option<String>,
     #[serde(default)]
     bytes: usize,
 }
@@ -179,9 +182,17 @@ fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &
         request.photo.is_some(),
         request.text.is_some(),
         request.threads.is_some(),
+        request.remove.is_some(),
     ];
     if kinds.iter().filter(|k| **k).count() != 1 || (request.photo.is_none() && request.bytes != 0) {
-        return Err("a request has one of hello, load, photo (with its bytes), text or threads".into());
+        return Err("a request has one of hello, load, photo (with its bytes), text, threads or remove".into());
+    }
+    if let Some(id) = &request.remove {
+        let known = pack::Known::find(id)?;
+        if loaded.as_ref().is_some_and(|l| l.pack.known.id == known.id) {
+            *loaded = None;
+        }
+        return Ok(serde_json::json!({ "removed": pack::remove(models, known)? }));
     }
     if request.hello.is_some() {
         let packs: Vec<_> = pack::KNOWN

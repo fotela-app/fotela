@@ -319,6 +319,21 @@ pub fn install(
     made
 }
 
+/// Removes the folder of `known` from `models`: moved aside first, so that an
+/// interrupted removal leaves no half pack where a whole one is looked for.
+/// Says whether there was one.
+pub fn remove(models: &Path, known: &Known) -> Result<bool, String> {
+    let dir = models.join(known.id);
+    let old = models.join(format!(".old-{}", known.id));
+    let _ = fs::remove_dir_all(&old);
+    if !dir.exists() {
+        return Ok(false);
+    }
+    fs::rename(&dir, &old).map_err(|e| format!("cannot move {} aside: {e}", dir.display()))?;
+    fs::remove_dir_all(&old).map_err(|e| format!("cannot remove {}: {e}", old.display()))?;
+    Ok(true)
+}
+
 /// Copies `from` into `into`, refusing it unless its size and SHA-256 are
 /// `file`'s.
 pub fn copy_checked(mut from: impl Read, into: &mut fs::File, file: &KnownFile) -> Result<(), String> {
@@ -450,5 +465,18 @@ mod tests {
         // A file of another size is found at open.
         fs::write(models.join("small").join("a.bin"), b"ab").unwrap();
         assert!(Pack::open_known(models, &SMALL).is_err());
+    }
+
+    #[test]
+    fn a_removed_pack_is_gone_whole_and_another_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path();
+        assert!(!remove(models, &SMALL).unwrap(), "nothing to remove");
+        install(models, &SMALL, |file, into| copy_checked(&b"abc"[..], into, file)).unwrap();
+        fs::create_dir_all(models.join("other")).unwrap();
+        assert!(remove(models, &SMALL).unwrap());
+        assert!(!SMALL.installed(models));
+        assert!(!models.join("small").exists() && !models.join(".old-small").exists());
+        assert!(models.join("other").exists());
     }
 }

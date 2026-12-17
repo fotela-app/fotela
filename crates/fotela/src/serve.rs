@@ -1482,6 +1482,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         ),
         entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
         entry("GET", "/api/admin/search/model", Administrator, get(crate::search::model)),
+        entry("POST", "/api/admin/search/model", Administrator, post(crate::search::choose)),
         entry(
             "POST",
             "/api/admin/search/indexing",
@@ -2331,6 +2332,16 @@ pub(crate) mod tests {
         /// As [`Library::new`], with `no_login` as `serve --no-login` gives
         /// it, and restic looked for in `backup_tool`.
         pub(crate) fn serving(accounts: Vec<Person>, no_login: bool, backup_tool: Option<PathBuf>) -> Self {
+            Library::built(accounts, no_login, backup_tool, None)
+        }
+
+        /// As [`Library::new`], with search running: the helper is the stand-in `program`, whose
+        /// packs are taken without their check.
+        pub(crate) fn searching(accounts: Vec<Person>, program: &std::path::Path) -> Self {
+            Library::built(accounts, false, None, Some(program.to_path_buf()))
+        }
+
+        fn built(accounts: Vec<Person>, no_login: bool, backup_tool: Option<PathBuf>, search: Option<PathBuf>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let data = dir.path().join("data");
             Instance::init(&data, &quick_env()).unwrap();
@@ -2437,13 +2448,23 @@ pub(crate) mod tests {
                 trash_retention_s: 30 * 86_400,
                 requests: crate::quiet::Requests::new(),
                 faces: crate::faces::FaceDesk::new(),
-                search: crate::search::SearchDesk::new(search_folder),
+                search: match &search {
+                    None => crate::search::SearchDesk::new(search_folder),
+                    Some(program) => {
+                        let models = search_folder.for_helper().to_path_buf();
+                        let helper = fotela_core::search::SearchHelper::stand_in(program, &[], &models);
+                        crate::search::SearchDesk::with(search_folder, Some(helper), fotela_core::search::SearchHelper::unchecked)
+                    }
+                },
                 folder_dialog: Default::default(),
                 resources: crate::resources::Resources::new(data.to_path_buf()),
                 links: RwLock::new(Arc::new(LinksDoc::empty())),
                 family: RwLock::new(Arc::new(FamilyDoc::empty())),
             });
             runtime.block_on(async { app.listeners.begin(Serving::start(&app, listener)).await });
+            if search.is_some() {
+                crate::search::start(app.clone());
+            }
             Library {
                 dir,
                 app,
@@ -2568,7 +2589,7 @@ pub(crate) mod tests {
                 .replace("{file}", "no-such-file.js")
         }
 
-        fn get(&self, path: &str, token: &str) -> (u16, serde_json::Value) {
+        pub(crate) fn get(&self, path: &str, token: &str) -> (u16, serde_json::Value) {
             let (status, body) = self.send("GET", path, token, None);
             (status, serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null))
         }
@@ -3081,7 +3102,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 154 * 4 + 154 * 3);
+        assert_eq!(cases, 155 * 4 + 155 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3170,7 +3191,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (65, 2));
+        assert_eq!((changes, for_devices), (66, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3298,7 +3319,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 154);
+        assert_eq!(listed.len(), 155);
     }
 
     #[test]

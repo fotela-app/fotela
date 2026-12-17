@@ -48,8 +48,10 @@ pub struct LibraryVectors {
     total: u64,
     /// Of those, the ones with their vector.
     done: u64,
-    /// Photos not to be taken again while this value lives.
+    /// Photos no picture can be made of: not taken again while this value lives.
     skipped: HashSet<ContentHash>,
+    /// Photos the helper failed on: not taken again until [`LibraryVectors::retry`].
+    failed: HashSet<ContentHash>,
     /// The photos still without a vector, newest first.
     todo: VecDeque<SearchCandidate>,
 }
@@ -70,6 +72,7 @@ impl LibraryVectors {
             total: 0,
             done: 0,
             skipped: HashSet::new(),
+            failed: HashSet::new(),
             todo: VecDeque::new(),
         })
     }
@@ -96,7 +99,12 @@ impl LibraryVectors {
         let mut seen = HashSet::new();
         self.todo = fresh
             .into_iter()
-            .filter(|c| !self.skipped.contains(&c.content_hash) && !has(c) && seen.insert(c.content_hash.clone()))
+            .filter(|c| {
+                !self.skipped.contains(&c.content_hash)
+                    && !self.failed.contains(&c.content_hash)
+                    && !has(c)
+                    && seen.insert(c.content_hash.clone())
+            })
             .collect();
         Ok(())
     }
@@ -108,10 +116,20 @@ impl LibraryVectors {
     }
 
     /// How many photos were passed over: no picture could be made of them,
-    /// or the helper failed on them twice. They are taken again by a new
-    /// value, as when the server starts again.
+    /// or the helper failed on them. They are taken again by a new value, as
+    /// when the server starts again.
     pub fn passed_over(&self) -> u64 {
-        self.skipped.len() as u64
+        (self.skipped.len() + self.failed.len()) as u64
+    }
+
+    /// Whether the helper failed on a photo that was passed over.
+    pub fn has_failed(&self) -> bool {
+        !self.failed.is_empty()
+    }
+
+    /// The photos the helper failed on are taken again at the next refresh.
+    pub fn retry(&mut self) {
+        self.failed.clear();
     }
 
     /// Whether a photo is left to take.
@@ -119,10 +137,11 @@ impl LibraryVectors {
         !self.todo.is_empty()
     }
 
-    /// Gives up on the next photo while this value lives.
+    /// Gives up on the next photo, which the helper failed on, until
+    /// [`LibraryVectors::retry`].
     pub fn skip(&mut self) {
         if let Some(c) = self.todo.pop_front() {
-            self.skipped.insert(c.content_hash);
+            self.failed.insert(c.content_hash);
         }
     }
 
@@ -140,7 +159,11 @@ impl LibraryVectors {
             Embedded::Gone => {
                 self.todo.pop_front();
             }
-            Embedded::Unreadable(_) => self.skip(),
+            Embedded::Unreadable(_) => {
+                if let Some(c) = self.todo.pop_front() {
+                    self.skipped.insert(c.content_hash);
+                }
+            }
             Embedded::Helper(_) | Embedded::Nothing => {}
         }
         Ok(embedded)

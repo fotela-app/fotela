@@ -39,6 +39,7 @@ it says so; each answer is one line of JSON.
 | --- | --- |
 | `{"hello": 1}` | `{"helper": "<version>", "pipeline": "...", "packs": [{"id", "name", "family", "dim", "licence", "size", "identity", "installed"}]}` |
 | `{"load": "eg2"}` | `{"identity": "eg2-6fdcc303", "dim": 512}`; the pack in use is let go first |
+| `{"remove": "eg2"}` | `{"removed": true}`, or `false` when it was not installed; the pack is let go first when it is in use. The folder is moved aside, then removed |
 | `{"photo": [w, h], "bytes": w*h*3}` then the pixels (upright RGB, rows top to bottom; each side 1 to 4096) | `{"identity": ..., "vector": [...]}`, of unit length |
 | `{"text": "..."}` (1 to 4096 bytes) | the same |
 | `{"threads": n}` | `{"threads": n}`: the matrix products use `n` threads from the next request on |

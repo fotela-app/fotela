@@ -38,6 +38,19 @@ pub fn photos(reader: &IndexReader, lib: &LibraryId) -> Result<u64> {
 }
 
 impl Viewer {
+    /// Removes the vectors of `lib` under every identity but `keep`, and says
+    /// how many identities' vectors were removed.
+    pub fn keep_vectors(&self, lib: &LibraryId, keep: &[&str]) -> Result<u32> {
+        let stores = self.stores();
+        let mut removed = 0;
+        for identity in stores.vector_spaces(lib)? {
+            if !keep.contains(&identity.as_str()) && stores.remove_vector_space(lib, &identity)? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     /// Removes the vectors of the photos of `slug` under every model (they
     /// are made again), and says how many models' vectors were removed.
     pub fn clear_search(&self, slug: &str) -> Result<u32> {
