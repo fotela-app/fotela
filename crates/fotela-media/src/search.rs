@@ -77,7 +77,7 @@ fn executable(name: &str) -> String {
 }
 
 /// A pack the helper knows, as it says in its answer to hello.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct PackInfo {
     pub id: String,
     pub name: String,
@@ -207,6 +207,21 @@ impl SearchHelper {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
+impl SearchHelper {
+    /// For tests: pack `id` loaded with no check, as a stand-in helper has
+    /// no known vectors.
+    pub fn unchecked(&self, id: &str) -> Result<SearchEngine, String> {
+        let mut session = SearchSession::new(self.clone());
+        let loaded = session.load(id)?;
+        Ok(SearchEngine {
+            identity: loaded.identity,
+            dim: loaded.dim,
+            session: Mutex::new(session),
+        })
+    }
+}
+
 /// Whether the vectors the helper gave are the ones expected, and each photo
 /// nearer its own text than the other's.
 fn check(photos: &[Vec<f32>], texts: &[Vec<f32>], expected: &Expected) -> Result<(), String> {
@@ -215,7 +230,10 @@ fn check(photos: &[Vec<f32>], texts: &[Vec<f32>], expected: &Expected) -> Result
     if photos.len() != expected.photos.len() || texts.len() != expected.texts.len() {
         return Err("the known vectors are not one per photo and text".into());
     }
-    for ((got, want), what) in given.zip(wanted).zip(KNOWN.iter().map(|k| k.file).chain(KNOWN.iter().map(|k| k.text))) {
+    for ((got, want), what) in given
+        .zip(wanted)
+        .zip(KNOWN.iter().map(|k| k.file).chain(KNOWN.iter().map(|k| k.text)))
+    {
         let cosine = dot(got, want);
         if got.len() != want.len() || cosine.is_nan() || cosine < KNOWN_COSINE {
             return Err(format!("{what} gives another vector than it should (cosine {cosine:.4})"));
@@ -539,14 +557,22 @@ mod tests {
             photos: expected.photos.clone(),
             texts: vec![unit(4, 1), unit(4, 0)],
         };
-        assert!(check(&expected.photos, &swapped.texts, &swapped).unwrap_err().contains("nearer"));
+        assert!(
+            check(&expected.photos, &swapped.texts, &swapped)
+                .unwrap_err()
+                .contains("nearer")
+        );
     }
 
     #[test]
     fn the_known_vectors_of_every_pack_listed_can_be_read() {
         for (identity, json) in EXPECTED {
             let expected: Expected = serde_json::from_str(json).unwrap();
-            assert_eq!((expected.photos.len(), expected.texts.len()), (KNOWN.len(), KNOWN.len()), "{identity}");
+            assert_eq!(
+                (expected.photos.len(), expected.texts.len()),
+                (KNOWN.len(), KNOWN.len()),
+                "{identity}"
+            );
             assert!(check(&expected.photos, &expected.texts, &expected).is_ok(), "{identity}");
         }
     }
@@ -560,6 +586,13 @@ mod tests {
         assert!(vector(answer("eg2-00000000", unit(4, 0)), "eg2-00000000", 4).is_ok());
         assert!(vector(answer("eg2-11111111", unit(4, 0)), "eg2-00000000", 4).is_err());
         assert!(vector(answer("eg2-00000000", unit(3, 0)), "eg2-00000000", 4).is_err());
-        assert!(vector(answer("eg2-00000000", vec![0.5; 4].into_iter().map(|x| x * 1.5).collect()), "eg2-00000000", 4).is_err());
+        assert!(
+            vector(
+                answer("eg2-00000000", vec![0.5; 4].into_iter().map(|x| x * 1.5).collect()),
+                "eg2-00000000",
+                4
+            )
+            .is_err()
+        );
     }
 }

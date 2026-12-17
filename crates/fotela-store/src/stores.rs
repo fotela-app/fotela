@@ -89,6 +89,14 @@ impl Stores {
         }
     }
 
+    /// Uses the vector tables `other` has opened, and opens any later one
+    /// for both: a viewer beside an instance must see the vectors the
+    /// instance's purge kills, and the instance the ones the viewer's worker
+    /// appends.
+    pub fn share_vectors_with(&mut self, other: &Stores) {
+        self.plain.vector_tables = other.plain.vector_tables.clone();
+    }
+
     pub(crate) fn plain(&self) -> &PlainStore {
         &self.plain
     }

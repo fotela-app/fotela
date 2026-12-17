@@ -1,8 +1,8 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-14
-applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs]
+last_reviewed: 2026-12-17
+applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, scripts/build-search-pack.sh]
 ---
 
 # Running fotela
@@ -37,6 +37,7 @@ target/release/fotela trash add <asset-id>... --library family   # also `trash l
 target/release/fotela merge <picture-id> <video-id> --library family [--apply]   # one asset out of a picture and its video
 target/release/fotela repair --pair-live-photos [--apply]    # merge Live Photo halves imported apart, by Apple's content identifier
 target/release/fotela faces status --library family   # whether faces are on, the model, and how many photos have been looked at; also `faces detect` (look at the rest now, as `serve` does in the background) and `faces clear` (remove what was found, under every model; names and answers stay); only while no server runs. An administrator turns faces on and chooses the model on the page (POST /api/admin/libraries/family/faces)
+target/release/fotela search status   # the model packs the search helper knows, which is installed, and how many photos of each library have their vector; also `search install <file>...` (the pack's files, checked against their SHA-256), `search index --library family` (give the rest their vector now), `search query --library family "a dog on a beach"` and `search clear --library family`; only while no server runs
 ```
 
 Where the data directory lives (design §29; read by every command):
@@ -88,6 +89,20 @@ administrator turned them on for. The tests that run it:
 
 ```sh
 FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test --workspace   # or -p fotela-media faces, -p fotela-core --test integration face_detection::, -p fotela --test integration faces::
+```
+
+`fotela-search`, the search helper, is built by `cargo build` beside `fotela`;
+`FOTELA_SEARCH_DIR` names another folder for it. Its model pack (EmbeddingGemma 2, 1.8 GB) is made
+by `scripts/build-search-pack.sh <dir>` (a maintainer's step: it downloads the model at pinned
+revisions, exports it with pinned Python packages, and checks every file against
+`scripts/search-pack/pins.sh`) and installed with `fotela search install <dir>/eg2/*` into
+`db/models/` beside the index. The helper keeps the list of packs and their SHA-256s itself. A pack
+is used only after the two known photographs and their descriptions give the vectors stored for it
+(`crates/fotela-media/assets/search/`) and each photograph is nearest its own description. The tests
+that run it:
+
+```sh
+FOTELA_SEARCH_DIR=$PWD/target/release FOTELA_SEARCH_MODELS=<a folder the pack is installed in> FOTELA_TEST_SEARCH=works cargo test --workspace   # or -p fotela-media search, -p fotela-core --test integration search::
 ```
 
 `serve` listens on the loopback interface unless told otherwise. While it runs it holds the data directory alone, so

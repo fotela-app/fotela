@@ -514,12 +514,16 @@ pub trait VectorStore: Send + Sync {
     fn remove_vector_space(&self, lib: &LibraryId, identity: &str) -> Result<bool>;
 }
 
-/// The tables a store has opened, so that each is opened once per process.
-#[derive(Default)]
-pub(crate) struct Tables(std::sync::Mutex<HashMap<(LibraryId, String), Arc<VectorTable>>>);
+/// The tables a store has opened, so that each is opened once per process:
+/// a clone shares them ([`crate::Stores::share_vectors_with`]).
+#[derive(Default, Clone)]
+pub(crate) struct Tables(Arc<std::sync::Mutex<TableMap>>);
+
+/// The open tables, by library and identity.
+type TableMap = HashMap<(LibraryId, String), Arc<VectorTable>>;
 
 impl Tables {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(LibraryId, String), Arc<VectorTable>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TableMap> {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 

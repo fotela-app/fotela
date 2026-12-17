@@ -29,6 +29,7 @@ mod origin;
 mod quiet;
 mod range;
 mod resources;
+mod search_cli;
 mod serve;
 mod session;
 mod sharing;
@@ -149,6 +150,12 @@ enum Command {
     Faces {
         #[command(subcommand)]
         command: faces_cli::FacesCommand,
+    },
+    /// Search photos by description: install the model, give every photo its vector, ask.
+    /// Only while no server runs; the server gives photos their vectors by itself.
+    Search {
+        #[command(subcommand)]
+        command: search_cli::SearchCommand,
     },
     /// Put assets in a library's trash, or list and empty it. Nothing is
     /// removed from disk until `trash empty --apply`.
@@ -1174,6 +1181,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
         }
         Command::Backup { command } => return backup_cli::run(command, json, cli.data.clone()),
         Command::Faces { command } => return faces_cli::run(command, json, cli.data.clone()),
+        Command::Search { command } => return search_cli::run(command, json, cli.data.clone()),
         Command::Trash { command } => match command {
             TrashCommand::Add { assets, library } => {
                 let inst = Instance::open(&data()?, env()?)?;

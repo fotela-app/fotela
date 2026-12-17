@@ -54,7 +54,7 @@ pub struct PlainStore {
     /// Checked first by every method that writes the truth (design §29, D5).
     fence: Fence,
     /// The search vector tables opened so far, each once.
-    vector_tables: crate::vectors::Tables,
+    pub(crate) vector_tables: crate::vectors::Tables,
 }
 
 #[derive(Debug, Clone)]

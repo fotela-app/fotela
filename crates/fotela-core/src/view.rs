@@ -443,7 +443,8 @@ impl Viewer {
         } else {
             fotela_store::Durability::Skip
         };
-        let store = Stores::open_in(&instance.root, &instance.cache_dir, durability)?;
+        let mut store = Stores::open_in(&instance.root, &instance.cache_dir, durability)?;
+        store.share_vectors_with(&instance.store);
         let index = Index::open_read_only(&instance.index_path())?
             .ok_or_else(|| Error::Environment("the index is missing or from another version".into()))?;
         Ok(Self {

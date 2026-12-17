@@ -599,6 +599,11 @@ impl Instance {
         fotela_store::SessionsFile::in_cache(&self.cache_dir, self.env.tuning.durable)
     }
 
+    /// The search packs and settings, beside the index.
+    pub fn search_folder(&self) -> fotela_store::SearchFolder {
+        fotela_store::SearchFolder::in_cache(&self.cache_dir, self.env.tuning.durable)
+    }
+
     /// What recovery did while this instance was opened.
     pub fn recovery_notes(&self) -> &[String] {
         &self.notes
