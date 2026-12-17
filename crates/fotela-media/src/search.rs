@@ -618,10 +618,11 @@ impl SearchSession {
     }
 
     fn threads(&mut self, threads: usize) -> Result<(), String> {
+        // Kept first: a helper that does not take them now (ended, or cut) is started again with them.
+        self.threads = threads;
         if self.process.is_running() {
             self.ask(line(serde_json::json!({ "threads": threads })))?;
         }
-        self.threads = threads;
         Ok(())
     }
 
@@ -744,9 +745,11 @@ impl SearchEngine {
     /// The vector of a search text.
     pub fn text(&self, text: &str) -> Result<Vec<f32>, HelperFailure> {
         let mut session = self.session();
-        // A search cut in while this one waited for the session (it may be this one): searches
-        // are answered at normal priority from now on.
-        if lock(&self.in_flight).search_waits.take().is_some() && session.helper.low_priority {
+        // A search cut in while this one waited for the session (it may be this one), or the
+        // helper rests and would load the model at the lowest priority (a second or more even on
+        // an idle computer): searches are answered at normal priority from now on.
+        let waited = lock(&self.in_flight).search_waits.take().is_some();
+        if (waited || !session.process.is_running()) && session.helper.low_priority {
             session.reprioritise(false);
             session.searched = Some(Instant::now());
         }

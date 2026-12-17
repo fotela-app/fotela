@@ -1104,8 +1104,9 @@ impl Worker {
         }
 
         let mut more = false;
-        // Searches answered at normal priority, one having cut in: photos wait until they are quiet.
+        // Searches answered at normal priority: that helper's photos wait until they are quiet.
         let mut hold = None;
+        let mut took = false;
         for doc in libraries.iter() {
             let lib = &doc.library_id;
             for side in &sides {
@@ -1124,10 +1125,6 @@ impl Worker {
                     break;
                 }
                 // Each, as below 8 GB a search may have cut the target's photo.
-                hold = sides.iter().filter_map(|s| s.engine.searches_hold(desk.quiet())).max();
-                if hold.is_some() {
-                    break;
-                }
                 let waits = |side: &Side| small && (side.identity() == engines.serving.identity()) != serving_now;
                 let next = sides.iter().find(|side| {
                     !waits(side)
@@ -1135,6 +1132,17 @@ impl Worker {
                             .libraries
                             .get(&(lib.clone(), side.identity().to_owned()))
                             .is_some_and(|l| l.vectors.has_next())
+                        // A helper answering searches at normal priority takes no photo until they
+                        // are quiet (at full speed it is at normal priority anyway); asked only
+                        // with a photo for it, as it then goes back to the lowest priority, its
+                        // model loaded again.
+                        && (speed_of(side) == Speed::Full || match side.engine.searches_hold(desk.quiet()) {
+                            Some(left) => {
+                                hold = Some(hold.map_or(left, |h: Duration| h.min(left)));
+                                false
+                            }
+                            None => true,
+                        })
                 });
                 let Some(side) = next else {
                     break;
@@ -1151,6 +1159,7 @@ impl Worker {
                 side.apply(side_speed);
                 let began = Instant::now();
                 side.use_now();
+                took = true;
                 let embedded = match library.vectors.embed(viewer, reader, &side.engine) {
                     Ok(embedded) => {
                         library.errors = 0;
@@ -1257,7 +1266,7 @@ impl Worker {
                 return Ok(None);
             }
         }
-        if let Some(hold) = hold {
+        if let Some(hold) = hold.filter(|_| !took) {
             return Ok(Some(hold.min(REFRESH)));
         }
         Ok((!more).then_some(REFRESH))
@@ -2064,6 +2073,8 @@ while (my $line = <STDIN>) {
       print qq({"error":"cannot load $asked"}\n); next;
     }
     $as = $asked // ident($loaded);
+    # Slow load: at the lowest priority a model takes a second and a half to load.
+    select(undef, undef, undef, 1.5) if $low eq 'low' && -e "$dir/slow-load";
     open(my $f, '>', "$dir/alive/$$") or die; print $f $as; close $f;
     open(my $l, '>>', "$dir/loads.log") or die; print $l "$as\n"; close $l;
     open(my $p, '>>', "$dir/priority.log") or die; print $p "$as $low\n"; close $p;
@@ -2115,6 +2126,8 @@ while (my $line = <STDIN>) {
             let (helper, program) = stand_in();
             let lib = Library::searching(vec![(1, Role::Administrator, vec![])], &program);
             let admin = lib.session(1);
+            // Photos wait for searches at normal priority this long, not a minute.
+            lib.app.search.quiet_ms.store(300, Ordering::SeqCst);
             World { lib, helper, admin }
         }
 
@@ -3065,12 +3078,50 @@ while (my $line = <STDIN>) {
         let (status, _) = w.get("/api/v1/libraries/family/search?q=a+dog");
         assert_eq!((status, began.elapsed() < super::PATIENCE), (200, true));
 
-        // Once searches are quiet, photos go on at the lowest priority, the cut one taken again.
+        // Once searches are quiet, photos go on at the lowest priority, the cut one taken again;
+        // cut once more, it is still not passed over.
         soon("back at the lowest priority", || last() == "eg2-1 low");
+        soon("the photo taken again", || helper.join("stuck-pid").exists());
+        let (status, found) = w.get("/api/v1/libraries/family/search?q=a+bird");
+        assert_eq!(status, 200, "{found}");
+        soon("back at the lowest priority again", || last() == "eg2-1 low");
         std::fs::remove_file(helper.join("stuck")).unwrap();
         w.serving_all("eg2-1", 2);
         let (_, state) = w.get("/api/v1/libraries/family/search/state");
         assert_eq!(state["progress"]["passed_over"], 0, "{state}");
+    }
+
+    #[test]
+    fn a_search_finding_the_helper_resting_loads_the_model_once_at_normal_priority_and_it_stays_loaded() {
+        let w = World::new();
+        w.serving("eg2-1");
+        let desk = &w.lib.app.search;
+        let helper = w.helper.path().to_owned();
+        let loads = || std::fs::read_to_string(helper.join("priority.log")).unwrap_or_default();
+        desk.rest_ms.store(300, Ordering::SeqCst);
+        soon("the helper rests", || match desk.engine() {
+            Engine::Ready(engines) => !engines.serving.engine.awake(),
+            _ => false,
+        });
+        desk.rest_ms.store(super::REST.as_millis() as u64, Ordering::SeqCst);
+        // At the lowest priority the model takes longer to load than a search waits.
+        std::fs::write(helper.join("slow-load"), "").unwrap();
+        let before = loads();
+        let began = Instant::now();
+        let (status, found) = w.search("");
+        let took = began.elapsed();
+        assert_eq!(status, 200, "{found}");
+        assert!(took < super::PATIENCE, "answered in {took:?}");
+        assert_eq!(&loads()[before.len()..], "eg2-1 normal\n", "loaded once, at normal priority");
+        // With nothing to index, the quiet time passing does not end it, the worker looking.
+        std::thread::sleep(Duration::from_millis(500));
+        for _ in 0..3 {
+            desk.changed();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let (status, _) = w.get("/api/v1/libraries/family/search?q=a+dog");
+        assert_eq!(status, 200);
+        assert_eq!(&loads()[before.len()..], "eg2-1 normal\n", "not loaded again");
     }
 
     #[test]

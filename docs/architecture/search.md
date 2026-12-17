@@ -67,11 +67,15 @@ and identity.
   flight (the helper here killed, or the connection to a remote one closed, whose `--listen` front
   then ends that connection's helper within 0.2 s), and the text is asked at normal priority. On
   a Linux server with every core busy a search otherwise took about 100 s, a photo at nice 19 some
-  200 s; at normal priority it took about 4 s, the model loaded again (2026-12-17). The searches
-  after it are answered at normal priority too, photos waiting, until a minute passes with none
-  (`SearchEngine::searches_hold`); then the helper goes back to the lowest priority. The cut photo
-  is not passed over (`Trouble::Cut`): it is taken again. Below 8 GB during a switch the target's
-  photo is cut the same way. At `full` nothing is cut: the helper is already at normal priority;
+  200 s; at normal priority it took about 4 s, the model loaded again (2026-12-17). A search that
+  finds the helper resting starts it at normal priority at once: at the lowest the model takes 1
+  to 1.5 s to load even on an idle computer. The searches after either are answered at normal
+  priority too, that helper's photos waiting, until a minute passes with none
+  (`SearchEngine::searches_hold`, asked only when it has a photo to take); then it goes back to the
+  lowest priority. The cut photo is not passed over (`Trouble::Cut`): it is taken again. Below 8 GB
+  during a switch the target's photo is cut the same way, but not the making and check of a
+  switch's engine (`Worker::plan`, `check`), which a search waits for. At `full` nothing is cut:
+  the helper is already at normal priority;
 - a photo no picture can be made of, or one the helper fails on twice, is passed over until the
   server starts again; five failures in a row turn search off until the pack passes its check
   again, ten minutes later;
