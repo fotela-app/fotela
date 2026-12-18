@@ -217,8 +217,12 @@ export async function people(report: Report, ctx: Ctx): Promise<void> {
           await quiet(page);
           await page.goto(`${server.url}/people/${SLUG}`);
           await page.getByRole("link", { name: new RegExp(NAME) }).click();
-          await page.getByText(`${facesWords.noAccount}${familyWords.dot}${friend}`, { exact: true }).waitFor();
-          await page.getByRole("button", { name: facesWords.unlink, exact: true }).click();
+          // What is said of her, fact by fact, under her name: no account, then the relation.
+          const said = page.locator("[data-facts]");
+          await said.getByText(facesWords.noAccount, { exact: true }).waitFor();
+          await said.getByText(friend, { exact: true }).waitFor();
+          await page.getByRole("button", { name: facesWords.personMenu, exact: true }).click();
+          await page.getByRole("menuitem", { name: facesWords.unlink, exact: true }).click();
           await page.getByRole("button", { name: facesWords.linkTo, exact: true }).waitFor();
           if ((await page.getByText(facesWords.noAccount).count()) > 0) throw new Error("the line about who she is stays after Unlink");
           const after = (await peopleOf(anna)).find((one) => one.person_id === sunita);

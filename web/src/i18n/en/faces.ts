@@ -89,6 +89,6 @@ export const faces = {
   modelChangeTitle: "Change the face model",
   modelChangeAsk: "Faces are found again with {model}. Names and answers are kept.",
   modelChange: "Change model",
-  linkTo: "Link to someone", change: "Change", unlink: "Unlink", whoIs: "Who is {name}?", someoneNew: "Someone new: {name}",
+  personMenu: "Person actions", linkTo: "Link to someone", change: "Link to someone else", unlink: "Unlink", whoIs: "Who is {name}?", someoneNew: "Someone new: {name}",
   account: "{name}'s account", noAccount: "No account", inMemory: "In memory", notLinked: "Not linked to anyone in Family & friends.", filter: "Find someone",
 } as const;

@@ -137,7 +137,7 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
                 <SharedIcon size={18} />
                 <span className="max-rail:sr-only">{t("collections.share")}</span>
               </button>
-              <Menu label={t("collections.more")} icon={<DotsIcon size={20} />} className={headingTool}>
+              <Menu label={t("collections.albumMenu")} icon={<DotsIcon size={20} />} className={headingTool}>
                 {(close) => (
                   <>
                     <button

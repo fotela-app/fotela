@@ -11,9 +11,9 @@ export function headingAction(variant: "plain" | "go" = "plain"): string {
 }
 
 /**
- * The heading of a collection (an album, the albums, a tag, the favourites), under the toolbar's row where the dated
- * timeline has its dates, in the same large bold type: `back` (a round link to the list it is in) at the left, the
- * title, then `aside` (a count) and at the right `actions`. One line, so that the toolbar keeps its height: a title too
+ * The heading of a collection (an album, the albums, a tag, the favourites, a person), under the toolbar's row where the dated
+ * timeline has its dates, in the same large bold type: `back` (a round link to the list it is in) at the left, `lead`
+ * (a person's face), the title, then `aside` (a count) and at the right `actions`. One line, so that the toolbar keeps its height: a title too
  * long for it ends in an ellipsis, and the whole of it is its tooltip. What is said about the collection goes under
  * the toolbar, in the grid's `title`, and scrolls away.
  */
@@ -21,6 +21,7 @@ export function CollectionHeading({
   title,
   translate = true,
   back,
+  lead,
   aside,
   actions,
 }: {
@@ -28,12 +29,14 @@ export function CollectionHeading({
   /** False for a name a person gave (an album's, a tag's), which the browser is not to translate. */
   translate?: boolean;
   back?: ReactNode;
+  lead?: ReactNode;
   aside?: ReactNode;
   actions?: ReactNode;
 }) {
   return (
     <div className="flex min-w-0 items-center gap-1 pb-2 rail:pb-3">
       {back === undefined ? null : <div className="-ml-2.5 flex-none rail:-ml-2">{back}</div>}
+      {lead === undefined ? null : <div className="mr-2 flex flex-none items-center">{lead}</div>}
       {/* The title and what follows it on one baseline. */}
       <div className="flex min-w-0 items-baseline gap-3">
         <h1
@@ -53,16 +56,19 @@ export function CollectionHeading({
 /**
  * What is said about a collection under its heading: each fact its own element, with a dot drawn before every one but
  * the first. A fact that wraps to a new line has its dot there too, but in the room left of the line, which is cut off.
+ * A fact is text, or an element for text that is not to be translated (a name).
  */
-export function CollectionFacts({ facts }: { facts: ReadonlyArray<string | null | false> }) {
-  const said = facts.filter((one): one is string => typeof one === "string" && one !== "");
+export function CollectionFacts({ facts }: { facts: ReadonlyArray<ReactNode> }) {
+  const said = facts.filter((one) => one !== null && one !== undefined && one !== false && one !== "");
   if (said.length === 0) return null;
   return (
     <div className="overflow-hidden pb-3">
-      <p data-format className="m-0 -ml-5 flex min-w-0 flex-wrap text-sm text-muted">
-        {said.map((fact) => (
+      <p data-format data-facts className="m-0 -ml-5 flex min-w-0 flex-wrap text-sm text-muted">
+        {said.map((fact, index) => (
           <span
-            key={fact}
+            // The facts are in an order the screen fixes, and are not moved.
+            // oxlint-disable-next-line react/no-array-index-key
+            key={index}
             className="relative min-w-0 pl-5 break-words before:absolute before:left-0 before:w-5 before:text-center before:opacity-60 before:content-['·']"
           >
             {fact}

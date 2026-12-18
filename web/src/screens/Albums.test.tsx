@@ -115,7 +115,7 @@ const tiles = () => Array.from(document.querySelectorAll<HTMLElement>("[data-ass
 
 /** Opens the album's menu and chooses `name` in it: Rename and Delete are there. */
 async function chooseFromMenu(name: string) {
-  fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Album actions" }));
   fireEvent.click(await screen.findByRole("menuitem", { name }));
 }
 
@@ -263,7 +263,7 @@ describe("the albums screens", () => {
     client = createQueryClient();
     start("/albums/family/A1");
     await waitFor(() => expect(tiles()).toEqual(["p1", "p2"]));
-    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Album actions" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
     expect(screen.queryAllByRole("button", { name: /^Select / })).toEqual([]);

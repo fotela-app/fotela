@@ -1,5 +1,5 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Fragment, type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 import { useFaces, useFamily, useOp, usePersons } from "../api/queries";
 import type { NamedPerson } from "../api/shapes";
 import { checkName } from "../faces/answers";
@@ -9,9 +9,13 @@ import { PersonPicker } from "../faces/PersonPicker";
 import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
-import { BackIcon, Button, Dialog, NextIcon } from "../ui";
+import { BackIcon, Button, CloseIcon, Dialog, DotsIcon, FamilyIcon, NextIcon, PencilIcon, PeopleIcon, TrashIcon } from "../ui";
 import { TitleDialog } from "./Albums";
 import { Grid } from "./collection/Grid";
+import { CollectionFacts, CollectionHeading, headingAction, headingTool } from "./collection/Heading";
+import { GUTTER } from "./timeline/layout";
+import { Toolbar } from "./timeline/Toolbar";
+import { Menu, menuEntry } from "./viewer/Menu";
 import { relationWord } from "./family/relation";
 import { facesHidden } from "./People";
 
@@ -121,67 +125,39 @@ function RemovePerson({ slug, person, onLeaving, onClose }: { slug: string; pers
   );
 }
 
-/** Who the person is in Family & friends, and for a writer the way to say it again. */
-function MemberLine({ slug, person, writer }: { slug: string; person: NamedPerson; writer: boolean }) {
-  const family = useFamily();
-  const op = useOp(slug);
-  const [linking, setLinking] = useState(false);
+/**
+ * Who the person is in Family & friends, as facts: "{name}'s account", or the member's name where it differs and "No
+ * account"; the relation to the viewer; "In memory". For a writer, a person linked to no one says so.
+ */
+function memberFacts(person: NamedPerson, writer: boolean, family: ReturnType<typeof useFamily>["data"]): ReactNode[] {
   const member = person.member;
-  if (member === undefined) {
-    if (!writer) return null;
-    return (
-      <div className="flex min-w-0 flex-col items-start gap-2">
-        <p className="m-0 break-words text-muted">{t("faces.notLinked")}</p>
-        <Button onClick={() => setLinking(true)}>{t("faces.linkTo")}</Button>
-        {linking ? <LinkMember slug={slug} person={person} onClose={() => setLinking(false)} /> : null}
-      </div>
-    );
-  }
-  const memorial = family.data?.members.find((one) => one.member_id === member.member_id)?.memorial === true;
-  const word = relationWord(member.relation, member.gender);
-  // An account's name is in "{name}'s account"; a member without one is named when the person in photos is called otherwise.
-  const parts: ReactNode[] = [
+  if (member === undefined) return writer ? [t("faces.notLinked")] : [];
+  const memorial = family?.members.find((one) => one.member_id === member.member_id)?.memorial === true;
+  return [
     member.has_account ? t("faces.account", { name: member.name }) : null,
-    !member.has_account && member.name !== person.name ? (
-      <span key="name" translate="no">
-        {member.name}
-      </span>
-    ) : null,
+    !member.has_account && member.name !== person.name ? <span translate="no">{member.name}</span> : null,
     member.has_account ? null : t("faces.noAccount"),
-    word,
+    relationWord(member.relation, member.gender),
     memorial ? t("faces.inMemory") : null,
-  ].filter((part) => part !== null);
-  return (
-    <div className="flex min-w-0 flex-col items-start gap-2">
-      <p className="m-0 break-words text-muted">
-        {parts.map((part, index) => (
-          <Fragment key={index}>
-            {index > 0 ? t("family.dot") : null}
-            {part}
-          </Fragment>
-        ))}
-      </p>
-      {writer ? (
-        <div className="flex flex-wrap gap-2">
-          <Button onClick={() => setLinking(true)}>{t("faces.change")}</Button>
-          <Button disabled={op.isPending} onClick={() => op.mutate({ op: "person.unlink", args: { person_id: person.person_id } })}>
-            {t("faces.unlink")}
-          </Button>
-        </div>
-      ) : null}
-      <ErrorText error={op.error} />
-      {linking ? <LinkMember slug={slug} person={person} onClose={() => setLinking(false)} /> : null}
-    </div>
-  );
+  ];
 }
 
-/** One person: their face, name and count, rename, merge and remove for a writer, and their photos in a grid that can be selected in. */
+/** The toolbar of a person being removed is told where the photos start: there are none to place. */
+const noTop = () => {};
+
+/**
+ * One person: their face and name in the toolbar as the library has its dates, for a writer "Link to someone" while they
+ * are linked to no one and a menu of Rename, Merge, the link and Remove; what is known of them under the toolbar (how
+ * many photos, who they are in Family & friends); and their photos in a grid that can be selected in.
+ */
 export function Person({ slug, personId, writer }: { slug: string; personId: string; writer: boolean }) {
   const faces = useFaces(slug);
   const people = usePersons(slug, { enabled: faces.data?.enabled === true });
+  const family = useFamily();
+  const op = useOp(slug);
   // The person as it was when its removal was asked for: their photos are not read again until the people are shown.
   const [leaving, setLeaving] = useState<NamedPerson | null>(null);
-  const [dialog, setDialog] = useState<"rename" | "merge" | "remove" | null>(null);
+  const [dialog, setDialog] = useState<"rename" | "merge" | "remove" | "link" | null>(null);
   const link = useCallback(
     (id: string) => ({ to: "/people/$slug/$personId/$assetId", params: { slug, personId, assetId: id } }),
     [slug, personId],
@@ -197,31 +173,68 @@ export function Person({ slug, personId, writer }: { slug: string; personId: str
     if (people.isFetching) return <LoadingPage />;
     return <NotFound />;
   }
+  const linked = person.member !== undefined;
+  const entry = (name: string, icon: ReactNode, onChoose: () => void, close: () => void, danger = false) => (
+    <button
+      type="button"
+      role="menuitem"
+      className={danger ? menuEntry.replace("text-ink", "text-danger") : menuEntry}
+      onClick={() => {
+        close();
+        onChoose();
+      }}
+    >
+      {icon}
+      {name}
+    </button>
+  );
   const heading = (
-    <div className="flex flex-col items-start gap-1 px-4 pt-4 pb-1">
-      <Link to="/people/$slug" params={{ slug }} className="inline-flex min-h-11 items-center gap-1 text-muted hover:underline">
-        <BackIcon size={18} />
-        {t("faces.backToPeople")}
-      </Link>
-      <div className="flex min-w-0 items-center gap-4">
-        <FaceCrop face={person.cover} size={72} />
-        <div className="flex min-w-0 flex-col gap-1">
-          <h1 translate="no" className="m-0 min-w-0 break-words text-2xl font-semibold">
-            {person.name}
-          </h1>
-          <p data-format className="m-0 text-muted">
-            {t("faces.photos", { count: person.faces })}
-          </p>
-        </div>
-      </div>
-      <MemberLine slug={slug} person={person} writer={writer} />
-      {writer ? (
-        <div className="flex flex-wrap gap-2 pt-1">
-          <Button onClick={() => setDialog("rename")}>{t("faces.rename")}</Button>
-          {people.data.length > 1 ? <Button onClick={() => setDialog("merge")}>{t("faces.merge")}</Button> : null}
-          <Button onClick={() => setDialog("remove")}>{t("faces.remove")}</Button>
-        </div>
-      ) : null}
+    <CollectionHeading
+      title={person.name}
+      translate={false}
+      back={
+        <Link to="/people/$slug" params={{ slug }} aria-label={t("faces.backToPeople")} title={t("faces.backToPeople")} className={headingTool}>
+          <BackIcon size={22} />
+        </Link>
+      }
+      lead={<FaceCrop face={person.cover} size={36} />}
+      actions={
+        writer ? (
+          <>
+            {linked ? null : (
+              // On a phone its icon alone, round as the menu's, so that the name keeps its room.
+              <button
+                type="button"
+                onClick={() => setDialog("link")}
+                title={t("faces.linkTo")}
+                className={`${headingAction()} max-rail:w-11 max-rail:justify-center max-rail:rounded-full max-rail:bg-transparent max-rail:px-0`}
+              >
+                <FamilyIcon size={18} />
+                <span className="max-rail:sr-only">{t("faces.linkTo")}</span>
+              </button>
+            )}
+            <Menu label={t("faces.personMenu")} icon={<DotsIcon size={20} />} className={headingTool}>
+              {(close) => (
+                <>
+                  {entry(t("faces.rename"), <PencilIcon size={18} />, () => setDialog("rename"), close)}
+                  {people.data.length > 1 ? entry(t("faces.merge"), <PeopleIcon size={18} />, () => setDialog("merge"), close) : null}
+                  {linked ? entry(t("faces.change"), <FamilyIcon size={18} />, () => setDialog("link"), close) : null}
+                  {linked
+                    ? entry(t("faces.unlink"), <CloseIcon size={18} />, () => op.mutate({ op: "person.unlink", args: { person_id: person.person_id } }), close)
+                    : null}
+                  {entry(t("faces.remove"), <TrashIcon size={18} />, () => setDialog("remove"), close, true)}
+                </>
+              )}
+            </Menu>
+          </>
+        ) : undefined
+      }
+    />
+  );
+  const facts = (
+    <div className={GUTTER}>
+      <CollectionFacts facts={[t("faces.photos", { count: person.faces }), ...memberFacts(person, writer, family.data)]} />
+      <ErrorText error={op.error} />
     </div>
   );
   return (
@@ -232,15 +245,22 @@ export function Person({ slug, personId, writer }: { slug: string; personId: str
           filter={{ person: personId }}
           // No select-all: the contract has no `assets/ids?person=` (a server that ignored the filter would select the library).
           scope={{ key: `person:${slug}:${personId}`, slug, writer }}
-          title={heading}
+          heading={heading}
+          title={facts}
           empty={t("faces.emptyPerson")}
           link={link}
         />
       ) : (
-        <main>{heading}</main>
+        <main>
+          <Toolbar slug={slug} sized={false} gutter={GUTTER} onTop={noTop}>
+            {heading}
+          </Toolbar>
+          {facts}
+        </main>
       )}
       {dialog === "rename" ? <RenamePerson slug={slug} person={person} onClose={() => setDialog(null)} /> : null}
       {dialog === "merge" ? <MergePerson slug={slug} person={person} people={people.data} onClose={() => setDialog(null)} /> : null}
+      {dialog === "link" ? <LinkMember slug={slug} person={person} onClose={() => setDialog(null)} /> : null}
       {dialog === "remove" ? (
         <RemovePerson slug={slug} person={person} onLeaving={(on) => setLeaving(on ? person : null)} onClose={() => setDialog(null)} />
       ) : null}

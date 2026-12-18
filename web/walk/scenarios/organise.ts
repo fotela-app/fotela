@@ -282,7 +282,7 @@ async function small(report: Report, ctx: Ctx): Promise<void> {
       [
         "Deleting the album leaves the photos in the timeline",
         async () => {
-          await page.getByRole("button", { name: collectionWords.more, exact: true }).click();
+          await page.getByRole("button", { name: collectionWords.albumMenu, exact: true }).click();
           await page.getByRole("menuitem", { name: collectionWords.delete, exact: true }).click();
           const dialog = page.getByRole("dialog", { name: collectionWords.deleteAlbum });
           await dialog.getByRole("button", { name: collectionWords.delete, exact: true }).click();
