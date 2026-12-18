@@ -192,9 +192,10 @@ calls them through Tauri's IPC with the capability as built.
 ## The bundle
 
 `scripts/build-mac-app.sh <version>` builds the page and the release `fotela`,
-`fotela-raw` and `fotela-faces`, packs the folder that the `macos-arm64` archive ships with
-`scripts/package-release.sh` (the HEIC and video decoders, restic, the face models YuNet and SFace,
-fotela's licences), and runs `cargo tauri build`. Tauri's bundler puts
+`fotela-raw`, `fotela-faces` and `fotela-search`, packs the folder that the `macos-arm64` archive
+ships with `scripts/package-release.sh` (the HEIC and video decoders, restic, the face models YuNet
+and SFace, fotela's licences; no search model, which an administrator downloads from Settings →
+Search), and runs `cargo tauri build`. Tauri's bundler puts
 that folder, unchanged, in `Contents/Resources/fotela/`, where `fotela` finds its helpers beside
 itself as it does in the archive, and the app's own licences in `Contents/Resources/licenses/`:
 fotela's `LICENSE` and `NOTICE.txt`, which names the six crates below with their versions, where
@@ -274,6 +275,10 @@ listening flag, so it listens where its data directory says.
   itself in Applications, whether permissions already given (Documents, an external drive) are
   asked for again, since each ad hoc build is a different program to macOS, and the real GitHub
   path (no release carries `latest.json` yet).
+- **Built at 0.1.0** on 2026-12-17 and checked from the outside: the bundled `fotela` says 0.1.0
+  and finds every helper included (HEIC, DNG, video, restic, faces with SFace, search with no model
+  installed); opened with overrides on a fresh data directory, it served it and, sent SIGTERM, left
+  no `fotela serve`.
 - **Not verified:** the first window and the menu driven by a person (built and checked from the
   outside only, on 2026-12-11: opened with overrides on a data directory made by `fotela init`, it
   served it where the data directory said, the default browser connected, and

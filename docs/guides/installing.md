@@ -177,8 +177,8 @@ sh scripts/build-mac-app.sh 0.1.0      # on an Apple silicon Mac, from the top o
 ```
 
 The script builds the page and the release programs, packs the same folder as the `macos-arm64`
-archive (`fotela`, `fotela-raw`, the HEIC and video decoders, restic and their licences) into the
-app, and writes `apps/mac/target/release/bundle/macos/Fotela.app` and
+archive (`fotela`, `fotela-raw`, the HEIC and video decoders, restic, the face helper with YuNet
+and SFace, the search helper without a model, and their licences) into the app, and writes `apps/mac/target/release/bundle/macos/Fotela.app` and
 `apps/mac/target/release/bundle/dmg/Fotela_<version>_aarch64.dmg`. It needs Node 24 for the page
 and, for the decoders, what the release needs (the helpers built under `target/release` as
 [running fotela](running-fotela.md) says, or built by the script); it installs Tauri's command line
