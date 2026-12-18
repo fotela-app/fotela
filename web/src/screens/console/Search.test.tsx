@@ -140,6 +140,19 @@ describe("the search section", () => {
     expect(within(pack("Other model")).getByRole("button", { name: /Download and use/ })).toBeTruthy();
   });
 
+  it("on a server where search was never set up, offers the chosen model's download and says search comes once it is installed", async () => {
+    const reason = "The search model is not installed.";
+    openAt(PATH, routes(() => model({ ready: false, reason, identity: undefined, serving: undefined, packs: [{ ...eg2, installed: false }] })));
+    const card = await waitFor(() => pack("EmbeddingGemma 2"));
+    expect(within(card).getByText("Not installed")).toBeTruthy();
+    expect(within(card).queryByText("In use")).toBeNull();
+    const button = within(card).getByRole("button", { name: /Download and use EmbeddingGemma 2/ }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Search can be used once it is installed and has looked at the photos/)).toBeTruthy();
+  });
+
   it("offers no download to a computer with less memory than the model needs", async () => {
     openAt(PATH, routes(() => model({ packs: [{ ...eg2, installed: false }, other], model: "b", serving: "b", helper: { where: "this", memory: 2 * GB } })));
     const card = await waitFor(() => pack("EmbeddingGemma 2"));

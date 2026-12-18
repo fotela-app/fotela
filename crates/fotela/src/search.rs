@@ -1883,6 +1883,9 @@ fn start_download(
             Ok(identity) => {
                 eprintln!("search: {id} was downloaded ({identity})");
                 then(&on);
+                // A pack installed: search is checked again, so one that was off for want of it
+                // answers without a restart.
+                desk.recheck.store(true, Ordering::SeqCst);
                 ticket.end(true, format!("{name} was downloaded"));
             }
             Err(failure) => {
@@ -1941,12 +1944,7 @@ fn download_upgrade(app: &Arc<App>, engines: &Engines) {
         return;
     }
     // Another job runs: tried again on a later turn.
-    if start_download(app, helper, &pack, |app| {
-        app.search.recheck.store(true, Ordering::SeqCst);
-        app.search.changed();
-    })
-    .is_ok()
-    {
+    if start_download(app, helper, &pack, |_| {}).is_ok() {
         eprintln!("search: {} is downloaded in the background, for the upgrade", pack.id);
         desk.download.lock().unwrap_or_else(|p| p.into_inner()).tried = Some(Instant::now());
     }
@@ -2714,6 +2712,32 @@ while (my $line = <STDIN>) {
         assert_eq!(w.settings()["model"], "b");
         assert_eq!(w.last_download(), (true.into(), "b was downloaded".into()));
         assert_eq!(w.downloads(), "b\n");
+    }
+
+    /// The first setting up, the one a new server meets: the chosen model is the default and is
+    /// not installed, so search is off; downloading it makes search answer, without a restart.
+    #[test]
+    fn the_chosen_model_not_yet_installed_is_downloaded_and_search_then_answers() {
+        let w = World::new();
+        w.untouch("installed-eg2");
+        w.lib.app.search.recheck.store(true, Ordering::SeqCst);
+        w.lib.app.search.changed();
+        let model = w.until("off", |m| m["ready"] == false && m.get("reason").is_some());
+        assert_eq!(model["model"], "eg2", "{model}");
+        assert_eq!(w.search("").0, 503);
+        let (status, model) = w.choose("eg2");
+        assert_eq!(status, 202, "the chosen one, not installed, is downloaded: {model}");
+        assert_eq!(model["download"]["model"], "eg2", "{model}");
+        w.serving("eg2-1");
+        let model = w.model();
+        assert_eq!(model["ready"], true, "{model}");
+        assert!(model.get("switch").is_none(), "{model}");
+        assert_eq!(w.downloads(), "eg2\n");
+        assert_eq!(w.search("").0, 200);
+        assert!(
+            w.settings_file().is_none(),
+            "the default stays a default: nothing was written"
+        );
     }
 
     #[test]

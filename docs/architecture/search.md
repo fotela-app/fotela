@@ -240,7 +240,13 @@ cursor of the last score's exact bits and asset id.
   time, its progress, nothing chosen before it is installed, then the switch), one that fails
   (its reason, nothing chosen, asked again), a cancel, a computer with too little memory, an
   upgrade's new pack downloaded in the background where search is set up and not where it is not.
-- The real pack from its release: NOT TESTED until it is published (OpenSpec task 3.7b).
+- A real run (2026-12-17, macOS, Chrome at 1440 and 375 px): the real `serve` and helper with no
+  pack installed; Download and use asked first, was answered 202, reached GitHub through the
+  system's store, and the card said the 404 and offered the button again; nothing was left in the
+  models folder.
+- The real pack from its release: NOT TESTED until it is published (OpenSpec task 3.7b). Nor a
+  download through `serve` to a remote helper (the front's relay is tested on its own), Windows, or
+  the built Docker image (a bare Debian container was).
 - `crates/fotela-core/tests/search.rs` and `fotela-media`'s unit tests: the real helper and pack
   with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
   they print NOT TESTED.

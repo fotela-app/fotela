@@ -149,7 +149,7 @@ function Pack({
           {pack.name}
         </span>
         <span className="text-sm text-muted">
-          {inUse ? t("search.inUse") : chosen ? t("search.chosen") : pack.installed ? t("search.installed") : t("search.notInstalled")}
+          {!pack.installed ? t("search.notInstalled") : inUse ? t("search.inUse") : chosen ? t("search.chosen") : t("search.installed")}
         </span>
       </div>
       <p className="text-sm">
