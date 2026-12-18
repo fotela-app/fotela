@@ -6,6 +6,7 @@ import type { Report } from "../report.ts";
 import {
   addMember,
   browse,
+  byDesign,
   client,
   type Ctx,
   freshData,
@@ -84,7 +85,8 @@ export async function signIn(report: Report, ctx: Ctx): Promise<void> {
             await page.getByRole("link", { name: say(shellWords.accountOf, { name: "Bea" }) }).waitFor({ timeout: 2000 });
             await page.locator("[data-asset]").first().waitFor();
             if ((await page.getByRole("button", { name: words.logIn }).count()) !== 0) throw new Error("the login form is still on the page");
-            page.expectClean(LOGGED_OUT);
+            // Signed in, the page shows the timeline, whose broken photos have no thumbnail by design.
+            page.expectClean([...LOGGED_OUT, ...(await byDesign(ctx))]);
           } finally {
             await server.stop();
           }

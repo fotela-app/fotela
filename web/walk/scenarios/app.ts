@@ -471,6 +471,12 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
             await focusPage(page);
             const bar = page.getByRole("status").filter({ hasText: common.unreachable });
             await bar.waitFor();
+            // A request that failed for want of the server is asked once more a second later
+            // (`retry` in queries.ts): had the server come back by then, that answer would take the bar
+            // away before Try again is pressed. Its retries are spent first.
+            await page.waitForTimeout(2500);
+            await quiet(page);
+            await bar.waitFor();
             if ((await tileIds(page)).length !== shown) throw new Error("the photos that were loaded went when the server did");
             // What the browser refused while there was no server is the scenario itself.
             page.recorder.clear();
