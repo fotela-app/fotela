@@ -63,6 +63,31 @@ describe("the search section", () => {
     expect(screen.getByText("The computer search runs on has 16 GB.")).toBeTruthy();
   });
 
+  it("shows how far each library's photos have been looked at, the time left, and those that could not be read", async () => {
+    const state = (progress: Record<string, unknown>) => ({ body: { ready: true, model: "eg2", speed: "low", progress } });
+    openAt(PATH, {
+      ...routes(),
+      "GET /api/v1/libraries/family/search/state": () => state({ done: 812, total: 905, passed_over: 2, running: true, seconds_left: 290 }),
+      "GET /api/v1/libraries/trips/search/state": () => state({ done: 40, total: 40, passed_over: 0, running: false }),
+    });
+    expect(await screen.findByText("812 of 905 photos")).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "812 of 905 photos" })).toBeTruthy();
+    expect(screen.getByText("About 5 minutes left.")).toBeTruthy();
+    expect(screen.getByText("2 photos could not be read.")).toBeTruthy();
+    expect(screen.getByText("Name family")).toBeTruthy();
+    expect(screen.getByText("All 40 photos have been looked at.")).toBeTruthy();
+  });
+
+  it("says photos wait while looking at them is paused", async () => {
+    openAt(PATH, {
+      ...routes(() => model({ speed: "paused" })),
+      "GET /api/v1/libraries/family/search/state": () => ({ body: { ready: true, model: "eg2", speed: "paused", progress: { done: 3, total: 10, passed_over: 0, running: false } } }),
+      "GET /api/v1/libraries/trips/search/state": () => ({ body: { ready: true, model: "eg2", speed: "paused", progress: { done: 0, total: 0, passed_over: 0, running: false } } }),
+    });
+    expect(await screen.findByText("Paused: 7 photos wait.")).toBeTruthy();
+    expect(screen.getByText("No photos yet.")).toBeTruthy();
+  });
+
   it("shows an upgrade as search being updated, with its progress", async () => {
     openAt(PATH, routes(() => model({ switch: { model: "eg2", identity: "eg2-2", why: "upgrade", progress: { done: 40, total: 100, passed_over: 0 } } })));
     expect(await screen.findByText("Search is being updated: 40%")).toBeTruthy();

@@ -3,9 +3,11 @@ import { type FormEvent, useRef, useState } from "react";
 import {
   useCancelSearchDownload,
   useChooseSearchModel,
+  useLibraries,
   usePlaceSearchHelper,
   useRemoveSearchPack,
   useSearchModel,
+  useSearchState,
   useSetSearchSpeed,
 } from "../../api/queries";
 import type { SearchModel, SearchPack } from "../../api/shapes";
@@ -92,6 +94,67 @@ function Standing({ model }: { model: SearchModel }) {
       {model.helper.outdated === true && model.helper.version !== undefined ? (
         <p className="text-danger">{t("search.outdated", { version: model.helper.version })}</p>
       ) : null}
+    </section>
+  );
+}
+
+/** About how long is left, in minutes under two hours, else in hours. */
+function timeLeft(seconds: number): string {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return minutes < 120 ? t("search.indexingMinutes", { count: minutes }) : t("search.indexingHours", { count: Math.round(minutes / 60) });
+}
+
+/** How far one library's photos are: looked at by the model, waiting, or not readable. Read again while photos are being looked at. */
+function LibraryIndexing({ slug, name, speed }: { slug: string; name: string; speed: string }) {
+  const state = useSearchState(slug, { poll: true }).data;
+  if (state === undefined) return null;
+  const { done, total, passed_over: unread, running, seconds_left: seconds } = state.progress;
+  const looked = Math.min(done, total);
+  const waiting = Math.max(0, total - done - unread);
+  return (
+    <li className="flex min-w-0 flex-col gap-1 py-2">
+      <p className="m-0 flex min-w-0 flex-wrap justify-between gap-x-3">
+        <b translate="no" className="break-words">
+          {name}
+        </b>
+        <span className="text-muted" data-format>
+          {total === 0 ? t("search.indexingNone") : waiting === 0 ? t("search.indexingAll", { count: total }) : t("search.indexingOf", { done: formatNumber(looked), total: formatNumber(total) })}
+        </span>
+      </p>
+      {waiting > 0 ? (
+        <>
+          <progress aria-label={t("search.indexingOf", { done: formatNumber(looked), total: formatNumber(total) })} className="w-full accent-accent" value={looked} max={total} />
+          <p className="m-0 text-sm text-muted" data-format>
+            {speed === "paused"
+              ? t("search.indexingPaused", { count: waiting })
+              : running === true && seconds !== undefined
+                ? timeLeft(seconds)
+                : t("search.indexingWaiting", { count: waiting })}
+          </p>
+        </>
+      ) : null}
+      {unread > 0 ? (
+        <p className="m-0 text-sm text-muted" data-format>
+          {t("search.indexingUnread", { count: unread })}
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
+/** Every library's photos and how far the model in use has looked at them. */
+function Indexing({ model }: { model: SearchModel }) {
+  const libraries = useLibraries().data ?? [];
+  if (!model.ready || libraries.length === 0) return null;
+  return (
+    <section className="flex min-w-0 flex-col gap-1">
+      <h2 className="text-lg font-semibold">{t("search.indexing")}</h2>
+      <p className="m-0 text-muted">{t("search.indexingLead")}</p>
+      <ul className="flex flex-col divide-y divide-edge">
+        {libraries.map((library) => (
+          <LibraryIndexing key={library.slug} slug={library.slug} name={library.name} speed={model.speed} />
+        ))}
+      </ul>
     </section>
   );
 }
@@ -436,6 +499,7 @@ export function Search() {
       {(data) => (
         <>
           <Standing model={data} />
+          <Indexing model={data} />
           <Models model={data} />
           <Speed model={data} />
           <Where model={data} />
