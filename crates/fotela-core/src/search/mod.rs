@@ -14,7 +14,7 @@ pub use fotela_media::search::{
 };
 pub use fotela_store::{SearchFolder, StoreError, VectorSpace};
 pub use library::{Embedded, LibraryVectors, PIXELS};
-pub use rank::{Cursor, LIKELY_DEVIATIONS, LIKELY_FEWEST, LIKELY_NEAR_BEST, Page, Ranked, likely, rank, search};
+pub use rank::{Cursor, LIKELY_DEVIATIONS, LIKELY_FEWEST, LIKELY_MOST, Page, Ranked, likely, rank, search};
 
 use crate::view::{TimelineItem, item_of};
 use crate::{IndexReader, Result, Viewer};

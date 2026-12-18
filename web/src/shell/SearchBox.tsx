@@ -169,7 +169,7 @@ function Results({ slug, words, filters, onOpen }: { slug: string; words: string
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <p className="text-sm text-muted" aria-live="polite" data-format>
-        {shown.length === 0 && !lessLikely ? t("search.none") : t("search.results", { count: shown.length })}
+        {shown.length > 0 ? t("search.results", { count: shown.length }) : lessLikely ? t("search.noneLikely") : t("search.none")}
       </p>
       {waiting > 0 ? (
         <p className="text-sm text-muted" data-format>

@@ -16,6 +16,7 @@ export const search = {
   showMore: "Show more",
   showLessLikely: "Show less likely matches",
   lessLikely: "Less likely matches",
+  noneLikely: "No close matches.",
   off: "Search cannot be used now.",
   offWhy: "Search cannot be used now:",
   offAdministrator: "Settings → Search says more.",

@@ -74,7 +74,7 @@ describe("the search box", () => {
     expect(screen.getByText("2 photos are not searched: search has not looked at them yet, or could not read them.")).toBeTruthy();
     const [asked] = searches();
     expect(asked?.searchParams.get("q")).toBe("海边日落");
-    expect(asked?.searchParams.get("size")).toBe("50");
+    expect(asked?.searchParams.get("size")).toBe("60");
     const links = within(screen.getByRole("list")).getAllByRole("link");
     expect(links.map((link) => link.getAttribute("href"))).toEqual(["/photos/family/p1", "/no-date/family/p2"]);
     expect((links[0]!.querySelector("img") as HTMLImageElement).getAttribute("src")).toBe("/t/p1/256?v=v1");
@@ -141,6 +141,14 @@ describe("the search box", () => {
     expect(await screen.findByText("3 photos")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show less likely matches" }));
     expect(await screen.findByText("4 photos")).toBeTruthy();
+  });
+
+  it("says there are no close matches when none is likely, and offers the rest", async () => {
+    open((url) => (url.pathname.endsWith("/search") ? { body: { items: [photo("p1")], more: false, searched: 120, waiting: 0, likely: 0 } } : undefined));
+    await search("a unicorn");
+    expect(await screen.findByText("No close matches.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show less likely matches" }));
+    expect(await screen.findByText("1 photo")).toBeTruthy();
   });
 
   it("starts with the likely matches again for other words", async () => {
