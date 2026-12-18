@@ -14,6 +14,9 @@ synthetic DNG and uses it only if the picture comes out right.
 
 - `fotela-raw develop`: reads the whole RAW file from stdin and writes the
   developed picture to stdout.
+- `fotela-raw develop --max-edge <N>`: the same, scaled so that its longer side
+  is at most N (N at least 1), exactly as fotela scales a picture
+  (`DynamicImage::thumbnail`); a picture already that small is written as is.
 - `fotela-raw --version`: prints `fotela-raw <version>` and exits 0.
 - Anything else prints a usage line to stderr and exits 2.
 

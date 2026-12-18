@@ -1,7 +1,7 @@
 ---
 title: DNG thumbnails
 status: current
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-17
 applies_to: [crates/fotela-raw/, crates/fotela-media/src/raw.rs]
 ---
 
@@ -43,10 +43,21 @@ preview; 22 have orientation 1, 105 have 3, and 79 have 6.
 - **Through a pipe, not through the disk**: the original is written from memory into the
   helper's standard input, and **there is no plaintext copy on disk** (HEIC uses a temporary
   file; this is different).
-- **The output is full size, and existing code makes it smaller**: the helper only develops.
-  Scaling and encoding still go through `thumb.rs`, and the output is decoded under the same
-  limits as other formats: at most 1 GiB of memory (`MAX_DECODE_BYTES`) and 40,000 pixels per side
-  (`MAX_DIMENSION`), both in `thumb.rs`.
+- **The output is at the size asked for** (OpenSpec `dng-develop-smaller`, the user's decision of
+  2026-12-17): `fotela-raw develop --max-edge <N>` scales the toned picture so that its longer side
+  is at most N with `DynamicImage::thumbnail`, the very call `thumb::shown` makes, so a thumbnail
+  (256, 1440) or a search picture (1440) is the same bytes as when fotela scaled the full picture
+  (a test compares them; all 206 acceptance DNGs at both sizes were the same, 2026-12-17), and
+  `THUMB_VERSION` did not change. The full-size JPEG copy asks for full size. The helper's check
+  also compares a scaled development of the test picture with fotela's own scaling. The output is
+  decoded under the same limits as other formats: at most 1 GiB of memory (`MAX_DECODE_BYTES`) and
+  40,000 pixels per side (`MAX_DIMENSION`), both in `thumb.rs`.
+- **Why**: on macOS fotela's own memory grew with each DNG developed one after another, about
+  46 MB each, to 3.1 GB on the acceptance library's 206 (16 megapixels, 48 MB pictures), though
+  nothing leaks: macOS's malloc keeps the large freed buffers in its cache (`MallocLargeCache=0`:
+  94 MB for 20 DNGs). At 1440 the same 206 peak at 325 MB (44 MB for one, 128 MB for 20, level
+  from 100 on): the same caching of the smaller pictures. On Linux the full-size path stayed at
+  562 MB; the new one was not measured there.
 - **Orientation is applied exactly once, from the sidecar**: as for JPEG, unlike HEIC.
 - **No check that "the decoded size equals the recorded size"**: the index has the whole sensor
   and the developed picture is the default crop, so the two differ by nature.

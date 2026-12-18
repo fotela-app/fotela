@@ -81,7 +81,7 @@ pub struct Stored {
 /// frame taken by the video decoder, already upright: neither the sidecar's
 /// orientation nor anything else turns it again.
 pub fn thumbnail<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_edge: u32) -> Result<Thumbnail, ThumbError> {
-    let (picture, orientation, provisional) = decode_any(reader, mime, stored)?;
+    let (picture, orientation, provisional) = decode_any(reader, mime, stored, max_edge)?;
     Ok(Thumbnail {
         jpeg: finish(picture, orientation, max_edge)?,
         provisional,
@@ -92,14 +92,29 @@ pub fn thumbnail<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_e
 /// decoded the same way, upright, its longer edge at most `max_edge`, on
 /// white where it was transparent. For looking for faces.
 pub fn upright<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_edge: u32) -> Result<RgbImage, ThumbError> {
-    let (picture, orientation, _) = decode_any(reader, mime, stored)?;
+    let (picture, orientation, _) = decode_any(reader, mime, stored, max_edge)?;
     Ok(shown(picture.image, orientation, max_edge))
 }
 
 /// Decode with the decoder for `mime`, and say which EXIF orientation is
 /// still to be applied (see [`thumbnail`]) and whether the result is
 /// provisional.
-fn decode_any<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored) -> Result<(Picture, Option<u32>, bool), ThumbError> {
+/// Whether a file of this type is developed by the RAW helper, which hands
+/// the picture over at the size asked for: decoding one at full size costs a
+/// full-size development, and on macOS memory that grows with each.
+pub fn developed_at_size(mime: &str) -> bool {
+    mime == DNG
+}
+
+/// `max_edge` is the size the picture is wanted at: a DNG is developed at it
+/// already (the same pixels as scaling it here), the other decoders give the
+/// full picture.
+fn decode_any<R: BufRead + Seek>(
+    reader: R,
+    mime: &str,
+    stored: Stored,
+    max_edge: u32,
+) -> Result<(Picture, Option<u32>, bool), ThumbError> {
     Ok(if mime.starts_with("video/") {
         (crate::video::frame(reader, stored.duration_ms)?, None, false)
     } else if mime == HEIC {
@@ -108,7 +123,7 @@ fn decode_any<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored) -> Resul
     } else if mime == DNG {
         // The developed picture is the default crop, smaller than the sensor
         // size the index records, so sizes are not compared.
-        (crate::raw::develop(reader)?, stored.orientation, false)
+        (crate::raw::develop(reader, max_edge)?, stored.orientation, false)
     } else {
         (decode_built_in(reader, mime)?, stored.orientation, false)
     })
