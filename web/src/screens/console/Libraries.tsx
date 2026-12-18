@@ -208,7 +208,7 @@ export function Libraries() {
                 const outside = external.has(library.slug);
                 return (
                   <li key={library.slug} className="min-w-0">
-                    <Rows label={library.name}>
+                    <Rows>
                       <Row
                         head
                         icon={

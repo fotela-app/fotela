@@ -223,12 +223,15 @@ function Pack({ pack, model, ask }: { pack: SearchPack; model: SearchModel; ask:
         }
         hint={
           <span className="mt-1 flex flex-col gap-1">
-            <span className="flex flex-wrap gap-1.5" data-format>
-              <Pill>{t("search.size", { size: formatBytes(pack.size) })}</Pill>
+            <span data-format>
+              {t("search.size", { size: formatBytes(pack.size) })}
               {pack.memory !== undefined ? (
-                <Pill tone={short ? "attention" : "neutral"}>
-                  {t("search.memoryNeeds", { minimum: formatMemory(pack.memory.minimum), recommended: formatMemory(pack.memory.recommended) })}
-                </Pill>
+                <>
+                  {" · "}
+                  <span className={short ? "font-semibold text-ink" : undefined}>
+                    {t("search.memoryNeeds", { minimum: formatMemory(pack.memory.minimum), recommended: formatMemory(pack.memory.recommended) })}
+                  </span>
+                </>
               ) : null}
             </span>
             <span>
