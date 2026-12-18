@@ -46,15 +46,19 @@ function Verify({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
   const [full, setFull] = useState(false);
   const running = jobs.running?.kind === "verify" ? jobs.running : undefined;
   const last = jobs.last.verify;
-  const tone: Tone = running !== undefined ? "busy" : last === undefined ? "neutral" : last.ok ? "ok" : "attention";
+  // A verify is ok when it found no errors; it may still have found warnings.
+  const warned = last !== undefined && last.ok && (last.findings?.length ?? 0) > 0;
+  const tone: Tone = running !== undefined ? "busy" : last === undefined ? "neutral" : last.ok && !warned ? "ok" : "attention";
   const title =
     running !== undefined
       ? t("maintenance.verifyingTitle")
       : last === undefined
         ? t("maintenance.notVerified")
-        : last.ok
-          ? t("maintenance.allGood")
-          : t("maintenance.foundProblems");
+        : !last.ok
+          ? t("maintenance.foundProblems")
+          : warned
+            ? t("maintenance.foundWarnings")
+            : t("maintenance.allGood");
   return (
     <>
       <StatusCard

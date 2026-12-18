@@ -200,7 +200,7 @@ export function Libraries() {
                 </Button>
               }
             >
-              <output className="text-muted empty:hidden">{notice}</output>
+              <output className="text-muted empty:sr-only">{notice}</output>
             </StatusCard>
             <Busy jobs={jobs} shown={["scan"]} />
             <ul className="flex flex-col gap-4">

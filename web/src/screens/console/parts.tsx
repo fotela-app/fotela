@@ -11,7 +11,7 @@ import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { LoadingPage, NotFound, UnreachablePage } from "../../shell/states";
 import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
-import { Button, Disclosure, Field, inputClass, Pill, SettingsPage } from "../../ui";
+import { Button, Disclosure, Field, inputClass, Pill, progressBar, SettingsPage } from "../../ui";
 
 /** At most this many findings come with a job's end (the server's `MAX_FINDINGS`). */
 const MAX_FINDINGS = 100;
@@ -140,8 +140,8 @@ export function JobRunning({ running, label }: { running: Running; label: string
   const { done, total } = running.progress;
   const known = total > 0;
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <progress aria-label={label} className="h-1.5 w-full accent-accent" {...(known ? { value: Math.min(done, total), max: total } : {})} />
+    <div className="flex w-full min-w-0 flex-col gap-2">
+      <progress aria-label={label} className={`${progressBar} w-full`} {...(known ? { value: Math.min(done, total), max: total } : {})} />
       {known ? (
         <p className="text-sm text-muted">
           <span data-format>{t("jobs.progressOf", { done: formatNumber(done), total: formatNumber(total) })}</span>

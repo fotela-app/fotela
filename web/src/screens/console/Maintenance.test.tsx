@@ -54,7 +54,7 @@ describe("verifying", () => {
       await vi.advanceTimersByTimeAsync(2100);
     });
     expect(reads["/api/admin/jobs"]).toBe(before + 1);
-    expect(await screen.findByRole("heading", { name: "The last verify found problems" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "The last verify found errors" })).toBeTruthy();
     const verify = await section("Verify");
     expect(await verify.findByText("917 sidecars: 1 errors, 1 warnings")).toBeTruthy();
     expect(verify.getByText("Did not complete cleanly")).toBeTruthy();
@@ -67,6 +67,23 @@ describe("verifying", () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(reads["/api/admin/jobs"]).toBe(before + 1);
+  });
+
+  it("says everything checks out only when the last verify found nothing, and names warnings without errors", async () => {
+    const ended = (more: Record<string, unknown>) => ({ started: "2026-12-04T10:00:00Z", finished: "2026-12-04T10:00:04Z", ok: true, summary: "s", ...more });
+    const { world, client } = openAt(PATH, { "GET /api/admin/trash": { body: plan() }, "GET /api/admin/jobs": { body: { last: {} } } });
+    expect(await screen.findByRole("heading", { name: "Not verified since the server started" })).toBeTruthy();
+    world.routes["GET /api/admin/jobs"] = { body: { last: { verify: ended({}) } } };
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["admin", "jobs"] });
+    });
+    expect(await screen.findByRole("heading", { name: "Everything checks out" })).toBeTruthy();
+    const warning = { library: "family", kind: "orphan-blob", subject: "b.jpg", detail: "no sidecar names it", level: "warning" };
+    world.routes["GET /api/admin/jobs"] = { body: { last: { verify: ended({ findings: [warning] }) } } };
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["admin", "jobs"] });
+    });
+    expect(await screen.findByRole("heading", { name: "No errors, and some warnings" })).toBeTruthy();
   });
 
   it("shows the sentence of a 409 and keeps the choice", async () => {

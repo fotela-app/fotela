@@ -35,6 +35,8 @@ export const search = {
   answersWith: "Answering with {model}.",
   checkingTitle: "Search is being checked",
   notReadyTitle: "Search cannot be used",
+  notSetUpTitle: "Search is not set up",
+  notSetUpDetail: "Find photos by describing them, such as “snow in the mountains”. Download the model to start.",
   updating: "Search is being updated: {percent}",
   updatingNote: "Searches are answered as before until every photo has been looked at again.",
   switching: "Switching to {model}: {percent}",

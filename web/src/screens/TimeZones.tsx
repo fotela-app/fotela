@@ -216,7 +216,7 @@ export function TimeZones({ slug }: { slug: string }) {
             </form>
           </Row>
         </Rows>
-        <output className="block px-1 text-sm text-muted empty:hidden">
+        <output className="block px-1 text-sm text-muted empty:sr-only">
           {ofThisLibrary && ofThisLibrary.kind !== "error" ? (
             ofThisLibrary.kind === "preview" ? (
               <>

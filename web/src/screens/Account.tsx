@@ -196,7 +196,7 @@ export function Account() {
         }
       >
         {editing ? <NameForm name={account.name} onDone={endEdit} /> : null}
-        <output className="text-muted empty:hidden">{nameSaved ? t("account.nameSaved") : ""}</output>
+        <output className="text-muted empty:sr-only">{nameSaved ? t("account.nameSaved") : ""}</output>
       </StatusCard>
 
       <Group title={t("account.signingIn")}>

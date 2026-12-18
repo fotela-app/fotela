@@ -62,9 +62,11 @@ describe("the watched folders section", () => {
     expect(nas.getByText("The folder could not be listed at the last look.")).toBeTruthy();
     expect(nas.getByText("the folder is not there")).toBeTruthy();
     expect(nas.getByText("Changes are noticed at the next look, within a minute.")).toBeTruthy();
-    fireEvent.click(nas.getByText("1 skipped"));
+    fireEvent.click(nas.getByText("1 skipped", { selector: "summary > span" }));
     expect(nas.getByText("not a photo or video")).toBeTruthy();
-    fireEvent.click(nas.getByText("1 could not be imported"));
+    // Counted with what came in, and listed in its fold.
+    expect(within(nas.getByRole("list", { name: "What came in" })).getByText("1 could not be imported")).toBeTruthy();
+    fireEvent.click(nas.getByText("1 could not be imported", { selector: "summary > span" }));
     expect(nas.getByText("b.jpg").getAttribute("translate")).toBe("no");
   });
 
@@ -129,6 +131,11 @@ describe("the watched folders section", () => {
       "POST /api/admin/watch/change": (body) => ({ body: { dir: "/mnt/phone", library: "family", delete_after_import: (body as { delete_after_import: boolean }).delete_after_import } }),
     });
     await screen.findByText("/mnt/phone");
+    // Cancelled, the choice shows what the server has.
+    fireEvent.click(card("/mnt/phone").getByRole("radio", { name: "Delete files" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect((card("/mnt/phone").getByRole("radio", { name: "Keep files" }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(card("/mnt/phone").getByRole("radio", { name: "Delete files" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/^From now on, a file in this folder is deleted/)).toBeTruthy();

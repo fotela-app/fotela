@@ -263,6 +263,11 @@ function Folder({
                 <Pill tone="busy">{t("watched.waiting", { count: folder.waiting })}</Pill>
               </li>
             ) : null}
+            {folder.failed.length > 0 ? (
+              <li>
+                <Pill tone="bad">{t("watched.failed", { count: folder.failed.length })}</Pill>
+              </li>
+            ) : null}
           </ul>
         </Row>
         <Row label={t("watched.afterImport")} hint={folder.delete_after_import ? t("watched.deleteHint") : undefined}>
@@ -339,7 +344,7 @@ export function Watched() {
                 </p>
               ) : null}
               {loginOff ? <NeedsLogin /> : null}
-              <output className="text-muted empty:hidden">{awaited(state) ? t("watched.pending") : ""}</output>
+              <output className="text-muted empty:sr-only">{awaited(state) ? t("watched.pending") : ""}</output>
             </StatusCard>
             {count === 0 ? null : (
               <ul className="flex flex-col gap-5">

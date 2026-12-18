@@ -28,6 +28,7 @@ import {
   LockIcon,
   PhotosIcon,
   Pill,
+  progressBar,
   Row,
   Rows,
   SettingsPage,
@@ -190,9 +191,6 @@ function Ago({ iso }: { iso: string }) {
   );
 }
 
-/** The browser's own bar takes its colours from the system; this one has the theme's. Without a value only the track shows: the badge turns. */
-const bar =
-  "my-1 block h-2 w-full appearance-none overflow-hidden rounded-full border-0 bg-line [&::-webkit-progress-bar]:bg-line [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent [&:indeterminate::-moz-progress-bar]:bg-transparent";
 
 /** The line under the state: when, how far, or what went wrong. */
 function StatusLine({ status }: { status: Status }): ReactNode {
@@ -230,7 +228,7 @@ function StatusLine({ status }: { status: Status }): ReactNode {
 /** A running backup's bar: without a total only the track shows, and the badge turns. */
 function Progress({ status }: { status: Extract<Status, { kind: "running" }> }) {
   const known = status.total > 0;
-  return <progress aria-label={t("backup.progressName")} className={bar} {...(known ? { value: Math.min(status.done, status.total), max: status.total } : {})} />;
+  return <progress aria-label={t("backup.progressName")} className={`${progressBar} w-full`} {...(known ? { value: Math.min(status.done, status.total), max: status.total } : {})} />;
 }
 
 function Settings({ answer, onChange }: { answer: BackupAnswer; onChange: () => void }) {

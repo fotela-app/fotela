@@ -53,5 +53,5 @@ export {
   LaptopIcon,
   ClockIcon,
 } from "./icons";
-export { Disclosure, Dot, Group, Pill, Row, Rows, Segmented, SettingsPage, StatusCard, Switch, type Tone } from "./Settings";
+export { Disclosure, Dot, Group, Pill, progressBar, Row, Rows, Segmented, SettingsPage, StatusCard, Switch, type Tone } from "./Settings";
 export { Notice } from "./Notice";

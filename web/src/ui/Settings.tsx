@@ -4,6 +4,13 @@
 import { type ReactNode, useId } from "react";
 import { ChevronDownIcon } from "./icons";
 
+/**
+ * A `<progress>` in the theme's colours: the browser's own takes its colours from the system. Without
+ * a value only the track shows. Add a width (`w-full`, `w-36`).
+ */
+export const progressBar =
+  "block h-1.5 appearance-none overflow-hidden rounded-full border-0 bg-line [&::-webkit-progress-bar]:bg-line [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent [&:indeterminate::-moz-progress-bar]:bg-transparent";
+
 /** How something stands: fine, worth a look, wrong, at work, or neither. */
 export type Tone = "ok" | "attention" | "bad" | "busy" | "neutral";
 
@@ -52,15 +59,15 @@ export function StatusCard({
 }) {
   return (
     <section aria-label={label} className="flex min-w-0 flex-col gap-4 rounded-xl border border-line bg-surface p-4 rail:px-5">
-      <div className="flex min-w-0 flex-col gap-4 rail:flex-row rail:items-center">
-        <div className="flex min-w-0 flex-1 items-center gap-4">
+      <div className="flex min-w-0 flex-wrap items-center gap-4">
+        <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-4">
           {picture ?? <span className={`flex size-12 flex-none items-center justify-center rounded-full ${BADGE[tone]}`}>{icon}</span>}
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <h2 className="text-lg font-semibold">{title}</h2>
             {detail === undefined || detail === null ? null : <div className="min-w-0 break-words text-muted">{detail}</div>}
           </div>
         </div>
-        {action === undefined || action === null ? null : <div className="flex flex-none flex-wrap gap-2 [&>*]:grow rail:[&>*]:grow-0">{action}</div>}
+        {action === undefined || action === null ? null : <div className="flex w-full flex-wrap gap-2 [&>*]:grow rail:w-auto rail:[&>*]:grow-0">{action}</div>}
       </div>
       {children}
     </section>
@@ -195,9 +202,9 @@ export function Segmented<V extends string>({
 }) {
   const name = useId();
   return (
-    <div role="radiogroup" aria-label={label} aria-describedby={describedBy} className="inline-flex max-w-full flex-wrap gap-0.5 rounded-lg bg-field p-0.75">
+    <div role="radiogroup" aria-label={label} aria-describedby={describedBy} className="flex w-full max-w-full gap-0.5 rounded-lg bg-field p-0.75 rail:inline-flex rail:w-auto">
       {options.map((option) => (
-        <label key={option.value} className="relative flex">
+        <label key={option.value} className="relative flex min-w-0 flex-1 rail:flex-initial">
           <input
             type="radio"
             name={name}
@@ -207,7 +214,7 @@ export function Segmented<V extends string>({
             onChange={() => onChange(option.value)}
             className="peer absolute inset-0 m-0 cursor-pointer appearance-none bg-transparent outline-none disabled:cursor-default"
           />
-          <span className="pointer-events-none flex min-h-11 items-center rounded px-3 text-sm rail:min-h-9 font-semibold text-muted peer-checked:bg-surface peer-checked:text-ink peer-checked:shadow-raised peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent peer-disabled:opacity-45">
+          <span className="pointer-events-none flex min-h-11 w-full items-center justify-center rounded px-3 py-1 text-center text-sm [overflow-wrap:anywhere] rail:min-h-9 font-semibold text-muted peer-checked:bg-surface peer-checked:text-ink peer-checked:shadow-raised peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent peer-disabled:opacity-45">
             {option.label}
           </span>
         </label>

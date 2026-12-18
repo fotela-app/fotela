@@ -1,9 +1,10 @@
 export const maintenance = {
   title: "Maintenance",
   verify: "Verify",
-  notVerified: "Not verified yet",
+  notVerified: "Not verified since the server started",
   allGood: "Everything checks out",
-  foundProblems: "The last verify found problems",
+  foundProblems: "The last verify found errors",
+  foundWarnings: "No errors, and some warnings",
   verifyingTitle: "Verifying",
   verified: "Verified",
   verifyLead: "A verify checks that each photo's records, the journal and the index agree, and that every original is where it should be.",

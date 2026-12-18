@@ -146,7 +146,7 @@ export function YouInPhotos() {
     }
   }
   return (
-    <Group title={t("account.youInPhotos")} foot={<output className="empty:hidden">{saved ? t("account.nameSaved") : ""}</output>}>
+    <Group title={t("account.youInPhotos")} foot={<output className="empty:sr-only">{saved ? t("account.nameSaved") : ""}</output>}>
       <Rows>
         <Picture me={me} name={member?.name ?? account.name} hasPicture={member?.has_picture === true} />
         <Row icon={<PencilIcon />} label={t("account.whoRenames")} hint={t("account.renameHint")}>

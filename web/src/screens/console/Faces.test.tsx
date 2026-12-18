@@ -74,6 +74,11 @@ describe("faces in the libraries section", () => {
     });
     const model = await within(await cardOnceRead("Name family")).findByRole("radiogroup", { name: "Face model of Name family" });
     fireEvent.click(within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }));
+    // Cancelled, the choice shows the model the library has.
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Change the face model", hidden: true })).getByRole("button", { name: "Cancel", hidden: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
+    expect((within(model).getByRole("radio", { name: "Standard (SFace)" }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }));
     const dialog = await screen.findByRole("dialog", { name: "Change the face model", hidden: true });
     expect(within(dialog).getByText("Faces are found again with More accurate (EdgeFace). Names and answers are kept.")).toBeTruthy();
     expect(sent).toEqual([]);

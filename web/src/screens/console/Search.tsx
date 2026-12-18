@@ -14,7 +14,7 @@ import type { SearchModel, SearchPack } from "../../api/shapes";
 import { formatBytes, formatMemory, formatNumber, formatPercent, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
-import { Button, Dialog, Disclosure, DownloadIcon, Field, Group, inputClass, PackageIcon, PhotosIcon, Pill, ProcessorIcon, Row, Rows, Segmented, SearchIcon, ServerIcon, StatusCard, type Tone } from "../../ui";
+import { Button, Dialog, Disclosure, DownloadIcon, Field, Group, inputClass, PackageIcon, PhotosIcon, Pill, ProcessorIcon, progressBar, Row, Rows, Segmented, SearchIcon, ServerIcon, StatusCard, type Tone } from "../../ui";
 import { ConsolePage, NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
 
 type Asking = { what: "use" | "delete" | "download"; pack: SearchPack };
@@ -50,7 +50,7 @@ function Change({ model }: { model: SearchModel }) {
       <p className="font-semibold">{said}</p>
       {change.progress !== undefined && change.progress.total > 0 ? (
         <>
-          <progress aria-label={said} className="h-1.5 w-full accent-accent" value={Math.min(change.progress.done, change.progress.total)} max={change.progress.total} />
+          <progress aria-label={said} className={`${progressBar} w-full`} value={Math.min(change.progress.done, change.progress.total)} max={change.progress.total} />
           <p className="text-sm text-muted" data-format>
             {t("search.progressOf", { done: formatNumber(change.progress.done), total: formatNumber(change.progress.total) })}
           </p>
@@ -74,8 +74,24 @@ function Standing({ model, onDownload }: { model: SearchModel; onDownload: (pack
     <StatusCard
       tone={tone}
       icon={<SearchIcon size={24} />}
-      title={model.ready ? t("search.readyTitle") : model.reason === undefined ? t("search.checkingTitle") : t("search.notReadyTitle")}
-      detail={model.ready ? t("search.answersWith", { model: packName(model.serving ?? model.model, model) }) : model.reason === undefined ? undefined : <Said>{model.reason}</Said>}
+      title={
+        model.ready
+          ? t("search.readyTitle")
+          : offer !== undefined
+            ? t("search.notSetUpTitle")
+            : model.reason === undefined
+              ? t("search.checkingTitle")
+              : t("search.notReadyTitle")
+      }
+      detail={
+        model.ready ? (
+          t("search.answersWith", { model: packName(model.serving ?? model.model, model) })
+        ) : offer !== undefined ? (
+          t("search.notSetUpDetail")
+        ) : model.reason === undefined ? undefined : (
+          <Said>{model.reason}</Said>
+        )
+      }
       action={
         offer === undefined ? undefined : (
           <Button
@@ -142,7 +158,7 @@ function LibraryIndexing({ slug, name, speed }: { slug: string; name: string; sp
           <span className={waiting > 0 ? "" : "text-muted"} data-format>
             {total === 0 ? t("search.indexingNone") : waiting === 0 ? t("search.indexingAll", { count: total }) : of}
           </span>
-          {waiting > 0 ? <progress aria-label={of} className="h-1.5 w-36 accent-accent" value={looked} max={total} /> : null}
+          {waiting > 0 ? <progress aria-label={of} className={`${progressBar} w-36`} value={looked} max={total} /> : null}
         </div>
       </Row>
     </li>
@@ -173,7 +189,7 @@ function Downloading({ download, name }: { download: NonNullable<SearchModel["do
       <div className="flex min-w-0 flex-[1_1_14rem] flex-col gap-1.5">
         <progress
           aria-label={`${name}: ${t("search.downloading", { percent })}`}
-          className="h-1.5 w-full accent-accent"
+          className={`${progressBar} w-full`}
           value={Math.min(download.done, download.total)}
           max={Math.max(download.total, 1)}
         />

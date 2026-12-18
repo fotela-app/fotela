@@ -173,7 +173,8 @@ describe("the search section", () => {
     expect(within(card).queryByText("In use")).toBeNull();
     // Offered once, in the state at the top, and not again beside the model.
     expect(within(card).queryByRole("button", { name: /Download and use/ })).toBeNull();
-    const state = screen.getByRole("heading", { name: "Search cannot be used" }).closest("section")!;
+    const state = screen.getByRole("heading", { name: "Search is not set up" }).closest("section")!;
+    expect(within(state).getByText(/^Find photos by describing them/)).toBeTruthy();
     const button = within(state).getByRole("button", { name: /Download and use EmbeddingGemma 2/ }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
