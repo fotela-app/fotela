@@ -99,10 +99,18 @@ export function Group({
   );
 }
 
-/** The rounded box rows sit in, a line between each two. */
-export function Rows({ children, label }: { children: ReactNode; label?: string }) {
+const ROWS = "min-w-0 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface";
+
+/** The rounded box rows sit in, a line between each two. With `list`, a list whose items are its rows. */
+export function Rows({ children, label, list = false }: { children: ReactNode; label?: string; list?: boolean }) {
+  if (list)
+    return (
+      <ul aria-label={label} className={ROWS}>
+        {children}
+      </ul>
+    );
   return (
-    <div aria-label={label} role={label === undefined ? undefined : "group"} className="min-w-0 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+    <div aria-label={label} role={label === undefined ? undefined : "group"} className={ROWS}>
       {children}
     </div>
   );
