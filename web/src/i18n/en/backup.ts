@@ -1,5 +1,6 @@
 export const backup = {
   title: "Backup",
+  where: "How it is kept",
   notSupported: "This build of fotela cannot make backups.",
   running: "Backing up…",
   progressName: "Progress of the backup",

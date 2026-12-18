@@ -60,7 +60,10 @@ afterEach(() => {
 });
 
 /** The value of a settings row, found by its label; null when there is no such row. */
-const row = (label: string) => screen.queryByText(label, { selector: "dt" })?.nextElementSibling?.textContent ?? null;
+const row = (label: string) =>
+  within(screen.getByRole("region", { name: "How it is kept" })).queryByText(label, { selector: "span" })?.parentElement?.nextElementSibling?.textContent ?? null;
+/** A command, found by what it does. */
+const command = (label: string) => screen.queryByText(label, { selector: "dt" })?.nextElementSibling?.textContent ?? null;
 const buttons = () => within(screen.getByRole("main")).queryAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent);
 const time = "2026-12-01T10:00:00Z";
 const last = { backup_id: "B1", time, complete: true };
@@ -91,7 +94,7 @@ describe("the backup screen", () => {
   ])("says the one state and offers the one thing to do when %s", async (_, state, title, offered) => {
     open({ state });
     expect(await screen.findByRole("heading", { level: 2, name: title })).toBeTruthy();
-    expect(within(screen.getByRole("main")).getAllByRole("heading", { level: 2 })).toHaveLength(1);
+    expect(within(screen.getByRole("main")).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([title, "How it is kept"]);
     expect(buttons()).toEqual(offered);
   });
 
@@ -179,8 +182,8 @@ describe("the backup screen", () => {
     open({ state });
     const details = (await screen.findByText("Restore or clean up")).closest("details")!;
     expect(details.open).toBe(false);
-    expect(row("Restore to a new folder")).toBe(restore);
-    expect(row("Delete backups over 30 days old")).toBe(prune);
+    expect(command("Restore to a new folder")).toBe(restore);
+    expect(command("Delete backups over 30 days old")).toBe(prune);
   });
 
   it("starts a backup and reads the state again at once", async () => {
