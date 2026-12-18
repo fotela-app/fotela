@@ -3396,6 +3396,9 @@ while (my $line = <STDIN>) {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+        // The check goes on after the load (on Linux CI, about 200 ms over two connections):
+        // searches use the remote helper once it is over.
+        w.until("checked with the remote helper", |m| m.get("checking").is_none());
         w.serving("eg2-1");
         assert_eq!(remote.asked("photo"), 0, "nothing indexed again");
         let (status, _) = w.search("");
@@ -3427,6 +3430,9 @@ while (my $line = <STDIN>) {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+        // The check goes on after the load (on Linux CI, about 200 ms over two connections):
+        // searches use the remote helper once it is over.
+        w.until("checked with the remote helper", |m| m.get("checking").is_none());
         w.serving("eg2-1");
         assert_eq!(w.search("").0, 200);
         let loads = remote.asked("load");
@@ -3454,6 +3460,9 @@ while (my $line = <STDIN>) {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+        // The check goes on after the load (on Linux CI, about 200 ms over two connections):
+        // searches use the remote helper once it is over.
+        w.until("checked with the remote helper", |m| m.get("checking").is_none());
         w.serving("eg2-1");
         assert_eq!(w.search("").0, 200);
         remote.upgrade();
@@ -3489,6 +3498,9 @@ while (my $line = <STDIN>) {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+        // The check goes on after the load (on Linux CI, about 200 ms over two connections):
+        // searches use the remote helper once it is over.
+        w.until("checked with the remote helper", |m| m.get("checking").is_none());
         w.serving("eg2-1");
         remote.set_down(true);
         w.more_photos(2);
