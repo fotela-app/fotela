@@ -89,6 +89,14 @@ impl Stores {
         }
     }
 
+    /// Uses the vector tables `other` has opened, and opens any later one
+    /// for both: a viewer beside an instance must see the vectors the
+    /// instance's purge kills, and the instance the ones the viewer's worker
+    /// appends.
+    pub fn share_vectors_with(&mut self, other: &Stores) {
+        self.plain.vector_tables = other.plain.vector_tables.clone();
+    }
+
     pub(crate) fn plain(&self) -> &PlainStore {
         &self.plain
     }
@@ -221,6 +229,18 @@ impl MetaStore for Stores {
     }
     fn list_docs(&self, scope: &DocScope, folder: &str) -> Result<Vec<String>> {
         self.plain.list_docs(scope, folder)
+    }
+}
+
+impl crate::VectorStore for Stores {
+    fn vectors(&self, lib: &LibraryId, space: &crate::VectorSpace) -> Result<std::sync::Arc<crate::VectorTable>> {
+        self.plain.vectors(lib, space)
+    }
+    fn vector_spaces(&self, lib: &LibraryId) -> Result<Vec<String>> {
+        self.plain.vector_spaces(lib)
+    }
+    fn remove_vector_space(&self, lib: &LibraryId, identity: &str) -> Result<bool> {
+        self.plain.remove_vector_space(lib, identity)
     }
 }
 

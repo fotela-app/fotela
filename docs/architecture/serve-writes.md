@@ -1,8 +1,8 @@
 ---
 title: How serve writes the journal
 status: current
-last_reviewed: 2026-12-14
-applies_to: [crates/fotela-core/src/writer.rs, crates/fotela/src/invitations.rs, crates/fotela-core/src/ops.rs, crates/fotela/src/maintenance.rs]
+last_reviewed: 2026-12-17
+applies_to: [crates/fotela-core/src/writer.rs, crates/fotela/src/search.rs, crates/fotela/src/invitations.rs, crates/fotela-core/src/ops.rs, crates/fotela/src/maintenance.rs]
 ---
 
 # How serve writes the journal
@@ -11,10 +11,10 @@ applies_to: [crates/fotela-core/src/writer.rs, crates/fotela/src/invitations.rs,
 
 OpenSpec change `serve-write-ops`. Everything a person decides (tags, albums, favourites, field edits, trash) has an operation in the journal, and the running server is the writer that records them. Before this change (2026-11-27) `serve` was read-only and only `fotela debug op` could reach these operations. §11 is untouched: only existing operations are recorded, and the record format is unchanged, byte for byte.
 
-`serve` writes fifteen things only, each added by the user; another is the user's decision:
+`serve` writes sixteen things only, each added by the user; another is the user's decision:
 
 1. the journal, through the writer thread (`Writer`, which calls `Instance::submit_group`);
-2. thumbnails and face data under `derived/` (face data by the face worker, off the writer thread: [faces](faces.md));
+2. thumbnails, face data and search vectors under `derived/` (face data by the face worker and vectors by the search worker, each off the writer thread: [faces](faces.md), [search](search.md));
 3. imports from configured watched folders (§26) and from uploads (§30), through the writer thread and the same import pipeline; the bodies of uploads are received into the library's staging folder until they are imported;
 4. the account document (§27), through `Instance::account_setup`, `account_create`, `account_change`, `account_remove`, `device_add` and `device_remove` inside a `Writer::run` closure;
 5. lock state under `.fotela-lock/` with its twins beside the index, and the filesystem probe's own files, removed before the open finishes (§29);
@@ -27,7 +27,8 @@ OpenSpec change `serve-write-ops`. Everything a person decides (tags, albums, fa
 12. the `[serve]` table of `config.toml` (§28.9), written whole through `Instance::save_serve_settings` inside a `Writer::run` closure, from an administrator's `POST /api/admin/listen` with the password again (U1 (d)) once it is kept from the new address with `POST /api/admin/listen/confirm`; a change not kept writes nothing;
 13. `meta/system/links.json` (the invitations and reset links, [accounts](accounts.md) §27.9), written whole through `Instance::invitation_create`, `invitation_withdraw`, `reset_create`, `reset_use`, `links_tidy` and `join` inside a `Writer::run` closure (for `join`, `Writer::run_mut`), from an administrator's `POST /api/v1/invitations`, `…/remove` and `POST /api/v1/accounts/{account_id}/reset`, from a person's `POST /api/join` and `POST /api/reset`, and from the hourly tidy; a join writes the library, then the invitation's `library_id`, then the account, then marks the invitation used, so a crash between steps heals;
 14. `meta/system/family.json` (the family's members and the facts between them, written whole), through `Instance::family_member_create`, `family_member_change`, `family_member_remove`, `family_fact_add`, `family_fact_remove` and `family_own_member` inside a `Writer::run` closure, from a session's routes under `/api/v1/family/`, and by `Instance::join` when the invitation carries a relation; a damaged document stops `serve` from starting;
-15. `db/sessions.json` beside the index ([accounts](accounts.md) §27.4), through `fotela_store::SessionsFile` from `Instance::sessions_file()`: the hashes of browser sessions with their account, last use and a fingerprint of the account's password hash, never a token, written whole by the session table (`crates/fotela/src/session.rs`) at each login, logout and password change, at most once a minute for the last use, and when `serve` is stopped by a signal in lease mode; a cache like the index, not backed up.
+15. `db/sessions.json` beside the index ([accounts](accounts.md) §27.4), through `fotela_store::SessionsFile` from `Instance::sessions_file()`: the hashes of browser sessions with their account, last use and a fingerprint of the account's password hash, never a token, written whole by the session table (`crates/fotela/src/session.rs`) at each login, logout and password change, at most once a minute for the last use, and when `serve` is stopped by a signal in lease mode; a cache like the index, not backed up;
+16. the models folder `db/models/` in the cache folder ([search](search.md)), through `fotela_store::SearchFolder`: its `settings.json` (the indexing speed, the chosen model and, while a switch runs, the one serving; and a paired remote helper's address, token and fingerprint, the token never answered, printed or logged), written whole through `SearchFolder::replace_settings` inside a `Writer::run` closure, from an administrator's `POST /api/admin/search/indexing`, `/model` and `/helper` and by the search worker as a switch goes, keys it does not know kept; and the packs, installed and removed by the search helper only on an administrator's request (`POST /api/admin/search/model` for a pack not installed, which downloads it into a staging folder there and renames it into place once every file's SHA-256 matches; `POST /api/admin/search/packs/remove`), and an upgrade's new default pack downloaded the same way by the search worker where search is already set up (added by the user on 2026-12-17). A cache: not backed up, and a damaged `settings.json` is read as the defaults.
 
 No handler touches the index or the journal itself.
 

@@ -211,7 +211,9 @@ const busy = (running: Running): string =>
       ? t("jobs.busyScan", { library: running.library ?? "" })
       : running.kind === "verify"
         ? t("jobs.busyVerify")
-        : t("jobs.busyTrash");
+        : running.kind === "download"
+          ? t("jobs.busyDownload")
+          : t("jobs.busyTrash");
 
 /** Which job runs, when it is not one this section shows: none of its own can start until it ends. */
 export function Busy({ jobs, shown }: { jobs: Jobs | undefined; shown: JobKind[] }) {

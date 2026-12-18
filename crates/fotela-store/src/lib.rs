@@ -12,9 +12,11 @@ mod fsutil;
 pub mod lock_state;
 mod plain;
 mod probe;
+pub mod search_folder;
 pub mod session_file;
 mod stores;
 mod upload;
+mod vectors;
 
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
@@ -24,9 +26,11 @@ pub use fence::{Fence, LEASE_LOST, STOPPING_TEXT};
 pub use fskind::{FsFamily, FsKind, fs_kind};
 pub use plain::{Durability, PlainStore};
 pub use probe::{FsChecks, PROBE_PREFIX, ProbeCheck, ProbeOps, RealOps, probe_dir};
+pub use search_folder::SearchFolder;
 pub use session_file::SessionsFile;
 pub use stores::Stores;
 pub use upload::{GuestMark, UPLOAD_PREFIX, UploadArea, UploadEntry, UploadId, UploadState, UploadWrite};
+pub use vectors::{MAX_DIM, Slot, VectorSpace, VectorStore, VectorTable};
 
 use fotela_protocol::{AssetId, ContentHash, FormatError, LibraryId, LocalDateTime, Locator, SidecarKey};
 use std::io::{Read, Seek};

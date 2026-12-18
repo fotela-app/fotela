@@ -31,5 +31,20 @@ services:
       # - --origin
       # - http://nas.local:8470
 
+  # The search helper, when fotela runs on a computer too small for its model (about 4 GB): run
+  # this service on another one, read its pairing code (`docker compose logs fotela-search`), and
+  # give fotela its address (host:8471) and the code. Install the model there first:
+  #   docker compose run --rm -v "$PWD/pack:/pack" fotela-search install --models /models /pack/<file>...
+  # fotela-search:
+  #   image: ghcr.io/fotela-app/fotela:latest
+  #   restart: unless-stopped
+  #   entrypoint: ["tini", "--", "fotela-search"]
+  #   command: ["serve", "--listen", "0.0.0.0:8471", "--models", "/models"]
+  #   ports:
+  #     - "8471:8471"
+  #   volumes:
+  #     - fotela-models:/models
+
 volumes:
   fotela-data:
+  # fotela-models:

@@ -124,7 +124,7 @@ def main():
                      "licenses/fotela-raw-LICENSE-LGPL-2.1",
                      "licenses/fotela-raw-NOTICE", "fotela-heif/MANIFEST.txt",
                      "fotela-video/MANIFEST.txt", "fotela-backup/MANIFEST.txt",
-                     "fotela-faces", "fotela-face-models/MANIFEST.txt",
+                     "fotela-faces", "fotela-search", "fotela-face-models/MANIFEST.txt",
                      "fotela-face-models/face_detection_yunet_2026may.onnx",
                      "fotela-face-models/face_recognition_sface_2021dec.onnx",
                      "fotela-face-models/licenses/LICENSE-YuNet",

@@ -18,6 +18,7 @@ import { Reset } from "./screens/join/Reset";
 import { Backup } from "./screens/Backup";
 import { Libraries } from "./screens/console/Libraries";
 import { Maintenance } from "./screens/console/Maintenance";
+import { Search } from "./screens/console/Search";
 import { Server } from "./screens/console/Server";
 import { Watched } from "./screens/console/Watched";
 import { Album } from "./screens/Album";
@@ -284,7 +285,7 @@ const trashAssetRoute = createRoute({
   component: () => null,
 });
 
-const sections = ["account", "devices", "time-zones", "backup", "server", "libraries", "watched-folders", "maintenance"];
+const sections = ["account", "devices", "time-zones", "backup", "server", "libraries", "search", "watched-folders", "maintenance"];
 
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -311,6 +312,8 @@ const settingsRoute = createRoute({
           <Watched />
         ) : section === "maintenance" ? (
           <Maintenance />
+        ) : section === "search" ? (
+          <Search />
         ) : (
           <LibraryGate>{(library) => <TimeZones slug={library.slug} />}</LibraryGate>
         )}

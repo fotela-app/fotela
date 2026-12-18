@@ -8,3 +8,4 @@ mod plain;
 mod probe;
 mod restic;
 mod stores;
+mod vectors;

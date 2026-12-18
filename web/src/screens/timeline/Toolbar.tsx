@@ -1,8 +1,9 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { formatPercent, t } from "../../i18n";
 import { SelectionTools } from "../../organise/SelectionBar";
 import { useScope, useSelectionCount } from "../../organise/selection";
 import { LibraryPill } from "../../shell/LibraryPicker";
+import { SearchBox } from "../../shell/SearchBox";
 import { useWide } from "../../shell/useWide";
 import { SIZE } from "./layout";
 import { BAR } from "./place";
@@ -56,6 +57,8 @@ export function Toolbar({
   const count = useSelectionCount();
   const scope = useScope();
   const selecting = count > 0 && scope !== null;
+  // On a phone, while the search field is open across the row.
+  const [searching, setSearching] = useState(false);
   const tools = wide && (selecting || sized);
   const empty = slug === "" && !tools && children === undefined;
   const box = useRef<HTMLDivElement>(null);
@@ -75,9 +78,10 @@ export function Toolbar({
   return (
     <div ref={box} data-toolbar className={`sticky top-14 z-20 bg-bg ${gutter}`}>
       <div className="px-2 rail:px-0">
-        <div className="flex h-14 items-center gap-3 rail:h-16">
-          {slug === "" ? null : <LibraryPill slug={slug} short={wide && selecting} />}
-          <div className="ml-auto flex min-w-0 items-center">
+        <div className="relative flex h-14 items-center gap-3 rail:h-16">
+          {slug === "" || searching ? null : <LibraryPill slug={slug} short={wide && selecting} />}
+          <div className="ml-auto flex min-w-0 items-center gap-2">
+            {slug === "" || selecting ? null : <SearchBox key={slug} slug={slug} onShown={setSearching} />}
             {wide && selecting ? <SelectionTools /> : wide && sized ? <SizeSlider /> : null}
           </div>
         </div>

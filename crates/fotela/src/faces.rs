@@ -7,7 +7,7 @@
 //! `derived/` (through [`LibraryFaces`]) and reads the index through a
 //! connection of its own. It checks the helper after the server answers,
 //! looks at a few photos of one library at a time, each once no request is
-//! being answered and none has been for [`QUIET`], and recomputes a library's
+//! being answered and none has been for [`QUIET`](crate::quiet::QUIET), and recomputes a library's
 //! proposal after new faces or a change to the index, no more often than
 //! the last one took to make allows. A helper that keeps failing turns faces
 //! off until it passes its check again, [`RECHECK`] later; one photo that
@@ -33,17 +33,9 @@ use fotela_protocol::journal::{FaceBox, FaceRef};
 use fotela_protocol::{LibraryId, MemberId, Op};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-/// A photo is looked at only while no request is being answered and none
-/// has been for this long, so that the requests of a page that come one
-/// after another are answered first...
-const QUIET: Duration = Duration::from_millis(20);
-/// ...but no longer than this for each photo, so that a request that lasts
-/// does not stop the work.
-const PATIENCE: Duration = Duration::from_secs(2);
 /// Photos of one library looked at before the next library's turn.
 const TURN: usize = 4;
 /// How often the index is looked at for new photos and decisions while it changes.
@@ -122,23 +114,6 @@ pub(crate) struct FaceDesk {
     /// Set by [`FaceDesk::changed`]; the worker takes it.
     woken: Mutex<bool>,
     wake: Condvar,
-    start: Instant,
-    /// The requests being answered.
-    answering: AtomicUsize,
-    /// Milliseconds after `start` when the last request was answered.
-    answered: AtomicU64,
-}
-
-/// A request being answered, from [`FaceDesk::asked`] until it is dropped.
-pub(crate) struct Asked<'a>(&'a FaceDesk);
-
-impl Drop for Asked<'_> {
-    fn drop(&mut self) {
-        let desk = self.0;
-        desk.answered
-            .store(desk.start.elapsed().as_millis() as u64, Ordering::Relaxed);
-        desk.answering.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 impl FaceDesk {
@@ -151,17 +126,7 @@ impl FaceDesk {
             published: RwLock::new(HashMap::new()),
             woken: Mutex::new(false),
             wake: Condvar::new(),
-            start: Instant::now(),
-            answering: AtomicUsize::new(0),
-            answered: AtomicU64::new(0),
         }
-    }
-
-    /// A request came in: the worker waits until it is answered, and
-    /// [`QUIET`] after.
-    pub(crate) fn asked(&self) -> Asked<'_> {
-        self.answering.fetch_add(1, Ordering::Relaxed);
-        Asked(self)
     }
 
     /// Something a person did may change what to ask them: look soon.
@@ -216,26 +181,6 @@ impl FaceDesk {
             Some(p) => all.insert(lib.clone(), Arc::new(p)),
             None => all.remove(lib),
         };
-    }
-
-    /// Waits until no request is being answered and none has been for
-    /// [`QUIET`], or [`PATIENCE`] at most.
-    pub(crate) fn wait_quiet(&self) {
-        let began = Instant::now();
-        loop {
-            let busy = self.answering.load(Ordering::Relaxed) > 0;
-            let last = Duration::from_millis(self.answered.load(Ordering::Relaxed));
-            let quiet = if busy {
-                Duration::ZERO
-            } else {
-                self.start.elapsed().saturating_sub(last)
-            };
-            let waited = began.elapsed();
-            if quiet >= QUIET || waited >= PATIENCE {
-                return;
-            }
-            std::thread::sleep((QUIET - quiet).min(PATIENCE - waited));
-        }
     }
 
     /// Whether [`FaceDesk::changed`] came since it was last taken; `take`
@@ -437,7 +382,7 @@ impl Worker {
                 if !library.faces.has_next() || desk.woken(false) {
                     break;
                 }
-                desk.wait_quiet();
+                app.requests.wait_quiet();
                 self.worked = Some(Instant::now());
                 match library.faces.look(viewer, reader, engine)? {
                     Looked::Stored(_) | Looked::Unreadable(_) | Looked::Gone => {
@@ -1273,58 +1218,6 @@ mod tests {
     fn a_reason_ends_an_error_message_in_lower_case_without_a_full_stop() {
         assert_eq!(clause("The helper is not there."), "the helper is not there");
         assert_eq!(clause(""), "");
-    }
-
-    /// How long [`FaceDesk::wait_quiet`] waited.
-    fn waited(desk: &FaceDesk) -> Duration {
-        let began = Instant::now();
-        desk.wait_quiet();
-        began.elapsed()
-    }
-
-    #[test]
-    fn a_photo_is_looked_at_between_the_answers_of_a_client_that_keeps_asking() {
-        let desk = FaceDesk::new();
-        std::thread::scope(|s| {
-            // Asked every 50 ms for 2 s, each answered in a millisecond.
-            s.spawn(|| {
-                for _ in 0..40 {
-                    let asked = desk.asked();
-                    std::thread::sleep(Duration::from_millis(1));
-                    drop(asked);
-                    std::thread::sleep(Duration::from_millis(49));
-                }
-            });
-            for _ in 0..10 {
-                let took = waited(&desk);
-                assert!(took < Duration::from_secs(1), "{took:?}");
-            }
-        });
-    }
-
-    #[test]
-    fn a_photo_waits_for_a_request_being_answered_and_for_a_long_one_no_longer_than_patience() {
-        let desk = FaceDesk::new();
-        for (held, least, most) in [
-            (Duration::from_millis(300), Duration::from_millis(250), Duration::from_secs(1)),
-            (
-                PATIENCE + Duration::from_secs(1),
-                PATIENCE,
-                PATIENCE + Duration::from_millis(500),
-            ),
-        ] {
-            let (taken, asked) = std::sync::mpsc::channel();
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    let _asked = desk.asked();
-                    taken.send(()).unwrap();
-                    std::thread::sleep(held);
-                });
-                asked.recv().unwrap();
-                let took = waited(&desk);
-                assert!(took >= least && took < most, "held {held:?}: waited {took:?}");
-            });
-        }
     }
 
     fn face(asset: &str) -> FaceRef {

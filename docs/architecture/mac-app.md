@@ -114,8 +114,10 @@ state is still `FirstRun`.
 
 ## Updating
 
-**Check for updates…** is the only thing that makes the app connect to the internet. It never looks
-at launch or on a timer, because fotela makes no outbound connection by default. A click does this,
+**Check for updates…** is the only thing the app itself connects to the internet for (the server
+inside it downloads a search model only when an administrator asks for one in Settings → Search,
+and afterwards an upgrade's new one, [search](search.md)). It never looks at launch or on a timer,
+because fotela makes no outbound connection by default. A click does this,
 with `tauri-plugin-updater` called from Rust only (no window may call it):
 
 1. Read `latest.json` of the newest release on GitHub

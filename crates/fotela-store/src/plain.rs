@@ -53,6 +53,8 @@ pub struct PlainStore {
     journal: Mutex<HashMap<LibraryId, Tail>>,
     /// Checked first by every method that writes the truth (design §29, D5).
     fence: Fence,
+    /// The search vector tables opened so far, each once.
+    pub(crate) vector_tables: crate::vectors::Tables,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +117,7 @@ impl PlainStore {
             dirty: Mutex::new(BTreeSet::new()),
             journal: Mutex::new(HashMap::new()),
             fence: Fence::new(),
+            vector_tables: Default::default(),
         };
         for doc in store.libraries()? {
             store.libs.write().unwrap().insert(doc.library_id, doc.slug);
@@ -1032,6 +1035,22 @@ impl MetaStore for PlainStore {
     }
 }
 
+impl crate::VectorStore for PlainStore {
+    fn vectors(&self, lib: &LibraryId, space: &crate::VectorSpace) -> Result<std::sync::Arc<crate::VectorTable>> {
+        let root = self.derived_root.join(self.slug(lib)?.as_str());
+        self.vector_tables.get(&root, lib, space)
+    }
+
+    fn vector_spaces(&self, lib: &LibraryId) -> Result<Vec<String>> {
+        crate::vectors::Tables::identities(&self.derived_root.join(self.slug(lib)?.as_str()))
+    }
+
+    fn remove_vector_space(&self, lib: &LibraryId, identity: &str) -> Result<bool> {
+        let root = self.derived_root.join(self.slug(lib)?.as_str());
+        self.vector_tables.remove(&root, lib, identity)
+    }
+}
+
 impl DerivedStore for PlainStore {
     fn put_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash, bytes: &[u8]) -> Result<()> {
         // Never flushed: losing a cache entry to a power cut costs nothing.
@@ -1056,7 +1075,12 @@ impl DerivedStore for PlainStore {
             Err(e) => Err(io_err(path)(e)),
         };
         let hash = of.as_str();
-        let (mut removed, mut failed) = (0, None);
+        // The photo's search vectors go with it, also one appended while it is purged: the
+        // caller's check after writing ends here too.
+        let (mut removed, mut failed) = match self.vector_tables.kill_everywhere(&root, lib, of) {
+            Ok(killed) => (killed, None),
+            Err(e) => (0, Some(e)),
+        };
         for kind in kinds {
             let dir = kind.map_err(io_err(&root))?.path().join(&hash[..2]);
             let one = || -> Result<bool> {

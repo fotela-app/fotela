@@ -1,0 +1,12 @@
+EmbeddingGemma 2 (google/embeddinggemma-2), by Google.
+
+Licensed under the Apache License, Version 2.0 (LICENSE-EmbeddingGemma2 in
+this folder). Its use is also subject to the Gemma Prohibited Use Policy:
+https://ai.google.dev/gemma/prohibited_use_policy
+
+Changed by fotela (scripts/search-pack/export_eg2.py): the language model is
+exported to ONNX as backbone.onnx without its token table, which is written
+apart as words.f32 (each row as the model's embed_tokens gives it).
+vision_encoder.onnx and vision_encoder.onnx_data are Google's published
+export (onnx-community/embeddinggemma-2-ONNX), unchanged. tokenizer.json is
+the model's own, unchanged.

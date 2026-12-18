@@ -34,6 +34,7 @@ mod pair;
 mod reextract;
 mod rescan;
 mod scan;
+mod search;
 mod sharing;
 mod takeout;
 mod time_zone;

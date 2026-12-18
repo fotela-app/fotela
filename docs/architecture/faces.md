@@ -1,8 +1,8 @@
 ---
 title: Faces
 status: current
-last_reviewed: 2026-12-14
-applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-core/examples/face_proposal.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
+last_reviewed: 2026-12-17
+applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-media/src/helper.rs, crates/fotela/src/quiet.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-core/examples/face_proposal.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
 ---
 
 # Faces
@@ -37,8 +37,9 @@ fotela keeps one helper running, `fotela-faces serve`, and sends it picture afte
 of JSON saying what to do (`detect`, or `describe` the faces at given landmarks), then the PPM; one
 line of JSON comes back for each. The helper reads each model file and builds its plans once, and
 keeps a detector plan for each of the 8 picture sizes used last. In `fotela-media`, a
-`FaceSession` owns the process and three threads, one writing requests, one reading answers and
-one draining stderr, so that every wait has a time limit and no pipe fills up. A helper that
+`FaceSession` is the face protocol on a `helper::HelperSession`, shared with the search helper
+([search](search.md)), which owns the process and three threads, one writing requests, one reading
+answers and one draining stderr, so that every wait has a time limit and no pipe fills up. A helper that
 crashes, says nothing for `TIMEOUT` (60 s) or answers something unreadable is ended, and that
 request fails; the next request starts a new one. One that answers `{"error": ...}` (a picture it
 cannot read) is kept. A `FaceEngine` (the checked models and one session behind a mutex) is shared
@@ -156,7 +157,7 @@ index.
   looking after the photo being looked at, and is taken into the proposal before the next.
 - **Requests first**: a photo is looked at once no request is being answered and none has been
   for 20 ms, or after 2 s. The guard counts each request while it is answered
-  (`FaceDesk::asked`), so the page's requests come first, those it sends one after another as
+  (`quiet::Requests`, which the search worker waits for too), so the page's requests come first, those it sends one after another as
   well, and the time between the answers of a client that keeps asking goes to finding. A file
   being received (`POST …/uploads`, `PATCH /api/v1/uploads/{id}`) is not counted: it lasts as long
   as the network takes. Any other request that lasts holds each photo back 2 s, as any client

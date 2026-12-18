@@ -1,15 +1,15 @@
 ---
 title: Commands (P0)
 status: current
-last_reviewed: 2026-12-04
-applies_to: [crates/fotela/src/main.rs]
+last_reviewed: 2026-12-17
+applies_to: [crates/fotela/src/main.rs, crates/fotela/src/search_cli.rs]
 ---
 
 # Commands (P0)
 
 ## 8. Commands
 
-Each command and its options are in `crates/fotela/src/main.rs` (`backup` in `backup_cli.rs`, `faces` in `faces_cli.rs`);
+Each command and its options are in `crates/fotela/src/main.rs` (`backup` in `backup_cli.rs`, `faces` in `faces_cli.rs`, `search` in `search_cli.rs`);
 `fotela <command> --help` prints them. [Running fotela](../guides/running-fotela.md) shows them
 in use.
 
@@ -32,6 +32,7 @@ in use.
 | `fotela rebuild` | Rebuilds the database from `meta/`, see §8.2 |
 | `fotela repair [--adopt-orphans] [--library <slug>] [--pair-live-photos [--apply]]` | Runs the start-up recovery once and reports it (§6.4); `--adopt-orphans` also adopts orphan originals; `--pair-live-photos` also merges the two halves of Live Photos imported apart (§23) |
 | `fotela faces status\|detect\|clear --library <slug>` | Faces ([faces](../architecture/faces.md)): how many photos have been looked at and with which model; look at the rest now, as `serve` does in the background, saying how far it came; remove what was found (never what a person decided). Exits 2 when the helper or the model cannot be used |
+| `fotela search status\|install\|index\|query\|clear` | Search by description: the model packs the `fotela-search` helper knows and which is installed, and how many photos of each library have their vector; install a pack from its files (each checked against its SHA-256) into `db/models/`; give every photo of a library its vector now (`--threads`, by default half the processors), as `serve` does in the background; the photos that best match a description, with `--from`, `--to`, `--person`, `--album`, `--tag`, `--favorite` and `--limit`; remove a library's vectors under every model. Only while no server runs. Exits 2 when the helper or the pack cannot be used |
 | `fotela status` | For each library: the number of assets, of assets in the trash, of files, the space used, the number of albums, the journal sequence number |
 | `fotela serve [--port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]] [--no-login] [--empty-trash]` | The web server and the page (§16, §28, §32); while it runs it is the only process using the data directory. Without a listening flag it listens where `config.toml` says, else on `127.0.0.1:8470` (§28.9) |
 | `fotela listen set --port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]`, `fotela listen show` | Saves where `serve` listens from its next start, in the `[serve]` table of `config.toml`, refused as `serve` would refuse it; `show` says what is saved, or the default, and the URL that reaches it from this computer (§28.9). The page changes it too, while `serve` runs |

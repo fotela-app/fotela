@@ -182,8 +182,12 @@ pub(crate) struct App {
     pub(crate) feed_view: String,
     /// What has been in the trash this long, or longer, is emptied: 30 days, unless tuned for tests.
     pub(crate) trash_retention_s: u64,
+    /// The requests being answered, which background work gives way to.
+    pub(crate) requests: crate::quiet::Requests,
     /// The faces found in the background, and the latest proposal of each library.
     pub(crate) faces: crate::faces::FaceDesk,
+    /// Search: the model's state, the settings, each library's progress, the query cache.
+    pub(crate) search: crate::search::SearchDesk,
     /// Whether a folder dialog is open on this computer: one at a time.
     pub(crate) folder_dialog: crate::folder_dialog::Desk,
     /// The machine and the server's use of it, as last sampled.
@@ -369,6 +373,9 @@ pub(crate) mod code {
     pub(crate) const SKIPPED: &str = "skipped";
     /// 503 when this build has no backup program; waiting does not help.
     pub(crate) const NO_BACKUP_TOOL: &str = "no_backup_tool";
+    /// 503 when search cannot be used now (no helper, no model, a model that failed its check);
+    /// the message says why, and whether waiting helps.
+    pub(crate) const SEARCH_OFF: &str = "search_off";
     /// 403 to a guest whose collect link is switched off.
     pub(crate) const LINK_OFF: &str = "link_off";
     /// 403 to a guest whose collect link has ended.
@@ -557,8 +564,9 @@ async fn supported() -> Response {
             // `album.share|grant|revoke`); `archive`: an album as a ZIP; `jpeg`: the JPEG copy.
             // `faces`: people and faces (`/api/v1/libraries/{slug}/faces`, `…/people`, `…/faces/queue`,
             // `?person=`, the detail's `faces`, `/t/{asset_id}/face`). `server`: `/api/v1/server`, the
-            // server's resources for an administrator.
-            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found"],
+            // server's resources for an administrator. `search`: `/api/v1/libraries/{slug}/search` and
+            // `…/search/state`.
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found", "search"],
         })),
     )
         .into_response()
@@ -1293,10 +1301,10 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
 /// a route for devices when the request has no `Origin` at all. Then the
 /// route's needs are checked against who asks ([`admit`]).
 async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    // Faces are looked for while no request is being answered. A file being
+    // Faces and search work while no request is being answered. A file being
     // received lasts as long as the network takes, and holds nothing back.
     let receiving = route_of(&app, &request).is_some_and(|r| r.body == BodyKind::File);
-    let _asked = (!receiving).then(|| app.faces.asked());
+    let _asked = (!receiving).then(|| app.requests.asked());
     let headers = request.headers();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     // `OPTIONS` counts as a change: a browser's preflight from another site
@@ -1473,6 +1481,27 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             post(crate::folder_dialog::choose),
         ),
         entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
+        entry("GET", "/api/admin/search/model", Administrator, get(crate::search::model)),
+        entry("POST", "/api/admin/search/model", Administrator, post(crate::search::choose)),
+        entry(
+            "POST",
+            "/api/admin/search/packs/remove",
+            Administrator,
+            post(crate::search::remove_pack),
+        ),
+        entry(
+            "POST",
+            "/api/admin/search/download/cancel",
+            Administrator,
+            post(crate::search::cancel_download),
+        ),
+        entry("POST", "/api/admin/search/helper", Administrator, post(crate::search::pair)),
+        entry(
+            "POST",
+            "/api/admin/search/indexing",
+            Administrator,
+            post(crate::search::indexing),
+        ),
         entry("POST", "/api/admin/listen", Administrator, post(crate::listening::change)),
         entry(
             "POST",
@@ -1592,6 +1621,18 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             "/api/v1/libraries/{slug}/people",
             Reader(Slug),
             get(crate::faces::people),
+        ),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/search",
+            Reader(Slug),
+            get(crate::search::search),
+        ),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/search/state",
+            Reader(Slug),
+            get(crate::search::state),
         ),
         entry("GET", "/api/v1/assets/{asset_id}", Shown(Asset), get(interface::asset)),
         entry("GET", "/api/v1/shared", Session, get(interface::shared)),
@@ -1952,6 +1993,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             crate::auth::now_ms(),
         ))
     };
+    let search_folder = instance.search_folder();
     let writer = Writer::start(instance);
     if lease.is_some() {
         // A signal stops the writer, which releases the lease after its last write.
@@ -2027,7 +2069,9 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             routes: routes(),
             feed_view: fotela_core::feed_view(),
             trash_retention_s: trash_timing.2,
+            requests: crate::quiet::Requests::new(),
             faces: crate::faces::FaceDesk::new(),
+            search: crate::search::SearchDesk::new(search_folder),
             folder_dialog: Default::default(),
             resources,
             links: RwLock::new(Arc::new(links)),
@@ -2049,6 +2093,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         ready(&announcement);
         // After the server answers: the helper's check takes about a second.
         crate::faces::start(app.clone());
+        crate::search::start(app.clone());
         // Served until the process is stopped, on whichever listener it has then.
         std::future::pending::<std::io::Result<()>>().await
     });
@@ -2128,7 +2173,7 @@ pub(crate) mod tests {
         };
         let waited = || {
             let began = std::time::Instant::now();
-            lib.app.faces.wait_quiet();
+            lib.app.requests.wait_quiet();
             began.elapsed()
         };
 
@@ -2300,6 +2345,16 @@ pub(crate) mod tests {
         /// As [`Library::new`], with `no_login` as `serve --no-login` gives
         /// it, and restic looked for in `backup_tool`.
         pub(crate) fn serving(accounts: Vec<Person>, no_login: bool, backup_tool: Option<PathBuf>) -> Self {
+            Library::built(accounts, no_login, backup_tool, None)
+        }
+
+        /// As [`Library::new`], with search running: the helper is the stand-in `program`, whose
+        /// packs are taken without their check.
+        pub(crate) fn searching(accounts: Vec<Person>, program: &std::path::Path) -> Self {
+            Library::built(accounts, false, None, Some(program.to_path_buf()))
+        }
+
+        fn built(accounts: Vec<Person>, no_login: bool, backup_tool: Option<PathBuf>, search: Option<PathBuf>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let data = dir.path().join("data");
             Instance::init(&data, &quick_env()).unwrap();
@@ -2350,6 +2405,7 @@ pub(crate) mod tests {
             let jobs = Arc::new(crate::console::Jobs::default());
             let tool = fotela_core::backup::included(backup_tool.as_deref());
             let (backup, _) = crate::backup::BackupDesk::new(&inst, libraries.clone(), jobs.clone(), tool, backup_tool);
+            let search_folder = inst.search_folder();
             let writer = Writer::start(inst);
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_io()
@@ -2403,13 +2459,29 @@ pub(crate) mod tests {
                 routes: routes(),
                 feed_view: String::from("test"),
                 trash_retention_s: 30 * 86_400,
+                requests: crate::quiet::Requests::new(),
                 faces: crate::faces::FaceDesk::new(),
+                search: match &search {
+                    None => crate::search::SearchDesk::new(search_folder),
+                    Some(program) => {
+                        let models = search_folder.for_helper().to_path_buf();
+                        let helper = fotela_core::search::SearchHelper::stand_in(program, &[], &models);
+                        crate::search::SearchDesk::with(
+                            search_folder,
+                            Some(helper),
+                            fotela_core::search::SearchHelper::unchecked_as,
+                        )
+                    }
+                },
                 folder_dialog: Default::default(),
                 resources: crate::resources::Resources::new(data.to_path_buf()),
                 links: RwLock::new(Arc::new(LinksDoc::empty())),
                 family: RwLock::new(Arc::new(FamilyDoc::empty())),
             });
             runtime.block_on(async { app.listeners.begin(Serving::start(&app, listener)).await });
+            if search.is_some() {
+                crate::search::start(app.clone());
+            }
             Library {
                 dir,
                 app,
@@ -2534,7 +2606,7 @@ pub(crate) mod tests {
                 .replace("{file}", "no-such-file.js")
         }
 
-        fn get(&self, path: &str, token: &str) -> (u16, serde_json::Value) {
+        pub(crate) fn get(&self, path: &str, token: &str) -> (u16, serde_json::Value) {
             let (status, body) = self.send("GET", path, token, None);
             (status, serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null))
         }
@@ -3047,7 +3119,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 150 * 4 + 150 * 3);
+        assert_eq!(cases, 158 * 4 + 158 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3136,7 +3208,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (64, 2));
+        assert_eq!((changes, for_devices), (69, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3264,7 +3336,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 150);
+        assert_eq!(listed.len(), 158);
     }
 
     #[test]

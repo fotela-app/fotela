@@ -306,7 +306,7 @@ pub(crate) fn version_of(content_hash: &str, orientation: Option<u32>) -> String
 }
 
 /// What the timeline, a month and the trash say of one row.
-fn item_of(r: index::TimelineRow) -> TimelineItem {
+pub(crate) fn item_of(r: index::TimelineRow) -> TimelineItem {
     TimelineItem {
         thumb: fotela_media::can_thumbnail(&r.mime),
         aspect: fotela_media::shown_aspect(&r.mime, r.width.zip(r.height), r.orientation, r.rotation),
@@ -443,7 +443,8 @@ impl Viewer {
         } else {
             fotela_store::Durability::Skip
         };
-        let store = Stores::open_in(&instance.root, &instance.cache_dir, durability)?;
+        let mut store = Stores::open_in(&instance.root, &instance.cache_dir, durability)?;
+        store.share_vectors_with(&instance.store);
         let index = Index::open_read_only(&instance.index_path())?
             .ok_or_else(|| Error::Environment("the index is missing or from another version".into()))?;
         Ok(Self {
@@ -601,7 +602,7 @@ impl Viewer {
 
     /// Whether `which` can be asked about: an album or a person the library lacks, or whose id
     /// cannot be one, cannot.
-    fn has_collection(&self, lib: &LibraryId, which: &Collection) -> Result<bool> {
+    pub(crate) fn has_collection(&self, lib: &LibraryId, which: &Collection) -> Result<bool> {
         let (Collection::Album(id) | Collection::Person(id)) = which else {
             return Ok(true);
         };

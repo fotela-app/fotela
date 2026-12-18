@@ -10,6 +10,9 @@
 #
 # The data directory is the volume /data. Listening on every address needs
 # an account and the names fotela is reached by: see docs/guides/installing.md.
+# The same image runs the search helper for a fotela on another computer
+# (`--entrypoint fotela-search`, `serve --listen 0.0.0.0:8471 --models /models`),
+# its models and pairing in the volume /models.
 FROM debian:trixie-slim
 
 ARG TARGETPLATFORM
@@ -21,17 +24,19 @@ LABEL org.opencontainers.image.title=fotela \
       org.opencontainers.image.version=$VERSION
 
 # tini as PID 1: fotela installs no SIGTERM handler outside lease mode, and a
-# PID 1 without one ignores `docker stop` until it is killed.
+# PID 1 without one ignores `docker stop` until it is killed. ca-certificates:
+# the store fotela-search checks the search model's download against (the
+# user, 2026-12-17); nothing connects anywhere unless an administrator asks.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tini \
+ && apt-get install -y --no-install-recommends tini ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 1000 --user-group --home-dir /data --no-create-home fotela \
- && mkdir /data && chown fotela:fotela /data
+ && mkdir /data /models && chown fotela:fotela /data /models
 
 COPY ${TARGETPLATFORM}/fotela/ /opt/fotela/
 ENV FOTELA_DATA=/data PATH=/opt/fotela:$PATH
 VOLUME /data
 USER fotela
-EXPOSE 8470
+EXPOSE 8470 8471
 ENTRYPOINT ["tini", "--", "fotela"]
 CMD ["serve", "--listen", "0.0.0.0:8470", "--origin", "http://localhost:8470"]

@@ -31,6 +31,7 @@ mod rebuild;
 mod reextract;
 mod repair;
 mod scan;
+pub mod search;
 pub mod sharing;
 pub mod takeout;
 pub mod time_zone;
