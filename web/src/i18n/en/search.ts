@@ -14,6 +14,8 @@ export const search = {
     other: "{count} photos are not searched: search has not looked at them yet, or could not read them.",
   },
   showMore: "Show more",
+  showLessLikely: "Show less likely matches",
+  lessLikely: "Less likely matches",
   off: "Search cannot be used now.",
   offWhy: "Search cannot be used now:",
   offAdministrator: "Settings → Search says more.",

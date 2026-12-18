@@ -62,6 +62,7 @@ describe("the search box", () => {
   it("is held to the shapes the server answers", () => {
     expect(mismatch(searchState, ready)).toBeNull();
     expect(mismatch(searchPage, { items: [photo("a", "2024-05-01T10:00:00")], more: true, next: "3f800000.a", searched: 12, waiting: 2 })).toBeNull();
+    expect(mismatch(searchPage, { items: [], more: false, searched: 12, waiting: 0, likely: 0 })).toBeNull();
   });
 
   it("finds photos by their description, nearest first, each opening in the viewer, and says how many are not searched", async () => {
@@ -104,6 +105,54 @@ describe("the search box", () => {
     expect(await screen.findByText("2 photos")).toBeTruthy();
     expect(searches().map((url) => url.searchParams.get("after"))).toEqual([null, "3f000000.p1"]);
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("shows the likely matches first, and the less likely ones under their heading once asked for", async () => {
+    const { searches } = open((url) => {
+      if (!url.pathname.endsWith("/search")) return undefined;
+      return url.searchParams.get("after") === null
+        ? { body: { items: [photo("p1"), photo("p2"), photo("p3")], more: true, next: "3f000000.p3", searched: 120, waiting: 0, likely: 2 } }
+        : { body: { items: [photo("p4")], more: false, searched: 120, waiting: 0, likely: 2 } };
+    });
+    await search("a birthday cake");
+    expect(await screen.findByText("2 photos")).toBeTruthy();
+    expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/no-date/family/p1", "/no-date/family/p2"]);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show less likely matches" }));
+    expect(await screen.findByText("3 photos")).toBeTruthy();
+    const less = screen.getByRole("heading", { name: "Less likely matches" });
+    expect(less).toBeTruthy();
+    expect(screen.getAllByRole("list")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("4 photos")).toBeTruthy();
+    expect(searches().map((url) => url.searchParams.get("after"))).toEqual([null, "3f000000.p3"]);
+    expect(screen.queryByRole("button", { name: /Show/ })).toBeNull();
+  });
+
+  it("goes on to the next page while likely matches are still to come, and offers the rest only after them", async () => {
+    open((url) => {
+      if (!url.pathname.endsWith("/search")) return undefined;
+      return url.searchParams.get("after") === null
+        ? { body: { items: [photo("p1"), photo("p2")], more: true, next: "3f000000.p2", searched: 120, waiting: 0, likely: 3 } }
+        : { body: { items: [photo("p3"), photo("p4")], more: false, searched: 120, waiting: 0, likely: 3 } };
+    });
+    await search("mountains");
+    fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("3 photos")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show less likely matches" }));
+    expect(await screen.findByText("4 photos")).toBeTruthy();
+  });
+
+  it("starts with the likely matches again for other words", async () => {
+    open((url) =>
+      url.pathname.endsWith("/search") ? { body: { items: [photo("p1"), photo("p2")], more: false, searched: 120, waiting: 0, likely: 1 } } : undefined,
+    );
+    await search("a dog");
+    fireEvent.click(await screen.findByRole("button", { name: "Show less likely matches" }));
+    expect(await screen.findByText("2 photos")).toBeTruthy();
+    await search("a cat");
+    expect(await screen.findByText("1 photo")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show less likely matches" })).toBeTruthy();
   });
 
   it("keeps to the days and favourites chosen, and asks nothing for days the wrong way round", async () => {

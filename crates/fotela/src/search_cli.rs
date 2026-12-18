@@ -116,6 +116,8 @@ struct Answer {
     found: Vec<Found>,
     /// Photos the filters allow that have no vector yet.
     waiting: u64,
+    /// How many of `found`, the first, are likely matches.
+    likely: u64,
 }
 
 fn helper(inst: &Instance) -> Result<SearchHelper, Failure> {
@@ -327,9 +329,13 @@ pub fn run(command: SearchCommand, json: bool, data: Option<PathBuf>) -> Result<
                     .map(|(asset_id, score)| Found { asset_id, score })
                     .collect(),
                 waiting: ranked.waiting,
+                likely: ranked.likely,
             };
             print(json, &answer, || {
-                for f in &answer.found {
+                for (i, f) in answer.found.iter().enumerate() {
+                    if i as u64 == answer.likely {
+                        println!("-- less likely matches --");
+                    }
                     println!("{:.3}  {}", f.score, f.asset_id);
                 }
                 if answer.waiting > 0 {

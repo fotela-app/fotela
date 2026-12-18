@@ -14,7 +14,7 @@ pub use fotela_media::search::{
 };
 pub use fotela_store::{SearchFolder, StoreError, VectorSpace};
 pub use library::{Embedded, LibraryVectors, PIXELS};
-pub use rank::{Cursor, Page, Ranked, rank, search};
+pub use rank::{Cursor, LIKELY_DEVIATIONS, LIKELY_FEWEST, LIKELY_NEAR_BEST, Page, Ranked, likely, rank, search};
 
 use crate::view::{TimelineItem, item_of};
 use crate::{IndexReader, Result, Viewer};
@@ -33,6 +33,9 @@ pub struct SearchPage {
     pub searched: u64,
     /// The photos the filters allow that have no vector yet.
     pub waiting: u64,
+    /// How many of the search's ranked photos, the best first, are likely
+    /// matches: the same on every page.
+    pub likely: u64,
 }
 
 /// How many photos of `lib` a search can find: its images not in the trash.
@@ -107,6 +110,7 @@ impl Viewer {
             next: ranked.next.map(|c| c.encode()),
             searched: ranked.searched,
             waiting: ranked.waiting,
+            likely: ranked.likely,
         }))
     }
 }

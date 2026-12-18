@@ -612,7 +612,7 @@ export const searchState = object({
 export type SearchState = Infer<typeof searchState>;
 
 /** `GET /api/v1/libraries/{slug}/search`: the nearest photos first; `searched` those ranked, `waiting` those with no vector yet. */
-export const searchPage = object({ items: list(item), more: bool, "next?": str, searched: num, waiting: num });
+export const searchPage = object({ items: list(item), more: bool, "next?": str, searched: num, waiting: num, "likely?": num });
 export type SearchPage = Infer<typeof searchPage>;
 
 const searchPack = object({

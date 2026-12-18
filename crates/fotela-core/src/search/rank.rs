@@ -46,6 +46,37 @@ impl Cursor {
     }
 }
 
+/// A ranked photo is a likely match when its score stands out from every
+/// candidate's (this many deviations above their mean)...
+pub const LIKELY_DEVIATIONS: f64 = 3.25;
+/// ...or is this near the best score (measured on Crossmodal-3600 on
+/// 2026-12-18: each rule alone cut either rare or common subjects short).
+pub const LIKELY_NEAR_BEST: f32 = 0.04;
+/// Below this many candidates the spread says little: every ranked photo is
+/// a likely match.
+pub const LIKELY_FEWEST: usize = 50;
+
+/// How many of `ranked` (the best first) are likely matches, against the
+/// scores of every candidate in `all`. The rule passes the higher scores
+/// first, so the likely ones are always the first of the ranked.
+pub fn likely(ranked: &[(String, f32)], all: &[(String, f32)]) -> u64 {
+    if all.len() < LIKELY_FEWEST {
+        return ranked.len() as u64;
+    }
+    let Some(best) = ranked.first().map(|(_, s)| *s) else {
+        return 0;
+    };
+    let n = all.len() as f64;
+    let mean = all.iter().map(|(_, s)| f64::from(*s)).sum::<f64>() / n;
+    let deviation = (all.iter().map(|(_, s)| (f64::from(*s) - mean).powi(2)).sum::<f64>() / n).sqrt();
+    ranked
+        .iter()
+        .take_while(|(_, s)| {
+            *s >= best - LIKELY_NEAR_BEST || (deviation > 0.0 && (f64::from(*s) - mean) / deviation >= LIKELY_DEVIATIONS)
+        })
+        .count() as u64
+}
+
 /// Which page of a search: the `size` after `after`, of the best `limit`
 /// in all.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +98,9 @@ pub struct Ranked {
     pub searched: u64,
     /// The candidates that have no vector yet.
     pub waiting: u64,
+    /// How many of the best `limit` are likely matches ([`likely`]): the
+    /// same on every page of a search.
+    pub likely: u64,
 }
 
 /// Ranks `candidates` by their vectors in `table` against `query`, and
@@ -92,6 +126,7 @@ pub fn rank(table: &VectorTable, candidates: &[SearchCandidate], query: &[f32], 
     let searched = scored.len() as u64;
     waiting += at.values().map(|ids| ids.len() as u64).sum::<u64>() - searched;
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let likely = likely(&scored[..page.limit.min(scored.len())], &scored);
     scored.truncate(page.limit);
     let start = page
         .after
@@ -107,6 +142,7 @@ pub fn rank(table: &VectorTable, candidates: &[SearchCandidate], query: &[f32], 
         next,
         searched,
         waiting,
+        likely,
     })
 }
 
@@ -141,6 +177,43 @@ mod tests {
         assert_eq!(Cursor::decode("zz.a"), None);
         assert_eq!(Cursor::decode("7fc00000.a"), None, "NaN");
         assert_eq!(Cursor::decode("3f800000."), None);
+    }
+
+    fn scores(s: &[f32]) -> Vec<(String, f32)> {
+        s.iter().enumerate().map(|(i, s)| (format!("{i:03}"), *s)).collect()
+    }
+
+    #[test]
+    fn photos_that_stand_out_from_the_rest_are_likely_and_the_rest_are_not() {
+        // Three photos far above 97 that score alike.
+        let mut all = vec![0.80, 0.78, 0.70];
+        all.extend((0..97).map(|i| 0.55 + (i % 5) as f32 * 0.01));
+        let all = scores(&all);
+        assert_eq!(likely(&all[..20], &all), 3);
+    }
+
+    #[test]
+    fn photos_near_the_best_are_likely_even_when_many_score_alike() {
+        // A common subject: 40 photos at 0.75–0.72 among 60 at 0.60–0.70.
+        let mut all: Vec<f32> = (0..40).map(|i| 0.75 - i as f32 * 0.00075).collect();
+        all.extend((0..60).map(|i| 0.70 - i as f32 * 0.0015));
+        let all = scores(&all);
+        // 0.75 - 0.04 = 0.71: every one of the forty passes.
+        assert!(likely(&all, &all) >= 40);
+        assert!(likely(&all, &all) < 100);
+    }
+
+    #[test]
+    fn under_fifty_photos_searched_every_ranked_one_is_likely() {
+        let all = scores(&(0..49).map(|i| 0.8 - i as f32 * 0.01).collect::<Vec<_>>());
+        assert_eq!(likely(&all[..30], &all), 30);
+        assert_eq!(likely(&[], &[]), 0);
+    }
+
+    #[test]
+    fn scores_all_alike_are_all_near_the_best() {
+        let all = scores(&[0.6; 80]);
+        assert_eq!(likely(&all[..50], &all), 50);
     }
 
     #[test]
