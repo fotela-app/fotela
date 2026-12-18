@@ -155,7 +155,7 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
                     <button
                       type="button"
                       role="menuitem"
-                      className={`${menuEntry} text-danger`}
+                      className={menuEntry.replace("text-ink", "text-danger")}
                       onClick={() => {
                         close();
                         setDialog("delete");

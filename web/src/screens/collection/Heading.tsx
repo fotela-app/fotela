@@ -34,30 +34,41 @@ export function CollectionHeading({
   return (
     <div className="flex min-w-0 items-center gap-1 pb-2 rail:pb-3">
       {back === undefined ? null : <div className="-ml-2.5 flex-none rail:-ml-2">{back}</div>}
-      <h1
-        translate={translate ? undefined : "no"}
-        title={title}
-        className="m-0 min-w-0 truncate text-[21px] leading-9 font-bold tracking-[-0.02em] rail:text-[28px]"
-      >
-        {title}
-      </h1>
-      {aside === undefined ? null : <div className="flex-none pl-2 text-muted">{aside}</div>}
+      {/* The title and what follows it on one baseline. */}
+      <div className="flex min-w-0 items-baseline gap-3">
+        <h1
+          translate={translate ? undefined : "no"}
+          title={title}
+          className="m-0 min-w-0 truncate text-[21px] leading-9 font-bold tracking-[-0.02em] rail:text-[28px]"
+        >
+          {title}
+        </h1>
+        {aside === undefined ? null : <div className="flex-none text-muted">{aside}</div>}
+      </div>
       {actions === undefined ? null : <div className="ml-auto flex flex-none items-center gap-1 pl-3 rail:gap-2">{actions}</div>}
     </div>
   );
 }
 
-/** What is said about a collection under its heading: each fact its own element, with a dot drawn between them. */
+/**
+ * What is said about a collection under its heading: each fact its own element, with a dot drawn before every one but
+ * the first. A fact that wraps to a new line has its dot there too, but in the room left of the line, which is cut off.
+ */
 export function CollectionFacts({ facts }: { facts: ReadonlyArray<string | null | false> }) {
   const said = facts.filter((one): one is string => typeof one === "string" && one !== "");
   if (said.length === 0) return null;
   return (
-    <p data-format className="m-0 flex min-w-0 flex-wrap items-baseline gap-x-2 pb-3 text-sm text-muted">
-      {said.map((fact) => (
-        <span key={fact} className="min-w-0 break-words before:pr-2 before:opacity-60 before:content-['·'] first:before:content-none">
-          {fact}
-        </span>
-      ))}
-    </p>
+    <div className="overflow-hidden pb-3">
+      <p data-format className="m-0 -ml-5 flex min-w-0 flex-wrap text-sm text-muted">
+        {said.map((fact) => (
+          <span
+            key={fact}
+            className="relative min-w-0 pl-5 break-words before:absolute before:left-0 before:w-5 before:text-center before:opacity-60 before:content-['·']"
+          >
+            {fact}
+          </span>
+        ))}
+      </p>
+    </div>
   );
 }
