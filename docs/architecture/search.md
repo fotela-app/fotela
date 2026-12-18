@@ -214,7 +214,9 @@ are the first of the list and `likely` is a count, the same on every page. Measu
 over Crossmodal-3600 (3,600 photos, 59 descriptions in English and Chinese with their correct
 photos): about 32 photos shown in the middle, 63 % of the correct ones among them and 42 % of those
 shown correct, against 200 shown and 15 % correct before; the margin from the best alone cut rare
-subjects short, the deviations alone common ones. The page and the phone show the likely ones, then
+subjects short, and with it a few more of a common subject's photos are kept than by the deviations
+alone. Because the deviations pass about the same share of the photos searched (about 0.9 % at 3.25),
+`likely` grows with the library: a median of 10 on 900 of those photos, 32 on 3,600. The page and the phone show the likely ones, then
 "Show less likely matches".
 
 ## Tests

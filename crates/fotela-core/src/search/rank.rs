@@ -204,6 +204,17 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_under_three_and_a_quarter_deviations_and_not_near_the_best_is_not_likely() {
+        // 98 photos spread over 0.40–0.60, the best at 0.80, one at 0.70 (2.87 deviations) and
+        // one at 0.74 (3.39) in the next search.
+        let base = (0..98).map(|i| 0.40 + 0.2 * i as f32 / 97.0);
+        let all = scores(&[0.80, 0.70].into_iter().chain(base.clone()).collect::<Vec<_>>());
+        assert_eq!(likely(&all[..10], &all), 1);
+        let all = scores(&[0.80, 0.74].into_iter().chain(base).collect::<Vec<_>>());
+        assert_eq!(likely(&all[..10], &all), 2);
+    }
+
+    #[test]
     fn under_fifty_photos_searched_every_ranked_one_is_likely() {
         let all = scores(&(0..49).map(|i| 0.8 - i as f32 * 0.01).collect::<Vec<_>>());
         assert_eq!(likely(&all[..30], &all), 30);
