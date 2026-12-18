@@ -82,7 +82,7 @@ OpenSpec change `listen-and-device-tokens` (2026-11-28), plan §3.17. `serve` ca
 
 ### 28.6 TLS: left to a reverse proxy
 
-By default the phone app does not speak plaintext HTTP, and a phone accepts a certificate from only two sources: one signed by a public certificate authority for the household's own domain (it needs renewing, which is an outbound connection, and fotela makes zero outbound connections by default), or one from a private certificate authority whose root certificate is installed on every phone. Compiling a TLS library into `serve` solves neither, so it is not done. The way to do it:
+The iPhone app speaks plain HTTP only to an address that keeps the traffic off the internet (a private or link-local address, a `.local` name, or a Tailscale address in 100.64.0.0/10; fotela-apps, since 2026-12-17), so on the home network or over Tailscale `serve` can be reached directly. Anywhere else it needs HTTPS, and a phone accepts a certificate from only two sources: one signed by a public certificate authority for the household's own domain (it needs renewing, which is an outbound connection, and fotela makes zero outbound connections by default), or one from a private certificate authority whose root certificate is installed on every phone. Compiling a TLS library into `serve` solves neither, so it is not done. The way to do it:
 
 ```sh
 fotela serve --listen 127.0.0.1:8470 --origin https://photos.example --trust-proxy 127.0.0.1
