@@ -75,7 +75,6 @@ export const faces = {
   unknownFace: "Unknown",
   suggestedFace: "{name}?",
   nameFace: "Name this face",
-  consoleTitle: "Faces",
   consoleFind: "Find faces",
   consoleFindNamed: "Find faces in {name}",
   consoleFindHint: "On this server; nothing leaves it. People name faces by answering questions.",

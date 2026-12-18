@@ -102,7 +102,6 @@ export const search = {
   speedNormalNote: "Half the cores, at the lowest priority.",
   speedFull: "Full",
   speedFullNote: "Every core, at normal priority. Fastest, and the computer is busy meanwhile.",
-  where: "Where search runs",
   whereChoose: "Search runs on",
   whereLead: "Another computer can run it when this one is short of memory.",
   thisComputer: "This computer",

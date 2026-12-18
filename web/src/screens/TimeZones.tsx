@@ -5,7 +5,7 @@ import { useApplyZone, useFlagged, useLibraries, usePreviewZone, useZoneNames } 
 import type { Conversion } from "../api/shapes";
 import { formatMonth, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
-import { Button, Field, inputClass } from "../ui";
+import { Button, CheckIcon, ClockIcon, Field, Group, inputClass, Row, Rows, SettingsPage, StatusCard } from "../ui";
 import { monthBounds, sameValues } from "./zonePreview";
 import type { ZoneValues } from "./zonePreview";
 
@@ -13,8 +13,6 @@ type Shown =
   | { kind: "preview"; values: ZoneValues; answer: Conversion }
   | { kind: "applied"; values: ZoneValues; answer: Conversion }
   | { kind: "error"; values: ZoneValues; error: unknown };
-
-const page = "flex max-w-xl flex-col items-start gap-4";
 
 export function TimeZones({ slug }: { slug: string }) {
   const libraries = useLibraries();
@@ -43,16 +41,14 @@ export function TimeZones({ slug }: { slug: string }) {
 
   if (level === "reader") {
     return (
-      <main className={page}>
-        <h1 className="text-2xl">{t("zones.title")}</h1>
+      <SettingsPage title={t("zones.title")}>
         <p>{t("zones.readOnly")}</p>
-      </main>
+      </SettingsPage>
     );
   }
   if (level === undefined || !flagged.data) {
     return (
-      <main className={page}>
-        <h1 className="text-2xl">{t("zones.title")}</h1>
+      <SettingsPage title={t("zones.title")}>
         {libraries.data && flagged.isError ? (
           <>
             <ErrorText error={flagged.error} />
@@ -63,7 +59,7 @@ export function TimeZones({ slug }: { slug: string }) {
         ) : (
           <p aria-busy="true" className="text-muted">{t("common.loading")}</p>
         )}
-      </main>
+      </SettingsPage>
     );
   }
 
@@ -75,10 +71,9 @@ export function TimeZones({ slug }: { slug: string }) {
 
   if (total === 0 && ofThisLibrary?.kind !== "applied") {
     return (
-      <main className={page}>
-        <h1 className="text-2xl">{t("zones.title")}</h1>
-        <p>{t("zones.allSet")}</p>
-      </main>
+      <SettingsPage title={t("zones.title")}>
+        <StatusCard tone="ok" icon={<CheckIcon size={24} />} title={t("zones.allSet")} />
+      </SettingsPage>
     );
   }
 
@@ -126,101 +121,118 @@ export function TimeZones({ slug }: { slug: string }) {
   }
 
   return (
-    <main className={page}>
-      <h1 className="text-2xl">{t("zones.title")}</h1>
-      <p>{t("zones.intro")}</p>
-      <ul className="flex w-full flex-col gap-2">
-        {data.months.map((month) => (
-          <li key={month.month}>
-            <Button
-              className="w-full min-w-0 break-words"
-              onClick={() => {
-                const [first, last] = monthBounds(month.month);
-                edit(() => {
-                  setFrom(first);
-                  setTo(last);
-                });
+    <SettingsPage title={t("zones.title")}>
+      <StatusCard
+        tone={total === 0 ? "ok" : "attention"}
+        icon={total === 0 ? <CheckIcon size={24} /> : <ClockIcon size={24} />}
+        title={total === 0 ? t("zones.allSet") : t("zones.without", { count: total })}
+        detail={total === 0 ? undefined : t("zones.intro")}
+      />
+      {data.months.length > 0 || data.other > 0 ? (
+        <Group title={t("zones.byMonth")} foot={data.other > 0 ? t("zones.other", { count: data.other }) : undefined}>
+          {data.months.length > 0 ? (
+            <ul className="min-w-0 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+              {data.months.map((month) => (
+                <li key={month.month}>
+                  <button
+                    type="button"
+                    className="flex min-h-12 w-full min-w-0 cursor-pointer items-center gap-3.5 px-4 py-2.5 text-left break-words hover:bg-hover"
+                    onClick={() => {
+                      const [first, last] = monthBounds(month.month);
+                      edit(() => {
+                        setFrom(first);
+                        setTo(last);
+                      });
+                    }}
+                  >
+                    <span className="flex flex-none text-muted">
+                      <ClockIcon />
+                    </span>
+                    {t("zones.month", { month: formatMonth(`${month.month}-01T00:00:00`) ?? month.month, count: month.count })}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </Group>
+      ) : null}
+      <Group title={t("zones.choose")}>
+        <Rows>
+          <Row>
+            <form
+              className="flex min-w-0 flex-1 flex-col gap-4 py-1"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void sendApply();
               }}
             >
-              {t("zones.month", { month: formatMonth(`${month.month}-01T00:00:00`) ?? month.month, count: month.count })}
-            </Button>
-          </li>
-        ))}
-        {data.other > 0 ? (
-          <li className="text-muted">{t("zones.other", { count: data.other })}</li>
-        ) : null}
-      </ul>
-      <form
-        className="flex w-full flex-col gap-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void sendApply();
-        }}
-      >
-        <Field label={t("zones.zone")}>
-          {(props) => (
-            <>
-              <input
-                {...props}
-                type="text"
-                list={listId}
-                autoComplete="off"
-                spellCheck={false}
-                translate="no"
-                placeholder={t("zones.zonePlaceholder")}
-                className={inputClass}
-                value={zone}
-                onChange={(event) => edit(() => setZone(event.target.value))}
-              />
-              <datalist id={listId}>
-                {(names.data ?? []).map((name) => (
-                  <option key={name} value={name} translate="no">
-                    {name}
-                  </option>
-                ))}
-              </datalist>
-            </>
-          )}
-        </Field>
-        <div className="flex flex-wrap gap-4">
-          <div className="min-w-0 flex-1 basis-40">
-            <Field label={t("zones.from")}>
-              {(props) => (
-                <input {...props} type="date" className={inputClass} value={from} onChange={(event) => edit(() => setFrom(event.target.value))} />
-              )}
-            </Field>
-          </div>
-          <div className="min-w-0 flex-1 basis-40">
-            <Field label={t("zones.to")}>
-              {(props) => (
-                <input {...props} type="date" className={inputClass} value={to} onChange={(event) => edit(() => setTo(event.target.value))} />
-              )}
-            </Field>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-3">
-          <Button onClick={() => void sendPreview()}>{t("zones.preview")}</Button>
-          <Button type="submit" variant="go" disabled={!canApply}>
-            {t("zones.apply")}
-          </Button>
-        </div>
-      </form>
-      <output className="block text-muted">
-        {ofThisLibrary && ofThisLibrary.kind !== "error" ? (
-          ofThisLibrary.kind === "preview" ? (
-            <>
-              {[
-                t("zones.wouldConvert", { count: ofThisLibrary.answer.converted, zone: ofThisLibrary.answer.zone }),
-                t("zones.outside", { count: ofThisLibrary.answer.outside_range }),
-                t("zones.byHand", { count: ofThisLibrary.answer.changed_since }),
-              ].join(" ")}
-            </>
-          ) : (
-            t("zones.converted", { count: ofThisLibrary.answer.converted, zone: ofThisLibrary.answer.zone })
-          )
-        ) : null}
-      </output>
-      {ofThisLibrary?.kind === "error" ? <ErrorText error={ofThisLibrary.error} /> : null}
-    </main>
+              <Field label={t("zones.zone")}>
+                {(props) => (
+                  <>
+                    <input
+                      {...props}
+                      type="text"
+                      list={listId}
+                      autoComplete="off"
+                      spellCheck={false}
+                      translate="no"
+                      placeholder={t("zones.zonePlaceholder")}
+                      className={inputClass}
+                      value={zone}
+                      onChange={(event) => edit(() => setZone(event.target.value))}
+                    />
+                    <datalist id={listId}>
+                      {(names.data ?? []).map((name) => (
+                        <option key={name} value={name} translate="no">
+                          {name}
+                        </option>
+                      ))}
+                    </datalist>
+                  </>
+                )}
+              </Field>
+              <div className="flex flex-wrap gap-4">
+                <div className="min-w-0 flex-1 basis-40">
+                  <Field label={t("zones.from")}>
+                    {(props) => (
+                      <input {...props} type="date" className={inputClass} value={from} onChange={(event) => edit(() => setFrom(event.target.value))} />
+                    )}
+                  </Field>
+                </div>
+                <div className="min-w-0 flex-1 basis-40">
+                  <Field label={t("zones.to")}>
+                    {(props) => (
+                      <input {...props} type="date" className={inputClass} value={to} onChange={(event) => edit(() => setTo(event.target.value))} />
+                    )}
+                  </Field>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <Button onClick={() => void sendPreview()}>{t("zones.preview")}</Button>
+                <Button type="submit" variant="go" disabled={!canApply}>
+                  {t("zones.apply")}
+                </Button>
+              </div>
+            </form>
+          </Row>
+        </Rows>
+        <output className="block px-1 text-sm text-muted empty:hidden">
+          {ofThisLibrary && ofThisLibrary.kind !== "error" ? (
+            ofThisLibrary.kind === "preview" ? (
+              <>
+                {[
+                  t("zones.wouldConvert", { count: ofThisLibrary.answer.converted, zone: ofThisLibrary.answer.zone }),
+                  t("zones.outside", { count: ofThisLibrary.answer.outside_range }),
+                  t("zones.byHand", { count: ofThisLibrary.answer.changed_since }),
+                ].join(" ")}
+              </>
+            ) : (
+              t("zones.converted", { count: ofThisLibrary.answer.converted, zone: ofThisLibrary.answer.zone })
+            )
+          ) : null}
+        </output>
+        {ofThisLibrary?.kind === "error" ? <ErrorText error={ofThisLibrary.error} /> : null}
+      </Group>
+    </SettingsPage>
   );
 }
