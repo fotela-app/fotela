@@ -1,8 +1,8 @@
 ---
 title: CI and releases
 status: current
-last_reviewed: 2026-12-12
-applies_to: [.github/workflows/ci.yml, .config/nextest.toml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/package-release.sh, scripts/check-release.py, scripts/build-mac-app.sh, scripts/mac-update-manifest.py, docker/Dockerfile]
+last_reviewed: 2026-12-17
+applies_to: [.github/workflows/ci.yml, .config/nextest.toml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/package-release.sh, scripts/check-release.py, scripts/build-mac-app.sh, scripts/mac-update-manifest.py, docker/Dockerfile, scripts/build-search-pack.sh, scripts/search-pack/pins.sh]
 ---
 
 # CI and releases
@@ -23,6 +23,24 @@ Locally, after a release build and the three helper scripts in [Running fotela](
 scripts/package-release.sh <version> macos-arm64 dist --bundles target/release   # the folder and .tar.gz that ship (linux-x86_64, linux-arm64, macos-arm64)
 python3 -I scripts/check-release.py dist/fotela-<version>-macos-arm64.tar.gz <version>   # unpack it and use it as a person would: every helper must be "(included)"
 ```
+
+## The search model's release
+
+The search model is not in fotela's release archives: `fotela-search` downloads it from a release
+of its own, `search-eg2-1` (`PACK_RELEASE` in `scripts/search-pack/pins.sh`, the addresses in
+`crates/fotela-search/src/pack.rs`). A maintainer makes it once per pack, by hand: build the pack
+with `scripts/build-search-pack.sh <dir>` (it checks every file against the pins), then upload the
+five files the helper downloads (`vision_encoder.onnx`, `vision_encoder.onnx_data`,
+`backbone.onnx`, `words.f32`, `tokenizer.json`; the licence and notice are written by the helper
+itself) as a **pre-release**:
+
+```sh
+gh release create search-eg2-1 --repo fotela-app/fotela --prerelease --title "Search model: EmbeddingGemma 2 (eg2-1)" --notes "..." <dir>/eg2/{vision_encoder.onnx,vision_encoder.onnx_data,backbone.onnx,words.f32,tokenizer.json}
+```
+
+A pre-release is never GitHub's "latest", which `install.sh` follows to find fotela's newest
+version. Then `FOTELA_TEST_DOWNLOAD=works` and `fotela-search download --models <empty dir> eg2`
+check it end to end. A release, once published, is not changed: a new pack is a new release.
 
 ## The Mac app
 
