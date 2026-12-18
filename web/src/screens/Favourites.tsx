@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { t } from "../i18n";
 import { Grid } from "./collection/Grid";
+import { CollectionHeading } from "./collection/Heading";
 
 /** The photos marked as favourites, dated first and then the undated, in a grid that can be selected in. */
 export function Favourites({ slug, writer }: { slug: string; writer: boolean }) {
@@ -10,7 +11,7 @@ export function Favourites({ slug, writer }: { slug: string; writer: boolean }) 
       slug={slug}
       filter={{ favorite: true }}
       scope={{ key: `favorites:${slug}`, slug, writer, all: { favorite: true }, favorites: true }}
-      title={<h1 className="m-0 px-4 pt-4 pb-1 text-2xl font-semibold">{t("collections.favourites")}</h1>}
+      heading={<CollectionHeading title={t("collections.favourites")} />}
       empty={t("collections.emptyFavourites")}
       link={link}
     />

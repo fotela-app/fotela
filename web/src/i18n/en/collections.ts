@@ -20,6 +20,7 @@ export const collections = {
   albumTitle: "Title",
   delete: "Delete",
   downloadAlbum: "Download album",
+  more: "More actions",
   deleteAsk: "Delete the album {title}? The photos stay in the library.",
   deleteAlbum: "Delete album",
   share: "Share",

@@ -113,6 +113,12 @@ async function notFoundShownDuring(run: () => Promise<void>): Promise<boolean> {
 
 const tiles = () => Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).map((el) => el.dataset["asset"]);
 
+/** Opens the album's menu and chooses `name` in it: Rename and Delete are there. */
+async function chooseFromMenu(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name }));
+}
+
 describe("the albums screens", () => {
   it("lists the albums with their titles, counts and the thumbnail address of the cover", async () => {
     start("/albums/family");
@@ -142,7 +148,7 @@ describe("the albums screens", () => {
 
   it("renames an album with the title as typed, trimmed", async () => {
     start("/albums/family/A1");
-    fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+    await chooseFromMenu("Rename");
     const dialog = await screen.findByRole("dialog", { hidden: true });
     const field = within(dialog).getByLabelText("Title") as HTMLInputElement;
     expect(field.value).toBe("Holiday");
@@ -154,7 +160,7 @@ describe("the albums screens", () => {
 
   it("asks before deleting and sends album.delete only after Delete is pressed, then shows the list", async () => {
     start("/albums/family/A1");
-    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await chooseFromMenu("Delete");
     const dialog = await screen.findByRole("dialog", { hidden: true });
     expect(within(dialog).getByText("Delete the album Holiday? The photos stay in the library.")).toBeTruthy();
     expect(ops).toEqual([]);
@@ -171,7 +177,7 @@ describe("the albums screens", () => {
   it("does not read the photos of an album again once it is deleted", async () => {
     start("/albums/family/A1");
     await waitFor(() => expect(tiles()).toEqual(["p1", "p2"]));
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await chooseFromMenu("Delete");
     const dialog = await screen.findByRole("dialog", { hidden: true });
     const before = reads.length;
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
@@ -194,7 +200,7 @@ describe("the albums screens", () => {
     start("/albums/family/A1");
     await waitFor(() => expect(tiles()).toEqual(["p1", "p2"]));
     refuse = true;
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await chooseFromMenu("Delete");
     const dialog = await screen.findByRole("dialog", { hidden: true });
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(ops).toEqual([{ op: "album.delete", args: { album_id: "A1" } }]));
@@ -205,7 +211,7 @@ describe("the albums screens", () => {
 
   it("does not delete when the question is cancelled", async () => {
     start("/albums/family/A1");
-    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await chooseFromMenu("Delete");
     const dialog = await screen.findByRole("dialog", { hidden: true });
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(ops).toEqual([]);
@@ -257,8 +263,9 @@ describe("the albums screens", () => {
     client = createQueryClient();
     start("/albums/family/A1");
     await waitFor(() => expect(tiles()).toEqual(["p1", "p2"]));
-    expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
     expect(screen.queryAllByRole("button", { name: /^Select / })).toEqual([]);
   });
 

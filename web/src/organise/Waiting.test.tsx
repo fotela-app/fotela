@@ -133,7 +133,9 @@ describe("the album's waiting box", () => {
       );
     };
     start();
-    expect(await screen.findByText(/64 items · 4 from guests waiting/)).toBeTruthy();
+    // Each fact its own element, after the count.
+    const count = await screen.findByText("64 items");
+    expect(count.nextElementSibling?.textContent).toBe("4 from guests waiting");
     cleanup();
     client = createQueryClient();
     level = "reader";
