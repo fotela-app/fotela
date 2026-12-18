@@ -25,3 +25,6 @@
 # working material until it is built.
 /site/
 /openspec/
+node_modules/
+.pnpm-store/
+/elyx_deps/
