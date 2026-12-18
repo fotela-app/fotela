@@ -5,7 +5,8 @@ import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 
 import { ApiError } from "../api/client";
 import { type SearchFilters, useFacesOn, useLibraries, usePersons, useSearch, useSearchState } from "../api/queries";
 import type { Item } from "../api/shapes";
-import { t } from "../i18n";
+import { formatMoment, t } from "../i18n";
+import { typeLabel } from "../screens/timeline/groups";
 import { Button, CloseIcon, IconButton, inputClass, SearchIcon } from "../ui";
 import { ErrorText } from "./ErrorText";
 import { useAdministrator } from "./SettingsFrame";
@@ -16,17 +17,34 @@ const PAUSE_MS = 500;
 
 /** A photo found: its thumbnail, opening it in the viewer of the library's photos. */
 function Found({ slug, item, onOpen }: { slug: string; item: Item; onOpen: () => void }) {
-  const src = `/t/${encodeURIComponent(item.id)}/256?v=${encodeURIComponent(item.version)}`;
-  const image = <img src={src} alt="" loading="lazy" className="size-full object-cover" />;
+  // Named and drawn as the timeline's tile: its kind and when it was taken, a thumbnail only when there is one.
+  const [failed, setFailed] = useState<string | null>(null);
+  const type = typeLabel(item) ?? t("timeline.video");
+  const when = (item.captured === undefined ? null : formatMoment(item.captured)) ?? item.name ?? "";
+  const label = when === "" ? type : t("timeline.tile", { type, when });
+  const inside =
+    item.thumb && failed !== item.version ? (
+      <img
+        src={`/t/${encodeURIComponent(item.id)}/256?v=${encodeURIComponent(item.version)}`}
+        alt=""
+        loading="lazy"
+        onError={() => setFailed(item.version)}
+        className="size-full object-cover"
+      />
+    ) : (
+      <span className="flex size-full flex-col items-center justify-center gap-1 p-1 text-center text-xs text-muted">
+        <b className="max-w-full break-words">{type}</b>
+        <span className="max-w-full break-words">{t("timeline.noPreview")}</span>
+      </span>
+    );
   const look = "block aspect-square overflow-hidden rounded bg-hover focus-visible:outline-2 focus-visible:outline-accent";
-  const label = item.name ?? item.id;
   return item.captured === undefined ? (
     <Link to="/no-date/$slug/$assetId" params={{ slug, assetId: item.id }} aria-label={label} className={look} onClick={onOpen}>
-      {image}
+      {inside}
     </Link>
   ) : (
     <Link to="/photos/$slug/$assetId" params={{ slug, assetId: item.id }} aria-label={label} className={look} onClick={onOpen}>
-      {image}
+      {inside}
     </Link>
   );
 }
@@ -195,7 +213,10 @@ export function SearchBox({ slug, onShown }: { slug: string; onShown?: (shown: b
   }, []);
 
   // On a phone the open field takes the toolbar's row: what else is there makes way.
-  useEffect(() => onShown?.(!wide && shown), [wide, shown, onShown]);
+  useEffect(() => {
+    onShown?.(!wide && shown);
+    return () => onShown?.(false);
+  }, [wide, shown, onShown]);
 
   const close = useCallback(() => {
     setOpen(false);
@@ -206,7 +227,7 @@ export function SearchBox({ slug, onShown }: { slug: string; onShown?: (shown: b
   useEffect(() => {
     if (!open && (wide || !shown)) return;
     const away = (event: PointerEvent) => {
-      if (box.current !== null && !box.current.contains(event.target as Node)) setOpen(false);
+      if (box.current !== null && !box.current.contains(event.target as Node)) close();
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && box.current !== null && box.current.contains(event.target as Node)) {
@@ -278,7 +299,10 @@ export function SearchBox({ slug, onShown }: { slug: string; onShown?: (shown: b
         <div
           id={panelId}
           data-search-panel
-          className="absolute top-full right-0 z-30 mt-2 flex max-h-[70vh] w-[min(36rem,calc(100vw-1rem))] flex-col gap-2 overflow-y-auto rounded-lg border border-edge bg-surface p-3 shadow-lg"
+          // Wide, under the field and as wide as it needs; on a phone, as wide as the field across the row, never past the screen.
+          className={`absolute top-full z-30 mt-2 flex max-h-[70vh] flex-col gap-2 overflow-y-auto rounded-lg border border-edge bg-surface p-3 shadow-lg ${
+            wide ? "right-0 w-[min(36rem,calc(100vw-1rem))]" : "inset-x-0"
+          }`}
         >
           <Filters slug={slug} filters={filters} onChange={setFilters} />
           <Results slug={slug} words={words} filters={filters} onOpen={close} />

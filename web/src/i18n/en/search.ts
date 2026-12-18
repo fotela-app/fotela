@@ -10,8 +10,8 @@ export const search = {
   results: { one: "1 photo", other: "{count} photos" },
   none: "No photos match.",
   waiting: {
-    one: "1 photo cannot be found yet: search has not looked at it.",
-    other: "{count} photos cannot be found yet: search has not looked at them.",
+    one: "1 photo is not searched: search has not looked at it yet, or could not read it.",
+    other: "{count} photos are not searched: search has not looked at them yet, or could not read them.",
   },
   showMore: "Show more",
   off: "Search cannot be used now.",

@@ -64,19 +64,22 @@ describe("the search box", () => {
     expect(mismatch(searchPage, { items: [photo("a", "2024-05-01T10:00:00")], more: true, next: "3f800000.a", searched: 12, waiting: 2 })).toBeNull();
   });
 
-  it("finds photos by their description, nearest first, each opening in the viewer, and says how many cannot be found yet", async () => {
+  it("finds photos by their description, nearest first, each opening in the viewer, and says how many are not searched", async () => {
     const { searches, router } = open((url) =>
-      url.pathname.endsWith("/search") ? { body: { items: [photo("p1", "2024-05-01T10:00:00"), photo("p2")], more: false, searched: 10, waiting: 2 } } : undefined,
+      url.pathname.endsWith("/search") ? { body: { items: [photo("p1", "2024-05-01T10:00:00"), { ...photo("p2"), thumb: false }], more: false, searched: 10, waiting: 2 } } : undefined,
     );
     await search("海边日落");
     expect(await screen.findByText("2 photos")).toBeTruthy();
-    expect(screen.getByText("2 photos cannot be found yet: search has not looked at them.")).toBeTruthy();
+    expect(screen.getByText("2 photos are not searched: search has not looked at them yet, or could not read them.")).toBeTruthy();
     const [asked] = searches();
     expect(asked?.searchParams.get("q")).toBe("海边日落");
     expect(asked?.searchParams.get("size")).toBe("50");
     const links = within(screen.getByRole("list")).getAllByRole("link");
     expect(links.map((link) => link.getAttribute("href"))).toEqual(["/photos/family/p1", "/no-date/family/p2"]);
     expect((links[0]!.querySelector("img") as HTMLImageElement).getAttribute("src")).toBe("/t/p1/256?v=v1");
+    // Named as the timeline names its tiles; one with no thumbnail asks for none.
+    expect(links[0]!.getAttribute("aria-label")).toBe("JPEG, 1 May 2024 at 10:00");
+    expect(links[1]!.querySelector("img")).toBeNull();
     fireEvent.click(links[0]!);
     await waitFor(() => expect(router.state.location.pathname).toBe("/photos/family/p1"));
   });
