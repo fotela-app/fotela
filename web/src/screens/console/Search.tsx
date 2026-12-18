@@ -1,0 +1,367 @@
+// Settings → Search: the model, its switch or upgrade, how fast photos are looked at, and where search runs.
+import { type FormEvent, useRef, useState } from "react";
+import { useChooseSearchModel, usePlaceSearchHelper, useRemoveSearchPack, useSearchModel, useSetSearchSpeed } from "../../api/queries";
+import type { SearchModel, SearchPack } from "../../api/shapes";
+import { formatBytes, formatMemory, formatNumber, formatPercent, t } from "../../i18n";
+import { ErrorText } from "../../shell/ErrorText";
+import { useAdministrator } from "../../shell/SettingsFrame";
+import { Button, Dialog, Field, inputClass } from "../../ui";
+import { ConsolePage, NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
+
+/** The policy that goes with the Gemma models, linked from their licence (opened by the person, never fetched). */
+const GEMMA_POLICY = "https://ai.google.dev/gemma/prohibited_use_policy";
+
+/** How far a switch has come, in percent: nothing known yet is 0. */
+function share(progress: { done: number; total: number } | undefined): string {
+  if (progress === undefined || progress.total === 0) return formatPercent(0);
+  return formatPercent(Math.floor((100 * Math.min(progress.done, progress.total)) / progress.total));
+}
+
+const packName = (id: string, model: SearchModel) => model.packs.find((pack) => pack.id === id)?.name ?? id;
+
+/** Whether search can be used, a switch or an upgrade under way, and a helper there that is out of date. */
+function Standing({ model }: { model: SearchModel }) {
+  const change = model.switch;
+  const serving = model.serving ?? model.model;
+  return (
+    <section className="flex min-w-0 flex-col gap-2">
+      <h2 className="text-lg font-semibold">{t("search.standing")}</h2>
+      {model.ready ? (
+        <p>{t("search.ready")}</p>
+      ) : model.reason === undefined ? (
+        <p>{t("search.checking")}</p>
+      ) : (
+        <p>
+          {t("search.notReady")} <Said>{model.reason}</Said>
+        </p>
+      )}
+      {change === undefined ? null : change.held !== undefined ? (
+        <p>
+          <span translate="no">{t("search.switchHeld", { model: packName(change.model, model) })}</span> <Said>{change.held}</Said>
+        </p>
+      ) : (
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <p className="font-semibold">
+            {change.why === "upgrade"
+              ? t("search.updating", { percent: share(change.progress) })
+              : t("search.switching", {
+                  model: packName(change.model, model),
+                  percent: share(change.progress),
+                })}
+          </p>
+          {change.progress !== undefined && change.progress.total > 0 ? (
+            <>
+              <progress
+                aria-label={
+                  change.why === "upgrade"
+                    ? t("search.updating", { percent: share(change.progress) })
+                    : t("search.switching", {
+                        model: packName(change.model, model),
+                        percent: share(change.progress),
+                      })
+                }
+                className="w-full accent-accent"
+                value={Math.min(change.progress.done, change.progress.total)}
+                max={change.progress.total}
+              />
+              <p className="text-sm text-muted" data-format>
+                {t("search.progressOf", {
+                  done: formatNumber(change.progress.done),
+                  total: formatNumber(change.progress.total),
+                })}
+              </p>
+            </>
+          ) : null}
+          <p className="text-sm text-muted">
+            {change.why === "upgrade"
+              ? t("search.updatingNote")
+              : t("search.switchingNote", {
+                  serving: packName(serving, model),
+                  model: packName(change.model, model),
+                })}
+          </p>
+        </div>
+      )}
+      {model.helper.outdated === true && model.helper.version !== undefined ? (
+        <p className="text-danger">{t("search.outdated", { version: model.helper.version })}</p>
+      ) : null}
+    </section>
+  );
+}
+
+/** One model: what it is, what it needs, whether it is installed, and what may be done with it. */
+function Pack({ pack, model, onUse, onDelete }: { pack: SearchPack; model: SearchModel; onUse: () => void; onDelete: () => void }) {
+  const inUse = pack.id === (model.serving ?? model.model);
+  const chosen = pack.id === model.model;
+  const memory = model.helper.memory;
+  const short = pack.memory !== undefined && memory !== undefined && memory < pack.memory.minimum;
+  const remote = model.helper.where === "remote" ? model.helper.address : undefined;
+  return (
+    <li className="flex min-w-0 flex-col gap-1.5 border-b border-line py-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <span translate="no" className="font-semibold">
+          {pack.name}
+        </span>
+        <span className="text-sm text-muted">
+          {inUse ? t("search.inUse") : chosen ? t("search.chosen") : pack.installed ? t("search.installed") : t("search.notInstalled")}
+        </span>
+      </div>
+      <p className="text-sm">
+        {t("search.licence")} <Said>{pack.licence}</Said>
+      </p>
+      {pack.family === "eg2" ? (
+        <p className="text-sm">
+          {t("search.policyNote")}{" "}
+          <a href={GEMMA_POLICY} target="_blank" rel="noopener noreferrer" className="text-accent underline">
+            {t("search.policy")}
+          </a>
+        </p>
+      ) : null}
+      <p className="text-sm text-muted" data-format>
+        {t("search.size", { size: formatBytes(pack.size) })}
+      </p>
+      {pack.memory !== undefined ? (
+        <p className="text-sm text-muted" data-format>
+          {t("search.memoryNeeds", {
+            minimum: formatMemory(pack.memory.minimum),
+            recommended: formatMemory(pack.memory.recommended),
+          })}
+        </p>
+      ) : null}
+      {short && memory !== undefined ? (
+        <p className="text-sm text-danger" data-format>
+          {t("search.memoryHas", { memory: formatMemory(memory) })} {t("search.memoryShort")}
+        </p>
+      ) : null}
+      {pack.installed ? null : (
+        <p className="text-sm text-muted">{remote !== undefined ? t("search.installHowRemote", { address: remote }) : t("search.installHow")}</p>
+      )}
+      {(pack.installed && !chosen) || pack.removable ? (
+        <div className="flex flex-wrap gap-2">
+          {pack.installed && !chosen ? (
+            <Button aria-label={t("search.useNamed", { model: pack.name })} onClick={onUse}>
+              {t("search.use")}
+            </Button>
+          ) : null}
+          {pack.removable ? (
+            <Button variant="bad" aria-label={t("search.deleteNamed", { model: pack.name })} onClick={onDelete}>
+              {t("search.delete")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/** The models the helper knows, the one in use first; choosing another and deleting one are confirmed. */
+function Models({ model }: { model: SearchModel }) {
+  const choose = useChooseSearchModel();
+  const remove = useRemoveSearchPack();
+  const [asking, setAsking] = useState<{
+    what: "use" | "delete";
+    pack: SearchPack;
+  } | null>(null);
+  const memory = model.helper.memory;
+  return (
+    <section className="flex min-w-0 flex-col gap-2">
+      <div className="flex flex-col gap-1">
+        <h2 className="text-lg font-semibold">{t("search.models")}</h2>
+        <p className="text-muted">{t("search.modelsLead")}</p>
+        {memory !== undefined ? (
+          <p className="text-sm text-muted" data-format>
+            {t("search.memoryHas", { memory: formatMemory(memory) })}
+          </p>
+        ) : null}
+      </div>
+      <ul className="flex flex-col">
+        {model.packs.map((pack) => (
+          <Pack key={pack.id} pack={pack} model={model} onUse={() => setAsking({ what: "use", pack })} onDelete={() => setAsking({ what: "delete", pack })} />
+        ))}
+      </ul>
+      <ErrorText error={choose.error ?? remove.error} />
+      {asking !== null ? (
+        <Dialog title={asking.what === "use" ? t("search.useTitle") : t("search.deleteTitle")} onClose={() => setAsking(null)}>
+          <div className="mt-4 flex flex-col gap-4">
+            <p className="m-0">
+              {asking.what === "use"
+                ? t("search.useAsk", {
+                    model: asking.pack.name,
+                    current: packName(model.serving ?? model.model, model),
+                  })
+                : t("search.deleteAsk", { model: asking.pack.name })}
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button onClick={() => setAsking(null)}>{t("common.cancel")}</Button>
+              <Button
+                variant={asking.what === "use" ? "go" : "bad"}
+                disabled={choose.isPending || remove.isPending}
+                onClick={() => {
+                  if (asking.what === "use") choose.mutate({ model: asking.pack.id });
+                  else remove.mutate({ model: asking.pack.id });
+                  setAsking(null);
+                }}
+              >
+                {asking.what === "use" ? t("search.useConfirm") : t("search.deleteConfirm")}
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      ) : null}
+    </section>
+  );
+}
+
+/** A speed's name and what it does; a speed this page does not know is called what the server calls it. */
+function speedSaid(speed: string): [string, string] {
+  if (speed === "paused") return [t("search.speedPaused"), t("search.speedPausedNote")];
+  if (speed === "low") return [t("search.speedLow"), t("search.speedLowNote")];
+  if (speed === "normal") return [t("search.speedNormal"), t("search.speedNormalNote")];
+  if (speed === "full") return [t("search.speedFull"), t("search.speedFullNote")];
+  return [speed, ""];
+}
+
+function Speed({ model }: { model: SearchModel }) {
+  const set = useSetSearchSpeed();
+  const shown = set.isPending ? (set.variables?.speed ?? model.speed) : model.speed;
+  return (
+    <section className="flex min-w-0 flex-col gap-2">
+      <h2 className="text-lg font-semibold">{t("search.speed")}</h2>
+      <p className="text-muted">{t("search.speedLead")}</p>
+      {/* A list, as the console's other choices: every choice reached by Tab, and large enough on a phone. */}
+      <Field label={t("search.speedChoose")} hint={speedSaid(shown)[1]}>
+        {(props) => (
+          <select {...props} className={inputClass} value={shown} disabled={set.isPending} onChange={(event) => set.mutate({ speed: event.target.value })}>
+            {model.speeds.map((speed) => (
+              <option key={speed} value={speed}>
+                {speedSaid(speed)[0]}
+              </option>
+            ))}
+          </select>
+        )}
+      </Field>
+      <ErrorText error={set.error} />
+    </section>
+  );
+}
+
+/** Where the helper runs: here, or on another computer paired by its address and code; the password asked again. */
+function Where({ model }: { model: SearchModel }) {
+  const place = usePlaceSearchHelper();
+  const loginOff = useLoginOff();
+  const remote = model.helper.where === "remote";
+  const [where, setWhere] = useState<"this" | "remote">(remote ? "remote" : "this");
+  const [address, setAddress] = useState(model.helper.address ?? "");
+  const [code, setCode] = useState("");
+  const [own, setOwn] = useState("");
+  const [problems, setProblems] = useState<{
+    address?: string;
+    code?: string;
+    own?: string;
+  }>({});
+  const [saved, setSaved] = useState(false);
+  const ownField = useRef<HTMLInputElement>(null);
+  // Nothing to send: this computer already, or another one already paired with no new code.
+  const unchanged = where === "this" ? !remote : remote && code === "" && address === (model.helper.address ?? "");
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const found = {
+      ...(where === "remote" && address.trim() === "" ? { address: t("search.addressEmpty") } : {}),
+      ...(where === "remote" && code.trim() === "" ? { code: t("search.codeEmpty") } : {}),
+      ...(own === "" ? { own: t("jobs.yourPasswordEmpty") } : {}),
+    };
+    setProblems(found);
+    setSaved(false);
+    if (Object.keys(found).length > 0) return;
+    const body = where === "this" ? { password: own, where: "this" as const } : { password: own, address: address.trim(), code: code.trim() };
+    place.mutate(body, {
+      onSuccess: () => {
+        setOwn("");
+        setCode("");
+        setSaved(true);
+      },
+      onError: (error) => {
+        if (!wrongPassword(error)) return;
+        setOwn("");
+        ownField.current?.focus();
+      },
+    });
+  };
+  return (
+    <section className="flex min-w-0 flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <h2 className="text-lg font-semibold">{t("search.where")}</h2>
+        <p className="text-muted">{t("search.whereLead")}</p>
+        {remote && model.helper.address !== undefined ? <p>{t("search.pairedWith", { address: model.helper.address })}</p> : null}
+      </div>
+      {loginOff ? (
+        <NeedsLogin />
+      ) : (
+        <form onSubmit={submit} noValidate className="flex min-w-0 flex-col gap-4">
+          <Field label={t("search.whereChoose")}>
+            {(props) => (
+              <select {...props} className={inputClass} value={where} onChange={(event) => setWhere(event.target.value === "remote" ? "remote" : "this")}>
+                <option value="this">{t("search.thisComputer")}</option>
+                <option value="remote">{t("search.anotherComputer")}</option>
+              </select>
+            )}
+          </Field>
+          {where === "remote" ? (
+            <>
+              <Field label={t("search.address")} hint={t("search.addressHint")} error={problems.address ?? null}>
+                {(props) => (
+                  <input
+                    {...props}
+                    className={inputClass}
+                    value={address}
+                    onChange={(event) => setAddress(event.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                )}
+              </Field>
+              <Field label={t("search.code")} hint={t("search.codeHint")} error={problems.code ?? null}>
+                {(props) => (
+                  <input
+                    {...props}
+                    className={inputClass}
+                    value={code}
+                    onChange={(event) => setCode(event.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                )}
+              </Field>
+            </>
+          ) : null}
+          {unchanged ? null : <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problems.own ?? null} />}
+          <ErrorText error={place.error} />
+          {saved && !place.isPending ? <output className="block">{t("search.whereSaved")}</output> : null}
+          {unchanged ? null : (
+            <div>
+              <Button type="submit" variant="go" disabled={place.isPending}>
+                {where === "this" ? t("search.useThisComputer") : t("search.pair")}
+              </Button>
+            </div>
+          )}
+        </form>
+      )}
+    </section>
+  );
+}
+
+export function Search() {
+  const model = useSearchModel({ enabled: useAdministrator() });
+  return (
+    <ConsolePage title={t("search.title")} lead={t("search.lead")} query={model}>
+      {(data) => (
+        <>
+          <Standing model={data} />
+          <Models model={data} />
+          <Speed model={data} />
+          <Where model={data} />
+        </>
+      )}
+    </ConsolePage>
+  );
+}

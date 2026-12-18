@@ -1,0 +1,182 @@
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mismatch, searchModel } from "../../api/shapes";
+import { fill, openAt, refusal } from "./world.test-helper";
+
+vi.mock("../Login", () => ({ Login: () => <main>login form</main> }));
+vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const PATH = "/settings/search?library=family";
+const GB = 1024 ** 3;
+
+const eg2 = {
+  id: "eg2",
+  name: "EmbeddingGemma 2",
+  family: "eg2",
+  dim: 512,
+  licence: "Apache-2.0, with the Gemma Prohibited Use Policy",
+  size: 1_200_000_000,
+  installed: true,
+  removable: false,
+  memory: { minimum: 4 * GB, recommended: 8 * GB },
+};
+const other = { id: "b", name: "Other model", family: "b", dim: 768, licence: "MIT", size: 800_000_000, installed: true, removable: true };
+
+/** What the server answers when search is ready on this computer with EmbeddingGemma 2. */
+const model = (more: Record<string, unknown> = {}) => ({
+  ready: true,
+  model: "eg2",
+  speed: "low",
+  identity: "eg2-1",
+  serving: "eg2",
+  packs: [eg2, other],
+  speeds: ["paused", "low", "normal", "full"],
+  helper: { where: "this", version: "0.0.1", outdated: false, memory: 16 * GB },
+  ...more,
+});
+
+const routes = (answer: () => unknown = () => model()) => ({ "GET /api/admin/search/model": () => ({ body: answer() }) });
+const pack = (name: string) => within(screen.getByRole("main")).getByText(name, { selector: "span" }).closest("li")!;
+
+describe("the search section", () => {
+  it("is held to the shape the server answers", () => {
+    expect(mismatch(searchModel, model())).toBeNull();
+    expect(mismatch(searchModel, model({ switch: { model: "eg2", identity: "eg2-2", why: "upgrade", progress: { done: 40, total: 100, passed_over: 0 } } }))).toBeNull();
+  });
+
+  it("says search is ready, and of each model its licence, the policy, its size and the memory it needs", async () => {
+    openAt(PATH, routes());
+    expect(await screen.findByText("Search is ready.")).toBeTruthy();
+    const card = pack("EmbeddingGemma 2");
+    expect(within(card).getByText("In use")).toBeTruthy();
+    expect(within(card).getByText("Apache-2.0, with the Gemma Prohibited Use Policy")).toBeTruthy();
+    const policy = within(card).getByRole("link", { name: "Gemma Prohibited Use Policy" }) as HTMLAnchorElement;
+    expect(policy.href).toBe("https://ai.google.dev/gemma/prohibited_use_policy");
+    expect(within(card).getByText("Memory: at least 4 GB, 8 GB recommended.")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "Delete EmbeddingGemma 2" })).toBeNull();
+    expect(within(pack("Other model")).queryByRole("link")).toBeNull();
+    expect(screen.getByText("The computer search runs on has 16 GB.")).toBeTruthy();
+  });
+
+  it("shows an upgrade as search being updated, with its progress", async () => {
+    openAt(PATH, routes(() => model({ switch: { model: "eg2", identity: "eg2-2", why: "upgrade", progress: { done: 40, total: 100, passed_over: 0 } } })));
+    expect(await screen.findByText("Search is being updated: 40%")).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "Search is being updated: 40%" })).toBeTruthy();
+    expect(screen.getByText("Searches are answered as before until every photo has been looked at again.")).toBeTruthy();
+  });
+
+  it("shows a switch to another model with the one answering meanwhile, or why it waits", async () => {
+    openAt(PATH, routes(() => model({ model: "b", switch: { model: "b", identity: "b-1", why: "chosen", progress: { done: 1, total: 4, passed_over: 0 } } })));
+    expect(await screen.findByText("Switching to Other model: 25%")).toBeTruthy();
+    expect(screen.getByText("Searches are answered with EmbeddingGemma 2 until every photo has been looked at with Other model.")).toBeTruthy();
+    cleanup();
+    openAt(PATH, routes(() => model({ model: "b", switch: { model: "b", why: "chosen", held: "The search model failed its check." } })));
+    expect(await screen.findByText("The search model failed its check.")).toBeTruthy();
+  });
+
+  it("says why search cannot be used, in the server's words", async () => {
+    openAt(PATH, routes(() => model({ ready: false, reason: "The search helper on another computer cannot be reached." })));
+    expect(await screen.findByText("The search helper on another computer cannot be reached.")).toBeTruthy();
+  });
+
+  it("switches to another model once asked whether to", async () => {
+    const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/model": { body: model({ model: "b" }) } });
+    await screen.findByText("Search is ready.");
+    fireEvent.click(within(pack("Other model")).getByRole("button", { name: "Use Other model" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Switch to Other model\? Search goes on with EmbeddingGemma 2/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Switch" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/model", method: "POST", body: { model: "b" } }]));
+  });
+
+  it("deletes a model not in use only once asked, saying how it is had again", async () => {
+    const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/packs/remove": { body: model({ packs: [eg2, { ...other, installed: false, removable: false }] }) } });
+    await screen.findByText("Search is ready.");
+    fireEvent.click(within(pack("Other model")).getByRole("button", { name: "Delete Other model" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/To use it again, install it again/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(sent).toEqual([]);
+    fireEvent.click(within(pack("Other model")).getByRole("button", { name: "Delete Other model" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/packs/remove", method: "POST", body: { model: "b" } }]));
+    expect(await within(pack("Other model")).findByText("Not installed")).toBeTruthy();
+    expect(within(pack("Other model")).getByText(/fotela search install/)).toBeTruthy();
+  });
+
+  it("sets the speed", async () => {
+    const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/indexing": { body: model({ speed: "full" }) } });
+    const speed = (await screen.findByRole("combobox", { name: "Speed of looking at photos" })) as HTMLSelectElement;
+    expect(speed.value).toBe("low");
+    expect(screen.getByText(/Two cores, half of the time/)).toBeTruthy();
+    fireEvent.change(speed, { target: { value: "full" } });
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/indexing", method: "POST", body: { speed: "full" } }]));
+    await waitFor(() => expect((screen.getByRole("combobox", { name: "Speed of looking at photos" }) as HTMLSelectElement).value).toBe("full"));
+    expect(screen.getByText(/Every core, at normal priority/)).toBeTruthy();
+  });
+
+  it("warns when the computer search runs on has less memory than the model needs", async () => {
+    openAt(PATH, routes(() => model({ helper: { where: "this", version: "0.0.1", outdated: false, memory: 2 * GB } })));
+    expect(await within(await waitFor(() => pack("EmbeddingGemma 2"))).findByText(/That is less than this model needs/)).toBeTruthy();
+  });
+
+  it("pairs another computer with its address, its code and the password, and says a helper there is out of date", async () => {
+    let now = model();
+    const { sent } = openAt(PATH, {
+      ...routes(() => now),
+      "POST /api/admin/search/helper": (body) => {
+        if ((body as { password: string }).password !== "right") return refusal(403, "The password is wrong.");
+        now = model({ helper: { where: "remote", address: "nas.local:8471", version: "0.0.0", outdated: true, memory: 32 * GB } });
+        return { body: now };
+      },
+    });
+    await screen.findByText("Search is ready.");
+    const main = screen.getByRole("main");
+    fireEvent.change(within(main).getByRole("combobox", { name: "Search runs on" }), { target: { value: "remote" } });
+    fireEvent.click(within(main).getByRole("button", { name: "Pair" }));
+    expect(await within(main).findByText("Type the address.")).toBeTruthy();
+    expect(within(main).getByText("Type the pairing code.")).toBeTruthy();
+    expect(sent).toEqual([]);
+    fill(main, "Address", "nas.local:8471");
+    fill(main, "Pairing code", "fs1.token.print");
+    fill(main, "Your password", "wrong");
+    fireEvent.click(within(main).getByRole("button", { name: "Pair" }));
+    await waitFor(() => expect((within(main).getByLabelText("Your password") as HTMLInputElement).value).toBe(""));
+    fill(main, "Your password", "right");
+    fireEvent.click(within(main).getByRole("button", { name: "Pair" }));
+    await waitFor(() => expect(sent.at(-1)).toEqual({ url: "/api/admin/search/helper", method: "POST", body: { password: "right", address: "nas.local:8471", code: "fs1.token.print" } }));
+    expect(await within(main).findByText("Search runs on nas.local:8471.")).toBeTruthy();
+    expect(within(main).getByText(/fotela-search there is version 0\.0\.0, not this fotela's: upgrade it/)).toBeTruthy();
+  });
+
+  it("goes back to this computer with the password", async () => {
+    const { sent } = openAt(PATH, {
+      ...routes(() => model({ helper: { where: "remote", address: "nas.local:8471", version: "0.0.1", outdated: false } })),
+      "POST /api/admin/search/helper": { body: model() },
+    });
+    await screen.findByText("Search runs on nas.local:8471.");
+    const main = screen.getByRole("main");
+    fireEvent.change(within(main).getByRole("combobox", { name: "Search runs on" }), { target: { value: "this" } });
+    fill(main, "Your password", "right");
+    fireEvent.click(within(main).getByRole("button", { name: "Use this computer" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/helper", method: "POST", body: { password: "right", where: "this" } }]));
+  });
+
+  it("asks no password and offers no pairing under --no-login", async () => {
+    openAt(PATH, routes(), { noLogin: true });
+    await screen.findByText("Search is ready.");
+    expect(screen.queryByRole("button", { name: "Pair" })).toBeNull();
+    expect(screen.getByText(/password/i)).toBeTruthy();
+  });
+
+  it("is not shown to a member", async () => {
+    const { reads } = openAt(PATH, routes(), { account: { account_id: "A2", login: "rita", name: "Rita", role: "member" } });
+    await waitFor(() => expect(screen.queryByText("Search is ready.")).toBeNull());
+    expect(reads["/api/admin/search/model"]).toBeUndefined();
+  });
+});

@@ -9,6 +9,7 @@ import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
 import { maintenance as maintenanceWords } from "../../src/i18n/en/maintenance.ts";
 import { organise as organiseWords } from "../../src/i18n/en/organise.ts";
+import { search as searchWords } from "../../src/i18n/en/search.ts";
 import { server as serverWords } from "../../src/i18n/en/server.ts";
 import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
@@ -216,6 +217,19 @@ const screens: Screen[] = [
     undo: (page) => page.keyboard.press("Escape"),
   },
   { name: "photos with no date", needs: "session", open: (page, world) => at(page, world, "/no-date/family", TILE) },
+  {
+    // The panel under the search field: what was found, or why search cannot be used (the walk's server has no model).
+    name: "the timeline, the search panel open",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/photos/family", TILE);
+      await page.keyboard.press("/");
+      await page.locator("search input").fill("a dog on a beach");
+      await page.keyboard.press("Enter");
+      await page.locator("[data-search-panel] details + *").first().waitFor();
+    },
+    undo: (page) => page.keyboard.press("Escape"),
+  },
   { name: "the trash, with two photos in it", needs: "session", open: (page, world) => at(page, world, "/trash/family", TILE) },
   {
     name: "the trash, a photo's dialog",
@@ -324,6 +338,14 @@ const screens: Screen[] = [
       await at(page, world, "/settings/watched-folders", "main h1");
       await page.getByRole("button", { name: named(watchedWords.add) }).click();
       await page.locator(DIALOG).waitFor();
+    },
+  },
+  {
+    name: "settings: search",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/search", "main h1");
+      await page.getByRole("heading", { name: named(searchWords.models) }).waitFor();
     },
   },
   {

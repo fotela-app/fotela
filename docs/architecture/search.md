@@ -175,7 +175,7 @@ begins from the one with the most (the chosen pack's first among equals): `servi
 | --- | --- | --- |
 | `GET /api/v1/libraries/{slug}/search?q=…` | reader | a page of photos, the nearest first ([app contract](../reference/app-contract.md)) |
 | `GET /api/v1/libraries/{slug}/search/state` | reader | whether search can be used, the speed, the library's progress |
-| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library and `why` (`chosen` or `upgrade`), the speeds, `helper` (where it runs, its `version`, `outdated`) |
+| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library and `why` (`chosen` or `upgrade`), the speeds, `helper` (where it runs, its `version`, `outdated`, its computer's `memory` in bytes when it said), each pack's `memory` (`minimum`, `recommended`, bytes) when its family has figures |
 | `POST /api/admin/search/indexing` `{"speed"}` | administrator | the same, after the speed is saved |
 | `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; 400 for a pack the helper does not know or has not installed |
 | `POST /api/admin/search/packs/remove` `{"model"}` | administrator | the same, after the pack is deleted; 409 for a pack in use, 400 for one not installed |
@@ -212,5 +212,6 @@ cursor of the last score's exact bits and asset id.
   with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
   they print NOT TESTED.
 
-Still to come (OpenSpec `semantic-search`): the download (here and on a remote helper), and the
-page.
+The page: the search field and its panel, and Settings → Search ([web page](web-page.md), §32.9b).
+
+Still to come (OpenSpec `semantic-search`): the download (here and on a remote helper).

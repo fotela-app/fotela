@@ -589,3 +589,54 @@ export type SignInStart = Infer<typeof signInStart>;
 /** `POST /api/v1/sign-in/wait`: 200 with `account` once the phone approved, 202 with `state` "waiting" while nothing happened. */
 export const signInWaited = object({ "account?": account, "state?": str });
 export type SignInWaited = Infer<typeof signInWaited>;
+
+// ---- search ---------------------------------------------------------------------
+
+/** A library's photos with a vector: `passed_over` those no picture could be made of. */
+const searchProgress = object({ done: num, total: num, passed_over: num, "running?": bool, "seconds_left?": num });
+
+/** A switch to another model, or its upgrade (`why` "upgrade"): its progress, or why it waits. */
+const searchSwitch = object({ model: str, "identity?": str, why: str, "held?": str, "progress?": searchProgress });
+
+/** `GET /api/v1/libraries/{slug}/search/state`: whether search can be used, and how far the library's photos are. */
+export const searchState = object({
+  ready: bool,
+  "reason?": str,
+  model: str,
+  speed: str,
+  progress: searchProgress,
+  "switch?": searchSwitch,
+});
+export type SearchState = Infer<typeof searchState>;
+
+/** `GET /api/v1/libraries/{slug}/search`: the nearest photos first; `searched` those ranked, `waiting` those with no vector yet. */
+export const searchPage = object({ items: list(item), more: bool, "next?": str, searched: num, waiting: num });
+export type SearchPage = Infer<typeof searchPage>;
+
+const searchPack = object({
+  id: str,
+  name: str,
+  family: str,
+  dim: num,
+  licence: str,
+  size: num,
+  installed: bool,
+  removable: bool,
+  "memory?": object({ minimum: num, recommended: num }),
+});
+export type SearchPack = Infer<typeof searchPack>;
+
+/** `GET /api/admin/search/model`: the models, the one chosen and the one serving, a switch, the speeds, and where the helper runs. */
+export const searchModel = object({
+  ready: bool,
+  "reason?": str,
+  model: str,
+  speed: str,
+  "identity?": str,
+  "serving?": str,
+  "switch?": searchSwitch,
+  packs: list(searchPack),
+  speeds: list(str),
+  helper: object({ where: str, "address?": str, "version?": str, "outdated?": bool, "memory?": num }),
+});
+export type SearchModel = Infer<typeof searchModel>;

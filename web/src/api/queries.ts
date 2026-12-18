@@ -63,6 +63,9 @@ import {
   signInStart,
   signInWaited,
   zoneNames,
+  searchModel,
+  searchPage,
+  searchState,
   type CollectAnswer,
 } from "./shapes.ts";
 import type { SignInStart, SignInWaited, Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
@@ -1281,3 +1284,80 @@ export function useLeaveOut(slug: string, albumId: string) {
 export function collectAddress(answer: { token: string; share_origin?: string }): string {
   return `${answer.share_origin ?? window.location.origin}/c#${answer.token}`;
 }
+
+// ---- search -------------------------------------------------------------------
+
+/** What a search keeps to besides its words: days `YYYY-MM-DD` in the photo's own time, a person, favourites. */
+export type SearchFilters = { from?: string; to?: string; person?: string; favorite?: boolean };
+
+/** How many photos a page of results holds. */
+export const SEARCH_PAGE = 50;
+
+/** Whether search can be used in a library and how far its photos are; read again while photos are given their vectors or a switch goes. */
+export function useSearchState(slug: string, { enabled = true, poll = false }: Options & { poll?: boolean } = {}) {
+  return useQuery({
+    queryKey: ["search", slug, "state"],
+    enabled,
+    queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/search/state`, searchState),
+    refetchInterval: (query) => {
+      const state = query.state.data;
+      return poll && (state?.progress.running === true || state?.switch !== undefined) ? 5000 : false;
+    },
+  });
+}
+
+/** The photos nearest to `words`, page by page; nothing is asked for empty words. */
+export function useSearch(slug: string, words: string, filters: SearchFilters, { enabled = true }: Options = {}) {
+  const q = words.trim();
+  return useInfiniteQuery({
+    queryKey: ["search", slug, "results", q, filters],
+    enabled: enabled && q !== "",
+    initialPageParam: undefined as string | undefined,
+    // A search is asked again only when its words or filters change.
+    staleTime: Infinity,
+    retry: false,
+    queryFn: ({ pageParam }) => {
+      const query = new URLSearchParams({ q, size: String(SEARCH_PAGE) });
+      if (filters.from !== undefined) query.set("from", filters.from);
+      if (filters.to !== undefined) query.set("to", filters.to);
+      if (filters.person !== undefined) query.set("person", filters.person);
+      if (filters.favorite === true) query.set("favorite", "1");
+      if (pageParam !== undefined) query.set("after", pageParam);
+      return getJson(`/api/v1/libraries/${enc(slug)}/search?${query.toString()}`, searchPage);
+    },
+    getNextPageParam: (page) => (page.more ? page.next : undefined),
+  });
+}
+
+/** The administrator's view of search: the models, the one chosen, a switch, the speed, where the helper runs. */
+export function useSearchModel({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["admin", "search"],
+    enabled,
+    queryFn: () => getJson("/api/admin/search/model", searchModel),
+    // A switch's progress and a check that has not ended yet are read again.
+    refetchInterval: (query) => {
+      const model = query.state.data;
+      return model !== undefined && (model.switch !== undefined || (!model.ready && model.reason === undefined)) ? 3000 : false;
+    },
+  });
+}
+
+/** The search changes of the console; each answers the administrator's view again. */
+function useSearchChange<B>(path: string) {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: B) => sendJson("POST", path, body, searchModel),
+    onSuccess: (answer) => {
+      if (answer !== null) client.setQueryData(["admin", "search"], answer);
+      return client.invalidateQueries({ queryKey: ["search"] });
+    },
+  });
+}
+
+export const useSetSearchSpeed = () => useSearchChange<{ speed: string }>("/api/admin/search/indexing");
+export const useChooseSearchModel = () => useSearchChange<{ model: string }>("/api/admin/search/model");
+export const useRemoveSearchPack = () => useSearchChange<{ model: string }>("/api/admin/search/packs/remove");
+export type HelperPlace = { password: string; where: "this" } | { password: string; address: string; code: string };
+export const usePlaceSearchHelper = () => useSearchChange<HelperPlace>("/api/admin/search/helper");

@@ -31,6 +31,7 @@ export {
   FamilyIcon,
   PhotosIcon,
   PlayIcon,
+  SearchIcon,
   SharedIcon,
   StarIcon,
   TagIcon,

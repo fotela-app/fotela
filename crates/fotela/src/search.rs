@@ -69,6 +69,11 @@ const QUIET: Duration = Duration::from_secs(60);
 /// during a switch (the user, 2026-12-17: below 8 GB). A computer sold with 8 GB shows a little
 /// less; one that does not say counts as below.
 const SMALL_MEMORY: u64 = 15 * (1 << 30) / 2;
+/// The memory a model's family needs on the helper's computer, in bytes: the minimum and the
+/// recommended (design 11; EmbeddingGemma 2 measured at 2.2 GB peak on the M5, 2026-12-17). A family
+/// not listed says none.
+const MEMORY: &[(&str, u64, u64)] = &[("eg2", 4 << 30, 8 << 30)];
+
 /// Query vectors kept, by pack identity and text: the pages of one search rank against the same
 /// vector, bit for bit, and a search asked again costs nothing.
 const QUERIES: usize = 64;
@@ -1739,11 +1744,15 @@ fn admin_state(app: &App) -> serde_json::Value {
     body["packs"] = packs
         .iter()
         .map(|p| {
-            serde_json::json!({
+            let mut pack = serde_json::json!({
                 "id": p.id, "name": p.name, "family": p.family, "dim": p.dim,
                 "licence": p.licence, "size": p.size, "installed": p.installed,
                 "removable": p.installed && !in_use.contains(&p.id),
-            })
+            });
+            if let Some((_, minimum, recommended)) = MEMORY.iter().find(|(family, _, _)| *family == p.family) {
+                pack["memory"] = serde_json::json!({ "minimum": minimum, "recommended": recommended });
+            }
+            pack
         })
         .collect();
     body["speeds"] = Speed::ALL.iter().map(|s| s.name()).collect();
@@ -1753,9 +1762,13 @@ fn admin_state(app: &App) -> serde_json::Value {
         None => serde_json::json!({ "where": "this" }),
     };
     // A helper of another version than fotela's: a remote one not yet upgraded.
-    if let Some((version, _)) = desk.about.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
+    if let Some((version, memory)) = desk.about.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
         body["helper"]["version"] = version.as_str().into();
         body["helper"]["outdated"] = (version != env!("CARGO_PKG_VERSION")).into();
+        // The memory of the computer it runs on, as it said.
+        if let Some(memory) = memory {
+            body["helper"]["memory"] = (*memory).into();
+        }
     }
     body
 }
@@ -2246,6 +2259,18 @@ while (my $line = <STDIN>) {
         let (status, found) = w.search("");
         assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(1)), "{found}");
         assert!(w.vectors("eg2-1"));
+        // What the console shows of memory: the helper's computer's, and what each model needs.
+        let model = w.model();
+        assert_eq!(model["helper"]["memory"], 17_179_869_184_u64, "{model}");
+        assert_eq!(
+            model["packs"][0]["memory"],
+            serde_json::json!({ "minimum": 4_u64 << 30, "recommended": 8_u64 << 30 }),
+            "{model}"
+        );
+        assert!(
+            model["packs"][1].get("memory").is_none(),
+            "a family with no figures says none"
+        );
 
         // Paused, the switch waits with search answering as before.
         w.speed("paused");

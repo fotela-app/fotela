@@ -363,3 +363,12 @@ export function AlertIcon({ size = 20 }: { size?: number }) {
     </Icon>
   );
 }
+
+export function SearchIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <circle cx="8.75" cy="8.75" r="5.25" />
+      <path d="M12.6 12.6l4.4 4.4" />
+    </Icon>
+  );
+}
