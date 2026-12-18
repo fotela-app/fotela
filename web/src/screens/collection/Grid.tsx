@@ -88,7 +88,8 @@ const BandView = memo(function BandView({
 });
 
 /**
- * A collection (the favourites, a tag, an album): the tiles of the timeline in justified rows under a heading per day,
+ * A collection (the favourites, a tag, an album): under the toolbar with the collection's heading in it, as the dated
+ * timeline has its dates, the tiles of the timeline in justified rows under a heading per day,
  * the dated first and then the undated under one "No date" heading, read 240 at a time in the server's order.
  * The next page is asked for when the end is within two windows.
  */
@@ -96,6 +97,7 @@ export function Grid({
   slug,
   filter,
   scope,
+  heading,
   title,
   empty,
   link,
@@ -104,8 +106,10 @@ export function Grid({
   filter: CollectionFilter;
   /** The selection scope: key, writer, all = filter, and album/tag/favorites as the screen says. */
   scope: Scope;
-  /** The screen's heading block, above the grid. */
-  title: ReactNode;
+  /** The screen's heading (`CollectionHeading`), kept in the toolbar under its row as the dated timeline's dates are. */
+  heading?: ReactNode;
+  /** What is said about the collection, between the toolbar and the photos (at its own edges); it scrolls away. */
+  title?: ReactNode;
   /** What an empty collection says. */
   empty: string;
   /** Where a tile opens the viewer. Stable across renders (`useCallback`), so that the bands stay memoised. */
@@ -466,7 +470,9 @@ export function Grid({
 
   return (
     <main>
-      <Toolbar slug={slug} sized={loaded > 0} gutter={GUTTER} onTop={setTop} />
+      <Toolbar slug={slug} sized={loaded > 0} gutter={GUTTER} onTop={setTop}>
+        {heading}
+      </Toolbar>
       {title}
       <div inert={open !== undefined}>
         {data === undefined ? (

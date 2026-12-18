@@ -32,10 +32,11 @@ function SizeSlider() {
  * The bar above the photos of a library (the dated timeline, no date, and the collections that share their grid): the
  * library at the left; at the right the size slider or, while anything is selected on a screen wider than a phone, how
  * many with Clear and what can be done to them (on a phone the selection's bar takes the top bar's place). `children`
- * go under its row: the dated timeline's range heading. It is kept under the top bar while the photos scroll under it,
- * and it keeps its height. Its edges are the photos' (a little further in on a phone, where theirs is the screen's).
- * `onTop` is told where the photos start being seen: its bottom, from the top of the window. With nothing to hold (a
- * shared album on a phone) it is not there.
+ * go under its row: the dated timeline's range heading, a collection's heading (`collection/Heading.tsx`). It is kept
+ * under the top bar while the photos scroll under it, and it keeps its height. Its edges are the photos' (a little
+ * further in on a phone, where theirs is the screen's). `onTop` is told where the photos start being seen: its bottom,
+ * from the top of the window. Without a library and with nothing at its right (a shared album on a phone) its row is
+ * not there, and with no `children` either, nor is it.
  */
 export function Toolbar({
   slug,
@@ -60,7 +61,9 @@ export function Toolbar({
   // On a phone, while the search field is open across the row.
   const [searching, setSearching] = useState(false);
   const tools = wide && (selecting || sized);
-  const empty = slug === "" && !tools && children === undefined;
+  // Without a library and nothing at its right (a shared album on a phone), the row is not there: only `children` are.
+  const row = slug !== "" || tools;
+  const empty = !row && children === undefined;
   const box = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = box.current;
@@ -78,13 +81,17 @@ export function Toolbar({
   return (
     <div ref={box} data-toolbar className={`sticky top-14 z-20 bg-bg ${gutter}`}>
       <div className="px-2 rail:px-0">
-        <div className="relative flex h-14 items-center gap-3 rail:h-16">
-          {slug === "" || searching ? null : <LibraryPill slug={slug} short={wide && selecting} />}
-          <div className="ml-auto flex min-w-0 items-center gap-2">
-            {slug === "" || selecting ? null : <SearchBox key={slug} slug={slug} onShown={setSearching} />}
-            {wide && selecting ? <SelectionTools /> : wide && sized ? <SizeSlider /> : null}
+        {row ? (
+          <div className="relative flex h-14 items-center gap-3 rail:h-16">
+            {slug === "" || searching ? null : <LibraryPill slug={slug} short={wide && selecting} />}
+            <div className="ml-auto flex min-w-0 items-center gap-2">
+              {slug === "" || selecting ? null : <SearchBox key={slug} slug={slug} onShown={setSearching} />}
+              {wide && selecting ? <SelectionTools /> : wide && sized ? <SizeSlider /> : null}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="h-3" />
+        )}
         {children}
       </div>
     </div>

@@ -17,6 +17,12 @@ afterEach(() => {
 
 const peopleLink = () => screen.queryByRole("link", { name: "People" });
 
+/** Opens the person's menu and chooses `name` in it. */
+async function chooseFromMenu(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name: "Person actions" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name }));
+}
+
 describe("People in the navigation", () => {
   it("is there when the library finds faces", async () => {
     openAt(world, "/albums/family");
@@ -94,7 +100,7 @@ describe("a person's page", () => {
 
   it("renames the person with one operation", async () => {
     openAt(world, "/people/family/P1");
-    fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+    await chooseFromMenu("Rename");
     const dialog = await screen.findByRole("dialog", { hidden: true });
     fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "  Mother  " } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
@@ -105,7 +111,7 @@ describe("a person's page", () => {
 
   it("merges the person into another, chosen by typing a name, and goes on to that person", async () => {
     const { router } = openAt(world, "/people/family/P2");
-    fireEvent.click(await screen.findByRole("button", { name: "Merge" }));
+    await chooseFromMenu("Merge");
     const dialog = await screen.findByRole("dialog", { hidden: true });
     fireEvent.change(within(dialog).getByLabelText("Merge into"), { target: { value: "mu" } });
     fireEvent.keyDown(within(dialog).getByLabelText("Merge into"), { key: "Enter" });
@@ -117,7 +123,7 @@ describe("a person's page", () => {
 
   it("removes the person after asking, and goes back to People", async () => {
     const { router } = openAt(world, "/people/family/P2");
-    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    await chooseFromMenu("Remove");
     const dialog = await screen.findByRole("dialog", { hidden: true });
     expect(within(dialog).getByText("Remove Dad? Their photos stay in the library; their faces are no longer named.")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
@@ -132,7 +138,7 @@ describe("a person's page", () => {
     openAt(world, "/people/family/P1");
     await screen.findByRole("heading", { level: 1, name: "Mum" });
     await waitFor(() => expect(document.querySelectorAll("[data-asset]").length).toBe(2));
-    for (const name of ["Rename", "Merge", "Remove"]) expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Person actions" })).toBeNull();
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
@@ -157,8 +163,15 @@ function openWithFamily(at: string) {
   return openAt(world, at);
 }
 
-/** The paragraph that says who a person is: its words are in several spans. */
-const memberLine = (text: string) => screen.findByText((_, element) => element?.tagName === "P" && element.textContent === text);
+/** What the page says about the person under its heading, fact by fact. */
+async function facts(): Promise<string[]> {
+  const line = await waitFor(() => {
+    const found = document.querySelector("[data-facts]");
+    if (found === null) throw new Error("no facts yet");
+    return found;
+  });
+  return Array.from(line.children).map((one) => one.textContent ?? "");
+}
 
 describe("who a person in photos is", () => {
   it("shows a linked person's relation to the viewer", async () => {
@@ -172,16 +185,16 @@ describe("who a person in photos is", () => {
   it("shows who a person is, and lets a writer link, change and unlink it", async () => {
     world.people = [{ ...mum, member: { member_id: "M2", name: "Uncle Bo", has_account: false, relation: "aunt_uncle", gender: "male" } }, world.people[1]!];
     openWithFamily("/people/family/P1");
-    expect(await memberLine("Uncle Bo · No account · Uncle · In memory")).toBeTruthy();
+    await waitFor(async () => expect(await facts()).toEqual(["412 photos", "Uncle Bo", "No account", "Uncle", "In memory"]));
 
-    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    await chooseFromMenu("Link to someone else");
     const dialog = await screen.findByRole("dialog", { hidden: true });
     expect(within(dialog).getByRole("button", { name: /Uncle Bo/ }).getAttribute("aria-current")).toBe("true");
     fireEvent.click(await within(dialog).findByRole("button", { name: /Anna Lin/ }));
     await waitFor(() => expect(world.ops).toHaveLength(1));
     expect(world.ops[0]).toMatchObject({ op: "person.link", args: { person_id: "P1", member_id: "M1" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "Unlink" }));
+    await chooseFromMenu("Unlink");
     await waitFor(() => expect(world.ops).toHaveLength(2));
     expect(world.ops[1]).toMatchObject({ op: "person.unlink", args: { person_id: "P1" } });
   });
@@ -204,14 +217,15 @@ describe("who a person in photos is", () => {
     world.level = "reader";
     world.people = [{ ...mum, member: LINKED_TO_ANNA }, world.people[1]!];
     openWithFamily("/people/family/P1");
-    expect(await memberLine("Anna Lin's account · Mother")).toBeTruthy();
-    for (const name of ["Change", "Unlink", "Link to someone"]) expect(screen.queryByRole("button", { name })).toBeNull();
+    await waitFor(async () => expect(await facts()).toEqual(["412 photos", "Anna Lin's account", "Mother"]));
+    expect(screen.queryByRole("button", { name: "Person actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Link to someone" })).toBeNull();
   });
 
   it("shows why a rename was refused", async () => {
     world.answers.push({ status: 409, error: "Mum keeps their name to themselves." });
     openWithFamily("/people/family/P1");
-    fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+    await chooseFromMenu("Rename");
     const dialog = await screen.findByRole("dialog", { hidden: true });
     fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Mother" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
