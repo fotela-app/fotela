@@ -29,6 +29,22 @@ crate besides `fotela-faces` that may depend on `tract-onnx` (`deny.toml`).
   copies the files into a staging folder, checking each SHA-256 as it copies, and renames it into
   `<dir>/<id>/` with `installed.json` (a hash of the files) last. The models folder is
   `<cache>/db/models/` (`fotela_store::SearchFolder`): not backed up.
+- **Downloading** (design 3b, the user, 2026-12-17). The files are published as the release
+  `search-eg2-1` of `fotela-app/fotela` on GitHub; their addresses and hashes are in the helper.
+  `{"download"}` (and `fotela-search download`) fetches each over HTTPS with `ureq` on the same
+  rustls and ring, the certificates checked against the system's own store (`rustls-native-certs`;
+  not `webpki-roots`, whose licence is not on the list), https only, redirects included, the
+  proxy variables honoured, giving up after 30 s without a connection or 60 s without a byte, and
+  installs them as above; the hash decides. It answers its progress about every second; ending its
+  session (its own process here, its own connection there) cancels it, and an interrupted download
+  starts again. The Docker image carries Debian's `ca-certificates` for this. Nothing downloads
+  unless an administrator chooses a model not installed (`POST /api/admin/search/model`), or an
+  upgrade's new default pack is not installed where search is already set up (a pack answers):
+  then the worker downloads it in the background, again at most once an hour after a failure, and
+  the switch begins once it is installed. A server that never set search up connects nowhere. A
+  download is a job of the desk (`console::Kind::Download`): one at a time, beside the other jobs,
+  refused (409) on a computer with less memory than the pack's minimum. What a failure says to a
+  person names a file and what the network did, never a path; the log has the rest.
 - **The check.** Before a pack is used, fotela has the helper embed two public-domain photographs
   and two texts (`fotela_media::search::KNOWN`); each vector must be within cosine 0.999 of the one stored
   for the identity (`crates/fotela-media/assets/search/`), and each photo nearer its own text. A
@@ -95,8 +111,9 @@ For a computer too small for the model, the helper runs on another one
 image runs it too). `fotela_media::remote` is the client: TLS 1.3 with ring, the certificate
 accepted only when its SHA-256 is the paired one and the handshake is signed with its key, then the
 token as the first line. A `SearchHelper` is local or remote; nothing above it differs, but a
-remote helper installs no pack from here (`fotela search install` says to install it there) and its
-CPU priority is asked per connection.
+remote helper installs no pack from here (`fotela search install` says to install it there; a
+download is made there, over a connection of its own, the front passing its progress lines on as
+they come) and its CPU priority is asked per connection.
 
 - `POST /api/admin/search/helper`, with the password again, takes `{"where": "this"}` or an
   `address` and the `code` the helper printed. The pairing is tried first (reached, certificate,
@@ -160,7 +177,7 @@ begins from the one with the most (the chosen pack's first among equals): `servi
   query vectors, while the new vectors are made; the same files, so nothing is downloaded. The
   vectors of a pipeline kept from before stay until the helper no longer lists it.
 - **A new pack by default** that is not installed: the switch is held as target trouble holds one,
-  and search answers with the old pack; the download (to come) installs it.
+  and search answers with the old pack; where search is set up the worker downloads it (above).
 - **A remote helper not upgraded** keeps answering under its own identity; the admin answer's
   `helper.outdated` says its version is not fotela's. **One upgraded while `serve` runs** is
   noticed when fotela connects to it again: the connection loads the identity in use (a pipeline it
@@ -177,7 +194,8 @@ begins from the one with the most (the chosen pack's first among equals): `servi
 | `GET /api/v1/libraries/{slug}/search/state` | reader | whether search can be used, the speed, the library's progress |
 | `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library and `why` (`chosen` or `upgrade`), the speeds, `helper` (where it runs, its `version`, `outdated`, its computer's `memory` in bytes when it said), each pack's `memory` (`minimum`, `recommended`, bytes) when its family has figures |
 | `POST /api/admin/search/indexing` `{"speed"}` | administrator | the same, after the speed is saved |
-| `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; 400 for a pack the helper does not know or has not installed |
+| `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; for a pack not installed, 202 with `download` (`model`, `done`, `total`, bytes) once its download has started, the choice saved when it is installed; 409 below the pack's minimum memory or while another job runs; 400 for a pack the helper does not know |
+| `POST /api/admin/search/download/cancel` | administrator | the same, the download asked to end; 409 when none runs. A download that failed or was cancelled is said in `download_failed` (`model`, `reason`) until another starts |
 | `POST /api/admin/search/packs/remove` `{"model"}` | administrator | the same, after the pack is deleted; 409 for a pack in use, 400 for one not installed |
 | `POST /api/admin/search/helper` `{"password", "where": "this"}` or `{"password", "address", "code"}` | administrator, password again | the same, with `helper`, after the pairing was tried and kept; 400 with why when it cannot be used |
 
@@ -208,10 +226,24 @@ cursor of the last score's exact bits and asset id.
   next at once, and the photo is taken again once searches are quiet; a search whose own text
   hangs; a remote helper's photo; below 8 GB the target's photo. The `--listen` front's closed
   connection is a unit test of `listen.rs`.
+- `crates/fotela-search/src/download.rs`: the download against an HTTPS server in the test with a
+  certificate of its own: a pack whole with its progress, a file that is not the published one (what
+  was installed stays), another length, a file cut short, a redirect to https and one to http, a
+  server that stops sending, a cancel, an untrusted certificate. One test fetches the pinned
+  Apache licence text through the system's store and the network, only with
+  `FOTELA_TEST_DOWNLOAD=works` (passed on macOS, 2026-12-17). In a `debian:trixie-slim` container
+  (arm64) `fotela-search download` without `ca-certificates` says so; with them it reached GitHub
+  (404: the release is not published yet) and left no staging folder.
+- `crates/fotela-search/src/listen.rs`: a download's progress passes through the front line by
+  line, and a cancel there ends the helper's process for that connection.
+- `crates/fotela/src/search.rs` (`switching`): a model not installed downloaded as a job (one at a
+  time, its progress, nothing chosen before it is installed, then the switch), one that fails
+  (its reason, nothing chosen, asked again), a cancel, a computer with too little memory, an
+  upgrade's new pack downloaded in the background where search is set up and not where it is not.
+- The real pack from its release: NOT TESTED until it is published (OpenSpec task 3.7b).
 - `crates/fotela-core/tests/search.rs` and `fotela-media`'s unit tests: the real helper and pack
   with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
   they print NOT TESTED.
 
 The page: the search field and its panel, and Settings → Search ([web page](web-page.md), §32.9b).
 
-Still to come (OpenSpec `semantic-search`): the download (here and on a remote helper).

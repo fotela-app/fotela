@@ -620,7 +620,7 @@ export function useFolderDialog() {
   });
 }
 
-const JOB_KINDS: JobKind[] = ["backup", "scan", "verify", "trash"];
+const JOB_KINDS: JobKind[] = ["backup", "scan", "verify", "trash", "download"];
 
 /** Whether a job ended between the two answers: the last of some kind has a new end. */
 export function jobEnded(before: Jobs, now: Jobs): boolean {
@@ -1335,10 +1335,11 @@ export function useSearchModel({ enabled = true }: Options = {}) {
     queryKey: ["admin", "search"],
     enabled,
     queryFn: () => getJson("/api/admin/search/model", searchModel),
-    // A switch's progress and a check that has not ended yet are read again.
+    // A download's or a switch's progress, and a check that has not ended yet, are read again.
     refetchInterval: (query) => {
       const model = query.state.data;
-      return model !== undefined && (model.switch !== undefined || (!model.ready && model.reason === undefined)) ? 3000 : false;
+      const moving = model !== undefined && (model.download !== undefined || model.switch !== undefined);
+      return model !== undefined && (moving || (!model.ready && model.reason === undefined)) ? 3000 : false;
     },
   });
 }
@@ -1359,5 +1360,6 @@ function useSearchChange<B>(path: string) {
 export const useSetSearchSpeed = () => useSearchChange<{ speed: string }>("/api/admin/search/indexing");
 export const useChooseSearchModel = () => useSearchChange<{ model: string }>("/api/admin/search/model");
 export const useRemoveSearchPack = () => useSearchChange<{ model: string }>("/api/admin/search/packs/remove");
+export const useCancelSearchDownload = () => useSearchChange<Record<string, never>>("/api/admin/search/download/cancel");
 export type HelperPlace = { password: string; where: "this" } | { password: string; address: string; code: string };
 export const usePlaceSearchHelper = () => useSearchChange<HelperPlace>("/api/admin/search/helper");

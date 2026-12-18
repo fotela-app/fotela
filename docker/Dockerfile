@@ -24,9 +24,11 @@ LABEL org.opencontainers.image.title=fotela \
       org.opencontainers.image.version=$VERSION
 
 # tini as PID 1: fotela installs no SIGTERM handler outside lease mode, and a
-# PID 1 without one ignores `docker stop` until it is killed.
+# PID 1 without one ignores `docker stop` until it is killed. ca-certificates:
+# the store fotela-search checks the search model's download against (the
+# user, 2026-12-17); nothing connects anywhere unless an administrator asks.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tini \
+ && apt-get install -y --no-install-recommends tini ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 1000 --user-group --home-dir /data --no-create-home fotela \
  && mkdir /data /models && chown fotela:fotela /data /models

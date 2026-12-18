@@ -168,6 +168,28 @@ impl HelperSession {
         refusal(name, line)
     }
 
+    /// The next answer line to the request last sent, for a request answered with several (a
+    /// download's progress lines and then its answer). Fails as [`HelperSession::ask`] does.
+    pub fn next_answer(&mut self) -> Result<Vec<u8>, String> {
+        let name = self.command.name;
+        let running = self.running.as_mut().ok_or_else(|| format!("{name} is not running"))?;
+        let line = match running.answers.recv_timeout(self.command.timeout) {
+            Ok(Ok(line)) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.running = None;
+                return Err(format!(
+                    "{name}: gave up: no answer after {} s",
+                    self.command.timeout.as_secs()
+                ));
+            }
+            Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let mut gone = self.running.take().expect("running");
+                return Err(gone.ended(name));
+            }
+        };
+        refusal(name, line)
+    }
+
     fn spawn(&self) -> Result<Running, String> {
         let name = self.command.name;
         let mut command = Command::new(&self.command.program);

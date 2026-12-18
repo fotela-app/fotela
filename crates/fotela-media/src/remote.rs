@@ -277,6 +277,19 @@ impl RemoteSession {
         }
     }
 
+    /// The next answer line to the request last sent (a download's progress, then its answer).
+    pub(crate) fn next_answer(&mut self) -> Result<Vec<u8>, String> {
+        let stream = self.stream.as_mut().ok_or("the search helper is not connected")?;
+        match read_line(stream, self.max_answer) {
+            Ok(line) => crate::helper::refusal("fotela-search", line),
+            Err(why) => {
+                self.stream = None;
+                self.trouble = Some(Trouble::Unreachable);
+                Err(format!("the search helper at {}: {why}", self.pairing.address))
+            }
+        }
+    }
+
     fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, (Trouble, String)> {
         if self.stream.is_none() {
             self.stream = Some(self.connect()?);

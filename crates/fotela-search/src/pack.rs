@@ -56,10 +56,6 @@ pub struct KnownFile {
     pub size: u64,
     /// Where it is downloaded from.
     #[serde(skip)]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "read by the download, which comes with the TLS crates")
-    )]
     pub url: &'static str,
 }
 

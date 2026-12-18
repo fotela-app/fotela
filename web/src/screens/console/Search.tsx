@@ -1,6 +1,13 @@
 // Settings → Search: the model, its switch or upgrade, how fast photos are looked at, and where search runs.
 import { type FormEvent, useRef, useState } from "react";
-import { useChooseSearchModel, usePlaceSearchHelper, useRemoveSearchPack, useSearchModel, useSetSearchSpeed } from "../../api/queries";
+import {
+  useCancelSearchDownload,
+  useChooseSearchModel,
+  usePlaceSearchHelper,
+  useRemoveSearchPack,
+  useSearchModel,
+  useSetSearchSpeed,
+} from "../../api/queries";
 import type { SearchModel, SearchPack } from "../../api/shapes";
 import { formatBytes, formatMemory, formatNumber, formatPercent, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
@@ -90,12 +97,51 @@ function Standing({ model }: { model: SearchModel }) {
 }
 
 /** One model: what it is, what it needs, whether it is installed, and what may be done with it. */
-function Pack({ pack, model, onUse, onDelete }: { pack: SearchPack; model: SearchModel; onUse: () => void; onDelete: () => void }) {
+/** A download under way: how far it has come, and Cancel. */
+function Downloading({ download, name }: { download: NonNullable<SearchModel["download"]>; name: string }) {
+  const cancel = useCancelSearchDownload();
+  const percent = share(download);
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <progress
+        aria-label={`${name}: ${t("search.downloading", { percent })}`}
+        className="w-full accent-accent"
+        value={Math.min(download.done, download.total)}
+        max={Math.max(download.total, 1)}
+      />
+      <p className="text-sm text-muted" data-format>
+        {t("search.downloading", { percent })} · {t("search.downloadingOf", { done: formatBytes(download.done), total: formatBytes(download.total) })}
+      </p>
+      <div>
+        <Button disabled={cancel.isPending} onClick={() => cancel.mutate({})}>
+          {t("search.downloadCancel")}
+        </Button>
+      </div>
+      <ErrorText error={cancel.error} />
+    </div>
+  );
+}
+
+function Pack({
+  pack,
+  model,
+  onUse,
+  onDelete,
+  onDownload,
+}: {
+  pack: SearchPack;
+  model: SearchModel;
+  onUse: () => void;
+  onDelete: () => void;
+  onDownload: () => void;
+}) {
   const inUse = pack.id === (model.serving ?? model.model);
   const chosen = pack.id === model.model;
   const memory = model.helper.memory;
   const short = pack.memory !== undefined && memory !== undefined && memory < pack.memory.minimum;
   const remote = model.helper.where === "remote" ? model.helper.address : undefined;
+  const downloading = model.download?.model === pack.id ? model.download : undefined;
+  const failed = model.download_failed?.model === pack.id ? model.download_failed.reason : undefined;
   return (
     <li className="flex min-w-0 flex-col gap-1.5 border-b border-line py-3">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
@@ -133,8 +179,27 @@ function Pack({ pack, model, onUse, onDelete }: { pack: SearchPack; model: Searc
           {t("search.memoryHas", { memory: formatMemory(memory) })} {t("search.memoryShort")}
         </p>
       ) : null}
-      {pack.installed ? null : (
-        <p className="text-sm text-muted">{remote !== undefined ? t("search.installHowRemote", { address: remote }) : t("search.installHow")}</p>
+      {downloading !== undefined ? <Downloading download={downloading} name={pack.name} /> : null}
+      {failed !== undefined && downloading === undefined ? (
+        <p className="text-sm text-danger">
+          {t("search.downloadFailed")} <Said>{failed}</Said>
+        </p>
+      ) : null}
+      {pack.installed || downloading !== undefined ? null : (
+        <>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="go"
+              aria-label={t("search.downloadNamed", { model: pack.name, size: formatBytes(pack.size) })}
+              disabled={short || model.download !== undefined}
+              onClick={onDownload}
+            >
+              {t("search.download", { size: formatBytes(pack.size) })}
+            </Button>
+          </div>
+          {short ? <p className="text-sm text-muted">{t("search.downloadShort")}</p> : null}
+          <p className="text-sm text-muted">{remote !== undefined ? t("search.installHowRemote", { address: remote }) : t("search.installHow")}</p>
+        </>
       )}
       {(pack.installed && !chosen) || pack.removable ? (
         <div className="flex flex-wrap gap-2">
@@ -159,9 +224,12 @@ function Models({ model }: { model: SearchModel }) {
   const choose = useChooseSearchModel();
   const remove = useRemoveSearchPack();
   const [asking, setAsking] = useState<{
-    what: "use" | "delete";
+    what: "use" | "delete" | "download";
     pack: SearchPack;
   } | null>(null);
+  const current = packName(model.serving ?? model.model, model);
+  // Search was never ready here: nothing answers meanwhile.
+  const first = !model.ready && model.serving === undefined;
   const memory = model.helper.memory;
   return (
     <section className="flex min-w-0 flex-col gap-2">
@@ -176,33 +244,44 @@ function Models({ model }: { model: SearchModel }) {
       </div>
       <ul className="flex flex-col">
         {model.packs.map((pack) => (
-          <Pack key={pack.id} pack={pack} model={model} onUse={() => setAsking({ what: "use", pack })} onDelete={() => setAsking({ what: "delete", pack })} />
+          <Pack
+            key={pack.id}
+            pack={pack}
+            model={model}
+            onUse={() => setAsking({ what: "use", pack })}
+            onDelete={() => setAsking({ what: "delete", pack })}
+            onDownload={() => setAsking({ what: "download", pack })}
+          />
         ))}
       </ul>
       <ErrorText error={choose.error ?? remove.error} />
       {asking !== null ? (
-        <Dialog title={asking.what === "use" ? t("search.useTitle") : t("search.deleteTitle")} onClose={() => setAsking(null)}>
+        <Dialog
+          title={asking.what === "use" ? t("search.useTitle") : asking.what === "download" ? t("search.downloadTitle") : t("search.deleteTitle")}
+          onClose={() => setAsking(null)}
+        >
           <div className="mt-4 flex flex-col gap-4">
-            <p className="m-0">
+            <p className="m-0" data-format>
               {asking.what === "use"
-                ? t("search.useAsk", {
-                    model: asking.pack.name,
-                    current: packName(model.serving ?? model.model, model),
-                  })
-                : t("search.deleteAsk", { model: asking.pack.name })}
+                ? t("search.useAsk", { model: asking.pack.name, current })
+                : asking.what === "download"
+                  ? first
+                    ? t("search.downloadAskFirst", { model: asking.pack.name, size: formatBytes(asking.pack.size) })
+                    : t("search.downloadAsk", { model: asking.pack.name, size: formatBytes(asking.pack.size), current })
+                  : t("search.deleteAsk", { model: asking.pack.name })}
             </p>
             <div className="flex flex-wrap justify-end gap-2">
               <Button onClick={() => setAsking(null)}>{t("common.cancel")}</Button>
               <Button
-                variant={asking.what === "use" ? "go" : "bad"}
+                variant={asking.what === "delete" ? "bad" : "go"}
                 disabled={choose.isPending || remove.isPending}
                 onClick={() => {
-                  if (asking.what === "use") choose.mutate({ model: asking.pack.id });
-                  else remove.mutate({ model: asking.pack.id });
+                  if (asking.what === "delete") remove.mutate({ model: asking.pack.id });
+                  else choose.mutate({ model: asking.pack.id });
                   setAsking(null);
                 }}
               >
-                {asking.what === "use" ? t("search.useConfirm") : t("search.deleteConfirm")}
+                {asking.what === "use" ? t("search.useConfirm") : asking.what === "download" ? t("search.downloadConfirm") : t("search.deleteConfirm")}
               </Button>
             </div>
           </div>

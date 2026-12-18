@@ -325,8 +325,13 @@ fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: 
             .write_all(&request)
             .and_then(|()| to_child.write_all(&body))
             .and_then(|()| to_child.flush());
-        let answered = match given {
-            Ok(()) => loop {
+        if given.is_err() {
+            let _ = answer(&mut stream, br#"{"error":"fotela-search failed on this request"}"#);
+            return Ok(());
+        }
+        // A download's progress lines come before its answer: each is passed on as it comes.
+        loop {
+            let answered = loop {
                 match answers.recv_timeout(WATCH) {
                     Ok(line) => break line,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("ended".into()),
@@ -335,15 +340,19 @@ fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: 
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 }
-            },
-            Err(e) => Err(e.to_string()),
-        };
-        match answered {
-            Ok(line) => answer(&mut stream, line.trim_ascii_end())?,
-            Err(_) => {
-                // The child ended on this request: it is said, and the connection ends.
-                let _ = answer(&mut stream, br#"{"error":"fotela-search failed on this request"}"#);
-                return Ok(());
+            };
+            match answered {
+                Ok(line) => {
+                    answer(&mut stream, line.trim_ascii_end())?;
+                    if !line.starts_with(br#"{"progress":"#) {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    // The child ended on this request: it is said, and the connection ends.
+                    let _ = answer(&mut stream, br#"{"error":"fotela-search failed on this request"}"#);
+                    return Ok(());
+                }
             }
         }
     }
@@ -417,6 +426,87 @@ mod tests {
         // Blocking again for the reads that follow.
         server.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         assert_eq!((&server).read(&mut byte).unwrap(), 0);
+    }
+
+    /// A download's progress comes through the front line by line as the helper writes it, and a
+    /// download cancelled there ends the helper's process for that connection.
+    #[cfg(unix)]
+    #[test]
+    fn a_downloads_progress_is_passed_on_as_it_comes_and_a_cancel_ends_its_helper() {
+        use fotela_media::remote::Pairing;
+        use fotela_media::search::{Cancel, SearchHelper};
+        use std::os::unix::fs::PermissionsExt;
+        let models = tempfile::tempdir().unwrap();
+        let dir = models.path().to_path_buf();
+        // A helper that says how far it has come three times, waits while `hold` is there, and
+        // writes its pid down.
+        let script = format!(
+            r#"#!/usr/bin/perl
+$| = 1;
+open(my $p, '>', '{dir}/pid') or die; print $p $$; close $p;
+while (my $line = <STDIN>) {{
+  for my $done (0, 5, 10) {{
+    print qq({{"progress":{{"done":$done,"total":10}}}}\n);
+    select(undef, undef, undef, 0.2);
+    select(undef, undef, undef, 0.05) while -e '{dir}/hold';
+  }}
+  print qq({{"downloaded":"eg2","identity":"eg2-1"}}\n);
+}}
+"#,
+            dir = dir.display()
+        );
+        let helper = dir.join("helper");
+        std::fs::write(&helper, script).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let address = {
+            let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().to_string()
+        };
+        let code = Identity::load_or_make(&dir).unwrap().code();
+        let (at, from) = (address.clone(), dir.clone());
+        std::thread::spawn(move || listen(&at, &from, &helper));
+        let began = Instant::now();
+        while TcpStream::connect(&address).is_err() {
+            assert!(began.elapsed() < Duration::from_secs(5), "the front does not listen");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let remote = SearchHelper::remote(Pairing::new(&address, &code).unwrap(), Path::new("/unused"));
+
+        let mut seen = Vec::new();
+        let identity = remote
+            .download("eg2", &Cancel::default(), &mut |done, _| seen.push((done, Instant::now())))
+            .unwrap();
+        assert_eq!(identity, "eg2-1");
+        assert_eq!(seen.iter().map(|(done, _)| *done).collect::<Vec<_>>(), [0, 5, 10]);
+        assert!(
+            seen[2].1.duration_since(seen[0].1) >= Duration::from_millis(300),
+            "each line as it comes, not all at the end"
+        );
+
+        std::fs::write(dir.join("hold"), "").unwrap();
+        let cancel = Cancel::default();
+        let (by, helper_pid) = (cancel.clone(), dir.join("pid"));
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            let pid = std::fs::read_to_string(&helper_pid).unwrap();
+            by.cancel();
+            pid
+        });
+        let failure = remote.download("eg2", &cancel, &mut |_, _| {}).unwrap_err();
+        assert_eq!(failure.message, "the download was cancelled");
+        let pid = canceller.join().unwrap();
+        let began = Instant::now();
+        while std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            assert!(
+                began.elapsed() < Duration::from_secs(5),
+                "the helper for that connection still runs"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]

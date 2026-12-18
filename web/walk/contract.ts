@@ -40,6 +40,7 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "timelinePage.items.name": "every sample is imported from a file, which gives it a name",
   "jobs.running": "the contract's jobs are short, and the answer is read once each has ended",
   "jobs.last.backup": "no backup is made in the contract",
+  "jobs.last.download": "the contract's server has no search helper, so no search model is downloaded; the Rust tests do",
   "jobs.last.scan.library": "a scan is always of one library",
   "jobs.last.scan.findings": "every file of the contract's external folder can be read (an unreadable file cannot be made alike on every platform)",
   "jobs.last.verify.library": "a verify is of every library",

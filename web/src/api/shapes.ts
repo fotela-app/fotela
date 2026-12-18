@@ -525,6 +525,7 @@ export const jobs = object({
     "scan?": object({ ...ended, "findings?": list(scanFinding) }),
     "verify?": object({ ...ended, "findings?": list(verifyFinding) }),
     "trash?": object({ ...ended, "findings?": list(trashFinding) }),
+    "download?": object(ended),
   }),
 });
 export type Jobs = Infer<typeof jobs>;
@@ -635,6 +636,8 @@ export const searchModel = object({
   "identity?": str,
   "serving?": str,
   "switch?": searchSwitch,
+  "download?": object({ model: str, done: num, total: num }),
+  "download_failed?": object({ model: str, reason: str }),
   packs: list(searchPack),
   speeds: list(str),
   helper: object({ where: str, "address?": str, "version?": str, "outdated?": bool, "memory?": num }),

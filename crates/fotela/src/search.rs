@@ -21,6 +21,7 @@
 //! text is never logged or kept but in the query cache.
 
 use crate::auth::Identity;
+use crate::console::Kind;
 use crate::interim::Peer;
 use crate::login::{bad_request, password_again};
 use crate::serve::{App, Failure, Message, Path, Query, blocking, only_keys};
@@ -32,8 +33,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fotela_core::search::SearchFolder;
 use fotela_core::search::{
-    Cursor, Embedded, Filters, HelperFailure, LibraryVectors, PackInfo, Page, Pairing, SearchEngine, SearchHelper, Trouble,
-    VectorSpace, this_helper,
+    Cancel, Cursor, Embedded, Filters, HelperFailure, LibraryVectors, PackInfo, Page, Pairing, SearchEngine, SearchHelper,
+    Trouble, VectorSpace, this_helper,
 };
 use fotela_core::{Error, IndexReader};
 use fotela_protocol::LibraryId;
@@ -73,6 +74,30 @@ const SMALL_MEMORY: u64 = 15 * (1 << 30) / 2;
 /// recommended (design 11; EmbeddingGemma 2 measured at 2.2 GB peak on the M5, 2026-12-17). A family
 /// not listed says none.
 const MEMORY: &[(&str, u64, u64)] = &[("eg2", 4 << 30, 8 << 30)];
+/// An upgrade's new pack is downloaded again at most this often after a download failed.
+const DOWNLOAD_AGAIN: Duration = Duration::from_secs(3600);
+
+/// The least memory the packs of `family` need, when it is known.
+fn minimum_memory(family: &str) -> Option<u64> {
+    MEMORY.iter().find(|(f, _, _)| *f == family).map(|(_, minimum, _)| *minimum)
+}
+
+/// A pack being downloaded (design 3b), and how the last download that failed ended.
+#[derive(Default)]
+struct Download {
+    running: Option<Downloading>,
+    /// The pack and why, until another download starts.
+    failed: Option<(String, String)>,
+    /// When the worker last started an upgrade's download.
+    tried: Option<Instant>,
+}
+
+struct Downloading {
+    model: String,
+    done: u64,
+    total: u64,
+    cancel: Cancel,
+}
 
 /// Query vectors kept, by pack identity and text: the pages of one search rank against the same
 /// vector, bit for bit, and a search asked again costs nothing.
@@ -426,6 +451,7 @@ pub(crate) struct SearchDesk {
     retidy: AtomicBool,
     /// Another helper was paired: the worker checks search again with it.
     recheck: AtomicBool,
+    download: Mutex<Download>,
     /// Set by [`SearchDesk::changed`]; the worker takes it.
     woken: Mutex<bool>,
     wake: Condvar,
@@ -459,6 +485,7 @@ impl SearchDesk {
             queries: Mutex::new(VecDeque::new()),
             retidy: AtomicBool::new(false),
             recheck: AtomicBool::new(false),
+            download: Mutex::new(Download::default()),
             woken: Mutex::new(false),
             wake: Condvar::new(),
         }
@@ -808,6 +835,7 @@ impl Worker {
         if self.plan(app, &engines) {
             return;
         }
+        download_upgrade(app, &engines);
         if desk.retidy.swap(false, Ordering::SeqCst) {
             self.tidied = false;
         }
@@ -1756,6 +1784,15 @@ fn admin_state(app: &App) -> serde_json::Value {
         })
         .collect();
     body["speeds"] = Speed::ALL.iter().map(|s| s.name()).collect();
+    {
+        let download = desk.download.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(running) = &download.running {
+            body["download"] = serde_json::json!({ "model": running.model, "done": running.done, "total": running.total });
+        }
+        if let Some((model, reason)) = &download.failed {
+            body["download_failed"] = serde_json::json!({ "model": model, "reason": reason });
+        }
+    }
     // Never the token.
     body["helper"] = match desk.settings().helper {
         Some(pairing) => serde_json::json!({ "where": "remote", "address": pairing.address() }),
@@ -1808,10 +1845,173 @@ pub(crate) async fn indexing(State(app): State<Arc<App>>, body: Bytes) -> Result
     Ok(no_store(admin_state(&app)))
 }
 
+/// Downloads `pack` on the helper's computer as a job of the desk, on a thread of its own (design
+/// 3b); `then` runs once it is installed. `Err`: why it cannot start (another job runs).
+fn start_download(
+    app: &Arc<App>,
+    helper: SearchHelper,
+    pack: &PackInfo,
+    then: impl FnOnce(&Arc<App>) + Send + 'static,
+) -> Result<(), String> {
+    let ticket = app.jobs.begin(Kind::Download, None)?;
+    let cancel = Cancel::default();
+    {
+        let mut download = app.search.download.lock().unwrap_or_else(|p| p.into_inner());
+        download.running = Some(Downloading {
+            model: pack.id.clone(),
+            done: 0,
+            total: pack.size,
+            cancel: cancel.clone(),
+        });
+        download.failed = None;
+    }
+    let (on, id, name) = (app.clone(), pack.id.clone(), pack.name.clone());
+    let started = std::thread::Builder::new().name("search-download".into()).spawn(move || {
+        let desk = &on.search;
+        eprintln!("search: downloading {id}");
+        let done = helper.download(&id, &cancel, &mut |done, total| {
+            ticket.progress(done, total);
+            if let Some(running) = desk.download.lock().unwrap_or_else(|p| p.into_inner()).running.as_mut() {
+                (running.done, running.total) = (done, total);
+            }
+        });
+        if let Err(failure) = desk.packs_now(&helper) {
+            eprintln!("search: {failure}");
+        }
+        desk.download.lock().unwrap_or_else(|p| p.into_inner()).running = None;
+        match done {
+            Ok(identity) => {
+                eprintln!("search: {id} was downloaded ({identity})");
+                then(&on);
+                ticket.end(true, format!("{name} was downloaded"));
+            }
+            Err(failure) => {
+                eprintln!("search: the download of {id} failed: {failure}");
+                let why = download_said(&failure, cancel.is_cancelled());
+                desk.download.lock().unwrap_or_else(|p| p.into_inner()).failed = Some((id, why.clone()));
+                ticket.end(false, why);
+            }
+        }
+        desk.changed();
+    });
+    if let Err(e) = started {
+        eprintln!("search: {e}");
+        app.search.download.lock().unwrap_or_else(|p| p.into_inner()).running = None;
+        return Err("the download could not be started; the server's log says why".into());
+    }
+    Ok(())
+}
+
+/// An upgrade's new pack, not installed, holds the switch to it. Where search is set up (a pack
+/// answers searches), it is downloaded in the background as a job of the desk (the user,
+/// 2026-12-17), again at most once an hour after a failure; then search is checked again and the
+/// switch begins. A server that never set search up connects nowhere, and a computer with less
+/// memory than the pack needs downloads nothing (the console says why).
+fn download_upgrade(app: &Arc<App>, engines: &Engines) {
+    if engines.held != Some(Off::NotInstalled) {
+        return;
+    }
+    let desk = &app.search;
+    {
+        let download = desk.download.lock().unwrap_or_else(|p| p.into_inner());
+        if download.running.is_some() || download.tried.is_some_and(|t| t.elapsed() < DOWNLOAD_AGAIN) {
+            return;
+        }
+    }
+    let chosen = desk.settings().pack().to_owned();
+    let pack = desk
+        .packs
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|p| p.id == chosen && !p.installed)
+        .cloned();
+    let (Some(helper), Some(pack)) = (desk.helper(), pack) else {
+        return;
+    };
+    let memory = desk
+        .about
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .and_then(|(_, m)| *m);
+    if let (Some(memory), Some(minimum)) = (memory, minimum_memory(&pack.family))
+        && memory < minimum
+    {
+        return;
+    }
+    // Another job runs: tried again on a later turn.
+    if start_download(app, helper, &pack, |app| {
+        app.search.recheck.store(true, Ordering::SeqCst);
+        app.search.changed();
+    })
+    .is_ok()
+    {
+        eprintln!("search: {} is downloaded in the background, for the upgrade", pack.id);
+        desk.download.lock().unwrap_or_else(|p| p.into_inner()).tried = Some(Instant::now());
+    }
+}
+
+/// What a person is told of a download that failed: what went wrong with the files or the
+/// connection, never a path of this computer (the log has the rest).
+fn download_said(failure: &HelperFailure, cancelled: bool) -> String {
+    if cancelled {
+        return "The download was cancelled.".into();
+    }
+    if failure.trouble.is_some() {
+        return "The search helper on another computer cannot be reached.".into();
+    }
+    // The helper's own words about the files and the network name a file, never a path; the rest
+    // (a folder that cannot be written) stays in the log.
+    let message = failure.message.strip_prefix("fotela-search: ").unwrap_or(&failure.message);
+    let about_the_files = message.starts_with("cannot download ")
+        || message.starts_with("cannot read ")
+        || message.starts_with("this computer has no certificates")
+        || message.contains(" is not the published file");
+    if !about_the_files {
+        return "The model could not be downloaded; the server's log says why.".into();
+    }
+    let mut said = message[..1].to_uppercase() + &message[1..];
+    if !said.ends_with('.') {
+        said.push('.');
+    }
+    said
+}
+
+/// Saves `id` as the chosen pack. Another pack than the one searches are answered with starts a
+/// switch; the one searches are answered with gives a switch up.
+fn chosen_now(app: &Arc<App>, id: &str) -> Result<(), Unsaved> {
+    if app.search.settings().pack() == id {
+        return Ok(());
+    }
+    let serving = match app.search.engine() {
+        Engine::Ready(engines) => Some(Serving {
+            pack: engines.serving.pack.clone(),
+            identity: engines.serving.identity().to_owned(),
+            upgrade: false,
+        }),
+        _ => None,
+    };
+    let chosen = id.to_owned();
+    save(app, move |s| {
+        s.pack = Some(chosen.clone());
+        match serving {
+            // Back to what search answers with: the worker gives the switch up.
+            Some(was) if was.pack == chosen => {}
+            Some(was) if s.serving.is_none() => s.serving = Some(was),
+            _ => {}
+        }
+    })?;
+    app.search.changed();
+    Ok(())
+}
+
 /// `POST /api/admin/search/model` `{"model"}`: the pack search uses. Another pack than the one
 /// searches are answered with starts a switch: its photos are given their vectors under it while
 /// search answers as before, and search moves once every photo has one. The one searches are
-/// answered with gives a switch up. The pack must be installed.
+/// answered with gives a switch up. A pack not installed is downloaded first, a job of the desk
+/// (202), and chosen once it is installed; refused (409) on a computer with less memory than it
+/// needs, or while another job runs.
 pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
     let id = one_text(&body, "model")?;
     let helper = app.search.helper().ok_or_else(|| off(Off::NoHelper.reason()))?;
@@ -1829,32 +2029,60 @@ pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<R
         .find(|p| p.id == id)
         .ok_or_else(|| bad(format!("{id:?} is not a search model this server knows")))?;
     if !pack.installed {
-        return Err(bad(format!(
-            "{} is not installed: install it with fotela search install",
-            pack.name
-        )));
-    }
-    if app.search.settings().pack() != id {
-        let serving = match app.search.engine() {
-            Engine::Ready(engines) => Some(Serving {
-                pack: engines.serving.pack.clone(),
-                identity: engines.serving.identity().to_owned(),
-                upgrade: false,
-            }),
-            _ => None,
-        };
+        let memory = app
+            .search
+            .about
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|(_, m)| *m);
+        if let (Some(memory), Some(minimum)) = (memory, minimum_memory(&pack.family))
+            && memory < minimum
+        {
+            return Err(Failure(
+                StatusCode::CONFLICT,
+                format!(
+                    "{} needs at least {} GB of memory, and the computer search runs on has {:.1} GB",
+                    pack.name,
+                    minimum >> 30,
+                    memory as f64 / f64::from(1u32 << 30)
+                )
+                .into(),
+            ));
+        }
+        let helper = app.search.helper().ok_or_else(|| off(Off::NoHelper.reason()))?;
         let chosen = id.clone();
-        save_for(&app, move |s| {
-            s.pack = Some(chosen.clone());
-            match serving {
-                // Back to what search answers with: the worker gives the switch up.
-                Some(was) if was.pack == chosen => {}
-                Some(was) if s.serving.is_none() => s.serving = Some(was),
-                _ => {}
-            }
+        start_download(&app, helper, pack, move |app| {
+            let _ = chosen_now(app, &chosen);
         })
-        .await?;
-        app.search.changed();
+        .map_err(|sentence| Failure(StatusCode::CONFLICT, sentence.into()))?;
+        let mut answer = no_store(admin_state(&app));
+        *answer.status_mut() = StatusCode::ACCEPTED;
+        return Ok(answer);
+    }
+    let on = app.clone();
+    match tokio::task::spawn_blocking(move || chosen_now(&on, &id)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(Unsaved::Failed)) => {
+            return Err(Failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the setting could not be saved; the server's log says why".into(),
+            ));
+        }
+        Ok(Err(Unsaved::Stopped(e))) => return Err(crate::serve::fail_stop(&app, &e)),
+        Err(_) => return Err(abandoned()),
+    }
+    Ok(no_store(admin_state(&app)))
+}
+
+/// `POST /api/admin/search/download/cancel`: ends the download that runs (409 when none does);
+/// what it had written is removed at the next download.
+pub(crate) async fn cancel_download(State(app): State<Arc<App>>) -> Result<Response, Failure> {
+    match app.search.download.lock().unwrap_or_else(|p| p.into_inner()).running.as_ref() {
+        Some(running) => running.cancel.cancel(),
+        None => {
+            return Err(Failure(StatusCode::CONFLICT, "no search model is being downloaded".into()));
+        }
     }
     Ok(no_store(admin_state(&app)))
 }
@@ -2077,7 +2305,7 @@ sub together {
 }
 while (my $line = <STDIN>) {
   if ($line =~ /"hello"/) {
-    my $memory = -e "$dir/small-memory" ? 4294967296 : 17179869184;
+    my $memory = -e "$dir/tiny-memory" ? 2147483648 : -e "$dir/small-memory" ? 4294967296 : 17179869184;
     print '{"helper":"0","pipeline":"p","memory":' . $memory . ',"packs":[' . pack_json('eg2') . ',' . pack_json('b') . "]}\n";
   } elsif ($line =~ /"load":"(\w+)"/) {
     $loaded = $1;
@@ -2098,6 +2326,19 @@ while (my $line = <STDIN>) {
     open(my $f, '>>', "$dir/removed.log") or die; print $f "$id\n"; close $f;
     my $was = unlink("$dir/installed-$id") ? 'true' : 'false';
     print qq({"removed":$was}\n);
+  } elsif ($line =~ /"download":"(\w+)"/) {
+    # A download: its progress, then the pack installed. Held while download-hold is there; fails
+    # while download-fails is.
+    my $id = $1;
+    open(my $f, '>>', "$dir/downloads.log") or die; print $f "$id\n"; close $f;
+    if (-e "$dir/download-fails") { print qq({"error":"cannot download $id.bin: the server answered 404"}\n); next; }
+    for my $done (0, 5, 10) {
+      print qq({"progress":{"done":$done,"total":10}}\n);
+      select(undef, undef, undef, 0.1);
+      select(undef, undef, undef, 0.05) while -e "$dir/download-hold";
+    }
+    open(my $i, '>', "$dir/installed-$id") or die; close $i;
+    print qq({"downloaded":"$id","identity":") . ident($id) . qq("}\n);
   } elsif ($line =~ /"threads":(\d+)/) {
     print "{\"threads\":$1}\n";
   } elsif ($line =~ /"photo":\[(\d+),(\d+)\]/) {
@@ -2247,6 +2488,27 @@ while (my $line = <STDIN>) {
 
         fn removed(&self) -> String {
             std::fs::read_to_string(self.helper.path().join("removed.log")).unwrap_or_default()
+        }
+
+        /// The packs downloaded, one a line.
+        fn downloads(&self) -> String {
+            std::fs::read_to_string(self.helper.path().join("downloads.log")).unwrap_or_default()
+        }
+
+        /// A file beside the stand-in that changes what it does (`download-hold`, …).
+        fn touch(&self, name: &str) {
+            std::fs::write(self.helper.path().join(name), "").unwrap();
+        }
+
+        fn untouch(&self, name: &str) {
+            std::fs::remove_file(self.helper.path().join(name)).unwrap();
+        }
+
+        /// How the last download job ended: whether it did, and its summary.
+        fn last_download(&self) -> (Value, Value) {
+            let (_, jobs) = self.get("/api/admin/jobs");
+            let last = &jobs["last"]["download"];
+            (last["ok"].clone(), last["summary"].clone())
         }
     }
 
@@ -2420,12 +2682,134 @@ while (my $line = <STDIN>) {
     }
 
     #[test]
-    fn only_a_pack_the_helper_has_installed_can_be_chosen() {
+    fn a_model_not_installed_is_downloaded_as_a_job_then_chosen_and_switched_to() {
         let w = World::new();
         w.serving("eg2-1");
-        std::fs::remove_file(w.helper.path().join("installed-b")).unwrap();
+        w.untouch("installed-b");
+        w.touch("download-hold");
+        let (status, model) = w.choose("b");
+        assert_eq!(status, 202, "{model}");
+        assert_eq!(model["download"]["model"], "b", "{model}");
+        let (_, jobs) = w.get("/api/admin/jobs");
+        assert_eq!(jobs["running"]["kind"], "download", "{jobs}");
+        let (status, again) = w.choose("b");
+        assert_eq!(status, 409, "one download at a time: {again}");
+        assert_eq!(again["error"], "the search model is being downloaded");
+        let model = w.until("its progress", |m| m["download"]["total"] == 10);
+        assert!(
+            model.get("switch").is_none(),
+            "nothing is chosen before it is installed: {model}"
+        );
+        assert_ne!(w.settings_file().unwrap_or_default()["model"], "b");
+
+        w.untouch("download-hold");
+        w.serving("b-1");
+        let model = w.model();
+        let b = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "b").unwrap();
+        assert_eq!(b["installed"], true, "{model}");
+        assert!(
+            model.get("download").is_none() && model.get("download_failed").is_none(),
+            "{model}"
+        );
+        assert_eq!(w.settings()["model"], "b");
+        assert_eq!(w.last_download(), (true.into(), "b was downloaded".into()));
+        assert_eq!(w.downloads(), "b\n");
+    }
+
+    #[test]
+    fn a_download_that_fails_chooses_nothing_says_why_and_can_be_asked_again() {
+        let w = World::new();
+        w.serving("eg2-1");
+        w.untouch("installed-b");
+        w.touch("download-fails");
+        assert_eq!(w.choose("b").0, 202);
+        let model = w.until("the failure", |m| m.get("download_failed").is_some());
+        let said = "Cannot download b.bin: the server answered 404.";
+        assert_eq!(model["download_failed"], serde_json::json!({ "model": "b", "reason": said }));
+        assert!(model.get("switch").is_none(), "{model}");
+        assert_eq!(w.last_download(), (false.into(), said.into()));
+
+        w.untouch("download-fails");
+        let (status, model) = w.choose("b");
+        assert_eq!(status, 202);
+        assert!(
+            model.get("download_failed").is_none(),
+            "a new download forgets the failure: {model}"
+        );
+        w.serving("b-1");
+        assert_eq!(w.downloads(), "b\nb\n");
+    }
+
+    #[test]
+    fn a_download_is_cancelled_on_request_and_installs_nothing() {
+        let w = World::new();
+        w.serving("eg2-1");
+        w.untouch("installed-b");
+        w.touch("download-hold");
+        assert_eq!(w.choose("b").0, 202);
+        w.until("its progress", |m| m["download"]["total"] == 10);
+        let (status, model) = w.post("/api/admin/search/download/cancel", "{}");
+        assert_eq!(status, 200, "{model}");
+        let model = w.until("cancelled", |m| m.get("download_failed").is_some());
+        assert_eq!(model["download_failed"]["reason"], "The download was cancelled.");
+        assert!(model.get("download").is_none() && model.get("switch").is_none(), "{model}");
+        assert!(!w.helper.path().join("installed-b").exists());
+        assert_eq!(w.last_download().0, false);
+        let (status, said) = w.post("/api/admin/search/download/cancel", "{}");
+        assert_eq!(
+            (status, said["error"].clone()),
+            (409, "no search model is being downloaded".into())
+        );
+    }
+
+    #[test]
+    fn a_model_is_not_downloaded_to_a_computer_with_less_memory_than_it_needs() {
+        let w = World::new();
+        w.speed("paused");
+        assert_eq!(w.choose("b").0, 200);
+        w.speed("low");
+        w.serving("b-1");
+        w.untouch("installed-eg2");
+        w.touch("tiny-memory");
+        let (status, said) = w.choose("eg2");
+        assert_eq!(status, 409, "{said}");
+        assert_eq!(
+            said["error"],
+            "eg2 needs at least 4 GB of memory, and the computer search runs on has 2.0 GB"
+        );
+        assert_eq!(w.downloads(), "");
+        assert!(w.model().get("download").is_none());
+    }
+
+    #[test]
+    fn an_upgrades_new_model_is_downloaded_in_the_background_only_where_search_is_set_up() {
+        let w = World::new();
+        w.serving("eg2-1");
+        w.untouch("installed-b");
+        // An upgrade whose default is a new pack: chosen without an administrator.
+        super::save(&w.lib.app, |s| s.pack = Some("b".into())).ok().unwrap();
+        w.lib.app.search.changed();
+        w.serving("b-1");
+        assert_eq!(w.downloads(), "b\n");
+        assert_eq!(w.last_download(), (true.into(), "b was downloaded".into()));
+
+        // Nothing installed: search was never set up here, and nothing is downloaded.
+        let fresh = World::new();
+        fresh.untouch("installed-eg2");
+        fresh.untouch("installed-b");
+        fresh.lib.app.search.recheck.store(true, Ordering::SeqCst);
+        fresh.lib.app.search.changed();
+        fresh.until("off", |m| m["ready"] == false);
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(fresh.downloads(), "");
+        assert!(fresh.model().get("download").is_none());
+    }
+
+    #[test]
+    fn only_a_pack_the_helper_knows_can_be_chosen() {
+        let w = World::new();
+        w.serving("eg2-1");
         for (body, said) in [
-            (r#"{"model":"b"}"#, "not installed"),
             (r#"{"model":"zz"}"#, "not a search model"),
             (r#"{"model":"b","x":1}"#, "x"),
             (r#"{"model":1}"#, "not a string"),

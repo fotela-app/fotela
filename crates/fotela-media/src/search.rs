@@ -31,6 +31,9 @@ pub const DIR_ENV: &str = "FOTELA_SEARCH_DIR";
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 /// An installation copies and hashes about 1.8 GB.
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(1800);
+/// A download says how far it has come about every second; the helper itself gives up after 30 s
+/// without a connection or 60 s without a byte, so this is only for a helper that hangs.
+pub const DOWNLOAD_WAIT: Duration = Duration::from_secs(150);
 /// The pixels fotela sends: the 1440-pixel preview's size.
 pub const PHOTO_EDGE: u32 = 1440;
 /// The longest side the helper takes.
@@ -258,6 +261,45 @@ impl SearchHelper {
         removed.map(|r| r.removed).map_err(|e| session.failure(e))
     }
 
+    /// Downloads pack `id` from its fixed addresses and installs it, on the helper's computer
+    /// (design 3b): `progress` is told the bytes so far and the pack's size about every second.
+    /// Returns the identity it is installed under. A session of its own: here its own process,
+    /// there its own connection, which `cancel` ends.
+    pub fn download(&self, id: &str, cancel: &Cancel, progress: &mut dyn FnMut(u64, u64)) -> Result<String, HelperFailure> {
+        let helper = SearchHelper {
+            timeout: DOWNLOAD_WAIT,
+            ..self.clone()
+        };
+        let mut link = process_of(&helper);
+        let failed = |link: &Link, message: String| HelperFailure {
+            trouble: link.trouble(),
+            message,
+        };
+        let cancelled = || HelperFailure::of("the download was cancelled".into());
+        link.start().map_err(|e| failed(&link, e))?;
+        if !cancel.arm(link.stopper()) {
+            link.end();
+            return Err(cancelled());
+        }
+        let mut answer = link.ask(line(serde_json::json!({ "download": id })));
+        let done = loop {
+            let said = match answer {
+                Ok(said) => said,
+                Err(_) if cancel.is_cancelled() => break Err(cancelled()),
+                Err(e) => break Err(failed(&link, e)),
+            };
+            if let Ok(p) = serde_json::from_slice::<Progress>(&said) {
+                progress(p.progress.done, p.progress.total);
+                answer = link.next_answer();
+                continue;
+            }
+            break parse::<Downloaded>(&said).map(|d| d.identity).map_err(HelperFailure::of);
+        };
+        cancel.arm(None);
+        link.end();
+        done
+    }
+
     /// Loads pack `id` and checks it on [`KNOWN`]. The helper is kept running
     /// for the engine's first request.
     pub fn works(&self, id: &str) -> Result<SearchEngine, HelperFailure> {
@@ -403,6 +445,14 @@ impl Link {
         match self {
             Link::Local(process) => process.ask(request),
             Link::Remote(remote) => remote.ask(&request),
+        }
+    }
+
+    /// The next answer to the request last sent.
+    fn next_answer(&mut self) -> Result<Vec<u8>, String> {
+        match self {
+            Link::Local(process) => process.next_answer(),
+            Link::Remote(remote) => remote.next_answer(),
         }
     }
 
@@ -644,6 +694,56 @@ impl SearchSession {
 #[derive(Deserialize)]
 struct Removed {
     removed: bool,
+}
+
+#[derive(Deserialize)]
+struct Progress {
+    progress: Done,
+}
+
+#[derive(Deserialize)]
+struct Done {
+    done: u64,
+    total: u64,
+}
+
+#[derive(Deserialize)]
+struct Downloaded {
+    #[allow(dead_code, reason = "its presence is the answer; the identity is read from the pack")]
+    downloaded: String,
+    identity: String,
+}
+
+/// Ends a download from another thread: the helper's process for it is ended (here) or its
+/// connection closed (there), and its staging folder is removed at the next download.
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<Mutex<Cancelling>>);
+
+#[derive(Debug, Default)]
+struct Cancelling {
+    stopper: Option<Stopper>,
+    cancelled: bool,
+}
+
+impl Cancel {
+    pub fn cancel(&self) {
+        let mut now = lock(&self.0);
+        now.cancelled = true;
+        if let Some(stopper) = &now.stopper {
+            stopper.stop();
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        lock(&self.0).cancelled
+    }
+
+    /// What ends the download now; `false` when it was cancelled already.
+    fn arm(&self, stopper: Option<Stopper>) -> bool {
+        let mut now = lock(&self.0);
+        now.stopper = stopper;
+        !now.cancelled
+    }
 }
 
 fn process_of(helper: &SearchHelper) -> Link {

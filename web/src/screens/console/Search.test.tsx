@@ -109,6 +109,45 @@ describe("the search section", () => {
     expect(within(pack("Other model")).getByText(/fotela search install/)).toBeTruthy();
   });
 
+  it("downloads a model not installed once asked, shows how far it has come, and cancels it", async () => {
+    const missing = { ...other, installed: false, removable: false };
+    let now = model({ packs: [eg2, missing] });
+    const { sent } = openAt(PATH, {
+      ...routes(() => now),
+      "POST /api/admin/search/model": () => {
+        now = model({ packs: [eg2, missing], download: { model: "b", done: 200_000_000, total: 800_000_000 } });
+        return { status: 202, body: now };
+      },
+      "POST /api/admin/search/download/cancel": () => {
+        now = model({ packs: [eg2, missing], download_failed: { model: "b", reason: "The download was cancelled." } });
+        return { body: now };
+      },
+    });
+    await screen.findByText("Search is ready.");
+    const card = pack("Other model");
+    expect(within(card).getByText(/Without a connection, run “fotela search install”/)).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Download and use Other model (800 MB)" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Download Other model \(800 MB\) from the fotela project's release on GitHub/)).toBeTruthy();
+    expect(within(dialog).getByText(/it goes on with EmbeddingGemma 2 until Other model has looked at every photo/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/model", method: "POST", body: { model: "b" } }]));
+    expect(await within(pack("Other model")).findByRole("progressbar", { name: "Other model: Downloading: 25%" })).toBeTruthy();
+    expect(within(pack("Other model")).queryByRole("button", { name: /Download and use/ })).toBeNull();
+    fireEvent.click(within(pack("Other model")).getByRole("button", { name: "Cancel the download" }));
+    await waitFor(() => expect(sent.at(-1)).toEqual({ url: "/api/admin/search/download/cancel", method: "POST", body: {} }));
+    expect(await within(pack("Other model")).findByText("The download was cancelled.")).toBeTruthy();
+    expect(within(pack("Other model")).getByRole("button", { name: /Download and use/ })).toBeTruthy();
+  });
+
+  it("offers no download to a computer with less memory than the model needs", async () => {
+    openAt(PATH, routes(() => model({ packs: [{ ...eg2, installed: false }, other], model: "b", serving: "b", helper: { where: "this", memory: 2 * GB } })));
+    const card = await waitFor(() => pack("EmbeddingGemma 2"));
+    const button = within(card).getByRole("button", { name: /Download and use EmbeddingGemma 2/ }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(within(card).getByText(/It is not downloaded: the computer search runs on has less memory than it needs/)).toBeTruthy();
+  });
+
   it("sets the speed", async () => {
     const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/indexing": { body: model({ speed: "full" }) } });
     const speed = (await screen.findByRole("combobox", { name: "Speed of looking at photos" })) as HTMLSelectElement;

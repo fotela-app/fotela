@@ -49,6 +49,7 @@ it says so; each answer is one line of JSON.
 | `{"photo": [w, h], "bytes": w*h*3}` then the pixels (upright RGB, rows top to bottom; each side 1 to 4096) | `{"identity": ..., "vector": [...]}`, of unit length |
 | `{"text": "..."}` (1 to 4096 bytes) | the same |
 | `{"threads": n}` | `{"threads": n}`: the matrix products use `n` threads from the next request on |
+| `{"download": "eg2"}` | `{"progress": {"done", "total"}}` lines (bytes, about every second), then `{"downloaded": "eg2", "identity": ...}`: the pack downloaded from its fixed addresses and installed as `install` does. Ending the session cancels it |
 
 A request that fails is answered `{"error": "..."}` and the helper goes on. A
 request it cannot read ends it with exit status 1 and one line on stderr.
@@ -61,6 +62,16 @@ so a query never waits behind a pause.
 are given (found by their names): each is copied into a staging folder and
 checked against its SHA-256 as it is copied, and the folder is renamed into
 place only when all match. It prints `{"installed": "eg2", "identity": ...}`.
+
+`fotela-search download --models <dir> <id>` downloads the pack's files from
+the addresses listed in the helper (a release of `fotela-app/fotela` on GitHub)
+and installs them the same way, saying how far it has come on stderr. It
+connects only over HTTPS, redirects included, and checks the certificates
+against the computer's own store (on Linux, its CA certificates, which a slim
+container must have installed); each file's SHA-256 decides what is installed.
+`HTTPS_PROXY` and `NO_PROXY` are honoured. It gives up after 30 s without a
+connection or 60 s without a byte; an interrupted download starts again from
+the beginning. Nothing else in the helper connects anywhere.
 
 ## On another computer
 

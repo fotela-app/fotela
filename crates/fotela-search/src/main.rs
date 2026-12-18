@@ -25,6 +25,10 @@
 //!   - `{"threads": n}`: the threads of the matrix products from now on;
 //!   - `{"remove": "<id>"}`: removes that pack's folder (let go first when
 //!     it is in use): `{"removed": true}`, or `false` when it was not there;
+//!   - `{"download": "<id>"}`: downloads that pack from its fixed addresses
+//!     and installs it, each file checked against its SHA-256 (design 3b):
+//!     `{"progress": {"done", "total"}}` about every second, then
+//!     `{"downloaded": "<id>", "identity"}`; ending the session cancels it;
 //!   - a request that fails is answered `{"error": "..."}`.
 //! - `fotela-search serve --listen <address> --models <dir>` is the same
 //!   helper for fotela on another computer, over TLS 1.3 (`listen.rs`): it
@@ -34,8 +38,11 @@
 //!   the old one.
 //! - `fotela-search install --models <dir> <file>…` installs the pack whose
 //!   files are given, each checked against its SHA-256.
+//! - `fotela-search download --models <dir> <id>` downloads and installs a
+//!   pack, as `{"download"}` does.
 //! - `fotela-search --version` prints the version.
 
+mod download;
 mod eg2;
 mod family;
 mod listen;
@@ -59,6 +66,7 @@ const USAGE: &str = "usage: fotela-search serve --models <dir> [--low-priority]
        fotela-search serve --listen <address> --models <dir>
        fotela-search pair --models <dir> [--reset]
        fotela-search install --models <dir> <file>...
+       fotela-search download --models <dir> <id>
        fotela-search --version";
 
 #[derive(Debug, PartialEq)]
@@ -67,6 +75,7 @@ enum Command {
     Listen { address: String, models: PathBuf },
     Pair { models: PathBuf, reset: bool },
     Install { models: PathBuf, files: Vec<PathBuf> },
+    Download { models: PathBuf, id: String },
 }
 
 /// One request; exactly one of its kinds.
@@ -81,6 +90,7 @@ struct Request {
     text: Option<String>,
     threads: Option<usize>,
     remove: Option<String>,
+    download: Option<String>,
     #[serde(default)]
     bytes: usize,
 }
@@ -112,6 +122,16 @@ fn main() -> ExitCode {
             let answer = serde_json::json!({ "installed": known.id, "identity": known.identity() });
             println!("{answer}");
         }),
+        Command::Download { models, id } => {
+            let mut said = Said::default();
+            download(&models, &id, &mut |done, total| {
+                if said.due(done, total) {
+                    eprintln!("{id}: {} of {} MB", done >> 20, total >> 20);
+                }
+                Ok(())
+            })
+            .map(|answer| println!("{answer}"))
+        }
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -144,7 +164,7 @@ fn parse_args(args: &[String]) -> Option<Command> {
                 low_priority = true;
                 rest = tail;
             }
-            [file, tail @ ..] if command == "install" && !file.starts_with("--") => {
+            [file, tail @ ..] if (command == "install" || command == "download") && !file.starts_with("--") => {
                 files.push(PathBuf::from(file));
                 rest = tail;
             }
@@ -165,6 +185,10 @@ fn parse_args(args: &[String]) -> Option<Command> {
             low_priority,
         }),
         "install" if !files.is_empty() => Some(Command::Install { models: models?, files }),
+        "download" if files.len() == 1 => Some(Command::Download {
+            models: models?,
+            id: files.pop()?.to_string_lossy().into_owned(),
+        }),
         _ => None,
     }
 }
@@ -207,30 +231,85 @@ fn serve(models: &Path, low_priority: bool) -> Result<(), String> {
         input
             .read_exact(&mut body)
             .map_err(|e| format!("cannot read {} bytes: {e}", request.bytes))?;
-        let answer =
-            answer(models, &mut loaded, &request, &body).unwrap_or_else(|message| serde_json::json!({ "error": message }));
-        let mut bytes = serde_json::to_vec(&answer).map_err(|e| e.to_string())?;
-        bytes.push(b'\n');
-        out.write_all(&bytes)
-            .and_then(|()| out.flush())
-            .map_err(|e| format!("cannot write an answer: {e}"))?;
+        let answer = match &request.download {
+            // Answered with its progress as it goes; ending the session (fotela kills the process,
+            // or closes the connection) cancels it, as does a progress line that cannot be written.
+            Some(id) if kinds_of(&request) == 1 => {
+                let mut said = Said::default();
+                download(models, id, &mut |done, total| {
+                    if said.due(done, total) {
+                        send(&mut out, &serde_json::json!({ "progress": { "done": done, "total": total } }))?;
+                    }
+                    Ok(())
+                })
+            }
+            _ => answer(models, &mut loaded, &request, &body),
+        }
+        .unwrap_or_else(|message| serde_json::json!({ "error": message }));
+        send(&mut out, &answer)?;
     }
 }
 
-fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &[u8]) -> Result<serde_json::Value, String> {
-    let kinds = [
+fn send(out: &mut impl Write, answer: &serde_json::Value) -> Result<(), String> {
+    let mut bytes = serde_json::to_vec(answer).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    out.write_all(&bytes)
+        .and_then(|()| out.flush())
+        .map_err(|e| format!("cannot write an answer: {e}"))
+}
+
+/// When a download's progress is said: at its start, about every second, and at its end.
+#[derive(Default)]
+struct Said(Option<std::time::Instant>);
+
+impl Said {
+    fn due(&mut self, done: u64, total: u64) -> bool {
+        let now = std::time::Instant::now();
+        let due = done == total
+            || self
+                .0
+                .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_secs(1));
+        if due {
+            self.0 = Some(now);
+        }
+        due
+    }
+}
+
+/// Downloads and installs the pack `id`: its answer.
+fn download(
+    models: &Path,
+    id: &str,
+    progress: &mut dyn FnMut(u64, u64) -> Result<(), String>,
+) -> Result<serde_json::Value, String> {
+    let known = pack::Known::find(id)?;
+    download::download(models, known, &download::Source::system()?, progress)?;
+    Ok(serde_json::json!({ "downloaded": known.id, "identity": known.identity() }))
+}
+
+/// How many kinds a request names; one is right.
+fn kinds_of(request: &Request) -> usize {
+    [
         request.hello.is_some(),
         request.load.is_some(),
         request.photo.is_some(),
         request.text.is_some(),
         request.threads.is_some(),
         request.remove.is_some(),
-    ];
-    if kinds.iter().filter(|k| **k).count() != 1
+        request.download.is_some(),
+    ]
+    .iter()
+    .filter(|k| **k)
+    .count()
+}
+
+fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &[u8]) -> Result<serde_json::Value, String> {
+    if kinds_of(request) != 1
+        || request.download.is_some()
         || (request.photo.is_none() && request.bytes != 0)
         || (request.load.is_none() && request.identity.is_some())
     {
-        return Err("a request has one of hello, load, photo (with its bytes), text, threads or remove".into());
+        return Err("a request has one of hello, load, photo (with its bytes), text, threads, remove or download".into());
     }
     if let Some(id) = &request.remove {
         let known = pack::Known::find(id)?;
@@ -322,6 +401,20 @@ mod tests {
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn download_takes_a_models_folder_and_one_pack() {
+        assert_eq!(
+            parse_args(&args("download --models /m eg2")),
+            Some(Command::Download {
+                models: "/m".into(),
+                id: "eg2".into()
+            })
+        );
+        assert_eq!(parse_args(&args("download --models /m")), None);
+        assert_eq!(parse_args(&args("download --models /m eg2 b")), None);
+        assert_eq!(parse_args(&args("download eg2")), None);
     }
 
     #[test]
