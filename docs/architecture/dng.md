@@ -139,14 +139,12 @@ preview; 22 have orientation 1, 105 have 3, and 79 have 6.
 - Importing CR2 and ARW was not done (the user decided on 2026-11-25: there is only one real CR2,
   which is not enough to check permanent paths and dates). What the `.CR2`/`.ARW` files in Takeout
   really are is in item 5 of §15.
-- There is no option such as `--max-edge` to have the helper output a smaller picture directly.
 - **Peak memory times concurrency** is bounded by `MAX_DEVELOPING` (2 at once, about 1.5 GB; see 18.1).
-- **On macOS, fotela's own memory grows with each DNG developed one after another**, though nothing
-  leaks: about 46 MB more for each, 2.4 GB of footprint after 50 and 3.1 GB after the acceptance
-  library's 206 (2026-12-17, M5 with 32 GB, search indexing them). macOS's malloc keeps the large
-  buffers freed after each development in its cache: with `MallocLargeCache=0` the same 20 DNGs
-  peaked at 94 MB, not 1,011 MB, and the memory was given back once the DNGs were done. On Linux
-  (arm64 container, glibc) the peak stays at 562 MB from 1 to 206. Not changed: the user's decision.
+- **On macOS, fotela's own memory still grows a little with each DNG developed one after another**,
+  through malloc's cache of freed buffers, now of the smaller pictures `--max-edge` hands over: 325 MB
+  after the acceptance library's 206, level from 100 on (3.1 GB when they were developed at full
+  size; see "The output is at the size asked for" above). The full-size JPEG copy of a DNG still
+  develops it whole.
 - The user looked at the developed pictures on 2026-11-25: the colours were greyish, see 18.5. Nobody has used it on a real Windows machine.
 - Release packaging must ship `fotela-raw` together with `LICENSE-LGPL-2.1` and `NOTICE` (the release workflow builds it with the rest; see [CI and releases](../guides/ci-and-releases.md)).
 
