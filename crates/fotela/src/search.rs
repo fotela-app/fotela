@@ -1752,6 +1752,7 @@ pub(crate) async fn search(
         "more": found.next.is_some(),
         "searched": found.searched,
         "waiting": found.waiting,
+        "likely": found.likely,
     });
     if let Some(next) = found.next {
         body["next"] = format!("{identity}.{next}").into();

@@ -105,6 +105,9 @@ function Results({ slug, words, filters, onOpen }: { slug: string; words: string
   const state = useSearchState(slug);
   const administrator = useAdministrator();
   const backwards = filters.from !== undefined && filters.to !== undefined && filters.from > filters.to;
+  // The search whose less likely matches were asked for: another search shows its likely ones again.
+  const searchKey = JSON.stringify([slug, words, filters]);
+  const [shownAll, setShownAll] = useState<string | null>(null);
   const found = useSearch(slug, words, filters, {
     enabled: state.data?.ready === true && !backwards,
   });
@@ -146,26 +149,53 @@ function Results({ slug, words, filters, onOpen }: { slug: string; words: string
   const items = pages.flatMap((page) => page.items);
   const first = pages[0];
   const waiting = first?.waiting ?? 0;
+  // The likely matches come first; the rest only once asked for. A server older than `likely` counts every photo.
+  const likely = first?.likely ?? Number.POSITIVE_INFINITY;
+  const everything = shownAll === searchKey;
+  const shown = everything ? items : items.slice(0, likely);
+  const best = shown.slice(0, likely);
+  const rest = shown.slice(likely);
+  const moreLikely = !everything && items.length < likely && found.hasNextPage;
+  const lessLikely = !everything && !moreLikely && (items.length > likely || found.hasNextPage);
+  const tiles = (list: typeof items) => (
+    <ul className="grid grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-1">
+      {list.map((item) => (
+        <li key={item.id}>
+          <Found slug={slug} item={item} onOpen={onOpen} />
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <p className="text-sm text-muted" aria-live="polite" data-format>
-        {items.length === 0 ? t("search.none") : t("search.results", { count: items.length })}
+        {shown.length > 0 ? t("search.results", { count: shown.length }) : lessLikely ? t("search.noneLikely") : t("search.none")}
       </p>
       {waiting > 0 ? (
         <p className="text-sm text-muted" data-format>
           {t("search.waiting", { count: waiting })}
         </p>
       ) : null}
-      {items.length > 0 ? (
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-1">
-          {items.map((item) => (
-            <li key={item.id}>
-              <Found slug={slug} item={item} onOpen={onOpen} />
-            </li>
-          ))}
-        </ul>
+      {best.length > 0 ? tiles(best) : null}
+      {rest.length > 0 ? (
+        <>
+          <h3 className="mt-2 text-sm font-semibold">{t("search.lessLikely")}</h3>
+          {tiles(rest)}
+        </>
       ) : null}
-      {found.hasNextPage ? (
+      {lessLikely ? (
+        <div>
+          <Button
+            disabled={found.isFetchingNextPage}
+            onClick={() => {
+              setShownAll(searchKey);
+              if (items.length <= likely && found.hasNextPage) void found.fetchNextPage();
+            }}
+          >
+            {t("search.showLessLikely")}
+          </Button>
+        </div>
+      ) : (everything || moreLikely) && found.hasNextPage ? (
         <div>
           <Button disabled={found.isFetchingNextPage} onClick={() => void found.fetchNextPage()}>
             {t("search.showMore")}

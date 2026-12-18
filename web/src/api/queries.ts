@@ -1290,8 +1290,8 @@ export function collectAddress(answer: { token: string; share_origin?: string })
 /** What a search keeps to besides its words: days `YYYY-MM-DD` in the photo's own time, a person, favourites. */
 export type SearchFilters = { from?: string; to?: string; person?: string; favorite?: boolean };
 
-/** How many photos a page of results holds. */
-export const SEARCH_PAGE = 50;
+/** How many photos a page of results holds: the most the server counts as likely matches, so they come at once. */
+export const SEARCH_PAGE = 60;
 
 /** Whether search can be used in a library and how far its photos are; read again while photos are given their vectors or a switch goes. */
 export function useSearchState(slug: string, { enabled = true, poll = false }: Options & { poll?: boolean } = {}) {

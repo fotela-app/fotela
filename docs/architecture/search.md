@@ -207,6 +207,18 @@ library's images not in the trash and not waiting, with the filters), ranks them
 product (the vectors are unit length), the highest first and then by asset id, and pages with a
 cursor of the last score's exact bits and asset id.
 
+Which of them are likely matches (`rank::likely`, the answer's `likely`): the ranked photos whose
+score is 3 deviations or more above the mean of every candidate's score, at most 60 of them; under
+50 candidates, or when every score is alike, every ranked photo. A higher score passes first, so the
+likely ones are the first of the list and `likely` is a count, the same on every page. Measured on
+2026-12-18 over Crossmodal-3600 (3,600 photos, 59 descriptions in English and Chinese with their
+correct photos): a median of 41 shown, 66 % of the correct ones among them and 37 % of those shown
+correct, against 200 shown and 15 % correct before. The deviations pass about the same share of the
+photos searched in any library (subsamples of 900 photos gave a median of 12, 3,600 gave 42), so
+the 60 keeps a large library's first view short. The user chose the rule and the cap after a
+margin from the best score (which cut rare subjects short) and a combination of the two were
+measured. The page and the phone show the likely ones, then "Show less likely matches".
+
 ## Tests
 
 - `crates/fotela/tests/search_serve.rs`: the routes against the real `fotela serve`, with a

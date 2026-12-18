@@ -177,6 +177,8 @@ fn a_photo_is_found_by_its_description_once_the_server_has_given_it_a_vector() {
         assert_eq!(names(&page)[0], known.file, "{}: {page}", known.text);
         assert_eq!(page["searched"], total, "{page}");
         assert_eq!(page["waiting"], progress["passed_over"], "{page}");
+        // Under fifty photos searched, every ranked one is a likely match.
+        assert_eq!(page["likely"], total, "{page}");
         assert!(page["items"][0].get("score").is_none(), "no score is answered");
     }
 
