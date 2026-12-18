@@ -130,7 +130,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             await dialog.waitFor({ state: "detached" });
             // The watcher reads watch.json after the answer: the page reads the list again until it shows the folder.
             await page.getByRole("main").getByText(folder, { exact: true }).waitFor({ timeout: 15000 });
-            await page.getByText(watchedWords.keeps, { exact: true }).waitFor();
+            await page.getByRole("radio", { name: watchedWords.keepShort, exact: true }).and(page.locator(":checked")).waitFor();
             await page.getByRole("button", { name: watchedWords.remove, exact: true }).click();
             const asked = page.getByRole("dialog", { name: watchedWords.removeTitle, exact: true });
             await asked.getByRole("button", { name: watchedWords.remove, exact: true }).click();

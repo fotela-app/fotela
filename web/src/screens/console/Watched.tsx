@@ -6,7 +6,7 @@ import { t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
 import { useAdministrator } from "../../shell/SettingsFrame";
-import { Button, Dialog, Field, inputClass } from "../../ui";
+import { AddIcon, AlertIcon, Button, Dialog, Disclosure, EyeIcon, Field, FolderIcon, inputClass, Pill, Row, Rows, Segmented, StatusCard } from "../../ui";
 import { ConsolePage, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useLoginOff, wrongPassword } from "./parts";
 
 /**
@@ -172,18 +172,20 @@ function RemoveDialog({ folder, onClose, onSaved }: { folder: WatchedFolder; onC
 function Files({ summary, files }: { summary: string; files: Skipped[] }) {
   if (files.length === 0) return null;
   return (
-    <details className="min-w-0">
-      <summary className="flex min-h-11 cursor-pointer items-center">{summary}</summary>
+    <Disclosure summary={summary}>
       <ul className="flex flex-col">
         {files.map((file) => (
-          <li key={file.path} className="flex min-w-0 flex-col gap-0.5 border-b border-line py-2">
+          <li key={file.path} className="flex min-w-0 flex-col gap-0.5 border-b border-line py-2 text-sm last:border-b-0">
             <PathAndReason path={file.path} reason={file.reason} />
           </li>
         ))}
       </ul>
-    </details>
+    </Disclosure>
   );
 }
+
+/** A folder that wants a look: it could not be listed, or it has a problem of its own. */
+const troubled = (folder: WatchedFolder) => !folder.reachable || folder.problem !== null;
 
 function Folder({
   folder,
@@ -202,54 +204,95 @@ function Folder({
 }) {
   const keep = useChangeWatch();
   const library = libraries.find((one) => one.slug === folder.library)?.name ?? folder.library;
-  const counts = [
-    t("watched.imported", { count: folder.imported }),
-    t("watched.duplicates", { count: folder.duplicates }),
-    ...(folder.waiting > 0 ? [t("watched.waiting", { count: folder.waiting })] : []),
-  ];
   return (
-    <li className="flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-surface p-4">
-      <p className="break-all font-semibold">
-        <Said>{folder.dir}</Said>
-      </p>
-      {library !== "" ? <p className="break-words">{t("watched.into", { library })}</p> : null}
-      <p>{folder.delete_after_import ? t("watched.deletes") : t("watched.keeps")}</p>
-      {!folder.reachable ? <p className="text-danger">{t("watched.unreachable")}</p> : null}
-      {folder.problem !== null ? (
-        <p className="break-words text-danger">
-          <Said>{folder.problem}</Said>
-        </p>
-      ) : null}
-      <p className="text-muted">{counts.join(" · ")}</p>
-      {folder.notifications !== null ? <p className="text-muted">{folder.notifications ? t("watched.noticedAtOnce") : t("watched.noticedLater")}</p> : null}
-      {folder.last_scan !== null ? (
-        <p className="text-muted">
-          {t("watched.lastLook")} <Moment iso={folder.last_scan} />
-        </p>
-      ) : null}
+    <li className="flex min-w-0 flex-col gap-1">
+      <Rows>
+        <Row
+          head
+          icon={
+            <span className={`flex size-10 items-center justify-center rounded-lg ${troubled(folder) ? "bg-warn text-warn-ink" : "bg-tint text-tint-ink"}`}>
+              <FolderIcon size={22} />
+            </span>
+          }
+          label={
+            <span className="break-all">
+              <Said>{folder.dir}</Said>
+            </span>
+          }
+          hint={
+            <span className="flex flex-col">
+              <span>
+                {library !== "" ? <span className="break-words">{t("watched.into", { library })}</span> : null}
+                {library !== "" && folder.last_scan !== null ? " · " : null}
+                {folder.last_scan !== null ? (
+                  <span>
+                    {t("watched.lastLook")} <Moment iso={folder.last_scan} />
+                  </span>
+                ) : null}
+              </span>
+              {folder.notifications !== null ? <span>{folder.notifications ? t("watched.noticedAtOnce") : t("watched.noticedLater")}</span> : null}
+            </span>
+          }
+        >
+          <Button className="min-h-9 px-3 text-sm" onClick={onRemove}>
+            {t("watched.remove")}
+          </Button>
+        </Row>
+        {!folder.reachable ? (
+          <Row tone="attention" icon={<AlertIcon />}>
+            <p>{t("watched.unreachable")}</p>
+          </Row>
+        ) : null}
+        {folder.problem !== null ? (
+          <Row tone="attention" icon={<AlertIcon />}>
+            <p className="break-words">
+              <Said>{folder.problem}</Said>
+            </p>
+          </Row>
+        ) : null}
+        <Row>
+          <ul aria-label={t("watched.counts")} className="flex flex-wrap gap-1.5" data-format>
+            <li>
+              <Pill tone={folder.imported > 0 ? "ok" : "neutral"}>{t("watched.imported", { count: folder.imported })}</Pill>
+            </li>
+            <li>
+              <Pill>{t("watched.duplicates", { count: folder.duplicates })}</Pill>
+            </li>
+            {folder.waiting > 0 ? (
+              <li>
+                <Pill tone="busy">{t("watched.waiting", { count: folder.waiting })}</Pill>
+              </li>
+            ) : null}
+          </ul>
+        </Row>
+        <Row label={t("watched.afterImport")} hint={folder.delete_after_import ? t("watched.deleteHint") : undefined}>
+          <Segmented
+            label={t("watched.afterImportOf", { dir: folder.dir })}
+            value={folder.delete_after_import ? "delete" : "keep"}
+            disabled={keep.isPending}
+            options={[
+              { value: "keep", label: t("watched.keepShort") },
+              // Turning deletion on asks for the password: not while login is off.
+              { value: "delete", label: t("watched.deleteShort"), disabled: loginOff && !folder.delete_after_import },
+            ]}
+            onChange={(value) => {
+              if (value === "delete") onDelete();
+              else
+                keep.mutate(
+                  { action: "change", dir: folder.dir, delete_after_import: false },
+                  { onSuccess: () => onSaved({ dir: folder.dir, present: true, deletes: false }) },
+                );
+            }}
+          />
+        </Row>
+        {keep.error ? (
+          <Row>
+            <ErrorText error={keep.error} />
+          </Row>
+        ) : null}
+      </Rows>
       <Files summary={t("watched.skipped", { count: folder.skipped.length })} files={folder.skipped} />
       <Files summary={t("watched.failed", { count: folder.failed.length })} files={folder.failed} />
-      <ErrorText error={keep.error} />
-      <div className="flex flex-wrap gap-3">
-        {folder.delete_after_import ? (
-          <Button
-            disabled={keep.isPending}
-            onClick={() =>
-              keep.mutate(
-                { action: "change", dir: folder.dir, delete_after_import: false },
-                { onSuccess: () => onSaved({ dir: folder.dir, present: true, deletes: false }) },
-              )
-            }
-          >
-            {t("watched.deleteOff")}
-          </Button>
-        ) : loginOff ? null : (
-          <Button onClick={onDelete}>{t("watched.deleteOn")}</Button>
-        )}
-        <Button variant="bad" onClick={onRemove}>
-          {t("watched.remove")}
-        </Button>
-      </div>
     </li>
   );
 }
@@ -270,48 +313,55 @@ export function Watched() {
   const libraries = useLibraries({ enabled: administrator }).data ?? [];
   const [open, setOpen] = useState<Open>(null);
   return (
-    <ConsolePage title={t("watched.title")} lead={t("watched.lead")} query={watch}>
-      {(state) => (
-        <>
-          <div className="flex flex-col gap-2">
-            {loginOff ? (
-              <NeedsLogin />
-            ) : (
-              <div>
-                <Button variant="go" onClick={() => setOpen({ kind: "add" })}>
-                  {t("watched.add")}
-                </Button>
-              </div>
+    <ConsolePage title={t("watched.title")} query={watch}>
+      {(state) => {
+        const needing = state.folders.filter(troubled).length;
+        const count = state.folders.length;
+        return (
+          <>
+            <StatusCard
+              tone={state.problem !== undefined || needing > 0 ? "attention" : count === 0 ? "neutral" : "ok"}
+              icon={<EyeIcon size={24} />}
+              title={count === 0 ? t("watched.none") : needing > 0 ? t("watched.needLook", { count: needing }) : t("watched.watching", { count })}
+              detail={t("watched.lead")}
+              action={
+                loginOff ? undefined : (
+                  <Button variant={count === 0 ? "go" : "plain"} onClick={() => setOpen({ kind: "add" })}>
+                    <AddIcon />
+                    {t("watched.add")}
+                  </Button>
+                )
+              }
+            >
+              {state.problem !== undefined ? (
+                <p className="break-words rounded-lg bg-warn px-3 py-2 text-warn-ink">
+                  <Said>{state.problem}</Said>
+                </p>
+              ) : null}
+              {loginOff ? <NeedsLogin /> : null}
+              <output className="text-muted empty:hidden">{awaited(state) ? t("watched.pending") : ""}</output>
+            </StatusCard>
+            {count === 0 ? null : (
+              <ul className="flex flex-col gap-5">
+                {state.folders.map((folder) => (
+                  <Folder
+                    key={folder.dir}
+                    folder={folder}
+                    libraries={libraries}
+                    loginOff={loginOff}
+                    onDelete={() => setOpen({ kind: "delete", folder })}
+                    onRemove={() => setOpen({ kind: "remove", folder })}
+                    onSaved={wait}
+                  />
+                ))}
+              </ul>
             )}
-            <output className="text-muted">{awaited(state) ? t("watched.pending") : ""}</output>
-          </div>
-          {state.problem !== undefined ? (
-            <p className="break-words text-danger">
-              <Said>{state.problem}</Said>
-            </p>
-          ) : null}
-          {state.folders.length === 0 ? (
-            <p>{t("watched.none")}</p>
-          ) : (
-            <ul className="flex flex-col gap-3">
-              {state.folders.map((folder) => (
-                <Folder
-                  key={folder.dir}
-                  folder={folder}
-                  libraries={libraries}
-                  loginOff={loginOff}
-                  onDelete={() => setOpen({ kind: "delete", folder })}
-                  onRemove={() => setOpen({ kind: "remove", folder })}
-                  onSaved={wait}
-                />
-              ))}
-            </ul>
-          )}
-          {open?.kind === "add" ? <AddDialog libraries={libraries} onClose={() => setOpen(null)} onSaved={wait} /> : null}
-          {open?.kind === "delete" ? <DeleteDialog folder={open.folder} onClose={() => setOpen(null)} onSaved={wait} /> : null}
-          {open?.kind === "remove" ? <RemoveDialog folder={open.folder} onClose={() => setOpen(null)} onSaved={wait} /> : null}
-        </>
-      )}
+            {open?.kind === "add" ? <AddDialog libraries={libraries} onClose={() => setOpen(null)} onSaved={wait} /> : null}
+            {open?.kind === "delete" ? <DeleteDialog folder={open.folder} onClose={() => setOpen(null)} onSaved={wait} /> : null}
+            {open?.kind === "remove" ? <RemoveDialog folder={open.folder} onClose={() => setOpen(null)} onSaved={wait} /> : null}
+          </>
+        );
+      }}
     </ConsolePage>
   );
 }
