@@ -88,7 +88,10 @@ and identity.
   to 1.5 s to load even on an idle computer. The searches after either are answered at normal
   priority too, that helper's photos waiting, until a minute passes with none
   (`SearchEngine::searches_hold`, asked only when it has a photo to take); then it goes back to the
-  lowest priority. The cut photo is not passed over (`Trouble::Cut`): it is taken again. Below 8 GB
+  lowest priority. Measured with the real `serve` and pack (2026-12-17, Linux arm64 container on 10
+  cores, `yes` on every core at nice 0, indexing at `low`): a search 0.04 to 0.55 s idle; under the
+  load the first search after a minute with none 5.6 to 6.4 s (the second's wait, then the model
+  loaded at normal priority), the ones after it 0.13 to 0.55 s. The cut photo is not passed over (`Trouble::Cut`): it is taken again. Below 8 GB
   during a switch the target's photo is cut the same way, but not the making and check of a
   switch's engine (`Worker::plan`, `check`), which a search waits for. At `full` nothing is cut:
   the helper is already at normal priority;
@@ -240,6 +243,10 @@ cursor of the last score's exact bits and asset id.
   time, its progress, nothing chosen before it is installed, then the switch), one that fails
   (its reason, nothing chosen, asked again), a cancel, a computer with too little memory, an
   upgrade's new pack downloaded in the background where search is set up and not where it is not.
+- The acceptance library (2026-12-17, macOS M5, `fotela search index`, 5 threads): 905 of 905
+  photos given their vector in 452 s; the helper's resident memory at most 1.78 GB (the model's
+  files mapped included); fotela's own up to 2.9 GB while the 206 DNGs were developed (macOS's
+  malloc cache, [DNG](dng.md)), about 100 MB otherwise.
 - A real run (2026-12-17, macOS, Chrome at 1440 and 375 px): the real `serve` and helper with no
   pack installed; Download and use asked first, was answered 202, reached GitHub through the
   system's store, and the card said the 404 and offered the button again; nothing was left in the
