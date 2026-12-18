@@ -372,3 +372,154 @@ export function SearchIcon({ size = 20 }: { size?: number }) {
     </Icon>
   );
 }
+
+/** Settings › Server: two stacked units of a rack. */
+export function ServerIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <rect x="4" y="4" width="16" height="7" rx="2" />
+      <rect x="4" y="13" width="16" height="7" rx="2" />
+      <path d="M7.5 7.5h.1M7.5 16.5h.1" />
+    </Icon>
+  );
+}
+
+/** One person: Settings › Your account. */
+export function PersonIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <circle cx="12" cy="8.5" r="3.6" />
+      <path d="M5 19.8a7 7 0 0 1 14 0" />
+    </Icon>
+  );
+}
+
+export function PhoneIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <rect x="7" y="3" width="10" height="18" rx="2.4" />
+      <path d="M11 18h2" />
+    </Icon>
+  );
+}
+
+/** Watched folders. */
+export function EyeIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M2.8 12s3.4-6.2 9.2-6.2 9.2 6.2 9.2 6.2-3.4 6.2-9.2 6.2S2.8 12 2.8 12Z" />
+      <circle cx="12" cy="12" r="2.6" />
+    </Icon>
+  );
+}
+
+/** Maintenance. */
+export function WrenchIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M14.6 6.1a4.2 4.2 0 0 0 5.3 5.3l-8.1 8.1a2.2 2.2 0 0 1-3.1-3.1l8.1-8.1a4.2 4.2 0 0 1-2.2-2.2Z" />
+    </Icon>
+  );
+}
+
+/** An address on a network. */
+export function GlobeIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M3.5 12h17M12 3.5c2.4 2.5 3.4 5.3 3.4 8.5s-1 6-3.4 8.5c-2.4-2.5-3.4-5.3-3.4-8.5s1-6 3.4-8.5Z" />
+    </Icon>
+  );
+}
+
+/** A password, a login. */
+export function KeyIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <circle cx="8" cy="12" r="3.8" />
+      <path d="M11.8 12H21M17.5 12v3.2M20.5 12v2.2" />
+    </Icon>
+  );
+}
+
+export function ProcessorIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
+      <path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" />
+    </Icon>
+  );
+}
+
+export function MemoryIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <rect x="3.5" y="7" width="17" height="10" rx="1.8" />
+      <path d="M7.5 7v10M12 7v10M16.5 7v10M5.5 17v2.5M18.5 17v2.5" />
+    </Icon>
+  );
+}
+
+/** A program that came with fotela, or a model to download. */
+export function PackageIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M12 3.5 20 7.6v8.8L12 20.5 4 16.4V7.6Z" />
+      <path d="M4 7.6 12 12l8-4.4M12 12v8.5" />
+    </Icon>
+  );
+}
+
+export function PencilIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M4.5 19.5l1-4.2L15.8 5a2 2 0 0 1 2.9 0l.3.3a2 2 0 0 1 0 2.9L8.7 18.5Z" />
+    </Icon>
+  );
+}
+
+export function LogOutIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M14 4.5h3.5a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H14M10 16l-4-4 4-4M6 12h9" />
+    </Icon>
+  );
+}
+
+/** Reading again: a scan, a model looking at photos. */
+export function RefreshIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4" />
+    </Icon>
+  );
+}
+
+/** Checked and found whole: Maintenance's verify. */
+export function ShieldIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M12 3.5 19 6v5.5c0 4.3-2.9 7.6-7 9-4.1-1.4-7-4.7-7-9V6Z" />
+      <path d="m9 12 2.2 2.2L15.2 10" />
+    </Icon>
+  );
+}
+
+export function LaptopIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <rect x="5" y="5" width="14" height="10" rx="1.6" />
+      <path d="M3 18.5h18" />
+    </Icon>
+  );
+}
+
+/** Where fotela's time zones are chosen. */
+export function ClockIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </Icon>
+  );
+}

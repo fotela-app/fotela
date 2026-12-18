@@ -130,7 +130,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             await dialog.waitFor({ state: "detached" });
             // The watcher reads watch.json after the answer: the page reads the list again until it shows the folder.
             await page.getByRole("main").getByText(folder, { exact: true }).waitFor({ timeout: 15000 });
-            await page.getByText(watchedWords.keeps, { exact: true }).waitFor();
+            await page.getByRole("radio", { name: watchedWords.keepShort, exact: true }).and(page.locator(":checked")).waitFor();
             await page.getByRole("button", { name: watchedWords.remove, exact: true }).click();
             const asked = page.getByRole("dialog", { name: watchedWords.removeTitle, exact: true });
             await asked.getByRole("button", { name: watchedWords.remove, exact: true }).click();
@@ -159,7 +159,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             await page.getByLabel(maintenanceWords.full, { exact: true }).check();
             const before = reads();
             await page.getByRole("button", { name: maintenanceWords.start, exact: true }).click();
-            const last = page.getByRole("heading", { name: maintenanceWords.lastVerify, exact: true }).locator("..");
+            const last = page.getByRole("heading", { name: maintenanceWords.lastVerify, exact: true }).locator("xpath=ancestor::section[1]");
             await last.getByText(jobsWords.completed, { exact: true }).waitFor({ timeout: 60000 });
             const jobs = await jobEnded(anna, "verify");
             if (jobs.last.verify?.ok !== true) throw new Error(`the verify did not complete cleanly: ${jobs.last.verify?.summary ?? "no summary"}`);
@@ -185,7 +185,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             await withSessionOf(page, server.url, anna);
             await reach(page, server.url, shellWords.server);
             await quiet(page);
-            const listening = page.getByRole("heading", { name: serverWords.listening, exact: true }).locator("..");
+            const listening = page.getByRole("heading", { name: serverWords.listening, exact: true }).locator("xpath=ancestor::section[1]");
             await listening.getByText(serverWords.fromSaved, { exact: true }).first().waitFor();
             const old = new URL(server.url);
             const port = await freePort();

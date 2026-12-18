@@ -1,26 +1,32 @@
 // Settings → Server: what `serve` holds about itself and the computer it runs on, read from GET /api/admin/server
-// every 10 seconds while the section is open.
+// every 10 seconds while the section is open. How it stands first, then the computer, what fotela keeps, where it
+// listens and its helpers. Each library's own counts are in Settings → Libraries.
 import type { ReactNode } from "react";
 import { useServerState } from "../../api/queries";
-import type { LibraryCounts, Resources, ServerState } from "../../api/shapes";
-import { formatBytes, formatMemory, formatNumber, formatPercent, t } from "../../i18n";
+import type { Resources, ServerState } from "../../api/shapes";
+import { formatBytes, formatMemory, formatPercent, t } from "../../i18n";
 import { useAdministrator } from "../../shell/SettingsFrame";
+import {
+  AlertIcon,
+  CheckIcon,
+  DriveIcon,
+  FolderIcon,
+  Group,
+  LockIcon,
+  MemoryIcon,
+  PackageIcon,
+  Pill,
+  ProcessorIcon,
+  Row,
+  Rows,
+  StatusCard,
+  TrashIcon,
+} from "../../ui";
 import { Listening } from "./Listening";
-import { ConsolePage, LibraryName, Said } from "./parts";
-
-function Entry({ term, children }: { term: string; children: ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <dt className="text-sm text-muted">{term}</dt>
-      <dd className="min-w-0 break-words">{children}</dd>
-    </div>
-  );
-}
+import { ConsolePage, Said } from "./parts";
 
 /** How often the section reads the server again: the resources change. */
 const EVERY = 10_000;
-
-const card = "flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-surface p-4";
 
 /** How long the server has run, in its two largest units: "3 days, 4 hours", "5 hours, 12 minutes", "40 minutes". */
 export function uptimeText(seconds: number): string {
@@ -36,29 +42,61 @@ export function uptimeText(seconds: number): string {
 /** A bar of how much of something is used; with `warn` it turns red from 90 % (theme.css). */
 function Bar({ label, used, total, text, warn = false }: { label: string; used: number; total: number; text: string; warn?: boolean }) {
   const past = warn ? { low: total * 0.9, high: total * 0.9, optimum: 0 } : {};
-  return <meter aria-label={label} aria-valuetext={text} min={0} max={total} value={Math.min(used, total)} {...past} className="h-2 w-full" />;
+  return <meter aria-label={label} aria-valuetext={text} title={text} min={0} max={total} value={Math.min(used, total)} {...past} className="h-1.5 w-full" />;
 }
+
+/** One of the three gauges: its name, a figure that can be read at a glance, a bar, and a line more. */
+function Gauge({ icon, name, children }: { icon: ReactNode; name: string; children: ReactNode }) {
+  return (
+    <li className="flex min-w-0 flex-col gap-2 p-4">
+      <h3 className="flex items-center gap-2 text-sm font-normal text-muted">
+        {icon}
+        {name}
+      </h3>
+      {children}
+    </li>
+  );
+}
+
+const big = "text-2xl font-semibold leading-tight";
+const small = "text-sm text-muted";
 
 function Processor({ resources }: { resources: Resources }) {
   const [one, five, fifteen] = resources.load_average ?? [];
+  const load = one !== undefined && five !== undefined && fifteen !== undefined ? t("server.load", { one, five, fifteen }) : undefined;
   return (
-    <li className={card}>
-      <h3 className="text-base font-semibold">{t("server.processor")}</h3>
-      <p data-format>{t("server.cores", { count: resources.cpu_cores })}</p>
-      {one !== undefined && five !== undefined && fifteen !== undefined ? (
-        <div>
-          <p data-format>{t("server.load", { one, five, fifteen })}</p>
-          <p className="text-sm text-muted">{t("server.loadNote", { cores: resources.cpu_cores })}</p>
-        </div>
-      ) : null}
-      <p className="text-muted">
+    <Gauge icon={<ProcessorIcon size={16} />} name={t("server.processor")}>
+      {one === undefined ? (
+        <p className={big} data-format>
+          {t("server.cores", { count: resources.cpu_cores })}
+        </p>
+      ) : (
+        <>
+          <p className={big} data-format>
+            {formatPercent(Math.round(Math.min(100, (one / Math.max(1, resources.cpu_cores)) * 100)))} <span className="text-base font-normal text-muted">{t("server.busy")}</span>
+          </p>
+          <Bar label={t("server.processorBar")} used={Math.min(one, resources.cpu_cores)} total={resources.cpu_cores} text={load ?? ""} />
+        </>
+      )}
+      <p className={small}>
+        {one === undefined ? null : (
+          <>
+            <span data-format>{t("server.cores", { count: resources.cpu_cores })}</span>
+            {" · "}
+          </>
+        )}
         {resources.process_cpu_percent === null ? (
           t("server.fotelaCpuSoon")
         ) : (
           <span data-format>{t("server.fotelaCpu", { share: formatPercent(resources.process_cpu_percent) })}</span>
         )}
       </p>
-    </li>
+      {load === undefined ? null : (
+        <p className="text-xs text-muted" data-format title={t("server.loadNote", { cores: resources.cpu_cores })}>
+          {load}
+        </p>
+      )}
+    </Gauge>
   );
 }
 
@@ -66,16 +104,17 @@ function Memory({ resources }: { resources: Resources }) {
   const used = Math.max(0, resources.memory_total - resources.memory_available);
   const text = t("server.memoryUsed", { used: formatMemory(used), total: formatMemory(resources.memory_total) });
   return (
-    <li className={card}>
-      <h3 className="text-base font-semibold">{t("server.memory")}</h3>
-      <p data-format>{text}</p>
+    <Gauge icon={<MemoryIcon size={16} />} name={t("server.memory")}>
+      <p className={big} data-format>
+        {formatMemory(used)} <span className="text-base font-normal text-muted">{t("server.ofTotal", { total: formatMemory(resources.memory_total) })}</span>
+      </p>
       <Bar label={t("server.memoryBar")} used={used} total={resources.memory_total} text={text} />
       {resources.process_memory === null ? null : (
-        <p className="text-muted" data-format>
+        <p className={small} data-format>
           {t("server.fotelaMemory", { amount: formatMemory(resources.process_memory) })}
         </p>
       )}
-    </li>
+    </Gauge>
   );
 }
 
@@ -83,40 +122,28 @@ function Disk({ resources }: { resources: Resources }) {
   const used = Math.max(0, resources.disk_total - resources.disk_available);
   const text = t("server.diskUsed", { used: formatBytes(used), total: formatBytes(resources.disk_total) });
   return (
-    <li className={card}>
-      <h3 className="text-base font-semibold">{t("server.disk")}</h3>
+    <Gauge icon={<DriveIcon size={16} />} name={t("server.disk")}>
       {resources.disk_total === 0 ? (
         <p>{t("server.diskUnknown")}</p>
       ) : (
         <>
-          <p data-format>{text}</p>
+          <p className={big} data-format>
+            {formatBytes(resources.disk_available)} <span className="text-base font-normal text-muted">{t("server.free")}</span>
+          </p>
           <Bar label={t("server.diskBar")} used={used} total={resources.disk_total} text={text} warn />
-          <p className="text-muted" data-format>
-            {t("server.diskFree", { free: formatBytes(resources.disk_available) })}
+          <p className={small} data-format>
+            {text}
           </p>
         </>
       )}
-      <p className="text-sm text-muted">{t("server.diskLead")}</p>
-    </li>
-  );
-}
-
-function Group({ title, lead, children }: { title: string; lead?: string; children: ReactNode }) {
-  return (
-    <section className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-lg font-semibold">{title}</h2>
-        {lead === undefined ? null : <p className="text-muted">{lead}</p>}
-      </div>
-      {children}
-    </section>
+    </Gauge>
   );
 }
 
 function Machine({ resources }: { resources: Resources }) {
   return (
-    <Group title={t("server.resources")} lead={t("server.resourcesLead")}>
-      <ul className="grid gap-3 wide:grid-cols-3">
+    <Group title={t("server.resources")} foot={t("server.resourcesLead")}>
+      <ul className="grid min-w-0 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface wide:grid-cols-3 wide:divide-x wide:divide-y-0">
         <Processor resources={resources} />
         <Memory resources={resources} />
         <Disk resources={resources} />
@@ -125,30 +152,62 @@ function Machine({ resources }: { resources: Resources }) {
   );
 }
 
-function Storage({ resources }: { resources: Resources }) {
+/** The three parts of what fotela keeps, each its own shade, in one bar. */
+const PARTS = ["bg-accent", "bg-good", "bg-edge"] as const;
+
+function Kept({ state }: { state: ServerState }) {
+  const { resources } = state;
   const sizes: [string, number | null][] = [
     [t("server.originalsSize"), resources.originals_bytes],
     [t("server.thumbnailsSize"), resources.thumbnails_bytes],
     [t("server.indexSize"), resources.index_bytes],
   ];
+  const known = sizes.every(([, bytes]) => bytes !== null);
+  const total = sizes.reduce((sum, [, bytes]) => sum + (bytes ?? 0), 0);
   return (
-    <Group title={t("server.storage")} lead={t("server.storageLead")}>
-      <dl className="grid grid-cols-2 gap-3 wide:grid-cols-3">
-        {sizes.map(([term, bytes]) => (
-          <Entry key={term} term={term}>
-            {bytes === null ? <span className="text-muted">{t("server.measuring")}</span> : <span data-format>{formatBytes(bytes)}</span>}
-          </Entry>
-        ))}
-      </dl>
+    <Group
+      title={t("server.storage")}
+      action={
+        known ? (
+          <span className="text-sm text-muted" data-format>
+            {formatBytes(total)}
+          </span>
+        ) : undefined
+      }
+    >
+      <Rows>
+        <div className="flex min-w-0 flex-col gap-3 p-4">
+          {known && total > 0 ? (
+            <div aria-hidden="true" className="flex h-2.5 gap-0.5 overflow-hidden rounded-full bg-line">
+              {sizes.map(([term, bytes], index) =>
+                bytes === null || bytes === 0 ? null : <span key={term} className={PARTS[index]} style={{ width: `${(bytes / total) * 100}%` }} />,
+              )}
+            </div>
+          ) : null}
+          <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+            {sizes.map(([term, bytes], index) => (
+              <div key={term} className="flex items-center gap-2">
+                <span aria-hidden="true" className={`size-2.5 rounded-sm ${PARTS[index]}`} />
+                <dt>{term}</dt>
+                <dd className="font-semibold">
+                  {bytes === null ? <span className="font-normal text-muted">{t("server.measuring")}</span> : <span data-format>{formatBytes(bytes)}</span>}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        <Row icon={<FolderIcon />} label={t("server.dataDir")}>
+          <Said className="break-all">{state.data_dir}</Said>
+        </Row>
+        <Row icon={<LockIcon />} label={t("server.lock")} hint={lockText(state.lock)} />
+        <Row icon={<TrashIcon />} label={t("server.emptyTrash")} hint={state.empty_trash ? t("server.emptyTrashOn") : t("server.emptyTrashOff")} />
+      </Rows>
     </Group>
   );
 }
 
 const lockText = (lock: string): ReactNode =>
   lock === "flock" ? t("server.lockFlock") : lock === "lease" ? t("server.lockLease") : lock === "none" ? t("server.lockNone") : <Said>{lock}</Said>;
-
-const loginText = (login: string): ReactNode =>
-  login === "accounts" ? t("server.loginAccounts") : login === "off" ? t("server.loginOff") : login === "none" ? t("server.loginNone") : <Said>{login}</Said>;
 
 const HELPERS = [
   ["heif", "server.heif", "server.heifMissing"],
@@ -159,98 +218,72 @@ const HELPERS = [
 
 function Helpers({ helpers }: { helpers: ServerState["helpers"] }) {
   return (
-    <section className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-lg font-semibold">{t("server.helpers")}</h2>
-        <p className="text-muted">{t("server.helpersLead")}</p>
-      </div>
-      <dl className="flex flex-col gap-3">
+    <Group title={t("server.helpers")}>
+      <Rows>
         {HELPERS.map(([key, name, missing]) => {
           const found = helpers[key];
           return (
-            <Entry key={key} term={t(name)}>
-              {found === null ? t(missing) : <Said>{found}</Said>}
-            </Entry>
+            <Row key={key} icon={<PackageIcon />} label={t(name)} hint={found === null ? t(missing) : undefined}>
+              {found === null ? <Pill tone="attention">{t("server.notFound")}</Pill> : <Said className="text-muted">{found}</Said>}
+            </Row>
           );
         })}
-      </dl>
-    </section>
+      </Rows>
+    </Group>
   );
 }
 
-function Counts({ library }: { library: LibraryCounts }) {
-  const counts: [string, ReactNode][] = [
-    [t("server.photos"), formatNumber(library.assets)],
-    [t("server.trashed"), formatNumber(library.trashed)],
-    [t("server.originals"), formatNumber(library.blobs)],
-    [t("server.size"), formatBytes(library.bytes)],
-    [t("server.albums"), formatNumber(library.albums)],
-    [t("server.journal"), formatNumber(library.journal_seq)],
-  ];
+/** How the server stands: running, for how long, whether login is on, and what recovery did when it started. */
+function Standing({ state }: { state: ServerState }) {
+  const off = state.login === "off";
   return (
-    <li className="flex min-w-0 flex-col gap-3 rounded-lg border border-line bg-surface p-4">
-      <LibraryName library={library} />
-      <dl className="grid grid-cols-2 gap-3 wide:grid-cols-3">
-        {counts.map(([term, value]) => (
-          <Entry key={term} term={term}>
-            <span data-format>{value}</span>
-          </Entry>
-        ))}
-      </dl>
-    </li>
+    <StatusCard
+      tone={off ? "attention" : "ok"}
+      icon={off ? <AlertIcon size={24} /> : <CheckIcon size={24} />}
+      title={off ? t("server.runningLoginOff") : t("server.running")}
+      detail={
+        <>
+          <span translate="no" data-format>
+            {t("server.versionShort", { version: state.version })}
+          </span>
+          {" · "}
+          <span data-format>{t("server.upFor", { time: uptimeText(state.uptime_seconds) })}</span>
+          {state.recovery.length === 0 ? (
+            <>
+              {" · "}
+              <span>{t("server.recoveryNone")}</span>
+            </>
+          ) : null}
+        </>
+      }
+    >
+      {state.recovery.length === 0 ? null : (
+        <div className="flex min-w-0 flex-col gap-1 border-t border-line pt-3">
+          <h3 className="text-sm font-semibold">{t("server.recovery")}</h3>
+          <ul className="list-disc pl-5 text-sm">
+            {state.recovery.map((note, index) => (
+              <li key={index} className="break-words">
+                <Said>{note}</Said>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </StatusCard>
   );
 }
 
 export function Server() {
   const server = useServerState({ enabled: useAdministrator(), every: EVERY });
   return (
-    <ConsolePage title={t("server.title")} lead={t("server.lead")} query={server}>
+    <ConsolePage title={t("server.title")} query={server}>
       {(state) => (
         <>
+          <Standing state={state} />
           <Machine resources={state.resources} />
-          <Storage resources={state.resources} />
-          <Group title={t("server.thisServer")}>
-            <dl className="flex flex-col gap-3">
-              <Entry term={t("server.version")}>
-                <span translate="no" data-format>
-                  {state.version}
-                </span>
-              </Entry>
-              <Entry term={t("server.uptime")}>
-                <span data-format>{uptimeText(state.uptime_seconds)}</span>
-              </Entry>
-              <Entry term={t("server.dataDir")}>
-                <Said className="break-all">{state.data_dir}</Said>
-              </Entry>
-              <Entry term={t("server.lock")}>{lockText(state.lock)}</Entry>
-              <Entry term={t("server.emptyTrash")}>{state.empty_trash ? t("server.emptyTrashOn") : t("server.emptyTrashOff")}</Entry>
-            </dl>
-          </Group>
+          <Kept state={state} />
           <Listening state={state} />
-          <Group title={t("server.login")}>
-            <p>{loginText(state.login)}</p>
-          </Group>
           <Helpers helpers={state.helpers} />
-          <Group title={t("server.recovery")}>
-            {state.recovery.length === 0 ? (
-              <p className="text-muted">{t("server.recoveryNone")}</p>
-            ) : (
-              <ul className="list-disc pl-6">
-                {state.recovery.map((note, index) => (
-                  <li key={index} className="break-words">
-                    <Said>{note}</Said>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Group>
-          <Group title={t("server.libraries")}>
-            <ul className="flex flex-col gap-3">
-              {state.libraries.map((library) => (
-                <Counts key={library.slug} library={library} />
-              ))}
-            </ul>
-          </Group>
         </>
       )}
     </ConsolePage>

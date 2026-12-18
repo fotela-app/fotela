@@ -5,8 +5,8 @@ import type { Jobs, Library, TrashFinding, TrashPlan, VerifyFinding } from "../.
 import { formatBytes, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
-import { Button, Dialog } from "../../ui";
-import { Busy, ConsolePage, JobEnded, JobRunning, NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
+import { AlertIcon, Button, Dialog, Group, RefreshIcon, Row, Rows, ShieldIcon, StatusCard, Switch, type Tone, TrashIcon } from "../../ui";
+import { Busy, ConsolePage, JobEnded, JobRunning, Moment, NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
 
 const DAY_S = 86_400;
 
@@ -40,42 +40,70 @@ function TrashFound({ found, libraries }: { found: TrashFinding; libraries: Libr
   );
 }
 
+/** How the libraries stand by the last verify, and Verify now; the choice of a full read, and what the last one found. */
 function Verify({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
   const verify = useVerify();
   const [full, setFull] = useState(false);
   const running = jobs.running?.kind === "verify" ? jobs.running : undefined;
   const last = jobs.last.verify;
+  // A verify is ok when it found no errors; it may still have found warnings.
+  const warned = last !== undefined && last.ok && (last.findings?.length ?? 0) > 0;
+  const tone: Tone = running !== undefined ? "busy" : last === undefined ? "neutral" : last.ok && !warned ? "ok" : "attention";
+  const title =
+    running !== undefined
+      ? t("maintenance.verifyingTitle")
+      : last === undefined
+        ? t("maintenance.notVerified")
+        : !last.ok
+          ? t("maintenance.foundProblems")
+          : warned
+            ? t("maintenance.foundWarnings")
+            : t("maintenance.allGood");
   return (
-    <section className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-lg font-semibold">{t("maintenance.verify")}</h2>
-        <p className="text-muted">{t("maintenance.verifyLead")}</p>
-      </div>
-      {running !== undefined ? (
-        <JobRunning running={running} label={t("maintenance.verifying")} />
-      ) : (
-        <>
-          <label className="flex min-h-11 items-center gap-3">
-            <input type="checkbox" checked={full} onChange={(event) => setFull(event.target.checked)} className="size-5 flex-none" />
-            <span>{t("maintenance.full")}</span>
-          </label>
-          <ErrorText error={verify.error} />
-          <div>
-            <Button variant="go" disabled={verify.isPending} onClick={() => verify.mutate(full)}>
+    <>
+      <StatusCard
+        tone={tone}
+        icon={<ShieldIcon size={24} />}
+        title={title}
+        detail={
+          running !== undefined ? undefined : last === undefined ? (
+            t("maintenance.verifyLead")
+          ) : (
+            <>
+              {t("maintenance.verified")} <Moment iso={last.finished} />
+            </>
+          )
+        }
+        action={
+          running !== undefined ? undefined : (
+            <Button variant={last === undefined ? "go" : "plain"} disabled={verify.isPending} onClick={() => verify.mutate(full)}>
+              <RefreshIcon />
               {t("maintenance.start")}
             </Button>
-          </div>
-        </>
-      )}
-      {last !== undefined ? (
-        <JobEnded<VerifyFinding>
-          title={t("maintenance.lastVerify")}
-          ended={last}
-          findings={last.findings}
-          finding={(found) => <VerifyFound found={found} libraries={libraries} />}
-        />
-      ) : null}
-    </section>
+          )
+        }
+      >
+        {running !== undefined ? <JobRunning running={running} label={t("maintenance.verifying")} /> : null}
+        <ErrorText error={verify.error} />
+      </StatusCard>
+      <Group title={t("maintenance.verify")} foot={last === undefined ? undefined : t("maintenance.verifyLead")}>
+        <Rows>
+          <Row label={t("maintenance.full")} hint={t("maintenance.fullHint")}>
+            <Switch label={t("maintenance.full")} checked={full} disabled={running !== undefined} onChange={setFull} />
+          </Row>
+          {last !== undefined ? (
+            <Row>
+              <JobEnded<VerifyFinding>
+                title={t("maintenance.lastVerify")}
+                ended={last}
+                findings={last.findings}
+                finding={(found) => <VerifyFound found={found} libraries={libraries} />}
+              />
+            </Row>
+          ) : null}
+        </Rows>
+      </Group>
+    </>
   );
 }
 
@@ -130,11 +158,7 @@ function EmptyTrash({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
   const answer = plan.data;
   const shown = answer?.libraries.filter((one) => one.assets > 0 || one.leftovers > 0) ?? [];
   return (
-    <section className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-lg font-semibold">{t("maintenance.trash")}</h2>
-        {answer !== undefined ? <p className="text-muted">{t("maintenance.trashLead", { count: Math.round(answer.older_than_s / DAY_S) })}</p> : null}
-      </div>
+    <Group title={t("maintenance.trash")} foot={answer === undefined ? undefined : t("maintenance.trashLead", { count: Math.round(answer.older_than_s / DAY_S) })}>
       {answer === undefined ? (
         plan.isError ? (
           <>
@@ -144,59 +168,73 @@ function EmptyTrash({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
             </div>
           </>
         ) : (
-          <p aria-busy="true" className="text-muted">
+          <p aria-busy="true" className="px-1 text-muted">
             {t("common.loading")}
           </p>
         )
       ) : (
-        <>
+        <Rows>
           {shown.length === 0 ? (
-            <p>{t("maintenance.nothing")}</p>
+            <Row icon={<TrashIcon />}>
+              <p className="text-muted">{t("maintenance.nothing")}</p>
+            </Row>
           ) : (
-            <ul className="flex flex-col gap-1">
+            <ul className="divide-y divide-line">
               {shown.map((one) => (
-                <li key={one.slug} className="min-w-0 break-words">
-                  <span translate="no" className="font-semibold">
-                    {nameOf(one.slug, libraries)}
-                  </span>
-                  {": "}
-                  {t("common.photos", { count: one.assets })} · <span data-format>{formatBytes(one.bytes)}</span>
-                  {one.leftovers > 0 ? <> · {t("maintenance.leftovers", { count: one.leftovers })}</> : null}
+                <li key={one.slug}>
+                  <Row
+                    icon={<TrashIcon />}
+                    label={<span translate="no">{nameOf(one.slug, libraries)}</span>}
+                    hint={
+                      <>
+                        {t("common.photos", { count: one.assets })} · <span data-format>{formatBytes(one.bytes)}</span>
+                        {one.leftovers > 0 ? <> · {t("maintenance.leftovers", { count: one.leftovers })}</> : null}
+                      </>
+                    }
+                  />
                 </li>
               ))}
             </ul>
           )}
           {answer.refused !== undefined ? (
-            <div className="rounded bg-warn px-3.5 py-3 text-warn-ink">
-              <p>{t("maintenance.refused")}</p>
-              <p className="break-words">
-                <Said>{answer.refused}</Said>
-              </p>
-            </div>
+            <Row tone="attention" icon={<AlertIcon />}>
+              <div className="min-w-0">
+                <p>{t("maintenance.refused")}</p>
+                <p className="break-words">
+                  <Said>{answer.refused}</Said>
+                </p>
+              </div>
+            </Row>
           ) : null}
           {running !== undefined ? (
-            <JobRunning running={running} label={t("maintenance.emptying")} />
+            <Row>
+              <JobRunning running={running} label={t("maintenance.emptying")} />
+            </Row>
           ) : shown.length === 0 ? null : loginOff ? (
-            <NeedsLogin />
+            <Row>
+              <NeedsLogin />
+            </Row>
           ) : (
-            <div>
-              <Button variant="bad" disabled={answer.refused !== undefined} onClick={() => setAsking(true)}>
+            <Row>
+              <Button variant="bad" className="min-h-11 px-3 text-sm rail:min-h-9" disabled={answer.refused !== undefined} onClick={() => setAsking(true)}>
                 {t("maintenance.emptyNow")}
               </Button>
-            </div>
+            </Row>
           )}
-          {asking ? <EmptyDialog plan={answer} onClose={() => setAsking(false)} /> : null}
-        </>
+          {last !== undefined ? (
+            <Row>
+              <JobEnded<TrashFinding>
+                title={t("maintenance.lastTrash")}
+                ended={last}
+                findings={last.findings}
+                finding={(found) => <TrashFound found={found} libraries={libraries} />}
+              />
+            </Row>
+          ) : null}
+        </Rows>
       )}
-      {last !== undefined ? (
-        <JobEnded<TrashFinding>
-          title={t("maintenance.lastTrash")}
-          ended={last}
-          findings={last.findings}
-          finding={(found) => <TrashFound found={found} libraries={libraries} />}
-        />
-      ) : null}
-    </section>
+      {asking && answer !== undefined ? <EmptyDialog plan={answer} onClose={() => setAsking(false)} /> : null}
+    </Group>
   );
 }
 
@@ -205,7 +243,7 @@ export function Maintenance() {
   const jobs = useJobs({ enabled: administrator });
   const libraries = useLibraries({ enabled: administrator }).data ?? [];
   return (
-    <ConsolePage title={t("maintenance.title")} lead={t("maintenance.lead")} query={jobs}>
+    <ConsolePage title={t("maintenance.title")} query={jobs}>
       {(state) => (
         <>
           <Busy jobs={state} shown={["verify", "trash"]} />

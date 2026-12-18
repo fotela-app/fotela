@@ -11,21 +11,29 @@ import { useAdministrator } from "../shell/SettingsFrame";
 import { LoadingPage, NotFound, UnreachablePage } from "../shell/states";
 import { useCurrentLibrary } from "../shell/useCurrentLibrary";
 import {
+  AlbumIcon,
   AlertIcon,
   BusyIcon,
   Button,
   CheckIcon,
-  ChevronDownIcon,
   CloudIcon,
   Dialog,
+  Disclosure,
   DriveIcon,
   Field,
   FolderIcon,
+  Group,
   inputClass,
   LaterIcon,
   LockIcon,
   PhotosIcon,
-  AlbumIcon,
+  Pill,
+  progressBar,
+  Row,
+  Rows,
+  SettingsPage,
+  StatusCard,
+  type Tone,
 } from "../ui";
 
 const PASSWORD_MIN = 8;
@@ -152,17 +160,14 @@ function statusOf(answer: BackupAnswer): Status {
   return { kind: "incomplete", time: last.time, count: last.problem_count ?? last.problems?.length ?? 0 };
 }
 
-const MUTED = "bg-field text-muted";
-const TINT = "bg-tint text-tint-ink";
-const DANGER = "bg-danger text-bg";
 const LOOK = {
-  running: { title: "backup.running", badge: TINT, Icon: BusyIcon },
-  failed: { title: "backup.failed", badge: DANGER, Icon: AlertIcon },
-  none: { title: "backup.none", badge: MUTED, Icon: DriveIcon },
-  notYet: { title: "backup.notYet", badge: MUTED, Icon: DriveIcon },
-  incomplete: { title: "backup.incomplete", badge: DANGER, Icon: AlertIcon },
-  done: { title: "backup.complete", badge: TINT, Icon: CheckIcon },
-} as const;
+  running: { title: "backup.running", tone: "busy", Icon: BusyIcon },
+  failed: { title: "backup.failed", tone: "bad", Icon: AlertIcon },
+  none: { title: "backup.none", tone: "neutral", Icon: DriveIcon },
+  notYet: { title: "backup.notYet", tone: "neutral", Icon: DriveIcon },
+  incomplete: { title: "backup.incomplete", tone: "bad", Icon: AlertIcon },
+  done: { title: "backup.complete", tone: "ok", Icon: CheckIcon },
+} as const satisfies Record<Status["kind"], { title: string; tone: Tone; Icon: unknown }>;
 
 function Moment({ iso }: { iso: string }) {
   return (
@@ -186,33 +191,18 @@ function Ago({ iso }: { iso: string }) {
   );
 }
 
-/** The browser's own bar takes its colours from the system; this one has the theme's. Without a value only the track shows: the badge turns. */
-const bar =
-  "my-1 block h-2 w-full appearance-none overflow-hidden rounded-full border-0 bg-line [&::-webkit-progress-bar]:bg-line [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent [&:indeterminate::-moz-progress-bar]:bg-transparent";
 
-function StatusLine({ status }: { status: Status }) {
+/** The line under the state: when, how far, or what went wrong. */
+function StatusLine({ status }: { status: Status }): ReactNode {
   switch (status.kind) {
-    case "running": {
-      const known = status.total > 0;
-      return (
-        <>
-          <progress
-            aria-label={t("backup.progressName")}
-            className={bar}
-            {...(known ? { value: Math.min(status.done, status.total), max: status.total } : {})}
-          />
-          {known ? (
-            <p className="text-muted" data-format>
-              {t("backup.progressOf", { done: formatBytes(status.done), total: formatBytes(status.total) })}
-            </p>
-          ) : null}
-        </>
-      );
-    }
+    case "running":
+      return status.total > 0 ? (
+        <span data-format>{t("backup.progressOf", { done: formatBytes(status.done), total: formatBytes(status.total) })}</span>
+      ) : null;
     case "failed":
       return (
         <>
-          <p className="text-muted">
+          <p>
             <Moment iso={status.time} />
           </p>
           <p lang="en" translate="no" className="break-words text-danger">
@@ -221,107 +211,64 @@ function StatusLine({ status }: { status: Status }) {
         </>
       );
     case "none":
-      return status.settable ? null : <p className="text-muted">{t("backup.needLogin")}</p>;
+      return status.settable ? null : <p>{t("backup.needLogin")}</p>;
     case "notYet":
       return null;
     case "incomplete":
-      return <p className="text-muted">{status.count > 0 ? t("backup.notCopied", { count: status.count }) : <Moment iso={status.time} />}</p>;
+      return <p>{status.count > 0 ? t("backup.notCopied", { count: status.count }) : <Moment iso={status.time} />}</p>;
     case "done":
       return (
-        <p className="text-muted">
+        <p>
           <Ago iso={status.time} />
         </p>
       );
   }
 }
 
-const card = "min-w-0 rounded-lg border border-line bg-surface";
-
-function StatusCard({ status, error, children }: { status: Status; error: unknown; children: ReactNode }) {
-  const { title, badge, Icon } = LOOK[status.kind];
-  return (
-    <section className={`${card} flex flex-col gap-4 p-4`}>
-      <div className="flex min-w-0 flex-col gap-4 rail:flex-row rail:items-center">
-        <div className="flex min-w-0 flex-1 items-center gap-4">
-          <span className={`flex size-12 flex-none items-center justify-center rounded-full ${badge}`}>
-            <Icon size={24} />
-          </span>
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <h2 className="text-lg font-semibold">{t(title)}</h2>
-            <StatusLine status={status} />
-          </div>
-        </div>
-        {children}
-      </div>
-      <ErrorText error={error} />
-    </section>
-  );
-}
-
-function Row({ icon, label, children }: { icon: ReactNode; label: string; children: ReactNode }) {
-  return (
-    <div className="flex min-h-11 min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line px-4 py-2 last:border-b-0">
-      <dt className="flex items-center gap-3">
-        <span className="flex-none text-muted">{icon}</span>
-        {label}
-      </dt>
-      <dd className="flex min-w-0 grow items-center justify-end gap-1">{children}</dd>
-    </div>
-  );
+/** A running backup's bar: without a total only the track shows, and the badge turns. */
+function Progress({ status }: { status: Extract<Status, { kind: "running" }> }) {
+  const known = status.total > 0;
+  return <progress aria-label={t("backup.progressName")} className={`${progressBar} w-full`} {...(known ? { value: Math.min(status.done, status.total), max: status.total } : {})} />;
 }
 
 function Settings({ answer, onChange }: { answer: BackupAnswer; onChange: () => void }) {
   const set = answer.dir !== undefined;
   return (
-    <dl className={card}>
+    <Rows>
       <Row icon={<FolderIcon />} label={t("backup.folder")}>
         {set ? (
           <span translate="no" className="min-w-0 break-all">
             {answer.dir}
           </span>
         ) : (
-          t("backup.folderKinds")
+          <span className="text-muted">{t("backup.folderKinds")}</span>
         )}
         {set && answer.settable && answer.running === undefined ? (
-          <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-4 flex-none" onClick={onChange}>
+          <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-3 min-h-11 flex-none px-3 rail:min-h-9" onClick={onChange}>
             {t("backup.change")}
           </Button>
         ) : null}
       </Row>
       <Row icon={<CloudIcon />} label={t("backup.remote")}>
-        {t("backup.remoteNone")}
+        <span className="text-muted">{t("backup.remoteNone")}</span>
       </Row>
       <Row icon={<LaterIcon />} label={t("backup.schedule")}>
-        {t("backup.scheduleNone")}
+        <span className="text-muted">{t("backup.scheduleNone")}</span>
       </Row>
       {set ? (
         <Row icon={<LockIcon />} label={t("backup.password")}>
-          {answer.password === true ? t("backup.on") : t("backup.off")}
+          <Pill tone={answer.password === true ? "ok" : "neutral"}>{answer.password === true ? t("backup.on") : t("backup.off")}</Pill>
         </Row>
       ) : null}
       {set && answer.external_libraries.length > 0 ? (
         <Row icon={<PhotosIcon />} label={t("backup.externalLibraries")}>
-          {answer.external === true ? t("backup.included") : t("backup.notIncluded")}
+          <Pill tone={answer.external === true ? "ok" : "neutral"}>{answer.external === true ? t("backup.included") : t("backup.notIncluded")}</Pill>
         </Row>
       ) : null}
       <Row icon={<AlbumIcon />} label={t("backup.oldBackups")}>
-        {t("backup.kept")}
+        <span className="text-muted">{t("backup.kept")}</span>
       </Row>
-    </dl>
-  );
-}
-
-function Disclosure({ summary, children }: { summary: string; children: ReactNode }) {
-  return (
-    <details className="group min-w-0">
-      <summary className="flex min-h-11 items-center gap-2 [&::-webkit-details-marker]:hidden">
-        <span className="text-muted group-open:rotate-180">
-          <ChevronDownIcon size={16} />
-        </span>
-        {summary}
-      </summary>
-      {children}
-    </details>
+    </Rows>
   );
 }
 
@@ -338,10 +285,10 @@ function Problems({ last, libraries }: { last: NonNullable<BackupAnswer["last"]>
   if (problems.length === 0) return null;
   return (
     <Disclosure summary={t("backup.showFiles")}>
-      {count > problems.length ? <p className="text-muted">{t("backup.problemsShown", { shown: problems.length, count })}</p> : null}
+      {count > problems.length ? <p className="text-sm text-muted">{t("backup.problemsShown", { shown: problems.length, count })}</p> : null}
       <ul className="flex flex-col">
         {problems.map((problem, index) => (
-          <li key={index} className="flex min-w-0 flex-col gap-0.5 border-b border-line py-2">
+          <li key={index} className="flex min-w-0 flex-col gap-0.5 border-b border-line py-2 text-sm last:border-b-0">
             {problem.library !== undefined ? (
               <span className="text-sm text-muted">
                 <LibraryName slug={problem.library} libraries={libraries} />
@@ -360,7 +307,7 @@ function Problems({ last, libraries }: { last: NonNullable<BackupAnswer["last"]>
 
 function LeftOut({ slugs, libraries }: { slugs: string[]; libraries: Library[] }) {
   return (
-    <p className="break-words">
+    <p className="break-words rounded-xl bg-warn px-4 py-3 text-warn-ink">
       {t("backup.notCovered")}{" "}
       {slugs.map((slug, index) => (
         <span key={slug}>
@@ -403,7 +350,7 @@ function Commands({ dir, answer }: { dir: string; answer: BackupAnswer }) {
   const { restore, prune } = commandsFor(dir, answer);
   return (
     <Disclosure summary={t("backup.commands")}>
-      <dl className="flex flex-col gap-4 pt-1">
+      <dl className="flex flex-col gap-4">
         <Command label={t("backup.restore")} command={restore} />
         <Command label={t("backup.prune")} command={prune} />
       </dl>
@@ -440,13 +387,12 @@ export function Backup() {
       return backup.error instanceof ApiError && backup.error.kind === "network" ? (
         <UnreachablePage onRetry={() => void backup.refetch()} />
       ) : (
-        <main className="flex flex-col gap-4">
-          <h1>{t("backup.title")}</h1>
+        <SettingsPage title={t("backup.title")}>
           <ErrorText error={backup.error} />
           <div>
             <Button onClick={() => void backup.refetch()}>{t("common.tryAgain")}</Button>
           </div>
-        </main>
+        </SettingsPage>
       );
     }
     return <LoadingPage />;
@@ -454,34 +400,44 @@ export function Backup() {
   const known = libraries.data ?? [];
   if (!answer.supported) {
     return (
-      <main className="flex min-w-0 flex-col gap-4">
-        <h1>{t("backup.title")}</h1>
+      <SettingsPage title={t("backup.title")}>
         <p>{t("backup.notSupported")}</p>
-      </main>
+      </SettingsPage>
     );
   }
   const { dir, last } = answer;
   const left = answer.external === true ? (last?.not_covered ?? []) : [];
-  const wide = "w-full rail:w-auto";
+  const status = statusOf(answer);
+  const look = LOOK[status.kind];
   return (
-    <main className="flex min-w-0 max-w-160 flex-col gap-4">
-      <h1>{t("backup.title")}</h1>
-      <StatusCard status={statusOf(answer)} error={start.error}>
-        {answer.running !== undefined ? null : dir !== undefined ? (
-          <Button variant="go" className={wide} disabled={start.isPending} onClick={() => start.mutate()}>
-            {t("backup.backUpNow")}
-          </Button>
-        ) : answer.settable ? (
-          <Button variant="go" className={wide} onClick={() => setChanging(true)}>
-            {t("backup.setFolder")}
-          </Button>
-        ) : null}
+    <SettingsPage title={t("backup.title")}>
+      <StatusCard
+        tone={look.tone}
+        icon={<look.Icon size={24} />}
+        title={t(look.title)}
+        detail={<StatusLine status={status} />}
+        action={
+          answer.running !== undefined ? null : dir !== undefined ? (
+            <Button variant="go" disabled={start.isPending} onClick={() => start.mutate()}>
+              {t("backup.backUpNow")}
+            </Button>
+          ) : answer.settable ? (
+            <Button variant="go" onClick={() => setChanging(true)}>
+              {t("backup.setFolder")}
+            </Button>
+          ) : null
+        }
+      >
+        {status.kind === "running" ? <Progress status={status} /> : null}
+        <ErrorText error={start.error} />
+        {last !== undefined ? <Problems last={last} libraries={known} /> : null}
       </StatusCard>
-      {last !== undefined ? <Problems last={last} libraries={known} /> : null}
       {left.length > 0 ? <LeftOut slugs={left} libraries={known} /> : null}
-      <Settings answer={answer} onChange={() => setChanging(true)} />
-      {dir !== undefined ? <Commands dir={dir} answer={answer} /> : null}
+      <Group title={t("backup.where")}>
+        <Settings answer={answer} onChange={() => setChanging(true)} />
+        {dir !== undefined ? <Commands dir={dir} answer={answer} /> : null}
+      </Group>
       {changing ? <FolderDialog current={answer} onClose={() => setChanging(false)} /> : null}
-    </main>
+    </SettingsPage>
   );
 }

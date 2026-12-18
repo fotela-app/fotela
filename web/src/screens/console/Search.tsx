@@ -1,4 +1,4 @@
-// Settings → Search: the model, its switch or upgrade, how fast photos are looked at, and where search runs.
+// Settings → Search: whether it can be used, how far photos have been looked at, the models, and how search runs.
 import { type FormEvent, useRef, useState } from "react";
 import {
   useCancelSearchDownload,
@@ -14,8 +14,10 @@ import type { SearchModel, SearchPack } from "../../api/shapes";
 import { formatBytes, formatMemory, formatNumber, formatPercent, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
-import { Button, Dialog, Field, inputClass } from "../../ui";
+import { Button, Dialog, Disclosure, DownloadIcon, Field, Group, inputClass, PackageIcon, PhotosIcon, Pill, ProcessorIcon, progressBar, Row, Rows, Segmented, SearchIcon, ServerIcon, StatusCard, type Tone } from "../../ui";
 import { ConsolePage, NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
+
+type Asking = { what: "use" | "delete" | "download"; pack: SearchPack };
 
 /** The policy that goes with the Gemma models, linked from their licence (opened by the person, never fetched). */
 const GEMMA_POLICY = "https://ai.google.dev/gemma/prohibited_use_policy";
@@ -28,73 +30,87 @@ function share(progress: { done: number; total: number } | undefined): string {
 
 const packName = (id: string, model: SearchModel) => model.packs.find((pack) => pack.id === id)?.name ?? id;
 
-/** Whether search can be used, a switch or an upgrade under way, and a helper there that is out of date. */
-function Standing({ model }: { model: SearchModel }) {
+/** A switch to another model, or an upgrade, as it goes: or why it waits. */
+function Change({ model }: { model: SearchModel }) {
   const change = model.switch;
+  if (change === undefined) return null;
   const serving = model.serving ?? model.model;
+  if (change.held !== undefined)
+    return (
+      <p className="rounded-lg bg-warn px-3 py-2 text-warn-ink">
+        <span translate="no">{t("search.switchHeld", { model: packName(change.model, model) })}</span> <Said>{change.held}</Said>
+      </p>
+    );
+  const said =
+    change.why === "upgrade"
+      ? t("search.updating", { percent: share(change.progress) })
+      : t("search.switching", { model: packName(change.model, model), percent: share(change.progress) });
   return (
-    <section className="flex min-w-0 flex-col gap-2">
-      <h2 className="text-lg font-semibold">{t("search.standing")}</h2>
-      {model.ready ? (
-        <p>{t("search.ready")}</p>
-      ) : model.reason === undefined ? (
-        <p>{t("search.checking")}</p>
-      ) : (
-        <p>
-          {t("search.notReady")} <Said>{model.reason}</Said>
-        </p>
-      )}
-      {change === undefined ? null : change.held !== undefined ? (
-        <p>
-          <span translate="no">{t("search.switchHeld", { model: packName(change.model, model) })}</span> <Said>{change.held}</Said>
-        </p>
-      ) : (
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <p className="font-semibold">
-            {change.why === "upgrade"
-              ? t("search.updating", { percent: share(change.progress) })
-              : t("search.switching", {
-                  model: packName(change.model, model),
-                  percent: share(change.progress),
-                })}
+    <div className="flex min-w-0 flex-col gap-1.5 border-t border-line pt-3">
+      <p className="font-semibold">{said}</p>
+      {change.progress !== undefined && change.progress.total > 0 ? (
+        <>
+          <progress aria-label={said} className={`${progressBar} w-full`} value={Math.min(change.progress.done, change.progress.total)} max={change.progress.total} />
+          <p className="text-sm text-muted" data-format>
+            {t("search.progressOf", { done: formatNumber(change.progress.done), total: formatNumber(change.progress.total) })}
           </p>
-          {change.progress !== undefined && change.progress.total > 0 ? (
-            <>
-              <progress
-                aria-label={
-                  change.why === "upgrade"
-                    ? t("search.updating", { percent: share(change.progress) })
-                    : t("search.switching", {
-                        model: packName(change.model, model),
-                        percent: share(change.progress),
-                      })
-                }
-                className="w-full accent-accent"
-                value={Math.min(change.progress.done, change.progress.total)}
-                max={change.progress.total}
-              />
-              <p className="text-sm text-muted" data-format>
-                {t("search.progressOf", {
-                  done: formatNumber(change.progress.done),
-                  total: formatNumber(change.progress.total),
-                })}
-              </p>
-            </>
-          ) : null}
-          <p className="text-sm text-muted">
-            {change.why === "upgrade"
-              ? t("search.updatingNote")
-              : t("search.switchingNote", {
-                  serving: packName(serving, model),
-                  model: packName(change.model, model),
-                })}
-          </p>
-        </div>
-      )}
-      {model.helper.outdated === true && model.helper.version !== undefined ? (
-        <p className="text-danger">{t("search.outdated", { version: model.helper.version })}</p>
+        </>
       ) : null}
-    </section>
+      <p className="text-sm text-muted">
+        {change.why === "upgrade" ? t("search.updatingNote") : t("search.switchingNote", { serving: packName(serving, model), model: packName(change.model, model) })}
+      </p>
+    </div>
+  );
+}
+
+/** Whether search can be used, first; on a server where it never was, the download that sets it up. */
+function Standing({ model, onDownload }: { model: SearchModel; onDownload: (pack: SearchPack) => void }) {
+  const chosen = model.packs.find((pack) => pack.id === model.model);
+  const first = !model.ready && model.serving === undefined;
+  const offer = first && chosen !== undefined && !chosen.installed && model.download === undefined ? chosen : undefined;
+  const short = offer?.memory !== undefined && model.helper.memory !== undefined && model.helper.memory < offer.memory.minimum;
+  const tone: Tone = model.ready ? "ok" : model.reason === undefined ? "busy" : "attention";
+  return (
+    <StatusCard
+      tone={tone}
+      icon={<SearchIcon size={24} />}
+      title={
+        model.ready
+          ? t("search.readyTitle")
+          : offer !== undefined
+            ? t("search.notSetUpTitle")
+            : model.reason === undefined
+              ? t("search.checkingTitle")
+              : t("search.notReadyTitle")
+      }
+      detail={
+        model.ready ? (
+          t("search.answersWith", { model: packName(model.serving ?? model.model, model) })
+        ) : offer !== undefined ? (
+          t("search.notSetUpDetail")
+        ) : model.reason === undefined ? undefined : (
+          <Said>{model.reason}</Said>
+        )
+      }
+      action={
+        offer === undefined ? undefined : (
+          <Button
+            variant="go"
+            aria-label={t("search.downloadNamed", { model: offer.name, size: formatBytes(offer.size) })}
+            disabled={short}
+            onClick={() => onDownload(offer)}
+          >
+            <DownloadIcon />
+            {t("search.download", { size: formatBytes(offer.size) })}
+          </Button>
+        )
+      }
+    >
+      <Change model={model} />
+      {model.helper.outdated === true && model.helper.version !== undefined ? (
+        <p className="rounded-lg bg-warn px-3 py-2 text-warn-ink">{t("search.outdated", { version: model.helper.version })}</p>
+      ) : null}
+    </StatusCard>
   );
 }
 
@@ -111,33 +127,40 @@ function LibraryIndexing({ slug, name, speed }: { slug: string; name: string; sp
   const { done, total, passed_over: unread, running, seconds_left: seconds } = state.progress;
   const looked = Math.min(done, total);
   const waiting = Math.max(0, total - done - unread);
+  const of = t("search.indexingOf", { done: formatNumber(looked), total: formatNumber(total) });
   return (
-    <li className="flex min-w-0 flex-col gap-1 py-2">
-      <p className="m-0 flex min-w-0 flex-wrap justify-between gap-x-3">
-        <b translate="no" className="break-words">
-          {name}
-        </b>
-        <span className="text-muted" data-format>
-          {total === 0 ? t("search.indexingNone") : waiting === 0 ? t("search.indexingAll", { count: total }) : t("search.indexingOf", { done: formatNumber(looked), total: formatNumber(total) })}
-        </span>
-      </p>
-      {waiting > 0 ? (
-        <>
-          <progress aria-label={t("search.indexingOf", { done: formatNumber(looked), total: formatNumber(total) })} className="w-full accent-accent" value={looked} max={total} />
-          <p className="m-0 text-sm text-muted" data-format>
-            {speed === "paused"
-              ? t("search.indexingPaused", { count: waiting })
-              : running === true && seconds !== undefined
-                ? timeLeft(seconds)
-                : t("search.indexingWaiting", { count: waiting })}
-          </p>
-        </>
-      ) : null}
-      {unread > 0 ? (
-        <p className="m-0 text-sm text-muted" data-format>
-          {t("search.indexingUnread", { count: unread })}
-        </p>
-      ) : null}
+    <li>
+      <Row
+        icon={<PhotosIcon />}
+        label={<span translate="no">{name}</span>}
+        hint={
+          waiting > 0 || unread > 0 ? (
+            <>
+              {waiting > 0 ? (
+                <span className="block" data-format>
+                  {speed === "paused"
+                    ? t("search.indexingPaused", { count: waiting })
+                    : running === true && seconds !== undefined
+                      ? timeLeft(seconds)
+                      : t("search.indexingWaiting", { count: waiting })}
+                </span>
+              ) : null}
+              {unread > 0 ? (
+                <span className="block" data-format>
+                  {t("search.indexingUnread", { count: unread })}
+                </span>
+              ) : null}
+            </>
+          ) : undefined
+        }
+      >
+        <div className="flex flex-col items-end gap-1.5">
+          <span className={waiting > 0 ? "" : "text-muted"} data-format>
+            {total === 0 ? t("search.indexingNone") : waiting === 0 ? t("search.indexingAll", { count: total }) : of}
+          </span>
+          {waiting > 0 ? <progress aria-label={of} className={`${progressBar} w-36`} value={looked} max={total} /> : null}
+        </div>
+      </Row>
     </li>
   );
 }
@@ -147,210 +170,221 @@ function Indexing({ model }: { model: SearchModel }) {
   const libraries = useLibraries().data ?? [];
   if (!model.ready || libraries.length === 0) return null;
   return (
-    <section className="flex min-w-0 flex-col gap-1">
-      <h2 className="text-lg font-semibold">{t("search.indexing")}</h2>
-      <p className="m-0 text-muted">{t("search.indexingLead")}</p>
-      <ul className="flex flex-col divide-y divide-edge">
+    <Group title={t("search.indexing")} foot={t("search.indexingLead")}>
+      <Rows list>
         {libraries.map((library) => (
           <LibraryIndexing key={library.slug} slug={library.slug} name={library.name} speed={model.speed} />
         ))}
-      </ul>
-    </section>
+      </Rows>
+    </Group>
   );
 }
 
-/** One model: what it is, what it needs, whether it is installed, and what may be done with it. */
 /** A download under way: how far it has come, and Cancel. */
 function Downloading({ download, name }: { download: NonNullable<SearchModel["download"]>; name: string }) {
   const cancel = useCancelSearchDownload();
   const percent = share(download);
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <progress
-        aria-label={`${name}: ${t("search.downloading", { percent })}`}
-        className="w-full accent-accent"
-        value={Math.min(download.done, download.total)}
-        max={Math.max(download.total, 1)}
-      />
-      <p className="text-sm text-muted" data-format>
-        {t("search.downloading", { percent })} · {t("search.downloadingOf", { done: formatBytes(download.done), total: formatBytes(download.total) })}
-      </p>
-      <div>
-        <Button disabled={cancel.isPending} onClick={() => cancel.mutate({})}>
-          {t("search.downloadCancel")}
-        </Button>
+    <Row icon={<DownloadIcon />}>
+      <div className="flex min-w-0 flex-[1_1_14rem] flex-col gap-1.5">
+        <progress
+          aria-label={`${name}: ${t("search.downloading", { percent })}`}
+          className={`${progressBar} w-full`}
+          value={Math.min(download.done, download.total)}
+          max={Math.max(download.total, 1)}
+        />
+        <p className="text-sm text-muted" data-format>
+          {t("search.downloading", { percent })} · {t("search.downloadingOf", { done: formatBytes(download.done), total: formatBytes(download.total) })}
+        </p>
+        <ErrorText error={cancel.error} />
       </div>
-      <ErrorText error={cancel.error} />
-    </div>
+      <Button className="min-h-11 px-3 text-sm rail:min-h-9" disabled={cancel.isPending} onClick={() => cancel.mutate({})}>
+        {t("search.downloadCancel")}
+      </Button>
+    </Row>
   );
 }
 
-function Pack({
-  pack,
-  model,
-  onUse,
-  onDelete,
-  onDownload,
-}: {
-  pack: SearchPack;
-  model: SearchModel;
-  onUse: () => void;
-  onDelete: () => void;
-  onDownload: () => void;
-}) {
+/** One model: its name and state, its licence, what it needs, and what may be done with it. */
+function Pack({ pack, model, ask }: { pack: SearchPack; model: SearchModel; ask: (asking: Asking) => void }) {
   const inUse = pack.id === (model.serving ?? model.model);
   const chosen = pack.id === model.model;
   const memory = model.helper.memory;
   const short = pack.memory !== undefined && memory !== undefined && memory < pack.memory.minimum;
-  const remote = model.helper.where === "remote" ? model.helper.address : undefined;
   const downloading = model.download?.model === pack.id ? model.download : undefined;
   const failed = model.download_failed?.model === pack.id ? model.download_failed.reason : undefined;
+  // The first download is offered in the status card.
+  const first = !model.ready && model.serving === undefined && chosen;
+  const state: [string, Tone] = !pack.installed
+    ? [t("search.notInstalled"), "neutral"]
+    : inUse
+      ? [t("search.inUse"), "ok"]
+      : chosen
+        ? [t("search.chosen"), "busy"]
+        : [t("search.installed"), "neutral"];
   return (
-    <li className="flex min-w-0 flex-col gap-1.5 border-b border-line py-3">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-        <span translate="no" className="font-semibold">
-          {pack.name}
-        </span>
-        <span className="text-sm text-muted">
-          {!pack.installed ? t("search.notInstalled") : inUse ? t("search.inUse") : chosen ? t("search.chosen") : t("search.installed")}
-        </span>
-      </div>
-      <p className="text-sm">
-        {t("search.licence")} <Said>{pack.licence}</Said>
-      </p>
-      {pack.family === "eg2" ? (
-        <p className="text-sm">
-          {t("search.policyNote")}{" "}
-          <a href={GEMMA_POLICY} target="_blank" rel="noopener noreferrer" className="text-accent underline">
-            {t("search.policy")}
-          </a>
-        </p>
-      ) : null}
-      <p className="text-sm text-muted" data-format>
-        {t("search.size", { size: formatBytes(pack.size) })}
-      </p>
-      {pack.memory !== undefined ? (
-        <p className="text-sm text-muted" data-format>
-          {t("search.memoryNeeds", {
-            minimum: formatMemory(pack.memory.minimum),
-            recommended: formatMemory(pack.memory.recommended),
-          })}
-        </p>
-      ) : null}
-      {short && memory !== undefined ? (
-        <p className="text-sm text-danger" data-format>
-          {t("search.memoryHas", { memory: formatMemory(memory) })} {t("search.memoryShort")}
-        </p>
-      ) : null}
+    <li>
+      <Row
+        head
+        icon={
+          <span className={`flex size-10 items-center justify-center rounded-lg ${inUse && pack.installed ? "bg-tint text-tint-ink" : "bg-field text-muted"}`}>
+            <PackageIcon size={22} />
+          </span>
+        }
+        label={
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span translate="no">{pack.name}</span>
+            <Pill tone={state[1]}>{state[0]}</Pill>
+          </span>
+        }
+        hint={
+          <span className="mt-1 flex flex-col gap-1">
+            <span data-format>
+              {t("search.size", { size: formatBytes(pack.size) })}
+              {pack.memory !== undefined ? (
+                <>
+                  {" · "}
+                  <span className={short ? "font-semibold text-ink" : undefined}>
+                    {t("search.memoryNeeds", { minimum: formatMemory(pack.memory.minimum), recommended: formatMemory(pack.memory.recommended) })}
+                  </span>
+                </>
+              ) : null}
+            </span>
+            <span>
+              {t("search.licence")} <Said>{pack.licence}</Said>
+            </span>
+            {pack.family === "eg2" ? (
+              <span>
+                {t("search.policyNote")}{" "}
+                <a href={GEMMA_POLICY} target="_blank" rel="noopener noreferrer" className="text-accent underline">
+                  {t("search.policy")}
+                </a>
+              </span>
+            ) : null}
+          </span>
+        }
+      >
+        {pack.installed && !chosen ? (
+          <Button className="min-h-11 px-3 text-sm rail:min-h-9" aria-label={t("search.useNamed", { model: pack.name })} onClick={() => ask({ what: "use", pack })}>
+            {t("search.use")}
+          </Button>
+        ) : null}
+        {pack.removable ? (
+          <Button variant="bare" className="min-h-11 px-3 text-sm rail:min-h-9 text-danger" aria-label={t("search.deleteNamed", { model: pack.name })} onClick={() => ask({ what: "delete", pack })}>
+            {t("search.delete")}
+          </Button>
+        ) : null}
+        {pack.installed || downloading !== undefined || first ? null : (
+          <Button
+            variant="go"
+            className="min-h-11 px-3 text-sm rail:min-h-9"
+            aria-label={t("search.downloadNamed", { model: pack.name, size: formatBytes(pack.size) })}
+            disabled={short || model.download !== undefined}
+            onClick={() => ask({ what: "download", pack })}
+          >
+            {t("search.download", { size: formatBytes(pack.size) })}
+          </Button>
+        )}
+      </Row>
       {downloading !== undefined ? <Downloading download={downloading} name={pack.name} /> : null}
       {failed !== undefined && downloading === undefined ? (
-        <p className="text-sm text-danger">
-          {t("search.downloadFailed")} <Said>{failed}</Said>
-        </p>
+        <Row tone="attention">
+          <p className="text-sm">
+            {t("search.downloadFailed")} <Said>{failed}</Said>
+          </p>
+        </Row>
       ) : null}
-      {pack.installed || downloading !== undefined ? null : (
-        <>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="go"
-              aria-label={t("search.downloadNamed", { model: pack.name, size: formatBytes(pack.size) })}
-              disabled={short || model.download !== undefined}
-              onClick={onDownload}
-            >
-              {t("search.download", { size: formatBytes(pack.size) })}
-            </Button>
-          </div>
-          {short ? <p className="text-sm text-muted">{t("search.downloadShort")}</p> : null}
-          <p className="text-sm text-muted">{remote !== undefined ? t("search.installHowRemote", { address: remote }) : t("search.installHow")}</p>
-        </>
-      )}
-      {(pack.installed && !chosen) || pack.removable ? (
-        <div className="flex flex-wrap gap-2">
-          {pack.installed && !chosen ? (
-            <Button aria-label={t("search.useNamed", { model: pack.name })} onClick={onUse}>
-              {t("search.use")}
-            </Button>
-          ) : null}
-          {pack.removable ? (
-            <Button variant="bad" aria-label={t("search.deleteNamed", { model: pack.name })} onClick={onDelete}>
-              {t("search.delete")}
-            </Button>
-          ) : null}
-        </div>
+      {short && memory !== undefined ? (
+        <Row tone="attention">
+          <p className="text-sm" data-format>
+            {t("search.memoryHas", { memory: formatMemory(memory) })} {t("search.memoryShort")}
+            {pack.installed ? null : <> {t("search.downloadShort")}</>}
+          </p>
+        </Row>
       ) : null}
     </li>
   );
 }
 
-/** The models the helper knows, the one in use first; choosing another and deleting one are confirmed. */
-function Models({ model }: { model: SearchModel }) {
-  const choose = useChooseSearchModel();
-  const remove = useRemoveSearchPack();
-  const [asking, setAsking] = useState<{
-    what: "use" | "delete" | "download";
-    pack: SearchPack;
-  } | null>(null);
+/** The models the helper knows; how one is installed without a connection, folded away. */
+function Models({ model, ask, error }: { model: SearchModel; ask: (asking: Asking) => void; error: unknown }) {
+  const memory = model.helper.memory;
+  const remote = model.helper.where === "remote" ? model.helper.address : undefined;
+  return (
+    <Group
+      title={t("search.models")}
+      foot={
+        <>
+          {t("search.modelsLead")}
+          {memory !== undefined ? (
+            <>
+              {" "}
+              <span data-format>{t("search.memoryHas", { memory: formatMemory(memory) })}</span>
+            </>
+          ) : null}
+        </>
+      }
+    >
+      <Rows list>
+        {model.packs.map((pack) => (
+          <Pack key={pack.id} pack={pack} model={model} ask={ask} />
+        ))}
+      </Rows>
+      <ErrorText error={error} />
+      {model.packs.some((pack) => !pack.installed) ? (
+        <Disclosure summary={t("search.installOffline")}>
+          <p className="text-sm">{remote !== undefined ? t("search.installHowRemote", { address: remote }) : t("search.installHow")}</p>
+        </Disclosure>
+      ) : null}
+    </Group>
+  );
+}
+
+/** Asked before a model is used, downloaded or deleted. */
+function AskDialog({
+  asking,
+  model,
+  choose,
+  remove,
+  onClose,
+}: {
+  asking: Asking;
+  model: SearchModel;
+  choose: ReturnType<typeof useChooseSearchModel>;
+  remove: ReturnType<typeof useRemoveSearchPack>;
+  onClose: () => void;
+}) {
   const current = packName(model.serving ?? model.model, model);
   // Search was never ready here: nothing answers meanwhile.
   const first = !model.ready && model.serving === undefined;
-  const memory = model.helper.memory;
   return (
-    <section className="flex min-w-0 flex-col gap-2">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-lg font-semibold">{t("search.models")}</h2>
-        <p className="text-muted">{t("search.modelsLead")}</p>
-        {memory !== undefined ? (
-          <p className="text-sm text-muted" data-format>
-            {t("search.memoryHas", { memory: formatMemory(memory) })}
-          </p>
-        ) : null}
+    <Dialog title={asking.what === "use" ? t("search.useTitle") : asking.what === "download" ? t("search.downloadTitle") : t("search.deleteTitle")} onClose={onClose}>
+      <div className="mt-4 flex flex-col gap-4">
+        <p className="m-0" data-format>
+          {asking.what === "use"
+            ? t("search.useAsk", { model: asking.pack.name, current })
+            : asking.what === "download"
+              ? first
+                ? t("search.downloadAskFirst", { model: asking.pack.name, size: formatBytes(asking.pack.size) })
+                : t("search.downloadAsk", { model: asking.pack.name, size: formatBytes(asking.pack.size), current })
+              : t("search.deleteAsk", { model: asking.pack.name })}
+        </p>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button
+            variant={asking.what === "delete" ? "bad" : "go"}
+            disabled={choose.isPending || remove.isPending}
+            onClick={() => {
+              if (asking.what === "delete") remove.mutate({ model: asking.pack.id });
+              else choose.mutate({ model: asking.pack.id });
+              onClose();
+            }}
+          >
+            {asking.what === "use" ? t("search.useConfirm") : asking.what === "download" ? t("search.downloadConfirm") : t("search.deleteConfirm")}
+          </Button>
+        </div>
       </div>
-      <ul className="flex flex-col">
-        {model.packs.map((pack) => (
-          <Pack
-            key={pack.id}
-            pack={pack}
-            model={model}
-            onUse={() => setAsking({ what: "use", pack })}
-            onDelete={() => setAsking({ what: "delete", pack })}
-            onDownload={() => setAsking({ what: "download", pack })}
-          />
-        ))}
-      </ul>
-      <ErrorText error={choose.error ?? remove.error} />
-      {asking !== null ? (
-        <Dialog
-          title={asking.what === "use" ? t("search.useTitle") : asking.what === "download" ? t("search.downloadTitle") : t("search.deleteTitle")}
-          onClose={() => setAsking(null)}
-        >
-          <div className="mt-4 flex flex-col gap-4">
-            <p className="m-0" data-format>
-              {asking.what === "use"
-                ? t("search.useAsk", { model: asking.pack.name, current })
-                : asking.what === "download"
-                  ? first
-                    ? t("search.downloadAskFirst", { model: asking.pack.name, size: formatBytes(asking.pack.size) })
-                    : t("search.downloadAsk", { model: asking.pack.name, size: formatBytes(asking.pack.size), current })
-                  : t("search.deleteAsk", { model: asking.pack.name })}
-            </p>
-            <div className="flex flex-wrap justify-end gap-2">
-              <Button onClick={() => setAsking(null)}>{t("common.cancel")}</Button>
-              <Button
-                variant={asking.what === "delete" ? "bad" : "go"}
-                disabled={choose.isPending || remove.isPending}
-                onClick={() => {
-                  if (asking.what === "delete") remove.mutate({ model: asking.pack.id });
-                  else choose.mutate({ model: asking.pack.id });
-                  setAsking(null);
-                }}
-              >
-                {asking.what === "use" ? t("search.useConfirm") : asking.what === "download" ? t("search.downloadConfirm") : t("search.deleteConfirm")}
-              </Button>
-            </div>
-          </div>
-        </Dialog>
-      ) : null}
-    </section>
+    </Dialog>
   );
 }
 
@@ -367,23 +401,22 @@ function Speed({ model }: { model: SearchModel }) {
   const set = useSetSearchSpeed();
   const shown = set.isPending ? (set.variables?.speed ?? model.speed) : model.speed;
   return (
-    <section className="flex min-w-0 flex-col gap-2">
-      <h2 className="text-lg font-semibold">{t("search.speed")}</h2>
-      <p className="text-muted">{t("search.speedLead")}</p>
-      {/* A list, as the console's other choices: every choice reached by Tab, and large enough on a phone. */}
-      <Field label={t("search.speedChoose")} hint={speedSaid(shown)[1]}>
-        {(props) => (
-          <select {...props} className={inputClass} value={shown} disabled={set.isPending} onChange={(event) => set.mutate({ speed: event.target.value })}>
-            {model.speeds.map((speed) => (
-              <option key={speed} value={speed}>
-                {speedSaid(speed)[0]}
-              </option>
-            ))}
-          </select>
-        )}
-      </Field>
-      <ErrorText error={set.error} />
-    </section>
+    <>
+      <Row icon={<ProcessorIcon />} label={t("search.speed")} hint={speedSaid(shown)[1]}>
+        <Segmented
+          label={t("search.speedChoose")}
+          value={shown}
+          disabled={set.isPending}
+          options={model.speeds.map((speed) => ({ value: speed, label: speedSaid(speed)[0] }))}
+          onChange={(speed) => set.mutate({ speed })}
+        />
+      </Row>
+      {set.error ? (
+        <Row>
+          <ErrorText error={set.error} />
+        </Row>
+      ) : null}
+    </>
   );
 }
 
@@ -430,79 +463,82 @@ function Where({ model }: { model: SearchModel }) {
     });
   };
   return (
-    <section className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-lg font-semibold">{t("search.where")}</h2>
-        <p className="text-muted">{t("search.whereLead")}</p>
-        {remote && model.helper.address !== undefined ? <p>{t("search.pairedWith", { address: model.helper.address })}</p> : null}
-      </div>
+    <>
+      <Row
+        icon={<ServerIcon />}
+        label={t("search.runsOn")}
+        hint={remote && model.helper.address !== undefined ? t("search.pairedWith", { address: model.helper.address }) : t("search.whereLead")}
+      >
+        <Segmented
+          label={t("search.whereChoose")}
+          value={where}
+          disabled={loginOff}
+          options={[
+            { value: "this", label: t("search.thisComputer") },
+            { value: "remote", label: t("search.anotherComputer") },
+          ]}
+          onChange={(value) => setWhere(value === "remote" ? "remote" : "this")}
+        />
+      </Row>
       {loginOff ? (
-        <NeedsLogin />
-      ) : (
-        <form onSubmit={submit} noValidate className="flex min-w-0 flex-col gap-4">
-          <Field label={t("search.whereChoose")}>
-            {(props) => (
-              <select {...props} className={inputClass} value={where} onChange={(event) => setWhere(event.target.value === "remote" ? "remote" : "this")}>
-                <option value="this">{t("search.thisComputer")}</option>
-                <option value="remote">{t("search.anotherComputer")}</option>
-              </select>
+        <Row>
+          <NeedsLogin />
+        </Row>
+      ) : where === "remote" || !unchanged ? (
+        <Row>
+          <form onSubmit={submit} noValidate className="flex min-w-0 flex-1 flex-col gap-4 py-1 text-left">
+            {where === "remote" ? (
+              <>
+                <Field label={t("search.address")} hint={t("search.addressHint")} error={problems.address ?? null}>
+                  {(props) => (
+                    <input {...props} className={inputClass} value={address} onChange={(event) => setAddress(event.target.value)} autoComplete="off" spellCheck={false} />
+                  )}
+                </Field>
+                <Field label={t("search.code")} hint={t("search.codeHint")} error={problems.code ?? null}>
+                  {(props) => <input {...props} className={inputClass} value={code} onChange={(event) => setCode(event.target.value)} autoComplete="off" spellCheck={false} />}
+                </Field>
+              </>
+            ) : null}
+            {unchanged ? null : <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problems.own ?? null} />}
+            <ErrorText error={place.error} />
+            {saved && !place.isPending ? <output className="block">{t("search.whereSaved")}</output> : null}
+            {unchanged ? null : (
+              <div>
+                <Button type="submit" variant="go" disabled={place.isPending}>
+                  {where === "this" ? t("search.useThisComputer") : t("search.pair")}
+                </Button>
+              </div>
             )}
-          </Field>
-          {where === "remote" ? (
-            <>
-              <Field label={t("search.address")} hint={t("search.addressHint")} error={problems.address ?? null}>
-                {(props) => (
-                  <input
-                    {...props}
-                    className={inputClass}
-                    value={address}
-                    onChange={(event) => setAddress(event.target.value)}
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                )}
-              </Field>
-              <Field label={t("search.code")} hint={t("search.codeHint")} error={problems.code ?? null}>
-                {(props) => (
-                  <input
-                    {...props}
-                    className={inputClass}
-                    value={code}
-                    onChange={(event) => setCode(event.target.value)}
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                )}
-              </Field>
-            </>
-          ) : null}
-          {unchanged ? null : <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problems.own ?? null} />}
-          <ErrorText error={place.error} />
-          {saved && !place.isPending ? <output className="block">{t("search.whereSaved")}</output> : null}
-          {unchanged ? null : (
-            <div>
-              <Button type="submit" variant="go" disabled={place.isPending}>
-                {where === "this" ? t("search.useThisComputer") : t("search.pair")}
-              </Button>
-            </div>
-          )}
-        </form>
-      )}
-    </section>
+          </form>
+        </Row>
+      ) : saved ? (
+        <Row>
+          <output className="block text-sm text-muted">{t("search.whereSaved")}</output>
+        </Row>
+      ) : null}
+    </>
   );
 }
 
 export function Search() {
   const model = useSearchModel({ enabled: useAdministrator() });
+  const [asking, setAsking] = useState<Asking | null>(null);
+  const choose = useChooseSearchModel();
+  const remove = useRemoveSearchPack();
   return (
-    <ConsolePage title={t("search.title")} lead={t("search.lead")} query={model}>
+    <ConsolePage title={t("search.title")} query={model}>
       {(data) => (
         <>
-          <Standing model={data} />
+          <Standing model={data} onDownload={(pack) => setAsking({ what: "download", pack })} />
           <Indexing model={data} />
-          <Models model={data} />
-          <Speed model={data} />
-          <Where model={data} />
+          <Models model={data} ask={setAsking} error={choose.error ?? remove.error} />
+          <Group title={t("search.howRuns")} foot={t("search.speedLead")}>
+            <Rows>
+              <Speed model={data} />
+              <Where model={data} />
+            </Rows>
+          </Group>
+          {asking !== null ? <AskDialog asking={asking} model={data} choose={choose} remove={remove} onClose={() => setAsking(null)} /> : null}
         </>
       )}
     </ConsolePage>

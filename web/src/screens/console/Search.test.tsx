@@ -51,7 +51,7 @@ describe("the search section", () => {
 
   it("says search is ready, and of each model its licence, the policy, its size and the memory it needs", async () => {
     openAt(PATH, routes());
-    expect(await screen.findByText("Search is ready.")).toBeTruthy();
+    expect(await screen.findByText("Search is ready")).toBeTruthy();
     const card = pack("EmbeddingGemma 2");
     expect(within(card).getByText("In use")).toBeTruthy();
     expect(within(card).getByText("Apache-2.0, with the Gemma Prohibited Use Policy")).toBeTruthy();
@@ -111,7 +111,7 @@ describe("the search section", () => {
 
   it("switches to another model once asked whether to", async () => {
     const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/model": { body: model({ model: "b" }) } });
-    await screen.findByText("Search is ready.");
+    await screen.findByText("Search is ready");
     fireEvent.click(within(pack("Other model")).getByRole("button", { name: "Use Other model" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/Switch to Other model\? Search goes on with EmbeddingGemma 2/)).toBeTruthy();
@@ -121,7 +121,7 @@ describe("the search section", () => {
 
   it("deletes a model not in use only once asked, saying how it is had again", async () => {
     const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/packs/remove": { body: model({ packs: [eg2, { ...other, installed: false, removable: false }] }) } });
-    await screen.findByText("Search is ready.");
+    await screen.findByText("Search is ready");
     fireEvent.click(within(pack("Other model")).getByRole("button", { name: "Delete Other model" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/To use it again, install it again/)).toBeTruthy();
@@ -131,7 +131,7 @@ describe("the search section", () => {
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/packs/remove", method: "POST", body: { model: "b" } }]));
     expect(await within(pack("Other model")).findByText("Not installed")).toBeTruthy();
-    expect(within(pack("Other model")).getByText(/fotela search install/)).toBeTruthy();
+    expect(screen.getByText(/fotela search install/)).toBeTruthy();
   });
 
   it("downloads a model not installed once asked, shows how far it has come, and cancels it", async () => {
@@ -148,9 +148,9 @@ describe("the search section", () => {
         return { body: now };
       },
     });
-    await screen.findByText("Search is ready.");
+    await screen.findByText("Search is ready");
     const card = pack("Other model");
-    expect(within(card).getByText(/Without a connection, run “fotela search install”/)).toBeTruthy();
+    expect(screen.getByText(/Without a connection, run “fotela search install”/)).toBeTruthy();
     fireEvent.click(within(card).getByRole("button", { name: "Download and use Other model (800 MB)" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/Download Other model \(800 MB\) from the fotela project's release on GitHub/)).toBeTruthy();
@@ -165,13 +165,17 @@ describe("the search section", () => {
     expect(within(pack("Other model")).getByRole("button", { name: /Download and use/ })).toBeTruthy();
   });
 
-  it("on a server where search was never set up, offers the chosen model's download and says search comes once it is installed", async () => {
+  it("on a server where search was never set up, offers the chosen model's download first, and says search comes once it is installed", async () => {
     const reason = "The search model is not installed.";
     openAt(PATH, routes(() => model({ ready: false, reason, identity: undefined, serving: undefined, packs: [{ ...eg2, installed: false }] })));
     const card = await waitFor(() => pack("EmbeddingGemma 2"));
     expect(within(card).getByText("Not installed")).toBeTruthy();
     expect(within(card).queryByText("In use")).toBeNull();
-    const button = within(card).getByRole("button", { name: /Download and use EmbeddingGemma 2/ }) as HTMLButtonElement;
+    // Offered once, in the state at the top, and not again beside the model.
+    expect(within(card).queryByRole("button", { name: /Download and use/ })).toBeNull();
+    const state = screen.getByRole("heading", { name: "Search is not set up" }).closest("section")!;
+    expect(within(state).getByText(/^Find photos by describing them/)).toBeTruthy();
+    const button = within(state).getByRole("button", { name: /Download and use EmbeddingGemma 2/ }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
     const dialog = await screen.findByRole("dialog");
@@ -182,7 +186,7 @@ describe("the search section", () => {
     let asked = 0;
     openAt(PATH, routes(() => (++asked < 2 ? model({ ready: false, reason: "The search model is not installed.", checking: true, serving: undefined }) : model())));
     await screen.findByText(/The search model is not installed/);
-    expect(await screen.findByText("Search is ready.", undefined, { timeout: 6000 })).toBeTruthy();
+    expect(await screen.findByText("Search is ready", undefined, { timeout: 6000 })).toBeTruthy();
   }, 10000);
 
   it("offers no download to a computer with less memory than the model needs", async () => {
@@ -195,12 +199,12 @@ describe("the search section", () => {
 
   it("sets the speed", async () => {
     const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/indexing": { body: model({ speed: "full" }) } });
-    const speed = (await screen.findByRole("combobox", { name: "Speed of looking at photos" })) as HTMLSelectElement;
-    expect(speed.value).toBe("low");
+    const speed = await screen.findByRole("radiogroup", { name: "Speed of looking at photos" });
+    expect((within(speed).getByRole("radio", { name: "Low" }) as HTMLInputElement).checked).toBe(true);
     expect(screen.getByText(/Two cores, half of the time/)).toBeTruthy();
-    fireEvent.change(speed, { target: { value: "full" } });
+    fireEvent.click(within(speed).getByRole("radio", { name: "Full" }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/indexing", method: "POST", body: { speed: "full" } }]));
-    await waitFor(() => expect((screen.getByRole("combobox", { name: "Speed of looking at photos" }) as HTMLSelectElement).value).toBe("full"));
+    await waitFor(() => expect((screen.getByRole("radio", { name: "Full" }) as HTMLInputElement).checked).toBe(true));
     expect(screen.getByText(/Every core, at normal priority/)).toBeTruthy();
   });
 
@@ -219,9 +223,9 @@ describe("the search section", () => {
         return { body: now };
       },
     });
-    await screen.findByText("Search is ready.");
+    await screen.findByText("Search is ready");
     const main = screen.getByRole("main");
-    fireEvent.change(within(main).getByRole("combobox", { name: "Search runs on" }), { target: { value: "remote" } });
+    fireEvent.click(within(within(main).getByRole("radiogroup", { name: "Search runs on" })).getByRole("radio", { name: "Another computer" }));
     fireEvent.click(within(main).getByRole("button", { name: "Pair" }));
     expect(await within(main).findByText("Type the address.")).toBeTruthy();
     expect(within(main).getByText("Type the pairing code.")).toBeTruthy();
@@ -245,7 +249,7 @@ describe("the search section", () => {
     });
     await screen.findByText("Search runs on nas.local:8471.");
     const main = screen.getByRole("main");
-    fireEvent.change(within(main).getByRole("combobox", { name: "Search runs on" }), { target: { value: "this" } });
+    fireEvent.click(within(within(main).getByRole("radiogroup", { name: "Search runs on" })).getByRole("radio", { name: "This computer" }));
     fill(main, "Your password", "right");
     fireEvent.click(within(main).getByRole("button", { name: "Use this computer" }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/helper", method: "POST", body: { password: "right", where: "this" } }]));
@@ -253,14 +257,14 @@ describe("the search section", () => {
 
   it("asks no password and offers no pairing under --no-login", async () => {
     openAt(PATH, routes(), { noLogin: true });
-    await screen.findByText("Search is ready.");
+    await screen.findByText("Search is ready");
     expect(screen.queryByRole("button", { name: "Pair" })).toBeNull();
     expect(screen.getByText(/password/i)).toBeTruthy();
   });
 
   it("is not shown to a member", async () => {
     const { reads } = openAt(PATH, routes(), { account: { account_id: "A2", login: "rita", name: "Rita", role: "member" } });
-    await waitFor(() => expect(screen.queryByText("Search is ready.")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Search is ready")).toBeNull());
     expect(reads["/api/admin/search/model"]).toBeUndefined();
   });
 });

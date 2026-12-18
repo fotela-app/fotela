@@ -36,5 +36,22 @@ export {
   StarIcon,
   TagIcon,
   TrashIcon,
+  ServerIcon,
+  PersonIcon,
+  PhoneIcon,
+  EyeIcon,
+  WrenchIcon,
+  GlobeIcon,
+  KeyIcon,
+  ProcessorIcon,
+  MemoryIcon,
+  PackageIcon,
+  PencilIcon,
+  LogOutIcon,
+  RefreshIcon,
+  ShieldIcon,
+  LaptopIcon,
+  ClockIcon,
 } from "./icons";
+export { Disclosure, Dot, Group, Pill, progressBar, Row, Rows, Segmented, SettingsPage, StatusCard, Switch, type Tone } from "./Settings";
 export { Notice } from "./Notice";

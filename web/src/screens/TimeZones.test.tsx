@@ -219,7 +219,7 @@ describe("the time-zone screen", () => {
 
   it("offers no form when no photo is flagged", async () => {
     open({ flagged: { family: { months: [], other: 0 } } });
-    expect(await screen.findByText("Every photo in this library has its time zone.")).toBeTruthy();
+    expect(await screen.findByText("Every photo in this library has its time zone")).toBeTruthy();
     expect(screen.queryByLabelText("Zone")).toBeNull();
   });
 

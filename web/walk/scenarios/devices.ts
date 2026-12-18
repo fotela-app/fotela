@@ -47,7 +47,7 @@ export async function devices(report: Report, ctx: Ctx): Promise<void> {
             await page.goto(`${server.url}/`);
             await waitForAccount(page, "Anna");
             await page.getByRole("link", { name: say(shellWords.accountOf, { name: "Anna" }) }).click();
-            await page.getByRole("link", { name: shellWords.devices }).click();
+            await page.getByRole("navigation", { name: shellWords.settings, exact: true }).getByRole("link", { name: shellWords.devices, exact: true }).click();
             await page.getByRole("heading", { name: words.title }).waitFor();
             for (const name of ["Phone A", "Phone B"]) await page.getByText(name, { exact: true }).waitFor();
             await page.getByRole("button", { name: say(words.revokeNamed, { name: "Phone A" }) }).click();

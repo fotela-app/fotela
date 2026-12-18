@@ -94,7 +94,7 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
       (one) => one.slug === SLUG,
     );
     if (library === undefined) throw new Error(`no library ${SLUG}`);
-    const find = () => page.getByRole("checkbox", { name: say(facesWords.consoleFindNamed, { name: library.name }), exact: true });
+    const find = () => page.getByRole("switch", { name: say(facesWords.consoleFindNamed, { name: library.name }), exact: true });
     const peopleLink = () => page.getByRole("navigation").getByRole("link", { name: facesWords.people, exact: true });
     const williams = await itemNamed(anna, SLUG, "williams-2004.jpg");
     const later = await itemNamed(anna, SLUG, "williams-2018.jpg");

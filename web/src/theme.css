@@ -10,7 +10,7 @@
   --bg: #f4f2ed; --surface: #fbfaf7; --field: #eceae4; --hover: #e8e5de;
   --ink: #1d1c1a; --muted: #6d6962; --line: #ddd9d1; --edge: #8a867e; --tile: #eceae4;
   --accent: #2f5d50; --on-accent: #ffffff; --tint: #dfe9e4; --tint-ink: #1f4439;
-  --danger: #b3261e; --warn: #f6ead0; --warn-ink: #5c4310; --scrim: rgb(29 28 26 / 0.42);
+  --danger: #b3261e; --warn: #f6ead0; --warn-ink: #5c4310; --attention: #c48a1c; --good: #4f9a7d; --scrim: rgb(29 28 26 / 0.42);
   --stage: #e8e5de; --panel: #fbfaf7; --panel-field: #f1efe9; --ring: rgb(47 93 80 / 0.35);
   --photo-shadow: 0 16px 50px rgb(35 30 20 / 0.18);
 }
@@ -20,7 +20,7 @@
     --bg: #161514; --surface: #1d1c1a; --field: #272624; --hover: #2a2926;
     --ink: #ecebe7; --muted: #a09c94; --line: #302e2a; --edge: #7d7972; --tile: #272624;
     --accent: #93c9b4; --on-accent: #0f211a; --tint: #26352f; --tint-ink: #cfe8de;
-    --danger: #f2a39b; --warn: #3a2f17; --warn-ink: #f0d9a6; --scrim: rgb(0 0 0 / 0.6);
+    --danger: #f2a39b; --warn: #3a2f17; --warn-ink: #f0d9a6; --attention: #e0b25a; --good: #7cc2a6; --scrim: rgb(0 0 0 / 0.6);
     --stage: #111110; --panel: #1e1d1a; --panel-field: #2a2925; --ring: rgb(147 201 180 / 0.45);
     --photo-shadow: 0 16px 60px rgb(0 0 0 / 0.5);
   }
@@ -54,6 +54,8 @@
   --radius-lg: 8px;
   --radius-xl: 10px;
   --shadow-panel: 0 8px 28px rgb(0 0 0 / 0.2);
+  /* What stands a little above its ground: the chosen segment, a switch's knob. */
+  --shadow-raised: 0 1px 2px rgb(0 0 0 / 0.16), 0 0 0 0.5px rgb(0 0 0 / 0.04);
   --animate-pulse: pulse 2s ease-in-out infinite;
   --animate-spin: spin 1s linear infinite;
   --aspect-video: 16 / 9;
@@ -80,6 +82,9 @@
   --color-danger: var(--danger);
   --color-warn: var(--warn);
   --color-warn-ink: var(--warn-ink);
+  /* The dots of Settings' list: fine, and worth a look. */
+  --color-good: var(--good);
+  --color-attention: var(--attention);
   --color-scrim: var(--scrim);
   --color-stage: var(--stage);
   --color-panel: var(--panel);

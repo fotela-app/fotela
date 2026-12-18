@@ -132,7 +132,7 @@ export function More() {
       ) : null}
       <section>
         <h2 className="px-3.5 pb-1 text-sm font-semibold text-muted">{t("shell.settings")}</h2>
-        <SettingsLinks />
+        <SettingsLinks level={3} />
       </section>
       {account ? (
         <Button variant="bare" className="self-start text-danger" onClick={() => logOut.mutate()}>

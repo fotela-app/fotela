@@ -31,7 +31,7 @@ describe("verifying", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Verify now" }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/verify", method: "POST", body: { full: false } }]));
     await waitFor(() => expect(reads["/api/admin/jobs"]).toBe(2));
-    fireEvent.click(screen.getByLabelText("Also read every original to compare its bytes (slower)"));
+    fireEvent.click(screen.getByLabelText("Read every original"));
     fireEvent.click(screen.getByRole("button", { name: "Verify now" }));
     await waitFor(() => expect(sent[1]).toEqual({ url: "/api/admin/verify", method: "POST", body: { full: true } }));
   });
@@ -54,26 +54,44 @@ describe("verifying", () => {
       await vi.advanceTimersByTimeAsync(2100);
     });
     expect(reads["/api/admin/jobs"]).toBe(before + 1);
+    expect(await screen.findByRole("heading", { name: "The last verify found errors" })).toBeTruthy();
     const verify = await section("Verify");
     expect(await verify.findByText("917 sidecars: 1 errors, 1 warnings")).toBeTruthy();
-    expect(verify.getByText("Did not complete cleanly.")).toBeTruthy();
+    expect(verify.getByText("Did not complete cleanly")).toBeTruthy();
     expect(verify.getByText("Error")).toBeTruthy();
     expect(verify.getByText("Warning")).toBeTruthy();
     expect(verify.getByText("2020/01/a.jpg").getAttribute("translate")).toBe("no");
     expect(verify.getByText("Name trips")).toBeTruthy();
-    expect(verify.getByRole("button", { name: "Verify now" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Verify now" })).toBeTruthy();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(reads["/api/admin/jobs"]).toBe(before + 1);
   });
 
+  it("says everything checks out only when the last verify found nothing, and names warnings without errors", async () => {
+    const ended = (more: Record<string, unknown>) => ({ started: "2026-12-04T10:00:00Z", finished: "2026-12-04T10:00:04Z", ok: true, summary: "s", ...more });
+    const { world, client } = openAt(PATH, { "GET /api/admin/trash": { body: plan() }, "GET /api/admin/jobs": { body: { last: {} } } });
+    expect(await screen.findByRole("heading", { name: "Not verified since the server started" })).toBeTruthy();
+    world.routes["GET /api/admin/jobs"] = { body: { last: { verify: ended({}) } } };
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["admin", "jobs"] });
+    });
+    expect(await screen.findByRole("heading", { name: "Everything checks out" })).toBeTruthy();
+    const warning = { library: "family", kind: "orphan-blob", subject: "b.jpg", detail: "no sidecar names it", level: "warning" };
+    world.routes["GET /api/admin/jobs"] = { body: { last: { verify: ended({ findings: [warning] }) } } };
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["admin", "jobs"] });
+    });
+    expect(await screen.findByRole("heading", { name: "No errors, and some warnings" })).toBeTruthy();
+  });
+
   it("shows the sentence of a 409 and keeps the choice", async () => {
     openAt(PATH, { "GET /api/admin/trash": { body: plan() }, "POST /api/admin/verify": refusal(409, "a scan of trips is running") });
-    fireEvent.click(await screen.findByLabelText("Also read every original to compare its bytes (slower)"));
+    fireEvent.click(await screen.findByLabelText("Read every original"));
     fireEvent.click(screen.getByRole("button", { name: "Verify now" }));
-    expect((await (await section("Verify")).findByRole("alert")).textContent).toBe("a scan of trips is running");
-    expect((screen.getByLabelText("Also read every original to compare its bytes (slower)") as HTMLInputElement).checked).toBe(true);
+    expect((await screen.findByRole("alert")).textContent).toBe("a scan of trips is running");
+    expect((screen.getByLabelText("Read every original") as HTMLInputElement).checked).toBe(true);
   });
 
   it("says which other job runs", async () => {
@@ -87,10 +105,10 @@ describe("verifying", () => {
 describe("emptying the trash", () => {
   it("says what would be removed, per library, and after how many days", async () => {
     openAt(PATH, { "GET /api/admin/trash": { body: plan({ libraries: [{ slug: "family", assets: 3, bytes: 4_100_000, leftovers: 2 }] }) } });
-    const trash = await section("Empty the trash");
+    const trash = await section("Trash");
     expect(await trash.findByText(/^What has been in the trash for 30 days or more is removed for good/)).toBeTruthy();
     const line = trash.getByText("Name family").closest("li")!;
-    expect(line.textContent).toBe("Name family: 3 photos · 4.1 MB · 2 files left from an earlier emptying");
+    expect(line.textContent).toBe("Name family3 photos · 4.1 MB · 2 files left from an earlier emptying");
     expect(trash.getByRole("button", { name: "Empty the trash now" })).toBeTruthy();
   });
 
@@ -149,7 +167,7 @@ describe("emptying the trash", () => {
       findings: [{ library: "family", locator: "2020/01/a.jpg", content_hash: "b3:abc" }],
     };
     openAt(PATH, { "GET /api/admin/trash": { body: plan() }, "GET /api/admin/jobs": { body: { last: { trash: last } } } });
-    const trash = await section("Empty the trash");
+    const trash = await section("Trash");
     expect(await trash.findByText("3 purged (4100000 bytes), 0 kept; 1 files could not be removed")).toBeTruthy();
     expect(trash.getByText("2020/01/a.jpg")).toBeTruthy();
     expect(trash.getByText("b3:abc")).toBeTruthy();

@@ -226,9 +226,12 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             await quiet(here);
             await quiet(there);
             await here.getByRole("link", { name: say(shellWords.accountOf, { name: "Anna" }) }).click();
-            await here.getByLabel(accountWords.current, { exact: true }).fill(PASSWORD);
-            await here.getByLabel(accountWords.new).fill("another long password");
-            await here.getByRole("button", { name: accountWords.changePassword }).click();
+            // The password is changed in a dialog opened from its row.
+            await here.getByRole("button", { name: accountWords.changeEllipsis, exact: true }).click();
+            const dialog = here.getByRole("dialog", { name: accountWords.changePassword, exact: true });
+            await dialog.getByLabel(accountWords.current, { exact: true }).fill(PASSWORD);
+            await dialog.getByLabel(accountWords.new).fill("another long password");
+            await dialog.getByRole("button", { name: accountWords.changePassword }).click();
             await here.getByText(accountWords.changed).waitFor();
             await focusPage(there);
             await there.getByRole("button", { name: words.logIn }).waitFor();

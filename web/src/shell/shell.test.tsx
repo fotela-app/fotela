@@ -154,14 +154,14 @@ describe("who is asked for what", () => {
     expect(accounts.compareDocumentPosition(backup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("offers the console's sections to an administrator, under the administrators' heading, and none to a member", async () => {
+  it("offers the console's sections to an administrator, under This server, and none to a member", async () => {
     const names = ["Server", "Libraries", "Watched folders", "Backup", "Maintenance"];
     open("/more", world());
     await screen.findByRole("link", { name: "Your account" });
     for (const name of names) expect(screen.queryByRole("link", { name })).toBeNull();
     cleanup();
     open("/more", world({ session: { setup: false, no_login: false, account: admin } }));
-    const heading = await screen.findByRole("heading", { name: "Administrators only" });
+    const heading = await screen.findByRole("heading", { name: "This server" });
     const links = names.map((name) => screen.getByRole("link", { name }));
     expect(heading.compareDocumentPosition(links[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     for (let i = 1; i < links.length; i++) expect(links[i - 1]!.compareDocumentPosition(links[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
