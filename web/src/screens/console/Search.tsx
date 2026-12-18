@@ -182,7 +182,7 @@ function Downloading({ download, name }: { download: NonNullable<SearchModel["do
         </p>
         <ErrorText error={cancel.error} />
       </div>
-      <Button className="min-h-9 px-3 text-sm" disabled={cancel.isPending} onClick={() => cancel.mutate({})}>
+      <Button className="min-h-11 px-3 text-sm rail:min-h-9" disabled={cancel.isPending} onClick={() => cancel.mutate({})}>
         {t("search.downloadCancel")}
       </Button>
     </Row>
@@ -246,19 +246,19 @@ function Pack({ pack, model, ask }: { pack: SearchPack; model: SearchModel; ask:
         }
       >
         {pack.installed && !chosen ? (
-          <Button className="min-h-9 px-3 text-sm" aria-label={t("search.useNamed", { model: pack.name })} onClick={() => ask({ what: "use", pack })}>
+          <Button className="min-h-11 px-3 text-sm rail:min-h-9" aria-label={t("search.useNamed", { model: pack.name })} onClick={() => ask({ what: "use", pack })}>
             {t("search.use")}
           </Button>
         ) : null}
         {pack.removable ? (
-          <Button variant="bare" className="min-h-9 px-3 text-sm text-danger" aria-label={t("search.deleteNamed", { model: pack.name })} onClick={() => ask({ what: "delete", pack })}>
+          <Button variant="bare" className="min-h-11 px-3 text-sm rail:min-h-9 text-danger" aria-label={t("search.deleteNamed", { model: pack.name })} onClick={() => ask({ what: "delete", pack })}>
             {t("search.delete")}
           </Button>
         ) : null}
         {pack.installed || downloading !== undefined || first ? null : (
           <Button
             variant="go"
-            className="min-h-9 px-3 text-sm"
+            className="min-h-11 px-3 text-sm rail:min-h-9"
             aria-label={t("search.downloadNamed", { model: pack.name, size: formatBytes(pack.size) })}
             disabled={short || model.download !== undefined}
             onClick={() => ask({ what: "download", pack })}

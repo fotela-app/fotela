@@ -234,7 +234,7 @@ function Folder({
             </span>
           }
         >
-          <Button className="min-h-9 px-3 text-sm" onClick={onRemove}>
+          <Button className="min-h-11 px-3 text-sm rail:min-h-9" onClick={onRemove}>
             {t("watched.remove")}
           </Button>
         </Row>

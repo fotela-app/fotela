@@ -58,7 +58,7 @@ export function Devices() {
                   >
                     <Button
                       variant="plain"
-                      className="min-h-9 px-3 text-sm"
+                      className="min-h-11 px-3 text-sm rail:min-h-9"
                       disabled={busy}
                       aria-label={t("devices.revokeNamed", { name: device.name })}
                       onClick={() => revoke.mutate(device.device_id)}

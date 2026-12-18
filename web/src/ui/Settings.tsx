@@ -207,7 +207,7 @@ export function Segmented<V extends string>({
             onChange={() => onChange(option.value)}
             className="peer absolute inset-0 m-0 cursor-pointer opacity-0 disabled:cursor-default"
           />
-          <span className="pointer-events-none flex min-h-9 items-center rounded px-3 text-sm font-semibold text-muted peer-checked:bg-surface peer-checked:text-ink peer-checked:shadow-raised peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent peer-disabled:opacity-45">
+          <span className="pointer-events-none flex min-h-11 items-center rounded px-3 text-sm rail:min-h-9 font-semibold text-muted peer-checked:bg-surface peer-checked:text-ink peer-checked:shadow-raised peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent peer-disabled:opacity-45">
             {option.label}
           </span>
         </label>
@@ -241,7 +241,7 @@ export function Switch({
         checked={checked}
         disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
-        className="peer absolute inset-0 m-0 cursor-pointer opacity-0 disabled:cursor-default"
+        className="peer absolute -inset-x-1 -inset-y-2.5 m-0 cursor-pointer opacity-0 disabled:cursor-default"
       />
       <span className="pointer-events-none absolute inset-0 rounded-full bg-edge transition-colors duration-150 peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent peer-disabled:opacity-45 after:absolute after:top-0.75 after:left-0.75 after:size-4.5 after:rounded-full after:bg-on-badge after:shadow-raised after:transition-transform after:duration-200 after:ease-[cubic-bezier(0.2,0.8,0.2,1)] peer-checked:after:translate-x-4" />
     </span>

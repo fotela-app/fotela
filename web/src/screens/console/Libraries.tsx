@@ -113,7 +113,7 @@ function Scan({ library, jobs, scan }: { library: LibraryCounts; jobs: Jobs | un
           <Row icon={<RefreshIcon />} label={t("libraries.scan")} hint={t("libraries.scanLead")}>
             <Button
               disabled={scan.isPending}
-              className="min-h-9 px-3 text-sm"
+              className="min-h-11 px-3 text-sm rail:min-h-9"
               aria-label={t("libraries.scanName", { name: library.name })}
               onClick={() => scan.mutate({ slug: library.slug, full, accept_empty: acceptEmpty })}
             >
@@ -230,7 +230,7 @@ export function Libraries() {
                         }
                       >
                         {known.some((one) => one.slug === library.slug) ? (
-                          <Button className="min-h-9 px-3 text-sm" aria-label={t("access.title", { library: library.name })} onClick={() => setSharing(library.slug)}>
+                          <Button className="min-h-11 px-3 text-sm rail:min-h-9" aria-label={t("access.title", { library: library.name })} onClick={() => setSharing(library.slug)}>
                             <SharedIcon size={16} />
                             {t("access.shareButton")}
                           </Button>

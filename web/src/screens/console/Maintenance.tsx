@@ -212,7 +212,7 @@ function EmptyTrash({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
             </Row>
           ) : (
             <Row>
-              <Button variant="bad" className="min-h-9 px-3 text-sm" disabled={answer.refused !== undefined} onClick={() => setAsking(true)}>
+              <Button variant="bad" className="min-h-11 px-3 text-sm rail:min-h-9" disabled={answer.refused !== undefined} onClick={() => setAsking(true)}>
                 {t("maintenance.emptyNow")}
               </Button>
             </Row>

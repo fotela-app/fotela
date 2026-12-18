@@ -246,7 +246,7 @@ function Settings({ answer, onChange }: { answer: BackupAnswer; onChange: () => 
           <span className="text-muted">{t("backup.folderKinds")}</span>
         )}
         {set && answer.settable && answer.running === undefined ? (
-          <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-3 min-h-9 flex-none px-3" onClick={onChange}>
+          <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-3 min-h-11 flex-none px-3 rail:min-h-9" onClick={onChange}>
             {t("backup.change")}
           </Button>
         ) : null}
