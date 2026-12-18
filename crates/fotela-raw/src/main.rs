@@ -6,7 +6,11 @@
 //! Contract: `fotela-raw develop` reads a whole RAW file from stdin and writes
 //! a binary PPM (P6, 8-bit sRGB, default crop applied, not turned, toned for
 //! display: exposure lift, black point, sRGB transfer function, S-shaped
-//! contrast) to stdout.
+//! contrast) to stdout. `fotela-raw develop --max-edge <N>` writes it scaled so
+//! that its longer side is at most N, with the scaling fotela itself applies
+//! (`DynamicImage::thumbnail`), so fotela gets the same pixels without reading
+//! the full picture: on macOS the large buffers of 16-megapixel pictures read
+//! one after another made fotela's memory grow by about 46 MB each.
 //! Exit 0 on success, 1 on failure (one line on stderr, nothing on stdout),
 //! 2 on a usage error. `fotela-raw --version` prints the version.
 
@@ -20,27 +24,37 @@ fn main() -> ExitCode {
             println!("fotela-raw {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        ["develop"] => match run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("fotela-raw: {message}");
-                ExitCode::from(1)
-            }
+        ["develop"] => finish(run(None)),
+        ["develop", "--max-edge", edge] => match edge.parse::<u32>() {
+            Ok(edge) if edge > 0 => finish(run(Some(edge))),
+            _ => usage(),
         },
-        _ => {
-            eprintln!("usage: fotela-raw develop < raw-file > picture.ppm");
-            ExitCode::from(2)
+        _ => usage(),
+    }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("usage: fotela-raw develop [--max-edge <pixels>] < raw-file > picture.ppm");
+    ExitCode::from(2)
+}
+
+fn finish(ran: Result<(), String>) -> ExitCode {
+    match ran {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("fotela-raw: {message}");
+            ExitCode::from(1)
         }
     }
 }
 
-fn run() -> Result<(), String> {
+fn run(max_edge: Option<u32>) -> Result<(), String> {
     let mut input = Vec::new();
     std::io::stdin()
         .lock()
         .read_to_end(&mut input)
         .map_err(|e| format!("cannot read stdin: {e}"))?;
-    let ppm = develop(&input)?;
+    let ppm = develop(&input, max_edge)?;
     let mut out = std::io::stdout().lock();
     out.write_all(&ppm).map_err(|e| format!("cannot write the picture: {e}"))?;
     out.flush().map_err(|e| format!("cannot write the picture: {e}"))
@@ -63,7 +77,7 @@ const CONTRAST: f32 = 4.0;
 /// Where the S-curve is steepest, in display values 0..1.
 const PIVOT: f32 = 0.35;
 
-fn develop(input: &[u8]) -> Result<Vec<u8>, String> {
+fn develop(input: &[u8], max_edge: Option<u32>) -> Result<Vec<u8>, String> {
     use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
     let source = rawler::rawsource::RawSource::new_from_slice(input);
     let raw = rawler::decode(&source, &rawler::decoders::RawDecodeParams::default())
@@ -92,6 +106,19 @@ fn develop(input: &[u8]) -> Result<Vec<u8>, String> {
             pixels.data.iter().flat_map(|&v| [tone(v, gain); 3]).collect(),
         ),
         _ => return Err("the developed data is not a picture".into()),
+    };
+    let (width, height, bytes) = match max_edge {
+        Some(edge) if width.max(height) > edge as usize => {
+            let picture = u32::try_from(width)
+                .ok()
+                .zip(u32::try_from(height).ok())
+                .and_then(|(w, h)| image::RgbImage::from_raw(w, h, bytes))
+                .ok_or("the developed picture has another size than it says")?;
+            // The very call fotela's `thumb::shown` makes on the full picture.
+            let small = image::DynamicImage::ImageRgb8(picture).thumbnail(edge, edge).into_rgb8();
+            (small.width() as usize, small.height() as usize, small.into_raw())
+        }
+        _ => (width, height, bytes),
     };
     let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
     ppm.extend_from_slice(&bytes);

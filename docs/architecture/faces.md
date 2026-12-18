@@ -45,11 +45,14 @@ request fails; the next request starts a new one. One that answers `{"error": ..
 cannot read) is kept. A `FaceEngine` (the checked models and one session behind a mutex) is shared
 between threads and answers one request at a time.
 
-`describe` is for a face that is small in the preview: fotela cuts the face out of a larger copy
-of the photo, with the landmarks moved and scaled to match, and the helper describes it at those
+`describe` is for a face that is small in the preview (shorter than 112 pixels there,
+`DESCRIBE_SIDE`): fotela cuts the face out of a larger copy of the photo, with the landmarks moved and scaled to match, and the helper describes it at those
 landmarks exactly as it would a face it found there. On the four known photographs, a face
 described at its own landmarks, also from a cut-out three times its size, gets the vector it was
-found with to a cosine of 1.000000 with both models.
+found with to a cosine of 1.000000 with both models. A DNG is the exception (the user,
+2026-12-17): it is developed for faces at the preview's 1440 pixels only, not at full size, and a
+face small there is skipped, not described; a development at full size of each made fotela's
+memory grow on macOS ([DNG](dng.md)). DNGs looked at before keep what was found then.
 
 The pipeline is OpenCV's, rewritten in Rust:
 

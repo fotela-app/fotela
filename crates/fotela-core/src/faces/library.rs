@@ -174,11 +174,15 @@ impl LibraryFaces {
             size: blob.dimensions,
             duration_ms: blob.duration_ms,
         };
-        let full = match fotela_media::upright(original, &blob.mime, stored, u32::MAX) {
+        // A DNG is developed at the preview's size only, and a face too small there is skipped
+        // (the user, 2026-12-17): a full-size development of each made fotela's memory grow on
+        // macOS. Other photos are decoded whole, and such a face is described from them.
+        let (edge, small) = reading(&blob.mime);
+        let full = match fotela_media::upright(original, &blob.mime, stored, edge) {
             Ok(full) => full,
             Err(e) => return Ok(Looked::Unreadable(e.to_string())),
         };
-        let faces = match find(&full, engine, self.model) {
+        let faces = match find(&full, engine, self.model, small) {
             Ok(faces) => faces,
             Err(why) => return Ok(Looked::Helper(why)),
         };
@@ -302,9 +306,28 @@ fn measured(face_box: FaceBox, shown: Option<(u32, u32)>, kept: u32) -> (u32, Op
     (side.round() as u32, Some(share as f32))
 }
 
-/// The faces of a photo decoded upright at full size: found on its preview,
-/// and a face small there described again from the full picture.
-fn find(full: &RgbImage, engine: &FaceEngine, model: FaceModel) -> std::result::Result<Vec<Found>, String> {
+/// The size a photo of type `mime` is decoded at for faces, and what becomes of a face small in
+/// its preview: a DNG at the preview's size, its small faces skipped; any other whole.
+fn reading(mime: &str) -> (u32, Small) {
+    if fotela_media::developed_at_size(mime) {
+        (ThumbSize::Preview.edge(), Small::Skip)
+    } else {
+        (u32::MAX, Small::DescribeLarger)
+    }
+}
+
+/// What becomes of a face shorter than [`DESCRIBE_SIDE`] in the preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Small {
+    /// Described again from the full picture, when it is larger.
+    DescribeLarger,
+    /// Left out: the picture is the preview only (a DNG).
+    Skip,
+}
+
+/// The faces of a photo decoded upright: found on its preview, and a face
+/// small there described again from the full picture or skipped (`small`).
+fn find(full: &RgbImage, engine: &FaceEngine, model: FaceModel, small: Small) -> std::result::Result<Vec<Found>, String> {
     let edge = ThumbSize::Preview.edge();
     let long = full.width().max(full.height());
     let scaled;
@@ -325,10 +348,16 @@ fn find(full: &RgbImage, engine: &FaceEngine, model: FaceModel) -> std::result::
             continue;
         };
         let short = face.bbox[2].min(face.bbox[3]);
-        if short > 0.0 && short < DESCRIBE_SIDE && k > 1.0 {
-            let (vector, side) = describe_larger(full, engine, model, face, k)?;
-            found.vector = vector;
-            found.short_side_px = side;
+        if short > 0.0 && short < DESCRIBE_SIDE {
+            match small {
+                Small::Skip => continue,
+                Small::DescribeLarger if k > 1.0 => {
+                    let (vector, side) = describe_larger(full, engine, model, face, k)?;
+                    found.vector = vector;
+                    found.short_side_px = side;
+                }
+                Small::DescribeLarger => {}
+            }
         }
         out.push(found);
     }
@@ -432,6 +461,54 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dng_is_read_for_faces_at_the_previews_size_and_its_small_faces_skipped_and_other_photos_whole() {
+        assert_eq!(reading("image/x-adobe-dng"), (1440, Small::Skip));
+        for mime in ["image/jpeg", "image/heic", "image/png", "video/mp4"] {
+            assert_eq!(reading(mime), (u32::MAX, Small::DescribeLarger), "{mime}");
+        }
+    }
+
+    /// With the real helper (`FOTELA_FACES_DIR`; NOT TESTED without it, a failure when
+    /// `FOTELA_TEST_FACES` says SFace works): a face under 112 pixels in a preview is left out
+    /// when the picture is the preview only, and described from the larger picture otherwise.
+    #[test]
+    fn a_face_small_in_the_preview_is_skipped_where_only_the_preview_was_read() {
+        use fotela_media::faces::{DIR_ENV, KNOWN_FACES, helper_in};
+        let said = std::env::var("FOTELA_TEST_FACES").unwrap_or_default();
+        let promised = said.split(',').any(|pair| matches!(pair, "included=works" | "sface=works"));
+        let engine = match helper_in(std::env::var_os(DIR_ENV).as_deref(), std::env::current_exe().ok().as_deref())
+            .ok_or_else(|| "no folder to look in".to_owned())
+            .and_then(|helper| helper.works())
+        {
+            Ok(engine) => engine,
+            Err(why) => {
+                assert!(!promised, "FOTELA_TEST_FACES says SFace works: {why}");
+                eprintln!("fotela-faces: NOT TESTED ({why})");
+                return;
+            }
+        };
+        // Sunita Williams on a wide grey canvas: about 51 pixels across in the 1440 preview.
+        let alone = image::load_from_memory(KNOWN_FACES[0].jpeg).unwrap().into_rgb8();
+        let mut canvas = RgbImage::from_pixel(2400, 1800, image::Rgb([128, 128, 128]));
+        imageops::replace(&mut canvas, &alone, 900, 500);
+        let preview = imageops::thumbnail(&canvas, 1440, 1080);
+        assert_eq!(
+            find(&canvas, &engine, FaceModel::SFace, Small::DescribeLarger).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            find(&preview, &engine, FaceModel::SFace, Small::DescribeLarger)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(find(&preview, &engine, FaceModel::SFace, Small::Skip).unwrap().is_empty());
+        // A face large in the preview is kept either way.
+        let large = imageops::resize(&alone, alone.width() * 3, alone.height() * 3, FilterType::Triangle);
+        assert_eq!(find(&large, &engine, FaceModel::SFace, Small::Skip).unwrap().len(), 1);
+    }
 
     #[test]
     fn a_face_is_measured_in_the_photo_at_full_size_as_shown() {

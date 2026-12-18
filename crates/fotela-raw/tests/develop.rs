@@ -98,7 +98,15 @@ fn the_command_line_takes_develop_or_version_and_nothing_else() {
     let out = run(&["--version"], b"");
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("fotela-raw "));
-    for args in [&[][..], &["bogus"], &["develop", "extra"]] {
+    for args in [
+        &[][..],
+        &["bogus"],
+        &["develop", "extra"],
+        &["develop", "--max-edge"],
+        &["develop", "--max-edge", "0"],
+        &["develop", "--max-edge", "big"],
+        &["develop", "--max-edge", "40", "extra"],
+    ] {
         let out = run(args, b"");
         eprintln!("arguments {args:?}: status {:?}", out.status.code());
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -161,4 +169,33 @@ fn a_file_that_asks_for_more_exposure_comes_out_brighter() {
 #[test]
 fn nonsense_baseline_exposure_is_ignored() {
     assert_eq!(develop_mid(Some(40.0)).stdout, develop_mid(None).stdout);
+}
+
+/// fotela scales a developed picture with `DynamicImage::thumbnail` (`thumb::shown`); the helper
+/// scaling it with `--max-edge` gives the same bytes, so thumbnails and search vectors made either
+/// way are the same.
+#[test]
+fn a_picture_developed_at_a_max_edge_is_the_full_picture_scaled_as_fotela_scales_it() {
+    let made = raw_dng(&JpegSpec::default());
+    for input in [KNOWN_DNG, &made[..]] {
+        let full = develop(input);
+        assert!(full.status.success());
+        let full = image::load_from_memory_with_format(&full.stdout, image::ImageFormat::Pnm).unwrap();
+        let long = full.width().max(full.height());
+        for edge in [1, 7, 40, long - 1, long, long + 100] {
+            let small = run(&["develop", "--max-edge", &edge.to_string()], input);
+            assert!(small.status.success(), "{edge}");
+            let want = if long > edge {
+                full.thumbnail(edge, edge).into_rgb8()
+            } else {
+                full.to_rgb8()
+            };
+            let got = picture(&small.stdout);
+            assert_eq!((got.width(), got.height()), (want.width(), want.height()), "{edge}");
+            assert!(
+                got.as_raw() == want.as_raw(),
+                "edge {edge}: other pixels than fotela's scaling"
+            );
+        }
+    }
 }

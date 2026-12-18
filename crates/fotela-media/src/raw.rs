@@ -126,8 +126,10 @@ impl RawHelper {
 
     /// Run the helper on one file. It reads the file on standard input and
     /// writes a binary PPM, already cropped and not turned, on standard
-    /// output.
-    pub(crate) fn develop<R: Read + Seek>(&self, mut reader: R) -> Result<Picture, ThumbError> {
+    /// output: scaled so that its longer side is at most `max_edge`, as
+    /// fotela scales a picture (`u32::MAX`: full size). A picture read whole
+    /// only to be scaled down made fotela's memory grow on macOS.
+    pub(crate) fn develop<R: Read + Seek>(&self, mut reader: R, max_edge: u32) -> Result<Picture, ThumbError> {
         let fail = |what: String| ThumbError::Decode(what);
         let len = reader
             .seek(SeekFrom::End(0))
@@ -147,7 +149,11 @@ impl RawHelper {
             .map_err(|e| fail(format!("fotela-raw: cannot read the file: {e}")))?;
 
         let limit = crate::thumb::MAX_DECODE_BYTES + 64;
-        let exited = match child::run(&self.program, &self.args, input, self.timeout, limit) {
+        let mut args = self.args.clone();
+        if max_edge != u32::MAX {
+            args.extend(["--max-edge".into(), max_edge.max(1).to_string().into()]);
+        }
+        let exited = match child::run(&self.program, &args, input, self.timeout, limit) {
             Ok(exited) => exited,
             Err(Failure::NotStarted(e)) => return Err(fail(format!("fotela-raw cannot be started: {e}"))),
             Err(Failure::Lost(e)) => return Err(fail(format!("fotela-raw cannot be waited for: {e}"))),
@@ -178,9 +184,20 @@ impl RawHelper {
     }
 
     /// Whether the helper is there and develops the known picture correctly:
-    /// the right size, every quarter the right colour.
+    /// the right size, every quarter the right colour, and scaled to a size
+    /// asked for as fotela scales it.
     pub fn works(&self) -> Result<(), String> {
-        let picture = self.develop(Cursor::new(KNOWN_DNG)).map_err(|e| e.to_string())?.image;
+        let picture = self
+            .develop(Cursor::new(KNOWN_DNG), u32::MAX)
+            .map_err(|e| e.to_string())?
+            .image;
+        let edge = KNOWN_DNG_SIZE.0.max(KNOWN_DNG_SIZE.1) / 3;
+        let scaled = self.develop(Cursor::new(KNOWN_DNG), edge).map_err(|e| e.to_string())?.image;
+        if scaled.to_rgb8() != picture.thumbnail(edge, edge).to_rgb8() {
+            return Err(format!(
+                "fotela-raw does not scale the test picture to {edge} pixels as fotela does"
+            ));
+        }
         let size = (picture.width(), picture.height());
         if size != KNOWN_DNG_SIZE {
             return Err(format!(
@@ -241,10 +258,10 @@ pub fn raw_helper() -> Option<&'static RawHelper> {
         .as_ref()
 }
 
-/// Develop with the process's helper.
-pub(crate) fn develop<R: Read + Seek>(reader: R) -> Result<Picture, ThumbError> {
+/// Develop with the process's helper, at most `max_edge` pixels on the longer side.
+pub(crate) fn develop<R: Read + Seek>(reader: R, max_edge: u32) -> Result<Picture, ThumbError> {
     let helper = raw_helper().ok_or_else(|| ThumbError::Unsupported("image/x-adobe-dng (no working RAW helper)".into()))?;
-    helper.develop(reader)
+    helper.develop(reader, max_edge)
 }
 
 #[cfg(test)]
@@ -342,7 +359,10 @@ mod tests {
     fn a_missing_helper_means_no_raw_support() {
         let empty = tempfile::tempdir().unwrap();
         let helper = RawHelper::in_folder(empty.path());
-        assert!(matches!(helper.develop(Cursor::new(KNOWN_DNG)), Err(ThumbError::Decode(_))));
+        assert!(matches!(
+            helper.develop(Cursor::new(KNOWN_DNG), u32::MAX),
+            Err(ThumbError::Decode(_))
+        ));
         let why = helper.works().unwrap_err();
         assert!(why.contains("cannot be started"), "{why}");
     }
@@ -377,7 +397,7 @@ mod tests {
     fn a_helper_that_does_not_finish_is_killed() {
         let helper = stand_in("exec sleep 30", Duration::from_secs(1));
         let started = Instant::now();
-        let Err(ThumbError::Decode(why)) = helper.develop(Cursor::new(KNOWN_DNG)) else {
+        let Err(ThumbError::Decode(why)) = helper.develop(Cursor::new(KNOWN_DNG), u32::MAX) else {
             panic!("a helper that sleeps must give an error");
         };
         assert!(why.contains("gave up"), "{why}");
@@ -406,7 +426,7 @@ mod tests {
             for _ in 0..callers {
                 let helper = stand_in(&script, Duration::from_secs(30));
                 s.spawn(move || {
-                    let _ = helper.develop(Cursor::new(KNOWN_DNG));
+                    let _ = helper.develop(Cursor::new(KNOWN_DNG), u32::MAX);
                 });
             }
         });
@@ -448,7 +468,7 @@ mod tests {
     #[test]
     fn a_file_larger_than_the_limit_is_refused_without_running_the_helper() {
         let helper = stand_in("cat >/dev/null; exit 0", Duration::from_secs(30));
-        let Err(ThumbError::Decode(why)) = helper.develop(Huge) else {
+        let Err(ThumbError::Decode(why)) = helper.develop(Huge, u32::MAX) else {
             panic!("a file over the limit must be refused");
         };
         assert!(why.contains("larger than 512 MiB"), "{why}");
