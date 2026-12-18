@@ -182,7 +182,7 @@ describe("the address for guests", () => {
     expect(await screen.findByText("0.0.0.0:8472")).toBeTruthy();
     expect(screen.getByText("Names for guests")).toBeTruthy();
     expect(screen.getByText("https://photos.example.org")).toBeTruthy();
-    expect(screen.getByText(/^Guests who hold a collect link come in at this address/)).toBeTruthy();
+    expect(screen.getByText(/^Guests with a collect link come in here/)).toBeTruthy();
     cleanup();
     openAt(PATH, { "GET /api/admin/server": { body: serverState(none) } });
     expect(await screen.findByText("None: guests use the address above.")).toBeTruthy();

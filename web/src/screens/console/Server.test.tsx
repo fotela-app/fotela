@@ -24,16 +24,19 @@ describe("the server section", () => {
     expect(await screen.findByRole("heading", { name: "Server", level: 1 })).toBeTruthy();
   });
 
-  it("shows the computer's cores and load, memory used of the total and fotela's own, and the disk used with a bar", async () => {
+  it("shows how busy the processor is from its load, memory used of the total and fotela's own, and the disk free with a bar", async () => {
     openAt(PATH, { "GET /api/admin/server": { body: serverState() } });
-    const section = within((await screen.findByRole("heading", { name: "Resources" })).closest("section")!);
+    const section = within((await screen.findByRole("heading", { name: "This computer" })).closest("section")!);
+    // A load of 1.25 over 4 cores.
+    expect(section.getByText("31%")).toBeTruthy();
     expect(section.getByText("4 cores")).toBeTruthy();
     expect(section.getByText("Load 1.25, 0.9, 0.5")).toBeTruthy();
     expect(section.getByText("fotela uses 3.5% of it.")).toBeTruthy();
-    expect(section.getByText("10 GB used of 16 GB")).toBeTruthy();
+    expect(section.getByText("10 GB")).toBeTruthy();
+    expect(section.getByText("of 16 GB")).toBeTruthy();
     expect(section.getByText("fotela uses 180 MB.")).toBeTruthy();
     expect(section.getByText("600 GB used of 1 TB")).toBeTruthy();
-    expect(section.getByText("400 GB available.")).toBeTruthy();
+    expect(section.getByText("400 GB")).toBeTruthy();
     const disk = section.getByRole("meter", { name: "Disk space in use" });
     expect([disk.getAttribute("value"), disk.getAttribute("max")]).toEqual(["600000000000", "1000000000000"]);
     expect(section.getByRole("meter", { name: "Memory in use" }).getAttribute("aria-valuetext")).toBe("10 GB used of 16 GB");
@@ -41,11 +44,13 @@ describe("the server section", () => {
 
   it("shows what fotela keeps, and a size not measured yet as being measured", async () => {
     const { world, client } = openAt(PATH, { "GET /api/admin/server": { body: serverState() } });
-    const storage = () => within(screen.getByRole("heading", { name: "Storage" }).closest("section")!);
-    await screen.findByRole("heading", { name: "Storage" });
+    const storage = () => within(screen.getByRole("heading", { name: "What fotela keeps" }).closest("section")!);
+    await screen.findByRole("heading", { name: "What fotela keeps" });
     expect(storage().getByText("52 GB").hasAttribute("data-format")).toBe(true);
     expect(storage().getByText("1.5 GB")).toBeTruthy();
     expect(storage().getByText("90 MB")).toBeTruthy();
+    // The three together, beside the heading.
+    expect(storage().getByText("53.6 GB")).toBeTruthy();
     world.routes["GET /api/admin/server"] = { body: serverState({ resources: resources({ thumbnails_bytes: null, index_bytes: null, process_cpu_percent: null, load_average: null }) }) };
     await act(async () => {
       await client.refetchQueries({ queryKey: ["admin", "server"] });
@@ -80,11 +85,12 @@ describe("the server section", () => {
     expect(uptimeText(59)).toBe("Less than a minute");
   });
 
-  it("shows the version, how long it has run, the data directory, the lock, the login and the emptying of the trash", async () => {
+  it("says it runs, with its version and how long, then the data directory, the lock, the login and the emptying of the trash", async () => {
     openAt(PATH, { "GET /api/admin/server": { body: serverState({ empty_trash: true }) } });
-    expect(await screen.findByText("0.0.1")).toBeTruthy();
+    expect(await screen.findByText("fotela 0.0.1")).toBeTruthy();
     const page = within(screen.getByRole("main"));
-    expect(page.getByText("3 days, 4 hours")).toBeTruthy();
+    expect(page.getByRole("heading", { name: "Running" })).toBeTruthy();
+    expect(page.getByText("up 3 days, 4 hours")).toBeTruthy();
     expect(page.getByText("/srv/fotela").getAttribute("translate")).toBe("no");
     expect(page.getByText(/^A file lock/)).toBeTruthy();
     expect(page.getByText("People log in with their accounts.")).toBeTruthy();
@@ -111,13 +117,10 @@ describe("the server section", () => {
     expect(screen.queryByText("Nothing needed repair.")).toBeNull();
   });
 
-  it("shows each library's counts and size, the numbers marked as numbers", async () => {
-    openAt(PATH, { "GET /api/admin/server": { body: serverState() } });
-    await screen.findByText("0.0.1");
-    const family = within(screen.getByRole("main")).getByText("Name family").closest("li")!;
-    expect(within(family).getByText("2.5 MB").hasAttribute("data-format")).toBe(true);
-    expect(within(family).getByText("Journal records")).toBeTruthy();
-    expect(within(family).getByText("40")).toBeTruthy();
+  it("says when login is off, in the status and beside the login", async () => {
+    openAt(PATH, { "GET /api/admin/server": { body: serverState({ login: "off" }) } });
+    expect(await screen.findByRole("heading", { name: "Running, with login off" })).toBeTruthy();
+    expect(screen.getByText(/^Login is off \(--no-login\)/)).toBeTruthy();
   });
 
   it("says where the server listens and where each value came from", async () => {
@@ -127,14 +130,14 @@ describe("the server section", () => {
     const section = (await screen.findByRole("heading", { name: "Where the server listens" })).closest("section")!;
     expect(within(section).getByText("127.0.0.1:8470")).toBeTruthy();
     expect(within(section).getByText("http://nas.local:8470").getAttribute("translate")).toBe("no");
-    expect(within(section).getAllByText("Saved on the server.")).toHaveLength(2);
-    // The proxies and the address for guests (none) are both the built-in setting.
-    expect(within(section).getAllByText("The built-in setting.")).toHaveLength(2);
+    expect(within(section).getByText(/^Saved on the server\./)).toBeTruthy();
+    expect(within(section).queryByText(/^Set on the command line/)).toBeNull();
   });
 
   it("is read-only and names the flag when the server was started with one", async () => {
     openAt(PATH, { "GET /api/admin/server": { body: serverState({ listen: { value: "127.0.0.1:8470", from: "flag", flag: "--port" } }) } });
     expect(await screen.findByText("Set on the command line with --port.")).toBeTruthy();
+    expect(screen.getByText("--port").getAttribute("translate")).toBe("no");
     expect(screen.getByText(/^The server was started with --port, so where it listens is the command line's/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Change where it listens" })).toBeNull();
   });
@@ -158,7 +161,7 @@ describe("the server section", () => {
     await act(async () => {
       screen.getByRole("button", { name: "Try again" }).click();
     });
-    expect(await screen.findByText("0.0.1")).toBeTruthy();
+    expect(await screen.findByText("fotela 0.0.1")).toBeTruthy();
     world.routes["GET /api/admin/server"] = refusal(500, "x");
     await act(async () => {
       await client.refetchQueries({ queryKey: ["admin", "server"] });
@@ -166,6 +169,6 @@ describe("the server section", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(client.getQueryState(["admin", "server"])?.status).toBe("error");
-    expect(screen.getByText("0.0.1")).toBeTruthy();
+    expect(screen.getByText("fotela 0.0.1")).toBeTruthy();
   });
 });

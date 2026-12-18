@@ -1,10 +1,10 @@
-// Settings → Libraries, per library: the one switch that finds faces, and the model. Nothing else is a setting.
+// Settings → Libraries, per library: the one switch that finds faces, and the model, as rows of the library's box.
+// Nothing else is a setting.
 import { useId, useState } from "react";
 import { useFaces, useSetFaces } from "../../api/queries";
 import { t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
-import { Button, Dialog, inputClass } from "../../ui";
-import { Finding } from "../People";
+import { Button, Dialog, FaceBoxIcon, ProcessorIcon, RefreshIcon, Row, Segmented, Switch } from "../../ui";
 
 /** A model's name for a person; a model this page does not know is called what the server calls it. */
 function modelName(name: string): string {
@@ -30,55 +30,61 @@ export function FacesSetting({ slug, name }: { slug: string; name: string }) {
     );
     return said.length > 0 ? [{ name: model.name, text: t("faces.modelNote", { model: modelName(model.name), note: said.join(" ") }) }] : [];
   });
+  const running = state.progress.running;
+  const known = state.models.some((model) => model.name === state.model);
+  const options = [
+    // A model recorded for the library that this server does not offer is shown as itself, not as another.
+    ...(known ? [] : [{ value: state.model, label: state.model, disabled: true }]),
+    ...state.models.map((model) => ({ value: model.name, label: modelName(model.name), disabled: !model.available })),
+  ];
   return (
-    <div className="flex min-w-0 flex-col gap-3 border-t border-line pt-3">
-      <h3 className="m-0 font-semibold">{t("faces.consoleTitle")}</h3>
-      <div className="flex flex-col gap-1">
-        <label className="flex min-h-11 items-center gap-3">
-          <input
-            type="checkbox"
-            checked={state.enabled}
-            disabled={change.isPending}
-            aria-label={t("faces.consoleFindNamed", { name })}
-            onChange={(event) => change.mutate({ slug, enabled: event.target.checked })}
-            className="size-5 flex-none"
-          />
-          <span>{t("faces.consoleFind")}</span>
-        </label>
-        <p className="text-sm text-muted">{state.enabled ? t("faces.consoleOffNote") : t("faces.consoleFindHint")}</p>
-      </div>
-      {state.enabled ? <Finding state={state} /> : null}
-      <div className="flex min-w-0 flex-col gap-1.5">
-        <label htmlFor={`${id}-model`} className="font-semibold">
-          {t("faces.consoleModel")}
-        </label>
-        <select
-          id={`${id}-model`}
-          value={state.model}
+    <>
+      <Row icon={<FaceBoxIcon />} label={t("faces.consoleFind")} hint={state.enabled ? t("faces.consoleOffNote") : t("faces.consoleFindHint")}>
+        <Switch
+          label={t("faces.consoleFindNamed", { name })}
+          checked={state.enabled}
           disabled={change.isPending}
-          aria-describedby={notes.length > 0 ? notes.map((note) => `${id}-${note.name}`).join(" ") : undefined}
-          onChange={(event) => setAsking(event.target.value)}
-          className={inputClass}
-        >
-          {/* A model recorded for the library that this server does not offer is shown as itself, not as another. */}
-          {state.models.some((model) => model.name === state.model) ? null : (
-            <option value={state.model} disabled translate="no">
-              {state.model}
-            </option>
-          )}
-          {state.models.map((model) => (
-            <option key={model.name} value={model.name} disabled={!model.available} translate={modelName(model.name) === model.name ? "no" : undefined}>
-              {modelName(model.name)}
-            </option>
-          ))}
-        </select>
-        {notes.map((note) => (
-          <p key={note.name} id={`${id}-${note.name}`} className="text-sm text-muted">
-            {note.text}
-          </p>
-        ))}
-      </div>
-      {mine ? <ErrorText error={change.error} /> : null}
+          onChange={(enabled) => change.mutate({ slug, enabled })}
+        />
+      </Row>
+      {state.enabled && running ? (
+        <Row icon={<RefreshIcon />}>
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <p data-format className="text-sm">
+              {t("faces.finding", { done: state.progress.done, total: state.progress.total })}
+            </p>
+            <progress
+              max={Math.max(state.progress.total, 1)}
+              value={Math.min(state.progress.done, state.progress.total)}
+              className="h-1.5 w-full accent-accent"
+              aria-label={t("faces.finding", { done: state.progress.done, total: state.progress.total })}
+            />
+          </div>
+        </Row>
+      ) : null}
+      <Row
+        icon={<ProcessorIcon />}
+        label={t("faces.consoleModel")}
+        hint={
+          notes.length > 0
+            ? notes.map((note) => (
+                <span key={note.name} id={`${id}-${note.name}`} className="block">
+                  {note.text}
+                </span>
+              ))
+            : undefined
+        }
+      >
+        <Segmented
+          label={t("faces.consoleModelNamed", { name })}
+          describedBy={notes.length > 0 ? notes.map((note) => `${id}-${note.name}`).join(" ") : undefined}
+          value={state.model} options={options} disabled={change.isPending} onChange={(model) => setAsking(model)} />
+      </Row>
+      {mine && change.error ? (
+        <Row>
+          <ErrorText error={change.error} />
+        </Row>
+      ) : null}
       {asking !== null ? (
         <Dialog title={t("faces.modelChangeTitle")} onClose={() => setAsking(null)}>
           <div className="mt-4 flex flex-col gap-4">
@@ -99,6 +105,6 @@ export function FacesSetting({ slug, name }: { slug: string; name: string }) {
           </div>
         </Dialog>
       ) : null}
-    </div>
+    </>
   );
 }

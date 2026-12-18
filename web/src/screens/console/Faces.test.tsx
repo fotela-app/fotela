@@ -36,33 +36,34 @@ describe("faces in the libraries section", () => {
         return { body: now };
       },
     });
-    const find = await screen.findByRole("checkbox", { name: "Find faces in Name family" });
+    const find = await screen.findByRole("switch", { name: "Find faces in Name family" });
     expect((find as HTMLInputElement).checked).toBe(false);
     fireEvent.click(find);
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/libraries/family/faces", method: "POST", body: { enabled: true } }]));
-    await waitFor(() => expect((screen.getByRole("checkbox", { name: "Find faces in Name family" }) as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect((screen.getByRole("switch", { name: "Find faces in Name family" }) as HTMLInputElement).checked).toBe(true));
   });
 
   it("offers EdgeFace disabled, with why, when this server does not have it, and says it is for personal use only", async () => {
     openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn() } });
-    const model = (await within(await cardOnceRead("Name family")).findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
-    const edgeface = within(model).getByRole("option", { name: "More accurate (EdgeFace)" }) as HTMLOptionElement;
+    const model = await within(await cardOnceRead("Name family")).findByRole("radiogroup", { name: "Face model of Name family" });
+    const edgeface = within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }) as HTMLInputElement;
     expect(edgeface.disabled).toBe(true);
     const why = model
       .getAttribute("aria-describedby")!
       .split(" ")
       .map((id) => document.getElementById(id)!.textContent);
     expect(why).toEqual(["More accurate (EdgeFace): For personal, non-commercial use only. Not available on this server: its model file is missing or failed its check."]);
-    const standard = within(model).getByRole("option", { name: "Standard (SFace)" }) as HTMLOptionElement;
-    expect(model.value).toBe("sface");
+    const standard = within(model).getByRole("radio", { name: "Standard (SFace)" }) as HTMLInputElement;
+    expect(standard.checked).toBe(true);
     expect(standard.disabled).toBe(false);
   });
 
   it("shows a model the library records and this server does not offer as itself, not as another", async () => {
     openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn({ model: "arcface", models: both }) } });
-    const model = (await within(await cardOnceRead("Name family")).findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
-    expect(model.value).toBe("arcface");
-    expect((within(model).getByRole("option", { name: "arcface" }) as HTMLOptionElement).disabled).toBe(true);
+    const model = await within(await cardOnceRead("Name family")).findByRole("radiogroup", { name: "Face model of Name family" });
+    const arcface = within(model).getByRole("radio", { name: "arcface" }) as HTMLInputElement;
+    expect(arcface.checked).toBe(true);
+    expect(arcface.disabled).toBe(true);
   });
 
   it("says before changing the model that faces are found again and names are kept, and sends the model", async () => {
@@ -71,7 +72,8 @@ describe("faces in the libraries section", () => {
       "GET /api/v1/libraries/family/faces": { body: facesOn({ models: both }) },
       "POST /api/admin/libraries/family/faces": (body) => ({ body: facesOn({ models: both, ...(body as object) }) }),
     });
-    fireEvent.change(await within(await cardOnceRead("Name family")).findByRole("combobox", { name: "Model" }), { target: { value: "edgeface" } });
+    const model = await within(await cardOnceRead("Name family")).findByRole("radiogroup", { name: "Face model of Name family" });
+    fireEvent.click(within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }));
     const dialog = await screen.findByRole("dialog", { name: "Change the face model", hidden: true });
     expect(within(dialog).getByText("Faces are found again with More accurate (EdgeFace). Names and answers are kept.")).toBeTruthy();
     expect(sent).toEqual([]);
@@ -85,7 +87,7 @@ describe("faces in the libraries section", () => {
       "GET /api/v1/libraries/family/faces": { body: facesOn({ enabled: false }) },
       "POST /api/admin/libraries/family/faces": refusal(400, "the faces helper did not pass its check"),
     });
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Find faces in Name family" }));
+    fireEvent.click(await screen.findByRole("switch", { name: "Find faces in Name family" }));
     expect(await screen.findByText("the faces helper did not pass its check")).toBeTruthy();
   });
 
@@ -96,9 +98,9 @@ describe("faces in the libraries section", () => {
 
   it("shows nothing of faces for a library whose faces route answers 404", async () => {
     const { reads } = openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn() } });
-    await within(await cardOnceRead("Name family")).findByRole("checkbox", { name: "Find faces in Name family" });
+    await within(await cardOnceRead("Name family")).findByRole("switch", { name: "Find faces in Name family" });
     await waitFor(() => expect(reads["/api/v1/libraries/trips/faces"]).toBeGreaterThan(0));
     expect(within(card("Name trips")).queryByText("Faces")).toBeNull();
-    expect(within(card("Name trips")).queryByRole("checkbox", { name: /Find faces/ })).toBeNull();
+    expect(within(card("Name trips")).queryByRole("switch", { name: /Find faces/ })).toBeNull();
   });
 });

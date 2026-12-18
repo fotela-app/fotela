@@ -7,7 +7,7 @@ import { useChangeListening, useKeepListening } from "../../api/queries";
 import type { PendingListening, ServerState } from "../../api/shapes";
 import { t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
-import { Button, Dialog, Field, inputClass } from "../../ui";
+import { Button, Dialog, Field, GlobeIcon, Group, inputClass, KeyIcon, PeopleIcon, Pill, Row, Rows, SearchIcon, ServerIcon } from "../../ui";
 import { NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
 
 type Setting = { from: string; flag?: string };
@@ -19,9 +19,9 @@ function fromText(setting: Setting): ReactNode {
 }
 
 function Values({ values }: { values: string[] }) {
-  if (values.length === 0) return <p>{t("server.noneSet")}</p>;
+  if (values.length === 0) return <p className="text-muted">{t("server.noneSet")}</p>;
   return (
-    <ul className="flex flex-col">
+    <ul className="flex flex-col items-end">
       {values.map((value) => (
         <li key={value} className="break-all">
           <Said>{value}</Said>
@@ -31,15 +31,17 @@ function Values({ values }: { values: string[] }) {
   );
 }
 
-function Entry({ term, setting, children }: { term: string; setting: Setting; children: ReactNode }) {
+/** One setting as a row; one given by a flag says so beside its value, since only the command line changes it. */
+function Entry({ icon, term, setting, hint, children }: { icon: ReactNode; term: string; setting: Setting; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <dt className="text-sm text-muted">{term}</dt>
-      <dd className="min-w-0">
-        {children}
-        <p className="text-sm text-muted">{fromText(setting)}</p>
-      </dd>
-    </div>
+    <Row icon={icon} label={term} hint={setting.from === "flag" ? fromText(setting) : hint}>
+      <div className="min-w-0">{children}</div>
+      {setting.from === "flag" && setting.flag !== undefined ? (
+        <Pill>
+          <span translate="no">{setting.flag}</span>
+        </Pill>
+      ) : null}
+    </Row>
   );
 }
 
@@ -204,7 +206,7 @@ function Waiting({ pending }: { pending: PendingListening }) {
     return () => window.clearTimeout(later);
   }, [left, client]);
   return (
-    <section aria-labelledby="keep-listening" className="flex min-w-0 flex-col gap-3 rounded bg-warn px-3.5 py-3 text-warn-ink">
+    <section aria-labelledby="keep-listening" className="flex min-w-0 flex-col gap-3 rounded-xl bg-warn px-4 py-3.5 text-warn-ink">
       <h3 id="keep-listening" className="font-semibold">
         {t("server.keepTitle")}
       </h3>
@@ -265,51 +267,56 @@ export function Listening({ state }: { state: ServerState }) {
   const flags = flagsOf(state);
   const loginOff = useLoginOff();
   const [changing, setChanging] = useState(false);
+  const changeable = state.pending === undefined && flags.length === 0 && !loginOff;
+  const source =
+    [state.listen, state.origins, state.trust_proxy, state.share_listen, state.share_origins].some((setting) => setting.from === "saved")
+      ? t("server.fromSaved")
+      : t("server.fromDefault");
   return (
-    <section className="flex min-w-0 flex-col gap-3">
-      <h2 className="text-lg font-semibold">{t("server.listening")}</h2>
-      <dl className="flex flex-col gap-3">
-        <Entry term={t("server.listen")} setting={state.listen}>
-          <p className="break-all">
-            <Said>{state.listen.value}</Said>
-          </p>
+    <Group
+      title={t("server.listening")}
+      action={
+        changeable ? (
+          <Button variant="bare" className="-my-2 -mr-3" aria-label={t("server.change")} onClick={() => setChanging(true)}>
+            {t("server.changeShort")}
+          </Button>
+        ) : undefined
+      }
+      foot={flags.length > 0 || state.pending !== undefined ? undefined : source}
+    >
+      <Rows>
+        <Entry icon={<GlobeIcon />} term={t("server.listen")} setting={state.listen}>
+          <Said className="break-all">{state.listen.value}</Said>
         </Entry>
-        <Entry term={t("server.origins")} setting={state.origins}>
+        <Entry icon={<SearchIcon />} term={t("server.origins")} setting={state.origins}>
           <Values values={state.origins.value} />
         </Entry>
-        <Entry term={t("server.trustProxy")} setting={state.trust_proxy}>
+        <Entry icon={<ServerIcon />} term={t("server.trustProxy")} setting={state.trust_proxy}>
           <Values values={state.trust_proxy.value} />
         </Entry>
-        <Entry term={t("server.shareListen")} setting={state.share_listen}>
-          {state.share_listen.value === null ? (
-            <p>{t("server.shareNone")}</p>
-          ) : (
-            <p className="break-all">
-              <Said>{state.share_listen.value}</Said>
-            </p>
-          )}
+        <Entry icon={<PeopleIcon />} term={t("server.shareListen")} setting={state.share_listen} hint={t("server.shareHint")}>
+          {state.share_listen.value === null ? <p className="text-muted">{t("server.shareNone")}</p> : <Said className="break-all">{state.share_listen.value}</Said>}
         </Entry>
         {state.share_listen.value !== null ? (
-          <Entry term={t("server.shareOrigins")} setting={state.share_origins}>
+          <Entry icon={<PeopleIcon />} term={t("server.shareOrigins")} setting={state.share_origins}>
             <Values values={state.share_origins.value} />
           </Entry>
         ) : null}
-      </dl>
-      <p className="text-sm text-muted">{t("server.shareHint")}</p>
+        <Row icon={<KeyIcon />} label={t("server.login")} hint={loginText(state.login)}>
+          <Pill tone={state.login === "accounts" ? "ok" : "attention"}>{state.login === "accounts" ? t("server.loginOn") : t("server.loginOffShort")}</Pill>
+        </Row>
+      </Rows>
       {state.pending !== undefined ? (
         <Waiting key={`${state.pending.listen} ${state.pending.origins.join(" ")} ${state.pending.trust_proxy.join(" ")} ${state.pending.share_listen ?? ""} ${(state.pending.share_origins ?? []).join(" ")}`} pending={state.pending} />
       ) : flags.length > 0 ? (
-        <p className="rounded bg-warn px-3.5 py-3 text-warn-ink">
-          {t("server.flagNote", { flags: flags.join(", ") })}
-        </p>
+        <p className="rounded-xl bg-warn px-4 py-3 text-warn-ink">{t("server.flagNote", { flags: flags.join(", ") })}</p>
       ) : loginOff ? (
         <NeedsLogin />
-      ) : (
-        <div>
-          <Button onClick={() => setChanging(true)}>{t("server.change")}</Button>
-        </div>
-      )}
+      ) : null}
       {changing ? <ChangeDialog state={state} onClose={() => setChanging(false)} /> : null}
-    </section>
+    </Group>
   );
 }
+
+const loginText = (login: string): ReactNode =>
+  login === "accounts" ? t("server.loginAccounts") : login === "off" ? t("server.loginOff") : login === "none" ? t("server.loginNone") : <Said>{login}</Said>;

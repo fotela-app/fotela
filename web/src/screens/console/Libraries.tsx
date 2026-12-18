@@ -2,11 +2,11 @@
 import { type FormEvent, useRef, useState } from "react";
 import { useBackup, useCreateLibrary, useLibraries, useJobs, useScan, useServerState } from "../../api/queries";
 import type { Jobs, LibraryCounts, ScanFinding } from "../../api/shapes";
-import { formatBytes, t } from "../../i18n";
+import { formatBytes, formatNumber, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
 import { useAdministrator } from "../../shell/SettingsFrame";
-import { Button, Dialog, Field, inputClass } from "../../ui";
+import { AddIcon, Button, Dialog, DriveIcon, Field, FolderIcon, inputClass, PhotosIcon, Pill, RefreshIcon, Row, Rows, SharedIcon, StatusCard, Switch } from "../../ui";
 import { LibraryShareDialog } from "../../sharing/LibraryShareDialog";
 import { FacesSetting } from "./Faces";
 import { Busy, ConsolePage, JobEnded, JobRunning, LibraryName, NeedsLogin, OwnPassword, PathAndReason, useLoginOff, wrongPassword } from "./parts";
@@ -101,40 +101,65 @@ function Scan({ library, jobs, scan }: { library: LibraryCounts; jobs: Jobs | un
   const last = jobs?.last.scan?.library === library.slug ? jobs.last.scan : undefined;
   const mine = scan.variables?.slug === library.slug;
   return (
-    <div className="flex min-w-0 flex-col gap-3 border-t border-line pt-3">
-      <p className="text-muted">{t("libraries.scanLead")}</p>
+    <>
       {running !== undefined ? (
-        <JobRunning running={running} label={t("libraries.scanning")} />
+        <Row icon={<RefreshIcon />}>
+          <div className="min-w-0 flex-1">
+            <JobRunning running={running} label={t("libraries.scanning")} />
+          </div>
+        </Row>
       ) : (
         <>
-          <label className="flex min-h-11 items-center gap-3">
-            <input type="checkbox" checked={full} onChange={(event) => setFull(event.target.checked)} className="size-5 flex-none" />
-            <span>{t("libraries.full")}</span>
-          </label>
-          <div className="flex flex-col gap-1">
-            <label className="flex min-h-11 items-center gap-3">
-              <input type="checkbox" checked={acceptEmpty} onChange={(event) => setAcceptEmpty(event.target.checked)} className="size-5 flex-none" />
-              <span>{t("libraries.acceptEmpty")}</span>
-            </label>
-            <p className="text-sm text-muted">{t("libraries.acceptEmptyHint")}</p>
-          </div>
-          {mine ? <ErrorText error={scan.error} /> : null}
-          <div>
+          <Row icon={<RefreshIcon />} label={t("libraries.scan")} hint={t("libraries.scanLead")}>
             <Button
-              variant="go"
               disabled={scan.isPending}
+              className="min-h-9 px-3 text-sm"
               aria-label={t("libraries.scanName", { name: library.name })}
               onClick={() => scan.mutate({ slug: library.slug, full, accept_empty: acceptEmpty })}
             >
               {t("libraries.scan")}
             </Button>
-          </div>
+          </Row>
+          <Row label={t("libraries.full")}>
+            <Switch label={t("libraries.full")} checked={full} onChange={setFull} />
+          </Row>
+          <Row label={t("libraries.acceptEmpty")} hint={t("libraries.acceptEmptyHint")}>
+            <Switch label={t("libraries.acceptEmpty")} checked={acceptEmpty} onChange={setAcceptEmpty} />
+          </Row>
+          {mine && scan.error ? (
+            <Row>
+              <ErrorText error={scan.error} />
+            </Row>
+          ) : null}
         </>
       )}
       {last !== undefined ? (
-        <JobEnded<ScanFinding> title={t("libraries.lastScan")} ended={last} findings={last.findings} finding={(found) => <PathAndReason path={found.path} reason={found.reason} />} />
+        <Row>
+          <div className="min-w-0 flex-1">
+            <JobEnded<ScanFinding> title={t("libraries.lastScan")} ended={last} findings={last.findings} finding={(found) => <PathAndReason path={found.path} reason={found.reason} />} />
+          </div>
+        </Row>
       ) : null}
-    </div>
+    </>
+  );
+}
+
+/** The counts of a library that are not its photos: albums, files and journal records. */
+function Counts({ library }: { library: LibraryCounts }) {
+  const counts: [string, number][] = [
+    [t("server.albums"), library.albums],
+    [t("server.originals"), library.blobs],
+    [t("server.journal"), library.journal_seq],
+  ];
+  return (
+    <dl className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+      {counts.map(([term, value]) => (
+        <div key={term} className="flex gap-1.5">
+          <dt className="text-muted">{term}</dt>
+          <dd data-format>{formatNumber(value)}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -151,47 +176,87 @@ export function Libraries() {
   const [sharing, setSharing] = useState<string | null>(null);
   const shared = known.find((one) => one.slug === sharing);
   return (
-    <ConsolePage title={t("libraries.title")} lead={t("libraries.lead")} query={server}>
-      {(state) => (
-        <>
-          <div className="flex flex-col gap-2">
-            <div>
-              <Button variant="go" onClick={() => setCreating(true)}>
-                {t("libraries.create")}
-              </Button>
-            </div>
-            <output className="text-muted">{notice}</output>
-          </div>
-          <Busy jobs={jobs} shown={["scan"]} />
-          <ul className="flex flex-col gap-3">
-            {state.libraries.map((library) => (
-              <li key={library.slug} className="flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-surface p-4">
-                <LibraryName library={library} />
-                <p className="text-muted">
-                  {t("common.photos", { count: library.assets })} · <span data-format>{formatBytes(library.bytes)}</span>
-                  {library.trashed > 0 ? <> · {t("libraries.inTrash", { count: library.trashed })}</> : null}
-                </p>
-                {external.has(library.slug) ? (
-                  <>
-                    <p>{t("libraries.external")}</p>
-                    <Scan library={library} jobs={jobs} scan={scan} />
-                  </>
-                ) : null}
-                {known.some((one) => one.slug === library.slug) ? (
-                  <div>
-                    <Button aria-label={t("access.title", { library: library.name })} onClick={() => setSharing(library.slug)}>
-                      {t("access.shareButton")}
-                    </Button>
-                  </div>
-                ) : null}
-                <FacesSetting slug={library.slug} name={library.name} />
-              </li>
-            ))}
-          </ul>
-          {shared !== undefined ? <LibraryShareDialog library={shared} onClose={() => setSharing(null)} /> : null}
-          {creating ? <CreateDialog onClose={() => setCreating(false)} onCreated={setNotice} /> : null}
-        </>
-      )}
+    <ConsolePage title={t("libraries.title")} query={server}>
+      {(state) => {
+        const photos = state.libraries.reduce((sum, library) => sum + library.assets, 0);
+        const bytes = state.libraries.reduce((sum, library) => sum + library.bytes, 0);
+        return (
+          <>
+            <StatusCard
+              tone="ok"
+              icon={<PhotosIcon size={24} />}
+              title={t("libraries.count", { count: state.libraries.length })}
+              detail={
+                <>
+                  <span data-format>{t("common.photos", { count: photos })}</span>
+                  {" · "}
+                  <span data-format>{formatBytes(bytes)}</span>
+                </>
+              }
+              action={
+                <Button variant="go" onClick={() => setCreating(true)}>
+                  <AddIcon />
+                  {t("libraries.create")}
+                </Button>
+              }
+            >
+              <output className="text-muted empty:hidden">{notice}</output>
+            </StatusCard>
+            <Busy jobs={jobs} shown={["scan"]} />
+            <ul className="flex flex-col gap-4">
+              {state.libraries.map((library) => {
+                const outside = external.has(library.slug);
+                return (
+                  <li key={library.slug} className="min-w-0">
+                    <Rows label={library.name}>
+                      <Row
+                        head
+                        icon={
+                          <span className={`flex size-10 items-center justify-center rounded-lg ${outside ? "bg-field text-muted" : "bg-tint text-tint-ink"}`}>
+                            {outside ? <DriveIcon size={22} /> : <PhotosIcon size={22} />}
+                          </span>
+                        }
+                        label={
+                          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <LibraryName library={library} />
+                            {outside ? <Pill>{t("libraries.externalShort")}</Pill> : null}
+                          </span>
+                        }
+                        hint={
+                          <>
+                            {t("common.photos", { count: library.assets })} · <span data-format>{formatBytes(library.bytes)}</span>
+                            {library.trashed > 0 ? <> · {t("libraries.inTrash", { count: library.trashed })}</> : null}
+                          </>
+                        }
+                      >
+                        {known.some((one) => one.slug === library.slug) ? (
+                          <Button className="min-h-9 px-3 text-sm" aria-label={t("access.title", { library: library.name })} onClick={() => setSharing(library.slug)}>
+                            <SharedIcon size={16} />
+                            {t("access.shareButton")}
+                          </Button>
+                        ) : null}
+                      </Row>
+                      <Row>
+                        <Counts library={library} />
+                      </Row>
+                      {outside ? (
+                        <>
+                          <Row icon={<FolderIcon />} label={<span className="text-sm text-muted">{t("libraries.external")}</span>} />
+                          <Scan library={library} jobs={jobs} scan={scan} />
+                        </>
+                      ) : null}
+                      <FacesSetting slug={library.slug} name={library.name} />
+                    </Rows>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="-mt-3 max-w-[62ch] px-1 text-sm text-muted">{t("libraries.lead")}</p>
+            {shared !== undefined ? <LibraryShareDialog library={shared} onClose={() => setSharing(null)} /> : null}
+            {creating ? <CreateDialog onClose={() => setCreating(false)} onCreated={setNotice} /> : null}
+          </>
+        );
+      }}
     </ConsolePage>
   );
 }

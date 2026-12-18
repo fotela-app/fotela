@@ -31,6 +31,14 @@ describe("the libraries section", () => {
     expect(trips.getByLabelText("Accept an empty folder")).toBeTruthy();
   });
 
+  it("shows each library's albums, original files and journal records, the numbers marked as numbers", async () => {
+    openAt(PATH, state);
+    await screen.findByRole("button", { name: "Create a library" });
+    const family = within(card("Name family"));
+    expect(family.getByText("Journal records")).toBeTruthy();
+    expect(family.getByText("40").hasAttribute("data-format")).toBe(true);
+  });
+
   it("starts a scan with what was chosen, and follows it", async () => {
     const { sent, reads } = openAt(PATH, { ...state, "POST /api/admin/libraries/trips/scan": { status: 202, body: {} } });
     await screen.findByRole("button", { name: "Scan Name trips" });

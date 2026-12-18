@@ -176,8 +176,10 @@ export function Segmented<V extends string>({
   options,
   onChange,
   disabled = false,
+  describedBy,
 }: {
   label: string;
+  describedBy?: string | undefined;
   value: V | undefined;
   options: readonly { value: V; label: string; disabled?: boolean }[];
   onChange: (value: V) => void;
@@ -185,7 +187,7 @@ export function Segmented<V extends string>({
 }) {
   const name = useId();
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex max-w-full flex-wrap gap-0.5 rounded-lg bg-field p-0.75">
+    <div role="radiogroup" aria-label={label} aria-describedby={describedBy} className="inline-flex max-w-full flex-wrap gap-0.5 rounded-lg bg-field p-0.75">
       {options.map((option) => (
         <label key={option.value} className="relative flex">
           <input
