@@ -89,7 +89,7 @@ describe("the libraries section", () => {
     openAt(PATH, { ...state, "GET /api/admin/jobs": { body: { last: { scan: last } } } });
     await screen.findByRole("button", { name: "Create a library" });
     const trips = within(card("Name trips"));
-    expect(await trips.findByText("Did not complete cleanly.")).toBeTruthy();
+    expect(await trips.findByText("Did not complete cleanly")).toBeTruthy();
     expect(trips.getByText("x:1:b.jpg").getAttribute("translate")).toBe("no");
     expect(trips.getByText("cannot be opened: Permission denied")).toBeTruthy();
     expect(within(card("Name family")).queryByText("Last scan")).toBeNull();

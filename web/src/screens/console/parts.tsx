@@ -11,7 +11,7 @@ import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { LoadingPage, NotFound, UnreachablePage } from "../../shell/states";
 import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
-import { Button, Field, inputClass, SettingsPage } from "../../ui";
+import { Button, Disclosure, Field, inputClass, Pill, SettingsPage } from "../../ui";
 
 /** At most this many findings come with a job's end (the server's `MAX_FINDINGS`). */
 const MAX_FINDINGS = 100;
@@ -141,7 +141,7 @@ export function JobRunning({ running, label }: { running: Running; label: string
   const known = total > 0;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <progress aria-label={label} className="w-full accent-accent" {...(known ? { value: Math.min(done, total), max: total } : {})} />
+      <progress aria-label={label} className="h-1.5 w-full accent-accent" {...(known ? { value: Math.min(done, total), max: total } : {})} />
       {known ? (
         <p className="text-sm text-muted">
           <span data-format>{t("jobs.progressOf", { done: formatNumber(done), total: formatNumber(total) })}</span>
@@ -165,27 +165,28 @@ export function JobEnded<F>({
 }) {
   const found = findings ?? [];
   return (
-    <section className="flex min-w-0 flex-col gap-2">
-      <h3 className="font-semibold">{title}</h3>
-      <p>
+    <section className="flex min-w-0 flex-1 flex-col gap-1 text-left">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <h3 className="font-semibold">{title}</h3>
+        <Pill tone={ended.ok ? "ok" : "attention"}>{ended.ok ? t("jobs.completed") : t("jobs.notCompleted")}</Pill>
+      </div>
+      <p className="text-sm text-muted">
         {t("jobs.finished")} <Moment iso={ended.finished} />
       </p>
-      <p className={ended.ok ? undefined : "text-danger"}>{ended.ok ? t("jobs.completed") : t("jobs.notCompleted")}</p>
-      <p className="break-words">
+      <p className="break-words text-sm">
         <Said>{ended.summary}</Said>
       </p>
       {found.length > 0 ? (
-        <div className="flex min-w-0 flex-col gap-2">
-          <h4 className="font-semibold">{t("jobs.findings")}</h4>
-          {found.length >= MAX_FINDINGS ? <p className="text-muted">{t("jobs.findingsShown", { shown: found.length })}</p> : null}
+        <Disclosure summary={t("jobs.findingsCount", { count: found.length })}>
+          {found.length >= MAX_FINDINGS ? <p className="text-sm text-muted">{t("jobs.findingsShown", { shown: found.length })}</p> : null}
           <ul className="flex flex-col">
             {found.map((one, index) => (
-              <li key={index} className="flex min-w-0 flex-col gap-0.5 border-b border-line py-2">
+              <li key={index} className="flex min-w-0 flex-col gap-0.5 border-b border-line py-2 text-sm last:border-b-0">
                 {finding(one)}
               </li>
             ))}
           </ul>
-        </div>
+        </Disclosure>
       ) : null}
     </section>
   );

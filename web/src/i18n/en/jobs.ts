@@ -2,9 +2,9 @@
 export const jobs = {
   progressOf: "{done} of {total}",
   finished: "Finished",
-  completed: "Completed.",
-  notCompleted: "Did not complete cleanly.",
-  findings: "What it found",
+  completed: "Completed",
+  notCompleted: "Did not complete cleanly",
+  findingsCount: { one: "What it found: 1", other: "What it found: {count}" },
   findingsShown: "The first {shown} are shown; the summary counts them all.",
   levelError: "Error",
   levelWarning: "Warning",
