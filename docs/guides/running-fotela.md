@@ -100,8 +100,10 @@ FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test
 `FOTELA_SEARCH_DIR` names another folder for it. Its model pack (EmbeddingGemma 2, 1.8 GB) is made
 by `scripts/build-search-pack.sh <dir>` (a maintainer's step: it downloads the model at pinned
 revisions, exports it with pinned Python packages, and checks every file against
-`scripts/search-pack/pins.sh`) and installed with `fotela search install <dir>/eg2/*` into
-`db/models/` beside the index. The helper keeps the list of packs and their SHA-256s itself. A pack
+`scripts/search-pack/pins.sh`), published as the release `search-eg2-1` of `fotela-app/fotela`,
+and downloaded from there by an administrator in Settings → Search (or by `fotela-search download
+--models <dir> eg2`), or installed with `fotela search install <dir>/eg2/*` into `db/models/`
+beside the index. The helper keeps the list of packs and their SHA-256s itself. A pack
 is used only after the two known photographs and their descriptions give the vectors stored for it
 (`crates/fotela-media/assets/search/`) and each photograph is nearest its own description. The tests
 that run it:

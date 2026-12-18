@@ -1,7 +1,7 @@
 ---
 title: Installing fotela
 status: current
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-17
 applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml, scripts/build-mac-app.sh]
 ---
 
@@ -29,6 +29,22 @@ unit written: an install from before converted on both paths, a run again with n
 `--port`, with `--origin`, with a trusted proxy saved meanwhile, a fresh install with and without
 `--port`, a port another program holds, and `--uninstall`. The real launchd and systemd were not
 used for it.
+
+## What the computer needs
+
+Searching photos by describing them is optional, and needs memory and disk space on the computer
+search runs on, which may be another one ([search](../architecture/search.md)):
+
+| Search model | Memory: at least | Recommended | Disk |
+|---|---|---|---|
+| EmbeddingGemma 2 | 4 GB | 8 GB | 1.8 GB |
+
+Below the minimum, Settings → Search does not download the model, and says so. Below 8 GB a
+switch to another model is made one photo at a time with the model in use waiting, so that the two
+are never in memory together. The model is not part of the release: an administrator downloads it
+in Settings → Search (from the fotela project's release on GitHub, the only connection fotela
+makes for it), or installs it from its files with `fotela search install` on a computer without a
+connection.
 
 ## The install script
 
@@ -135,11 +151,11 @@ An administrator who forgot their password stops the container and sets a new on
   computer is too small for the model ([search](../architecture/search.md)); the service is in
   `docker/compose.yaml`, commented out. Its key, certificate, token and models are in the volume
   `/models`; it prints its pairing code when it starts (`docker compose logs fotela-search`, or
-  `fotela-search pair --models /models`). Until fotela downloads models, install the model there
-  with its files in a mounted folder, naming each file of the pack:
-  `docker compose run --rm -v "$PWD/pack:/pack" fotela-search install --models /models /pack/<file>...`.
-  An administrator then gives fotela the helper's address (`host:8471`) and the code, with their
-  password again (`POST /api/admin/search/helper`). Only a fotela with that code is answered;
+  `fotela-search pair --models /models`). An administrator gives fotela the helper's address
+  (`host:8471`) and the code, with their password again (`POST /api/admin/search/helper`), then
+  downloads the model there from Settings → Search. Without a connection, install it from its
+  files in a mounted folder, naming each file of the pack:
+  `docker compose run --rm -v "$PWD/pack:/pack" fotela-search install --models /models /pack/<file>...`. Only a fotela with that code is answered;
   publish the port only where fotela can reach it.
 
 A tag `v<version>` pushes `:<version>`, and `:latest` unless the version is a prerelease. This

@@ -1,7 +1,7 @@
 ---
 title: Dependencies
 status: current
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-17
 applies_to: [Cargo.toml, deny.toml]
 ---
 
@@ -39,7 +39,13 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | The kind of file system (`statfs`), lock errors, the host name, see §29; the size of the data directory's file system (`statvfs`), see [serve](../architecture/serve.md); Unix only | `rustix` | store, `fotela` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | The machine's memory and load, and the server's CPU time and resident memory (`system` only; `disk` too on Windows, for the data directory's disk), see [serve](../architecture/serve.md) | `sysinfo` 0.38 | `fotela` | MIT |
 | DNG development, see §18 | `rawler` | `fotela-raw` only | LGPL-2.1 |
-| Running the face models (pure Rust, CPU only, one thread; pinned to 0.23.11), see [faces](../architecture/faces.md) | `tract-onnx` | `fotela-faces` only | MIT OR Apache-2.0 |
+| Running the face models (pure Rust, CPU only, one thread; pinned to 0.23.11), see [faces](../architecture/faces.md); and the search model, with `tract-linalg`'s `multithread-mm` for its threads, see [search](../architecture/search.md) | `tract-onnx`, `tract-linalg` | `fotela-faces` and `fotela-search` only | MIT OR Apache-2.0 |
+| The search model's tokenizer (`fancy-regex`, not Oniguruma, whose BSD-2-Clause is not on the list) | `tokenizers` | `fotela-search` | Apache-2.0 |
+| TLS 1.3 for the search helper on another computer (ring, no TLS 1.2, the certificate pinned), and for the search model's download, see [search](../architecture/search.md) | `rustls` (`ring`) | media, `fotela`, `fotela-search` | Apache-2.0 OR ISC OR MIT (ring: Apache-2.0 AND ISC) |
+| The remote search helper's own key and self-signed certificate | `rcgen` | media, `fotela`, `fotela-search` | MIT OR Apache-2.0 |
+| SHA-256: a search pack's files and the helper's certificate | `sha2` | media, `fotela-search` | MIT OR Apache-2.0 |
+| The pairing token compared in constant time | `subtle` | `fotela-search` | BSD-3-Clause |
+| The search model's download over HTTPS, and the system's certificates it is checked against | `ureq` (`rustls-no-provider`), `rustls-native-certs` | `fotela-search` | MIT OR Apache-2.0; Apache-2.0 OR ISC OR MIT |
 
 With the indirect dependencies, everything falls within the allow-list (MIT, Apache-2.0
 including the LLVM exception, CC0-1.0, Unlicense, Zlib, Unicode-3.0), except these, which
@@ -48,6 +54,10 @@ including the LLVM exception, CC0-1.0, Unlicense, Zlib, Unicode-3.0), except the
 - `matchit` (axum's router): BSD-3-Clause.
 - `alloc-no-stdlib`, `alloc-stdlib` (reached only through `rawler`): BSD-3-Clause.
 - `inotify`, `inotify-sys` (reached only through `notify`, on Linux): ISC.
+- `ring`, `rustls-webpki`, `untrusted` (TLS, under `rustls`): ISC; `subtle`: BSD-3-Clause. Approved
+  by the user on 2026-12-17 for the search helper on another computer. `webpki-roots` and
+  `webpki-root-certs` (CDLA-Permissive-2.0) are not on the list, so the download reads the system's
+  certificates instead.
 - `rawler`: LGPL-2.1. A ban rule in `deny.toml` lets only `fotela-raw` depend on it, so no LGPL
   code is linked into the `fotela` executable (plan D16).
 
@@ -57,7 +67,7 @@ Six crates that Tauri brings to it alone are allowed by name: `option-ext`, `css
 None of them is a dependency of `fotela`; where each is used, and the notice that ships with the
 app, are in [the Mac app](../architecture/mac-app.md#licences). MPL-2.0 is not on the allow-list.
 
-A second ban rule lets only `fotela-faces` depend on `tract-onnx`. Its licences need no exception,
+A second ban rule lets only `fotela-faces` and `fotela-search` depend on `tract-onnx`. Its licences need no exception,
 but a model that crashes or takes too much memory must end the helper, never `serve`.
 
 The programs that ship beside the executable are not Rust dependencies and are not checked by
@@ -66,11 +76,14 @@ The programs that ship beside the executable are not Rust dependencies and are n
 [restic-licences.md](restic-licences.md)). Each is a separate program, never linked into fotela.
 Nor are the face models in `fotela-face-models/`: YuNet (MIT), SFace (Apache-2.0) and
 EdgeFace-base (CC BY-NC-SA 4.0, personal and non-commercial use only), data files that
-`fotela-faces` reads (see [faces](../architecture/faces.md)).
+`fotela-faces` reads (see [faces](../architecture/faces.md)); nor the search model, EmbeddingGemma 2
+(Apache-2.0, with the Gemma Prohibited Use Policy), installed or downloaded into the models folder
+and read by `fotela-search` (see [search](../architecture/search.md)).
 
 The Docker image (`docker/Dockerfile`) adds what it is built on: `debian:trixie-slim`, whose
-programs carry Debian's licences (GPL and LGPL among them), and Debian's `tini` package (MIT) as
-PID 1. Neither is pinned to a version, and neither is linked into fotela.
+programs carry Debian's licences (GPL and LGPL among them), Debian's `tini` package (MIT) as
+PID 1, and Debian's `ca-certificates` (MPL-2.0 for the certificates' data, GPL-2.0-or-later for
+its scripts), the store the search model's download is checked against. Neither is pinned to a version, and neither is linked into fotela.
 
 Differences from the v0.1 candidates:
 
