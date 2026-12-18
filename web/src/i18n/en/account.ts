@@ -11,4 +11,7 @@ export const account = {
   removePicture: "Remove picture", notLinked: "You are not linked to anyone in photos yet.", useFace: "Use this face of {name}",
   whoRenames: "Who may rename you in photos", onlyMe: "Only me", anyone: "Anyone who can organise the library",
   renameHint: "Others can still say a face is you; the name stays yours.",
+  you: "You", changeName: "Change your name", signingIn: "Signing in", password: "Password", changeEllipsis: "Change…",
+  devicesCount: { one: "{count} device", other: "{count} devices" },
+  linkHint: "Say which face is yours, and people see who you are.",
 } as const;

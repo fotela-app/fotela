@@ -6,7 +6,7 @@ import { faceKey } from "../../faces/answers";
 import { FaceCrop } from "../../faces/FaceCrop";
 import { t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
-import { Button } from "../../ui";
+import { Button, Group, PencilIcon, Row, Rows, Segmented } from "../../ui";
 import { Avatar } from "../family/Avatar";
 import { PeopleSource, useReports, WhoIsMe } from "../who/WhoIsMe";
 
@@ -78,36 +78,45 @@ function Picture({ me, name, hasPicture }: { me: string | undefined; name: strin
     setOpen(false);
   }
   return (
-    <div className="flex min-w-0 flex-col gap-3">
+    <>
       {list.map((library) => (
         <PeopleSource key={library.slug} library={library} report={report} />
       ))}
-      <h3 className="font-semibold">{t("account.picture")}</h3>
-      <Avatar name={name} memberId={me} picture={hasPicture} size={72} />
-      <div className="flex flex-wrap gap-2">
+      <Row
+        icon={<Avatar name={name} memberId={me} picture={hasPicture} size={40} />}
+        label={hasPicture ? t("account.picture") : known && picks.length === 0 ? t("account.notLinked") : t("account.picture")}
+        hint={known && picks.length === 0 ? t("account.linkHint") : undefined}
+      >
         {known && picks.length > 0 ? (
           <Button onClick={() => setOpen(!open)} aria-expanded={open}>
             {hasPicture ? t("account.chooseAnother") : t("account.choosePicture")}
           </Button>
         ) : null}
         {hasPicture ? <Button onClick={() => void choose(undefined, null)}>{t("account.removePicture")}</Button> : null}
-      </div>
+        {known && picks.length === 0 && !asking ? <Button onClick={() => setAsking(true)}>{t("who.title")}</Button> : null}
+      </Row>
       {open ? (
-        <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
-          {picks.map((pick) => (
-            <FacesOf key={`${pick.library.slug}/${pick.person.person_id}`} pick={pick} disabled={change.isPending} onChoose={(face) => void choose(pick, face)} />
-          ))}
-        </ul>
+        <Row>
+          <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
+            {picks.map((pick) => (
+              <FacesOf key={`${pick.library.slug}/${pick.person.person_id}`} pick={pick} disabled={change.isPending} onChoose={(face) => void choose(pick, face)} />
+            ))}
+          </ul>
+        </Row>
       ) : null}
-      {known && picks.length === 0 ? (
-        <>
-          <p className="text-muted">{t("account.notLinked")}</p>
-          {asking ? null : <div><Button onClick={() => setAsking(true)}>{t("who.title")}</Button></div>}
-          {asking ? <WhoIsMe onDone={() => setAsking(false)} /> : null}
-        </>
+      {asking ? (
+        <Row>
+          <div className="min-w-0 flex-1">
+            <WhoIsMe onDone={() => setAsking(false)} />
+          </div>
+        </Row>
       ) : null}
-      <ErrorText error={change.error} />
-    </div>
+      {change.error ? (
+        <Row>
+          <ErrorText error={change.error} />
+        </Row>
+      ) : null}
+    </>
   );
 }
 
@@ -136,27 +145,29 @@ export function YouInPhotos() {
       return; // the error shows under the choice
     }
   }
-  const radio = "size-5 shrink-0 accent-accent";
-  const row = "flex min-h-11 cursor-pointer items-center gap-3";
   return (
-    <section className="flex max-w-90 min-w-0 flex-col gap-4">
-      <h2 className="text-lg font-semibold">{t("account.youInPhotos")}</h2>
-      <Picture me={me} name={member?.name ?? account.name} hasPicture={member?.has_picture === true} />
-      <fieldset className="m-0 flex min-w-0 flex-col gap-1 border-0 p-0">
-        <legend className="p-0 font-semibold">{t("account.whoRenames")}</legend>
-        <p className="mb-2 text-sm text-muted">{t("account.renameHint")}</p>
-        <label className={row}>
-          <input type="radio" name="rename-self" className={radio} checked={member?.rename_self === true} disabled={change.isPending || own.isPending} onChange={() => void say(true)} />
-          {t("account.onlyMe")}
-        </label>
-        <label className={row}>
-          <input type="radio" name="rename-self" className={radio} // Without a member of one's own, anyone may rename the persons said to be one: the server's default.
-            checked={member?.rename_self !== true} disabled={change.isPending || own.isPending} onChange={() => void say(false)} />
-          {t("account.anyone")}
-        </label>
-      </fieldset>
-      <ErrorText error={change.error ?? own.error} />
-      <output className="text-muted">{saved ? t("account.nameSaved") : ""}</output>
-    </section>
+    <Group title={t("account.youInPhotos")} foot={<output className="empty:hidden">{saved ? t("account.nameSaved") : ""}</output>}>
+      <Rows>
+        <Picture me={me} name={member?.name ?? account.name} hasPicture={member?.has_picture === true} />
+        <Row icon={<PencilIcon />} label={t("account.whoRenames")} hint={t("account.renameHint")}>
+          <Segmented
+            label={t("account.whoRenames")}
+            // Without a member of one's own, anyone may rename the persons said to be one: the server's default.
+            value={member?.rename_self === true ? "me" : "anyone"}
+            options={[
+              { value: "me", label: t("account.onlyMe") },
+              { value: "anyone", label: t("account.anyone") },
+            ]}
+            disabled={change.isPending || own.isPending}
+            onChange={(value) => void say(value === "me")}
+          />
+        </Row>
+        {change.error ?? own.error ? (
+          <Row>
+            <ErrorText error={change.error ?? own.error} />
+          </Row>
+        ) : null}
+      </Rows>
+    </Group>
   );
 }

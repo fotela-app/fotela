@@ -1,0 +1,254 @@
+// The parts every Settings section is made of (design: mockups/settings): a status card that says
+// where things stand, then groups of rows, an explanation only where it is needed, and the longer
+// ones folded away.
+import { type ReactNode, useId } from "react";
+import { ChevronDownIcon } from "./icons";
+
+/** How something stands: fine, worth a look, wrong, at work, or neither. */
+export type Tone = "ok" | "attention" | "bad" | "busy" | "neutral";
+
+const BADGE: Record<Tone, string> = {
+  ok: "bg-tint text-tint-ink",
+  attention: "bg-warn text-warn-ink",
+  bad: "bg-danger text-bg",
+  busy: "bg-tint text-tint-ink",
+  neutral: "bg-field text-muted",
+};
+
+/** A Settings section: its title, then its parts, all at the same measure. */
+export function SettingsPage({ title, children, headingRef }: { title: string; children?: ReactNode; headingRef?: React.Ref<HTMLHeadingElement> }) {
+  return (
+    <main className="flex min-w-0 max-w-170 flex-col gap-7">
+      <h1 ref={headingRef} tabIndex={headingRef === undefined ? undefined : -1}>
+        {title}
+      </h1>
+      {children}
+    </main>
+  );
+}
+
+/**
+ * Where a section stands, first: a badge in its tone, a line that names the state, a line more,
+ * and what to do about it. `picture` takes the badge's place (a person's picture).
+ */
+export function StatusCard({
+  tone,
+  icon,
+  picture,
+  title,
+  detail,
+  action,
+  children,
+  label,
+}: {
+  tone: Tone;
+  icon?: ReactNode;
+  picture?: ReactNode;
+  title: ReactNode;
+  detail?: ReactNode;
+  action?: ReactNode;
+  children?: ReactNode;
+  label?: string;
+}) {
+  return (
+    <section aria-label={label} className="flex min-w-0 flex-col gap-4 rounded-xl border border-line bg-surface p-4 rail:px-5">
+      <div className="flex min-w-0 flex-col gap-4 rail:flex-row rail:items-center">
+        <div className="flex min-w-0 flex-1 items-center gap-4">
+          {picture ?? <span className={`flex size-12 flex-none items-center justify-center rounded-full ${BADGE[tone]}`}>{icon}</span>}
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <h2 className="text-lg font-semibold">{title}</h2>
+            {detail === undefined || detail === null ? null : <div className="min-w-0 break-words text-muted">{detail}</div>}
+          </div>
+        </div>
+        {action === undefined || action === null ? null : <div className="flex flex-none flex-wrap gap-2 [&>*]:grow rail:[&>*]:grow-0">{action}</div>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/**
+ * A group of rows under a heading, with an action beside the heading (Change…) and a line
+ * beneath the rows when one is needed. Without a title, `label` names the group.
+ */
+export function Group({
+  title,
+  label,
+  action,
+  foot,
+  children,
+}: {
+  title?: string;
+  label?: string;
+  action?: ReactNode;
+  foot?: ReactNode;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <section aria-labelledby={title === undefined ? undefined : id} aria-label={title === undefined ? label : undefined} className="flex min-w-0 flex-col gap-2">
+      {title === undefined && action === undefined ? null : (
+        <div className="flex min-h-9 min-w-0 flex-wrap items-center justify-between gap-x-3 px-1">
+          {title === undefined ? <span /> : <h2 id={id}>{title}</h2>}
+          {action}
+        </div>
+      )}
+      {children}
+      {foot === undefined || foot === null ? null : <div className="max-w-[62ch] px-1 text-sm text-muted">{foot}</div>}
+    </section>
+  );
+}
+
+/** The rounded box rows sit in, a line between each two. */
+export function Rows({ children, label }: { children: ReactNode; label?: string }) {
+  return (
+    <div aria-label={label} role={label === undefined ? undefined : "group"} className="min-w-0 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+      {children}
+    </div>
+  );
+}
+
+/**
+ * One row: an icon, what it is (with a line more beneath), and its value or control at the end.
+ * `head` makes it the first row of a thing (a library, a folder): its name stands out.
+ */
+export function Row({
+  icon,
+  label,
+  hint,
+  children,
+  head = false,
+  tone,
+  labelId,
+}: {
+  icon?: ReactNode;
+  label?: ReactNode;
+  hint?: ReactNode;
+  children?: ReactNode;
+  head?: boolean;
+  tone?: "attention";
+  labelId?: string;
+}) {
+  const look = tone === "attention" ? "bg-warn text-warn-ink" : "";
+  return (
+    <div className={`flex min-h-12 min-w-0 flex-wrap items-center gap-x-3.5 gap-y-2 px-4 ${head ? "py-3.5" : "py-2.5"} ${look}`}>
+      {icon === undefined ? null : <span className={`flex flex-none ${tone === "attention" ? "" : "text-muted"}`}>{icon}</span>}
+      {label === undefined ? null : (
+        <div className="flex min-w-0 flex-[1_1_12rem] flex-col gap-0.5">
+          <span id={labelId} className={`min-w-0 break-words ${head ? "font-semibold" : ""}`}>
+            {label}
+          </span>
+          {hint === undefined || hint === null ? null : <span className={`text-sm ${tone === "attention" ? "" : "text-muted"}`}>{hint}</span>}
+        </div>
+      )}
+      {children === undefined || children === null ? null : (
+        <div className={`flex min-w-0 flex-wrap items-center gap-2 ${label === undefined ? "flex-1" : "flex-[1_1_auto] justify-end text-right"}`}>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const PILL: Record<Tone, string> = {
+  ok: "bg-tint text-tint-ink",
+  attention: "bg-warn text-warn-ink",
+  bad: "bg-danger/15 text-danger",
+  busy: "bg-tint text-tint-ink",
+  neutral: "bg-field text-muted",
+};
+
+/** A short state beside a value: Included, On, Not installed. */
+export function Pill({ tone = "neutral", children }: { tone?: Tone; children: ReactNode }) {
+  return <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs whitespace-nowrap ${PILL[tone]}`}>{children}</span>;
+}
+
+/** A dot of colour: fine, worth a look, or wrong. It only repeats what is said beside it, or in its link's description. */
+export function Dot({ tone }: { tone: "ok" | "attention" | "bad" }) {
+  const colour = tone === "ok" ? "bg-good" : tone === "attention" ? "bg-attention" : "bg-danger";
+  return <span aria-hidden="true" className={`inline-block size-2 flex-none rounded-full ${colour}`} />;
+}
+
+/** One of a few choices, side by side: radio buttons drawn as a segmented control. */
+export function Segmented<V extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  disabled = false,
+}: {
+  label: string;
+  value: V | undefined;
+  options: readonly { value: V; label: string; disabled?: boolean }[];
+  onChange: (value: V) => void;
+  disabled?: boolean;
+}) {
+  const name = useId();
+  return (
+    <div role="radiogroup" aria-label={label} className="inline-flex max-w-full flex-wrap gap-0.5 rounded-lg bg-field p-0.75">
+      {options.map((option) => (
+        <label key={option.value} className="relative flex">
+          <input
+            type="radio"
+            name={name}
+            value={option.value}
+            checked={value === option.value}
+            disabled={disabled || option.disabled === true}
+            onChange={() => onChange(option.value)}
+            className="peer absolute inset-0 m-0 cursor-pointer opacity-0 disabled:cursor-default"
+          />
+          <span className="pointer-events-none flex min-h-9 items-center rounded px-3 text-sm font-semibold text-muted peer-checked:bg-surface peer-checked:text-ink peer-checked:shadow-raised peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent peer-disabled:opacity-45">
+            {option.label}
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+/** On or off, and nothing else: a checkbox drawn as a switch. */
+export function Switch({
+  label,
+  checked,
+  onChange,
+  disabled = false,
+  describedBy,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  describedBy?: string;
+}) {
+  return (
+    <span className="relative inline-flex h-6 w-10 flex-none">
+      <input
+        type="checkbox"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        aria-describedby={describedBy}
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+        className="peer absolute inset-0 m-0 cursor-pointer opacity-0 disabled:cursor-default"
+      />
+      <span className="pointer-events-none absolute inset-0 rounded-full bg-edge transition-colors duration-150 peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent peer-disabled:opacity-45 after:absolute after:top-0.75 after:left-0.75 after:size-4.5 after:rounded-full after:bg-on-badge after:shadow-raised after:transition-transform after:duration-200 after:ease-[cubic-bezier(0.2,0.8,0.2,1)] peer-checked:after:translate-x-4" />
+    </span>
+  );
+}
+
+/** What most people need not read, folded away under a line that says what it is. */
+export function Disclosure({ summary, children, open }: { summary: ReactNode; children: ReactNode; open?: boolean }) {
+  return (
+    <details className="group min-w-0" open={open}>
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-1 text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
+        <span className="flex -rotate-90 transition-transform duration-150 group-open:rotate-0">
+          <ChevronDownIcon />
+        </span>
+        <span>{summary}</span>
+      </summary>
+      <div className="flex min-w-0 flex-col gap-3 pt-1 pr-1 pb-2 pl-8">{children}</div>
+    </details>
+  );
+}

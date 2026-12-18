@@ -1,24 +1,41 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import notices from "../generated/notices.txt?url";
-import { useFlagged, useSession } from "../api/queries";
-import { BackIcon } from "../ui";
+import { useBackup, useFlagged, useSearchModel, useSession } from "../api/queries";
+import {
+  BackIcon,
+  ClockIcon,
+  Dot,
+  DriveIcon,
+  EyeIcon,
+  PersonIcon,
+  PhoneIcon,
+  PhotosIcon,
+  SearchIcon,
+  ServerIcon,
+  WrenchIcon,
+} from "../ui";
 import { formatNumber, t } from "../i18n";
-import { navActive, navInactive } from "./SideNav";
+import { backupState } from "./BackupLine";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
-const link = "flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5";
+const link =
+  "group flex min-h-11 min-w-0 items-center gap-3 rounded-lg px-2.5 hover:bg-hover aria-[current=page]:bg-surface aria-[current=page]:font-semibold aria-[current=page]:shadow-raised";
+const tile =
+  "flex size-7 flex-none items-center justify-center rounded-lg bg-field text-ink group-aria-[current=page]:bg-accent group-aria-[current=page]:text-on-accent";
 // The section is what is current, whichever library the address names.
 const here = { includeSearch: false };
 
-/** The sections of the administrators, in the order they are offered. */
+type Section = "account" | "devices" | "time-zones" | "server" | "libraries" | "search" | "watched-folders" | "backup" | "maintenance";
+
+/** The sections of the administrators, in the order they are offered, each with its icon. */
 const ADMINISTRATORS = [
-  ["server", "shell.server"],
-  ["libraries", "shell.libraries"],
-  ["search", "shell.search"],
-  ["watched-folders", "shell.watchedFolders"],
-  ["backup", "shell.backup"],
-  ["maintenance", "shell.maintenance"],
+  ["server", "shell.server", ServerIcon],
+  ["libraries", "shell.libraries", PhotosIcon],
+  ["search", "shell.search", SearchIcon],
+  ["watched-folders", "shell.watchedFolders", EyeIcon],
+  ["backup", "shell.backup", DriveIcon],
+  ["maintenance", "shell.maintenance", WrenchIcon],
 ] as const;
 
 /** Whether this person may manage the server: an administrator, or anyone when login is off. */
@@ -28,8 +45,63 @@ export function useAdministrator(): boolean {
   return account ? account.role === "administrator" : session?.no_login === true && !session.setup;
 }
 
-/** The links to the settings sections that this person is offered. */
-export function SettingsLinks() {
+type State = { tone: "ok" | "attention" | "bad"; said: string } | null;
+
+/** How Backup and Search stand, for the dots beside their names: read only by an administrator. */
+function useStates(administrator: boolean): Partial<Record<Section, State>> {
+  const backup = useBackup({ enabled: administrator }).data;
+  const search = useSearchModel({ enabled: administrator }).data;
+  const states: Partial<Record<Section, State>> = {};
+  if (backup !== undefined) {
+    const state = backupState(backup);
+    states.backup =
+      state.kind === "done"
+        ? { tone: "ok", said: t("shell.backedUp") }
+        : state.kind === "incomplete"
+          ? { tone: "bad", said: t("shell.backupIncomplete") }
+          : { tone: "attention", said: t(state.kind === "notYet" ? "shell.noBackupYet" : "shell.noBackup") };
+  }
+  if (search !== undefined && search.reason !== undefined) {
+    states.search = search.ready ? { tone: "ok", said: t("shell.searchReady") } : { tone: "attention", said: t("shell.searchOff") };
+  }
+  return states;
+}
+
+function SectionLink({
+  section,
+  name,
+  icon,
+  state,
+  children,
+}: {
+  section: Section;
+  name: string;
+  icon: ReactNode;
+  state?: State | undefined;
+  children?: ReactNode;
+}) {
+  const library = useCurrentLibrary();
+  return (
+    <li>
+      <Link
+        to="/settings/$section"
+        params={{ section }}
+        search={{ library: library?.slug }}
+        activeOptions={here}
+        className={link}
+        {...(state ? { "aria-description": state.said } : {})}
+      >
+        <span className={tile}>{icon}</span>
+        <span className="min-w-0 flex-1 break-words">{name}</span>
+        {children}
+        {state ? <Dot tone={state.tone} /> : null}
+      </Link>
+    </li>
+  );
+}
+
+/** The links to the settings sections that this person is offered, under "You" and "This server". */
+export function SettingsLinks({ level = 2 }: { level?: 2 | 3 }) {
   const session = useSession().data;
   const library = useCurrentLibrary();
   const account = session?.account;
@@ -37,51 +109,50 @@ export function SettingsLinks() {
   const flagged = useFlagged(library?.slug ?? "", { enabled: readable });
   const flaggedTotal = (flagged.data?.months.reduce((sum, month) => sum + month.count, 0) ?? 0) + (flagged.data?.other ?? 0);
   const administrator = useAdministrator();
-  const search = { library: library?.slug };
+  const states = useStates(administrator);
+  const Heading = level === 2 ? "h2" : "h3";
+  const heading = "px-2.5 pt-4 pb-1 text-xs font-semibold text-muted first:pt-0";
+  const yours = account !== undefined || (readable && flaggedTotal > 0);
   return (
-    <ul className="flex flex-col gap-1">
-      {account ? (
+    <div className="flex flex-col">
+      {yours ? (
         <>
-          <li>
-            <Link to="/settings/$section" params={{ section: "account" }} search={search} activeOptions={here} className={link} activeProps={navActive} inactiveProps={navInactive}>
-              {t("shell.yourAccount")}
-            </Link>
-          </li>
-          <li>
-            <Link to="/settings/$section" params={{ section: "devices" }} search={search} activeOptions={here} className={link} activeProps={navActive} inactiveProps={navInactive}>
-              {t("shell.devices")}
-            </Link>
-          </li>
+          <Heading className={heading}>{t("shell.you")}</Heading>
+          <ul className="flex flex-col gap-0.5">
+            {account ? (
+              <>
+                <SectionLink section="account" name={t("shell.yourAccount")} icon={<PersonIcon size={16} />} />
+                <SectionLink section="devices" name={t("shell.devices")} icon={<PhoneIcon size={16} />} />
+              </>
+            ) : null}
+            {readable && flaggedTotal > 0 ? (
+              <SectionLink section="time-zones" name={t("shell.timeZones")} icon={<ClockIcon size={16} />}>
+                <span data-format className="text-sm text-muted">
+                  {formatNumber(flaggedTotal)}
+                </span>
+              </SectionLink>
+            ) : null}
+          </ul>
         </>
       ) : null}
-      {readable && flaggedTotal > 0 ? (
-        <li>
-          <Link to="/settings/$section" params={{ section: "time-zones" }} search={search} activeOptions={here} className={`group ${link}`} activeProps={navActive} inactiveProps={navInactive}>
-            <span className="min-w-0 flex-1 break-words">{t("shell.timeZones")}</span>
-            <span data-format className="text-muted group-aria-[current=page]:text-tint-ink">
-              {formatNumber(flaggedTotal)}
-            </span>
-          </Link>
-        </li>
+      {administrator ? (
+        <>
+          <Heading className={heading}>{t("shell.thisServer")}</Heading>
+          <ul className="flex flex-col gap-0.5">
+            {ADMINISTRATORS.map(([section, name, Icon]) => (
+              <SectionLink key={section} section={section} name={t(name)} icon={<Icon size={16} />} state={states[section]} />
+            ))}
+          </ul>
+        </>
       ) : null}
-      {administrator
-        ? ADMINISTRATORS.map(([section, name], index) => (
-            <li key={section}>
-              {index === 0 ? <h2 className="px-3.5 pt-4 pb-1 text-sm font-semibold text-muted">{t("shell.administratorsOnly")}</h2> : null}
-              <Link to="/settings/$section" params={{ section }} search={search} activeOptions={here} className={link} activeProps={navActive} inactiveProps={navInactive}>
-                {t(name)}
-              </Link>
-            </li>
-          ))
-        : null}
-    </ul>
+    </div>
   );
 }
 
 /** The link to the licences of what the page is made of. */
 export function NoticesLink() {
   return (
-    <a href={notices} target="_blank" rel="noopener" className="flex min-h-11 items-center rounded px-3.5 text-sm text-muted hover:bg-hover">
+    <a href={notices} target="_blank" rel="noopener" className="flex min-h-11 items-center rounded px-2.5 text-xs text-muted underline-offset-3 hover:text-ink hover:underline">
       {t("shell.notices")}
     </a>
   );
@@ -96,19 +167,20 @@ export function SettingsFrame({ children }: { children: ReactNode }) {
       <span className="min-w-0 break-words">{t("shell.photos")}</span>
     </>
   );
+  const backLink = "flex min-h-11 min-w-0 items-center gap-3 self-start rounded-lg px-2.5 hover:bg-hover";
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-4 p-4 rail:flex-row rail:gap-8 rail:p-6">
-      <Link to="/more" className={`${link} self-start hover:bg-hover rail:hidden`}>
+    <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4 rail:flex-row rail:gap-10 rail:px-8 rail:py-6">
+      <Link to="/more" className={`${backLink} rail:hidden`}>
         <BackIcon />
         <span className="min-w-0 break-words">{t("shell.more")}</span>
       </Link>
-      <nav aria-label={t("shell.settings")} className="hidden w-56 flex-none flex-col gap-1 rail:flex">
+      <nav aria-label={t("shell.settings")} className="hidden w-56 flex-none flex-col gap-3 rail:sticky rail:top-6 rail:flex rail:self-start">
         {library ? (
-          <Link to="/photos/$slug" params={{ slug: library.slug }} className={`${link} hover:bg-hover`}>
+          <Link to="/photos/$slug" params={{ slug: library.slug }} className={backLink}>
             {back}
           </Link>
         ) : (
-          <Link to="/" className={`${link} hover:bg-hover`}>
+          <Link to="/" className={backLink}>
             {back}
           </Link>
         )}

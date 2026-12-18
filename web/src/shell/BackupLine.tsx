@@ -12,7 +12,7 @@ type State = { kind: "done"; time: string } | { kind: "incomplete" } | { kind: "
  * What the line says. Backed up only as the server sees it before it empties the trash (`BackupDesk::purge_refusal`):
  * the newest backup is complete and no attempt has failed since.
  */
-function stateOf(answer: Backup): State {
+export function backupState(answer: Backup): State {
   if (answer.dir === undefined) return { kind: "none" };
   if (answer.failed !== undefined) return { kind: "incomplete" };
   if (answer.last === undefined) return { kind: "notYet" };
@@ -41,7 +41,7 @@ export function BackupLine() {
   const backup = useBackup({ enabled: administrator });
   const library = useCurrentLibrary();
   if (!administrator || backup.data === undefined) return null;
-  const state = stateOf(backup.data);
+  const state = backupState(backup.data);
   return (
     <div className="mt-auto hidden pt-5 wide:block">
       <Link
