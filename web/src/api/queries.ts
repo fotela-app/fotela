@@ -1301,7 +1301,7 @@ export function useSearchState(slug: string, { enabled = true, poll = false }: O
     queryFn: () => getJson(`/api/v1/libraries/${enc(slug)}/search/state`, searchState),
     refetchInterval: (query) => {
       const state = query.state.data;
-      return poll && (state?.progress.running === true || state?.switch !== undefined) ? 5000 : false;
+      return poll && (state?.progress.running === true || state?.switch !== undefined || state?.checking === true) ? 5000 : false;
     },
   });
 }
@@ -1335,11 +1335,10 @@ export function useSearchModel({ enabled = true }: Options = {}) {
     queryKey: ["admin", "search"],
     enabled,
     queryFn: () => getJson("/api/admin/search/model", searchModel),
-    // A download's or a switch's progress, and a check that has not ended yet, are read again.
+    // A download's or a switch's progress, and a check under way or about to be, are read again.
     refetchInterval: (query) => {
       const model = query.state.data;
-      const moving = model !== undefined && (model.download !== undefined || model.switch !== undefined);
-      return model !== undefined && (moving || (!model.ready && model.reason === undefined)) ? 3000 : false;
+      return model !== undefined && (model.download !== undefined || model.switch !== undefined || model.checking === true) ? 3000 : false;
     },
   });
 }

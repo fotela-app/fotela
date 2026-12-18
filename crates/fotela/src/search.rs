@@ -449,8 +449,10 @@ pub(crate) struct SearchDesk {
     queries: Mutex<VecDeque<KeptQuery>>,
     /// A pack was deleted: the worker removes the vectors no installed pack has.
     retidy: AtomicBool,
-    /// Another helper was paired: the worker checks search again with it.
+    /// Another helper was paired, or a pack installed: the worker checks search again with it.
     recheck: AtomicBool,
+    /// The worker is checking search, or about to: answers say so, and the page reads them again.
+    checking: AtomicBool,
     download: Mutex<Download>,
     /// Set by [`SearchDesk::changed`]; the worker takes it.
     woken: Mutex<bool>,
@@ -485,6 +487,7 @@ impl SearchDesk {
             queries: Mutex::new(VecDeque::new()),
             retidy: AtomicBool::new(false),
             recheck: AtomicBool::new(false),
+            checking: AtomicBool::new(false),
             download: Mutex::new(Download::default()),
             woken: Mutex::new(false),
             wake: Condvar::new(),
@@ -801,7 +804,7 @@ struct Worker {
 impl Worker {
     fn turn(&mut self, app: &Arc<App>) {
         let desk = &app.search;
-        if desk.recheck.swap(false, Ordering::SeqCst) {
+        if desk.recheck.load(Ordering::SeqCst) {
             self.tries = 0;
             self.check(app);
             return;
@@ -897,7 +900,18 @@ impl Worker {
     }
 
     /// Checks the chosen pack, and the one search answered with while a switch ran.
+    /// [`Worker::check_now`], said in the answers while it runs. The request to check again is
+    /// taken only once `checking` is set, so no answer between the two says neither; one made
+    /// while it runs is kept for the next turn.
     fn check(&mut self, app: &Arc<App>) {
+        let desk = &app.search;
+        desk.checking.store(true, Ordering::SeqCst);
+        desk.recheck.store(false, Ordering::SeqCst);
+        self.check_now(app);
+        desk.checking.store(false, Ordering::SeqCst);
+    }
+
+    fn check_now(&mut self, app: &Arc<App>) {
         let desk = &app.search;
         let was = match desk.engine() {
             Engine::Off(off) => Some(off),
@@ -1573,6 +1587,10 @@ fn standing(app: &App) -> serde_json::Value {
     if let Err(why) = desk.ready() {
         body["reason"] = why.into();
     }
+    // Being checked, or about to be: the answer changes without anyone asking for anything.
+    if matches!(desk.engine(), Engine::Checking) || desk.checking.load(Ordering::SeqCst) || desk.recheck.load(Ordering::SeqCst) {
+        body["checking"] = true.into();
+    }
     body
 }
 
@@ -1878,23 +1896,28 @@ fn start_download(
         if let Err(failure) = desk.packs_now(&helper) {
             eprintln!("search: {failure}");
         }
-        desk.download.lock().unwrap_or_else(|p| p.into_inner()).running = None;
-        match done {
+        // What comes after the download is in place before its progress goes, so that no answer
+        // between the two says neither (the page reads again only while something is under way).
+        let ended = match done {
             Ok(identity) => {
                 eprintln!("search: {id} was downloaded ({identity})");
                 then(&on);
                 // A pack installed: search is checked again, so one that was off for want of it
                 // answers without a restart.
                 desk.recheck.store(true, Ordering::SeqCst);
-                ticket.end(true, format!("{name} was downloaded"));
+                desk.download.lock().unwrap_or_else(|p| p.into_inner()).running = None;
+                (true, format!("{name} was downloaded"))
             }
             Err(failure) => {
                 eprintln!("search: the download of {id} failed: {failure}");
                 let why = download_said(&failure, cancel.is_cancelled());
-                desk.download.lock().unwrap_or_else(|p| p.into_inner()).failed = Some((id, why.clone()));
-                ticket.end(false, why);
+                let mut download = desk.download.lock().unwrap_or_else(|p| p.into_inner());
+                download.failed = Some((id, why.clone()));
+                download.running = None;
+                (false, why)
             }
-        }
+        };
+        ticket.end(ended.0, ended.1);
         desk.changed();
     });
     if let Err(e) = started {
@@ -2728,9 +2751,25 @@ while (my $line = <STDIN>) {
         let (status, model) = w.choose("eg2");
         assert_eq!(status, 202, "the chosen one, not installed, is downloaded: {model}");
         assert_eq!(model["download"]["model"], "eg2", "{model}");
+        // Every answer until search is ready says something is under way, so the page, which reads
+        // again only then, sees it become ready.
+        let began = Instant::now();
+        loop {
+            let model = w.model();
+            if model["ready"] == true {
+                break;
+            }
+            assert!(
+                model.get("download").is_some() || model["checking"] == true,
+                "nothing under way, so the page would stop asking: {model}"
+            );
+            assert!(began.elapsed() < Duration::from_secs(20), "never ready: {model}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
         w.serving("eg2-1");
         let model = w.model();
         assert_eq!(model["ready"], true, "{model}");
+        assert!(model.get("checking").is_none(), "{model}");
         assert!(model.get("switch").is_none(), "{model}");
         assert_eq!(w.downloads(), "eg2\n");
         assert_eq!(w.search("").0, 200);

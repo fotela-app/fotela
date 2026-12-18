@@ -153,6 +153,13 @@ describe("the search section", () => {
     expect(within(dialog).getByText(/Search can be used once it is installed and has looked at the photos/)).toBeTruthy();
   });
 
+  it("reads again while the model is being checked, and shows search ready once it is", async () => {
+    let asked = 0;
+    openAt(PATH, routes(() => (++asked < 2 ? model({ ready: false, reason: "The search model is not installed.", checking: true, serving: undefined }) : model())));
+    await screen.findByText(/The search model is not installed/);
+    expect(await screen.findByText("Search is ready.", undefined, { timeout: 6000 })).toBeTruthy();
+  }, 10000);
+
   it("offers no download to a computer with less memory than the model needs", async () => {
     openAt(PATH, routes(() => model({ packs: [{ ...eg2, installed: false }, other], model: "b", serving: "b", helper: { where: "this", memory: 2 * GB } })));
     const card = await waitFor(() => pack("EmbeddingGemma 2"));

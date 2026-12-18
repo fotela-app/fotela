@@ -603,6 +603,7 @@ const searchSwitch = object({ model: str, "identity?": str, why: str, "held?": s
 export const searchState = object({
   ready: bool,
   "reason?": str,
+  "checking?": bool,
   model: str,
   speed: str,
   progress: searchProgress,
@@ -631,6 +632,7 @@ export type SearchPack = Infer<typeof searchPack>;
 export const searchModel = object({
   ready: bool,
   "reason?": str,
+  "checking?": bool,
   model: str,
   speed: str,
   "identity?": str,

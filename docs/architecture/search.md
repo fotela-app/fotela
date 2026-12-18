@@ -251,8 +251,15 @@ cursor of the last score's exact bits and asset id.
   pack installed; Download and use asked first, was answered 202, reached GitHub through the
   system's store, and the card said the 404 and offered the button again; nothing was left in the
   models folder.
-- The real pack from its release: NOT TESTED until it is published (OpenSpec task 3.7b). Nor a
-  download through `serve` to a remote helper (the front's relay is tested on its own), Windows, or
+- The release `search-eg2-1` was published on 2026-12-17, as a pre-release, with the pack's five
+  files, its licence and notice. `fotela-search download` from it into an empty folder: 65 s for
+  1.8 GB, the helper at 20 MB resident, installed as `eg2-6fdcc303`. Then the real `serve` with no
+  pack, Download and use in Chrome: the progress shown, the card "In use" and "Search is ready"
+  without a reload, and a search answered. That run found the page no longer reading once the
+  download ended, before the check that follows: the answers now carry `checking` while the worker
+  checks search or is about to (`SearchDesk::checking`, set before the request to check is taken),
+  and the page reads again while it is there. Not tested: a download through `serve` to a remote
+  helper (the front's relay is tested on its own), Windows, or
   the built Docker image (a bare Debian container was).
 - `crates/fotela-core/tests/search.rs` and `fotela-media`'s unit tests: the real helper and pack
   with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
