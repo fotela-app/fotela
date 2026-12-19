@@ -196,7 +196,7 @@ function inspect(arg: { width: number }): Inspection {
     if (measured.has(element) && colour === "") return;
     measured.add(element);
     // A disabled control is exempt from the rule.
-    if (element.closest(":disabled") !== null) return;
+    if (element.closest(":disabled") !== null || element.closest("label")?.control?.matches(":disabled") === true) return;
     const back = backdrop(element);
     if (back === null) return;
     const front = parse(colour === "" ? getComputedStyle(element).color : colour);

@@ -147,7 +147,7 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
           // A model this server does not have is offered disabled, in this library's list (each library has one).
           const card = page.getByRole("listitem").filter({ has: find() });
           for (const model of done.models.filter((one) => !one.available)) {
-            const option = card.getByRole("option", { name: model.name === "edgeface" ? facesWords.modelEdgeface : model.name, exact: true });
+            const option = card.getByRole("radio", { name: model.name === "edgeface" ? facesWords.modelEdgeface : model.name, exact: true });
             if (!(await option.isDisabled())) throw new Error(`${model.name} is not available, but its choice is not disabled`);
           }
           await peopleLink().waitFor();

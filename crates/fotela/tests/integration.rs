@@ -52,6 +52,8 @@ mod proxy;
 mod reextract;
 mod remote;
 mod sample_photos;
+// Its stand-in is a script.
+#[cfg(unix)]
 mod search_cli;
 mod search_serve;
 mod serve;

@@ -2354,7 +2354,8 @@ pub(crate) mod tests {
         }
 
         /// As [`Library::new`], with search running: the helper is the stand-in `program`, whose
-        /// packs are taken without their check.
+        /// packs are taken without their check. A script, so not on Windows.
+        #[cfg(unix)]
         pub(crate) fn searching(accounts: Vec<Person>, program: &std::path::Path) -> Self {
             Library::built(accounts, false, None, Some(program.to_path_buf()))
         }

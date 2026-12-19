@@ -1326,6 +1326,8 @@ fn a_link_that_would_pass_its_bytes_refuses_the_file_and_keeps_nothing() {
     assert!(w.staged().is_empty());
 }
 
+// The free space is known on Unix only (`UploadArea::space`).
+#[cfg(unix)]
 #[test]
 fn with_little_space_left_a_guests_file_is_refused_before_any_byte_and_an_accounts_is_taken() {
     let w = world(false, "guest_floor_percent=101", json!({ "review": false }));
