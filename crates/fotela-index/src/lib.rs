@@ -688,6 +688,16 @@ pub fn library_blobs(conn: &Connection, lib: &LibraryId) -> Result<Vec<LibraryBl
     Ok(out)
 }
 
+/// The stub sidecars of assets merged into another: the merged asset's id and its stub's key.
+pub fn library_aliases(conn: &Connection, lib: &LibraryId) -> Result<Vec<(String, SidecarKey)>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT alias_id, sidecar_key FROM asset_alias WHERE library_id = ?1 ORDER BY alias_id")?;
+    let rows = stmt.query_map([lib.as_str()], |r| {
+        Ok((r.get(0)?, SidecarKey::from_raw(r.get::<_, String>(1)?)))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// The ids of every asset of the library that carries the tag whose folded
 /// form is `fold`, the ones in the trash included, sorted.
 pub fn assets_carrying_tag(conn: &Connection, lib: &LibraryId, fold: &str) -> Result<Vec<String>> {

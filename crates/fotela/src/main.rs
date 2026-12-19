@@ -29,6 +29,7 @@ mod origin;
 mod quiet;
 mod range;
 mod resources;
+mod restore;
 mod search;
 mod search_cli;
 mod serve;

@@ -1,0 +1,352 @@
+//! The backups' figures, a copy of a backup beside the running library, and
+//! putting back originals and sidecars that were lost. All need restic;
+//! without it they say `NOT TESTED` (and fail when `FOTELA_TEST_BACKUP=works`).
+
+use crate::common;
+use common::*;
+use fotela_core::backup::{self, Copying, Listed, Look, PutBack, Target};
+use fotela_core::watch::config::Named;
+use fotela_core::{Env, Error, Instance, Resolved, ScanOptions, StorageOptions, VerifyOptions, Writer, trash};
+use fotela_protocol::{InstanceId, Op};
+use fotela_store::backup::BackupTool;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+struct World {
+    sb: Sandbox,
+    tool_dir: Option<PathBuf>,
+    opens: std::cell::Cell<u128>,
+}
+
+impl World {
+    /// Four photos of fotela's own and one in an external library, with a backup folder.
+    fn new(external: bool) -> Option<World> {
+        let tool_dir = std::env::var_os("FOTELA_BACKUP_TOOL_DIR").map(PathBuf::from);
+        let Some(tool) = BackupTool::find(tool_dir.as_deref()) else {
+            eprintln!("no restic found: NOT TESTED");
+            assert!(
+                std::env::var("FOTELA_TEST_BACKUP").as_deref() != Ok("works"),
+                "FOTELA_TEST_BACKUP=works but no restic was found"
+            );
+            return None;
+        };
+        eprintln!("exercised {}", tool.describe());
+        let sb = Sandbox::with_external();
+        for n in 0..4 {
+            sb.write(&format!("{n}.jpg"), &photo(n));
+        }
+        sb.open().import("family", &sb.src()).unwrap();
+        fs::write(sb.external().join("theirs.jpg"), photo(50)).unwrap();
+        sb.open().scan("shared", ScanOptions::default()).unwrap();
+        let world = World {
+            sb,
+            tool_dir,
+            opens: std::cell::Cell::new(1000),
+        };
+        fs::create_dir(world.folder()).unwrap();
+        let inst = world.open();
+        let canonical = inst.backup_check_folder(&world.folder()).unwrap();
+        let id = InstanceId::parse(&inst.status().unwrap().instance_id).unwrap();
+        let doc = backup::prepare(world.tool_dir.as_deref(), &id, &canonical, None, external).unwrap();
+        inst.backup_record(&doc).unwrap();
+        Some(world)
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.sb.dir.path().join("backup")
+    }
+
+    fn env(&self) -> Env {
+        let n = self.opens.get();
+        self.opens.set(n + 1);
+        Env {
+            storage: StorageOptions {
+                backup_tool: self.tool_dir.clone(),
+                ..StorageOptions::default()
+            },
+            ..env(n)
+        }
+    }
+
+    fn open(&self) -> Instance {
+        Instance::open(&self.sb.data(), self.env()).unwrap()
+    }
+
+    fn push(&self) -> String {
+        let begun = self.open().backup_begin().unwrap();
+        begun.run(&|_, _| {}, &AtomicBool::new(false)).unwrap().backup_id
+    }
+
+    fn target(&self) -> Target {
+        self.open().backup_target().unwrap().unwrap()
+    }
+
+    fn backups(&self) -> Vec<Listed> {
+        self.target().backups().unwrap()
+    }
+
+    fn original(&self, n: usize) -> PathBuf {
+        let names: Vec<String> = self.sb.originals().into_iter().filter(|p| !p.starts_with('.')).collect();
+        self.sb.data().join("originals/family").join(&names[n])
+    }
+
+    fn sidecar(&self, n: usize) -> PathBuf {
+        self.sb.data().join("meta/family/assets").join(&self.sb.sidecars()[n])
+    }
+
+    fn look(&self, full: bool) -> Look {
+        let target = self.target();
+        let rows = self.open().put_back_rows().unwrap();
+        rows.look(&target, full, &|_, _| {}, &AtomicBool::new(false)).unwrap()
+    }
+
+    /// Put back through a writer, as `serve` does; the writer goes on afterwards.
+    fn put_back(&self, look: Look) -> PutBack {
+        let target = self.target();
+        let writer = Writer::start(self.open());
+        let report = look.put_back(&target, &writer, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert!(!writer.stopped());
+        writer.shutdown();
+        report
+    }
+
+    fn truth(&self) -> Vec<(String, Vec<u8>)> {
+        let data = self.sb.data();
+        ["originals", "meta"]
+            .iter()
+            .flat_map(|dir| list(&data.join(dir)).into_iter().map(move |rel| format!("{dir}/{rel}")))
+            .map(|rel| (rel.clone(), fs::read(data.join(&rel)).unwrap()))
+            .collect()
+    }
+
+    fn verified(&self) {
+        let report = self.open().verify(None, VerifyOptions { full: true }).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+}
+
+/// Other bytes of the same length.
+fn spoil(path: &Path) {
+    let mut bytes = fs::read(path).unwrap();
+    for b in bytes.iter_mut().rev().take(8) {
+        *b ^= 0xff;
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn a_backup_says_what_it_holds_and_what_it_added() {
+    let Some(w) = World::new(true) else { return };
+    w.push();
+    w.sb.write("late.jpg", &photo(99));
+    w.open().import("family", &w.sb.src()).unwrap();
+    w.push();
+    let found = w.backups();
+    assert_eq!(found.len(), 2);
+    let (new, old) = (found[0].figures.unwrap(), found[1].figures.unwrap());
+    assert!(new.files > old.files && new.bytes > old.bytes, "{new:?} {old:?}");
+    assert!(new.added < old.added, "only what is new is added: {new:?} {old:?}");
+    let shared = found[0].parts.iter().find(|p| p.part == "external:shared").unwrap();
+    assert_eq!(shared.bytes, Some(photo(50).len() as u64));
+    assert!(w.target().bytes().unwrap() > 0);
+}
+
+#[test]
+fn a_look_finds_what_is_missing_or_damaged_and_changes_nothing() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    fs::remove_file(w.original(0)).unwrap();
+    fs::write(w.original(0), b"short").unwrap();
+    spoil(&w.original(1));
+    fs::remove_file(w.original(2)).unwrap();
+    fs::remove_file(w.sidecar(3)).unwrap();
+    let before = w.truth();
+    let wrong = |look: &Look| look.lost().iter().map(|l| l.wrong).collect::<Vec<_>>();
+    // Bytes of the right length are found wrong only by reading them.
+    let quick = w.look(false);
+    assert_eq!(quick.lost().len(), 4, "{:?}", quick.lost());
+    let full = w.look(true);
+    assert_eq!(full.lost().len(), 5, "{:?}", full.lost());
+    assert_eq!(wrong(&full).iter().filter(|s| **s == "damaged").count(), 2);
+    assert_eq!(full.held(), 5);
+    assert_eq!(w.truth(), before);
+}
+
+#[test]
+fn what_was_lost_is_put_back_byte_for_byte_and_the_index_is_as_it_was() {
+    let Some(w) = World::new(false) else { return };
+    let asset = w.sb.asset_ids()[0].clone();
+    let tag = Op::TagAdd {
+        assets: vec![asset],
+        tag: "Holiday".into(),
+    };
+    w.open().submit("family", tag, None, "test").unwrap();
+    w.push();
+    let (before, dump) = (w.truth(), w.open().dump().unwrap());
+    let (a, b, c, d) = (w.original(0), w.original(1), w.original(2), w.sidecar(0));
+    fs::remove_file(a).unwrap();
+    spoil(&b);
+    fs::write(c, b"short").unwrap();
+    fs::remove_file(d).unwrap();
+    let report = w.put_back(w.look(true));
+    assert_eq!((report.done, report.left.len()), (4, 0), "{report:?}");
+    assert_eq!(w.truth(), before);
+    assert_eq!(w.open().dump().unwrap(), dump);
+    w.verified();
+    assert!(w.look(true).lost().is_empty());
+}
+
+#[test]
+fn damage_that_was_backed_up_is_passed_over_for_an_older_backup() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    let before = w.truth();
+    spoil(&w.original(0));
+    // The size is the same, so only the bytes that come out tell.
+    w.push();
+    let look = w.look(true);
+    assert_eq!(look.held(), 1);
+    let report = w.put_back(look);
+    assert_eq!((report.done, report.left.len()), (1, 0), "{report:?}");
+    assert_eq!(w.truth(), before);
+}
+
+#[test]
+fn a_file_in_no_backup_is_named_and_stays_lost() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    w.sb.write("late.jpg", &photo(99));
+    let before = w.sb.originals();
+    w.open().import("family", &w.sb.src()).unwrap();
+    let late = w.sb.originals().into_iter().find(|p| !before.contains(p)).unwrap();
+    fs::remove_file(w.sb.data().join("originals/family").join(&late)).unwrap();
+    let look = w.look(false);
+    assert_eq!((look.lost().len(), look.held()), (1, 0));
+    assert_eq!(look.lost()[0].backup, None);
+    let report = w.put_back(look);
+    assert_eq!(report.done, 0);
+    assert_eq!(report.left[0].why, "in no backup");
+}
+
+#[test]
+fn what_was_purged_after_the_look_does_not_come_back() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    let victim = w.sb.asset_ids()[0].clone();
+    for _ in 0..4 {
+        fs::remove_file(w.original(0)).unwrap();
+    }
+    let look = w.look(false);
+    assert_eq!(look.held(), 4);
+    let inst = w.open();
+    trash::trash(&inst, "family", std::slice::from_ref(&victim), "test").unwrap();
+    trash::empty(&inst, "family", 0, "test").unwrap().unwrap();
+    drop(inst);
+    let report = w.put_back(look);
+    assert_eq!((report.done, report.left.len()), (3, 0), "{report:?}");
+    assert_eq!(w.sb.asset_ids().len(), 3);
+    assert_eq!(w.sb.originals().iter().filter(|p| !p.starts_with('.')).count(), 3);
+    w.verified();
+}
+
+#[test]
+fn an_external_librarys_lost_file_is_not_looked_for_and_its_folder_stays_as_it_is() {
+    let Some(w) = World::new(true) else { return };
+    w.push();
+    fs::remove_file(w.sb.external().join("theirs.jpg")).unwrap();
+    fs::remove_file(w.original(0)).unwrap();
+    let before = folder_snapshot(&w.sb.external());
+    let look = w.look(true);
+    assert_eq!(look.lost().len(), 1, "{:?}", look.lost());
+    assert_eq!(w.put_back(look).done, 1);
+    assert_eq!(folder_snapshot(&w.sb.external()), before);
+}
+
+#[test]
+fn a_backup_folder_that_is_gone_ends_the_putting_back_and_not_the_writer() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    fs::remove_file(w.original(0)).unwrap();
+    let look = w.look(false);
+    fs::rename(w.folder(), w.sb.dir.path().join("away")).unwrap();
+    let (target, writer) = (w.target(), Writer::start(w.open()));
+    let ended = look.put_back(&target, &writer, &|_, _| {}, &AtomicBool::new(false));
+    assert!(ended.is_err());
+    assert!(!writer.stopped());
+    writer.shutdown();
+}
+
+#[test]
+fn a_copy_is_a_library_of_its_own_with_its_index_in_it() {
+    let Some(w) = World::new(true) else { return };
+    let at = w.push();
+    let (to, theirs) = (w.sb.dir.path().join("copy"), w.sb.dir.path().join("theirs"));
+    let last = std::sync::Mutex::new(backup::Progress::default());
+    let report = w
+        .target()
+        .copy(
+            &at,
+            &to,
+            Some(&theirs),
+            &Copying {
+                progress: &|p| *last.lock().unwrap() = p,
+                stop: &AtomicBool::new(false),
+            },
+        )
+        .unwrap();
+    assert!(report.verify.ok(), "{report:?}");
+    assert_eq!(report.not_checked, None);
+    let last = last.into_inner().unwrap();
+    assert!(last.files_total > 0 && last.files_done == last.files_total, "{last:?}");
+    assert!(to.join("db/index.db").exists());
+    assert_eq!(fs::read(theirs.join("shared/theirs.jpg")).unwrap(), photo(50));
+    assert_eq!(
+        list(&to.join("originals/family")).len(),
+        list(&w.sb.data().join("originals/family")).len()
+    );
+}
+
+#[test]
+fn a_copy_that_is_stopped_says_so_and_leaves_no_library_behind() {
+    let Some(w) = World::new(false) else { return };
+    let at = w.push();
+    let to = w.sb.dir.path().join("copy");
+    let how = Copying {
+        progress: &|_| {},
+        stop: &AtomicBool::new(true),
+    };
+    assert!(w.target().copy(&at, &to, None, &how).is_err());
+    assert!(Instance::open(&to, w.env()).is_err());
+}
+
+#[test]
+fn a_copy_goes_only_into_an_empty_folder_clear_of_what_fotela_reads_and_writes() {
+    let Some(w) = World::new(false) else { return };
+    let watched = w.sb.dir.path().join("phone");
+    fs::create_dir(&watched).unwrap();
+    let inst = w.open();
+    inst.watch_add(
+        &Named::look(&watched),
+        "family",
+        false,
+        &Resolved::external_roots(inst.libraries()),
+    )
+    .unwrap();
+    let rules = inst.copy_folder_rules().unwrap();
+    let refused = |dir: &Path| match rules.check_copy(dir) {
+        Err(Error::Rejected(why)) => why,
+        other => panic!("{}: {other:?}", dir.display()),
+    };
+    assert!(refused(Path::new("copy")).contains("absolute"));
+    assert!(refused(&w.sb.data().join("copy")).contains("data directory"));
+    assert!(refused(&w.folder().join("copy")).contains("backup folder"));
+    assert!(refused(&w.sb.external().join("copy")).contains("external library"));
+    assert!(refused(&watched.join("copy")).contains("watched folder"));
+    assert!(refused(&watched).contains("watched folder"));
+    refused(&w.sb.src());
+    refused(&w.sb.dir.path().join("no/such/copy"));
+    let free = w.sb.dir.path().join("copy");
+    rules.check_copy(&free).unwrap();
+    assert!(!free.exists(), "a check makes nothing");
+}

@@ -11,6 +11,7 @@ mod backup_cli;
 mod backup_external_cli;
 mod backup_keep;
 mod backup_restore;
+mod backup_restore_routes;
 mod backup_routes;
 mod backup_serve;
 mod batch;

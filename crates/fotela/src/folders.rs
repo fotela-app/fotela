@@ -37,6 +37,9 @@ pub(crate) struct Listing {
     /// The roots to start from: `/` on Unix, each drive on Windows.
     roots: Vec<String>,
     truncated: bool,
+    /// What is free on the folder's disk, when that is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    free: Option<u64>,
     /// Why the folder could not be listed, when it could not.
     problem: Option<String>,
 }
@@ -87,6 +90,7 @@ fn listing(start: Option<PathBuf>) -> Listing {
     };
     Listing {
         parent: path.parent().map(text),
+        free: crate::resources::disk(&path).map(|(_, free)| free),
         path: text(&path),
         folders,
         roots,

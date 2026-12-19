@@ -102,17 +102,23 @@ fn empty_folder(cli: &Cli, name: &str) -> PathBuf {
 }
 
 #[test]
-fn a_member_nobody_and_a_device_of_a_member_are_refused_on_all_three_routes() {
+fn a_member_nobody_and_a_device_of_a_member_are_refused_on_every_backup_route() {
     let cli = Cli::new();
     let (server, admin) = with_admin(&cli);
     let (cookie, token) = member(&server, &admin);
     let bearer = format!("Bearer {token}");
     let target = empty_folder(&cli, "target");
     let body = json!({ "dir": target, "external": false, "password": PASSWORD }).to_string();
+    let copy = json!({ "backup_id": "x", "dir": target, "password": PASSWORD }).to_string();
     for (method, path, body) in [
         ("GET", "/api/backup", String::new()),
         ("POST", "/api/backup/start", "{}".to_owned()),
         ("POST", "/api/backup/folder", body),
+        ("GET", "/api/backup/backups", String::new()),
+        ("GET", "/api/backup/look", String::new()),
+        ("POST", "/api/backup/look", json!({ "full": false }).to_string()),
+        ("POST", "/api/backup/put-back", json!({ "look_id": "x" }).to_string()),
+        ("POST", "/api/backup/copy", copy),
     ] {
         let by = |extra: &[(&str, &str)]| {
             if method == "GET" {

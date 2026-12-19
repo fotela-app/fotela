@@ -16,15 +16,15 @@
 //! The target is a folder this command makes (or an empty one it is given), so
 //! it is not yet a data directory and is handled here with plain file calls.
 
-use super::{overlaps, tool_error};
+use super::{Progress, overlaps, tool_error};
 use crate::{Error, Instance, Result, VerifyOptions, VerifyReport, failpoint, io_err};
 use fotela_protocol::{InstanceId, Slug};
-use fotela_store::backup::{BackupTool, Repo, ToolError, complete_restored};
+use fotela_store::backup::{BackupTool, Repo, Restoring, ToolError, complete_restored};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Where the cut is restored to first, inside the target.
 const RESTORING: &str = ".restoring";
@@ -78,7 +78,18 @@ pub struct RestoreReport {
     pub external: Vec<String>,
     /// Slugs of external libraries whose files are in the backup and were not asked for.
     pub external_not_restored: Vec<String>,
+    /// Why the copy was not opened and checked; `verify` then says nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_checked: Option<String>,
     pub verify: VerifyReport,
+}
+
+/// How a restore is followed and stopped, and what a server asks of one.
+pub struct Copying<'a> {
+    /// Told the bytes while files come out, then the originals while they are
+    /// checked (`files_done` of `files_total`, and no bytes).
+    pub progress: &'a (dyn Fn(Progress) + Sync),
+    pub stop: &'a AtomicBool,
 }
 
 #[derive(Deserialize)]
@@ -88,7 +99,7 @@ struct WatchDocShape {
 }
 
 /// The path as the file system will have it, also when its last parts do not exist yet.
-fn resolved(path: &Path) -> PathBuf {
+pub(super) fn resolved(path: &Path) -> PathBuf {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     let mut here = absolute.as_path();
@@ -108,7 +119,7 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 /// A folder that does not exist or is empty (nothing is ignored).
-fn must_be_empty(path: &Path, what: &str) -> Result<()> {
+pub(super) fn must_be_empty(path: &Path, what: &str) -> Result<()> {
     let shown = path.display();
     match fs::metadata(path) {
         Ok(meta) if meta.is_dir() => {
@@ -171,6 +182,19 @@ fn move_into(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
 /// Restore a backup into a new data directory, open it (which builds the
 /// index) and verify it. Every refusal comes before anything is created.
 pub fn restore(env: crate::Env, options: RestoreOptions) -> Result<RestoreReport> {
+    restore_with(
+        env,
+        options,
+        &Copying {
+            progress: &|_| {},
+            stop: &AtomicBool::new(false),
+        },
+    )
+}
+
+/// As [`restore`], followed and stopped. A copy that was stopped is not a
+/// data directory unless it was only being checked.
+pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>) -> Result<RestoreReport> {
     let RestoreOptions {
         from,
         target,
@@ -258,12 +282,45 @@ pub fn restore(env: crate::Env, options: RestoreOptions) -> Result<RestoreReport
 
     let tool = BackupTool::find(tool_dir.as_deref()).ok_or_else(super::no_restic)?;
     let repo = Repo::new(tool, &from, password.as_deref());
-    let stop = AtomicBool::new(false);
+    let stop = how.stop;
+    let bytes_of = |snapshot: &str| {
+        (chosen.parts.iter())
+            .find(|p| p.snapshot == snapshot)
+            .and_then(|p| p.bytes)
+            .unwrap_or(0)
+    };
+    let total: u64 = files.iter().map(|s| bytes_of(s)).sum::<u64>()
+        + external_parts
+            .iter()
+            .filter(|_| external_to.is_some())
+            .map(|(_, s)| bytes_of(s))
+            .sum::<u64>();
+    let before = std::cell::Cell::new(0u64);
+    let bring = |snapshot: &str, into: &Path| {
+        let base = before.get();
+        let done = repo.restore_with(
+            snapshot,
+            into,
+            &Restoring {
+                only: None,
+                progress: &|p| {
+                    (how.progress)(Progress {
+                        bytes_done: base + p.bytes_done,
+                        bytes_total: total.max(base + p.bytes_total),
+                        ..Progress::default()
+                    })
+                },
+                stop,
+            },
+        );
+        before.set(base + bytes_of(snapshot));
+        done
+    };
     let half = |e| half_way(&target, &shown, e);
 
     // Files first: nothing there looks like a data directory.
     if let Some(files) = &files {
-        repo.restore(files, &target, &stop).map_err(half)?;
+        bring(files, &target).map_err(half)?;
     }
     // The files of external libraries, each into a folder of its own; before the
     // folder can look like a data directory.
@@ -272,7 +329,7 @@ pub fn restore(env: crate::Env, options: RestoreOptions) -> Result<RestoreReport
     for (slug, snapshot) in &external_parts {
         match &external_to {
             Some(dir) => {
-                repo.restore(snapshot, &dir.join(slug.as_str()), &stop).map_err(half)?;
+                bring(snapshot, &dir.join(slug.as_str())).map_err(half)?;
                 external.push(slug.as_str().to_owned());
             }
             None => external_not_restored.push(slug.as_str().to_owned()),
@@ -283,7 +340,7 @@ pub fn restore(env: crate::Env, options: RestoreOptions) -> Result<RestoreReport
 
     let restoring = target.join(RESTORING);
     fs::create_dir_all(&restoring).map_err(io_err(&restoring))?;
-    repo.restore(&cut, &restoring, &stop).map_err(half)?;
+    repo.restore(&cut, &restoring, stop).map_err(half)?;
     let watch_doc = restoring.join(WATCH);
     let watch_aside = restoring.join(WATCH_ASIDE);
     let mut folders = Vec::new();
@@ -318,14 +375,23 @@ pub fn restore(env: crate::Env, options: RestoreOptions) -> Result<RestoreReport
     complete_restored(&target)?;
 
     // Opening builds the index; `FOTELA_CACHE` applies.
-    let inst = Instance::open(&target, env)?;
-    let verify = inst.verify(None, VerifyOptions { full })?;
+    let kind = fotela_store::fs_kind(&target).map_err(io_err(&target))?;
+    let (inst, not_checked) = if cache_root.is_none() && !kind.is_local() {
+        // Its index may not live there, so it cannot be opened from here.
+        let why = format!("{} is not on a local disk", target.display());
+        (None, Some(why))
+    } else {
+        (Some(Instance::open(&target, env)?), None)
+    };
+    let verify = match &inst {
+        Some(inst) => check(inst, full, how)?,
+        None => VerifyReport::default(),
+    };
     let watched = folders
         .into_iter()
         .map(|f| Watched {
-            library: inst
-                .libraries()
-                .iter()
+            library: (inst.iter())
+                .flat_map(|inst| inst.libraries())
                 .find(|l| l.library_id == f.library_id)
                 .map(|l| l.slug.as_str().to_owned()),
             dir: f.dir,
@@ -345,6 +411,30 @@ pub fn restore(env: crate::Env, options: RestoreOptions) -> Result<RestoreReport
         listening_set_aside,
         external,
         external_not_restored,
+        not_checked,
         verify,
     })
+}
+
+fn check(inst: &Instance, full: bool, how: &Copying<'_>) -> Result<VerifyReport> {
+    let mut run = inst.verify_begin(None, VerifyOptions { full })?;
+    while run.step(inst)? {}
+    loop {
+        if how.stop.load(Ordering::SeqCst) {
+            return Err(Error::Environment(
+                "stopped while the copy was being checked; the copy itself is whole".into(),
+            ));
+        }
+        let more = run.read();
+        let (files_done, files_total) = run.progress();
+        (how.progress)(Progress {
+            files_done,
+            files_total,
+            ..Progress::default()
+        });
+        if !more {
+            break;
+        }
+    }
+    run.finish(inst)
 }
