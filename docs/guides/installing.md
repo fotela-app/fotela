@@ -1,7 +1,7 @@
 ---
 title: Installing fotela
 status: current
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml, scripts/build-mac-app.sh]
 ---
 
@@ -184,10 +184,12 @@ and, for the decoders, what the release needs (the helpers built under `target/r
 [running fotela](running-fotela.md) says, or built by the script); it installs Tauri's command line
 (`cargo tauri`) with cargo when that is missing.
 
-- **Signing.** The app is signed ad hoc only, without a Developer ID, and not notarised. macOS
-  stops a copy downloaded from the internet the first time it is opened, and the person must
-  allow it under System Settings, Privacy & Security (Open Anyway). This was not tried: no copy
-  has been downloaded.
+- **Signing.** A release's app is signed with a Developer ID and notarised by Apple, which the
+  build script does when it is given the certificate and an API key
+  ([CI and releases](ci-and-releases.md#the-mac-app)). On 2026-12-18 Apple accepted a build of the
+  app and its disk image, and `spctl` accepted both on the Mac that built them; no copy has been
+  downloaded yet. Built without the certificate, the app is signed ad hoc, and macOS stops such a
+  copy when it comes from the internet.
 - **With `install.sh`.** Use one or the other on a Mac. Both serve on port 8470: while the launchd
   agent of `install.sh` runs, the app shows fotela's own sentence ("cannot serve on
   127.0.0.1:8470: Address already in use") in its menu, with **Try again**.

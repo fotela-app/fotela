@@ -1,7 +1,7 @@
 ---
 title: The Mac app
 status: current
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-18
 applies_to: [apps/mac/, scripts/build-mac-app.sh, scripts/mac-update-manifest.py]
 ---
 
@@ -261,8 +261,7 @@ listening flag, so it listens where its data directory says.
 
 ## Not done, not verified
 
-- **Not done:** a Developer ID signature and notarisation, so Gatekeeper stops a copy downloaded
-  from the internet; a macOS job in CI (the app is built and tested on a Mac by hand); an Intel
+- **Not done:** a macOS job in CI (the app is built and tested on a Mac by hand); an Intel
   build; the update key, so no published release can be installed by an update yet; an automatic
   check. When an
   administrator changes where `serve` listens on the page, `serve` binds the new address while it
@@ -285,6 +284,10 @@ listening flag, so it listens where its data directory says.
   and finds every helper included (HEIC, DNG, video, restic, faces with SFace, search with no model
   installed); opened with overrides on a fresh data directory, it served it and, sent SIGTERM, left
   no `fotela serve`.
+- **Notarised** on 2026-12-18: Apple accepted the app and the disk image at 0.1.0, both are stapled,
+  and `spctl` says "Notarized Developer ID" for both. The bundled programs, signed with the hardened
+  runtime (that time with a development certificate), passed `check-release.py`. Not tried: opening
+  a downloaded copy.
 - **Not verified:** the first window and the menu driven by a person (built and checked from the
   outside only, on 2026-12-11: opened with overrides on a data directory made by `fotela init`, it
   served it where the data directory said, the default browser connected, and
