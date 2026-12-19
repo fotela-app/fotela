@@ -65,7 +65,7 @@ Attach `Fotela_<version>_aarch64.dmg`, `Fotela.app.tar.gz` and `latest.json` to 
 publishing it. **Every release marked latest needs `latest.json`**: installed apps read it from the
 latest release, and without it every check for updates fails with a sentence.
 
-The update key is made once, by the maintainer, with
-`cargo tauri signer generate -w <path outside the repository>`. Its public half goes into `pubkey`
+The update key was made once, by the maintainer (2026-12-18), with
+`cargo tauri signer generate -w <path outside the repository>`. Its public half is `pubkey`
 in `apps/mac/tauri.conf.json`. Keep the private half, and a copy of it, out of the repository: what
 happens when it is lost is in [the Mac app](../architecture/mac-app.md#updating).

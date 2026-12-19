@@ -139,8 +139,8 @@ half is `plugins.updater.pubkey` in `tauri.conf.json`. The signature also names 
 (`requireSignedVersion`), so an old archive cannot be offered as a new one. This signature is not
 Apple's: it works without a Developer ID. An installed app trusts the key it was built with, so
 **losing the private key, or changing it, means no installed app can update itself** and each
-person must download the next version by hand. **`pubkey` is empty until the maintainer makes the
-key:** until then an app refuses every update.
+person must download the next version by hand. The key was made on 2026-12-18; a build from before
+has no `pubkey` and refuses every update.
 
 ## Where things are
 
@@ -262,9 +262,7 @@ listening flag, so it listens where its data directory says.
 ## Not done, not verified
 
 - **Not done:** a macOS job in CI (the app is built and tested on a Mac by hand); an Intel
-  build; the update key, so no published release can be installed by an update yet; an automatic
-  check. When an
-  administrator changes where `serve` listens on the page, `serve` binds the new address while it
+  build; an automatic check. When an administrator changes where `serve` listens on the page, `serve` binds the new address while it
   runs, and the app does not hear of it: **Open fotela** opens the old address until the app is
   opened again. The menu does not look again by itself while it waits for a folder either: **Try
   again** does.
