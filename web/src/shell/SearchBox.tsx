@@ -293,7 +293,7 @@ export function SearchBox({ slug, onShown }: { slug: string; onShown?: (shown: b
   }
 
   return (
-    <div ref={box} className={wide ? "relative" : "absolute inset-x-2 top-1/2 z-30 -translate-y-1/2"}>
+    <div ref={box} className={wide ? "w-46 min-[720px]:w-56 wide:relative wide:w-60" : "absolute inset-x-2 top-1/2 z-30 -translate-y-1/2"}>
       <search>
         <form onSubmit={submit} className="flex items-center gap-1">
           <div className="relative min-w-0 flex-1">
@@ -315,7 +315,7 @@ export function SearchBox({ slug, onShown }: { slug: string; onShown?: (shown: b
                 setOpen(event.target.value.trim() !== "");
               }}
               onFocus={() => setOpen(typed.trim() !== "")}
-              className={`${inputClass} pl-9 ${wide ? "w-60" : ""}`}
+              className={`${inputClass} pl-9`}
             />
           </div>
           {!wide ? (
@@ -329,9 +329,9 @@ export function SearchBox({ slug, onShown }: { slug: string; onShown?: (shown: b
         <div
           id={panelId}
           data-search-panel
-          // Wide, under the field and as wide as it needs; on a phone, as wide as the field across the row, never past the screen.
+          // Wide, under the field and as wide as it needs (below 1100 px under the whole toolbar, no wider than it); on a phone, as wide as the field across the row, never past the screen.
           className={`absolute top-full z-30 mt-2 flex max-h-[70vh] flex-col gap-2 overflow-y-auto rounded-lg border border-edge bg-surface p-3 shadow-lg ${
-            wide ? "right-0 w-[min(36rem,calc(100vw-1rem))]" : "inset-x-0"
+            wide ? "right-0 w-[min(36rem,calc(100vw-1rem))] max-wide:mt-0 max-wide:max-w-full" : "inset-x-0"
           }`}
         >
           <Filters slug={slug} filters={filters} onChange={setFilters} />

@@ -8,6 +8,7 @@ import { BackupLine } from "./BackupLine";
 import { Frame } from "./Frame";
 import { useAdministrator } from "./SettingsFrame";
 import { SideNav } from "./SideNav";
+import { uploadsFor } from "../upload/uploads";
 import { ErrorPage, LoadingPage, UnreachablePage } from "./states";
 
 /** Decides what is shown: nothing, the login form, the first-run wizard, or the frame with the screen of the address. */
@@ -20,6 +21,11 @@ export function Root() {
   const libraries = useLibraries({ enabled: unclaimed });
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const welcome = pathname === "/welcome";
+  // Files being sent wait while nobody is logged in, and are the same person's only.
+  const here = session.data === undefined ? undefined : (session.data.account?.account_id ?? (session.data.setup || session.data.no_login ? "" : null));
+  useEffect(() => {
+    if (here !== undefined) uploadsFor(here);
+  }, [here]);
   useEffect(() => {
     document.documentElement.lang = language;
     document.title = t("common.product");

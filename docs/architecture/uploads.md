@@ -1,7 +1,7 @@
 ---
 title: Uploads
 status: current
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-18
 applies_to: [crates/fotela/src/upload.rs, crates/fotela/src/interim.rs, crates/fotela-core/src/upload/]
 ---
 
@@ -115,7 +115,7 @@ A phone connecting to nginx over HTTPS is basically on HTTP/2, and no configurat
 - **Tried with a real iPhone** (2026-12-02, iOS 27.2.1, the iOS prototype in the apps repository, `PHBackgroundResourceUploadJobExtension`, through Tailscale serve and Caddy). Measured: Apple's upload service (`assetsd`) sends one `POST` per resource with `Content-Length`, `Content-Type: application/octet-stream`, `Upload-Complete: ?1` and `Upload-Draft-Interop-Version: 6`, so it gets the `104`; the `Authorization`, `Fotela-Name`, `Fotela-Group` and `Fotela-Parts` the app set arrive unchanged; the two halves of a Live Photo came in either order, 2 to 10 seconds apart, and were imported as one asset (four Live Photos). The app read `Fotela-Outcome` from the job's response headers (Apple gives them from iOS 26.4; on 26.1 to 26.3 an app cannot read the outcome at all). **`BackgroundUploadURLBase` need not be the real address**: with `https://example.com` in it, the uploads still went to the server on another host. Not seen: any `OPTIONS` preflight, so whether Apple reads a bare `Upload-Limit` is still not known; a cut and a resume (`HEAD`, `PATCH`); whether Apple falls back to a whole upload when the preflight answers `501`.
 - **Apple's background upload does not work behind nginx** (§30.8). A switch that turns off resumption could be added (the preflight answers `501` and no `104` is sent), for people who can only use nginx; the user decided on 2026-11-29: use only Caddy for now, and do not add it. It has to wait until the iOS trial measures whether Apple switches to an ordinary upload when the preflight answers `501`.
 - Accepted risks (each needs an account with write access): many uploads that are not complete can fill the disk up to the free space; sending slowly can hold the 8 places (there is no idle timeout).
-- `fotela push`, upload staging in encrypted mode, and the web page's upload screen: not in this change.
+- `fotela push` and upload staging in encrypted mode: not in this change. The web page uploads since 2026-12-18 ([the web page](web-page.md) §32.16): each file whole, with no `Upload-Complete`, so it gets no `104` and does not resume.
 - On Windows the free space is not checked (a write fails when the disk is full); on Windows and Linux this code runs only in CI, on every pull request.
 - The `507` for not enough free space has no test (the disk would have to be really filled); the one that hides the details in the answer when an import fails has no test.
 - The request body of "already there" is read and thrown away inside the handler, and does not take one of the 8 places (only the writer may use them, and each is limited by its `Content-Length`).

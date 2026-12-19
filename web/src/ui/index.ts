@@ -40,6 +40,7 @@ export {
   PersonIcon,
   PhoneIcon,
   EyeIcon,
+  UploadIcon,
   WrenchIcon,
   GlobeIcon,
   KeyIcon,

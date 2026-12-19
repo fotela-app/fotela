@@ -1,7 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { useId } from "react";
-import { useFacesOn, useLibraries, useLogOut, useSession, useShared } from "../api/queries";
+import { useFacesOn, useLibraries, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
+import { useAskToLogOut } from "../upload/useAskToLogOut";
 import { AlbumIcon, Button, FamilyIcon, HeartIcon, NoDateIcon, PeopleIcon, TagIcon, TrashIcon } from "../ui";
 import { LibraryList } from "./LibraryPicker";
 import { navActive, navInactive } from "./SideNav";
@@ -13,7 +14,7 @@ export function More() {
   const account = useSession().data?.account;
   const libraries = useLibraries().data ?? [];
   const current = useCurrentLibrary();
-  const logOut = useLogOut();
+  const logOut = useAskToLogOut();
   const sharedAnswer = useShared().data;
   const shared = (sharedAnswer?.albums.length ?? 0) + (sharedAnswer?.libraries.length ?? 0) > 0;
   // Said as the link's description, so that its name stays "Shared with me".
@@ -135,10 +136,11 @@ export function More() {
         <SettingsLinks level={3} />
       </section>
       {account ? (
-        <Button variant="bare" className="self-start text-danger" onClick={() => logOut.mutate()}>
+        <Button variant="bare" className="self-start text-danger" onClick={logOut.ask}>
           {t("shell.logOut")}
         </Button>
       ) : null}
+      {logOut.dialog}
       <NoticesLink />
     </main>
   );

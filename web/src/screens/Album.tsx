@@ -13,6 +13,7 @@ import { Grid } from "./collection/Grid";
 import { CollectionFacts, CollectionHeading, headingAction, headingTool } from "./collection/Heading";
 import { GUTTER } from "./timeline/layout";
 import { Toolbar } from "./timeline/Toolbar";
+import { usePlace } from "../upload/place";
 import { Menu, menuEntry } from "./viewer/Menu";
 
 type AlbumInfo = NonNullable<ReturnType<typeof useAlbums>["data"]>[number];
@@ -87,6 +88,7 @@ const noTop = () => {};
  */
 export function Album({ slug, albumId, writer }: { slug: string; albumId: string; writer: boolean }) {
   const albums = useAlbums(slug);
+  const place = usePlace();
   // The album as it was when its deletion was asked for: the list read again after it no longer has it, and its
   // photos and waiting files are not read again (the library would answer 404), until the list of albums is shown.
   const [leaving, setLeaving] = useState<AlbumInfo | null>(null);
@@ -197,7 +199,7 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
           scope={{ key: `album:${slug}:${albumId}`, slug, writer, all: { album: albumId }, album: { id: albumId, title: album.title } }}
           heading={heading}
           title={facts}
-          empty={t("collections.emptyAlbum")}
+          empty={t(place === null ? "collections.emptyAlbum" : "collections.emptyAlbumUpload")}
           link={link}
         />
       ) : (

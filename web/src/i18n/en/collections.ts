@@ -10,6 +10,7 @@ export const collections = {
   items: { one: "1 item", other: "{count} items" },
   emptyAlbums: "No albums yet.",
   emptyAlbumsHow: "Select photos and choose Add to album, or make a new one.",
+  emptyAlbumUpload: "This album is empty. Upload photos to it, or select some in Photos and choose Add to album.",
   emptyAlbum: "This album is empty. Select photos in Photos and choose Add to album.",
   backToAlbums: "Albums",
   backToShared: "Shared with me",
