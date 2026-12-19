@@ -1384,6 +1384,8 @@ fn a_guest_upload_being_received_holds_the_addresss_place_until_its_body_is_in()
     slow.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     slow.write_all(head.as_bytes()).unwrap();
     slow.write_all(&bytes[..half]).unwrap();
+    // Only once it is being received is the place its own: sent sooner, the second could take it.
+    until("the first upload to be received", || !w.staged().is_empty());
     let other = photo("the second");
     let mut told = None;
     until("the second upload to be told to wait", || {
