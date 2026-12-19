@@ -6,6 +6,7 @@ import { restore as restoreWords } from "../../src/i18n/en/restore.ts";
 import { jobs as jobWords } from "../../src/i18n/en/jobs.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
 import type { RecordingPage } from "../browser.ts";
+import type { Locator } from "playwright-core";
 import { NotTested, type Report } from "../report.ts";
 import {
   browse,
@@ -49,6 +50,15 @@ async function sendFolder(page: RecordingPage, folder: string, own: string): Pro
   await dialog.getByLabel(words.dir, { exact: true }).fill(folder);
   await dialog.getByLabel(words.yourPassword, { exact: true }).fill(own);
   await dialog.getByRole("button", { name: words.save, exact: true }).click();
+}
+
+/** Tab until the control has the focus, as someone without a mouse does. */
+async function tabTo(page: RecordingPage, what: string, control: Locator): Promise<void> {
+  for (let n = 0; n < 60; n++) {
+    if (await control.evaluate((element) => element === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  throw new Error(`Tab does not reach ${what}`);
 }
 
 /** The first original of the family library, by its path in the data directory. */
@@ -100,7 +110,7 @@ export async function backup(report: Report, ctx: Ctx): Promise<void> {
         },
       ],
       [
-        "An administrator puts back a missing photo, and copies a backup to a new folder",
+        "An administrator puts back a missing photo, and copies a backup to a new folder, with the keyboard alone",
         async () => {
           const folder = mkdtempSync(join(ctx.dir, "backup-"));
           const data = freshData(ctx);
@@ -120,26 +130,40 @@ export async function backup(report: Report, ctx: Ctx): Promise<void> {
             const original = anOriginal(data);
             const bytes = readFileSync(original);
             rmSync(original);
-            await open.click();
             const dialog = page.getByRole("dialog", { name: restoreWords.title, exact: true });
-            await dialog.getByRole("button", { name: restoreWords.look, exact: true }).click();
+            await tabTo(page, "Restore…", open);
+            await page.keyboard.press("Enter");
+            await dialog.waitFor();
+            if (!(await dialog.evaluate((element) => element.contains(document.activeElement)))) throw new Error("the focus is not in the dialog");
+            await page.keyboard.press("Escape");
+            await dialog.waitFor({ state: "detached" });
+            if (!(await open.evaluate((element) => element === document.activeElement))) throw new Error("the focus did not go back to the button");
+            await page.keyboard.press("Enter");
+            await tabTo(page, "the button that looks", dialog.getByRole("button", { name: restoreWords.look, exact: true }));
+            await page.keyboard.press("Enter");
             const put = page.getByRole("button", { name: restoreWords.putBack.one, exact: true });
             await put.waitFor({ timeout: 60_000 });
             if (existsSync(original)) throw new Error("looking put the file back already");
-            await put.click();
+            await tabTo(page, "the button that puts back", put);
+            await page.keyboard.press("Enter");
             await page.getByRole("heading", { name: restoreWords.backDone.one, exact: true }).waitFor({ timeout: 60_000 });
             if (!readFileSync(original).equals(bytes)) throw new Error("the file that was put back has other bytes");
-            await page.getByRole("button", { name: restoreWords.done, exact: true }).click();
+            await tabTo(page, "Done", page.getByRole("button", { name: restoreWords.done, exact: true }));
+            await page.keyboard.press("Enter");
 
             const copy = join(ctx.dir, `copy-of-${Date.now()}`);
-            await open.click();
-            await dialog.getByLabel(restoreWords.copy, { exact: true }).check();
-            await dialog.getByLabel(restoreWords.dir, { exact: true }).fill(copy);
-            await dialog.getByLabel(jobWords.yourPassword, { exact: true }).fill(PASSWORD);
-            await dialog.getByRole("button", { name: restoreWords.make, exact: true }).click();
+            await tabTo(page, "Restore…", open);
+            await page.keyboard.press("Enter");
+            await tabTo(page, "the two ways", dialog.getByLabel(restoreWords.back, { exact: true }));
+            await page.keyboard.press("ArrowDown");
+            await tabTo(page, "the folder", dialog.getByLabel(restoreWords.dir, { exact: true }));
+            await page.keyboard.type(copy);
+            await tabTo(page, "the password", dialog.getByLabel(jobWords.yourPassword, { exact: true }));
+            await page.keyboard.type(PASSWORD);
+            await page.keyboard.press("Enter");
             await page.getByRole("heading", { name: restoreWords.copyReady, exact: true }).waitFor({ timeout: 120_000 });
             if (!existsSync(join(copy, "instance.json"))) throw new Error("the copy is no data directory");
-            report.exercised("a missing photo was put back byte for byte, and a backup was copied to a new folder, both from the page");
+            report.exercised("a missing photo was put back byte for byte, and a backup was copied to a new folder, both from the page with the keyboard alone");
             page.expectClean(designed);
           } finally {
             await server.stop();
