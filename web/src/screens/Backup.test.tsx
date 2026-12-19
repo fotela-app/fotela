@@ -19,10 +19,10 @@ const folderSet: State = { ...base, dir: "/mnt/backup", password: true, external
 
 type Sent = { url: string; method: string; body: unknown };
 
-function open(opts: { state?: State; account?: unknown; folderStatus?: number; folderError?: string } = {}) {
+function open(opts: { state?: State; account?: unknown; folderStatus?: number; folderError?: string; list?: State; look?: State; jobs?: State } = {}) {
   const sent: Sent[] = [];
   const reads = { backup: 0 };
-  const world = { state: opts.state ?? base, readStatus: 200 };
+  const world = { state: opts.state ?? base, readStatus: 200, list: opts.list ?? { looking: false, backups: [] }, look: opts.look ?? {}, jobs: opts.jobs ?? { last: {} }, free: 900e9 };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -31,11 +31,16 @@ function open(opts: { state?: State; account?: unknown; folderStatus?: number; f
       if (method !== "GET") {
         sent.push({ url, method, body: JSON.parse(String(init?.body)) });
         if (url === "/api/backup/start") return json({}, 202);
+        if (url !== "/api/backup/folder" && !opts.folderStatus) return json({}, 202);
         if (opts.folderStatus) return json({ error: opts.folderError ?? "no" }, opts.folderStatus);
         return json({ ...world.state, dir: "/mnt/new", password: false, external: false });
       }
       if (url === "/api/v1/session") return json({ setup: false, no_login: false, account: opts.account ?? admin });
       if (url === "/api/v1/libraries") return json({ libraries: [lib("family"), lib("trips")] });
+      if (url === "/api/backup/backups") return json(world.list);
+      if (url === "/api/backup/look") return json(world.look);
+      if (url === "/api/admin/jobs") return json(world.jobs);
+      if (url.startsWith("/api/admin/folders?path=")) return json({ path: "/mnt", parent: "/", folders: [], roots: ["/"], truncated: false, free: world.free, problem: null });
       if (url === "/api/backup") {
         reads.backup += 1;
         return world.readStatus === 200 ? json(world.state) : json({ error: "no" }, world.readStatus);
@@ -62,8 +67,6 @@ afterEach(() => {
 /** The value of a settings row, found by its label; null when there is no such row. */
 const row = (label: string) =>
   within(screen.getByRole("region", { name: "How it is kept" })).queryByText(label, { selector: "span" })?.parentElement?.nextElementSibling?.textContent ?? null;
-/** A command, found by what it does. */
-const command = (label: string) => screen.queryByText(label, { selector: "dt" })?.nextElementSibling?.textContent ?? null;
 const buttons = () => within(screen.getByRole("main")).queryAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent);
 const time = "2026-12-01T10:00:00Z";
 const last = { backup_id: "B1", time, complete: true };
@@ -82,7 +85,7 @@ describe("the backup screen", () => {
     ["no folder is set and it cannot be set", { ...base, settable: false }, "Not backed up", []],
     ["no backup was made", folderSet, "No backup yet", ["Back up now", "Change the folder"]],
     ["the last backup is complete", { ...folderSet, last }, "Backed up", ["Back up now", "Change the folder"]],
-    ["the last backup is not complete", { ...folderSet, last: { ...last, complete: false } }, "Backup not complete", ["Back up now", "Change the folder"]],
+    ["the last backup is not complete", { ...folderSet, last: { ...last, complete: false } }, "Backup not complete", ["Put back…", "Back up now", "Change the folder"]],
     ["the last attempt failed", { ...folderSet, last, failed: { time, message: "gone" } }, "Last backup failed", ["Back up now", "Change the folder"]],
     ["an attempt failed and no folder is known", { ...base, failed: { time, message: "gone" } }, "Last backup failed", ["Choose a folder"]],
     [
@@ -94,7 +97,7 @@ describe("the backup screen", () => {
   ])("says the one state and offers the one thing to do when %s", async (_, state, title, offered) => {
     open({ state });
     expect(await screen.findByRole("heading", { level: 2, name: title })).toBeTruthy();
-    expect(within(screen.getByRole("main")).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([title, "How it is kept"]);
+    expect(within(screen.getByRole("main")).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(state["dir"] === undefined ? [title, "How it is kept"] : [title, "Backups", "How it is kept"]);
     expect(buttons()).toEqual(offered);
   });
 
@@ -130,7 +133,7 @@ describe("the backup screen", () => {
     expect(row("Folder")).toBe("Local folder or drive");
     expect(row("Password")).toBeNull();
     expect(row("External libraries")).toBeNull();
-    expect(screen.queryByText("Restore or clean up")).toBeNull();
+    expect(screen.queryByText("Delete old backups")).toBeNull();
   });
 
   it("shows the folder, its password and whether external libraries are included when a folder is set", async () => {
@@ -153,37 +156,19 @@ describe("the backup screen", () => {
     expect(row("External libraries")).toBeNull();
   });
 
-  it.each<[string, State, string, string]>([
-    [
-      "no password",
-      { ...folderSet, password: false },
-      'fotela backup restore --from "/mnt/backup" "<new folder>"',
-      'fotela backup prune --from "/mnt/backup" --apply',
-    ],
-    [
-      "a password",
-      folderSet,
-      'fotela backup restore --from "/mnt/backup" "<new folder>" --password-stdin',
-      'fotela backup prune --from "/mnt/backup" --apply --password-stdin',
-    ],
-    [
-      "external libraries included",
-      { ...folderSet, password: false, external: true, external_libraries: ["trips"] },
-      'fotela backup restore --from "/mnt/backup" "<new folder>" --external-to "<folder>"',
-      'fotela backup prune --from "/mnt/backup" --apply',
-    ],
-    ...['"', "$", "`", "!"].map((sign): [string, State, string, string] => [
+  it.each<[string, State, string]>([
+    ["no password", { ...folderSet, password: false }, 'fotela backup prune --from "/mnt/backup" --apply'],
+    ["a password", folderSet, 'fotela backup prune --from "/mnt/backup" --apply --password-stdin'],
+    ...['"', "$", "`", "!"].map((sign): [string, State, string] => [
       `${sign} in the path`,
       { ...folderSet, password: false, dir: `/mnt/a${sign}b` },
-      'fotela backup restore --from "<backup folder>" "<new folder>"',
       'fotela backup prune --from "<backup folder>" --apply',
     ]),
-  ])("gives the commands that restore and clean up, closed at first, with %s", async (_, state, restore, prune) => {
+  ])("gives the command that cleans up, closed at first, with %s", async (_, state, prune) => {
     open({ state });
-    const details = (await screen.findByText("Restore or clean up")).closest("details")!;
+    const details = (await screen.findByText("Delete old backups")).closest("details")!;
     expect(details.open).toBe(false);
-    expect(command("Restore to a new folder")).toBe(restore);
-    expect(command("Delete backups over 30 days old")).toBe(prune);
+    expect(details.querySelector("code")?.textContent).toBe(prune);
   });
 
   it("starts a backup and reads the state again at once", async () => {
@@ -411,5 +396,163 @@ describe("the backup folder dialog", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     expect((await within(dialog).findByRole("alert")).textContent).toBe("a backup is running");
     expect((within(dialog).getByLabelText("Your password") as HTMLInputElement).value).toBe("pw");
+  });
+});
+
+const oneBackup = (n: number, more: State = {}): State => ({
+  backup_id: `B${n}`,
+  time: `2026-12-0${n}T10:00:00Z`,
+  complete: true,
+  figures: { files: 10, bytes: 118.4e9, added: n * 1e6, seconds: 41 },
+  ...more,
+});
+const listed = (backups: State[], more: State = {}): State => ({ looking: false, backups, bytes: 121e9, disk: { total: 2e12, free: 1.2e12 }, ...more });
+const group = () => within(screen.getByRole("region", { name: "Backups" }));
+const ended = { started: time, finished: "2026-12-01T10:05:00Z", ok: true, summary: "said by the server" };
+
+describe("the list of backups", () => {
+  it("shows the room they take and what each one added, never its whole size", async () => {
+    open({ state: folderSet, list: listed([oneBackup(2), oneBackup(1, { complete: false })]) });
+    expect(await screen.findByText("2 MB added")).toBeTruthy();
+    expect(group().getByText(/121 GB used by all 2 backups · 1.2 TB free of 2 TB/)).toBeTruthy();
+    expect(group().getAllByText("Took 0:41")).toHaveLength(2);
+    expect(group().getAllByText("Not complete")).toHaveLength(1);
+    expect(screen.queryByText(/118/)).toBeNull();
+  });
+
+  it("shows the newest five until all are asked for", async () => {
+    open({ state: folderSet, list: listed([7, 6, 5, 4, 3, 2, 1].map((n) => oneBackup(n))) });
+    fireEvent.click(await screen.findByRole("button", { name: "Show all 7" }));
+    expect(group().getAllByText(/added$/)).toHaveLength(7);
+    expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
+  });
+
+  it("says that it is being read, that there is none, and why it cannot be read", async () => {
+    const { world, client } = open({ state: folderSet, list: { looking: true } });
+    expect(await screen.findByText("Reading the backups…")).toBeTruthy();
+    world.list = { looking: false, backups: [] };
+    await act(() => client.refetchQueries({ queryKey: ["backup", "list"] }));
+    expect(await screen.findByText("Backups are listed here once the first is made.")).toBeTruthy();
+    world.list = { looking: false, backups: [], problem: "the drive is gone" };
+    await act(() => client.refetchQueries({ queryKey: ["backup", "list"] }));
+    expect((await screen.findByText("the drive is gone")).getAttribute("lang")).toBe("en");
+  });
+});
+
+describe("restoring", () => {
+  const openDialog = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Restore…" }));
+    return screen.findByRole("dialog", { name: "Restore" });
+  };
+
+  it("looks for missing files first, and reads every file only when asked", async () => {
+    const { sent } = open({ state: folderSet, list: listed([oneBackup(1)]) });
+    const dialog = await openDialog();
+    expect((within(dialog).getByLabelText("Put back missing files") as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(dialog).getByLabelText("Read every file"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Look for missing files" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/backup/look", method: "POST", body: { full: true } }]));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("copies the newest complete backup unless another is chosen, with the second folder only when it is typed", async () => {
+    const external = { libraries: ["trips"], bytes: 18.2e9 };
+    const { sent } = open({ state: folderSet, list: listed([oneBackup(3, { complete: false }), oneBackup(2, { external }), oneBackup(1)]) });
+    const dialog = await openDialog();
+    fireEvent.click(within(dialog).getByLabelText("Copy to a new folder"));
+    expect((within(dialog).getByLabelText("Backup") as HTMLSelectElement).value).toBe("B2");
+    expect(within(dialog).getByText("This backup holds files of Name trips, 18.2 GB. Left empty, they are not restored.")).toBeTruthy();
+    fill(dialog, "New folder on the server", "/mnt/copy");
+    expect(await within(dialog).findByText("Needs 100.2 GB · 900 GB free")).toBeTruthy();
+    fill(dialog, "Your password", "pw");
+    fill(dialog, "Backup", "B1");
+    expect(within(dialog).queryByLabelText("Folder for external libraries (optional)")).toBeNull();
+    fill(dialog, "Backup", "B2");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make the copy" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/backup/copy", method: "POST", body: { backup_id: "B2", dir: "/mnt/copy", password: "pw" } }]));
+  });
+
+  it("sends nothing without a folder, a password or the room for it", async () => {
+    const { sent, world } = open({ state: folderSet, list: listed([oneBackup(1)]) });
+    world.free = 1e9;
+    const dialog = await openDialog();
+    fireEvent.click(within(dialog).getByLabelText("Copy to a new folder"));
+    const make = () => fireEvent.click(within(dialog).getByRole("button", { name: "Make the copy" }));
+    make();
+    expect(await within(dialog).findByText("Type the folder.")).toBeTruthy();
+    fill(dialog, "New folder on the server", "/mnt/copy");
+    make();
+    expect(await within(dialog).findByText("Type your own password.")).toBeTruthy();
+    await within(dialog).findByText(/ · 1 GB free$/);
+    make();
+    expect(await within(dialog).findByText("There is not enough room in that folder.")).toBeTruthy();
+    expect(sent).toEqual([]);
+  });
+
+  it("empties and focuses a wrong password, and keeps the folder", async () => {
+    open({ state: folderSet, list: listed([oneBackup(1)]), folderStatus: 403, folderError: "the password is wrong" });
+    const dialog = await openDialog();
+    fireEvent.click(within(dialog).getByLabelText("Copy to a new folder"));
+    fill(dialog, "New folder on the server", "/mnt/copy");
+    fill(dialog, "Your password", "no");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make the copy" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("the password is wrong");
+    const own = within(dialog).getByLabelText("Your password") as HTMLInputElement;
+    await waitFor(() => expect(own.value).toBe(""));
+    expect(document.activeElement).toBe(own);
+    expect((within(dialog).getByLabelText("New folder on the server") as HTMLInputElement).value).toBe("/mnt/copy");
+  });
+
+  it("offers only putting back where no password can be asked", async () => {
+    open({ state: { ...folderSet, settable: false }, list: listed([oneBackup(1)]) });
+    const dialog = await openDialog();
+    expect((within(dialog).getByLabelText("Copy to a new folder") as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("shows how far a job is, in bytes while it copies, and starts nothing else meanwhile", async () => {
+    const running = { kind: "copy", started: time, step: "copy", progress: { done: 41.2e9, total: 118.4e9 } };
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { running, last: {} } });
+    expect((await screen.findByRole("progressbar", { name: "Copying a backup" })).getAttribute("max")).toBe("118400000000");
+    expect(screen.getByText("41.2 GB of 118.4 GB")).toBeTruthy();
+    for (const name of ["Restore…", "Back up now"]) expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows what a look found, then puts back what is in a backup", async () => {
+    const files = [
+      { library: "family", file: "originals/family/a.mov", wrong: "missing" },
+      { library: "family", file: "originals/family/b.jpg", wrong: "damaged", backup: time },
+    ];
+    const look = { look_id: "L1", time, full: false, count: 13, damaged: 1, held: 12, files };
+    const { sent } = open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { last: { look: ended } }, look });
+    expect(await screen.findByRole("heading", { name: "13 files are missing or damaged" })).toBeTruthy();
+    expect(screen.getByText("12 in a backup · 1 not in any")).toBeTruthy();
+    expect(screen.getByText("Showing 2 of 13")).toBeTruthy();
+    expect(screen.getByText("not in any backup")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Put back 12 files" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/backup/put-back", method: "POST", body: { look_id: "L1" } }]));
+  });
+
+  it("puts the end of a job away when it was read", async () => {
+    const findings = { done: 12, left: [{ library: "family", file: "originals/family/a.mov", why: "in no backup" }], left_count: 1 };
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { last: { look: { ...ended, finished: time }, put_back: { ...ended, ok: false, findings } } } });
+    expect(await screen.findByRole("heading", { name: "12 files put back" })).toBeTruthy();
+    expect(screen.getByText("1 file is still missing or damaged")).toBeTruthy();
+    expect(screen.getByText("in no backup")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "12 files put back" })).toBeNull());
+  });
+
+  it("says where a copy is, what is off in it and how to open it", async () => {
+    const findings = { dir: "/mnt/copy", external_dir: null, time, complete: true, made: true, not_checked: null, errors: 0, watched: 1, listening_set_aside: true, external_not_restored: ["trips"] };
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { last: { copy: { ...ended, findings } } } });
+    expect(await screen.findByRole("heading", { name: "The copy is ready" })).toBeTruthy();
+    expect(screen.getByText("Every file was checked. Its watched folders and network address are switched off. Files not restored, from external libraries: Name trips.")).toBeTruthy();
+    expect(screen.getByText('fotela --data "/mnt/copy" serve')).toBeTruthy();
+  });
+
+  it("gives the server's words when a copy was not finished", async () => {
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { last: { copy: { ...ended, ok: false, findings: { dir: "/mnt/copy", time } } } } });
+    expect(await screen.findByRole("heading", { name: "The copy was not finished" })).toBeTruthy();
+    expect(screen.getByText("said by the server")).toBeTruthy();
   });
 });

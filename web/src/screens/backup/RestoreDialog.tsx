@@ -1,0 +1,194 @@
+// The two ways back from a backup: what is missing here is put back, or one backup is copied to a new folder.
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { useCopyBackup, useFreeRoom, useLibraries, useLook } from "../../api/queries";
+import type { OneBackup } from "../../api/shapes";
+import { formatBytes, formatInstant, t } from "../../i18n";
+import { ErrorText } from "../../shell/ErrorText";
+import { FolderInput } from "../../shell/FolderInput";
+import { Button, Dialog, Field, inputClass } from "../../ui";
+import { NeedsLogin, OwnPassword, wrongPassword } from "../console/parts";
+
+type Way = "back" | "copy";
+type Problem = { field: "dir" | "own"; text: string };
+
+/** The server asks for this much more than the files take (design D7). */
+const SPARE = 1.05;
+
+const nameOf = (one: OneBackup): string => {
+  const time = formatInstant(one.time);
+  const { figures } = one;
+  if (figures === undefined) return one.complete ? t("restore.choicePlain", { time }) : t("restore.choicePlainIncomplete", { time });
+  const size = formatBytes(figures.bytes);
+  return one.complete ? t("restore.choice", { time, size }) : t("restore.choiceIncomplete", { time, size });
+};
+
+/** A value that has rested for a moment: a path is not asked about at each key. */
+function useRested(value: string): string {
+  const [rested, setRested] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setRested(value), 400);
+    return () => window.clearTimeout(timer);
+  }, [value]);
+  return rested;
+}
+
+function Choice({ checked, onChoose, title, hint, disabled = false }: { checked: boolean; onChoose: () => void; title: string; hint: string; disabled?: boolean }) {
+  const id = useId();
+  return (
+    <label className="flex min-w-0 cursor-pointer gap-3 rounded-xl border border-line p-3 has-checked:border-accent has-checked:bg-tint has-disabled:cursor-default has-disabled:opacity-60">
+      <input
+        type="radio"
+        name="restore-way"
+        aria-labelledby={`${id}-title`}
+        aria-describedby={`${id}-hint`}
+        className="mt-0.5 size-5 flex-none"
+        checked={checked}
+        disabled={disabled}
+        onChange={onChoose}
+      />
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span id={`${id}-title`} className="font-semibold">
+          {title}
+        </span>
+        <span id={`${id}-hint`} className={`text-sm ${checked ? "text-tint-ink" : "text-muted"}`}>
+          {hint}
+        </span>
+      </span>
+    </label>
+  );
+}
+
+function Actions({ pending, label, onClose }: { pending: boolean; label: string; onClose: () => void }) {
+  return (
+    <div className="flex flex-wrap justify-end gap-3">
+      <Button onClick={onClose}>{t("common.cancel")}</Button>
+      <Button type="submit" variant="go" disabled={pending}>
+        {label}
+      </Button>
+    </div>
+  );
+}
+
+function LookForm({ onClose }: { onClose: () => void }) {
+  const look = useLook();
+  const [full, setFull] = useState(false);
+  const hint = useId();
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    look.mutate(full, { onSuccess: onClose });
+  };
+  return (
+    <form onSubmit={submit} noValidate className="flex flex-col gap-4">
+      <label className="flex min-h-11 items-start gap-3">
+        <input type="checkbox" aria-label={t("restore.full")} aria-describedby={hint} className="mt-0.5 size-5 flex-none" checked={full} onChange={(event) => setFull(event.target.checked)} />
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span>{t("restore.full")}</span>
+          <span id={hint} className="text-sm text-muted">
+            {t("restore.fullHint")}
+          </span>
+        </span>
+      </label>
+      <ErrorText error={look.error} />
+      <Actions pending={look.isPending} label={t("restore.look")} onClose={onClose} />
+    </form>
+  );
+}
+
+function CopyForm({ backups, onClose }: { backups: OneBackup[]; onClose: () => void }) {
+  const copy = useCopyBackup();
+  const libraries = useLibraries().data ?? [];
+  const [id, setId] = useState(() => (backups.find((one) => one.complete) ?? backups[0])?.backup_id ?? "");
+  const [dir, setDir] = useState("");
+  const [externalDir, setExternalDir] = useState("");
+  const [own, setOwn] = useState("");
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const ownField = useRef<HTMLInputElement>(null);
+  const free = useFreeRoom(useRested(dir.trim()));
+  const chosen = backups.find((one) => one.backup_id === id);
+  const external = chosen?.external;
+  const needed = chosen?.figures === undefined ? undefined : chosen.figures.bytes - (external?.bytes ?? 0);
+  const hint =
+    needed === undefined
+      ? undefined
+      : free === undefined
+        ? t("restore.needs", { size: formatBytes(needed) })
+        : t("restore.needsFree", { size: formatBytes(needed), free: formatBytes(free) });
+  const check = (): Problem | null => {
+    if (dir.trim() === "") return { field: "dir", text: t("restore.dirEmpty") };
+    if (needed !== undefined && free !== undefined && free < needed * SPARE) return { field: "dir", text: t("restore.noRoom") };
+    if (own === "") return { field: "own", text: t("jobs.yourPasswordEmpty") };
+    return null;
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const found = check();
+    setProblem(found);
+    if (found !== null) return;
+    const theirs = external === undefined ? "" : externalDir.trim();
+    copy.mutate(
+      { backup_id: id, dir: dir.trim(), password: own, ...(theirs === "" ? {} : { external_dir: theirs }) },
+      {
+        onSuccess: () => {
+          setOwn("");
+          onClose();
+        },
+        onError: (error) => {
+          if (!wrongPassword(error)) return;
+          setOwn("");
+          ownField.current?.focus();
+        },
+      },
+    );
+  };
+  const errorOf = (field: Problem["field"]) => (problem?.field === field ? problem.text : null);
+  return (
+    <form onSubmit={submit} noValidate className="flex flex-col gap-4">
+      <Field label={t("restore.backup")}>
+        {(props) => (
+          <select {...props} className={inputClass} value={id} onChange={(event) => setId(event.target.value)}>
+            {backups.map((one) => (
+              <option key={one.backup_id} value={one.backup_id}>
+                {nameOf(one)}
+              </option>
+            ))}
+          </select>
+        )}
+      </Field>
+      <Field label={t("restore.dir")} error={errorOf("dir")} {...(hint === undefined ? {} : { hint })}>
+        {(props) => <FolderInput {...props} value={dir} onChange={setDir} prompt={t("restore.dirPrompt")} />}
+      </Field>
+      {external !== undefined ? (
+        <Field
+          label={t("restore.externalDir")}
+          hint={t("restore.externalHint", {
+            libraries: external.libraries.map((slug) => libraries.find((one) => one.slug === slug)?.name ?? slug).join(", "),
+            size: formatBytes(external.bytes),
+          })}
+        >
+          {(props) => <FolderInput {...props} value={externalDir} onChange={setExternalDir} prompt={t("restore.externalPrompt")} />}
+        </Field>
+      ) : null}
+      <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={errorOf("own")} />
+      <ErrorText error={copy.error} />
+      <Actions pending={copy.isPending} label={t("restore.make")} onClose={onClose} />
+    </form>
+  );
+}
+
+/** `settable`: whether a password can be asked of whoever is here; a copy needs one. */
+export function RestoreDialog({ backups, settable, onClose }: { backups: OneBackup[]; settable: boolean; onClose: () => void }): ReactNode {
+  const [way, setWay] = useState<Way>("back");
+  return (
+    <Dialog title={t("restore.title")} onClose={onClose}>
+      <div className="mt-4 flex flex-col gap-4">
+        <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
+          <legend className="sr-only">{t("restore.what")}</legend>
+          <Choice checked={way === "back"} onChoose={() => setWay("back")} title={t("restore.back")} hint={t("restore.backHint")} />
+          <Choice checked={way === "copy"} onChoose={() => setWay("copy")} title={t("restore.copy")} hint={t("restore.copyHint")} disabled={!settable || backups.length === 0} />
+        </fieldset>
+        {settable ? null : <NeedsLogin />}
+        {way === "back" ? <LookForm onClose={onClose} /> : <CopyForm backups={backups} onClose={onClose} />}
+      </div>
+    </Dialog>
+  );
+}

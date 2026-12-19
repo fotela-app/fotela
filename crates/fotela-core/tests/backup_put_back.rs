@@ -344,6 +344,13 @@ fn a_copy_goes_only_into_an_empty_folder_clear_of_what_fotela_reads_and_writes()
     assert!(refused(&w.sb.external().join("copy")).contains("external library"));
     assert!(refused(&watched.join("copy")).contains("watched folder"));
     assert!(refused(&watched).contains("watched folder"));
+    #[cfg(unix)]
+    {
+        let link = w.sb.dir.path().join("link");
+        std::os::unix::fs::symlink(&watched, &link).unwrap();
+        assert!(refused(&link.join("copy")).contains("watched folder"));
+        assert_eq!(fs::read_dir(&watched).unwrap().count(), 0);
+    }
     refused(&w.sb.src());
     refused(&w.sb.dir.path().join("no/such/copy"));
     let free = w.sb.dir.path().join("copy");

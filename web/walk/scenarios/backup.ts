@@ -1,7 +1,9 @@
 // The backup screen, as an administrator reaches it through the settings: the folder is set and a backup made, and a wrong password is refused.
-import { existsSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { backup as words } from "../../src/i18n/en/backup.ts";
+import { restore as restoreWords } from "../../src/i18n/en/restore.ts";
+import { jobs as jobWords } from "../../src/i18n/en/jobs.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
 import type { RecordingPage } from "../browser.ts";
 import { NotTested, type Report } from "../report.ts";
@@ -49,6 +51,14 @@ async function sendFolder(page: RecordingPage, folder: string, own: string): Pro
   await dialog.getByRole("button", { name: words.save, exact: true }).click();
 }
 
+/** The first original of the family library, by its path in the data directory. */
+function anOriginal(data: string): string {
+  const root = join(data, "originals", "family");
+  const found = readdirSync(root, { recursive: true, encoding: "utf8" }).find((name) => name.endsWith(".jpg") && !name.startsWith("."));
+  if (found === undefined) throw new Error("the sample library has no original");
+  return join(root, found);
+}
+
 export async function backup(report: Report, ctx: Ctx): Promise<void> {
   if (!resticHere()) {
     if (process.env.FOTELA_TEST_BACKUP === "works") {
@@ -83,6 +93,53 @@ export async function backup(report: Report, ctx: Ctx): Promise<void> {
             );
             if (readdirSync(folder).length === 0) throw new Error("the backup folder is still empty after a complete backup");
             report.exercised("the backup folder was set through the page and a backup was shown as complete");
+            page.expectClean(designed);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "An administrator puts back a missing photo, and copies a backup to a new folder",
+        async () => {
+          const folder = mkdtempSync(join(ctx.dir, "backup-"));
+          const data = freshData(ctx);
+          const server = await serve(ctx, data);
+          try {
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            const page = await pageOf(browser, server.url, "the administrator, restoring");
+            await withSessionOf(page, server.url, anna);
+            await reachBackup(page, server.url);
+            await quiet(page);
+            await sendFolder(page, folder, PASSWORD);
+            await page.getByText(restoreWords.empty, { exact: true }).waitFor();
+            await page.getByRole("button", { name: words.backUpNow, exact: true }).click();
+            const open = page.getByRole("button", { name: restoreWords.open, exact: true });
+            await open.and(page.locator(":enabled")).waitFor({ timeout: 60_000 });
+
+            const original = anOriginal(data);
+            const bytes = readFileSync(original);
+            rmSync(original);
+            await open.click();
+            const dialog = page.getByRole("dialog", { name: restoreWords.title, exact: true });
+            await dialog.getByRole("button", { name: restoreWords.look, exact: true }).click();
+            const put = page.getByRole("button", { name: restoreWords.putBack.one, exact: true });
+            await put.waitFor({ timeout: 60_000 });
+            if (existsSync(original)) throw new Error("looking put the file back already");
+            await put.click();
+            await page.getByRole("heading", { name: restoreWords.backDone.one, exact: true }).waitFor({ timeout: 60_000 });
+            if (!readFileSync(original).equals(bytes)) throw new Error("the file that was put back has other bytes");
+            await page.getByRole("button", { name: restoreWords.done, exact: true }).click();
+
+            const copy = join(ctx.dir, `copy-of-${Date.now()}`);
+            await open.click();
+            await dialog.getByLabel(restoreWords.copy, { exact: true }).check();
+            await dialog.getByLabel(restoreWords.dir, { exact: true }).fill(copy);
+            await dialog.getByLabel(jobWords.yourPassword, { exact: true }).fill(PASSWORD);
+            await dialog.getByRole("button", { name: restoreWords.make, exact: true }).click();
+            await page.getByRole("heading", { name: restoreWords.copyReady, exact: true }).waitFor({ timeout: 120_000 });
+            if (!existsSync(join(copy, "instance.json"))) throw new Error("the copy is no data directory");
+            report.exercised("a missing photo was put back byte for byte, and a backup was copied to a new folder, both from the page");
             page.expectClean(designed);
           } finally {
             await server.stop();

@@ -454,13 +454,19 @@ pub(crate) async fn copy(
 }
 
 async fn start_copy(app: Arc<App>, job: Job, asked: Asked) -> Response {
-    let listed = {
+    let (listed, reading) = {
         let now = job.desk.now();
         let list = now.restore.list.as_ref();
-        list.and_then(|l| l.backups.iter().find(|b| b.backup_id == asked.backup_id).cloned())
+        (
+            list.and_then(|l| l.backups.iter().find(|b| b.backup_id == asked.backup_id).cloned()),
+            now.restore.reading,
+        )
     };
     let Some(listed) = listed else {
         job.withdraw();
+        if reading {
+            return conflict("the backup folder is still being read; try again in a moment");
+        }
         return bad_request("there is no such backup in the backup folder".into());
     };
     // The desk is held: no folder is added that this has not seen.
@@ -536,6 +542,11 @@ async fn start_copy(app: Arc<App>, job: Job, asked: Asked) -> Response {
     answer(StatusCode::ACCEPTED, json!({}))
 }
 
+/// As the page writes sizes, in steps of 1000.
+fn gigabytes(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
 /// Refused when a disk has less free than what goes there and 5% more. What
 /// is not known refuses nothing.
 fn room(listed: &Listed, dir: &Path, external_dir: Option<&Path>) -> fotela_core::Result<()> {
@@ -553,8 +564,10 @@ fn room(listed: &Listed, dir: &Path, external_dir: Option<&Path>) -> fotela_core
             && free < wanted
         {
             return Err(Error::Rejected(format!(
-                "there is not enough room for the copy in {}: it needs {wanted} bytes and {free} are free",
-                dir.display()
+                "there is not enough room for the copy in {}: it needs {} and {} are free",
+                dir.display(),
+                gigabytes(wanted),
+                gigabytes(free)
             )));
         }
     }

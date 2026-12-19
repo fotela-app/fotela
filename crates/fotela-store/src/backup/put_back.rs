@@ -36,6 +36,11 @@ impl Drop for Scratch {
 pub struct Candidate(String);
 
 impl Candidate {
+    /// Its place in the data directory, for a person to read.
+    pub fn shown(&self) -> &str {
+        &self.0
+    }
+
     /// The folder it is in, as restic names one.
     fn folder(&self) -> String {
         match self.0.rsplit_once('/') {

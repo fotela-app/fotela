@@ -15,7 +15,7 @@
 //! is there is replaced, and an external library is never looked at.
 
 use super::{Listed, Target, tool_error};
-use crate::{Error, Instance, Result, Writer};
+use crate::{Error, Instance, Result, Writer, failpoint};
 use fotela_index as index;
 use fotela_protocol::{ContentHash, LibraryId, Locator, SidecarFile, SidecarKey};
 use fotela_store::Staged;
@@ -61,20 +61,12 @@ struct Wanted {
     first: Option<usize>,
 }
 
-impl Wanted {
-    fn shown(&self) -> String {
-        match &self.what {
-            What::Original { locator, .. } => locator.to_string(),
-            What::Sidecar { key, .. } => key.to_string(),
-        }
-    }
-}
-
 /// A file a look found missing or damaged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Lost {
     /// The library's slug.
     pub library: String,
+    /// Its place in the data directory.
     pub file: String,
     /// `missing` or `damaged`.
     pub wrong: &'static str,
@@ -303,7 +295,7 @@ impl Look {
         (self.wanted.iter())
             .map(|w| Lost {
                 library: w.slug.clone(),
-                file: w.shown(),
+                file: w.at.shown().to_owned(),
                 wrong: w.wrong,
                 backup: w.first.map(|n| self.backups[n].time.clone()),
             })
@@ -329,7 +321,7 @@ impl Look {
         let mut report = PutBack::default();
         let left = |w: &Wanted, why: &str| Left {
             library: w.slug.clone(),
-            file: w.shown(),
+            file: w.at.shown().to_owned(),
             why: why.to_owned(),
         };
         let (held, none): (Vec<Wanted>, Vec<Wanted>) = self.wanted.into_iter().partition(|w| w.first.is_some());
@@ -368,6 +360,7 @@ impl Look {
                             Err(why) => report.left.push(left(&w, &why)),
                         }
                     }
+                    failpoint::hit("backup.put_back_batch");
                     progress(report.done + report.left.len() as u64 - none.len() as u64, total);
                 }
                 if open.is_empty() {

@@ -76,6 +76,17 @@ impl World {
         world
     }
 
+    /// Stop the server, if it still runs, and start it again, logged in: the cookie is by port.
+    fn again(self, env: &[(&str, &OsStr)]) -> World {
+        let World { cli, server, .. } = self;
+        drop(server);
+        let mut all = vec![("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))];
+        all.extend_from_slice(env);
+        let server = Server::start_plain_args(&cli, &[], &all).0;
+        let cookie = server.login("anna", PASSWORD);
+        World { cli, server, cookie }
+    }
+
     fn at(&self, name: &str) -> PathBuf {
         self.cli.dir.path().join(name)
     }
@@ -265,6 +276,111 @@ fn what_is_known_of_one_backup_folder_is_forgotten_when_another_is_set() {
     assert_eq!(w.settled()["backups"], json!([]));
     assert_eq!(w.get("/api/backup/look"), json!({}));
     assert_eq!(w.post("/api/backup/put-back", json!({ "look_id": id })).status, 409);
+}
+
+#[test]
+fn a_server_killed_between_two_batches_keeps_what_was_put_back_and_the_rest_follows() {
+    if !restic() {
+        return;
+    }
+    let mut w = World::new(false, &[]);
+    w.backup();
+    let original = w.original();
+    let sidecars = w.cli.data().join("meta/family/assets");
+    let sidecar = sidecars.join(list(&sidecars).into_iter().find(|n| n.ends_with(".json")).unwrap());
+    let (photo, words) = (std::fs::read(&original).unwrap(), std::fs::read(&sidecar).unwrap());
+    let dump = |cli: &Cli| cli.run(&["debug", "dump"]).ok().stdout;
+
+    w = w.again(&[("FOTELA_FAILPOINT", OsStr::new("backup.put_back_batch"))]);
+    std::fs::remove_file(&original).unwrap();
+    std::fs::remove_file(&sidecar).unwrap();
+    w.job("look", "/api/backup/look", json!({ "full": false }));
+    let found = w.get("/api/backup/look");
+    assert_eq!(found["held"], 2, "{found}");
+    let body = json!({ "look_id": found["look_id"] });
+    assert_eq!(w.post("/api/backup/put-back", body).status, 202);
+    assert_eq!(w.server.child.wait().unwrap().code(), Some(86));
+    assert_eq!(std::fs::read(&original).unwrap(), photo, "the originals go first");
+    assert!(!sidecar.exists());
+
+    w = w.again(&[]);
+    w.job("look", "/api/backup/look", json!({ "full": true }));
+    let found = w.get("/api/backup/look");
+    assert_eq!((&found["count"], &found["held"]), (&json!(1), &json!(1)), "{found}");
+    w.job("put_back", "/api/backup/put-back", json!({ "look_id": found["look_id"] }));
+    assert_eq!(std::fs::read(&sidecar).unwrap(), words);
+    let World { cli, server, .. } = w;
+    drop(server);
+    cli.run(&["verify", "--full"]).ok();
+    let live = dump(&cli);
+    cli.run(&["rebuild"]).ok();
+    assert_eq!(dump(&cli), live);
+}
+
+#[test]
+fn a_server_killed_during_a_copy_leaves_no_data_directory_there_and_its_own_as_it_was() {
+    if !restic() {
+        return;
+    }
+    let mut w = World::new(false, &[]);
+    let id = w.backup()["backups"][0]["backup_id"].clone();
+    w = w.again(&[("FOTELA_FAILPOINT", OsStr::new("backup.restored_files"))]);
+    let dir = w.at("copy");
+    w.settled();
+    assert_eq!(w.copy(&id, &dir, None, PASSWORD).status, 202);
+    assert_eq!(w.server.child.wait().unwrap().code(), Some(86));
+    assert!(dir.join("originals").is_dir() && !dir.join("instance.json").exists());
+    let opened = w.cli.run_with(&["status"], &[("FOTELA_DATA", dir.as_os_str())]);
+    assert_eq!(opened.code, 2, "{}{}", opened.stdout, opened.stderr);
+    w.cli.run(&["verify", "--full"]).ok();
+}
+
+/// restic as it is, but `snapshots` does not answer while a file is there: a
+/// share that hangs.
+#[cfg(unix)]
+#[test]
+fn a_backup_folder_that_does_not_answer_holds_up_neither_the_list_nor_a_change() {
+    use std::os::unix::fs::PermissionsExt;
+    if !restic() {
+        return;
+    }
+    let tool = tempfile::tempdir().unwrap();
+    let hang = tool.path().join("hang");
+    let real = PathBuf::from(std::env::var_os("FOTELA_BACKUP_TOOL_DIR").unwrap()).join("restic");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *\" snapshots \"*) while [ -e '{}' ]; do /bin/sleep 0.05; done;; esac\nexec '{}' \"$@\"\n",
+        hang.display(),
+        real.display()
+    );
+    let stand_in = tool.path().join("restic");
+    std::fs::write(&stand_in, script).unwrap();
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("FOTELA_BACKUP_TOOL_DIR", tool.path().as_os_str())];
+    let mut w = World::new(false, &env);
+    let before = w.backup()["backups"].clone();
+
+    // Nothing is known yet after a start, and the page is told so at once.
+    std::fs::write(&hang, b"").unwrap();
+    w = w.again(&env);
+    let begun = Instant::now();
+    assert_eq!(w.get("/api/backup/backups"), json!({ "looking": true }));
+    // A backup not read yet is not one that is not there.
+    let early = w.copy(&before[0]["backup_id"], &w.at("copy"), None, PASSWORD);
+    assert_eq!(early.status, 409, "{}", text(&early));
+    let asset = w.cli.assets()[0].0.clone();
+    let change = json!({
+        "op_id": "01JDXM00000000000000000001",
+        "op": "favorite.set",
+        "args": { "assets": [asset], "value": true },
+    });
+    let recorded = w.post("/api/v1/libraries/family/ops", change);
+    assert_eq!(recorded.status, 200, "{}", text(&recorded));
+    assert_eq!(w.get("/api/backup/backups")["looking"], true);
+    assert!(begun.elapsed() < Duration::from_secs(20), "{:?}", begun.elapsed());
+
+    // It answers again: the same figures as before the restart.
+    std::fs::remove_file(&hang).unwrap();
+    assert_eq!(w.settled()["backups"], before);
 }
 
 #[test]

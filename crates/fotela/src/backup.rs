@@ -395,9 +395,10 @@ pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refus
                     if report.complete { "complete" } else { "incomplete" },
                     report.problems.len()
                 );
-                ticket.end(report.complete, summary);
-                desk.made(report);
+                // Before the job ends: whoever sees it ended is told that the list is being read.
                 crate::restore::refresh(&desk, true);
+                ticket.end(report.complete, summary);
+                desk.made(report)
             }
             Ok((ticket, Err(e))) => {
                 ticket.end(false, e.to_string());
