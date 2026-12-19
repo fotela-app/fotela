@@ -498,12 +498,15 @@ export function useBackup({ enabled = true }: Options = {}) {
 }
 
 /** Under ["backup"], so whatever reads the backup's state again reads these again too. The server reads the folder beside the request, so the page asks until it has. */
+/** The server reads the folder again when it is asked for a list older than a minute, so one pruned elsewhere is gone within two. */
+const BACKUPS_AGAIN = 45_000;
+
 export function useBackups({ enabled = true }: Options = {}) {
   return useQuery({
     queryKey: ["backup", "list"],
     enabled,
     queryFn: () => getJson("/api/backup/backups", backups),
-    refetchInterval: (query) => (query.state.data?.looking === true ? 1000 : false),
+    refetchInterval: (query) => (query.state.data?.looking === true ? 1000 : BACKUPS_AGAIN),
   });
 }
 

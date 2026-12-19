@@ -195,6 +195,19 @@ describe("the backup screen", () => {
     expect(bar.hasAttribute("value")).toBe(false);
   });
 
+  it("shows no longer, after a while, a backup that was pruned elsewhere", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const one = (id: string, at: string) => ({ backup_id: id, time: at, complete: true });
+    const { world } = open({ state: { ...folderSet, last }, list: { looking: false, backups: [one("B1", time), one("B0", "2026-10-01T10:00:00Z")] } });
+    const group = await screen.findByRole("region", { name: "Backups" });
+    await waitFor(() => expect(within(group).getAllByRole("listitem")).toHaveLength(2));
+    world.list = { looking: false, backups: [one("B1", time)] };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(46_000);
+    });
+    await waitFor(() => expect(within(group).getAllByRole("listitem")).toHaveLength(1));
+  });
+
   it("reads the state every 2 seconds while it runs and not otherwise", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const running = { started: "2026-12-01T10:00:00Z", step: "files", files_done: 0, files_total: 0, bytes_done: 1, bytes_total: 2 };

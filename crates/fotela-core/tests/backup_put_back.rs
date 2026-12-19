@@ -176,12 +176,27 @@ fn a_look_finds_what_is_missing_or_damaged_and_changes_nothing() {
 #[test]
 fn what_was_lost_is_put_back_byte_for_byte_and_the_index_is_as_it_was() {
     let Some(w) = World::new(false) else { return };
-    let asset = w.sb.asset_ids()[0].clone();
-    let tag = Op::TagAdd {
-        assets: vec![asset],
-        tag: "Holiday".into(),
-    };
-    w.open().submit("family", tag, None, "test").unwrap();
+    // What was decided of the photo whose sidecar is lost below.
+    let sidecar: serde_json::Value = serde_json::from_slice(&fs::read(w.sidecar(0)).unwrap()).unwrap();
+    let asset = sidecar["asset_id"].as_str().unwrap().to_owned();
+    let (assets, album_id) = (vec![asset], "01JDXM0000000000000000000A".to_owned());
+    for op in [
+        Op::TagAdd {
+            assets: assets.clone(),
+            tag: "Holiday".into(),
+        },
+        Op::FavoriteSet {
+            assets: assets.clone(),
+            value: true,
+        },
+        Op::AlbumCreate {
+            album_id: album_id.clone(),
+            title: "Summer".into(),
+        },
+        Op::AlbumAdd { album_id, assets },
+    ] {
+        w.open().submit("family", op, None, "test").unwrap();
+    }
     w.push();
     let (before, dump) = (w.truth(), w.open().dump().unwrap());
     let (a, b, c, d) = (w.original(0), w.original(1), w.original(2), w.sidecar(0));
@@ -194,6 +209,10 @@ fn what_was_lost_is_put_back_byte_for_byte_and_the_index_is_as_it_was() {
     assert_eq!(w.truth(), before);
     assert_eq!(w.open().dump().unwrap(), dump);
     w.verified();
+    let mut rebuilt = w.open();
+    rebuilt.rebuild_index().unwrap();
+    assert_eq!(rebuilt.dump().unwrap(), dump, "the live index is the rebuilt one");
+    drop(rebuilt);
     assert!(w.look(true).lost().is_empty());
 }
 
