@@ -78,10 +78,20 @@ pub(crate) fn disk(path: &Path) -> Option<(u64, u64)> {
     ))
 }
 
+/// A path as a mount point is written: a canonical one is `\\?\D:\photos`, or
+/// `\\?\UNC\server\share` for `\\server\share`.
+#[cfg(windows)]
+fn without_prefix(path: &str) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_owned(),
+    }
+}
+
 /// The size of the disk whose mount point holds `path` (the longest that does), and what is available on it.
 #[cfg(windows)]
 pub(crate) fn disk(path: &Path) -> Option<(u64, u64)> {
-    let path = std::path::absolute(path).ok()?.to_string_lossy().to_lowercase();
+    let path = without_prefix(&std::path::absolute(path).ok()?.to_string_lossy()).to_lowercase();
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks
         .list()
@@ -109,7 +119,10 @@ pub(crate) fn same_disk(a: &Path, b: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let drive = |path: &Path| path.components().next().map(|c| c.as_os_str().to_ascii_lowercase());
+        let drive = |path: &Path| {
+            let path = PathBuf::from(without_prefix(&path.to_string_lossy()).to_lowercase());
+            path.components().next().map(|c| c.as_os_str().to_owned())
+        };
         drive(&a) == drive(&b)
     }
 }
@@ -267,6 +280,24 @@ pub(crate) async fn server(State(app): State<Arc<App>>) -> Result<Response, Fail
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_canonical_path_is_on_the_disk_its_plain_one_is_on() {
+        for (path, plain) in [
+            (r"\\?\D:\photos", r"D:\photos"),
+            (r"\\?\UNC\nas\photos\a", r"\\nas\photos\a"),
+            (r"D:\photos", r"D:\photos"),
+            (r"\\nas\photos", r"\\nas\photos"),
+        ] {
+            assert_eq!(without_prefix(path), plain);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().canonicalize().unwrap();
+        assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(disk(&canonical).unwrap().0, disk(dir.path()).unwrap().0);
+        assert!(same_disk(&canonical, dir.path()));
+    }
 
     #[test]
     fn the_process_share_of_the_machine_is_known_from_the_second_sample_and_shows_a_busy_core() {
