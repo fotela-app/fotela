@@ -88,11 +88,11 @@ const noTop = () => {};
 export function Album({ slug, albumId, writer }: { slug: string; albumId: string; writer: boolean }) {
   const albums = useAlbums(slug);
   // The album as it was when its deletion was asked for: the list read again after it no longer has it, and its
-  // photos are not read again (the library would answer 404), until the list of albums is shown.
+  // photos and waiting files are not read again (the library would answer 404), until the list of albums is shown.
   const [leaving, setLeaving] = useState<AlbumInfo | null>(null);
   // The grid reads the same collection: the library answers 404 for an album it does not have.
   const photos = useCollection(slug, { album: albumId }, { enabled: leaving === null });
-  const waiting = useWaiting(albumId, { enabled: writer });
+  const waiting = useWaiting(albumId, { enabled: writer && leaving === null });
   const [dialog, setDialog] = useState<"rename" | "delete" | "share" | null>(null);
   const link = useCallback((id: string) => ({ to: "/albums/$slug/$albumId/$assetId", params: { slug, albumId, assetId: id } }), [slug, albumId]);
   if (albums.data === undefined) {
@@ -185,7 +185,7 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
           album.changed !== undefined && t("collections.changedBy", { by: album.changed.by, when: formatInstant(album.changed.at) }),
         ]}
       />
-      {writer ? <Waiting slug={slug} albumId={albumId} /> : null}
+      {writer ? <Waiting slug={slug} albumId={albumId} read={leaving === null} /> : null}
     </div>
   );
   return (
