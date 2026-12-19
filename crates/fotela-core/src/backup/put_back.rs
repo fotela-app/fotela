@@ -26,7 +26,6 @@ use crate::instance::RETURNING;
 use crate::repair::{Orphan, examine};
 use crate::{Error, Instance, Result, Writer, failpoint};
 use fotela_index as index;
-use fotela_media::Sniff;
 use fotela_protocol::sidecar::{SIDECAR_VERSION, role};
 use fotela_protocol::{
     AssetId, BlobEntry, ContentHash, EXTRACTOR_VERSION, LibraryDoc, LibraryId, Locator, Sidecar, SidecarFile, SidecarKey, Source,
@@ -43,8 +42,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const BATCH_FILES: usize = 64;
 const BATCH_BYTES: u64 = 256 << 20;
 
-/// Sidecars read during a look, at a time; restic is given each by name.
+/// Sidecars put back in one writer job.
+const BATCH_SIDECARS: usize = 64;
+
+/// Sidecars read at a time; restic is given each by name.
 const READ_FILES: usize = 200;
+
+/// Above this many sidecars restic is given the libraries' whole folders of them, once.
+const READ_WHOLE: usize = 1000;
 
 const IN_NO_BACKUP: &str = "in no backup";
 
@@ -286,16 +291,28 @@ impl Instance {
             let primary = (blobs.iter())
                 .find(|b| b.role == role::PRIMARY)
                 .ok_or_else(|| rejected("its photo is not known"))?;
-            let mut reader = self.blobs().open(lib, &primary.locator)?;
-            let Ok(Sniff::Supported(kind)) = fotela_media::sniff(&mut reader) else {
-                return Err(rejected("its photo cannot be read"));
+            let Some(mut exif) = index::sidecar_facts(conn, asset_id)? else {
+                return Ok(false);
+            };
+            // The facts stay as they were, also where this version reads the photo otherwise: such
+            // a sidecar says the first extractor wrote it, and `reextract` then decides.
+            let read_now = examine(self.blobs(), lib, primary.locator.clone())?.media;
+            if let (Some(gps), Some((_, now))) = (&mut exif.gps, &read_now)
+                && let Some(now) = now.gps
+                && (now.lat, now.lon) == (gps.lat, gps.lon)
+            {
+                gps.alt = now.alt;
+            }
+            let extractor = match read_now {
+                Some((_, now)) if now == exif => EXTRACTOR_VERSION,
+                _ => 1,
             };
             SidecarFile::Asset(Box::new(Sidecar {
                 v: SIDECAR_VERSION,
                 asset_id: id,
                 imported_at: Timestamp::parse(&row.imported_at).ok_or_else(|| rejected("its import time cannot be read"))?,
-                extractor: EXTRACTOR_VERSION,
-                exif: fotela_media::extract(&mut reader, &kind),
+                extractor,
+                exif,
                 blobs,
                 sources: vec![Source {
                     kind: "adopt".into(),
@@ -312,88 +329,72 @@ impl Instance {
         Ok(true)
     }
 
-    /// Sidecars the index does not know, put back all together, and the index
-    /// built again: only the journal says what was decided about them.
-    fn put_forgotten(&self, files: &[Forgotten]) -> Result<Vec<Outcome>> {
-        let conn = self.index().conn();
-        let mut coming: HashSet<&str> = HashSet::new();
-        let due = |f: &Forgotten| -> Result<bool> {
-            if self.meta().get_sidecar(&f.library, &f.key)?.is_some() {
+    /// Some of the sidecars the index does not know, assets before stubs.
+    /// Their rows are not written: [`Instance::refresh_returned`] follows the
+    /// last of them, as only the journal says what was decided about them.
+    /// `coming`: the assets put back so far.
+    fn put_forgotten(&self, files: &[Forgotten], coming: &mut HashSet<AssetId>) -> Result<Vec<Outcome>> {
+        let mut out = Vec::new();
+        let mut marked: HashSet<&LibraryId> = HashSet::new();
+        for f in files {
+            let mut due = self.forgotten_is_due(f, coming).map_err(|e| e.to_string());
+            if due == Ok(true) {
+                if marked.insert(&f.library) {
+                    self.mark_returning(&f.library)?;
+                }
+                match self.meta().put_sidecar(&f.library, &f.key, &f.bytes) {
+                    Ok(()) => {
+                        coming.insert(f.file.asset_id().clone());
+                    }
+                    Err(e) => due = Err(e.to_string()),
+                }
+            }
+            out.push(due);
+        }
+        Ok(out)
+    }
+
+    fn forgotten_is_due(&self, f: &Forgotten, coming: &HashSet<AssetId>) -> Result<bool> {
+        let (lib, conn) = (&f.library, self.index().conn());
+        if self.meta().get_sidecar(lib, &f.key)?.is_some() {
+            return Ok(false);
+        }
+        let sidecar = match &f.file {
+            SidecarFile::Stub(stub) => {
+                let into = &stub.merged_into;
+                return Ok(coming.contains(into) || index::asset_files(conn, lib, into.as_str())?.is_some());
+            }
+            SidecarFile::Asset(sidecar) => sidecar,
+        };
+        for blob in &sidecar.blobs {
+            if index::is_purged(conn, lib, &blob.content_hash)? || index::find_blob(conn, lib, &blob.content_hash)?.is_some() {
                 return Ok(false);
             }
-            match &f.file {
-                SidecarFile::Asset(sidecar) => {
-                    for blob in &sidecar.blobs {
-                        if index::is_purged(conn, &f.library, &blob.content_hash)?
-                            || index::find_blob(conn, &f.library, &blob.content_hash)?.is_some()
-                        {
-                            return Ok(false);
-                        }
-                        if self
-                            .blobs()
-                            .stat(&f.library, &blob.locator)?
-                            .is_none_or(|s| s.len != blob.size)
-                        {
-                            return Err(rejected("its photo is missing or damaged"));
-                        }
-                    }
-                    Ok(true)
-                }
-                SidecarFile::Stub(_) => Ok(true),
-            }
-        };
-        let mut out: Vec<Outcome> = Vec::new();
-        for f in files {
-            let mut come = due(f).map_err(|e| e.to_string());
-            if let (Ok(true), SidecarFile::Stub(stub)) = (&come, &f.file) {
-                let into = stub.merged_into.as_str();
-                come = Ok(coming.contains(into) || index::asset_files(conn, &f.library, into)?.is_some());
-            }
-            if come == Ok(true) {
-                coming.insert(f.file.asset_id().as_str());
-            }
-            out.push(come);
-        }
-        if !out.contains(&Ok(true)) {
-            return Ok(out);
-        }
-        let scopes: BTreeSet<&LibraryId> = files.iter().map(|f| &f.library).collect();
-        let scopes: Vec<DocScope> = scopes.into_iter().map(|id| DocScope::Library(id.clone())).collect();
-        for scope in &scopes {
-            self.meta()
-                .put_doc(scope, RETURNING, self.env.clock.now().to_string().as_bytes())?;
-        }
-        for (f, out) in files.iter().zip(&mut out).filter(|(_, out)| **out == Ok(true)) {
-            if let Err(e) = self.meta().put_sidecar(&f.library, &f.key, &f.bytes) {
-                *out = Err(e.to_string());
+            if self.blobs().stat(lib, &blob.locator)?.is_none_or(|s| s.len != blob.size) {
+                return Err(rejected("its photo is missing or damaged"));
             }
         }
-        failpoint::hit("backup.sidecars_returned");
-        self.refresh_returned().map_err(|e| {
-            rejected(format!(
-                "the files are put back, but the index could not be built again ({e}); it is when the server starts next"
-            ))
-        })?;
-        Ok(out)
+        Ok(true)
+    }
+
+    fn mark_returning(&self, lib: &LibraryId) -> Result<()> {
+        let now = self.env.clock.now().to_string();
+        Ok(self
+            .meta()
+            .put_doc(&DocScope::Library(lib.clone()), RETURNING, now.as_bytes())?)
     }
 
     fn refresh_returned(&self) -> Result<()> {
         self.refresh_index()?;
+        self.unmark_returning()
+    }
+
+    fn unmark_returning(&self) -> Result<()> {
         for lib in self.libraries() {
             self.meta()
                 .delete_doc(&DocScope::Library(lib.library_id.clone()), RETURNING)?;
         }
         Ok(())
-    }
-
-    /// As `repair --adopt-orphans`; a start after a kill in between builds the index again.
-    fn adopt_loose(&self, lib: &LibraryId, orphan: Orphan) -> Result<std::result::Result<AssetId, String>> {
-        let scope = DocScope::Library(lib.clone());
-        self.meta()
-            .put_doc(&scope, RETURNING, self.env.clock.now().to_string().as_bytes())?;
-        let adopted = self.adopt(lib, orphan)?;
-        self.meta().delete_doc(&scope, RETURNING)?;
-        Ok(adopted)
     }
 }
 
@@ -427,6 +428,11 @@ pub fn look(
     for (id, _) in &ids {
         let listed = source.blobs().list(id)?.collect::<std::result::Result<_, _>>()?;
         there.insert(id.clone(), listed);
+    }
+    // After the list: an upload settled since then is in the rows.
+    let mut uploading: HashMap<LibraryId, HashSet<ContentHash>> = HashMap::new();
+    for (id, _) in &ids {
+        uploading.insert(id.clone(), source.uploading(id)?);
     }
     let libraries = on_writer(writer, |inst| {
         // Sidecars came back and the index could not be built again then.
@@ -501,9 +507,20 @@ pub fn look(
         let Some(snapshot) = files_of(backup) else { continue };
         let listed = source.sidecars_in(&repo, snapshot, &ids, stop).map_err(trouble)?;
         let new = seeker.unknown(listed, only_loose)?;
-        for part in new.chunks(READ_FILES) {
-            let names: Vec<&Candidate> = part.iter().map(|(_, _, at)| at).collect();
+        let whole = new.len() > READ_WHOLE;
+        if whole {
+            let folders: Vec<Candidate> = ids.iter().map(|(_, slug)| source.all_sidecars(slug)).collect();
+            let names: Vec<&Candidate> = folders.iter().collect();
             bring(&source, &repo, snapshot, &names, &room, stop).map_err(trouble)?;
+        }
+        for part in new.chunks(READ_FILES) {
+            if stop.load(Ordering::SeqCst) {
+                return Err(stopped());
+            }
+            if !whole {
+                let names: Vec<&Candidate> = part.iter().map(|(_, _, at)| at).collect();
+                bring(&source, &repo, snapshot, &names, &room, stop).map_err(trouble)?;
+            }
             for (id, key, at) in part {
                 seeker.read(id, key, at, source.read(at, &room)?, n);
             }
@@ -595,7 +612,12 @@ pub fn look(
                 continue;
             };
             let hash = orphan.hash.as_str();
-            if orphan.media.is_none() || known.contains(hash) || lib.purged.contains(hash) || !seen.insert(hash.to_owned()) {
+            if orphan.media.is_none()
+                || uploading[&lib.id].contains(&orphan.hash)
+                || known.contains(hash)
+                || lib.purged.contains(hash)
+                || !seen.insert(hash.to_owned())
+            {
                 continue;
             }
             loose.push(Loose {
@@ -895,11 +917,24 @@ impl Look {
                 let (repo, scratch) = tools.as_ref().expect("made above");
                 let (now, later): (Vec<Wanted>, Vec<Wanted>) = open.into_iter().partition(|w| w.first.is_some_and(|f| f <= n));
                 open = later;
+                let slugs: BTreeSet<String> = match now.first() {
+                    Some(Wanted {
+                        what: What::Sidecar { .. },
+                        ..
+                    }) if now.len() > READ_WHOLE => now.iter().map(|w| w.slug.clone()).collect(),
+                    _ => BTreeSet::new(),
+                };
+                if !slugs.is_empty() {
+                    let folders: Vec<Candidate> = slugs.iter().map(|slug| self.source.all_sidecars(slug)).collect();
+                    let names: Vec<&Candidate> = folders.iter().collect();
+                    bring(&self.source, repo, snapshot, &names, scratch, stop).map_err(|e| tool_error(&dir, e))?;
+                }
                 for batch in batches(now) {
                     if stop.load(Ordering::SeqCst) {
                         return Err(stopped());
                     }
-                    let came = fetch(&self.source, repo, snapshot, batch, scratch, stop).map_err(|e| tool_error(&dir, e))?;
+                    let came = fetch(&self.source, repo, snapshot, batch, scratch, !slugs.is_empty(), stop)
+                        .map_err(|e| tool_error(&dir, e))?;
                     let mut right = Vec::new();
                     for (w, found) in came {
                         match found {
@@ -940,31 +975,62 @@ impl Look {
             }
             tell(&report);
         }
-        for l in self.loose {
+        if !self.loose.is_empty() {
+            let libraries: HashSet<LibraryId> = self.loose.iter().map(|l| l.library.clone()).collect();
+            // A kill, or a failure, between a sidecar and its row: the index is built again.
+            on_writer(writer, move |inst| {
+                libraries.iter().try_for_each(|lib| inst.mark_returning(lib))
+            })?;
+            let mut failed = false;
+            for l in self.loose {
+                if stop.load(Ordering::SeqCst) {
+                    return Err(stopped());
+                }
+                match one(writer, move |inst| inst.adopt(&l.library, l.orphan))? {
+                    Ok(Ok(_)) => {
+                        report.done += 1;
+                        report.bare += 1;
+                    }
+                    Ok(Err(why)) => report.left.push(left(&l.slug, &l.at, &why)),
+                    Err(why) => {
+                        failed = true;
+                        report.left.push(left(&l.slug, &l.at, &why));
+                    }
+                }
+                tell(&report);
+            }
+            if !failed {
+                on_writer(writer, Instance::unmark_returning)?;
+            }
+        }
+        let mut coming = HashSet::new();
+        let mut forgotten = forgotten.into_iter().peekable();
+        while forgotten.peek().is_some() {
             if stop.load(Ordering::SeqCst) {
                 return Err(stopped());
             }
-            match one(writer, move |inst| inst.adopt_loose(&l.library, l.orphan))? {
-                Ok(Ok(_)) => {
-                    report.done += 1;
-                    report.bare += 1;
-                }
-                Ok(Err(why)) | Err(why) => report.left.push(left(&l.slug, &l.at, &why)),
-            }
-            tell(&report);
-        }
-        if !forgotten.is_empty() {
-            let (forgotten, put) = on_writer(writer, move |inst| {
-                let put = inst.put_forgotten(&forgotten)?;
-                Ok((forgotten, put))
+            let batch: Vec<Forgotten> = forgotten.by_ref().take(BATCH_SIDECARS).collect();
+            let (batch, put, now) = on_writer(writer, move |inst| {
+                let put = inst.put_forgotten(&batch, &mut coming)?;
+                Ok((batch, put, coming))
             })?;
-            for (f, put) in forgotten.iter().zip(put) {
+            coming = now;
+            for (f, put) in batch.iter().zip(put) {
                 match put {
                     Ok(true) => report.done += 1,
                     Ok(false) => {}
                     Err(why) => report.left.push(left(&f.slug, &f.at, &why)),
                 }
             }
+            tell(&report);
+        }
+        if !coming.is_empty() {
+            failpoint::hit("backup.sidecars_returned");
+            on_writer(writer, Instance::refresh_returned).map_err(|e| {
+                rejected(format!(
+                    "the files are put back, but the index could not be built again ({e}); the next look or start does it"
+                ))
+            })?;
         }
         progress(total, total);
         Ok(report)
@@ -1008,10 +1074,13 @@ fn fetch(
     snapshot: &str,
     batch: Vec<Wanted>,
     scratch: &Scratch,
+    brought: bool,
     stop: &AtomicBool,
 ) -> std::result::Result<Came, ToolError> {
-    let names: Vec<&Candidate> = batch.iter().map(|w| &w.at).collect();
-    bring(source, repo, snapshot, &names, scratch, stop)?;
+    if !brought {
+        let names: Vec<&Candidate> = batch.iter().map(|w| &w.at).collect();
+        bring(source, repo, snapshot, &names, scratch, stop)?;
+    }
     let trouble = |e: fotela_store::StoreError| ToolError::Failed {
         what: "restore",
         message: e.to_string(),

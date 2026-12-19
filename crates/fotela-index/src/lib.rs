@@ -31,7 +31,7 @@ pub use query::{
     timeline_counts, trash, trash_count, trashed_among, trashed_with, waiting_in_album,
 };
 
-use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
+use fotela_protocol::{ContentHash, Exif, Exposure, Gps, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
@@ -425,6 +425,61 @@ pub fn put_sidecar(conn: &Connection, lib: &LibraryId, key: &SidecarKey, file: &
     } else {
         PutOutcome::DuplicateContent { hashes: duplicates }
     })
+}
+
+/// The facts [`put_sidecar`] took from an asset's sidecar, whatever a person set since.
+/// All but the altitude, which the index does not keep.
+pub fn sidecar_facts(conn: &Connection, asset_id: &str) -> Result<Option<Exif>> {
+    use fotela_protocol::journal::field;
+    let Some(mut exif) = conn
+        .prepare_cached(
+            "SELECT width, height, orientation, duration_ms, camera_make, camera_model, content_identifier, rotation,
+                    lens_model, focal_length_mm, focal_length_35mm, f_number, exposure_time, iso, exposure_bias_ev
+             FROM asset WHERE asset_id = ?1",
+        )?
+        .query_row([asset_id], |r| {
+            Ok(Exif {
+                width: r.get(0)?,
+                height: r.get(1)?,
+                orientation: r.get(2)?,
+                duration_ms: r.get::<_, Option<i64>>(3)?.map(|d| d as u64),
+                camera_make: r.get(4)?,
+                camera_model: r.get(5)?,
+                content_identifier: r.get(6)?,
+                rotation: r.get(7)?,
+                exposure: Exposure {
+                    lens_model: r.get(8)?,
+                    focal_length_mm: r.get(9)?,
+                    focal_length_35mm: r.get(10)?,
+                    f_number: r.get(11)?,
+                    exposure_time: r.get(12)?,
+                    iso: r.get(13)?,
+                    exposure_bias_ev: r.get(14)?,
+                },
+                ..Exif::default()
+            })
+        })
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let field_of = |name: &str| -> Result<Option<serde_json::Value>> {
+        let text: Option<String> = conn
+            .prepare_cached("SELECT value FROM asset_field WHERE asset_id = ?1 AND name = ?2 AND source = ?3")?
+            .query_row(params![asset_id, name, source::EXIF], |r| r.get(0))
+            .optional()?;
+        Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+    };
+    if let Some(v) = field_of(field::CAPTURED)? {
+        exif.captured_local = v["local"].as_str().and_then(fotela_protocol::LocalDateTime::parse);
+        exif.captured_offset_min = v["offset_min"].as_i64().map(|o| o as i32);
+    }
+    if let Some(v) = field_of(field::GPS)?
+        && let (Some(lat), Some(lon)) = (v["lat"].as_f64(), v["lon"].as_f64())
+    {
+        exif.gps = Some(Gps { lat, lon, alt: None });
+    }
+    Ok(Some(exif))
 }
 
 /// Recompute an asset's effective values from its field layers.

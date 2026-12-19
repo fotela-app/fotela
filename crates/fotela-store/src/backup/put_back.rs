@@ -119,6 +119,19 @@ impl PutBackSource {
             .collect())
     }
 
+    /// The folder of all sidecars of a library, for [`PutBackSource::fetch`].
+    pub fn all_sidecars(&self, slug: &str) -> Candidate {
+        Candidate(format!("meta/{slug}/assets"))
+    }
+
+    /// The hashes of the uploads that are not settled yet. An original without
+    /// a sidecar that is one of theirs is the upload sweep's to finish.
+    pub fn uploading(&self, lib: &LibraryId) -> Result<std::collections::HashSet<ContentHash>> {
+        let area = self.stores.upload_area();
+        let states = area.list(lib)?.into_iter().filter(|e| e.has_state);
+        Ok(states.filter_map(|e| area.state(lib, &e.id).ok().flatten()?.hash).collect())
+    }
+
     pub fn stat(&self, lib: &LibraryId, locator: &Locator) -> Result<Option<BlobStat>> {
         self.stores.stat(lib, locator)
     }

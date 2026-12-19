@@ -5,9 +5,10 @@
 use crate::common;
 use common::*;
 use fotela_core::backup::{self, Copying, Listed, Look, PutBack, Target};
+use fotela_core::upload::{UploadId, UploadOutcome, UploadState};
 use fotela_core::watch::config::Named;
 use fotela_core::{Changes, Env, Error, Instance, Resolved, ScanOptions, StorageOptions, VerifyOptions, Writer, trash};
-use fotela_protocol::{InstanceId, Op};
+use fotela_protocol::{ContentHash, InstanceId, Op};
 use fotela_store::backup::BackupTool;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -387,6 +388,111 @@ fn metadata_in_no_backup_is_made_again_from_the_photo() {
 }
 
 #[test]
+fn metadata_made_again_keeps_the_facts_the_index_has_also_where_the_photo_now_reads_otherwise() {
+    let Some(w) = World::new(false) else { return };
+    w.sb.write("clip.mov", &live_video(1));
+    w.open().import("family", &w.sb.src()).unwrap();
+    // As an older version read them: one photo without its size, with another time and place.
+    let mut sidecar: serde_json::Value = serde_json::from_slice(&fs::read(w.sidecar(0)).unwrap()).unwrap();
+    sidecar["extractor"] = 1.into();
+    sidecar["exif"]["captured_local"] = "2001-02-03T04:05:06".into();
+    sidecar["exif"]["captured_offset_min"] = 345.into();
+    sidecar["exif"]["gps"] = serde_json::json!({ "lat": 27.700769, "lon": 85.300140 });
+    sidecar["exif"].as_object_mut().unwrap().remove("width");
+    sidecar["exif"].as_object_mut().unwrap().remove("height");
+    fs::write(w.sidecar(0), serde_json::to_vec(&sidecar).unwrap()).unwrap();
+    rebuild(&w);
+    let asset = decide(&w, 0);
+    let value = serde_json::json!({ "local": "2010-10-10T10:10:10" });
+    let op = Op::FieldSet {
+        asset,
+        name: "captured".into(),
+        value,
+    };
+    w.open().submit("family", op, None, "test").unwrap();
+    let dump = w.open().dump().unwrap();
+    for n in (0..w.sb.sidecars().len()).rev() {
+        fs::remove_file(w.sidecar(n)).unwrap();
+    }
+    let report = w.put_back(w.look(false));
+    assert_eq!((report.done, report.bare, report.left.len()), (5, 0, 0), "{report:?}");
+    assert_eq!(w.open().dump().unwrap(), dump);
+    sound(&w);
+    let extractors: Vec<_> = (0..5)
+        .map(|n| {
+            let one: serde_json::Value = serde_json::from_slice(&fs::read(w.sidecar(n)).unwrap()).unwrap();
+            one["extractor"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(extractors.iter().filter(|v| **v == 1).count(), 1, "{extractors:?}");
+}
+
+#[test]
+fn an_original_an_interrupted_upload_left_is_the_sweeps_and_not_taken_for_a_lost_one() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    let bytes = photo(99);
+    w.sb.write("late.jpg", &bytes);
+    let before = w.sb.sidecars();
+    w.open().import("family", &w.sb.src()).unwrap();
+    let late = w.sb.sidecars().iter().position(|p| !before.contains(p)).unwrap();
+    fs::remove_file(w.sidecar(late)).unwrap();
+    rebuild(&w);
+    let inst = w.open();
+    let desk = inst.upload_desk();
+    let lib = desk.library("family").unwrap().unwrap().library_id;
+    let id = UploadId::from_bytes(&[7; 16]);
+    let state = UploadState {
+        owner: None,
+        name: "late.jpg".into(),
+        length: Some(bytes.len() as u64),
+        stated_hash: None,
+        group: None,
+        parts: 1,
+        created_ms: 1,
+        updated_ms: 1,
+        offset: bytes.len() as u64,
+        complete: true,
+        hash: Some(ContentHash::from_bytes(blake3::hash(&bytes).as_bytes())),
+        guest: None,
+    };
+    desk.create(&lib, &id, &state).unwrap();
+    let staged = w.sb.data().join(format!("originals/family/.staging/u-{id}.upload"));
+    drop(inst);
+    let _ = fs::remove_file(staged);
+    assert!(w.look(false).lost().is_empty());
+    let outcome = w.open().adopt_upload(&lib, &id).unwrap();
+    assert!(matches!(outcome, Some(UploadOutcome::Imported { .. })), "{outcome:?}");
+}
+
+#[test]
+fn every_sidecar_of_a_library_comes_back_whether_or_not_the_index_still_knows_them() {
+    let Some(w) = World::new(false) else { return };
+    // More than are asked of restic by name.
+    for n in 100..1100 {
+        w.sb.write(&format!("{n}.jpg"), &photo(n));
+    }
+    w.open().import("family", &w.sb.src()).unwrap();
+    decide(&w, 500);
+    w.push();
+    let (before, dump) = (w.truth(), w.open().dump().unwrap());
+    for forgotten in [false, true] {
+        for rel in w.sb.sidecars() {
+            fs::remove_file(w.sb.data().join("meta/family/assets").join(rel)).unwrap();
+        }
+        if forgotten {
+            rebuild(&w);
+        }
+        let look = w.look(false);
+        assert_eq!((look.lost().len(), look.held()), (1004, 1004));
+        let report = w.put_back(look);
+        assert_eq!((report.done, report.bare, report.left.len()), (1004, 0, 0), "{report:?}");
+        assert_eq!(w.truth(), before);
+        assert_eq!(w.open().dump().unwrap(), dump);
+    }
+}
+
+#[test]
 fn a_photo_that_is_in_the_library_again_is_not_put_back_twice() {
     let Some(w) = World::new(false) else { return };
     w.push();
@@ -485,11 +591,14 @@ fn a_reader_beside_sees_the_photo_come_back_and_no_old_position_goes_on() {
     let Changes::Page(page) = viewer.changes("family", None, 100, "v").unwrap() else {
         panic!("no first page")
     };
+    let mut reader = viewer.reader().unwrap();
+    assert!(reader.changed().unwrap() && !reader.changed().unwrap());
     let before = photos();
     let writer = Writer::start(inst);
     let report = look.put_back(&target, &writer, &|_, _| {}, &AtomicBool::new(false)).unwrap();
     assert_eq!(report.done, 1);
     assert_eq!(photos(), before + 1);
+    assert!(reader.changed().unwrap(), "what works in the background hears of it");
     let later = viewer.changes("family", Some(&page.position), 100, "v").unwrap();
     assert!(!matches!(later, Changes::Page(_)), "a client reads everything anew");
     writer.shutdown();
