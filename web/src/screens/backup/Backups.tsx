@@ -90,17 +90,19 @@ type End = { finished: string; onRead: () => void; nameOf: (slug: string) => str
 
 function Found({ look, onRead, nameOf }: { look: BackupLook } & End) {
   const put = usePutBack();
-  const { look_id, count = 0, held = 0, files = [] } = look;
+  const { look_id, count = 0, held = 0, remade = 0, bare = 0, again = 0, files = [] } = look;
+  const back = held + remade;
   if (look_id === undefined) return null;
-  const read = <Button onClick={onRead}>{held > 0 ? t("restore.notNow") : t("restore.done")}</Button>;
+  const read = <Button onClick={onRead}>{back > 0 ? t("restore.notNow") : t("restore.done")}</Button>;
   if (count === 0) {
     return (
       <Ended good title={t("restore.nothing")} actions={read}>
         <p className="text-sm text-muted">{look.full === true ? t("restore.nothingFull") : t("restore.nothingQuick")}</p>
+        {again > 0 ? <p className="text-sm text-muted">{t("restore.again", { count: again })}</p> : null}
       </Ended>
     );
   }
-  const parts = [held > 0 ? t("restore.held", { count: held }) : null, held === 0 ? t("restore.heldNone") : held < count ? t("restore.notHeld", { count: count - held }) : null];
+  const parts = [held > 0 ? t("restore.held", { count: held }) : null, remade > 0 ? t("restore.remade", { count: remade }) : null, back === 0 ? t("restore.heldNone") : back < count ? t("restore.notHeld", { count: count - back }) : null];
   return (
     <Ended
       good={false}
@@ -108,9 +110,9 @@ function Found({ look, onRead, nameOf }: { look: BackupLook } & End) {
       actions={
         <>
           {read}
-          {held > 0 ? (
+          {back > 0 ? (
             <Button variant="go" disabled={put.isPending} onClick={() => put.mutate(look_id)}>
-              {t("restore.putBack", { count: held })}
+              {t("restore.putBack", { count: back })}
             </Button>
           ) : null}
         </>
@@ -120,9 +122,9 @@ function Found({ look, onRead, nameOf }: { look: BackupLook } & End) {
           {files.map((one) => (
             <File key={one.file} library={nameOf(one.library)} file={one.file}>
               <span>
-                {one.wrong === "damaged" ? t("restore.damaged") : t("restore.missing")}
+                {one.wrong === "damaged" ? t("restore.damaged") : one.wrong === "unlisted" ? t("restore.unlisted") : t("restore.missing")}
                 {" · "}
-                {one.backup === undefined ? <span className="text-danger">{t("restore.inNone")}</span> : t("restore.inBackup", { time: formatInstant(one.backup) })}
+                {one.backup !== undefined ? t("restore.inBackup", { time: formatInstant(one.backup) }) : one.remade !== undefined ? t("restore.fromPhoto") : <span className="text-danger">{t("restore.inNone")}</span>}
               </span>
             </File>
           ))}
@@ -130,6 +132,8 @@ function Found({ look, onRead, nameOf }: { look: BackupLook } & End) {
       }
     >
       <p className="text-sm text-muted">{parts.filter((part) => part !== null).join(" · ")}</p>
+      {bare > 0 ? <p className="text-sm">{t("restore.bare", { count: bare })}</p> : null}
+      {again > 0 ? <p className="text-sm text-muted">{t("restore.again", { count: again })}</p> : null}
       <ErrorText error={put.error} />
     </Ended>
   );
@@ -161,6 +165,7 @@ function PutBack({ last, onRead, nameOf }: { last: NonNullable<Last["put_back"]>
         </Files>
       }
     >
+      {(found.bare ?? 0) > 0 ? <p className="text-sm">{t("restore.backBare", { count: found.bare ?? 0 })}</p> : null}
       {found.left_count > 0 ? <p className="text-sm text-muted">{t("restore.backLeft", { count: found.left_count })}</p> : null}
     </Ended>
   );

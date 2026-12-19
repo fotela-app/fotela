@@ -128,6 +128,11 @@ fn main() {
             );
             assert_eq!(before, inst.dump().unwrap(), "rebuilt index differs from the live one");
             println!("rebuilt index equals the live index");
+
+            let t = Instant::now();
+            inst.refresh_index().unwrap();
+            println!("built again inside the live index in {:.2} s", t.elapsed().as_secs_f64());
+            assert_eq!(before, inst.dump().unwrap(), "the refreshed index differs");
             drop(inst);
             std::fs::remove_dir_all(&dir).unwrap();
         }

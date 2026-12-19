@@ -79,6 +79,55 @@ fn for_sqlite(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+/// What sidecars and journal make, parents before children.
+const REBUILT: &[&str] = &[
+    "library",
+    "asset",
+    "blob",
+    "asset_field",
+    "asset_alias",
+    "tag",
+    "asset_tag",
+    "album",
+    "album_asset",
+    "album_grant",
+    "album_collect",
+    "album_left",
+    "person",
+    "person_alias",
+    "face_decision",
+    "face_ignored",
+    "face_skipped",
+    "purged",
+    "applied_op",
+];
+
+const FED: &[&str] = &["feed_open", "feed_change", "feed_head"];
+
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+
+    #[test]
+    fn every_table_is_replaced_or_known_to_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::create(&dir.path().join("index.db"), true).unwrap();
+        let mut stmt = index
+            .conn()
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .unwrap();
+        let there: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let stay = ["external_seen", "watch_seen", "watch_baseline"];
+        let mut named: Vec<&str> = REBUILT.iter().chain(FED).chain(&stay).copied().collect();
+        named.sort_unstable();
+        assert_eq!(there, named);
+    }
+}
+
 impl Index {
     /// Create a new, empty index file. Fails if the file exists.
     /// With `bulk`, durability is traded for speed: meant for building a
@@ -176,6 +225,36 @@ impl Index {
         let out = f(&tx)?;
         tx.commit().map_err(IndexError::from)?;
         Ok(out)
+    }
+
+    /// Take every row a rebuild makes from `fresh`, an index just built and
+    /// closed, in one transaction: a reader beside this connection sees the
+    /// rows of before or those of after. What a rebuild leaves empty
+    /// (`external_seen`, the watched folders) stays. `opens` are the new opens
+    /// of the feeds: no position given before can be continued.
+    pub fn replace_from(&self, fresh: &Path, opens: &[(LibraryId, String)]) -> Result<()> {
+        let path = for_sqlite(fresh);
+        let path = path
+            .to_str()
+            .ok_or_else(|| IndexError::Other(format!("non-UTF-8 file name: {}", path.display())))?;
+        self.conn.execute("ATTACH DATABASE ?1 AS fresh", [path])?;
+        let replaced = self.tx(|conn| -> Result<()> {
+            conn.pragma_update(None, "defer_foreign_keys", "ON")?;
+            for table in FED.iter().chain(REBUILT.iter().rev()) {
+                conn.execute(&format!("DELETE FROM main.{table}"), [])?;
+            }
+            for table in REBUILT.iter().chain(&["feed_head", "feed_change"]) {
+                conn.execute(&format!("INSERT INTO main.{table} SELECT * FROM fresh.{table}"), [])?;
+            }
+            for (lib, open_id) in opens {
+                feed::open_feed(conn, lib, open_id)?;
+            }
+            Ok(())
+        });
+        let detached = self.conn.execute("DETACH DATABASE fresh", []);
+        replaced?;
+        detached?;
+        Ok(())
     }
 
     /// Flush the write-ahead log into the main file and close.
@@ -654,6 +733,13 @@ pub struct LibraryBlob {
     pub content_hash: ContentHash,
     pub locator: Locator,
     pub size: u64,
+}
+
+/// Whether a file of the library is at this locator.
+pub fn locator_known(conn: &Connection, lib: &LibraryId, locator: &Locator) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM blob WHERE library_id = ?1 AND locator = ?2")?
+        .exists(params![lib.as_str(), locator.as_str()])?)
 }
 
 /// Every blob of the library, ordered by content hash, then asset id.

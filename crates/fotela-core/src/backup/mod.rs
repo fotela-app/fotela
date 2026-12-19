@@ -21,7 +21,7 @@ pub use fotela_store::backup::Progress;
 use fotela_store::backup::{BackupTool, Repo, ToolError};
 pub use keep::{Backup, Figures, Kept, Listed, ListedPart, Listing, Plan, Pruned, Reason, Verified, list, plan, prune, verify};
 pub use push::{Begun, Problem, Report, Step};
-pub use put_back::{Look, Lost, PutBack, Rows};
+pub use put_back::{Look, Lost, PutBack, look};
 pub use restore::{Copying, RestoreOptions, RestoreReport, Watched, restore, restore_with};
 use serde::Serialize;
 use std::path::{Path, PathBuf};

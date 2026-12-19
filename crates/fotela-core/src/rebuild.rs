@@ -222,7 +222,9 @@ impl Instance {
                 std::path::PathBuf::from(name)
             })
         };
-        for stale in std::iter::once(tmp.clone()).chain(side_files(&tmp)) {
+        // What a kill left of a refresh goes too.
+        let refresh = path.with_extension("db.refresh");
+        for stale in [tmp.clone(), refresh].into_iter().chain(side_files(&tmp)) {
             match fs::remove_file(&stale) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -256,8 +258,27 @@ impl Instance {
         for lib in &self.libraries {
             let scope = fotela_store::DocScope::Library(lib.library_id.clone());
             self.meta().delete_doc(&scope, crate::instance::IMPORTING)?;
+            self.meta().delete_doc(&scope, crate::instance::RETURNING)?;
         }
         self.record_recovered_leftovers();
         Ok(report)
+    }
+
+    /// Build the rows again from `meta/` and take them into the live index at
+    /// once, so that what reads beside the writer goes on. Deletes no file.
+    pub fn refresh_index(&self) -> Result<()> {
+        self.writable()?;
+        let tmp = self.index_path().with_extension("db.refresh");
+        let clear = || match fs::remove_file(&tmp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err(&tmp)(e)),
+            _ => Ok(()),
+        };
+        clear()?;
+        let fresh = Index::create(&tmp, true)?;
+        build(self, &fresh, PurgeFiles::Leave)?;
+        fresh.close()?;
+        let replaced = self.index().replace_from(&tmp, &self.new_opens());
+        clear()?;
+        Ok(replaced?)
     }
 }

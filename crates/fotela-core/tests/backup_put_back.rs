@@ -6,7 +6,7 @@ use crate::common;
 use common::*;
 use fotela_core::backup::{self, Copying, Listed, Look, PutBack, Target};
 use fotela_core::watch::config::Named;
-use fotela_core::{Env, Error, Instance, Resolved, ScanOptions, StorageOptions, VerifyOptions, Writer, trash};
+use fotela_core::{Changes, Env, Error, Instance, Resolved, ScanOptions, StorageOptions, VerifyOptions, Writer, trash};
 use fotela_protocol::{InstanceId, Op};
 use fotela_store::backup::BackupTool;
 use std::fs;
@@ -97,8 +97,11 @@ impl World {
 
     fn look(&self, full: bool) -> Look {
         let target = self.target();
-        let rows = self.open().put_back_rows().unwrap();
-        rows.look(&target, full, &|_, _| {}, &AtomicBool::new(false)).unwrap()
+        let writer = Writer::start(self.open());
+        let look = backup::look(&writer, &target, full, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert!(!writer.stopped());
+        writer.shutdown();
+        look
     }
 
     /// Put back through a writer, as `serve` does; the writer goes on afterwards.
@@ -267,6 +270,229 @@ fn what_was_purged_after_the_look_does_not_come_back() {
     assert_eq!(w.sb.asset_ids().len(), 3);
     assert_eq!(w.sb.originals().iter().filter(|p| !p.starts_with('.')).count(), 3);
     w.verified();
+}
+
+/// Decide things about the photo of `sidecar(n)`; its id.
+fn decide(w: &World, n: usize) -> String {
+    let sidecar: serde_json::Value = serde_json::from_slice(&fs::read(w.sidecar(n)).unwrap()).unwrap();
+    let asset = sidecar["asset_id"].as_str().unwrap().to_owned();
+    let (assets, album_id) = (vec![asset.clone()], "01JDXM0000000000000000000A".to_owned());
+    for op in [
+        Op::TagAdd {
+            assets: assets.clone(),
+            tag: "Holiday".into(),
+        },
+        Op::FavoriteSet {
+            assets: assets.clone(),
+            value: true,
+        },
+        Op::AlbumCreate {
+            album_id: album_id.clone(),
+            title: "Summer".into(),
+        },
+        Op::AlbumAdd { album_id, assets },
+    ] {
+        w.open().submit("family", op, None, "test").unwrap();
+    }
+    asset
+}
+
+fn rebuild(w: &World) {
+    w.open().rebuild_index().unwrap();
+}
+
+/// The live index is the one a rebuild makes, and nothing is wrong.
+fn sound(w: &World) {
+    w.verified();
+    let live = w.open().dump().unwrap();
+    rebuild(w);
+    assert_eq!(w.open().dump().unwrap(), live);
+}
+
+#[test]
+fn a_photo_whose_metadata_was_lost_before_a_rebuild_comes_back_with_all_that_was_decided() {
+    let Some(w) = World::new(true) else { return };
+    decide(&w, 0);
+    w.push();
+    let (before, dump) = (w.truth(), w.open().dump().unwrap());
+    fs::remove_file(w.sidecar(0)).unwrap();
+    rebuild(&w);
+    assert_ne!(w.open().dump().unwrap(), dump, "the index has forgotten it");
+    // Also when a backup without it was made since.
+    w.push();
+    let look = w.look(false);
+    assert_eq!((look.lost().len(), look.held(), look.again()), (1, 1, 0), "{:?}", look.lost());
+    let report = w.put_back(look);
+    assert_eq!((report.done, report.bare, report.left.len()), (1, 0, 0), "{report:?}");
+    assert_eq!(w.truth(), before);
+    assert_eq!(w.open().dump().unwrap(), dump);
+    assert!(w.look(true).lost().is_empty());
+    sound(&w);
+}
+
+#[test]
+fn metadata_and_photo_lost_before_a_rebuild_both_come_back() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    let (before, dump) = (w.truth(), w.open().dump().unwrap());
+    for _ in 0..2 {
+        let key = w.sb.sidecars()[0].clone();
+        fs::remove_file(w.sidecar(0)).unwrap();
+        fs::remove_file(w.sb.data().join("originals/family").join(key.strip_suffix(".json").unwrap())).unwrap();
+    }
+    rebuild(&w);
+    let look = w.look(false);
+    assert_eq!((look.lost().len(), look.held()), (4, 4), "{:?}", look.lost());
+    assert_eq!(w.put_back(look).done, 4);
+    assert_eq!(w.truth(), before);
+    assert_eq!(w.open().dump().unwrap(), dump);
+}
+
+#[test]
+fn metadata_in_no_backup_is_made_again_from_the_photo() {
+    let Some(w) = World::new(false) else { return };
+    let before = w.sb.sidecars();
+    w.push();
+    w.sb.write("late.jpg", &photo(99));
+    w.open().import("family", &w.sb.src()).unwrap();
+    let late = w.sb.sidecars().iter().position(|p| !before.contains(p)).unwrap();
+    let asset = decide(&w, late);
+    let dump = w.open().dump().unwrap();
+
+    // While the index knows the photo it stays the same one.
+    fs::remove_file(w.sidecar(late)).unwrap();
+    let look = w.look(false);
+    assert_eq!((look.lost()[0].remade, look.held()), (Some("kept"), 0), "{:?}", look.lost());
+    let report = w.put_back(look);
+    assert_eq!((report.done, report.bare, report.left.len()), (1, 0, 0), "{report:?}");
+    assert_eq!(w.open().dump().unwrap(), dump);
+    sound(&w);
+
+    // Forgotten everywhere, it comes back as a new one.
+    fs::remove_file(w.sidecar(late)).unwrap();
+    rebuild(&w);
+    let look = w.look(false);
+    let lost = look.lost();
+    assert_eq!(
+        (lost.len(), lost[0].wrong, lost[0].remade),
+        (1, "unlisted", Some("bare")),
+        "{lost:?}"
+    );
+    let report = w.put_back(look);
+    assert_eq!((report.done, report.bare, report.left.len()), (1, 1, 0), "{report:?}");
+    assert_eq!(w.sb.asset_ids().len(), 5);
+    assert!(!w.sb.asset_ids().contains(&asset));
+    assert!(w.look(true).lost().is_empty());
+    sound(&w);
+}
+
+#[test]
+fn a_photo_that_is_in_the_library_again_is_not_put_back_twice() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    fs::remove_file(w.sidecar(0)).unwrap();
+    rebuild(&w);
+    w.open().adopt_orphans(Some("family")).unwrap();
+    assert!(w.look(false).lost().is_empty(), "its sidecar is at the old one's place");
+    // Again, under another name.
+    let key = w.sb.sidecars()[0].clone();
+    fs::remove_file(w.sidecar(0)).unwrap();
+    let original = w.sb.data().join("originals/family").join(key.strip_suffix(".json").unwrap());
+    let bytes = fs::read(&original).unwrap();
+    fs::remove_file(&original).unwrap();
+    rebuild(&w);
+    fs::create_dir_all(original.parent().unwrap()).unwrap();
+    fs::write(&original, b"in the way").unwrap();
+    w.sb.write("once-more.jpg", &bytes);
+    w.open().import("family", &w.sb.src()).unwrap();
+    fs::remove_file(&original).unwrap();
+    let look = w.look(false);
+    assert_eq!((look.lost().len(), look.again()), (0, 1), "{:?}", look.lost());
+    let before = w.truth();
+    assert_eq!(w.put_back(look), PutBack::default());
+    assert_eq!(w.truth(), before);
+    sound(&w);
+}
+
+#[test]
+fn what_was_emptied_from_the_trash_is_not_found_after_a_rebuild() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    let victim = w.sb.asset_ids()[0].clone();
+    let inst = w.open();
+    trash::trash(&inst, "family", std::slice::from_ref(&victim), "test").unwrap();
+    trash::empty(&inst, "family", 0, "test").unwrap().unwrap();
+    drop(inst);
+    rebuild(&w);
+    let look = w.look(true);
+    assert_eq!((look.lost().len(), look.again()), (0, 0), "{:?}", look.lost());
+    assert_eq!(w.sb.asset_ids().len(), 3);
+}
+
+#[test]
+fn metadata_given_up_still_comes_back_for_a_photo_that_is_here_and_not_for_one_that_is_gone() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    let before = w.truth();
+    let key = w.sb.sidecars()[1].clone();
+    fs::remove_file(w.sidecar(1)).unwrap();
+    fs::remove_file(w.sb.data().join("originals/family").join(key.strip_suffix(".json").unwrap())).unwrap();
+    fs::remove_file(w.sidecar(0)).unwrap();
+    rebuild(&w);
+    let begun = w.open().backup_begin().unwrap().accept_gone(true);
+    assert!(begun.run(&|_, _| {}, &AtomicBool::new(false)).unwrap().complete);
+    let look = w.look(false);
+    assert_eq!((look.lost().len(), look.held()), (1, 1), "{:?}", look.lost());
+    assert_eq!(w.put_back(look).done, 1);
+    let gone = |(name, _): &&(String, Vec<u8>)| !name.contains(key.strip_suffix(".json").unwrap());
+    assert_eq!(w.truth(), before.iter().filter(gone).cloned().collect::<Vec<_>>());
+    sound(&w);
+}
+
+#[test]
+fn a_merged_pair_comes_back_merged() {
+    let Some(w) = World::new(false) else { return };
+    w.sb.write("clip.mov", &live_video(1));
+    w.open().import("family", &w.sb.src()).unwrap();
+    let (pictures, videos) = w.sb.merge_candidates();
+    let pair = fotela_core::MergePair {
+        kept: pictures[0].clone(),
+        absorbed: videos[0].clone(),
+    };
+    w.open().merge("family", &[pair], true).unwrap();
+    w.push();
+    let (before, dump) = (w.truth(), w.open().dump().unwrap());
+    for n in (0..w.sb.sidecars().len()).rev() {
+        fs::remove_file(w.sidecar(n)).unwrap();
+    }
+    // Every sidecar of the library, and the stub with them.
+    rebuild(&w);
+    assert_eq!(w.put_back(w.look(false)).done, 5);
+    assert_eq!(w.truth(), before);
+    assert_eq!(w.open().dump().unwrap(), dump);
+}
+
+#[test]
+fn a_reader_beside_sees_the_photo_come_back_and_no_old_position_goes_on() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    fs::remove_file(w.sidecar(0)).unwrap();
+    rebuild(&w);
+    let (look, target) = (w.look(false), w.target());
+    let inst = w.open();
+    let viewer = fotela_core::Viewer::beside(&inst).unwrap();
+    let photos = || viewer.library_counts().unwrap()[0].assets;
+    let Changes::Page(page) = viewer.changes("family", None, 100, "v").unwrap() else {
+        panic!("no first page")
+    };
+    let before = photos();
+    let writer = Writer::start(inst);
+    let report = look.put_back(&target, &writer, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+    assert_eq!(report.done, 1);
+    assert_eq!(photos(), before + 1);
+    let later = viewer.changes("family", Some(&page.position), 100, "v").unwrap();
+    assert!(!matches!(later, Changes::Page(_)), "a client reads everything anew");
+    writer.shutdown();
 }
 
 #[test]

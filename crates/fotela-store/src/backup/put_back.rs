@@ -6,7 +6,7 @@ use super::restic::{Repo, Restoring, ToolError};
 use super::set::{hash_file, new_scratch, relative};
 use crate::fsutil::io_err;
 use crate::{BlobStat, BlobStore, MetaStore, Result, Staged, Stores};
-use fotela_protocol::{ContentHash, LibraryId, Locator, SidecarKey};
+use fotela_protocol::{AssetId, ContentHash, LibraryId, Locator, SidecarKey};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -79,6 +79,44 @@ impl PutBackSource {
     pub fn sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<Candidate> {
         let plain = self.stores.plain();
         relative(plain.root(), &plain.sidecar_path(lib, key)?).map(Candidate)
+    }
+
+    /// Where the sidecar of a new asset with this original would be.
+    pub fn sidecar_key(&self, locator: &Locator) -> SidecarKey {
+        self.stores.sidecar_key(locator, &AssetId::from_u128(0))
+    }
+
+    /// For reading originals.
+    pub fn blobs(&self) -> &dyn BlobStore {
+        &self.stores
+    }
+
+    /// The sidecars a snapshot has of the libraries given by id and slug.
+    pub fn sidecars_in(
+        &self,
+        repo: &Repo,
+        snapshot: &str,
+        libraries: &[(LibraryId, String)],
+        stop: &AtomicBool,
+    ) -> std::result::Result<Vec<(LibraryId, SidecarKey, Candidate)>, ToolError> {
+        let folders: Vec<(String, &LibraryId)> = (libraries.iter())
+            .map(|(id, slug)| (format!("meta/{slug}/assets/"), id))
+            .collect();
+        let below: Vec<String> = (folders.iter())
+            .map(|(folder, _)| format!("/{}", folder.trim_end_matches('/')))
+            .collect();
+        if below.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(repo
+            .list_sizes(snapshot, &below, stop)?
+            .into_iter()
+            .filter_map(|(name, _)| {
+                let (folder, id) = folders.iter().find(|(folder, _)| name.starts_with(folder))?;
+                let key = SidecarKey::from_raw(&name[folder.len()..]);
+                Some(((*id).clone(), key, Candidate(name)))
+            })
+            .collect())
     }
 
     pub fn stat(&self, lib: &LibraryId, locator: &Locator) -> Result<Option<BlobStat>> {

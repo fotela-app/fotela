@@ -283,19 +283,13 @@ pub(crate) async fn look(State(app): State<Arc<App>>, body: Bytes) -> Response {
     job.desk.now().restore.look = None;
     let writer = app.writer.clone();
     job.run(app.writer.clone(), move |job| {
-        let found = writer
-            .run(|inst| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.put_back_rows()))
-                    .unwrap_or_else(|_| Err(Error::Rejected("the index could not be read".into())))
-            })
-            .and_then(|rows| {
-                rows.look(
-                    &job.target,
-                    full,
-                    &|done, total| job.ticket().progress(done, total),
-                    &job.desk.stop,
-                )
-            });
+        let found = fotela_core::backup::look(
+            &writer,
+            &job.target,
+            full,
+            &|done, total| job.ticket().progress(done, total),
+            &job.desk.stop,
+        );
         match found {
             Ok(look) => {
                 let (lost, held) = (look.lost().len(), look.held());
@@ -340,8 +334,10 @@ pub(crate) async fn found(State(app): State<Arc<App>>) -> Response {
     let mut lost = found.look.lost();
     let count = lost.len();
     let damaged = lost.iter().filter(|l| l.wrong == "damaged").count();
+    let remade = lost.iter().filter(|l| l.remade.is_some()).count();
+    let bare = lost.iter().filter(|l| l.remade == Some("bare")).count();
     // What cannot be put back is what a person must know of first.
-    lost.sort_by_key(|l| l.backup.is_some());
+    lost.sort_by_key(|l| (l.backup.is_some(), l.remade.is_some()));
     lost.truncate(MAX_FINDINGS);
     let body = json!({
         "look_id": found.id,
@@ -350,6 +346,9 @@ pub(crate) async fn found(State(app): State<Arc<App>>) -> Response {
         "count": count,
         "damaged": damaged,
         "held": found.look.held(),
+        "remade": remade,
+        "bare": bare,
+        "again": found.look.again(),
         "files": lost,
     });
     answer(StatusCode::OK, body)
@@ -381,13 +380,13 @@ pub(crate) async fn put_back(State(app): State<Arc<App>>, body: Bytes) -> Respon
             &job.desk.stop,
         );
         match put {
-            Ok(PutBack { done, left }) => {
+            Ok(PutBack { done, bare, left }) => {
                 let summary = match left.len() {
                     0 => format!("{done} put back"),
                     left => format!("{done} put back, {left} not"),
                 };
                 let shown = &left[..left.len().min(MAX_FINDINGS)];
-                let findings = json!({ "done": done, "left": shown, "left_count": left.len() });
+                let findings = json!({ "done": done, "bare": bare, "left": shown, "left_count": left.len() });
                 job.end(left.is_empty(), summary, Some(findings));
             }
             Err(e) => job.end(false, e.to_string(), None),

@@ -256,7 +256,10 @@ fn what_a_look_found_is_put_back_once_and_only_as_the_last_look_found_it() {
     assert_eq!(put(&old).status, 409, "an older look is not acted on");
     assert_eq!(put(&found["look_id"]).status, 202);
     let ended = w.ended("put_back");
-    assert_eq!(ended["findings"], json!({ "done": 1, "left": [], "left_count": 0 }));
+    assert_eq!(
+        ended["findings"],
+        json!({ "done": 1, "bare": 0, "left": [], "left_count": 0 })
+    );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert_eq!(put(&found["look_id"]).status, 409, "it is done once");
     assert_eq!(w.backup()["backups"][0]["complete"], true);
@@ -315,6 +318,76 @@ fn a_server_killed_between_two_batches_keeps_what_was_put_back_and_the_rest_foll
     let live = dump(&cli);
     cli.run(&["rebuild"]).ok();
     assert_eq!(dump(&cli), live);
+}
+
+#[test]
+fn a_photo_the_index_forgot_is_back_after_a_kill_before_the_rows_are_built() {
+    if !restic() {
+        return;
+    }
+    let mut w = World::new(false, &[]);
+    w.backup();
+    let sidecars = w.cli.data().join("meta/family/assets");
+    let sidecar = sidecars.join(list(&sidecars).into_iter().find(|n| n.ends_with(".json")).unwrap());
+    let words = std::fs::read(&sidecar).unwrap();
+    let dump = |cli: &Cli| cli.run(&["debug", "dump"]).ok().stdout;
+    let photos = |w: &World| w.get("/api/admin/server")["libraries"][0]["assets"].clone();
+    let all = photos(&w).as_u64().unwrap();
+
+    let World { cli, server, .. } = w;
+    drop(server);
+    let whole = dump(&cli);
+    std::fs::remove_file(&sidecar).unwrap();
+    cli.run(&["rebuild"]).ok();
+    let server = Server::start_plain_args(&cli, &[], &[]).0;
+    let cookie = server.login("anna", PASSWORD);
+    w = World { cli, server, cookie }.again(&[("FOTELA_FAILPOINT", OsStr::new("backup.sidecars_returned"))]);
+    assert_eq!(photos(&w), all - 1);
+    w.job("look", "/api/backup/look", json!({ "full": false }));
+    let found = w.get("/api/backup/look");
+    assert_eq!((&found["count"], &found["held"]), (&json!(1), &json!(1)), "{found}");
+    let body = json!({ "look_id": found["look_id"] });
+    assert_eq!(w.post("/api/backup/put-back", body).status, 202);
+    assert_eq!(w.server.child.wait().unwrap().code(), Some(86));
+    assert_eq!(std::fs::read(&sidecar).unwrap(), words);
+
+    w = w.again(&[]);
+    assert_eq!(photos(&w), all, "the start built the index again");
+    let World { cli, server, .. } = w;
+    drop(server);
+    assert_eq!(dump(&cli), whole);
+    assert!(!cli.data().join("meta/family/.returning").exists());
+    cli.run(&["verify", "--full"]).ok();
+}
+
+#[test]
+fn a_photo_whose_metadata_is_nowhere_comes_back_and_the_answer_says_without_what() {
+    if !restic() {
+        return;
+    }
+    let w = World::new(false, &[]);
+    let photos = |w: &World| w.get("/api/admin/server")["libraries"][0]["assets"].clone();
+    let all = photos(&w);
+    let World { cli, server, .. } = w;
+    drop(server);
+    let sidecars = cli.data().join("meta/family/assets");
+    let sidecar = sidecars.join(list(&sidecars).into_iter().find(|n| n.ends_with(".json")).unwrap());
+    std::fs::remove_file(&sidecar).unwrap();
+    cli.run(&["rebuild"]).ok();
+    let server = Server::start_plain_args(&cli, &[], &[]).0;
+    let cookie = server.login("anna", PASSWORD);
+    let w = World { cli, server, cookie };
+    w.job("look", "/api/backup/look", json!({ "full": false }));
+    let found = w.get("/api/backup/look");
+    let counts = ["count", "held", "remade", "bare", "again"].map(|key| found[key].clone());
+    assert_eq!(counts, [1, 0, 1, 1, 0].map(|n| json!(n)), "{found}");
+    assert_eq!(found["files"][0]["wrong"], "unlisted");
+    let ended = w.job("put_back", "/api/backup/put-back", json!({ "look_id": found["look_id"] }));
+    assert_eq!(
+        ended["findings"],
+        json!({ "done": 1, "bare": 1, "left": [], "left_count": 0 })
+    );
+    assert_eq!(photos(&w), all);
 }
 
 #[test]

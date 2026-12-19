@@ -483,6 +483,14 @@ impl Instance {
             );
             pending = true;
         }
+        if self.meta().get_doc(&scope, crate::instance::RETURNING)?.is_some() {
+            sink.warning(
+                "interrupted-put-back",
+                "meta",
+                "putting back from a backup did not finish; the next start builds the index again",
+            );
+            pending = true;
+        }
         if counts.applied_seq < last_seq {
             sink.warning(
                 "index-behind",

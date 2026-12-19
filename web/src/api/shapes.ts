@@ -436,7 +436,12 @@ export const backupLook = object({
   "count?": num,
   "damaged?": num,
   "held?": num,
-  "files?": list(object({ library: str, file: str, wrong: str, "backup?": str })),
+  /** Metadata no backup has that can be made again from the photo; `bare`: without its albums, tags and names. */
+  "remade?": num,
+  "bare?": num,
+  /** Lost photos that are in the library again, as new ones. */
+  "again?": num,
+  "files?": list(object({ library: str, file: str, wrong: str, "backup?": str, "remade?": str })),
 });
 export type BackupLook = Infer<typeof backupLook>;
 
@@ -550,7 +555,7 @@ export type TrashFinding = Infer<typeof trashFinding>;
 
 const ended = { "library?": str, started: str, finished: str, ok: bool, summary: str } as const;
 
-const putBackFindings = object({ done: num, left: list(object({ library: str, file: str, why: str })), left_count: num });
+const putBackFindings = object({ done: num, "bare?": num, left: list(object({ library: str, file: str, why: str })), left_count: num });
 /** `made`: the copy is a data directory; without it the job ended before that. */
 const copyFindings = object({
   dir: str,

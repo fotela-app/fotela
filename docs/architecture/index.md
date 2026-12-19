@@ -298,6 +298,8 @@ There is no full-text search table yet. The plan is an FTS5 table filled from th
 
 ### 7.3 Schema changes
 
+**Built again in place** (`Instance::refresh_index`, `Index::replace_from`): while `serve` runs, the viewer has the index file open, so a rebuilt file cannot be renamed over it. The rows are built into `index.db.refresh` beside it, as a rebuild does but without deleting any file, and taken into the live database in one transaction: a reader sees the rows of before or those of after. The three caches a rebuild leaves empty (`external_seen`, `watch_seen`, `watch_baseline`) stay, and the feeds get a new open, so a position given before is refused (§31). `every_table_is_replaced_or_known_to_stay` fails when a table is added and named in neither list. Only putting back from a backup uses it (§34.6 of [backup](backup.md)). At 100,000 synthetic assets and 100,001 journal records it took 11.8 s, where a rebuild took 9.5 s (release, 2026-12-18); reads go on meanwhile, and changes wait.
+
 The database is a cache, so **there are no migration scripts**. When `user_version` differs from what the program expects, the index is simply rebuilt. This needs the rebuild to be fast enough; see the performance targets in §8.2.
 
 ---

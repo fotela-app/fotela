@@ -20,6 +20,10 @@ pub(crate) const IMPORTING: &str = ".importing";
 /// next writer can finish them (see `merge.rs`).
 pub(crate) const MERGING: &str = ".merging";
 
+/// In a library's folder while sidecars the index does not know come back from
+/// a backup: a start that finds it builds the index again.
+pub(crate) const RETURNING: &str = ".returning";
+
 /// Where the journal of one library currently ends.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct JournalPos {
@@ -513,6 +517,13 @@ impl Instance {
             {
                 return Ok(Some(format!("a merge in library {} did not finish", lib.slug)));
             }
+            if self
+                .meta()
+                .get_doc(&DocScope::Library(lib.library_id.clone()), RETURNING)?
+                .is_some()
+            {
+                return Ok(Some(format!("putting back into library {} did not finish", lib.slug)));
+            }
             let applied = index::applied_seq(ix.conn(), &lib.library_id)?;
             let last = self.journal_pos(&lib.library_id)?.last_seq;
             if applied < last {
@@ -744,6 +755,10 @@ impl Instance {
         };
         // A merge is seen by the index only through a rebuild.
         let stale = stale.or_else(|| (!merged.is_empty()).then(|| "a merge was interrupted".to_owned()));
+        let stale = match stale {
+            None if self.returning()? => Some("putting back from a backup was interrupted".to_owned()),
+            stale => stale,
+        };
         if let Some(why) = stale {
             self.notes.push(format!("rebuilding the index: {why}"));
             self.rebuild_index()?;
@@ -783,12 +798,32 @@ impl Instance {
     /// another index look like one of this index.
     pub(crate) fn open_feeds(&self) -> Result<()> {
         self.index().tx(|conn| -> Result<()> {
-            for lib in &self.libraries {
-                // One id each: a position of one library means nothing in another.
-                index::open_feed(conn, &lib.library_id, &ulid::Ulid::generate().to_string())?;
+            for (lib, open_id) in self.new_opens() {
+                index::open_feed(conn, &lib, &open_id)?;
             }
             Ok(())
         })
+    }
+
+    /// One id each: a position of one library means nothing in another.
+    pub(crate) fn new_opens(&self) -> Vec<(LibraryId, String)> {
+        (self.libraries.iter())
+            .map(|lib| (lib.library_id.clone(), ulid::Ulid::generate().to_string()))
+            .collect()
+    }
+
+    /// Whether a putting-back left sidecars the index may not know.
+    pub(crate) fn returning(&self) -> Result<bool> {
+        for lib in &self.libraries {
+            if self
+                .meta()
+                .get_doc(&DocScope::Library(lib.library_id.clone()), RETURNING)?
+                .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Cheap signs that the index does not belong to these truth files.

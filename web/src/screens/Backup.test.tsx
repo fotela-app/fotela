@@ -545,6 +545,21 @@ describe("restoring", () => {
     await waitFor(() => expect(sent).toEqual([{ url: "/api/backup/put-back", method: "POST", body: { look_id: "L1" } }]));
   });
 
+  it("says which photos come back without their albums, tags and names, before and after", async () => {
+    const files = [{ library: "family", file: "originals/family/c.jpg", wrong: "unlisted", remade: "bare" }];
+    const look = { look_id: "L1", time, full: false, count: 4, damaged: 0, held: 1, remade: 2, bare: 1, again: 1, files };
+    const { sent } = open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { last: { look: ended } }, look });
+    expect(await screen.findByText("1 in a backup · 2 to be made again from the photo · 1 not in any")).toBeTruthy();
+    expect(screen.getByText("1 photo comes back without its albums, tags and names: no backup has them.")).toBeTruthy();
+    expect(screen.getByText(/^1 photo in a backup is in the library again/)).toBeTruthy();
+    expect(screen.getByText(/its metadata is gone · made again from the photo/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Put back 3 files" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    cleanup();
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { last: { put_back: { ...ended, findings: { done: 3, bare: 1, left: [], left_count: 0 } } } } });
+    expect(await screen.findByText("1 photo came back without its albums, tags and names.")).toBeTruthy();
+  });
+
   it("puts the end of a job away when it was read", async () => {
     const findings = { done: 12, left: [{ library: "family", file: "originals/family/a.mov", why: "in no backup" }], left_count: 1 };
     open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { last: { look: { ...ended, finished: time }, put_back: { ...ended, ok: false, findings } } } });
