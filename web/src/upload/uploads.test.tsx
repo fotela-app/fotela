@@ -199,7 +199,7 @@ describe("uploading", () => {
     expect([...batches[0]!.args.assets].sort()).toEqual(["PICTURE", "VIDEO"]);
   });
 
-  it("begins a pair again under a new key when an answer was lost, as the server would take a half sent twice for both", async () => {
+  it("begins a pair again under a new key when an answer was lost, as the server may have had both halves", async () => {
     await add(library, "IMG_1.HEIC", "IMG_1.MOV");
     const first = open()[0]!;
     await first.lose();

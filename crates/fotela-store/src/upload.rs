@@ -8,7 +8,7 @@ use fotela_protocol::{ContentHash, LibraryId};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// Staging files of an upload start with this; import's own start with `s-`.
@@ -395,6 +395,30 @@ impl UploadArea {
                 has_state,
             })
             .collect())
+    }
+
+    /// Whether two uploads hold the same bytes. Their lengths differ for nearly
+    /// every two files, so the bytes are read only when there is something to find.
+    pub fn same_bytes(&self, lib: &LibraryId, one: &UploadId, other: &UploadId) -> Result<bool> {
+        let (one, other) = (self.bytes_path(lib, one)?, self.bytes_path(lib, other)?);
+        let mut a = File::open(&one).map_err(io_err(&one))?;
+        let mut b = File::open(&other).map_err(io_err(&other))?;
+        let len = a.metadata().map_err(io_err(&one))?.len();
+        if len != b.metadata().map_err(io_err(&other))?.len() {
+            return Ok(false);
+        }
+        let (mut from_a, mut from_b) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(from_a.len() as u64) as usize;
+            a.read_exact(&mut from_a[..n]).map_err(io_err(&one))?;
+            b.read_exact(&mut from_b[..n]).map_err(io_err(&other))?;
+            if from_a[..n] != from_b[..n] {
+                return Ok(false);
+            }
+            left -= n as u64;
+        }
+        Ok(true)
     }
 
     /// Removes both files; either being absent is not an error. Bytes first, then state.

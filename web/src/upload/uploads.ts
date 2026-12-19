@@ -172,9 +172,9 @@ function fail(job: Job, why: Why, said?: string): void {
 }
 
 /**
- * A request ended without its answer, so whether the server has that file is not known. The server counts the files of
- * a key, not which they are: a half sent twice under one would pass for both. The pair begins again under a new key;
- * what the server kept of the old one it finds to be there already.
+ * A request ended without its answer, so whether the server has that file is not known. If it was the last half, the
+ * pair is in the library and that half sent again under the old key would only be held, waiting for the other. The pair
+ * begins again under a new key; what the server kept of the old one it finds to be there already.
  */
 function beginAgain(job: Job): void {
   if (job.group === null) return;
