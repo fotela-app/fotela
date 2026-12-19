@@ -17,7 +17,7 @@ photo you put in it.
 | Albums, and a link through which guests add their photos | A map of where pictures were taken |
 | Faces, so you can find a person years later | Backups on a schedule, and to another computer |
 | Search by describing the picture, with a model you choose to download | Bringing a library over from Immich or Apple Photos |
-| Folders that pick up new pictures on their own | Encryption of the library itself, so a stolen computer is no use to a thief |
+| Uploading from the browser, and folders that pick up new pictures on their own | Encryption of the library itself, so a stolen computer is no use to a thief |
 | A bin that keeps what you delete for thirty days | |
 | Backups to a drive you choose, with a password if you want one, and restoring from them | |
 
