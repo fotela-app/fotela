@@ -199,8 +199,14 @@ Search), and runs `cargo tauri build`. Tauri's bundler puts
 that folder, unchanged, in `Contents/Resources/fotela/`, where `fotela` finds its helpers beside
 itself as it does in the archive, and the app's own licences in `Contents/Resources/licenses/`:
 fotela's `LICENSE` and `NOTICE.txt`, which names the six crates below with their versions, where
-their source is on crates.io, and their licence texts, read from the crates as downloaded. The
-app is signed ad hoc (`signingIdentity: "-"`) and not notarised. The disk image is made with
+their source is on crates.io, and their licence texts, read from the crates as downloaded, and
+`rust-crates.txt`, the texts of every crate in the app's own program (`scripts/crate-licences.py`).
+The app is signed ad hoc (`signingIdentity: "-"`) unless `APPLE_SIGNING_IDENTITY` names a
+certificate; with a Developer ID it is also notarised
+([CI and releases](../guides/ci-and-releases.md#the-mac-app)). Tauri signs the app's own program
+and the bundle, and `package-release.sh` signs every program and library under
+`Contents/Resources/fotela/` with the same identity and the hardened runtime, because Apple refuses
+an app that holds one without it. The disk image is made with
 `CI=true`, which keeps Tauri's script from asking Finder to arrange its window.
 
 With the update key in `TAURI_SIGNING_PRIVATE_KEY`, it also makes what an installed app updates

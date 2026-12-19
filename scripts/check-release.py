@@ -122,7 +122,8 @@ def main():
             fail(f"the folder is {folder.name}, the archive {archive.name}")
         for need in ["fotela", "fotela-raw", "README.txt", "licenses/LICENSE",
                      "licenses/fotela-raw-LICENSE-LGPL-2.1",
-                     "licenses/fotela-raw-NOTICE", "fotela-heif/MANIFEST.txt",
+                     "licenses/fotela-raw-NOTICE", "licenses/rust-crates.txt",
+                     "fotela-heif/MANIFEST.txt",
                      "fotela-video/MANIFEST.txt", "fotela-backup/MANIFEST.txt",
                      "fotela-faces", "fotela-search", "fotela-face-models/MANIFEST.txt",
                      "fotela-face-models/face_detection_yunet_2026may.onnx",

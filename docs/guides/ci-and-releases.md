@@ -1,8 +1,8 @@
 ---
 title: CI and releases
 status: current
-last_reviewed: 2026-12-17
-applies_to: [.github/workflows/ci.yml, .config/nextest.toml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/package-release.sh, scripts/check-release.py, scripts/build-mac-app.sh, scripts/mac-update-manifest.py, docker/Dockerfile, scripts/build-search-pack.sh, scripts/search-pack/pins.sh]
+last_reviewed: 2026-12-18
+applies_to: [.github/workflows/ci.yml, .config/nextest.toml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/package-release.sh, scripts/check-release.py, scripts/crate-licences.py, scripts/build-mac-app.sh, scripts/mac-update-manifest.py, docker/Dockerfile, scripts/build-search-pack.sh, scripts/search-pack/pins.sh]
 ---
 
 # CI and releases
@@ -15,7 +15,7 @@ Locally only macOS (arm64) and Linux (arm64, in a container) have ever been buil
 
 **What CI does not prove.** CI has no HEIC decoder, so the HEIC tests there prove nothing. `#[cfg(windows)]` tests (`crates/fotela/tests/windows.rs`) run only on the Windows legs, so weekly, since Windows code cannot be compiled on the Mac (the C dependencies need Microsoft's assembler), and `crates/fotela/tests/case.rs` only on Linux; design §25 says what they found. The lock file is opened for reading as well as appending because Windows refuses to lock a file opened only for appending. The NFS tests (`crates/fotela/tests/nfs.rs`) are not run by CI; `scripts/test-nfs.sh` runs them by hand on Linux.
 
-Which number a release takes is in [version numbers](../reference/versions.md). Releases are made by `.github/workflows/release.yml`: a tag `v<version>` equal to the `Cargo.toml` version builds the three archives on hosted runners (Linux on Ubuntu 22.04 for its glibc, macOS for 13.0 and later). Each archive holds the search helper `fotela-search` (no model: an administrator installs one, or it runs on another computer with `serve --listen`, which the Docker image can do too), the face helper and its models, YuNet and SFace, fetched when the release is built and cached under a key made from `scripts/face-models/pins.sh` and the fetch script; never EdgeFace. The job checks each archive as shipped, runs the workspace tests with the shipped helpers (`FOTELA_TEST_*=works`, the face tests among them: `FOTELA_TEST_FACES=sface=works`), and makes a **draft** release with `SHA256SUMS`. `check-release.py` also starts the unpacked fotela through a symbolic link, as `install.sh` installs it, and requires every helper to be the included one. The `image` job unpacks the two Linux archives onto `debian:trixie-slim` (`docker/Dockerfile`; nothing is compiled), checks the amd64 image as a person would run it (the helpers are the included ones, `faces status` reports SFace working, the page answers, `docker stop` ends it without SIGKILL), builds both platforms, and on a tag pushes `ghcr.io/fotela-app/fotela:<version>` and, unless it is a prerelease, `:latest` ([Installing fotela](installing.md)). Run by hand, or by a pull request touching the packaging, it is a rehearsal that uploads nothing. macOS archives are ad-hoc signed only (no Developer ID yet); there is no macOS x86_64 archive yet and no Windows release (since 2026-12-11 none is planned: on Windows fotela runs in Docker), and no list of the Rust crates' licences inside the archive (OpenSpec `release-packaging`).
+Which number a release takes is in [version numbers](../reference/versions.md). Releases are made by `.github/workflows/release.yml`: a tag `v<version>` equal to the `Cargo.toml` version builds the three archives on hosted runners (Linux on Ubuntu 22.04 for its glibc, macOS for 13.0 and later). Each archive holds the search helper `fotela-search` (no model: an administrator installs one, or it runs on another computer with `serve --listen`, which the Docker image can do too), the face helper and its models, YuNet and SFace, fetched when the release is built and cached under a key made from `scripts/face-models/pins.sh` and the fetch script; never EdgeFace. The job checks each archive as shipped, runs the workspace tests with the shipped helpers (`FOTELA_TEST_*=works`, the face tests among them: `FOTELA_TEST_FACES=sface=works`), and makes a **draft** release with `SHA256SUMS`. `check-release.py` also starts the unpacked fotela through a symbolic link, as `install.sh` installs it, and requires every helper to be the included one. The `image` job unpacks the two Linux archives onto `debian:trixie-slim` (`docker/Dockerfile`; nothing is compiled), checks the amd64 image as a person would run it (the helpers are the included ones, `faces status` reports SFace working, the page answers, `docker stop` ends it without SIGKILL), builds both platforms, and on a tag pushes `ghcr.io/fotela-app/fotela:<version>` and, unless it is a prerelease, `:latest` ([Installing fotela](installing.md)). Run by hand, or by a pull request touching the packaging, it is a rehearsal that uploads nothing. `licenses/rust-crates.txt` in each archive holds the licence texts of the Rust crates compiled into its programs and of Rust's standard library, written by `scripts/crate-licences.py` from the crates as downloaded; a crate with no text it can use stops the build. macOS archives are ad-hoc signed only: `install.sh` downloads with curl, which macOS does not quarantine, but an archive downloaded with a browser is stopped the first time it is opened. There is no macOS x86_64 archive yet and no Windows release (since 2026-12-11 none is planned: on Windows fotela runs in Docker).
 
 Locally, after a release build and the three helper scripts in [Running fotela](running-fotela.md):
 
@@ -47,8 +47,15 @@ check it end to end. A release, once published, is not changed: a new pack is a 
 The release workflow does not build the Mac app. On an Apple silicon Mac, at the release's tag:
 
 ```sh
+export APPLE_SIGNING_IDENTITY="Developer ID Application: <name> (<team>)"    # security find-identity -v -p codesigning
+export APPLE_API_KEY=<key id> APPLE_API_ISSUER=<issuer id> APPLE_API_KEY_PATH=<the .p8 file's path>
 TAURI_SIGNING_PRIVATE_KEY=<the key file's path> sh scripts/build-mac-app.sh <version>
 ```
+
+With a Developer ID the script signs every program in the app, has Apple notarise the app and the
+disk image, staples both and asks Gatekeeper about them; it stops when any of that fails. The API
+key is an App Store Connect team key. Without `APPLE_SIGNING_IDENTITY` the app is signed ad hoc,
+which is for trying it on the Mac that built it, not for a release.
 
 The version must be the one in `Cargo.toml` (a suffix such as `-beta.1` aside), or the script
 stops: the app's version, shown by **About fotela** and compared by updates, is the fotela it
