@@ -71,3 +71,5 @@ OpenSpec change `backup-details-and-restore`. Decided by the user: the page offe
 - A sidecar goes back only where none is, after the originals, and only if the index still knows its asset; its row is written with `put_sidecar`. After an index rebuild that followed the loss, the index does not know it, and it does not come back this way: a copy of the whole backup still holds it.
 - Never: an external library's folder, a sidecar that exists (even one that cannot be read), purged content.
 - What came out is told by looking for the files, not by restic's exit code: `restore --include` of a name that is not in the snapshot exits 0.
+
+**Measured** (2026-12-18, this machine, macOS arm64, release build, a clone of the acceptance library: 918 assets, 7.5 GiB of originals; 100 backups in the folder, and the same with 3 to within 0.4 s): reading the list 1.2 s; a look with nothing lost 0.06 s; with 90 originals and 20 sidecars removed 2.3 s, and 6.0 s with every original read; putting the 110 back 5.6 s, each with the same bytes; a whole copy 13.8 s (by the command, `--full`), its 1837 files the same byte for byte; `verify --full` clean on the library afterwards.
