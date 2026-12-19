@@ -11,6 +11,7 @@ mod backup_cli;
 mod backup_external_cli;
 mod backup_keep;
 mod backup_restore;
+mod backup_restore_routes;
 mod backup_routes;
 mod backup_serve;
 mod batch;
@@ -51,6 +52,8 @@ mod proxy;
 mod reextract;
 mod remote;
 mod sample_photos;
+// Its stand-in is a script.
+#[cfg(unix)]
 mod search_cli;
 mod search_serve;
 mod serve;

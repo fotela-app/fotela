@@ -11,7 +11,10 @@ use crate::{Error, Instance, Result};
 use fotela_index as index;
 use fotela_media::Sniff;
 use fotela_protocol::sidecar::{SIDECAR_VERSION, role};
-use fotela_protocol::{AssetId, BlobEntry, ContentHash, EXTRACTOR_VERSION, Locator, Sidecar, SidecarFile, Source};
+use fotela_protocol::{
+    AssetId, BlobEntry, ContentHash, EXTRACTOR_VERSION, Exif, LibraryId, Locator, Sidecar, SidecarFile, Source,
+};
+use fotela_store::BlobStore;
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 
@@ -59,74 +62,98 @@ impl Instance {
 
             for locator in orphans {
                 let shown = format!("{}: {locator}", lib.slug);
-                let mut leave = |why: &str| report.left.push((shown.clone(), why.to_owned()));
-                let mut reader = self.blobs().open(id, &locator)?;
-                let mut hasher = blake3::Hasher::new();
-                let mut size = 0u64;
-                let mut buf = vec![0u8; 1 << 16];
-                loop {
-                    let n = reader
-                        .read(&mut buf)
-                        .map_err(|e| crate::Error::Damaged(format!("{shown}: {e}")))?;
-                    if n == 0 {
-                        break;
-                    }
-                    hasher.update(&buf[..n]);
-                    size += n as u64;
+                match self.adopt(id, examine(self.blobs(), id, locator)?)? {
+                    Ok(_) => report.adopted.push(shown),
+                    Err(why) => report.left.push((shown, why)),
                 }
-                let hash = ContentHash::from_bytes(hasher.finalize().as_bytes());
-                if index::is_purged(conn, id, &hash)? {
-                    leave("this content was purged; delete the file by hand if it should be gone");
-                    continue;
-                }
-                if let Some(row) = index::find_blob(conn, id, &hash)? {
-                    leave(&format!("the library already has this content at {}", row.locator));
-                    continue;
-                }
-                reader
-                    .seek(SeekFrom::Start(0))
-                    .map_err(|e| crate::Error::Damaged(format!("{shown}: {e}")))?;
-                let kind = match fotela_media::sniff(&mut reader) {
-                    Ok(Sniff::Supported(kind)) => kind,
-                    _ => {
-                        leave("not a photo or video this version can import");
-                        continue;
-                    }
-                };
-                let exif = fotela_media::extract(&mut reader, &kind);
-                let now = self.env.clock.now();
-                let asset_id = AssetId::from_u128(self.env.new_id());
-                let key = self.meta().sidecar_key(&locator, &asset_id);
-                if self.meta().get_sidecar(id, &key)?.is_some() {
-                    leave("a sidecar already exists at its place; run `fotela rebuild`");
-                    continue;
-                }
-                let sidecar = Sidecar {
-                    v: SIDECAR_VERSION,
-                    asset_id,
-                    imported_at: now,
-                    extractor: EXTRACTOR_VERSION,
-                    blobs: vec![BlobEntry {
-                        role: role::PRIMARY.to_owned(),
-                        content_hash: hash,
-                        size,
-                        mime: kind.mime.to_owned(),
-                        locator: locator.clone(),
-                        original_name: None,
-                    }],
-                    exif,
-                    sources: vec![Source {
-                        kind: "adopt".into(),
-                        at: now,
-                    }],
-                    extra: Default::default(),
-                };
-                self.meta().put_sidecar(id, &key, &sidecar.to_bytes())?;
-                let file = SidecarFile::Asset(Box::new(sidecar));
-                self.index().tx(|conn| index::put_sidecar(conn, id, &key, &file))?;
-                report.adopted.push(shown);
             }
         }
         Ok(report)
     }
+
+    /// Give an original no sidecar names a sidecar of its own, under a new id.
+    /// `Err`: why it is left where it is.
+    pub(crate) fn adopt(&self, id: &LibraryId, orphan: Orphan) -> Result<std::result::Result<AssetId, String>> {
+        let conn = self.index().conn();
+        if index::is_purged(conn, id, &orphan.hash)? {
+            return Ok(Err(
+                "this content was purged; delete the file by hand if it should be gone".into()
+            ));
+        }
+        if let Some(row) = index::find_blob(conn, id, &orphan.hash)? {
+            return Ok(Err(format!("the library already has this content at {}", row.locator)));
+        }
+        let Some((mime, exif)) = orphan.media else {
+            return Ok(Err("not a photo or video this version can import".into()));
+        };
+        let now = self.env.clock.now();
+        let asset_id = AssetId::from_u128(self.env.new_id());
+        let key = self.meta().sidecar_key(&orphan.locator, &asset_id);
+        if self.meta().get_sidecar(id, &key)?.is_some() {
+            return Ok(Err("a sidecar already exists at its place; run `fotela rebuild`".into()));
+        }
+        let sidecar = Sidecar {
+            v: SIDECAR_VERSION,
+            asset_id: asset_id.clone(),
+            imported_at: now,
+            extractor: EXTRACTOR_VERSION,
+            blobs: vec![BlobEntry {
+                role: role::PRIMARY.to_owned(),
+                content_hash: orphan.hash,
+                size: orphan.size,
+                mime,
+                locator: orphan.locator,
+                original_name: None,
+            }],
+            exif,
+            sources: vec![Source {
+                kind: "adopt".into(),
+                at: now,
+            }],
+            extra: Default::default(),
+        };
+        self.meta().put_sidecar(id, &key, &sidecar.to_bytes())?;
+        let file = SidecarFile::Asset(Box::new(sidecar));
+        self.index().tx(|conn| index::put_sidecar(conn, id, &key, &file))?;
+        Ok(Ok(asset_id))
+    }
+}
+
+/// An original no sidecar names, read whole.
+#[derive(Debug, Clone)]
+pub(crate) struct Orphan {
+    pub locator: Locator,
+    pub hash: ContentHash,
+    pub size: u64,
+    /// Its type and what it says of itself; `None` when it is nothing this
+    /// version can import.
+    pub media: Option<(String, Exif)>,
+}
+
+/// Read an original and what it says of itself. Writes nothing; on any thread.
+pub(crate) fn examine(blobs: &dyn BlobStore, id: &LibraryId, locator: Locator) -> Result<Orphan> {
+    let damaged = |e: std::io::Error| Error::Damaged(format!("{locator}: {e}"));
+    let mut reader = blobs.open(id, &locator)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut size = 0u64;
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = reader.read(&mut buf).map_err(damaged)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        size += n as u64;
+    }
+    reader.seek(SeekFrom::Start(0)).map_err(damaged)?;
+    let media = match fotela_media::sniff(&mut reader) {
+        Ok(Sniff::Supported(kind)) => Some((kind.mime.to_owned(), fotela_media::extract(&mut reader, &kind))),
+        _ => None,
+    };
+    Ok(Orphan {
+        hash: ContentHash::from_bytes(hasher.finalize().as_bytes()),
+        locator,
+        size,
+        media,
+    })
 }

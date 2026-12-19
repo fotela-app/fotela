@@ -53,19 +53,23 @@ struct Failed {
 }
 
 #[derive(Default)]
-struct Now {
+pub(crate) struct Now {
     /// The backup that is set up.
     view: Option<View>,
     /// A folder is being set: no backup starts and no other folder is set.
-    setting: bool,
+    pub(crate) setting: bool,
     /// Counts the folders set, so that a look at an older one is discarded.
-    generation: u64,
+    pub(crate) generation: u64,
     running: Option<Running>,
     last: Option<Last>,
     /// Why the latest attempt made no backup; gone once one is made.
     failed: Option<Failed>,
     /// The folder set up has been looked at ([`look`]): `last` is what it holds.
     looked: bool,
+    /// The folder that is set up, for what reads it beside the writer.
+    pub(crate) target: Option<Arc<Target>>,
+    /// The list of its backups, and what was found to put back from them.
+    pub(crate) restore: crate::restore::Known,
 }
 
 impl Now {
@@ -114,9 +118,9 @@ pub(crate) struct BackupDesk {
     libraries: Libraries,
     /// For the tags of a backup.
     instance: InstanceId,
-    stop: Arc<AtomicBool>,
+    pub(crate) stop: Arc<AtomicBool>,
     /// The server's one desk of long jobs: a backup holds it while it runs.
-    jobs: Arc<Jobs>,
+    pub(crate) jobs: Arc<Jobs>,
 }
 
 /// Held while a folder is being set; the flag goes when it is dropped, on
@@ -137,13 +141,14 @@ impl BackupDesk {
         jobs: Arc<Jobs>,
         tool: Option<String>,
         tool_dir: Option<PathBuf>,
-    ) -> (Arc<BackupDesk>, Option<Target>) {
+    ) -> (Arc<BackupDesk>, Option<Arc<Target>>) {
         let mut now = Now::default();
         let mut target = None;
         match instance.backup().and_then(|view| Ok((view, instance.backup_target()?))) {
             Ok((view, found)) => {
                 now.view = view;
-                target = found;
+                target = found.map(Arc::new);
+                now.target = target.clone();
             }
             // Not a reason to refuse to serve: it is said to the administrator.
             Err(e) => {
@@ -167,7 +172,7 @@ impl BackupDesk {
         (Arc::new(desk), target)
     }
 
-    fn now(&self) -> MutexGuard<'_, Now> {
+    pub(crate) fn now(&self) -> MutexGuard<'_, Now> {
         self.now.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -220,20 +225,26 @@ impl BackupDesk {
         out
     }
 
-    /// Tell a running backup to stop and wait, for at most `limit`, until it has.
+    /// Tell a running backup, or a job that restores, to stop and wait, for at most `limit`, until it has.
     pub(crate) fn halt(&self, limit: Duration) {
         self.stop.store(true, Ordering::SeqCst);
         let end = std::time::Instant::now() + limit;
-        while self.now().running.is_some() && std::time::Instant::now() < end {
+        let busy = || {
+            let now = self.now();
+            now.running.is_some() || now.restore.busy.is_some()
+        };
+        while busy() && std::time::Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
 
     /// The folder just recorded is the one that is set up; what was known of
     /// the old one is forgotten.
-    fn replaced(&self, view: View) {
+    fn replaced(&self, view: View, target: Option<Arc<Target>>) {
         let mut now = self.now();
         now.view = Some(view);
+        now.target = target;
+        now.restore = Default::default();
         now.last = None;
         now.failed = None;
         now.looked = false;
@@ -273,10 +284,11 @@ impl BackupDesk {
 
 /// Look at the newest backup in the folder, on a thread of its own: a share
 /// that hangs holds nothing else up.
-pub(crate) fn look(desk: Arc<BackupDesk>, target: Target) {
+pub(crate) fn look(desk: Arc<BackupDesk>, target: Arc<Target>) {
     if desk.tool.is_none() {
         return;
     }
+    crate::restore::refresh(&desk, true);
     let generation = desk.now().generation;
     std::thread::spawn(move || {
         let found = target.newest();
@@ -383,6 +395,8 @@ pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refus
                     if report.complete { "complete" } else { "incomplete" },
                     report.problems.len()
                 );
+                // Before the job ends: whoever sees it ended is told that the list is being read.
+                crate::restore::refresh(&desk, true);
                 ticket.end(report.complete, summary);
                 desk.made(report)
             }
@@ -399,7 +413,7 @@ pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refus
 
 /// Set `stop` once the writer has stopped: what the backup would go on reading
 /// may be another process's by then.
-async fn stop_with(stop: Arc<AtomicBool>, writer: Writer) {
+pub(crate) async fn stop_with(stop: Arc<AtomicBool>, writer: Writer) {
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     loop {
         tick.tick().await;
@@ -410,7 +424,7 @@ async fn stop_with(stop: Arc<AtomicBool>, writer: Writer) {
     }
 }
 
-fn answer(status: StatusCode, body: serde_json::Value) -> Response {
+pub(crate) fn answer(status: StatusCode, body: serde_json::Value) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
@@ -482,13 +496,13 @@ fn parse_folder(body: &[u8]) -> Result<Folder, String> {
     })
 }
 
-fn abandoned() -> Response {
+pub(crate) fn abandoned() -> Response {
     Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response()
 }
 
 /// An error that came back from the writer: only what is about the request is
 /// the person's; anything else has stopped the writer.
-fn refused(app: &App, e: &Error) -> Response {
+pub(crate) fn refused(app: &App, e: &Error) -> Response {
     match e {
         Error::Rejected(message) => bad_request(message.clone()),
         e => fail_stop(app, e).into_response(),
@@ -526,6 +540,9 @@ pub(crate) async fn folder_route(
         }
         if now.setting {
             return Failure(StatusCode::CONFLICT, "the backup folder is being set".into()).into_response();
+        }
+        if let Some(busy) = now.restore.busy {
+            return Failure(StatusCode::CONFLICT, busy.into()).into_response();
         }
         now.setting = true;
         Setting(app.backup.clone())
@@ -591,8 +608,8 @@ async fn set_folder(app: Arc<App>, _setting: Setting, asked: Folder) -> Response
         let _purging = purging;
         writer.run(move |inst| {
             inst.backup_record(&doc)?;
-            let target = inst.backup_target().ok().flatten();
-            desk.replaced(view);
+            let target = inst.backup_target().ok().flatten().map(Arc::new);
+            desk.replaced(view, target.clone());
             Ok(target)
         })
     })

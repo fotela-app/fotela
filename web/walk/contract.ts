@@ -35,11 +35,29 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "backup.last.problems.library": "no backup was made in the samples",
   "backup.last.problems.asset_id": "no backup was made in the samples",
   "backup.failed": "no backup was tried in the samples",
+  "folderListing.free": "the disk of every platform the contract runs on says what is free",
+  "backups.backups": "no backup folder is set in the samples; the backup walk reads the list",
+  "backups.bytes": "no backup folder is set in the samples; the backup walk reads the list",
+  "backups.disk": "no backup folder is set in the samples; the backup walk reads the list",
+  "backups.problem": "no backup folder is set in the samples; the backup walk reads the list",
+  "backupLook.look_id": "nothing was looked for in the samples; the backup walk does",
+  "backupLook.time": "nothing was looked for in the samples; the backup walk does",
+  "backupLook.full": "nothing was looked for in the samples; the backup walk does",
+  "backupLook.count": "nothing was looked for in the samples; the backup walk does",
+  "backupLook.damaged": "nothing was looked for in the samples; the backup walk does",
+  "backupLook.held": "nothing was looked for in the samples; the backup walk does",
+  "backupLook.remade": "nothing was looked for in the samples; the backup walk does",
+  "backupLook.bare": "nothing was looked for in the samples; the backup walk does",
+  "backupLook.again": "nothing was looked for in the samples; the backup walk does",
+  "backupLook.files": "nothing was looked for in the samples; the backup walk does",
   "albums.albums.changed": "every album in the samples is changed by a signed-in account; only a server without accounts leaves it out",
   "albums.albums.cover.name": "every sample is imported from a file, which gives it a name",
   "timelinePage.items.name": "every sample is imported from a file, which gives it a name",
   "jobs.running": "the contract's jobs are short, and the answer is read once each has ended",
   "jobs.last.backup": "no backup is made in the contract",
+  "jobs.last.look": "no backup folder is set in the contract; the backup walk looks for a missing file",
+  "jobs.last.put_back": "no backup folder is set in the contract; the backup walk puts a file back",
+  "jobs.last.copy": "no backup folder is set in the contract; the backup walk copies a backup",
   "jobs.last.download": "the contract's server has no search helper, so no search model is downloaded; the Rust tests do",
   "jobs.last.scan.library": "a scan is always of one library",
   "jobs.last.scan.findings": "every file of the contract's external folder can be read (an unreadable file cannot be made alike on every platform)",
@@ -509,6 +527,8 @@ export async function contract(report: Report, dir: string, bin: string): Promis
       await report.check("the backup state of an administrator fits its shape", () =>
         stoppedFrom(server, async () => {
           expectShape("backup", shapes.backup, await ok(api.get("/api/backup"), "backup"));
+          expectShape("backups", shapes.backups, await ok(api.get("/api/backup/backups"), "backups"));
+          expectShape("backup look", shapes.backupLook, await ok(api.get("/api/backup/look"), "backup look"));
         }),
       );
       await stoppedFrom(server, () => consoleChecks(report, api, dir, password));

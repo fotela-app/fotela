@@ -131,6 +131,31 @@ pub struct Snapshot {
     /// The snapshot it was compared with when it was made, so made before it
     /// whatever the clock said.
     pub parent: Option<String>,
+    /// What restic noted when it made the snapshot; an older or foreign one may have none.
+    pub summary: Option<Summary>,
+}
+
+/// The figures restic keeps with a snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    /// When restic began and ended, as it wrote the times.
+    pub started: String,
+    pub ended: String,
+    /// Files in the snapshot, and their bytes, whether stored now or before.
+    pub files: u64,
+    pub bytes: u64,
+    /// What it added to the repository, as stored (compressed).
+    pub added: u64,
+}
+
+/// What [`Repo::restore_with`] is asked besides the snapshot and where to.
+pub struct Restoring<'a> {
+    /// Only these files, by their names in the snapshot; `None` for all.
+    /// One that is not in the snapshot is no error: look for what came out.
+    pub only: Option<&'a [String]>,
+    /// Told the bytes; files are not counted.
+    pub progress: &'a (dyn Fn(Progress) + Sync),
+    pub stop: &'a AtomicBool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -504,6 +529,15 @@ impl Repo {
                         .and_then(Value::as_array)
                         .map(|t| t.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
                         .unwrap_or_default(),
+                    summary: s.get("summary").and_then(|v| {
+                        Some(Summary {
+                            started: text(v, "backup_start")?,
+                            ended: text(v, "backup_end")?,
+                            files: v.get("total_files_processed")?.as_u64()?,
+                            bytes: v.get("total_bytes_processed")?.as_u64()?,
+                            added: v.get("data_added_packed").or_else(|| v.get("data_added"))?.as_u64()?,
+                        })
+                    }),
                 })
             })
             .collect()
@@ -619,20 +653,81 @@ impl Repo {
     }
 
     pub fn restore(&self, snapshot: &str, target: &Path, stop: &AtomicBool) -> Result<(), ToolError> {
-        let command = vec!["restore".into(), snapshot.into(), "--target".into(), target.into()];
-        self.simple("restore", command, stop).map(|_| ())
+        self.restore_with(
+            snapshot,
+            target,
+            &Restoring {
+                only: None,
+                progress: &|_| {},
+                stop,
+            },
+        )
+    }
+
+    /// Restore a snapshot, or some of its files, below `target`. With
+    /// `only`, restic exits 0 whether or not it found them.
+    pub fn restore_with(&self, snapshot: &str, target: &Path, how: &Restoring<'_>) -> Result<(), ToolError> {
+        let mut args = self.base();
+        args.extend(["restore".into(), snapshot.into(), "--target".into(), target.into()]);
+        for name in how.only.unwrap_or_default() {
+            // Restic reads a pattern; no name fotela chooses has any of these.
+            if name.contains(['*', '?', '[', ']', '\\']) {
+                return Err(failed("restore", format!("{name} cannot be restored by its name")));
+            }
+            args.extend(["--include".into(), format!("/{name}").into()]);
+        }
+        if how.only.is_some_and(<[String]>::is_empty) {
+            return Ok(());
+        }
+        let ran = self.run(
+            "restore",
+            args,
+            None,
+            None,
+            &mut |line| {
+                let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                    return;
+                };
+                if v.get("message_type").and_then(Value::as_str) == Some("status") {
+                    (how.progress)(Progress {
+                        files_done: 0,
+                        files_total: 0,
+                        bytes_done: number(&v, "bytes_restored"),
+                        bytes_total: number(&v, "total_bytes"),
+                    });
+                }
+            },
+            how.stop,
+            None,
+        )?;
+        match ran.code {
+            Some(0) => Ok(()),
+            _ => Err(self.error("restore", &ran)),
+        }
     }
 
     /// The files below the folder `below` (with a leading `/`) of a snapshot,
     /// without the leading `/`. A folder that is not there has none.
     pub fn list_files(&self, snapshot: &str, below: &str) -> Result<Vec<String>, ToolError> {
-        let command = vec!["ls".into(), "--recursive".into(), snapshot.into(), below.into()];
-        let out = self.simple("ls", command, &AtomicBool::new(false))?;
+        let found = self.list_sizes(snapshot, &[below.to_owned()], &AtomicBool::new(false))?;
+        Ok(found.into_iter().map(|(name, _)| name).collect())
+    }
+
+    /// As [`Repo::list_files`], below any of several folders, with each file's size.
+    pub fn list_sizes(&self, snapshot: &str, below: &[String], stop: &AtomicBool) -> Result<Vec<(String, u64)>, ToolError> {
+        let mut command: Vec<OsString> = vec!["ls".into(), "--recursive".into(), snapshot.into()];
+        command.extend(below.iter().map(OsString::from));
+        let out = self.simple("ls", command, stop)?;
         Ok(out
             .split(|b| *b == b'\n')
             .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
             .filter(|v| v.get("type").and_then(Value::as_str) == Some("file"))
-            .filter_map(|v| Some(v.get("path")?.as_str()?.trim_start_matches('/').to_owned()))
+            .filter_map(|v| {
+                Some((
+                    v.get("path")?.as_str()?.trim_start_matches('/').to_owned(),
+                    number(&v, "size"),
+                ))
+            })
             .collect())
     }
 

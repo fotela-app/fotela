@@ -277,13 +277,56 @@ pub struct Listed {
     pub instance: String,
     pub time: String,
     pub complete: bool,
+    /// Absent when restic noted none for one of its parts.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub figures: Option<Figures>,
     pub parts: Vec<ListedPart>,
+}
+
+/// What restic noted when a backup was made, over all its parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Figures {
+    /// Originals, sidecars and the rest alike: never a number of photos.
+    pub files: u64,
+    /// What it holds, which is not the room it takes: most was stored before.
+    pub bytes: u64,
+    /// What it added to the backup folder.
+    pub added: u64,
+    /// From the start of its first part to the end of its last.
+    pub seconds: u64,
+}
+
+impl Figures {
+    fn of<'a>(parts: impl Iterator<Item = &'a Snapshot>) -> Option<Figures> {
+        let mut sum = Figures {
+            files: 0,
+            bytes: 0,
+            added: 0,
+            seconds: 0,
+        };
+        let mut span: Option<(i128, i128)> = None;
+        for part in parts {
+            let s = part.summary.as_ref()?;
+            let (from, to) = (nanos(&s.started)?, nanos(&s.ended)?);
+            span = Some(span.map_or((from, to), |(a, b)| (a.min(from), b.max(to))));
+            sum.files += s.files;
+            sum.bytes += s.bytes;
+            sum.added += s.added;
+        }
+        let (from, to) = span?;
+        // A clock that went back meanwhile says nothing of how long it took.
+        sum.seconds = u64::try_from((to - from) / 1_000_000_000).unwrap_or(0);
+        Some(sum)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ListedPart {
     pub part: String,
     pub snapshot: String,
+    /// What it holds, when restic noted it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 /// `fotela backup list`.
@@ -356,7 +399,11 @@ fn part_name(part: &Part) -> String {
 /// The backups in a folder, newest first, of every data directory.
 pub fn list(tool_dir: Option<&Path>, dir: &Path, password: Option<&str>) -> Result<Listing> {
     let (repo, shown) = open(tool_dir, dir, password)?;
-    let snapshots = all_snapshots(&repo, &shown)?;
+    listing(&repo, &shown)
+}
+
+pub(super) fn listing(repo: &Repo, shown: &str) -> Result<Listing> {
+    let snapshots = all_snapshots(repo, shown)?;
     let mut by_backup: BTreeMap<&str, Vec<(&Snapshot, &BackupTags)>> = BTreeMap::new();
     let mut foreign = 0;
     for (snapshot, tags) in &snapshots {
@@ -385,11 +432,13 @@ pub fn list(tool_dir: Option<&Path>, dir: &Path, password: Option<&str>) -> Resu
                 .iter()
                 .filter(|(_, t)| t.part == Part::Cut)
                 .all(|(_, t)| t.complete == Some(true)),
+            figures: Figures::of(parts.iter().map(|(s, _)| *s)),
             parts: parts_sorted
                 .into_iter()
                 .map(|(s, t)| ListedPart {
                     part: part_name(&t.part),
                     snapshot: s.id.clone(),
+                    bytes: s.summary.as_ref().map(|s| s.bytes),
                 })
                 .collect(),
         });
@@ -505,6 +554,7 @@ mod tests {
                 time: time.to_owned(),
                 tags: tags.to_tags(),
                 parent: None,
+                summary: None,
             },
             Some(tags),
         )
@@ -736,6 +786,7 @@ mod tests {
                     time: at(400),
                     tags,
                     parent: None,
+                    summary: None,
                 },
                 None,
             ));

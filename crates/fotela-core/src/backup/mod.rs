@@ -10,6 +10,7 @@
 
 mod keep;
 mod push;
+mod put_back;
 mod restore;
 
 use crate::{Error, Instance, Result, io_err};
@@ -18,9 +19,10 @@ use fotela_protocol::{BackupDoc, InstanceId};
 use fotela_store::DocScope;
 pub use fotela_store::backup::Progress;
 use fotela_store::backup::{BackupTool, Repo, ToolError};
-pub use keep::{Backup, Kept, Listed, ListedPart, Listing, Plan, Pruned, Reason, Verified, list, plan, prune, verify};
+pub use keep::{Backup, Figures, Kept, Listed, ListedPart, Listing, Plan, Pruned, Reason, Verified, list, plan, prune, verify};
 pub use push::{Begun, Problem, Report, Step};
-pub use restore::{RestoreOptions, RestoreReport, Watched, restore};
+pub use put_back::{Look, Lost, PutBack, look};
+pub use restore::{Copying, RestoreOptions, RestoreReport, Watched, restore, restore_with};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -68,6 +70,37 @@ impl FolderRules {
             )));
         }
         Ok(canonical)
+    }
+
+    /// Where a copy of a backup may be made from a running server: a folder
+    /// that is empty or not there yet, in one that is, and that neither is,
+    /// contains nor lies inside what the server reads or writes. A copy below
+    /// a watched folder would be imported, and one in an external library's
+    /// folder would write there. Nothing is created.
+    pub fn check_copy(&self, dir: &Path) -> Result<PathBuf> {
+        let shown = dir.display();
+        if !dir.is_absolute() {
+            return Err(Error::Rejected(format!("{shown} is not an absolute path")));
+        }
+        // A folder that is missing higher up is a disk that is not there, or a slip.
+        if !dir.is_dir() && !dir.parent().is_some_and(Path::is_dir) {
+            return Err(Error::Rejected(format!("{shown}: the folder it would be in is not there")));
+        }
+        if !dir.exists() && dir.symlink_metadata().is_ok() {
+            return Err(Error::Rejected(format!("{shown} is a link to something that is not there")));
+        }
+        restore::must_be_empty(dir, "the folder for the copy")?;
+        let path = restore::resolved(dir);
+        for (near, other) in &self.clear {
+            if overlaps(&path, &canonical_or(other)) {
+                return Err(Error::Rejected(match near {
+                    Near::Own(what) => format!("{shown}: the copy and {what} must not contain one another"),
+                    Near::External(slug) => format!("{shown} overlaps the folder of the external library {slug}"),
+                    Near::Watched(dir) => format!("{shown} overlaps the watched folder {dir}"),
+                }));
+            }
+        }
+        Ok(path)
     }
 }
 
@@ -213,6 +246,15 @@ impl Instance {
         Ok(FolderRules { clear })
     }
 
+    /// What a copy of a backup must keep clear of: the same, and the backup folder.
+    pub fn copy_folder_rules(&self) -> Result<FolderRules> {
+        let mut rules = self.backup_folder_rules()?;
+        if let Some(doc) = self.backup_doc().map_err(rejected)? {
+            rules.clear.push((Near::Own("the backup folder"), doc.dir.into()));
+        }
+        Ok(rules)
+    }
+
     /// Write `backup.json`; on Unix only its owner can read it.
     pub fn backup_record(&self, doc: &BackupDoc) -> Result<()> {
         self.writable().map_err(rejected)?;
@@ -308,9 +350,78 @@ impl Target {
     pub fn newest(&self) -> Result<Option<Newest>> {
         newest(self.tool_dir.as_deref(), &self.instance, &self.doc)
     }
+
+    pub fn dir(&self) -> &Path {
+        Path::new(&self.doc.dir)
+    }
+
+    /// The repository that was set up, for reading only.
+    fn look_only(&self) -> Result<Repo> {
+        looking(self.tool_dir.as_deref(), &self.doc)
+    }
+
+    /// This instance's backups that can be restored, newest first.
+    pub fn backups(&self) -> Result<Vec<Listed>> {
+        let mut found = keep::listing(&self.look_only()?, &self.doc.dir)?.backups;
+        found.retain(|b| b.instance == self.instance.as_str());
+        for backup in &mut found {
+            backup.time = utc(&backup.time);
+        }
+        Ok(found)
+    }
+
+    /// The bytes of the files in the backup folder, also what an interrupted
+    /// backup left there.
+    pub fn bytes(&self) -> Result<u64> {
+        fn below(dir: &Path) -> std::io::Result<u64> {
+            let mut sum = 0;
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                let meta = match entry.metadata() {
+                    Ok(meta) => meta,
+                    // A backup that runs, or a prune, took it away.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                };
+                sum += if meta.is_dir() { below(&entry.path())? } else { meta.len() };
+            }
+            Ok(sum)
+        }
+        below(self.dir()).map_err(io_err(self.dir()))
+    }
+
+    /// Restore the backup `at` into a new data directory beside the one that
+    /// is being served (see [`restore_with`]).
+    pub fn copy(&self, at: &str, target: &Path, external_to: Option<&Path>, how: &Copying<'_>) -> Result<RestoreReport> {
+        // The running server's own cache folder is this instance's: the copy
+        // keeps its index in itself, whatever FOTELA_CACHE and FOTELA_LOCK say.
+        let env = crate::Env {
+            storage: crate::StorageOptions {
+                backup_tool: self.tool_dir.clone(),
+                command: Some("backup restore".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // It may be another repository by now: a disk that was swapped.
+        self.look_only()?;
+        restore_with(
+            env,
+            RestoreOptions {
+                from: self.dir().to_path_buf(),
+                target: target.to_path_buf(),
+                at: Some(at.to_owned()),
+                external_to: external_to.map(Path::to_path_buf),
+                password: self.doc.password.clone(),
+                full: true,
+            },
+            how,
+        )
+    }
 }
 
-fn newest(tool_dir: Option<&Path>, instance: &InstanceId, doc: &BackupDoc) -> Result<Option<Newest>> {
+/// The repository `doc` names, for reading only; refused when the folder holds another.
+fn looking(tool_dir: Option<&Path>, doc: &BackupDoc) -> Result<Repo> {
     let tool = BackupTool::find(tool_dir).ok_or_else(no_restic)?;
     // A look writes nothing: `serve` looks when it starts, and the folder may
     // be read-only or about to be used by a backup.
@@ -322,6 +433,11 @@ fn newest(tool_dir: Option<&Path>, instance: &InstanceId, doc: &BackupDoc) -> Re
             doc.dir
         )));
     }
+    Ok(repo)
+}
+
+fn newest(tool_dir: Option<&Path>, instance: &InstanceId, doc: &BackupDoc) -> Result<Option<Newest>> {
+    let repo = looking(tool_dir, doc)?;
     Ok(own_snapshots(&repo, &doc.dir, instance)?
         .into_iter()
         .filter(|(_, t)| t.part == Part::Cut)

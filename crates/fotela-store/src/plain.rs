@@ -448,6 +448,12 @@ impl PlainStore {
 
     // ---- journal internals -------------------------------------------------
 
+    /// How this store flushes, and the fence it writes behind: for a second
+    /// store on the same data directory.
+    pub(crate) fn writing(&self) -> (Durability, Fence) {
+        (self.durability, self.fence.clone())
+    }
+
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }

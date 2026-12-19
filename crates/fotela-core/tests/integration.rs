@@ -5,6 +5,7 @@
 mod accounts;
 mod backup;
 mod backup_external;
+mod backup_put_back;
 mod backup_restore;
 mod batch;
 mod cache;

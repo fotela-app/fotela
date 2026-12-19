@@ -38,6 +38,7 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
     trash/<ULID>.json           truth: one document per emptying of the trash, never read by the index, see §33
     .importing                  state: marker, an import is in progress, see §6.4
     .merging                    state: marker, a merge is in progress, names which pairs, see §23
+    .returning                  state: marker, sidecars are coming back from a backup, see §6.4
   meta/system/accounts.json     truth: accounts, per-library grants, devices and groups, see §27 and §28
   meta/system/links.json        truth: invitations and reset links, see §5.5
   meta/system/family.json       truth: the family's members and the facts between them, see §5.5

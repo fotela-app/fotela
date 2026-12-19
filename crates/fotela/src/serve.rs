@@ -1455,6 +1455,11 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("GET", "/api/backup", Administrator, get(crate::backup::status)),
         entry("POST", "/api/backup/start", Administrator, post(crate::backup::start_route)),
         entry("POST", "/api/backup/folder", Administrator, post(crate::backup::folder_route)),
+        entry("GET", "/api/backup/backups", Administrator, get(crate::restore::backups)),
+        entry("POST", "/api/backup/copy", Administrator, post(crate::restore::copy)),
+        entry("GET", "/api/backup/look", Administrator, get(crate::restore::found)),
+        entry("POST", "/api/backup/look", Administrator, post(crate::restore::look)),
+        entry("POST", "/api/backup/put-back", Administrator, post(crate::restore::put_back)),
         entry("GET", "/api/admin/server", Administrator, get(crate::console::server)),
         entry("GET", "/api/admin/jobs", Administrator, get(crate::console::jobs)),
         entry("POST", "/api/admin/watch", Administrator, post(crate::watched::add)),
@@ -2349,7 +2354,8 @@ pub(crate) mod tests {
         }
 
         /// As [`Library::new`], with search running: the helper is the stand-in `program`, whose
-        /// packs are taken without their check.
+        /// packs are taken without their check. A script, so not on Windows.
+        #[cfg(unix)]
         pub(crate) fn searching(accounts: Vec<Person>, program: &std::path::Path) -> Self {
             Library::built(accounts, false, None, Some(program.to_path_buf()))
         }
@@ -3119,7 +3125,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 158 * 4 + 158 * 3);
+        assert_eq!(cases, 163 * 4 + 163 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3208,7 +3214,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (69, 2));
+        assert_eq!((changes, for_devices), (72, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3336,7 +3342,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 158);
+        assert_eq!(listed.len(), 163);
     }
 
     #[test]

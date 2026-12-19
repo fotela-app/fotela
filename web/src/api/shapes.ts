@@ -408,6 +408,43 @@ export const backup = object({
 });
 export type Backup = Infer<typeof backup>;
 
+/** `GET /api/backup/backups`: the backups that can be restored, newest first, as last read; `looking`: they are being read. */
+export const backups = object({
+  looking: bool,
+  "backups?": list(
+    object({
+      backup_id: str,
+      time: str,
+      complete: bool,
+      /** `bytes` is what it holds, `added` the room it takes: most was stored before. */
+      "figures?": object({ files: num, bytes: num, added: num, seconds: num }),
+      "external?": object({ libraries: list(str), bytes: num }),
+    }),
+  ),
+  "bytes?": num,
+  "disk?": object({ total: num, free: num }),
+  "problem?": str,
+});
+export type Backups = Infer<typeof backups>;
+export type OneBackup = NonNullable<Backups["backups"]>[number];
+
+/** `GET /api/backup/look`: what the last look for missing files found; every field is absent when there is none. */
+export const backupLook = object({
+  "look_id?": str,
+  "time?": str,
+  "full?": bool,
+  "count?": num,
+  "damaged?": num,
+  "held?": num,
+  /** Metadata no backup has that can be made again from the photo; `bare`: without its albums, tags and names. */
+  "remade?": num,
+  "bare?": num,
+  /** Lost photos that are in the library again, as new ones. */
+  "again?": num,
+  "files?": list(object({ library: str, file: str, wrong: str, "backup?": str, "remade?": str })),
+});
+export type BackupLook = Infer<typeof backupLook>;
+
 // ---- the administrator's console (`/api/admin/…`, `/api/watch`) --------------
 
 /** A listening value and where it came from: `from` is "flag", "saved" or "default"; `flag` names the flag. */
@@ -501,6 +538,7 @@ export const folderListing = object({
   folders: list(object({ name: str, path: str })),
   roots: list(str),
   truncated: bool,
+  "free?": num,
   problem: orNull(str),
 });
 export type FolderListing = Infer<typeof folderListing>;
@@ -517,15 +555,33 @@ export type TrashFinding = Infer<typeof trashFinding>;
 
 const ended = { "library?": str, started: str, finished: str, ok: bool, summary: str } as const;
 
+const putBackFindings = object({ done: num, "bare?": num, left: list(object({ library: str, file: str, why: str })), left_count: num });
+/** `made`: the copy is a data directory; without it the job ended before that. */
+const copyFindings = object({
+  dir: str,
+  time: str,
+  "made?": bool,
+  "complete?": bool,
+  "external_dir?": orNull(str),
+  "not_checked?": orNull(str),
+  "errors?": num,
+  "watched?": num,
+  "listening_set_aside?": bool,
+  "external_not_restored?": list(str),
+});
+
 /** `GET /api/admin/jobs`: the job that runs, and how the last of each kind ended; each kind finds its own things. */
 export const jobs = object({
-  "running?": object({ kind: str, "library?": str, started: str, progress: object({ done: num, total: num }) }),
+  "running?": object({ kind: str, "library?": str, started: str, "step?": str, progress: object({ done: num, total: num }) }),
   last: object({
     "backup?": object(ended),
     "scan?": object({ ...ended, "findings?": list(scanFinding) }),
     "verify?": object({ ...ended, "findings?": list(verifyFinding) }),
     "trash?": object({ ...ended, "findings?": list(trashFinding) }),
     "download?": object(ended),
+    "look?": object(ended),
+    "put_back?": object({ ...ended, "findings?": putBackFindings }),
+    "copy?": object({ ...ended, "findings?": copyFindings }),
   }),
 });
 export type Jobs = Infer<typeof jobs>;

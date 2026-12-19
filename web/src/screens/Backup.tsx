@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
-import { useBackup, useLibraries, useSession, useSetBackupFolder, useStartBackup } from "../api/queries";
+import { useBackup, useBackups, useJobs, useLibraries, useSession, useSetBackupFolder, useStartBackup } from "../api/queries";
 import type { Backup as BackupAnswer, Library } from "../api/shapes";
 import { formatAgo, formatBytes, formatInstant, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
@@ -10,6 +10,9 @@ import { FolderInput } from "../shell/FolderInput";
 import { useAdministrator } from "../shell/SettingsFrame";
 import { LoadingPage, NotFound, UnreachablePage } from "../shell/states";
 import { useCurrentLibrary } from "../shell/useCurrentLibrary";
+import { Backups, RESTORE_KINDS } from "./backup/Backups";
+import { RestoreDialog } from "./backup/RestoreDialog";
+import { Busy } from "./console/parts";
 import {
   AlbumIcon,
   AlertIcon,
@@ -323,37 +326,16 @@ function LeftOut({ slugs, libraries }: { slugs: string[]; libraries: Library[] }
 const UNSAFE = /["$`!]/;
 
 /** A command is the same in every language, so it is here and not in the catalogue. */
-function commandsFor(dir: string, answer: BackupAnswer): { restore: string; prune: string } {
-  const from = `--from "${UNSAFE.test(dir) ? "<backup folder>" : dir}"`;
-  const password = answer.password === true ? " --password-stdin" : "";
-  const external = answer.external === true && answer.external_libraries.length > 0 ? ' --external-to "<folder>"' : "";
-  return {
-    restore: `fotela backup restore ${from} "<new folder>"${password}${external}`,
-    prune: `fotela backup prune ${from} --apply${password}`,
-  };
-}
+const pruneCommand = (dir: string, password: boolean): string =>
+  `fotela backup prune --from "${UNSAFE.test(dir) ? "<backup folder>" : dir}" --apply${password ? " --password-stdin" : ""}`;
 
-function Command({ label, command }: { label: string; command: string }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <dt>{label}</dt>
-      <dd className="min-w-0">
-        <code translate="no" lang="en" className="block rounded bg-field px-3 py-2 break-words select-all">
-          {command}
-        </code>
-      </dd>
-    </div>
-  );
-}
-
-function Commands({ dir, answer }: { dir: string; answer: BackupAnswer }) {
-  const { restore, prune } = commandsFor(dir, answer);
+function Prune({ dir, password }: { dir: string; password: boolean }) {
   return (
     <Disclosure summary={t("backup.commands")}>
-      <dl className="flex flex-col gap-4">
-        <Command label={t("backup.restore")} command={restore} />
-        <Command label={t("backup.prune")} command={prune} />
-      </dl>
+      <p className="text-sm">{t("backup.prune")}</p>
+      <code translate="no" lang="en" className="block rounded bg-field px-3 py-2 break-words select-all">
+        {pruneCommand(dir, password)}
+      </code>
     </Disclosure>
   );
 }
@@ -368,6 +350,10 @@ export function Backup() {
   const navigate = useNavigate();
   const current = useCurrentLibrary();
   const [changing, setChanging] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const set = administrator && backup.data?.supported === true && backup.data.dir !== undefined;
+  const jobs = useJobs({ enabled: set });
+  const list = useBackups({ enabled: set });
 
   // As in Accounts: whoever the server says may not leave, but not while it is being asked again.
   const forbidden = !backup.isFetching && backup.error instanceof ApiError && backup.error.status === 403;
@@ -409,6 +395,7 @@ export function Backup() {
   const left = answer.external === true ? (last?.not_covered ?? []) : [];
   const status = statusOf(answer);
   const look = LOOK[status.kind];
+  const busy = jobs.data?.running !== undefined;
   return (
     <SettingsPage title={t("backup.title")}>
       <StatusCard
@@ -418,9 +405,16 @@ export function Backup() {
         detail={<StatusLine status={status} />}
         action={
           answer.running !== undefined ? null : dir !== undefined ? (
-            <Button variant="go" disabled={start.isPending} onClick={() => start.mutate()}>
-              {t("backup.backUpNow")}
-            </Button>
+            <>
+              {status.kind === "incomplete" ? (
+                <Button disabled={busy} onClick={() => setRestoring(true)}>
+                  {t("backup.putBack")}
+                </Button>
+              ) : null}
+              <Button variant="go" disabled={start.isPending || busy} onClick={() => start.mutate()}>
+                {t("backup.backUpNow")}
+              </Button>
+            </>
           ) : answer.settable ? (
             <Button variant="go" onClick={() => setChanging(true)}>
               {t("backup.setFolder")}
@@ -433,11 +427,14 @@ export function Backup() {
         {last !== undefined ? <Problems last={last} libraries={known} /> : null}
       </StatusCard>
       {left.length > 0 ? <LeftOut slugs={left} libraries={known} /> : null}
+      <Busy jobs={jobs.data} shown={["backup", ...RESTORE_KINDS]} />
+      {dir !== undefined ? <Backups list={list.data} jobs={jobs.data} libraries={known} onRestore={() => setRestoring(true)} /> : null}
       <Group title={t("backup.where")}>
         <Settings answer={answer} onChange={() => setChanging(true)} />
-        {dir !== undefined ? <Commands dir={dir} answer={answer} /> : null}
+        {dir !== undefined ? <Prune dir={dir} password={answer.password === true} /> : null}
       </Group>
       {changing ? <FolderDialog current={answer} onClose={() => setChanging(false)} /> : null}
+      {restoring ? <RestoreDialog backups={list.data?.backups ?? []} settable={answer.settable} onClose={() => setRestoring(false)} /> : null}
     </SettingsPage>
   );
 }

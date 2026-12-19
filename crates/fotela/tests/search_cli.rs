@@ -7,7 +7,6 @@ use std::ffi::OsStr;
 
 /// A folder holding a stand-in `fotela-search` that knows EmbeddingGemma 2
 /// but has it not installed, and refuses every file given to install.
-#[cfg(unix)]
 fn stand_in() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
@@ -28,7 +27,6 @@ done
     dir
 }
 
-#[cfg(unix)]
 #[test]
 fn the_command_line_says_why_search_cannot_be_used_and_exits_2_when_asked_to_search() {
     let cli = Cli::new();

@@ -18,6 +18,8 @@ import {
   people,
   asset,
   backup,
+  backupLook,
+  backups,
   begun,
   collectAnswer,
   createdLibrary,
@@ -495,6 +497,30 @@ export function useBackup({ enabled = true }: Options = {}) {
   });
 }
 
+/** Under ["backup"], so whatever reads the backup's state again reads these again too. The server reads the folder beside the request, so the page asks until it has. */
+/** The server reads the folder again when it is asked for a list older than a minute, so one pruned elsewhere is gone within two. */
+const BACKUPS_AGAIN = 45_000;
+
+export function useBackups({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["backup", "list"],
+    enabled,
+    queryFn: () => getJson("/api/backup/backups", backups),
+    refetchInterval: (query) => (query.state.data?.looking === true ? 1000 : BACKUPS_AGAIN),
+  });
+}
+
+export function useBackupLook({ enabled = true }: Options = {}) {
+  return useQuery({ queryKey: ["backup", "look"], enabled, queryFn: () => getJson("/api/backup/look", backupLook) });
+}
+
+/** The end of the job a person has read and put away, until the page is loaded again. */
+export function useReadJob(): [string | null, (finished: string) => void] {
+  const client = useQueryClient();
+  const read = useQuery<string | null>({ queryKey: ["jobRead"], enabled: false, queryFn: () => null, initialData: null, gcTime: Infinity });
+  return [read.data, (finished) => client.setQueryData(["jobRead"], finished)];
+}
+
 // ---- faces ---------------------------------------------------------------------
 // Everything about faces is under ["faces", slug]: one invalidation reads it all again. A 404 means faces are not for
 // this account (or this server has none): the page then shows nothing of them.
@@ -597,6 +623,18 @@ export function useFolderDialogHere(): boolean {
 // The server checks the request's `Origin`; a proxy on the server's computer may still give the GET a loopback `Host`.
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
 
+/** The room on the disk a folder is on, or would be on; asked only of an absolute path. */
+export function useFreeRoom(path: string) {
+  const asked = /^(\/|\\\\|[A-Za-z]:[\\/])/.test(path);
+  const listing = useQuery({
+    queryKey: ["admin", "room", path],
+    gcTime: 0,
+    enabled: asked,
+    queryFn: () => getJson(`/api/admin/folders?path=${encodeURIComponent(path)}`, folderListing),
+  });
+  return asked ? listing.data?.free : undefined;
+}
+
 /** The subfolders of `path` on the server (or of where it starts, without one), for the folder browser. */
 export function useFolders(path: string | undefined) {
   return useQuery({
@@ -620,7 +658,7 @@ export function useFolderDialog() {
   });
 }
 
-const JOB_KINDS: JobKind[] = ["backup", "scan", "verify", "trash", "download"];
+const JOB_KINDS: JobKind[] = ["backup", "scan", "verify", "trash", "download", "look", "put_back", "copy"];
 
 /** Whether a job ended between the two answers: the last of some kind has a new end. */
 export function jobEnded(before: Jobs, now: Jobs): boolean {
@@ -773,7 +811,7 @@ export function useStartBackup() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: () => sendJson("POST", "/api/backup/start", {}, null),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["backup"] }),
+    onSuccess: () => Promise.all([["backup"], ["admin", "jobs"]].map((queryKey) => client.invalidateQueries({ queryKey }))),
   });
 }
 
@@ -812,6 +850,30 @@ export function useVerify() {
   return useStartJob(
     () => "/api/admin/verify",
     (full: boolean) => ({ full }),
+  );
+}
+
+/** Looks for what is missing or damaged; with `full` every file is read. */
+export function useLook() {
+  return useStartJob(
+    () => "/api/backup/look",
+    (full: boolean) => ({ full }),
+  );
+}
+
+export function usePutBack() {
+  return useStartJob(
+    () => "/api/backup/put-back",
+    (look_id: string) => ({ look_id }),
+  );
+}
+
+export type BackupCopy = { backup_id: string; dir: string; external_dir?: string; password: string };
+
+export function useCopyBackup() {
+  return useStartJob(
+    () => "/api/backup/copy",
+    (asked: BackupCopy) => asked,
   );
 }
 

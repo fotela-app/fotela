@@ -36,6 +36,12 @@ pub(crate) enum Kind {
     Trash,
     /// Downloading a search model (OpenSpec `semantic-search`, design 3b).
     Download,
+    /// Looking for originals and sidecars that are missing or damaged.
+    Look,
+    /// Putting back what a look found, from the backups.
+    PutBack,
+    /// Copying a backup into a new folder.
+    Copy,
 }
 
 impl Kind {
@@ -46,6 +52,9 @@ impl Kind {
             Kind::Verify => "verify",
             Kind::Trash => "trash",
             Kind::Download => "download",
+            Kind::Look => "look",
+            Kind::PutBack => "put_back",
+            Kind::Copy => "copy",
         }
     }
 }
@@ -56,6 +65,8 @@ struct Running {
     started: Timestamp,
     done: u64,
     total: u64,
+    /// What it is doing now, for a job of more than one part.
+    step: Option<&'static str>,
 }
 
 impl Running {
@@ -67,6 +78,9 @@ impl Running {
             Kind::Verify => "a verify",
             Kind::Trash => return "the trash is being emptied".into(),
             Kind::Download => return "the search model is being downloaded".into(),
+            Kind::Look => return "missing files are being looked for".into(),
+            Kind::PutBack => return "missing files are being put back".into(),
+            Kind::Copy => return "a backup is being copied".into(),
         };
         match &self.library {
             Some(slug) => format!("{what} of {slug} is running"),
@@ -132,6 +146,7 @@ impl Jobs {
             started: time_now(),
             done: 0,
             total: 0,
+            step: None,
         });
         Ok(Ticket {
             jobs: self.clone(),
@@ -163,6 +178,9 @@ impl Jobs {
                 "started": r.started,
                 "progress": { "done": r.done, "total": r.total },
             });
+            if let Some(step) = r.step {
+                out["running"]["step"] = step.into();
+            }
             if let Some(slug) = &r.library {
                 out["running"]["library"] = slug.as_str().into();
             }
@@ -215,6 +233,20 @@ impl Ticket {
         if let Some(r) = self.jobs.now().running.as_mut() {
             (r.done, r.total) = (done, total);
         }
+    }
+
+    /// What the job does from now on, with its own count.
+    pub(crate) fn step(&self, step: &'static str, done: u64, total: u64) {
+        if let Some(r) = self.jobs.now().running.as_mut() {
+            (r.step, r.done, r.total) = (Some(step), done, total);
+        }
+    }
+
+    /// The job was refused before it did anything: the desk is free again,
+    /// and nothing is kept of it.
+    pub(crate) fn withdraw(mut self) {
+        self.ended = true;
+        self.jobs.now().running = None;
     }
 
     /// The job ended: whether it did what it was for, and what to tell a person.

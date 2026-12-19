@@ -8,10 +8,14 @@
 
 use crate::common;
 use common::*;
-use fotela_core::search::{
-    Cursor, DIR_ENV, Embedded, Filters, KNOWN, LibraryVectors, Page, SearchEngine, SearchHelper, VectorSpace, helper_in, search,
+use fotela_core::search::{Cursor, DIR_ENV, Embedded, Filters, KNOWN, LibraryVectors, Page, VectorSpace, helper_in, search};
+use fotela_core::{Instance, Viewer};
+#[cfg(unix)]
+use fotela_core::{
+    search::{SearchEngine, SearchHelper},
+    trash,
 };
-use fotela_core::{Instance, Viewer, trash};
+#[cfg(unix)]
 use fotela_media::testkit::{JpegSpec, photo_jpeg};
 use fotela_protocol::{ContentHash, LibraryId};
 use std::path::Path;
@@ -37,6 +41,7 @@ fn record(inst: &Instance, name: &str, json: serde_json::Value) {
 }
 
 /// A JPEG that decodes, distinct for every `n`.
+#[cfg(unix)]
 fn picture(n: u32) -> Vec<u8> {
     let date = format!("2019:06:{:02} 08:00:00", 1 + n % 28);
     let payload = format!("picture {n}");

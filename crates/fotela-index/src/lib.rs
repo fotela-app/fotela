@@ -31,7 +31,7 @@ pub use query::{
     timeline_counts, trash, trash_count, trashed_among, trashed_with, waiting_in_album,
 };
 
-use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
+use fotela_protocol::{ContentHash, Exif, Exposure, Gps, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
@@ -77,6 +77,55 @@ fn for_sqlite(path: &Path) -> PathBuf {
         return dir.join(name);
     }
     path.to_owned()
+}
+
+/// What sidecars and journal make, parents before children.
+const REBUILT: &[&str] = &[
+    "library",
+    "asset",
+    "blob",
+    "asset_field",
+    "asset_alias",
+    "tag",
+    "asset_tag",
+    "album",
+    "album_asset",
+    "album_grant",
+    "album_collect",
+    "album_left",
+    "person",
+    "person_alias",
+    "face_decision",
+    "face_ignored",
+    "face_skipped",
+    "purged",
+    "applied_op",
+];
+
+const FED: &[&str] = &["feed_open", "feed_change", "feed_head"];
+
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+
+    #[test]
+    fn every_table_is_replaced_or_known_to_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::create(&dir.path().join("index.db"), true).unwrap();
+        let mut stmt = index
+            .conn()
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .unwrap();
+        let there: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let stay = ["external_seen", "watch_seen", "watch_baseline"];
+        let mut named: Vec<&str> = REBUILT.iter().chain(FED).chain(&stay).copied().collect();
+        named.sort_unstable();
+        assert_eq!(there, named);
+    }
 }
 
 impl Index {
@@ -176,6 +225,36 @@ impl Index {
         let out = f(&tx)?;
         tx.commit().map_err(IndexError::from)?;
         Ok(out)
+    }
+
+    /// Take every row a rebuild makes from `fresh`, an index just built and
+    /// closed, in one transaction: a reader beside this connection sees the
+    /// rows of before or those of after. What a rebuild leaves empty
+    /// (`external_seen`, the watched folders) stays. `opens` are the new opens
+    /// of the feeds: no position given before can be continued.
+    pub fn replace_from(&self, fresh: &Path, opens: &[(LibraryId, String)]) -> Result<()> {
+        let path = for_sqlite(fresh);
+        let path = path
+            .to_str()
+            .ok_or_else(|| IndexError::Other(format!("non-UTF-8 file name: {}", path.display())))?;
+        self.conn.execute("ATTACH DATABASE ?1 AS fresh", [path])?;
+        let replaced = self.tx(|conn| -> Result<()> {
+            conn.pragma_update(None, "defer_foreign_keys", "ON")?;
+            for table in FED.iter().chain(REBUILT.iter().rev()) {
+                conn.execute(&format!("DELETE FROM main.{table}"), [])?;
+            }
+            for table in REBUILT.iter().chain(&["feed_head", "feed_change"]) {
+                conn.execute(&format!("INSERT INTO main.{table} SELECT * FROM fresh.{table}"), [])?;
+            }
+            for (lib, open_id) in opens {
+                feed::open_feed(conn, lib, open_id)?;
+            }
+            Ok(())
+        });
+        let detached = self.conn.execute("DETACH DATABASE fresh", []);
+        replaced?;
+        detached?;
+        Ok(())
     }
 
     /// Flush the write-ahead log into the main file and close.
@@ -346,6 +425,61 @@ pub fn put_sidecar(conn: &Connection, lib: &LibraryId, key: &SidecarKey, file: &
     } else {
         PutOutcome::DuplicateContent { hashes: duplicates }
     })
+}
+
+/// The facts [`put_sidecar`] took from an asset's sidecar, whatever a person set since.
+/// All but the altitude, which the index does not keep.
+pub fn sidecar_facts(conn: &Connection, asset_id: &str) -> Result<Option<Exif>> {
+    use fotela_protocol::journal::field;
+    let Some(mut exif) = conn
+        .prepare_cached(
+            "SELECT width, height, orientation, duration_ms, camera_make, camera_model, content_identifier, rotation,
+                    lens_model, focal_length_mm, focal_length_35mm, f_number, exposure_time, iso, exposure_bias_ev
+             FROM asset WHERE asset_id = ?1",
+        )?
+        .query_row([asset_id], |r| {
+            Ok(Exif {
+                width: r.get(0)?,
+                height: r.get(1)?,
+                orientation: r.get(2)?,
+                duration_ms: r.get::<_, Option<i64>>(3)?.map(|d| d as u64),
+                camera_make: r.get(4)?,
+                camera_model: r.get(5)?,
+                content_identifier: r.get(6)?,
+                rotation: r.get(7)?,
+                exposure: Exposure {
+                    lens_model: r.get(8)?,
+                    focal_length_mm: r.get(9)?,
+                    focal_length_35mm: r.get(10)?,
+                    f_number: r.get(11)?,
+                    exposure_time: r.get(12)?,
+                    iso: r.get(13)?,
+                    exposure_bias_ev: r.get(14)?,
+                },
+                ..Exif::default()
+            })
+        })
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let field_of = |name: &str| -> Result<Option<serde_json::Value>> {
+        let text: Option<String> = conn
+            .prepare_cached("SELECT value FROM asset_field WHERE asset_id = ?1 AND name = ?2 AND source = ?3")?
+            .query_row(params![asset_id, name, source::EXIF], |r| r.get(0))
+            .optional()?;
+        Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+    };
+    if let Some(v) = field_of(field::CAPTURED)? {
+        exif.captured_local = v["local"].as_str().and_then(fotela_protocol::LocalDateTime::parse);
+        exif.captured_offset_min = v["offset_min"].as_i64().map(|o| o as i32);
+    }
+    if let Some(v) = field_of(field::GPS)?
+        && let (Some(lat), Some(lon)) = (v["lat"].as_f64(), v["lon"].as_f64())
+    {
+        exif.gps = Some(Gps { lat, lon, alt: None });
+    }
+    Ok(Some(exif))
 }
 
 /// Recompute an asset's effective values from its field layers.
@@ -656,6 +790,13 @@ pub struct LibraryBlob {
     pub size: u64,
 }
 
+/// Whether a file of the library is at this locator.
+pub fn locator_known(conn: &Connection, lib: &LibraryId, locator: &Locator) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM blob WHERE library_id = ?1 AND locator = ?2")?
+        .exists(params![lib.as_str(), locator.as_str()])?)
+}
+
 /// Every blob of the library, ordered by content hash, then asset id.
 pub fn library_blobs(conn: &Connection, lib: &LibraryId) -> Result<Vec<LibraryBlob>> {
     let mut stmt = conn.prepare_cached(
@@ -686,6 +827,16 @@ pub fn library_blobs(conn: &Connection, lib: &LibraryId) -> Result<Vec<LibraryBl
         });
     }
     Ok(out)
+}
+
+/// The stub sidecars of assets merged into another: the merged asset's id and its stub's key.
+pub fn library_aliases(conn: &Connection, lib: &LibraryId) -> Result<Vec<(String, SidecarKey)>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT alias_id, sidecar_key FROM asset_alias WHERE library_id = ?1 ORDER BY alias_id")?;
+    let rows = stmt.query_map([lib.as_str()], |r| {
+        Ok((r.get(0)?, SidecarKey::from_raw(r.get::<_, String>(1)?)))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// The ids of every asset of the library that carries the tag whose folded

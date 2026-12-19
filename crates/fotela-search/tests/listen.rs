@@ -4,7 +4,7 @@
 //! real pack (`FOTELA_SEARCH_MODELS`); without it that test says NOT TESTED.
 
 use fotela_media::remote::{Pairing, Trouble};
-use fotela_media::search::{KNOWN, SearchHelper};
+use fotela_media::search::SearchHelper;
 use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -231,7 +231,7 @@ fn the_real_pack_gives_the_same_vectors_local_and_remote() {
     let front = Front::with(models);
     let remote = front.helper().works("eg2").unwrap();
     assert_eq!(remote.identity(), local.identity());
-    for known in &KNOWN {
+    for known in &fotela_media::search::KNOWN {
         let picture = image::load_from_memory(known.jpeg).unwrap().into_rgb8();
         assert_eq!(
             remote.photo(&picture).unwrap(),

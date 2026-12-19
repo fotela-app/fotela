@@ -70,7 +70,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The size of the file system that holds `path`, and what is available on it to this user.
 #[cfg(unix)]
-fn disk(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn disk(path: &Path) -> Option<(u64, u64)> {
     let fs = rustix::fs::statvfs(path).ok()?;
     Some((
         fs.f_blocks.saturating_mul(fs.f_frsize),
@@ -78,10 +78,20 @@ fn disk(path: &Path) -> Option<(u64, u64)> {
     ))
 }
 
+/// A path as a mount point is written: a canonical one is `\\?\D:\photos`, or
+/// `\\?\UNC\server\share` for `\\server\share`.
+#[cfg(windows)]
+fn without_prefix(path: &str) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_owned(),
+    }
+}
+
 /// The size of the disk whose mount point holds `path` (the longest that does), and what is available on it.
 #[cfg(windows)]
-fn disk(path: &Path) -> Option<(u64, u64)> {
-    let path = std::path::absolute(path).ok()?.to_string_lossy().to_lowercase();
+pub(crate) fn disk(path: &Path) -> Option<(u64, u64)> {
+    let path = without_prefix(&std::path::absolute(path).ok()?.to_string_lossy()).to_lowercase();
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks
         .list()
@@ -89,6 +99,32 @@ fn disk(path: &Path) -> Option<(u64, u64)> {
         .filter(|d| path.starts_with(&d.mount_point().to_string_lossy().to_lowercase()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| (d.total_space(), d.available_space()))
+}
+
+/// [`disk`] for a folder that may not be there yet: of the nearest folder above it that is.
+pub(crate) fn disk_for(path: &Path) -> Option<(u64, u64)> {
+    disk(path.ancestors().find(|p| p.is_dir())?)
+}
+
+/// Whether two folders that may not be there yet are on one disk.
+pub(crate) fn same_disk(a: &Path, b: &Path) -> bool {
+    let there = |path: &Path| path.ancestors().find(|p| p.is_dir()).map(Path::to_path_buf);
+    let (Some(a), Some(b)) = (there(a), there(b)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((a.metadata(), b.metadata()), (Ok(a), Ok(b)) if a.dev() == b.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        let drive = |path: &Path| {
+            let path = PathBuf::from(without_prefix(&path.to_string_lossy()).to_lowercase());
+            path.components().next().map(|c| c.as_os_str().to_owned())
+        };
+        drive(&a) == drive(&b)
+    }
 }
 
 /// The load average over 1, 5 and 15 minutes; Windows has none.
@@ -244,6 +280,24 @@ pub(crate) async fn server(State(app): State<Arc<App>>) -> Result<Response, Fail
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_canonical_path_is_on_the_disk_its_plain_one_is_on() {
+        for (path, plain) in [
+            (r"\\?\D:\photos", r"D:\photos"),
+            (r"\\?\UNC\nas\photos\a", r"\\nas\photos\a"),
+            (r"D:\photos", r"D:\photos"),
+            (r"\\nas\photos", r"\\nas\photos"),
+        ] {
+            assert_eq!(without_prefix(path), plain);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().canonicalize().unwrap();
+        assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(disk(&canonical).unwrap().0, disk(dir.path()).unwrap().0);
+        assert!(same_disk(&canonical, dir.path()));
+    }
 
     #[test]
     fn the_process_share_of_the_machine_is_known_from_the_second_sample_and_shows_a_busy_core() {

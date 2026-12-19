@@ -1725,6 +1725,11 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /api/backup administrator from page body empty",
         "POST /api/backup/start administrator from page body json",
         "POST /api/backup/folder administrator from page body json",
+        "GET /api/backup/backups administrator from page body empty",
+        "POST /api/backup/copy administrator from page body json",
+        "GET /api/backup/look administrator from page body empty",
+        "POST /api/backup/look administrator from page body json",
+        "POST /api/backup/put-back administrator from page body json",
         "GET /api/admin/server administrator from page body empty",
         "GET /api/admin/jobs administrator from page body empty",
         "POST /api/admin/watch administrator from page body json",
@@ -1972,23 +1977,24 @@ fn route_paths(cli: &Cli, asset: &str, account_id: &str) -> Vec<(String, String,
 
 /// The body of an answer as JSON when it is, without the time a device was last used (asking
 /// with the token is what sets it) and without the operation id and sequence number of a recorded
-/// operation (each of the two requests records its own): the two ways of asking differ by those alone.
+/// operation (each of the two requests records its own), and without the free space of the disk a
+/// folder is on, which anything running beside changes: the two ways of asking differ by those alone.
 fn comparable(reply: &Reply) -> Value {
-    fn drop_last_used(value: &mut Value) {
+    fn drop_what_changes(value: &mut Value) {
         match value {
             Value::Object(map) => {
-                for key in ["last_used", "op_id", "seq"] {
+                for key in ["last_used", "op_id", "seq", "free"] {
                     map.remove(key);
                 }
-                map.values_mut().for_each(drop_last_used);
+                map.values_mut().for_each(drop_what_changes);
             }
-            Value::Array(items) => items.iter_mut().for_each(drop_last_used),
+            Value::Array(items) => items.iter_mut().for_each(drop_what_changes),
             _ => {}
         }
     }
     match serde_json::from_slice::<Value>(&reply.body) {
         Ok(mut value) => {
-            drop_last_used(&mut value);
+            drop_what_changes(&mut value);
             value
         }
         Err(_) => Value::String(format!("{} bytes of {:x}", reply.body.len(), fingerprint(&reply.body))),

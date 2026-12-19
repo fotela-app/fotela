@@ -47,6 +47,8 @@ pub const ALL: &[&str] = &[
     "backup.cut_pushed",
     "backup.restored_files",
     "backup.restored_cut",
+    "backup.put_back_batch",
+    "backup.sidecars_returned",
     "join.library_made",
     "join.library_recorded",
     "join.account_written",

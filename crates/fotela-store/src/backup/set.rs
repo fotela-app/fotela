@@ -143,6 +143,16 @@ fn private_dir(path: &Path) -> Result<()> {
     builder.create(path).map_err(io_err(path))
 }
 
+/// A new private folder below `scratch`, marked: if the process is killed, the
+/// next cut removes it.
+pub(super) fn new_scratch(scratch: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(scratch).map_err(io_err(scratch))?;
+    let dir = scratch.join(unique_name(CUT_PREFIX));
+    private_dir(&dir)?;
+    fs::write(dir.join(CUT_MARK), b"").map_err(io_err(&dir))?;
+    Ok(dir)
+}
+
 /// Every file below `dir` that is not hidden, nor below a hidden folder, as
 /// `/`-separated names below `root`.
 fn walk(root: &Path, dir: &Path, skip: &[&str]) -> Result<Vec<String>> {
@@ -170,7 +180,7 @@ fn walk(root: &Path, dir: &Path, skip: &[&str]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-fn relative(root: &Path, path: &Path) -> Result<String> {
+pub(super) fn relative(root: &Path, path: &Path) -> Result<String> {
     let parts: Option<Vec<&str>> = path
         .strip_prefix(root)
         .ok()
@@ -181,7 +191,7 @@ fn relative(root: &Path, path: &Path) -> Result<String> {
 }
 
 /// `None` when stopped.
-fn hash_file(path: &Path, stop: &AtomicBool) -> std::io::Result<Option<ContentHash>> {
+pub(super) fn hash_file(path: &Path, stop: &AtomicBool) -> std::io::Result<Option<ContentHash>> {
     let mut file = fs::File::open(path)?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 1 << 18];
@@ -217,8 +227,7 @@ impl Stores {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
-        let dir = scratch.join(unique_name(CUT_PREFIX));
-        private_dir(&dir)?;
+        let dir = new_scratch(scratch)?;
         // From here on dropping it removes the folder, also on an error.
         let mut cut = Cut {
             dir,
@@ -226,7 +235,6 @@ impl Stores {
             libraries: self.libraries()?,
             sealed: Vec::new(),
         };
-        fs::write(cut.dir.join(CUT_MARK), b"").map_err(io_err(&cut.dir))?;
         let root = self.plain().root();
         let mut copied: Vec<String> = Vec::new();
         for name in ROOT_DOCS {

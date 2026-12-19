@@ -810,10 +810,12 @@ fn a_link_switched_off_while_a_file_is_half_received_refuses_the_rest_and_its_by
 
 #[test]
 fn a_link_past_its_end_is_refused_with_nothing_written_when_the_time_passed() {
-    let w = world(false, "", json!({ "review": false, "ends": later(3) }));
+    let w = world(false, "", json!({ "review": false }));
     let cookie = w.guest("Rose");
     let kept = w.upload(&cookie, "kept.jpg", "Rose", &photo("before the end"), &[]);
     assert_eq!(kept.status, 201, "{}", text(&kept));
+    // Only now: on a slow computer the start of the server outlasts a short life.
+    w.change_link(json!({ "ends": later(3) }));
     let before = w.stored();
     until("the link's end", || w.get_c(&cookie, "/c/mine").status == 403);
     let mine = w.get_c(&cookie, "/c/mine");
@@ -1326,6 +1328,8 @@ fn a_link_that_would_pass_its_bytes_refuses_the_file_and_keeps_nothing() {
     assert!(w.staged().is_empty());
 }
 
+// The free space is known on Unix only (`UploadArea::space`).
+#[cfg(unix)]
 #[test]
 fn with_little_space_left_a_guests_file_is_refused_before_any_byte_and_an_accounts_is_taken() {
     let w = world(false, "guest_floor_percent=101", json!({ "review": false }));
