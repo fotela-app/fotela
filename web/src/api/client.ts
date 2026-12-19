@@ -60,6 +60,11 @@ export function onLoggedOut(listener: () => void): () => void {
   };
 }
 
+/** For a request not made here (an upload) that was answered 401: the page learns that nobody is logged in. */
+export function sessionEnded(): void {
+  for (const listener of loggedOutListeners) listener();
+}
+
 // ---- leaving for another origin --------------------------------------------
 
 let leaving = false;

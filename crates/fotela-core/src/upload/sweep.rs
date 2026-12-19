@@ -126,19 +126,41 @@ impl Instance {
                     continue;
                 }
                 if state.parts == 2 && state.group.is_some() {
-                    let other = entries.iter().find(|o| {
-                        &o.id != id
-                            && o.has_bytes
-                            && !taken.contains(&o.id)
-                            && states
-                                .get(&o.id)
-                                .is_some_and(|s| s.complete && s.parts == 2 && s.group == state.group && s.owner == state.owner)
-                    });
-                    // A partner its own request has just completed is that
-                    // request's to import, with this half.
-                    let partner_recent =
-                        other.is_some_and(|o| !at_start && states.get(&o.id).is_some_and(|p| now_ms - p.updated_ms < recent));
-                    if partner_recent {
+                    let mut other = None;
+                    let mut leave = false;
+                    for o in entries.iter().filter(|o| &o.id != id && o.has_bytes) {
+                        let Some(theirs) = states.get(&o.id).filter(|s| {
+                            s.complete
+                                && s.parts == 2
+                                && s.group == state.group
+                                && s.owner == state.owner
+                                && !taken.contains(&o.id)
+                        }) else {
+                            continue;
+                        };
+                        // A partner its own request has just completed is that
+                        // request's to import, with this half.
+                        if !at_start && now_ms - theirs.updated_ms < recent {
+                            leave = true;
+                            break;
+                        }
+                        if !area.same_bytes(&lib, id, &o.id).unwrap_or(false) {
+                            other = Some(o);
+                            break;
+                        }
+                        // The same half sent twice is not a pair: the later one waits on.
+                        let repeat = super::earlier((id, state), (&o.id, theirs));
+                        taken.insert(repeat.clone());
+                        match area.remove(&lib, repeat) {
+                            Ok(()) => report.removed += 1,
+                            Err(e) => report.problems.push(format!("upload {repeat}: cannot be removed: {e}")),
+                        }
+                        if repeat == id {
+                            leave = true;
+                            break;
+                        }
+                    }
+                    if leave {
                         continue;
                     }
                     match other {

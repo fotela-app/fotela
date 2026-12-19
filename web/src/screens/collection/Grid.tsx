@@ -16,6 +16,7 @@ import { checkPlace, DayHeading, dayHover, dayKeyOf, measureLabel } from "../tim
 import { useSize } from "../timeline/size";
 import { seenFrom, Skeleton, Tile, type Address } from "../timeline/Tile";
 import { Toolbar } from "../timeline/Toolbar";
+import { UploadHere } from "../../upload/UploadButton";
 
 /** The room a phone's tabs take at the bottom of the window. */
 const TABS = 80;
@@ -515,6 +516,7 @@ export function Grid({
           </div>
         ) : null}
         <output className={loaded === 0 && data !== undefined ? "block px-4 py-16 text-center text-muted" : "block p-4 text-muted"}>{status}</output>
+        {loaded === 0 && data !== undefined && scope.album !== undefined ? <UploadHere /> : null}
       </div>
       <Outlet />
     </main>

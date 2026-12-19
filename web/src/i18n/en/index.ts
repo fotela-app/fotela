@@ -31,6 +31,7 @@ import { who } from "./who";
 import { collect } from "./collect";
 import { guest } from "./guest";
 import { search } from "./search";
+import { upload } from "./upload";
 
-export const catalogue = { language: "en-GB", messages: { common, shell, login, account, devices, zones, timeline, viewer, trash, backup, restore, organise, collections, jobs, server, libraries, watched, maintenance, faces, welcome, family, person, invite, join, relations, groups, access, shared, relate, who, collect, guest, search } } as const;
+export const catalogue = { language: "en-GB", messages: { common, shell, login, account, devices, zones, timeline, viewer, trash, backup, restore, organise, collections, jobs, server, libraries, watched, maintenance, faces, welcome, family, person, invite, join, relations, groups, access, shared, relate, who, collect, guest, search, upload } } as const;
 export type Messages = typeof catalogue.messages;

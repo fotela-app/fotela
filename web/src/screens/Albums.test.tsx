@@ -78,6 +78,8 @@ beforeEach(() => {
         return json({ libraries: [{ library_id: "l", slug: "family", name: "Family", level, uploads: false, dated: 2, undated: 0, trashed: 0 }] });
       }
       if (url.pathname.endsWith("/albums")) return json({ albums: albumList });
+      const waitingOf = /\/albums\/([^/]+)\/waiting$/.exec(url.pathname)?.[1];
+      if (waitingOf !== undefined) return albumList.some((one) => one.album_id === waitingOf) ? json({ assets: [] }) : json({ error: "none" }, 404);
       if (url.pathname.endsWith("/assets")) {
         const id = url.searchParams.get("album");
         if (!albumList.some((one) => one.album_id === id)) return json({ error: "none" }, 404);
@@ -184,6 +186,19 @@ describe("the albums screens", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/albums/family"));
     await screen.findByText("Empty one");
     expect(reads.slice(before).filter((read) => read.includes("album=A1"))).toEqual([]);
+  });
+
+  it("does not read the files waiting for an album again once its deletion is asked for", async () => {
+    start("/albums/family/A1");
+    await waitFor(() => expect(tiles()).toEqual(["p1", "p2"]));
+    await waitFor(() => expect(reads).toContain("/api/v1/albums/A1/waiting"));
+    await chooseFromMenu("Delete");
+    const dialog = await screen.findByRole("dialog", { hidden: true });
+    const before = reads.length;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/albums/family"));
+    await screen.findByText("Empty one");
+    expect(reads.slice(before).filter((read) => read.endsWith("/waiting"))).toEqual([]);
   });
 
   it("shows an album that a list of albums read before it was made does not have, once the list is read again", async () => {

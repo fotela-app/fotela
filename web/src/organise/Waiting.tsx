@@ -118,9 +118,12 @@ function GuestBox({ slug, albumId, guest }: { slug: string; albumId: string; gue
   );
 }
 
-/** The guests' photos waiting for a writer, by guest: let in, or left out, all of a guest's or the ones chosen. Nothing when none waits. */
-export function Waiting({ slug, albumId }: { slug: string; albumId: string }) {
-  const waiting = useWaiting(albumId);
+/**
+ * The guests' photos waiting for a writer, by guest: let in, or left out, all of a guest's or the ones chosen. Nothing
+ * when none waits. Without `read` it shows what is known and asks for nothing: the album is being deleted.
+ */
+export function Waiting({ slug, albumId, read = true }: { slug: string; albumId: string; read?: boolean }) {
+  const waiting = useWaiting(albumId, { enabled: read });
   if (waiting.isError) return <ErrorText error={waiting.error} />;
   const guests = byGuest(waiting.data?.assets ?? []);
   if (guests.length === 0) return null;

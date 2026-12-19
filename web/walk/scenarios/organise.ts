@@ -273,6 +273,8 @@ async function small(report: Report, ctx: Ctx): Promise<void> {
           await done("removeFromAlbum", 2).waitFor();
           await tilesAre(twenty.slice(2));
           await page.getByText(say(collectionWords.items, { count: 18 }), { exact: true }).waitFor();
+          // What the removal made the page read again: a reload would cut it off, a failed request to the recorder.
+          await quiet(page);
           await page.reload();
           await page.getByRole("heading", { name: "Walk album", exact: true }).waitFor();
           await page.getByText(say(collectionWords.items, { count: 18 }), { exact: true }).waitFor();

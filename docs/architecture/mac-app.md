@@ -1,7 +1,7 @@
 ---
 title: The Mac app
 status: current
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-18
 applies_to: [apps/mac/, scripts/build-mac-app.sh, scripts/mac-update-manifest.py]
 ---
 
@@ -139,8 +139,8 @@ half is `plugins.updater.pubkey` in `tauri.conf.json`. The signature also names 
 (`requireSignedVersion`), so an old archive cannot be offered as a new one. This signature is not
 Apple's: it works without a Developer ID. An installed app trusts the key it was built with, so
 **losing the private key, or changing it, means no installed app can update itself** and each
-person must download the next version by hand. **`pubkey` is empty until the maintainer makes the
-key:** until then an app refuses every update.
+person must download the next version by hand. The key was made on 2026-12-18; a build from before
+has no `pubkey` and refuses every update.
 
 ## Where things are
 
@@ -199,8 +199,14 @@ Search), and runs `cargo tauri build`. Tauri's bundler puts
 that folder, unchanged, in `Contents/Resources/fotela/`, where `fotela` finds its helpers beside
 itself as it does in the archive, and the app's own licences in `Contents/Resources/licenses/`:
 fotela's `LICENSE` and `NOTICE.txt`, which names the six crates below with their versions, where
-their source is on crates.io, and their licence texts, read from the crates as downloaded. The
-app is signed ad hoc (`signingIdentity: "-"`) and not notarised. The disk image is made with
+their source is on crates.io, and their licence texts, read from the crates as downloaded, and
+`rust-crates.txt`, the texts of every crate in the app's own program (`scripts/crate-licences.py`).
+The app is signed ad hoc (`signingIdentity: "-"`) unless `APPLE_SIGNING_IDENTITY` names a
+certificate; with a Developer ID it is also notarised
+([CI and releases](../guides/ci-and-releases.md#the-mac-app)). Tauri signs the app's own program
+and the bundle, and `package-release.sh` signs every program and library under
+`Contents/Resources/fotela/` with the same identity and the hardened runtime, because Apple refuses
+an app that holds one without it. The disk image is made with
 `CI=true`, which keeps Tauri's script from asking Finder to arrange its window.
 
 With the update key in `TAURI_SIGNING_PRIVATE_KEY`, it also makes what an installed app updates
@@ -255,11 +261,8 @@ listening flag, so it listens where its data directory says.
 
 ## Not done, not verified
 
-- **Not done:** a Developer ID signature and notarisation, so Gatekeeper stops a copy downloaded
-  from the internet; a macOS job in CI (the app is built and tested on a Mac by hand); an Intel
-  build; the update key, so no published release can be installed by an update yet; an automatic
-  check. When an
-  administrator changes where `serve` listens on the page, `serve` binds the new address while it
+- **Not done:** a macOS job in CI (the app is built and tested on a Mac by hand); an Intel
+  build; an automatic check. When an administrator changes where `serve` listens on the page, `serve` binds the new address while it
   runs, and the app does not hear of it: **Open fotela** opens the old address until the app is
   opened again. The menu does not look again by itself while it waits for a folder either: **Try
   again** does.
@@ -279,6 +282,10 @@ listening flag, so it listens where its data directory says.
   and finds every helper included (HEIC, DNG, video, restic, faces with SFace, search with no model
   installed); opened with overrides on a fresh data directory, it served it and, sent SIGTERM, left
   no `fotela serve`.
+- **Notarised** on 2026-12-18: Apple accepted the app and the disk image at 0.1.0, both are stapled,
+  and `spctl` says "Notarized Developer ID" for both. The bundled programs, signed with the hardened
+  runtime (that time with a development certificate), passed `check-release.py`. Not tried: opening
+  a downloaded copy.
 - **Not verified:** the first window and the menu driven by a person (built and checked from the
   outside only, on 2026-12-11: opened with overrides on a data directory made by `fotela init`, it
   served it where the data directory said, the default browser connected, and

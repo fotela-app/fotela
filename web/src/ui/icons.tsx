@@ -184,6 +184,14 @@ export function DownloadIcon({ size = 20 }: { size?: number }) {
   );
 }
 
+export function UploadIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M10 13V3M6 6.5l4-4 4 4M4 13v3.5h12V13" />
+    </Icon>
+  );
+}
+
 export function DetailsIcon({ size = 20 }: { size?: number }) {
   return (
     <Icon size={size}>

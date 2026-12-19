@@ -111,6 +111,26 @@ fn two_complete_halves_are_imported_as_one_asset_once() {
 }
 
 #[test]
+fn a_half_sent_twice_is_no_pair_for_the_sweep_and_waits_on_for_the_other() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    stage(&inst, 1, "a.jpg", &photo(1), 0, true, group);
+    let later = stage(&inst, 2, "a.jpg", &photo(1), 1, true, group);
+    let report = inst.sweep_uploads(LATER + 1, false).unwrap();
+    assert_eq!((report.imported, report.removed), (0, 1));
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert!(sb.asset_ids().is_empty());
+    assert_eq!(staging(&sb), vec![format!("u-{later}.json"), format!("u-{later}.upload")]);
+    // With the video there too, all three are one Live Photo.
+    stage(&inst, 3, "a.jpg", &photo(1), 2, true, group);
+    stage(&inst, 4, "a.mov", &live_video(1), 2, true, group);
+    let report = inst.sweep_uploads(LATER + 2, false).unwrap();
+    assert_eq!((report.imported, report.removed, report.alone), (2, 1, 0));
+    assert_eq!(sb.asset_ids().len(), 1);
+    assert!(staging(&sb).is_empty());
+}
+
+#[test]
 fn an_abandoned_upload_is_removed_after_a_week_and_not_before() {
     let sb = Sandbox::new();
     let inst = sb.open();

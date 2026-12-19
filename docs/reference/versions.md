@@ -1,7 +1,7 @@
 ---
 title: Version numbers
 status: current
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-19
 applies_to: [Cargo.toml, .github/workflows/release.yml, scripts/build-mac-app.sh, apps/mac/tauri.conf.json, crates/fotela-protocol/src/lib.rs, crates/fotela-protocol/src/instance.rs, crates/fotela-index/src/lib.rs]
 ---
 
@@ -121,8 +121,6 @@ notes. None of them goes down.
 - `fotela --version` prints `Cargo.toml`'s version as it is: a development build does not say
   `-dev`, only its archive's name does.
 - No test checks that a release can go back to the one before it.
-- The first release has not been made. It is `0.1.0`, which `Cargo.toml` names (decided
-  2026-12-12).
 
 ## Options not chosen
 

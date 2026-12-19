@@ -235,7 +235,8 @@ sending it.
   before the final answer.
 - A Live Photo: give both halves the same `Fotela-Group` and `Fotela-Parts: 2`. The first half
   to finish answers `held`. The two are imported as one asset when the second arrives. A half
-  whose partner does not arrive within 24 hours is imported alone.
+  whose partner does not arrive within 24 hours is imported alone. A half whose answer was lost
+  may be sent again with the same `Fotela-Group`: it answers `held` again.
 
 **The final answer.** Response headers: `Location` (the upload's absolute address),
 `Upload-Offset`, `Fotela-Outcome` and, when there is an asset, `Fotela-Asset` and, on an answer

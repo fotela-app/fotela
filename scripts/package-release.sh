@@ -16,12 +16,16 @@
 #     fotela-video/            the video decoder (scripts/build-video-bundle.sh)
 #     fotela-backup/           restic (scripts/fetch-restic.sh)
 #     fotela-face-models/      YuNet and SFace (scripts/fetch-face-models.sh --no-edgeface)
-#     licenses/                fotela's own licences, and fotela-raw's LGPL notice
+#     licenses/                fotela's own licences, fotela-raw's LGPL notice, and the texts
+#                              of the Rust crates in the programs (scripts/crate-licences.py)
 #     README.txt
 #   <out-dir>/fotela-<version>-<target>.tar.gz
 #
 # With --bundles, fotela-heif/ and fotela-video/ are copied from <dir> (where
 # the two scripts already put them) instead of being built here.
+#
+# On macOS every program is signed ad hoc, or with the Developer ID that
+# APPLE_SIGNING_IDENTITY names (scripts/build-mac-app.sh).
 set -eu
 
 usage() { echo "usage: $0 <version> <target> <out-dir> [--bundles <dir>]" >&2; exit 2; }
@@ -38,9 +42,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${CARGO_TARGET_DIR:-$ROOT/target}/release
 
 case $TARGET in
-  linux-x86_64)  want="Linux x86_64";  restic=linux-amd64 ;;
-  linux-arm64)   want="Linux aarch64"; restic=linux-arm64 ;;
-  macos-arm64)   want="Darwin arm64";  restic=darwin-arm64 ;;
+  linux-x86_64)  want="Linux x86_64";  restic=linux-amd64  triple=x86_64-unknown-linux-gnu ;;
+  linux-arm64)   want="Linux aarch64"; restic=linux-arm64  triple=aarch64-unknown-linux-gnu ;;
+  macos-arm64)   want="Darwin arm64";  restic=darwin-arm64 triple=aarch64-apple-darwin ;;
   *) echo "unknown target $TARGET" >&2; exit 2 ;;
 esac
 have="$(uname -s) $(uname -m)"
@@ -80,6 +84,8 @@ COMMIT=$(git -C "$ROOT" rev-parse HEAD)
 cp "$ROOT/LICENSE" "$STAGE/licenses/"
 cp "$ROOT/crates/fotela-raw/LICENSE-LGPL-2.1" "$STAGE/licenses/fotela-raw-LICENSE-LGPL-2.1"
 cp "$ROOT/crates/fotela-raw/NOTICE" "$STAGE/licenses/fotela-raw-NOTICE"
+python3 -I "$ROOT/scripts/crate-licences.py" "$ROOT/Cargo.toml" "$triple" \
+  fotela fotela-raw fotela-faces fotela-search >"$STAGE/licenses/rust-crates.txt"
 
 cat >"$STAGE/README.txt" <<README
 fotela $VERSION for $TARGET
@@ -98,7 +104,8 @@ together: fotela looks for its helpers next to itself.
   fotela-video/   takes a frame of a video for its thumbnail (see its MANIFEST.txt)
   fotela-backup/  restic, which makes backups (see its MANIFEST.txt)
   fotela-face-models/  the models fotela-faces runs: YuNet and SFace (see its MANIFEST.txt)
-  licenses/       fotela's licence (AGPL-3.0-only) and notices
+  licenses/       fotela's licence (AGPL-3.0-only) and notices; the licences of the
+                  Rust crates in its programs are in rust-crates.txt
 
 First use:
 
@@ -119,10 +126,13 @@ warranty. The source this build was made from:
 README
 
 # A downloaded executable must be signed to run on Apple silicon; strip and
-# the scripts above leave some unsigned. Ad hoc: not a Developer ID yet.
+# the scripts above leave some unsigned. Apple notarises a program only with
+# the hardened runtime and a timestamp, which an ad hoc signature cannot have.
 if [ "$(uname -s)" = Darwin ]; then
+  identity=${APPLE_SIGNING_IDENTITY:--}
+  if [ "$identity" = - ]; then set --; else set -- --options runtime --timestamp; fi
   find "$STAGE" -type f \( -perm -u+x -o -name '*.dylib' \) | while read -r f; do
-    if file -b "$f" | grep -q Mach-O; then codesign --force --sign - "$f"; fi
+    if file -b "$f" | grep -q Mach-O; then codesign --force "$@" --sign "$identity" "$f"; fi
   done
 fi
 

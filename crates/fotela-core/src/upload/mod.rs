@@ -248,9 +248,25 @@ impl Instance {
         }
         let mut unit = vec![id.clone()];
         if state.parts == 2 && state.group.is_some() {
-            match partner(&area, lib, id, &state) {
-                Some(other) => unit.push(other),
-                None => return Ok(UploadOutcome::Held),
+            loop {
+                let Some((other, other_state)) = partner(&area, lib, id, &state) else {
+                    return Ok(UploadOutcome::Held);
+                };
+                // Bytes that cannot be compared are the import's to report.
+                if !area.same_bytes(lib, id, &other).unwrap_or(false) {
+                    unit.push(other);
+                    break;
+                }
+                // The same half once more: its client had no answer the first time.
+                let repeat = earlier((id, &state), (&other, &other_state)).clone();
+                if let Err(e) = area.remove(lib, &repeat) {
+                    return Ok(UploadOutcome::Failed(format!(
+                        "the same file sent before cannot be removed: {e}"
+                    )));
+                }
+                if &repeat == id {
+                    return Ok(UploadOutcome::Held);
+                }
             }
         }
         let outcomes = self.import_uploads(lib, vec![unit])?;
@@ -657,19 +673,28 @@ fn outcome_of(outcome: FileOutcome, asset_id: Option<String>) -> UploadOutcome {
     }
 }
 
+/// Of two uploads of the same half, the one begun first: its client gave it up
+/// and sent the other, so that one is kept.
+fn earlier<'a>(one: (&'a UploadId, &UploadState), other: (&'a UploadId, &UploadState)) -> &'a UploadId {
+    if (one.1.created_ms, one.0) < (other.1.created_ms, other.0) {
+        one.0
+    } else {
+        other.0
+    }
+}
+
 /// The other complete half of `id`'s group, with its bytes: same library,
-/// same owner, same group key.
-fn partner(area: &UploadArea, lib: &LibraryId, id: &UploadId, state: &UploadState) -> Option<UploadId> {
+/// same owner, same group key. It may be the same file sent twice.
+fn partner(area: &UploadArea, lib: &LibraryId, id: &UploadId, state: &UploadState) -> Option<(UploadId, UploadState)> {
     let entries = area.list(lib).ok()?;
     entries
         .into_iter()
         .filter(|e| &e.id != id && e.has_bytes && e.has_state)
-        .find(|e| {
-            area.state(lib, &e.id).ok().flatten().is_some_and(|other| {
-                other.complete && other.parts == 2 && other.group == state.group && other.owner == state.owner
-            })
+        .find_map(|e| {
+            let other = area.state(lib, &e.id).ok().flatten()?;
+            (other.complete && other.parts == 2 && other.group == state.group && other.owner == state.owner)
+                .then_some((e.id, other))
         })
-        .map(|e| e.id)
 }
 
 /// The other half of `id`'s group whose bytes are gone too.

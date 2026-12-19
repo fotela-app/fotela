@@ -8,6 +8,8 @@ import { useSelectionCount } from "../organise/selection";
 import { PhoneTabs } from "./PhoneTabs";
 import { TopBar } from "./TopBar";
 import { useWide } from "./useWide";
+import { DropArea } from "../upload/DropArea";
+import { UploadPanel } from "../upload/UploadPanel";
 
 /**
  * The frame around every screen: the document scrolls, the bar and the sidebar (`nav`, a column) stay. While anything
@@ -58,6 +60,8 @@ export function Frame({ nav, children }: { nav: ReactNode; children: ReactNode }
         </div>
       </div>
       <PhoneTabs />
+      <DropArea />
+      <UploadPanel />
     </div>
   );
 }

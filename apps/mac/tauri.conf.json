@@ -27,7 +27,7 @@
     "updater": {
       "endpoints": ["https://github.com/fotela-app/fotela/releases/latest/download/latest.json"],
       "requireSignedVersion": true,
-      "pubkey": ""
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBMDM2OUY4MzVFMDMzOTkKUldTWk0rQTErR2tEMmo3Rkt3NXdNazlEYWo0TE81VHBlSTZOYlEvZlBzVmtUUmdrNVhjUFd6Z3AK"
     }
   }
 }

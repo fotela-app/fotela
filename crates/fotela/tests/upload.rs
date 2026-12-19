@@ -765,6 +765,23 @@ fn a_live_photo_uploaded_in_two_parts_is_one_asset() {
 }
 
 #[test]
+fn a_half_sent_again_after_its_answer_was_lost_still_makes_one_live_photo() {
+    let cli = Cli::new();
+    let server = Server::start(&cli);
+    let group = [("Fotela-Group", "pair"), ("Fotela-Parts", "2")];
+    for _ in 0..2 {
+        let still = upload(&server, "family", &Who::Page, "A.HEIC", &photo("still"), &group);
+        assert_eq!((still.status(), still.outcome()), (201, "held"));
+    }
+    let video = upload(&server, "family", &Who::Page, "A.MOV", &clip("video"), &group);
+    assert_eq!((video.status(), video.outcome()), (201, "imported"));
+    assert_eq!(item_named(&server, "A.HEIC")["live_video"], Value::Bool(true));
+    drop(server);
+    assert_eq!(sidecars(&cli, "family").len(), 1);
+    assert!(upload_files(&cli).is_empty(), "{:?}", upload_files(&cli));
+}
+
+#[test]
 fn a_lonely_half_is_imported_alone_by_the_sweep() {
     let cli = Cli::new();
     let server = serve_tuned(&cli, "upload_pair_wait_ms=300,upload_sweep_every_ms=200,upload_recent_ms=100");
