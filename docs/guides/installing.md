@@ -14,11 +14,13 @@ checks ([CI and releases](ci-and-releases.md)). Neither builds anything on the u
 A third, for a person on a Mac who does not use a terminal, is [the Mac app](#the-mac-app), which
 is built by hand and attached to the release.
 
-**Tried with a real release:** on 2026-12-19 the release candidate `0.1.0-rc.1` was installed from
-GitHub with the piped `curl | sh` on macOS 27 (arm64, launchd) and on clean Debian 13 machines
-(systemd), arm64 and x86_64, the x86_64 one emulated on a Mac: it served the page with every helper
-included, took photos, was installed again over itself, and was removed with the photos kept. The
-image was pulled from `ghcr.io` without a login and used on both platforms.
+**Tried with the published release:** on 2026-12-19 `0.1.0` was installed from GitHub with the
+piped `curl | sh` on macOS 27 (arm64, launchd) and on clean Debian 13 machines (systemd), arm64 and
+x86_64, the x86_64 one emulated on a Mac: it served the page with every helper included, took
+photos, was installed again over itself, and was removed with the photos kept. On both Debian
+machines it also took over an install of `0.1.0-rc.1` with its photos. The arm64 image was pulled
+from `ghcr.io` without a login and used; on x86_64 (emulated) the images of the two release
+candidates were.
 
 **Not verified yet:** `--origin` and its account prompt on Linux, an x86_64 computer that is not
 emulated, a Linux host folder mounted as `/data`, a photo worker used from another computer (it was
@@ -385,10 +387,10 @@ and, for the decoders, what the release needs (the helpers built under `target/r
   `~/Library/Application Support/app.fotela.mac/`, the server's log in
   `~/Library/Logs/Fotela/serve.log`, the login item in `~/Library/LaunchAgents/app.fotela.mac.plist`.
 - **Updating.** **Check for updates…** in its menu looks for a newer release, asks, and installs it.
-  It looks only when it is clicked ([how](../architecture/mac-app.md#updating)). No release carries
-  an update yet.
+  It looks only when it is clicked ([how](../architecture/mac-app.md#updating)).
 - **Removing it.** Quit it from its menu, uncheck **Start at login** first (or delete the login
   item's file), and move Fotela.app to the Bin. The photos stay in their folder.
-- **Not verified yet:** no Mac app has been released or downloaded; the window and the menu have
+- **Not verified yet:** opening the downloaded app (Gatekeeper accepts the published disk image and
+  the app in it, 0.1.0, 2026-12-19); an installed app updating itself to a release; the window and the menu have
   not been used by a person; the login item at a real login has not been tried. What was checked
   on 2026-12-11 is in [the Mac app](../architecture/mac-app.md#not-done-not-verified).

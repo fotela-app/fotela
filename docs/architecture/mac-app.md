@@ -1,7 +1,7 @@
 ---
 title: The Mac app
 status: current
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 applies_to: [apps/mac/, scripts/build-mac-app.sh, scripts/mac-update-manifest.py]
 ---
 
@@ -277,15 +277,17 @@ listening flag, so it listens where its data directory says.
   app's folder, whether macOS's App Management protection asks or refuses when the app replaces
   itself in Applications, whether permissions already given (Documents, an external drive) are
   asked for again, since each ad hoc build is a different program to macOS, and the real GitHub
-  path (no release carries `latest.json` yet).
+  path: 0.1.0 is the first release that carries `latest.json`, so no app has had a newer one to
+  find. Its address answers (2026-12-19).
 - **Built at 0.1.0** on 2026-12-17 and checked from the outside: the bundled `fotela` says 0.1.0
   and finds every helper included (HEIC, DNG, video, restic, faces with SFace, search with no model
   installed); opened with overrides on a fresh data directory, it served it and, sent SIGTERM, left
   no `fotela serve`.
 - **Notarised** on 2026-12-18: Apple accepted the app and the disk image at 0.1.0, both are stapled,
   and `spctl` says "Notarized Developer ID" for both. The bundled programs, signed with the hardened
-  runtime (that time with a development certificate), passed `check-release.py`. Not tried: opening
-  a downloaded copy.
+  runtime (that time with a development certificate), passed `check-release.py`. The published 0.1.0
+  disk image, downloaded on 2026-12-19 and given the quarantine mark a browser sets, is accepted by
+  Gatekeeper, and so is the app in it. Not tried: opening a downloaded copy.
 - **Not verified:** the first window and the menu driven by a person (built and checked from the
   outside only, on 2026-12-11: opened with overrides on a data directory made by `fotela init`, it
   served it where the data directory said, the default browser connected, and
