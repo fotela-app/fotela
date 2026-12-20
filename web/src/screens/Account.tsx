@@ -1,7 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { useChangePassword, useDevices, useFamily, useLogOut, useOwnName, useSession } from "../api/queries";
+import { useChangePassword, useDevices, useFamily, useOwnName, useSession } from "../api/queries";
 import { t } from "../i18n";
+import { useAskToLogOut } from "../upload/useAskToLogOut";
 import { ErrorText } from "../shell/ErrorText";
 import { useCurrentLibrary } from "../shell/useCurrentLibrary";
 import { Button, Dialog, Field, Group, IconButton, inputClass, KeyIcon, LogOutIcon, NextIcon, PencilIcon, PhoneIcon, Row, Rows, SettingsPage, StatusCard } from "../ui";
@@ -133,7 +134,7 @@ function useFlash(): [boolean, () => void] {
 
 export function Account() {
   const account = useSession().data?.account;
-  const logOut = useLogOut();
+  const logOut = useAskToLogOut();
   const family = useFamily({ enabled: account !== undefined });
   const devices = useDevices({ enabled: account !== undefined });
   const library = useCurrentLibrary();
@@ -189,12 +190,13 @@ export function Account() {
           </>
         }
         action={
-          <Button variant="bad" onClick={() => logOut.mutate()}>
+          <Button variant="bad" onClick={logOut.ask}>
             <LogOutIcon size={18} />
             {t("account.logOut")}
           </Button>
         }
       >
+        {logOut.dialog}
         {editing ? <NameForm name={account.name} onDone={endEdit} /> : null}
         <output className="text-muted empty:sr-only">{nameSaved ? t("account.nameSaved") : ""}</output>
       </StatusCard>

@@ -7,8 +7,13 @@
 # them with the helpers and face models into the folder the macos-arm64 archive ships (package-release.sh),
 # and builds the app (apps/mac) around that folder with Tauri's bundler: the
 # folder goes in Contents/Resources/fotela/, the app's own licences in
-# Contents/Resources/licenses/. Signed ad hoc only and not notarised: there
-# is no Developer ID yet.
+# Contents/Resources/licenses/.
+#
+# Signed ad hoc, for this Mac only, unless APPLE_SIGNING_IDENTITY names a
+# certificate. With a "Developer ID Application: ..." one the app and the disk
+# image are also notarised by Apple and stapled, which a copy that is
+# downloaded needs; that takes an App Store Connect API key: APPLE_API_KEY (its
+# id), APPLE_API_ISSUER and APPLE_API_KEY_PATH (the .p8 file).
 #
 # Needs what package-release.sh needs, Node 24 (the page) and python3. The
 # Tauri CLI (cargo tauri) is installed with cargo when it is missing, at the
@@ -34,6 +39,15 @@ APP=$ROOT/apps/mac
 # About fotela shows the app's version: it must be the fotela inside it.
 CRATE=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/Cargo.toml" | head -n 1)
 [ "${VERSION%%-*}" = "$CRATE" ] || { echo "the version is $VERSION, Cargo.toml says $CRATE" >&2; exit 2; }
+case ${APPLE_SIGNING_IDENTITY:-} in
+  "Developer ID Application: "*)
+    NOTARISE=true
+    for v in APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH; do
+      eval "[ -n \"\${$v:-}\" ]" || { echo "$v is not set: Apple could not notarise the app" >&2; exit 2; }
+    done
+    [ -f "$APPLE_API_KEY_PATH" ] || { echo "there is no $APPLE_API_KEY_PATH" >&2; exit 2; } ;;
+  *) NOTARISE=false ;;
+esac
 STAGE=$APP/target/stage
 BUNDLE=$APP/target/release/bundle
 
@@ -102,6 +116,8 @@ for licence, (name, files) in TEXTS.items():
         print((folder / file).read_text().strip())
 EOF
 rm "$STAGE/metadata.json"
+python3 -I "$ROOT/scripts/crate-licences.py" "$APP/Cargo.toml" aarch64-apple-darwin fotela-mac \
+  >"$STAGE/licenses/rust-crates.txt"
 
 if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then UPDATES=true; else UPDATES=false; fi
 cat >"$STAGE/tauri.json" <<EOF
@@ -121,6 +137,17 @@ rm -rf "$BUNDLE"
 (cd "$APP" && CI=true cargo tauri build --bundles app,dmg --config "$STAGE/tauri.json" -- --locked)
 
 codesign --verify --deep --strict "$BUNDLE/macos/Fotela.app"
+if [ "$NOTARISE" = true ]; then
+  # Tauri has notarised and stapled the app, and signed the disk image.
+  DMG=$BUNDLE/dmg/Fotela_${VERSION}_aarch64.dmg
+  xcrun notarytool submit "$DMG" --wait \
+    --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
+  xcrun stapler staple "$DMG"
+  # What Gatekeeper will say of a download.
+  xcrun stapler validate "$BUNDLE/macos/Fotela.app"
+  spctl --assess --type execute --verbose "$BUNDLE/macos/Fotela.app"
+  spctl --assess --type open --context context:primary-signature --verbose "$DMG"
+fi
 echo "$BUNDLE/macos/Fotela.app"
 ls "$BUNDLE"/dmg/*.dmg
 

@@ -1,7 +1,7 @@
 ---
 title: Backup
 status: current
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 applies_to: [crates/fotela-core/src/backup/, crates/fotela-store/src/backup/, crates/fotela/src/backup.rs, crates/fotela/src/restore.rs]
 ---
 
@@ -48,6 +48,7 @@ So `serve` writes two more things: the backup folder (outside the data directory
 ### 34.5 Verification and not done
 
 - Restore drill (2026-12-01, this machine, macOS arm64, a clone of the acceptance library, 918 assets, 7.5 GiB of originals): the first backup 23 seconds, the second 5 seconds, `backup verify --full` 7 seconds, `restore --full` 14 seconds (`verify --full` 0 errors, 0 warnings); the index is the same row by row, 1839 files have the same SHA-256 one by one, and the real acceptance library was not touched.
+- Restore drill on a released package (2026-12-19, the `0.1.0-rc.1` macOS archive as downloaded, macOS arm64, 4,004 synthetic files, 15.7 GiB, a backup with a password on the same internal disk): the first backup 49 seconds, the second 6 seconds, `backup verify --full` 12 seconds, `restore --full` 27 seconds with 0 errors and 0 warnings; the 8,012 originals, metadata and journal files are the same byte for byte; the restored account logs in and sees the same album and favourites; a wrong password restores nothing. Not done: 100 GB, and a backup on another disk or over a network.
 - 100,000 synthetic assets (about 280 bytes each, release build, this machine's disk): the first backup 55 seconds, one with nothing new 38 seconds, one with 100 more 39 seconds, restore 48 seconds, the index the same. The 2431 writes in `serve` during a 40-second backup: median 4.2 milliseconds, slowest 10 milliseconds (without a backup, 4.0 and 31).
 - A first backup of 12 GB killed at 15 seconds (5.3 GB written): running it again starts everything over, the repository 17.0 GB; `backup prune --apply` collects the data nobody uses (whether or not a backup is to be deleted). A long backup does not behave this way: restic saves an index about every 10 minutes (measured with the rate limited to 8 MB/s: the first index file at 10.1 minutes); killed at 11.1 minutes with 5.3 GB written, running again added only 7.1 GB (12.0 GB in all), that is, at most about ten minutes are done again.
 - Not done: automatic backup and alerts (`export-restore-and-scrub`), S3 and ssh (`backup-remote-backends`), encrypted instances, changing the password afterwards, stopping a job from the page.

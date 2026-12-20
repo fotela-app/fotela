@@ -26,6 +26,7 @@ import { login } from "./scenarios/login.ts";
 import { organise } from "./scenarios/organise.ts";
 import { timeline } from "./scenarios/timeline.ts";
 import { trash } from "./scenarios/trash.ts";
+import { upload } from "./scenarios/upload.ts";
 import { viewer } from "./scenarios/viewer.ts";
 import { zones } from "./scenarios/zones.ts";
 
@@ -360,6 +361,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["layout", layout],
   ["timeline", timeline],
   ["organise", organise],
+  ["upload", upload],
   ["faces", faces],
   ["console", adminConsole],
 ];

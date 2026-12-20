@@ -7,22 +7,21 @@ account for each person, no third party in between.
 
 ## Where it stands
 
-fotela is early, with no release download yet: build it from source ([Try it](#try-it)). Once
-there is a release, it installs with one command ([Install](#install)).
+fotela is early. 0.1.0 is the first release: use it as an experiment, and keep another copy of every
+photo you put in it.
 
 | Working now | Still to come |
 |---|---|
-| Photographs and videos from any phone or camera | Albums the whole family can add to |
-| One library, with an account for each person | A link to share with people who have no account |
-| A timeline, a full-screen viewer, and the original files | Faces, so you can find a person years later |
-| Folders that pick up new pictures on their own | Search, and a map of where pictures were taken |
-| A bin that keeps what you delete for thirty days | A phone app that uploads in the background |
-| Backups to a drive you choose | Encryption, so a stolen computer is no use to a thief |
-| | A download, instead of building it yourself |
+| Photographs and videos from any phone or camera | Phone apps that upload in the background |
+| Libraries a family shares, with an account for each person | A link that shows photos to people who have no account |
+| Albums, and a link through which guests add their photos | A map of where pictures were taken |
+| Faces, so you can find a person years later | Backups on a schedule, and to another computer |
+| Search by describing the picture, with a model you choose to download | Bringing a library over from Immich or Apple Photos |
+| Uploading from the browser, and folders that pick up new pictures on their own | Encryption of the library itself, so a stolen computer is no use to a thief |
+| A bin that keeps what you delete for thirty days | |
+| Backups to a drive you choose, with a password if you want one, and restoring from them | |
 
 ## Install
-
-These work once the first release is published. Until then, build from source ([Try it](#try-it)).
 
 On Linux (x86_64, arm64) or macOS (Apple silicon), for the person who will own the photos:
 
@@ -50,7 +49,7 @@ docker compose up -d
 Options (another data directory, reaching fotela from other devices, ports, volumes) are in
 [Installing fotela](docs/guides/installing.md).
 
-## Try it
+## Build it from source
 
 ```sh
 # the web page; needs Node 24, only to build
@@ -111,9 +110,9 @@ may write: the writing commands refuse to start, and the page does that work.
 
 JPEG, PNG, GIF and WebP go straight in. HEIC, DNG and video come from helpers, and backups from
 restic: four separate programs in folders next to the executable, so users install nothing. DNG is
-built with `cargo build`, which puts `fotela-raw` beside the binary. The other three are built here
-until there is a release package (cmake and a C++ compiler for the first; a C compiler, make and
-curl for the second):
+built with `cargo build`, which puts `fotela-raw` beside the binary. A release has all four. In a
+build from source, the other three are made by these scripts (cmake and a C++ compiler for the
+first; a C compiler, make and curl for the second):
 
 ```sh
 scripts/build-heif-bundle.sh target/release      # creates target/release/fotela-heif/

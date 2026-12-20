@@ -88,7 +88,7 @@ async function everyScreen(page: RecordingPage, origin: string, each: (screen: s
   await next("the devices", () => settings.getByRole("link", { name: shellWords.devices }).click(), () => page.getByRole("heading", { name: devicesWords.title }).waitFor());
   await next("the time zones", () => settings.getByRole("link", { name: shellWords.timeZones }).click(), () => page.getByRole("heading", { name: zonesWords.title }).waitFor());
   await next("family & friends", () => page.getByRole("link", { name: shellWords.familyAndFriends }).first().click(), () => page.getByRole("heading", { name: familyWords.title }).waitFor());
-  await next("a library with nothing in it", () => page.goto(`${origin}/`).then(() => page.getByRole("button", { name: /Change library/ }).click()).then(() => page.getByRole("link", { name: "trips" }).click()), () => page.getByText(timelineWords.empty).waitFor());
+  await next("a library with nothing in it", () => page.goto(`${origin}/`).then(() => page.getByRole("button", { name: /Change library/ }).click()).then(() => page.getByRole("link", { name: "trips" }).click()), () => page.getByText(timelineWords.emptyUpload).waitFor());
   await next("photos with no date", () => page.getByRole("navigation", { name: shellWords.views }).getByRole("link", { name: shellWords.noDate }).first().click(), () => page.getByRole("heading", { name: shellWords.noDate }).waitFor());
   await next("more", async () => page.goto(`${origin}/more`), () => page.getByRole("heading", { name: shellWords.more }).waitFor());
   await next("an address with nothing", async () => page.goto(`${origin}/photos/nowhere`), () => page.getByRole("heading", { name: common.notFound }).waitFor());
@@ -497,11 +497,11 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
         },
       ],
       [
-        "Before archive and upload exist",
+        "Before an archive exists",
         async () => {
-          // Albums, favourites and tags exist since web-organise, search since semantic-search;
-          // these two do not yet.
-          const forbidden = /^(Archive|Upload)$/i;
+          // Albums, favourites and tags exist since web-organise, search since semantic-search,
+          // upload since web-upload; this does not yet.
+          const forbidden = /^Archive$/i;
           const roles = ["link", "button", "tab", "menuitem", "searchbox", "textbox", "combobox", "checkbox", "switch", "heading"] as const;
           const offered = async (page: RecordingPage, screen: string) => {
             const found: string[] = [];

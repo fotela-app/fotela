@@ -386,7 +386,17 @@ const screens: Screen[] = [
     needs: "session",
     async open(page, world) {
       await at(page, world, "/photos/trips", "main h1");
-      await page.getByText(named(timelineWords.empty)).waitFor();
+      await page.getByText(named(timelineWords.emptyUpload)).waitFor();
+    },
+  },
+  {
+    name: "an upload that has ended",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/photos/trips", "main h1");
+      // A file that is no photo is not sent: the panel names it, and the library stays as it is.
+      await page.getByTestId("upload-files").first().setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("x") });
+      await page.getByText("notes.txt", { exact: true }).waitFor();
     },
   },
   {

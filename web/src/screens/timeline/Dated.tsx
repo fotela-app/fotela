@@ -42,6 +42,8 @@ import { Scrubber } from "./Scrubber";
 import { useSize } from "./size";
 import { seenFrom, Skeleton, Tile } from "./Tile";
 import { Toolbar } from "./Toolbar";
+import { usePlace } from "../../upload/place";
+import { UploadHere } from "../../upload/UploadButton";
 
 /** The room a phone's tabs take at the bottom of the window. */
 const TABS = 80;
@@ -866,6 +868,7 @@ export function Dated({ slug }: { slug: string }) {
     if (result !== undefined && result.isError && result.data === undefined) failed.set(month, result);
   });
 
+  const uploadTo = usePlace();
   return (
     <main>
       <h1 className="sr-only">{t("shell.photos")}</h1>
@@ -923,9 +926,10 @@ export function Dated({ slug }: { slug: string }) {
               ? t("timeline.selectingRange")
               : errorMessage(ranging.error)
             : list !== undefined && list.length === 0
-              ? t("timeline.empty")
+              ? t(uploadTo === null ? "timeline.empty" : "timeline.emptyUpload")
               : ""}
         </output>
+        {list?.length === 0 ? <UploadHere /> : null}
       </div>
       <Outlet />
     </main>

@@ -1,8 +1,8 @@
 # Security policy
 
 fotela is a self-hosted photo library: a Rust program and a web page that run on hardware you
-control. It has never been audited, it has no release yet, and it is one person's project. Treat it
-accordingly when you decide what to put in it.
+control. It has never been audited, its releases are early ones (0.x), and it is one person's
+project. Treat it accordingly when you decide what to put in it.
 
 ## Reporting a vulnerability
 
@@ -40,7 +40,8 @@ Give the severity the issue really has. A high score does not make the fix arriv
 ## What happens next
 
 - The report is read and answered. One maintainer, so expect days, not hours.
-- A confirmed problem is fixed on `main`. There are no releases yet, so there are no backports.
+- A confirmed problem is fixed on `main`. The fix reaches people in the next release; older releases
+  get no backports.
 - An advisory is published when the fix is on `main`, or earlier if the problem is already public.
 - Credit is given unless you ask otherwise. There is no bug bounty, and no payment.
 

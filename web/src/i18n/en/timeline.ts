@@ -18,6 +18,7 @@ export const timeline = {
   live: "Live photo",
   noPreview: "no preview yet",
   empty: "Nothing here yet.",
+  emptyUpload: "Nothing here yet. Upload photos, or drop them on this page.",
   emptyUndated: "Every photo in this library has a date.",
   shown: { one: "{count} shown: that is all of them.", other: "{count} shown: that is all of them." },
 } as const;

@@ -1,7 +1,7 @@
 ---
 title: Installing fotela
 status: current
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-19
 applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml, scripts/build-mac-app.sh]
 ---
 
@@ -12,23 +12,20 @@ Linux or macOS and runs it in the background, and the Docker image, for a NAS or
 runs containers, and for Windows, which has no release of its own. Both use the release archives that `.github/workflows/release.yml` builds and
 checks ([CI and releases](ci-and-releases.md)). Neither builds anything on the user's machine.
 A third, for a person on a Mac who does not use a terminal, is [the Mac app](#the-mac-app), which
-is built by hand and not released yet.
+is built by hand and attached to the release.
 
-**Not verified yet:** there is no published release, so the download from GitHub and the image
-on `ghcr.io` have not been used for real. Everything else on this page was run on 2026-12-03 with
-archives built and checked locally: `install.sh` on macOS 27 (arm64, launchd) and Debian 13
-(arm64, systemd), against a stand-in for GitHub's release pages; the image on Docker 29 (arm64,
-OrbStack). The amd64 image and the push are checked only by CI. Also not tried: the piped
-`curl | sh` form itself (the script was run as `sh install.sh`), `--origin` and its account prompt
-on Linux, any x86_64 machine, a Linux host folder mounted as `/data`, and on macOS whether the
-launchd agent may read a watched folder under `~/Documents` or a backup folder on an external
-drive, which macOS privacy settings can deny to a program running in the background. Saving where
-fotela listens in the data directory (2026-12-04) was run on macOS 27 (arm64) only, against
-stand-ins for `launchctl` and `systemctl` that start and stop the real binary from the plist or
-unit written: an install from before converted on both paths, a run again with no option, with
-`--port`, with `--origin`, with a trusted proxy saved meanwhile, a fresh install with and without
-`--port`, a port another program holds, and `--uninstall`. The real launchd and systemd were not
-used for it.
+**Tried with a real release:** on 2026-12-19 the release candidate `0.1.0-rc.1` was installed from
+GitHub with the piped `curl | sh` on macOS 27 (arm64, launchd) and on clean Debian 13 machines
+(systemd), arm64 and x86_64, the x86_64 one emulated on a Mac: it served the page with every helper
+included, took photos, was installed again over itself, and was removed with the photos kept. The
+image was pulled from `ghcr.io` without a login and used on both platforms.
+
+**Not verified yet:** `--origin` and its account prompt on Linux, an x86_64 computer that is not
+emulated, a Linux host folder mounted as `/data`, and on macOS whether the launchd agent may read a
+watched folder under `~/Documents` or a backup folder on an external drive, which macOS privacy
+settings can deny to a program running in the background. Taking over an install from before
+fotela kept where it listens in the data directory (2026-12-04) was run on macOS 27 (arm64) only,
+against stand-ins for `launchctl` and `systemctl`.
 
 ## What the computer needs
 
@@ -159,8 +156,8 @@ An administrator who forgot their password stops the container and sets a new on
   publish the port only where fotela can reach it.
 
 A tag `v<version>` pushes `:<version>`, and `:latest` unless the version is a prerelease. This
-happens when the tag is pushed, before a person publishes the draft release. The first push makes
-the package private on `ghcr.io`, and someone must make it public once.
+happens when the tag is pushed, before a person publishes the draft release. The package is public
+since 2026-12-19.
 
 ## The Mac app
 
@@ -184,10 +181,12 @@ and, for the decoders, what the release needs (the helpers built under `target/r
 [running fotela](running-fotela.md) says, or built by the script); it installs Tauri's command line
 (`cargo tauri`) with cargo when that is missing.
 
-- **Signing.** The app is signed ad hoc only, without a Developer ID, and not notarised. macOS
-  stops a copy downloaded from the internet the first time it is opened, and the person must
-  allow it under System Settings, Privacy & Security (Open Anyway). This was not tried: no copy
-  has been downloaded.
+- **Signing.** A release's app is signed with a Developer ID and notarised by Apple, which the
+  build script does when it is given the certificate and an API key
+  ([CI and releases](ci-and-releases.md#the-mac-app)). On 2026-12-18 Apple accepted a build of the
+  app and its disk image, and `spctl` accepted both on the Mac that built them; no copy has been
+  downloaded yet. Built without the certificate, the app is signed ad hoc, and macOS stops such a
+  copy when it comes from the internet.
 - **With `install.sh`.** Use one or the other on a Mac. Both serve on port 8470: while the launchd
   agent of `install.sh` runs, the app shows fotela's own sentence ("cannot serve on
   127.0.0.1:8470: Address already in use") in its menu, with **Try again**.
