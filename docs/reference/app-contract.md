@@ -777,4 +777,7 @@ doc changed by hand.
   preflight (so whether a bare `Upload-Limit` is accepted is still open), a resumed upload, and
   what Apple does when the preflight answers `501`. Details in
   [uploads](../architecture/uploads.md) §30.10.
-- Android has not reached the server at all.
+- Android was tried on an emulator only (Android 16, 2026-12-20, over plain `http` on the same
+  computer, with the app open): login, `has`, uploads byte for byte the same, a server that stops
+  and comes back, and a revoked device. Not seen: a real phone, a resumed upload from a phone,
+  and sending while the app is closed.
