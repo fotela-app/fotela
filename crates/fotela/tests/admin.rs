@@ -286,7 +286,12 @@ fn resetting_a_password_ends_that_accounts_sessions() {
     let id = create_member(&server, &cookie, "ben");
     let member = server.login("ben", MEMBER_PASSWORD);
     let other = server.login("ben", MEMBER_PASSWORD);
-    let reply = change(&server, &cookie, &id, serde_json::json!({ "password": "a new password" }));
+    let reply = change(
+        &server,
+        &cookie,
+        &id,
+        serde_json::json!({ "password": "a new password", "current": PASSWORD }),
+    );
     assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
     let text = String::from_utf8(reply.body.clone()).unwrap();
     assert!(!text.contains("a new password") && !text.contains("argon2"), "{text}");
@@ -338,7 +343,8 @@ fn a_member_made_administrator_can_use_the_account_routes_at_once() {
     let id = create_member(&server, &cookie, "ben");
     let member = server.login("ben", MEMBER_PASSWORD);
     assert_eq!(server.request("/api/v1/accounts", &with(&member)).status, 403);
-    let reply = change(&server, &cookie, &id, serde_json::json!({ "role": "administrator" }));
+    let body = serde_json::json!({ "role": "administrator", "current": PASSWORD });
+    let reply = change(&server, &cookie, &id, body);
     assert_eq!(reply.status, 200);
     assert_eq!(server.request("/api/v1/accounts", &with(&member)).status, 200);
 }

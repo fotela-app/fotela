@@ -123,7 +123,7 @@ fn no_link_token_reaches_a_log_an_address_or_an_answer_but_the_three_that_issue_
         &server,
         "making reset link R",
         &format!("/api/v1/accounts/{carl}/reset"),
-        &json!({}),
+        &json!({ "current": ANNA }),
         &anna,
         true,
     );

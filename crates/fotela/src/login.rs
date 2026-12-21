@@ -284,13 +284,47 @@ pub(crate) async fn attempt(
     Ok(found.map_or(Attempt::Wrong, |account| Attempt::Right(Box::new(account))))
 }
 
+/// The account whose password can be asked again: none while no account exists, and none under
+/// `--no-login`, where there is no password.
+pub(crate) fn asked_account<'a>(app: &App, identity: &'a Identity) -> Option<&'a Account> {
+    match identity {
+        Identity::Account(account) if !app.auth.no_login() => Some(account),
+        _ => None,
+    }
+}
+
+/// 400: the change needs the current password of the account that asks for it.
+pub(crate) fn current_needed() -> Failure {
+    Failure(
+        StatusCode::BAD_REQUEST,
+        Message::coded(code::CURRENT_NEEDED, "the current password is needed"),
+    )
+}
+
+/// `current`, the administrator's own password, on a change that gives power over the server
+/// away: any account's password, an administrator, a reset link. The answer that refuses the
+/// request: 400 without it, else as [`password_again`]. `None` when it is right, and when there
+/// is no password to ask for ([`asked_account`]): then these routes ask for nothing.
+pub(crate) async fn current_again(
+    app: &Arc<App>,
+    identity: &Identity,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    current: Option<String>,
+) -> Option<Response> {
+    let account = asked_account(app, identity)?;
+    match current {
+        Some(current) => check_again(app, account, peer, headers, current).await,
+        None => Some(current_needed().into_response()),
+    }
+}
+
 /// The password of the account a request is from, asked again in the same
 /// request before a change that reaches outside the data directory or
 /// destroys (OpenSpec `admin-console`, D2): checked and throttled as a login.
 /// The answer that refuses the request, or `None` when the password is right:
-/// 403 saying `refused` when there is no account to ask (no account exists,
-/// or `--no-login`, where there is no password), 403 for a wrong password,
-/// 429 or 503 as for a login.
+/// 403 saying `refused` when there is no account to ask ([`asked_account`]),
+/// 403 `wrong_current` for a wrong password, 429 or 503 as for a login.
 pub(crate) async fn password_again(
     app: &Arc<App>,
     identity: &Identity,
@@ -299,12 +333,20 @@ pub(crate) async fn password_again(
     password: String,
     refused: &str,
 ) -> Option<Response> {
-    let Identity::Account(account) = identity else {
-        return Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response());
-    };
-    if app.auth.no_login() {
-        return Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response());
+    match asked_account(app, identity) {
+        Some(account) => check_again(app, account, peer, headers, password).await,
+        None => Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response()),
     }
+}
+
+/// `password` checked and throttled as a login of `account`; the answer that refuses it, if any.
+async fn check_again(
+    app: &Arc<App>,
+    account: &Account,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    password: String,
+) -> Option<Response> {
     let addr = client_addr(app, peer, headers);
     let login = account.login.clone();
     match attempt(app, addr, login, password, Some(account.account_id.clone())).await {
@@ -312,7 +354,10 @@ pub(crate) async fn password_again(
             app.login.throttle.succeeded(addr, &account.login);
             None
         }
-        Ok(Attempt::Wrong) => Some(Failure(StatusCode::FORBIDDEN, "the password is wrong".into()).into_response()),
+        Ok(Attempt::Wrong) => {
+            let message = Message::coded(code::WRONG_CURRENT, "the password is wrong");
+            Some(Failure(StatusCode::FORBIDDEN, message).into_response())
+        }
         Ok(Attempt::Wait { ms }) => Some(too_many(ms)),
         Ok(Attempt::Busy) => Some(busy()),
         Err(failure) => Some(failure.into_response()),
@@ -537,7 +582,8 @@ pub(crate) async fn change_password(
                 // for this address and login name are forgotten.
                 Ok(Attempt::Right(_)) => app.login.throttle.succeeded(addr, &account.login),
                 Ok(Attempt::Wrong) => {
-                    return Failure(StatusCode::FORBIDDEN, "the current password is wrong".into()).into_response();
+                    let message = Message::coded(code::WRONG_CURRENT, "the current password is wrong");
+                    return Failure(StatusCode::FORBIDDEN, message).into_response();
                 }
                 Ok(Attempt::Wait { ms }) => return too_many(ms),
                 Ok(Attempt::Busy) => return busy(),
@@ -548,13 +594,7 @@ pub(crate) async fn change_password(
         // not, nor a phone added from one: a minute at someone's open browser would be enough
         // to add a phone and take the account with it.
         None if device.as_ref().is_some_and(|d| d.by.is_none()) => {}
-        None => {
-            return Failure(
-                StatusCode::BAD_REQUEST,
-                Message::coded(code::CURRENT_NEEDED, "the current password is needed"),
-            )
-            .into_response();
-        }
+        None => return current_needed().into_response(),
     }
     if let Err(r) = check_password(&new) {
         return refusal(&r).into_response();

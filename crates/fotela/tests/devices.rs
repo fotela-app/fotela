@@ -493,7 +493,11 @@ fn an_administrators_reset_and_a_disable_end_the_devices() {
     let path = format!("/api/v1/accounts/{ben}");
 
     let reset = "ben's reset password";
-    let done = server.post(&path, &json!({ "password": reset }).to_string(), &[("Cookie", &anna)]);
+    let done = server.post(
+        &path,
+        &json!({ "password": reset, "current": ANNA }).to_string(),
+        &[("Cookie", &anna)],
+    );
     assert_eq!(done.status, 200, "{}", text(&done));
     assert_eq!(by_token(&server, "GET", "/api/v1/libraries", &before).status, 401);
 

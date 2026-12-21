@@ -362,8 +362,11 @@ pub(crate) mod code {
     pub(crate) const TOO_MANY_DEVICES: &str = "too_many_devices";
     /// 409 when a code for a phone is asked for and no phone can reach the server.
     pub(crate) const NO_ADDRESS: &str = "no_address";
-    /// 400 on a password change that needs the account's current password and has none.
+    /// 400 on a change that needs the asking account's current password and has none.
     pub(crate) const CURRENT_NEEDED: &str = "current_needed";
+    /// 403 when the asking account's current password, asked for with a change, is wrong: an app
+    /// tells it from an account that may not make the change.
+    pub(crate) const WRONG_CURRENT: &str = "wrong_current";
     /// 409 when a login name is already an account's: the page tells it from the other 409s of joining.
     pub(crate) const LOGIN_TAKEN: &str = "login_taken";
     /// 409 when another request is receiving this upload right now.
@@ -2240,6 +2243,7 @@ pub(crate) mod tests {
             code::TOO_MANY_DEVICES,
             code::NO_ADDRESS,
             code::CURRENT_NEEDED,
+            code::WRONG_CURRENT,
             code::UPLOAD_IN_USE,
             code::UPLOAD_COMPLETE,
             code::UPLOAD_OFFSET,

@@ -488,7 +488,7 @@ fn a_browser_approved_before_a_password_reset_gets_no_session() {
     // The reset that shuts out whoever was let in by mistake comes before the browser collects.
     let reset = server.post(
         &format!("/api/v1/accounts/{bea}"),
-        r#"{"password": "bea's password after the reset"}"#,
+        &json!({ "password": "bea's password after the reset", "current": ANNA }).to_string(),
         &[("Cookie", &anna)],
     );
     assert_eq!(reset.status, 200, "{}", text(&reset));

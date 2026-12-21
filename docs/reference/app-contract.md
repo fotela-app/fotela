@@ -100,11 +100,12 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 | Status | Code | When |
 |---|---|---|
 | 400 | `bad_request` | A malformed body, an unknown key in a body, a wrong value; a Bearer token **and** the session cookie; two `Authorization: Bearer` headers |
-| | `current_needed` | A password change without `current`, from a browser or from a device that was not added with the password. Ask the person for the current password and send it |
+| | `current_needed` | `current` is missing where it is needed: a password change from a browser or from a device that was not added with the password, and an administrator's change that gives power over the server away ("`current`" under [Accounts](#accounts)). Ask the person for their own current password and send it |
 | | `hash_mismatch` | An upload's bytes do not match its `Fotela-Content-Hash` |
 | 401 | `log_in` | A read with no token where one is needed; a bad, revoked or unknown token, on **every** route, `GET /api/v1` included. Log in again |
 | | `wrong_login` | The device login refused the login name and password: wrong, unknown or disabled alike |
 | 403 | `not_allowed` | The account's level is too low |
+| | `wrong_current` | `current` is not the password of the account that asks, on every route that takes it. The account may make the change: ask for the password again. It counts as a failed login |
 | | `not_from_page` | A change (`POST`, `PATCH`, `DELETE`, `OPTIONS`) with no token, except the device login and the upload preflight. To an app this means its token was not sent |
 | | `wrong_host` | A `Host` that is not one of the server's names |
 | | `refused` | A sign-in wait: the phone said no, or picked another number than the browser's |
@@ -449,18 +450,28 @@ An administrator manages the accounts; every account changes its own name and pa
 | Route | Needs | Body | Answer |
 |---|---|---|---|
 | `GET /api/v1/accounts` | administrator | | `{"accounts": [account, ...]}`, every account, removed ones included, in the order they were made |
-| `POST /api/v1/accounts` | administrator | `{"login", "name", "role", "password"}` | 201 `{"account": account}` |
-| `POST /api/v1/accounts/{account_id}` | administrator | any of `{"name", "role", "disabled", "password", "grants", "ends"}` | 200 `{"account": account}`. `{}` changes nothing |
+| `POST /api/v1/accounts` | administrator | `{"login", "name", "role", "password", "current"?}` | 201 `{"account": account}`. Needs `current` when `role` is `administrator` |
+| `POST /api/v1/accounts/{account_id}` | administrator | any of `{"name", "role", "disabled", "password", "grants", "ends", "current"}` | 200 `{"account": account}`. `{}` changes nothing. Needs `current` with `password`, and with `role` `administrator` for an account that is not one now |
 | `POST /api/v1/accounts/{account_id}/remove` | administrator | `{"new_owners"?: [{"library", "account_id"}]}` | 200 `{"account": account}`, with `removed: true` |
 | `GET /api/v1/accounts/{account_id}/devices` | administrator | | `{"devices": [...]}`, that account's devices as `GET /api/v1/devices` answers one's own; 404 for an unknown account |
 | `POST /api/v1/accounts/{account_id}/devices/{device_id}/remove` | administrator | `{}` | 204, the device's token stops; 404 for a device that is not that account's |
 | `POST /api/v1/account/name` | session | `{"name"}` | 200 `{"account": account}`, the account that asked |
-| `POST /api/v1/account/password` | session | `{"current"?, "new"}` | 204. `current` may be left out only by a device that logged in with the password; without it a browser, or a device with a `by`, gets 400 `current_needed`. With `current` from a browser, every other session and every device token of the account stop; from a device, every session and every other device token stop, and the device that asked keeps its token |
+| `POST /api/v1/account/password` | session | `{"current"?, "new"}` | 204. `current` may be left out only by a device that logged in with the password; without it a browser, or a device with a `by`, gets 400 `current_needed`. A wrong `current` is 403 `wrong_current`, and too many of them 429 `too_many_attempts`. With `current` from a browser, every other session and every device token of the account stop; from a device, every session and every other device token stop, and the device that asked keeps its token |
 
 **An account** is `{"account_id", "login", "name", "role", "disabled", "removed", "ends"?,
 "created", "grants": [{"library", "level"}]}`. `role` is `administrator` or `member`, `level`
 is `reader`, `writer` or `owner`, and `library` is a slug. No answer holds a password or a hash.
 
+- **`current`** on the administrator's routes is the password of the administrator who asks, not
+  of the account that is changed (that one's new password is `password`). It is needed from a
+  session and from every device, however the device was added, to set any account's password
+  (one's own included), to make an administrator, to invite one and to make a reset link. Without
+  it the answer is 400 `current_needed`; with a wrong one 403 `wrong_current`; after too many
+  wrong ones 429 `too_many_attempts` with `Retry-After`, counted with the logins of that address
+  and login name. Nothing is changed by any of them. The role is read again as the change is
+  written, so 400 `current_needed` can also answer a role that needed none when it was sent.
+  Sent where it is not needed, `current` is not checked (400 only if it is not a string). A server
+  with no account, or run with `--no-login`, never asks for it.
 - `grants` replaces the whole list. A `password` set by the administrator stops the account's
   sessions and tokens, as `disabled: true` does.
 - `ends` is a time in UTC written `2027-01-31T00:00:00Z`, or `null` to take the end away. From
@@ -494,11 +505,11 @@ the administrator never knows either.
 
 | Route | Needs | Body | Answer |
 |---|---|---|---|
-| `POST /api/v1/invitations` | administrator | `{"name", "role", "grants"?: [{"library", "level"}], "groups"?: [group_id, ...], "own_library"?, "ends"?, "account_ends"?, "relation"?: {"kind", "of"}}` | 201 `{"invitation": invitation, "token"}` |
+| `POST /api/v1/invitations` | administrator | `{"name", "role", "grants"?: [{"library", "level"}], "groups"?: [group_id, ...], "own_library"?, "ends"?, "account_ends"?, "relation"?: {"kind", "of"}, "current"?}` | 201 `{"invitation": invitation, "token"}`. Needs `current` when `role` is `administrator` |
 | `GET /api/v1/invitations` | administrator | | `{"invitations": [invitation, ...]}`, newest first, no token |
-| `GET /api/v1/invitations/{link_id}` | administrator | | `{"invitation": invitation, "token"?}`, the token only while the invitation is live |
+| `GET /api/v1/invitations/{link_id}` | administrator | | `{"invitation": invitation, "token"?}`, the token only while the invitation is live, and never for one whose role is `administrator` |
 | `POST /api/v1/invitations/{link_id}/remove` | administrator | `{}` | 200 `{"invitation": invitation}`, taken back |
-| `POST /api/v1/accounts/{account_id}/reset` | administrator | `{}` | 201 `{"token", "ends"}` |
+| `POST /api/v1/accounts/{account_id}/reset` | administrator | `{"current"}` | 201 `{"token", "ends"}` |
 
 **An invitation** is `{"link_id", "name", "role", "created", "ends"?, "state", "grants":
 [{"library", "level"}], "groups": [{"group_id", "name"}], "own_library", "account_ends"?}`. `state` is `live`, `used`, `ended` or
@@ -523,8 +534,13 @@ the administrator never knows either.
   then is left out and the join goes on. An invitation shows `"relation": {"kind", "of"}` when it
   has one. Removing an account keeps its member, with its name and relations, and `has_account`
   is false.
+- `current` is the password of the administrator who asks, as "`current`" under
+  [Accounts](#accounts) says: 400 `current_needed`, 403 `wrong_current`, 429.
 - An invitation's token is answered when it is made and again on `GET` while it is live. Once it
   is used, has ended or is taken back, it is never answered again and the server forgets it.
+- The token of an invitation for an administrator is answered only when it is made. A `GET` of it
+  while it is live has no `token`: say that the link was shown once, and offer to take the
+  invitation back.
 - A reset link's token is answered once, when it is made; the server keeps only its hash. It
   works once and for 24 hours. Until it is used the old password keeps working; using it stops
   every session and device token of the account. 409 for an account that is disabled, past its
