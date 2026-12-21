@@ -1,17 +1,21 @@
 # Contributing to fotela
 
-fotela is a small project with one maintainer. Bug reports, documentation fixes and small patches
-are welcome. Please read this page first: it says what saves a round trip, and what gets a pull
-request closed.
+fotela is a small project with one maintainer. Bug reports, ideas and proposed fixes are welcome
+as issues. Pull requests are open to collaborators only: GitHub refuses a pull request from anyone
+else. Please read this page first: it says what saves a round trip, and what gets a pull request
+closed.
 
 `CLAUDE.md` and `docs/AUTHORING.md` hold the rules this page points at. Read them when a change
 touches code or docs; this page is the short version.
 
 ## Before you start
 
-- **Open an issue first** for anything larger than a small fix: a new feature, a change to a
-  command, a change to the on-disk format, a new dependency. Wait for a yes before you write it.
-  A bug report is not a go-ahead.
+- **If you are not a collaborator, an issue is the whole contribution.** Describe the bug or the
+  change, and how you would fix it. The maintainer writes the change, or asks you questions in
+  the issue.
+- **Collaborators open an issue first** for anything larger than a small fix: a new feature, a
+  change to a command, a change to the on-disk format, a new dependency. Wait for a yes before you
+  write it. A bug report is not a go-ahead.
 - **Say what you want to change before you change it** when the change touches
   `docs/reference/what-must-never-change.md`. Those are the maintainer's decisions, not a
   reviewer's.
@@ -62,6 +66,8 @@ Some tests use external programs (HEIC, video, RAW, restic). They print `NOT TES
 program is missing, so a pass that skipped them is visible in the log. That is fine.
 
 ## What makes a good pull request
+
+This section and [Review](#review) are for collaborators.
 
 - **One change per pull request.** Unrelated reformatting, a second fix or a dependency bump in the
   same branch makes the diff hard to read and it will be sent back.
