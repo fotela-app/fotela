@@ -32,6 +32,10 @@ A client follows four rules:
   server, whichever comes first. Before that, shapes may still change.
 - Within one version, only routes, fields, query parameters and kinds of change are **added**.
   The meaning of what exists does not change.
+- One exception was made, for security, on 2026-12-21: the administrator's routes that give power
+  over the server away need `current` (under [Accounts](#accounts)). An app that does not send it
+  gets 400 `current_needed` there, and everything else works as before. Letting such an app
+  through would leave the gap open, because anyone can leave a field out.
 - The server answers the current version and the one before it.
 - Not in the promise: the unversioned `/api/…` routes (setup, time zones, watched folders,
   backup). They serve the page that ships with the server.
