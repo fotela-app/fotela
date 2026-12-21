@@ -499,7 +499,8 @@ fn parse_new_password(body: &[u8]) -> Result<(Option<String>, String), String> {
 
 /// `POST /api/v1/account/password` `{"current"?, "new"}`: change one's own
 /// password; every other session of the account ends. `current` may be left out
-/// only by a device token, which stays signed in while every other device ends.
+/// only by the token of a device that logged in with the password. A device
+/// stays signed in while every other device ends.
 pub(crate) async fn change_password(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
@@ -524,7 +525,7 @@ pub(crate) async fn change_password(
                 .devices
                 .iter()
                 .find(|d| d.token == hashed && d.account_id == id)
-                .map(|d| d.device_id.clone())
+                .cloned()
         }
         _ => None,
     };
@@ -543,10 +544,17 @@ pub(crate) async fn change_password(
                 Err(failure) => return answer(failure),
             }
         }
-        // A phone that is still signed in may set the password without the old one; a
-        // browser may not.
-        None if device.is_none() => return bad_request("the current password is needed".into()),
-        None => {}
+        // A phone that logged in with the password may set it without the old one. A browser may
+        // not, nor a phone added from one: a minute at someone's open browser would be enough
+        // to add a phone and take the account with it.
+        None if device.as_ref().is_some_and(|d| d.by.is_none()) => {}
+        None => {
+            return Failure(
+                StatusCode::BAD_REQUEST,
+                Message::coded(code::CURRENT_NEEDED, "the current password is needed"),
+            )
+            .into_response();
+        }
     }
     if let Err(r) = check_password(&new) {
         return refusal(&r).into_response();
@@ -558,7 +566,7 @@ pub(crate) async fn change_password(
     let from_device = device.is_some();
     let change = AccountChange {
         password_hash: Some(password_hash),
-        keep_device: device,
+        keep_device: device.map(|d| d.device_id),
         ..Default::default()
     };
     let writer = app.writer.clone();

@@ -10,6 +10,7 @@ mod backup;
 mod backup_cli;
 mod collect;
 mod console;
+mod device_code;
 mod devices;
 mod embedded;
 mod faces;

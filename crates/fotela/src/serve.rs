@@ -17,6 +17,7 @@
 
 use crate::admin;
 use crate::auth::{self, Access, Auth, Body as BodyKind, Decision, GuestCheck, Identity, Needs, Route, UploadOwner, Where};
+use crate::device_code;
 use crate::devices;
 use crate::embedded;
 use crate::family;
@@ -155,6 +156,8 @@ pub(crate) struct App {
     pub(crate) login: Login,
     /// Browsers waiting for a phone to sign them in; in memory only.
     pub(crate) sign_ins: crate::sign_in::SignIns,
+    /// One-time codes that log a phone in; in memory only.
+    pub(crate) device_codes: device_code::DeviceCodes,
     /// How long one `wait` is held, in milliseconds.
     pub(crate) sign_in_wait_ms: u64,
     /// Uploads in progress: the guard finds who created one. Replaced whole
@@ -357,6 +360,10 @@ pub(crate) mod code {
     pub(crate) const NO_ACCOUNT: &str = "no_account";
     /// 409 on the device login when the account has 50 devices already.
     pub(crate) const TOO_MANY_DEVICES: &str = "too_many_devices";
+    /// 409 when a code for a phone is asked for and no phone can reach the server.
+    pub(crate) const NO_ADDRESS: &str = "no_address";
+    /// 400 on a password change that needs the account's current password and has none.
+    pub(crate) const CURRENT_NEEDED: &str = "current_needed";
     /// 409 when a login name is already an account's: the page tells it from the other 409s of joining.
     pub(crate) const LOGIN_TAKEN: &str = "login_taken";
     /// 409 when another request is receiving this upload right now.
@@ -1577,6 +1584,8 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("DELETE", "/api/v1/session", Session, delete(login::log_out)),
         for_devices("POST", "/api/v1/devices", Nothing, post(devices::issue)),
         entry("GET", "/api/v1/devices", Session, get(interface::devices)),
+        entry("POST", "/api/v1/devices/code", Session, post(device_code::make)),
+        entry("POST", "/api/v1/devices/code/cancel", Session, post(device_code::cancel)),
         entry("DELETE", "/api/v1/devices/{device_id}", Session, delete(devices::revoke)),
         entry("GET", "/api/v1/libraries", Session, get(interface::libraries)),
         entry(
@@ -1966,6 +1975,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     let login = Login::new(instance.tuning()).map_err(std::io::Error::other)?;
     let sign_ins = crate::sign_in::SignIns::new(instance.tuning().sign_in_life_ms);
     let sign_in_wait_ms = instance.tuning().sign_in_wait_ms;
+    let device_codes = device_code::DeviceCodes::new(instance.tuning().sign_in_life_ms);
     let receiving = upload::Receiving::new(instance.tuning());
     let share_throttle = crate::throttle::Throttle::new(crate::throttle::Limits::from(instance.tuning()));
     let viewer = Viewer::beside(&instance).map_err(std::io::Error::other)?;
@@ -2062,6 +2072,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             auth: Auth::with_sessions(accounts, libraries.clone(), no_login, sessions.clone()),
             login,
             sign_ins,
+            device_codes,
             sign_in_wait_ms,
             uploads: RwLock::new(uploads),
             libraries,
@@ -2227,6 +2238,8 @@ pub(crate) mod tests {
             code::WRONG_HOST,
             code::NO_ACCOUNT,
             code::TOO_MANY_DEVICES,
+            code::NO_ADDRESS,
+            code::CURRENT_NEEDED,
             code::UPLOAD_IN_USE,
             code::UPLOAD_COMPLETE,
             code::UPLOAD_OFFSET,
@@ -2448,6 +2461,7 @@ pub(crate) mod tests {
                 login: Login::new(&quick_env().tuning).unwrap(),
                 sign_ins: crate::sign_in::SignIns::new(quick_env().tuning.sign_in_life_ms),
                 sign_in_wait_ms: quick_env().tuning.sign_in_wait_ms,
+                device_codes: device_code::DeviceCodes::new(quick_env().tuning.sign_in_life_ms),
                 uploads: RwLock::new(uploads),
                 libraries,
                 backup,
@@ -3126,7 +3140,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 163 * 4 + 163 * 3);
+        assert_eq!(cases, 165 * 4 + 165 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3215,7 +3229,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (72, 2));
+        assert_eq!((changes, for_devices), (74, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3343,7 +3357,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 163);
+        assert_eq!(listed.len(), 165);
     }
 
     #[test]

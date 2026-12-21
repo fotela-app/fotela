@@ -1,15 +1,15 @@
 ---
 title: Listening beyond this computer, and device tokens
 status: current
-last_reviewed: 2026-12-14
-applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/throttle.rs, crates/fotela/src/listening.rs, crates/fotela/src/interim.rs, crates/fotela/src/guest.rs, crates/fotela/src/upload.rs, crates/fotela/src/console.rs, crates/fotela-core/src/config.rs]
+last_reviewed: 2026-12-21
+applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/throttle.rs, crates/fotela/src/listening.rs, crates/fotela/src/interim.rs, crates/fotela/src/guest.rs, crates/fotela/src/upload.rs, crates/fotela/src/console.rs, crates/fotela/src/devices.rs, crates/fotela/src/device_code.rs, crates/fotela-core/src/config.rs]
 ---
 
 # Listening beyond this computer, and device tokens
 
 ## 28. Listening beyond this computer, and device tokens
 
-OpenSpec change `listen-and-device-tokens` (2026-11-28), plan §3.17. `serve` can be reached by other devices, and programs that are not browsers, such as a phone app or the planned `fotela push`, have credentials of their own. Four things were decided by the user on 2026-11-28: three items (listening, tokens, how TLS is done) go into one change; **`serve` does no TLS itself** and leaves it to a reverse proxy; tokens are stored in the account document; a device exchanges a **password** for a token the first time (easier than showing a code on the page, since everyone at home already knows how to type a password). The change added no dependency.
+OpenSpec change `listen-and-device-tokens` (2026-11-28), plan §3.17. `serve` can be reached by other devices, and programs that are not browsers, such as a phone app or the planned `fotela push`, have credentials of their own. Four things were decided by the user on 2026-11-28: three items (listening, tokens, how TLS is done) go into one change; **`serve` does no TLS itself** and leaves it to a reverse proxy; tokens are stored in the account document; a device exchanges a **password** for a token the first time (easier than showing a code on the page, since everyone at home already knows how to type a password). Since 2026-12-21 a device can also exchange a one-time code for a token (28.11). The change added no dependency.
 
 ### 28.1 Listening and names
 
@@ -33,16 +33,18 @@ OpenSpec change `listen-and-device-tokens` (2026-11-28), plan §3.17. `serve` ca
       "account_id": "<ULID>",
       "name": "Anna's iPhone",
       "token": "blake3:<64 hexadecimal characters>",
-      "created": "2026-11-28T10:00:00Z"
+      "created": "2026-11-28T10:00:00Z",
+      "by": "code"
     }
   ]
 }
 ```
 
 - `devices` comes after `accounts`; when absent it reads as empty, and **when empty it is not written out**, so a document with no devices is byte for byte what it was before devices existed. Each entry, like an account, keeps the keys it does not know. `v` is still 1. **The entries of `devices` are a fixed format.**
+- `by` is there only for a device that did not log in with the password. `code` is the one value written (28.11). A value this build does not know is kept, and the device is held to the same rule as one with `code`: it needs the current password to set a new one.
 - A token is `fd1_` plus 64 lowercase hexadecimal characters (32 bytes from `getrandom`), and appears only once, in the one answer that issues it. What the document stores is `blake3:` plus the BLAKE3 hash of the whole token string; a 256-bit random number does not need a slow hash. The debug output of both `Device` and `NewDevice` hides the hash.
 - The rules (`fotela-core/src/accounts.rs`, all refusals inside `Ok`): a device name is 1 to 64 characters after leading and trailing whitespace is removed; an account has at most 50 devices, and the 51st is **refused**, and the oldest is not pushed out (an old phone used for backup being quietly logged out is worse than reporting an error); removing a device needs its id, and when it is not the command line that removes it, the device must also belong to this account.
-- **When a token stops working**: it is revoked; the account is disabled; a new password is set for the account (by the person, or reset by an administrator). The last two happen in `account_change` in **the same rewrite** as that change, and the in-memory copy is also replaced in the same `Writer::run` closure, so the token stops together with that write to disk. A password a device sets for its own account (the old one is not needed from a device) ends every session and every other device of the account, and not the device that set it. A token **does not expire**, and its permissions are those of its account (`asset.purge` is still allowed for nobody).
+- **When a token stops working**: it is revoked; the account is disabled; a new password is set for the account (by the person, or reset by an administrator). The last two happen in `account_change` in **the same rewrite** as that change, and the in-memory copy is also replaced in the same `Writer::run` closure, so the token stops together with that write to disk. A password a device sets for its own account (the old one is needed only from a device with a `by`) ends every session and every other device of the account, and not the device that set it. A token **does not expire**, and its permissions are those of its account (`asset.purge` is still allowed for nobody).
 - At issue, the password is verified on a blocking thread and the device is added on the writer thread, and a password change or a disabling may slip in between. So `device_add` carries "the hash that was used for the check just now", and refuses (`NotVerified`) if the account is gone, is disabled, or its hash is no longer that one; the answer is the same as for a wrong password. Sessions had the same race (27.4).
 - **An older version of the program** keeps `devices` as a key it does not know, as it is, and accepts no token; when it changes a password or disables an account it does not remove the devices, and when the new version is back those tokens work again. **Running an older version on a data directory that has devices is not supported.**
 
@@ -67,8 +69,10 @@ OpenSpec change `listen-and-device-tokens` (2026-11-28), plan §3.17. `serve` ca
 
 | Route | Needs | from | |
 |---|---|---|---|
-| `POST /api/v1/devices` | nothing | page or device | `{"login","password","name"}` → 201 `{"token","device_id","account"}`, no cookie is set. The throttle, the hashing permits and the single 401 are shared with `POST /api/v1/session` (the same count). 409 when there is no account (code `no_account`); 409 when there are 50 (`too_many_devices`); a refused login is 401 `wrong_login`; 400 for a wrong name, answered before the password is looked at and not counted as a password guess |
-| `GET /api/v1/devices` | session | page | Its own devices: id, name, creation time, and the last-used time when there is one (left out otherwise). No hash |
+| `POST /api/v1/devices` | nothing | page or device | `{"login","password","name"}`, or `{"code","name"}` (28.11) → 201 `{"token","device_id","account"}`, no cookie is set. The throttle, the hashing permits and the single 401 are shared with `POST /api/v1/session` (the same count). 409 when there is no account (code `no_account`); 409 when there are 50 (`too_many_devices`); a refused login is 401 `wrong_login`; 400 for a wrong name, answered before the password is looked at and not counted as a password guess |
+| `GET /api/v1/devices` | session | page | Its own devices: id, name, creation time, the last-used time when there is one and `by` when there is one (each left out otherwise). No hash |
+| `POST /api/v1/devices/code` | session | page | `{}` → 201 `{"code","origin","ends"}`; 409 `no_address` (28.11) |
+| `POST /api/v1/devices/code/cancel` | session | page | `{}` → 204, always (28.11) |
 | `DELETE /api/v1/devices/{device_id}` | session | page | 204. Someone else's device, one that does not exist, and something that is not an id all give the same 404. An app deleting itself with its own token is a logout |
 
 - A token also satisfies the "session" level. An administrator lists another account's devices with `GET /api/v1/accounts/{account_id}/devices` and stops one with `POST /api/v1/accounts/{account_id}/devices/{device_id}/remove` (`devices.rs`; on the person's page in Family & friends); resetting the password stops them all.
@@ -104,7 +108,7 @@ This route was taken once on 2026-11-30, with Tailscale serve as the reverse pro
 ### 28.8 What is not done, and what is not verified
 
 - **28.6 was taken once** (2026-11-30): the user's iPhone, Safari, a clone of the acceptance library; `fotela serve --listen 127.0.0.1:8471 --origin https://<tailnet name>:8444 --trust-proxy 127.0.0.1`, with Tailscale serve on the Mac in front (a certificate signed by a public authority, only inside the tailnet, HTTP/2). Measured on the Mac through the proxy: the page 200, the certificate valid, no session 401, reading the library with a token exchanged by `curl` 200, one range of a video 206, a video thumbnail 200; after the user revoked it in "Devices" on the phone, the same token gave 401. The four faults the user reported on the phone are in §32.5. **Not tried**: Caddy on the home LAN with a private certificate authority (the root certificate installed on the phone); the proxy on another machine; Android. In the tests, requests still all come in from loopback.
-- TLS in `serve` itself; token expiry; a token that can only upload or that covers only one library; showing a code on the page for the phone to scan; an administrator seeing someone else's devices.
+- TLS in `serve` itself; token expiry; a token that can only upload or that covers only one library.
 - "A login refused a place in the queue is not counted" is confirmed by reading the code: that 16-thread test proves there is a 503, but it sets the lock threshold to 1000, so it would not lock whether it counts or not.
 - A DELETE of a session or a device, with a token too, needs `Content-Type: application/json`, because those routes take JSON (28.3).
 - On Windows and Linux this code has run only in CI.
@@ -145,3 +149,15 @@ OpenSpec `family-and-friends` (briefs 36 and 37), 2026-12-14. People with a coll
 - **Changing it while `serve` runs.** `POST /api/admin/listen` takes `share_listen` (an address, or `null` to take the share address away) and `share_origins` beside the four keys; with neither key the share address is left alone. `share_origins` alone keeps the address and gives it names; `share_listen` alone keeps its names; names with `null` are 400 unless they are empty; names with no share address to give them to are 400. The same check (`check_share`) answers 400 for what it refuses, 409 when the share address came from a flag (the sentence names the flag), and the other refusals of 28.9 are the same. Both new addresses are bound before anything changes, so one that cannot be bound changes nothing. The share change is part of the one change: the two-minute keep-or-go-back covers both, the old share listener staying served while it waits, and it is kept by the same `POST /api/admin/listen/confirm`, from a page at the new listening address (the share address has no page of its own to keep it from). Kept, both settings are saved in one write; not kept, both go back and nothing is saved. The answer has `share_listen` (or `null`) and `share_origins`.
 - **What the console says.** `GET /api/admin/server` has `share_listen` and `share_origins` beside `listen`, each with where it came from like the others (`default` with `null` and `[]` when there is no share address; `saved`, or the name of the flag); while a change waits they are what they were before, and the change is in `pending`.
 - **Not verified.** The guest door has been exercised against the real binary on loopback only (`crates/fotela/tests/guest_door.rs`, `listen_setting.rs`); not through a real reverse proxy, a second name on a phone, or Windows.
+
+### 28.11 A one-time code that logs a phone in
+
+OpenSpec `add-a-phone`, 2026-12-21; the shapes are in [the app contract](../reference/app-contract.md), "Adding a phone with a code". A person signed in on the page asks for a code, and the phone that sends it to `POST /api/v1/devices` gets a token of that account. The page's panel and the scanners of the phone apps are not built yet: this is the server's half.
+
+- **The table** (`crates/fotela/src/device_code.rs`, `DeviceCodes`, held by `App::device_codes`) is in memory only, so `serve` writes nothing new and a restart forgets every code. It is keyed by the BLAKE3 hash of the code. An entry holds the account, the account's stored password hash when it asked, and when it ends (`sign_in_life_ms`, 5 minutes). An account has at most one entry, so accounts bound the table. Nothing in it can be printed (no `Debug`), because the entry has a password hash.
+- **One use.** `DeviceCodes::take` removes the entry under the lock, so of two phones that send one code at once, one gets a token. The device name is checked first, so a bad name does not use the code up. What is refused later does: a phone refused for the 50-device limit needs a new code.
+- **What voids a code.** The hash in the entry goes into `NewDevice::verified`, so `device_add` refuses (`NotVerified`) on the writer thread when the password was changed or the account cannot be used. An account that is disabled and enabled again keeps its password, so `admin::change` also cancels its code where it ends the account's sessions. Every one of these, and an unknown, used, cancelled or ended code, is the one 404 of `device_code::dead`.
+- **No password is asked for the code** (decided by the user on 2026-12-21: it would save nothing over logging in with it). The guard is on what a phone added this way may do: its entry has `"by": "code"`, and `POST /api/v1/account/password` from it needs `current`, as from a browser (400 `current_needed`). Without that, a minute at someone's open browser would be enough to add a phone and set a new password from it. The rule covers that route only. An administrator's session or token can set any account's password through `POST /api/v1/accounts/{account_id}`, its own included, without the current one, and a phone a code added to an administrator's account can too.
+- **The address in the code** (`device_code::address`) is the request's own `Origin`, when it is one the server answers to and is not loopback. Else it is the first https origin of the listening setting that is not loopback, else the first that is not. The setting is read at each request, so a change made from the page counts at once, also while it waits to be kept (28.9). The guard does not check the `Origin` of a request with a token, so an unknown one is ignored here. The share address (28.10) is another `Reach` and is never used.
+- **Throttle.** A code that does not work is a failure under a key of its own (`CODE_KEY`), per client address, in the table of the logins; a token given forgives them.
+- **Tests:** `crates/fotela/tests/add_a_phone.rs` against the real binary, the last of them looking for every code in the data directory, the output and the other answers; the table's and the address rule's own tests are in `device_code.rs`. **Not verified:** a real phone, a real proxy.

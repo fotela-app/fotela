@@ -1,8 +1,8 @@
 ---
 title: The app contract
 status: current
-last_reviewed: 2026-12-14
-applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/collect.rs, crates/fotela/src/invitations.rs, crates/fotela/src/sharing.rs, crates/fotela/src/family.rs, crates/fotela/src/admin.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/guest.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
+last_reviewed: 2026-12-21
+applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/collect.rs, crates/fotela/src/invitations.rs, crates/fotela/src/sharing.rs, crates/fotela/src/family.rs, crates/fotela/src/admin.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/device_code.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/guest.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 
 # The app contract
@@ -100,6 +100,7 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 | Status | Code | When |
 |---|---|---|
 | 400 | `bad_request` | A malformed body, an unknown key in a body, a wrong value; a Bearer token **and** the session cookie; two `Authorization: Bearer` headers |
+| | `current_needed` | A password change without `current`, from a browser or from a device that was not added with the password. Ask the person for the current password and send it |
 | | `hash_mismatch` | An upload's bytes do not match its `Fotela-Content-Hash` |
 | 401 | `log_in` | A read with no token where one is needed; a bad, revoked or unknown token, on **every** route, `GET /api/v1` included. Log in again |
 | | `wrong_login` | The device login refused the login name and password: wrong, unknown or disabled alike |
@@ -113,6 +114,7 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 | 409 | `conflict` | A conflict on a route outside the promise |
 | | `no_account` | The device login, when the server has no account yet |
 | | `too_many_devices` | The device login, when the account already has 50 devices |
+| | `no_address` | Asking for a code for a phone, when the server has no address a phone can reach |
 | | `login_taken` | A login name an account already has (making an account, joining with an invitation) |
 | | `upload_in_use` | Another request is receiving this upload right now; retry |
 | | `upload_offset` | A `PATCH` at another offset than the upload's; `Upload-Offset` says the right one |
@@ -131,17 +133,20 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 
 ## Logging in as a device
 
-A device trades a password for a token once, then sends the token on every request.
+A device trades a password, or a one-time code read from a signed-in browser, for a token once,
+then sends the token on every request.
 
 | Route | Needs | Body | Answer |
 |---|---|---|---|
-| `POST /api/v1/devices` | nothing | `{"login", "password", "name"}` | 201 `{"token", "device_id", "account": {"account_id", "login", "name", "role"}}` |
+| `POST /api/v1/devices` | nothing | `{"login", "password", "name"}` or `{"code", "name"}` | 201 `{"token", "device_id", "account": {"account_id", "login", "name", "role"}}` |
+| `POST /api/v1/devices/code` | session | `{}` | 201 `{"code", "origin", "ends"}`; 409 `no_address` |
+| `POST /api/v1/devices/code/cancel` | session | `{}` | 204, whether or not there was a code |
 | `GET /api/v1/session` | nothing | | `{"account"?, "no_login", "setup"}`: who the token belongs to; no `account` when nobody is logged in |
-| `GET /api/v1/devices` | session | | `{"devices": [{"device_id", "name", "created", "last_used"?}]}`, the account's own devices |
+| `GET /api/v1/devices` | session | | `{"devices": [{"device_id", "name", "created", "last_used"?, "by"?}]}`, the account's own devices |
 | `DELETE /api/v1/devices/{device_id}` | session | empty, **with** `Content-Type: application/json` | 204. A device deleting itself with its own token is how an app logs out |
 
-- `name` is 1 to 64 characters after trimming. A wrong name is 400 and does not count as a
-  password guess.
+- `name` is 1 to 64 characters after trimming. A wrong name is 400, does not count as a
+  password guess and does not use a code up. A body with keys of both kinds is 400.
 - One answer covers a wrong password, an unknown login and an account that is disabled, past
   its end or removed: 401. Logins are
   throttled per address and login (429), and at most 32 wait for a hashing permit (503).
@@ -154,13 +159,34 @@ A device trades a password for a token once, then sends the token on every reque
   request answers 401, and the app must log in again.
 - A token has the permissions of its account. "Session" in the tables below means a cookie or
   a token.
+- `by` says how a device was added when not with the password. `code` is a one-time code. More
+  words may be added. A device with any `by` needs `current` to set a new password
+  ([Accounts](#accounts)), and one without it does not. An app finds its own entry by the
+  `device_id` it was given.
 - The JSON body of the device login is part of its defence against other websites. A browser
   cannot send it cross-site without a preflight, and the server never agrees to one. Do not ask
   for it to accept a form body.
 - `POST /api/v1/session` (the cookie login) and `DELETE /api/v1/session` (its logout) are for
   the page only. They take changes only from the page's own origin, so an app cannot use them.
 
-How: [listening and devices](../architecture/listening-and-devices.md) §28.2 to §28.4,
+**Adding a phone with a code.** A person signed in on the page gets a code, and the phone that
+reads it is logged in as that account with nothing typed.
+
+- The code is `pc1_` and 64 lowercase hex characters. It is only in the answer that makes it.
+  `ends` is a time, 5 minutes away. An account has one live code: making another ends the first.
+- The link in the QR code is `fotela://phone#o=<origin>&c=<code>`. `origin` is the address the
+  phone uses for the server. It is the page's own, unless the page is open at a loopback address
+  (or an app asks). Then it is the first https address the server was told it is reached by, else
+  the first of any kind, never a loopback one and never the share address. With none, the answer
+  is 409 `no_address` and there is no code.
+- A code works once, and any use ends it, a login refused with `too_many_devices` included. A code
+  that is unknown, used, cancelled or ended is 404, `this code does not work`. So is one whose
+  account changed its password or was disabled since. No device is added.
+- Codes that do not work count against the address (429, `Retry-After`), apart from passwords.
+- A restart of the server forgets every code.
+- With no account, and under `--no-login` without a session, asking for a code is 400.
+
+How: [listening and devices](../architecture/listening-and-devices.md) §28.2 to §28.4 and §28.11,
 [accounts](../architecture/accounts.md).
 
 ## Signing in with a phone
@@ -429,7 +455,7 @@ An administrator manages the accounts; every account changes its own name and pa
 | `GET /api/v1/accounts/{account_id}/devices` | administrator | | `{"devices": [...]}`, that account's devices as `GET /api/v1/devices` answers one's own; 404 for an unknown account |
 | `POST /api/v1/accounts/{account_id}/devices/{device_id}/remove` | administrator | `{}` | 204, the device's token stops; 404 for a device that is not that account's |
 | `POST /api/v1/account/name` | session | `{"name"}` | 200 `{"account": account}`, the account that asked |
-| `POST /api/v1/account/password` | session | `{"current"?, "new"}` | 204. `current` may be left out only with a device token. With `current` from a browser, every other session and every device token of the account stop; from a device, every session and every other device token stop, and the device that asked keeps its token |
+| `POST /api/v1/account/password` | session | `{"current"?, "new"}` | 204. `current` may be left out only by a device that logged in with the password; without it a browser, or a device with a `by`, gets 400 `current_needed`. With `current` from a browser, every other session and every device token of the account stop; from a device, every session and every other device token stop, and the device that asked keeps its token |
 
 **An account** is `{"account_id", "login", "name", "role", "disabled", "removed", "ends"?,
 "created", "grants": [{"library", "level"}]}`. `role` is `administrator` or `member`, `level`
