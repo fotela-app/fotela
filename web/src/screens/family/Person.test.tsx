@@ -70,11 +70,13 @@ function open(id = "A2") {
     routeTree: root.addChildren([person, stub("/family"), stub("/settings/$section"), stub("/people/$slug/$personId")]),
     history: createMemoryHistory({ initialEntries: [`/family/${id}`] }),
   });
+  const client = createQueryClient();
   render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return client;
 }
 
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
@@ -140,6 +142,39 @@ describe("one person's page", () => {
     click("Cancel");
     expect(role.value).toBe("member");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the password typed to make an administrator nowhere, whether it was right, wrong or left while it was checked", async () => {
+    const secret = "my own long password";
+    for (const ending of ["right", "wrong", "left"]) {
+      const state = { accounts: [ME, ANNA(), OTHER_ADMIN] };
+      let answered = () => {};
+      const waiting = new Promise<void>((resolve) => (answered = resolve));
+      world(state, {
+        "POST /api/v1/accounts/A2": () =>
+          ending === "wrong" ? { status: 403, body: { error: "the password is wrong", code: "wrong_current" } } : { body: { account: state.accounts[1] } },
+      });
+      const fetched = window.fetch;
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") await waiting;
+        return fetched(url, init);
+      });
+      const client = open();
+      const kept = () => JSON.stringify(client.getMutationCache().getAll().map((mutation) => mutation.state));
+      await screen.findByLabelText("Role");
+      type("Role", "administrator");
+      fireEvent.change(await screen.findByLabelText("Your password"), { target: { value: secret } });
+      click("Make administrator");
+      // The cache does hold it while the request is under way: what is looked for below can be found.
+      await waitFor(() => expect(kept(), ending).toContain(secret));
+      if (ending === "left") click("Cancel");
+      answered();
+      if (ending === "wrong") await screen.findByText("That is not your password.");
+      else await waitFor(() => expect(screen.queryByRole("dialog"), ending).toBeNull());
+      await waitFor(() => expect(kept(), ending).not.toContain(secret));
+      cleanup();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("stops a grant, changes its level and shares another library", async () => {
