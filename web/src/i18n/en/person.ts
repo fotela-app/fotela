@@ -15,6 +15,8 @@ export const person = {
   signOut: "Sign out", signOutNamed: "Sign out {name}",
   account: "Account", name: "Name",
   role: "Role", roleHint: "An administrator runs the server: people, libraries, backup.",
+  makeAdminTitle: "Make {name} an administrator?", makeAdminLead: "They will see every library and can change everything here: people, libraries, backup.",
+  makeAdmin: "Make administrator",
   resetTitle: "Forgotten password", resetHint: "A link that works once, for a day. Send it to them yourself; fotela sends no email.", resetMake: "Make a reset link",
   ends: "Account ends", endsHint: "For a friend who is here for a while.", endsOn: "{date}",
   never: "Never", inAWeek: "In a week", inAMonth: "In a month", onADate: "On a date…", endDate: "Date the account ends",

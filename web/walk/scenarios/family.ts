@@ -1,6 +1,8 @@
 // Family & friends on the page: inviting, joining through the link, changing and removing a person, what a member sees.
+import { common as commonWords } from "../../src/i18n/en/common.ts";
 import { family as words } from "../../src/i18n/en/family.ts";
 import { invite as inviteWords } from "../../src/i18n/en/invite.ts";
+import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
 import { join as joinWords } from "../../src/i18n/en/join.ts";
 import { person as personWords } from "../../src/i18n/en/person.ts";
 import { LOGGED_OUT } from "../browser.ts";
@@ -128,9 +130,21 @@ export async function family(report: Report, ctx: Ctx): Promise<void> {
             await row.click();
             await admin.getByRole("heading", { name: "Cara" }).waitFor();
 
-            await admin.getByLabel(personWords.role, { exact: true }).selectOption({ label: personWords.administrator });
+            const role = admin.getByLabel(personWords.role, { exact: true });
+            await role.selectOption({ label: personWords.administrator });
+            const promoting = admin.getByRole("dialog", { name: say(personWords.makeAdminTitle, { name: "Cara" }) });
+            await promoting.getByRole("button", { name: commonWords.cancel, exact: true }).click();
+            if ((await role.inputValue()) !== "member") throw new Error("a cancelled dialog left the role on administrator");
+            await role.selectOption({ label: personWords.administrator });
+            await promoting.getByLabel(jobsWords.yourPassword, { exact: true }).fill("not the password");
+            await promoting.getByRole("button", { name: personWords.makeAdmin, exact: true }).click();
+            await promoting.getByText(jobsWords.yourPasswordWrong, { exact: true }).waitFor();
+            if ((await now()).role !== "member") throw new Error("a wrong password made Cara an administrator");
+            await promoting.getByLabel(jobsWords.yourPassword, { exact: true }).fill(PASSWORD);
+            await promoting.getByRole("button", { name: personWords.makeAdmin, exact: true }).click();
             await until("Cara to be an administrator", async () => ((await now()).role === "administrator" ? true : undefined));
-            await admin.getByLabel(personWords.role, { exact: true }).selectOption({ label: personWords.member });
+            await promoting.waitFor({ state: "detached" });
+            await role.selectOption({ label: personWords.member });
             await until("Cara to be a member again", async () => ((await now()).role === "member" ? true : undefined));
 
             await admin.getByLabel(personWords.ends, { exact: true }).selectOption({ label: personWords.inAWeek });
@@ -164,6 +178,50 @@ export async function family(report: Report, ctx: Ctx): Promise<void> {
               if ((await admin.locator(control).count()) !== 0) throw new Error(`the page of a removed person has a control (${control})`);
             }
 
+            admin.expectClean([...designed, { path: /^\/api\/v1\/accounts\/[^/]+$/, status: 403 }]);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "An administrator's invitation and a reset link, each shown once",
+        async () => {
+          const server = await serve(ctx, freshData(ctx));
+          try {
+            const designed = await byDesign(ctx);
+            const anna = await setUpAdministrator(server.url);
+            const cara = await addMember(anna, "cara", "Cara", [SLUG]);
+            const admin = await pageOf(browser, server.url, "the administrator");
+            await withSessionOf(admin, server.url, anna);
+
+            await admin.goto(`${server.url}/family`);
+            await admin.getByRole("button", { name: words.invite }).click();
+            const inviting = admin.getByRole("dialog", { name: inviteWords.title });
+            await inviting.getByLabel(inviteWords.name, { exact: true }).fill("Dora");
+            await inviting.getByLabel(inviteWords.role, { exact: true }).selectOption({ label: inviteWords.administrator });
+            await inviting.getByLabel(jobsWords.yourPassword, { exact: true }).fill(PASSWORD);
+            await inviting.getByRole("button", { name: inviteWords.make }).click();
+            const link = await inviting.getByLabel(inviteWords.linkLabel).inputValue();
+            if (!link.includes("/join#fi1_")) throw new Error(`the link is ${link}`);
+            await inviting.getByText(inviteWords.shownOnce, { exact: true }).waitFor();
+            await inviting.getByRole("button", { name: inviteWords.done }).click();
+
+            await admin.getByRole("button", { name: /Dora/ }).click();
+            const again = admin.getByRole("dialog", { name: say(inviteWords.panelTitle, { name: "Dora" }) });
+            await again.getByText(inviteWords.linkGone, { exact: true }).waitFor();
+            if ((await again.getByLabel(inviteWords.linkLabel).count()) !== 0) throw new Error("the link is shown again");
+            await again.getByRole("button", { name: inviteWords.takeBack }).click();
+            await again.getByRole("button", { name: inviteWords.takeBack }).click();
+            await again.waitFor({ state: "detached" });
+
+            await admin.goto(`${server.url}/family/${cara}`);
+            await admin.getByRole("button", { name: personWords.resetMake, exact: true }).click();
+            const resetting = admin.getByRole("dialog", { name: say(inviteWords.resetTitle, { name: "Cara" }) });
+            await resetting.getByLabel(jobsWords.yourPassword, { exact: true }).fill(PASSWORD);
+            await resetting.getByRole("button", { name: inviteWords.resetMake, exact: true }).click();
+            const reset = await resetting.getByLabel(inviteWords.linkLabel).inputValue();
+            if (!reset.includes("/reset#fr1_")) throw new Error(`the reset link is ${reset}`);
             admin.expectClean(designed);
           } finally {
             await server.stop();

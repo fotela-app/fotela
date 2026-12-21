@@ -958,7 +958,9 @@ export function useKeepListening() {
   });
 }
 
+/** `current`: the asking administrator's own password, needed to set a password and to make an administrator. */
 export type AccountChange = {
+  current?: string;
   name?: string;
   role?: string;
   disabled?: boolean;
@@ -1006,6 +1008,8 @@ export type InvitationRequest = {
   ends?: string;
   account_ends?: string;
   relation?: { kind: string; of: string };
+  /** The asking administrator's own password, needed to invite an administrator. */
+  current?: string;
 };
 
 /** The answer holds the token, shown once. */
@@ -1033,7 +1037,8 @@ export function useWithdrawInvitation() {
 export function useMakeResetLink() {
   return useMutation({
     gcTime: 0,
-    mutationFn: (accountId: string) => sendJson("POST", `/api/v1/accounts/${enc(accountId)}/reset`, {}, resetLink),
+    mutationFn: ({ accountId, ...own }: { accountId: string; current?: string }) =>
+      sendJson("POST", `/api/v1/accounts/${enc(accountId)}/reset`, own, resetLink),
   });
 }
 

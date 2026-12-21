@@ -63,6 +63,13 @@ function open(ui: React.ReactElement, client: QueryClient = createQueryClient())
 
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const make = () => fireEvent.click(screen.getByRole("button", { name: "Make the invitation" }));
+const OWN = "my own long password";
+const ownField = async () => (await screen.findByLabelText("Your password")) as HTMLInputElement;
+const wrongOwn = { status: 403, body: { error: "the password is wrong", code: "wrong_current" } };
+/** Everything the page keeps of its requests: what they were sent with, and what came back. */
+const kept = (client: QueryClient) =>
+  JSON.stringify([client.getQueryCache().getAll().map((query) => [query.queryKey, query.state]), client.getMutationCache().getAll().map((mutation) => mutation.state)]);
+const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
 
 describe("inviting someone", () => {
   it("makes an invitation and shows its link and a QR code of the same link", async () => {
@@ -123,9 +130,61 @@ describe("inviting someone", () => {
     fireEvent.click(await screen.findByLabelText("Name family"));
     type("Role", "administrator");
     expect(screen.getByText("Administrators see every library.")).toBeTruthy();
+    await ownField();
+    type("Your password", OWN);
     make();
     await screen.findByLabelText("The link");
-    expect(again[0]?.body).toEqual({ name: "Maya", role: "administrator", own_library: true });
+    expect(again[0]?.body).toEqual({ name: "Maya", role: "administrator", own_library: true, current: OWN });
+  });
+
+  it("asks for one's own password only for an administrator, and says that link is shown once", async () => {
+    const routes: Record<string, Answer> = { "POST /api/v1/invitations": wrongOwn };
+    const sent = world(routes);
+    const client = open(<InviteDialog onClose={() => {}} />);
+    await screen.findByLabelText("Name family");
+    type("Name", "Maya");
+    expect(screen.queryByLabelText("Your password")).toBeNull();
+    type("Role", "administrator");
+    const own = await ownField();
+    make();
+    expect(screen.getByText("Type your own password.")).toBeTruthy();
+    expect(sent).toHaveLength(0);
+
+    type("Your password", "not it at all");
+    make();
+    await screen.findByText("That is not your password.");
+    expect([own.value, own.getAttribute("aria-invalid"), document.activeElement === own]).toEqual(["", "true", true]);
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Maya");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await settle();
+    expect(kept(client)).not.toContain("not it at all");
+
+    cleanup();
+    world({ "POST /api/v1/invitations": { status: 201, body: { invitation: invitation({ role: "administrator" }), token: TOKEN } } });
+    const again = open(<InviteDialog onClose={() => {}} />);
+    type("Name", "Maya");
+    type("Role", "administrator");
+    await ownField();
+    type("Your password", OWN);
+    make();
+    await screen.findByLabelText("The link");
+    expect(screen.getByText("This link is shown only now: it cannot be shown again.")).toBeTruthy();
+    // The link is still on the screen; the password is already gone.
+    await settle();
+    expect(kept(again)).not.toContain(OWN);
+  });
+
+  it("shows a refusal that is not about the password in the server's words", async () => {
+    world({ "POST /api/v1/invitations": { status: 403, body: { error: "not allowed", code: "not_allowed" } } });
+    open(<InviteDialog onClose={() => {}} />);
+    type("Name", "Maya");
+    type("Role", "administrator");
+    const own = await ownField();
+    type("Your password", OWN);
+    make();
+    expect((await screen.findByRole("alert")).textContent).toBe("not allowed");
+    expect(screen.queryByText("That is not your password.")).toBeNull();
+    expect(own.value).toBe(OWN);
   });
 
   it("invites someone as the viewer's partner, making the viewer's member first", async () => {
@@ -222,6 +281,23 @@ describe("an invitation shown again", () => {
     expect(sent).toEqual([{ url: "/api/v1/invitations/I1/remove", method: "POST", body: {} }]);
   });
 
+  it("says an administrator's link was shown once, and takes the invitation back", async () => {
+    const sent = world({
+      "GET /api/v1/invitations/I1": { body: { invitation: invitation({ role: "administrator" }) } },
+      "POST /api/v1/invitations/I1/remove": { body: { invitation: invitation({ role: "administrator", state: "withdrawn" }) } },
+    });
+    const onClose = vi.fn();
+    open(<InvitationPanel linkId="I1" onClose={onClose} />);
+    await screen.findByText(/^The link of an invitation for an administrator is shown once/);
+    expect(screen.queryByText("This invitation no longer works.")).toBeNull();
+    expect(screen.queryByLabelText("The link")).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Take it back" }));
+    fireEvent.click(screen.getByRole("button", { name: "Take it back" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(sent).toEqual([{ url: "/api/v1/invitations/I1/remove", method: "POST", body: {} }]);
+  });
+
   it("says an invitation that is no longer live does not work", async () => {
     world({ "GET /api/v1/invitations/I1": { body: { invitation: invitation({ state: "used" }) } } });
     open(<InvitationPanel linkId="I1" onClose={() => {}} />);
@@ -231,13 +307,44 @@ describe("an invitation shown again", () => {
 });
 
 describe("a reset link", () => {
-  it("makes a reset link once and says it cannot be shown again", async () => {
-    const sent = world({ "POST /api/v1/accounts/A2/reset": { status: 201, body: { token: "fr1_abc", ends: "2026-12-15T10:00:00Z" } } });
-    open(<ResetLinkDialog accountId="A2" name="Maya" onClose={() => {}} />);
+  const makeLink = () => fireEvent.click(screen.getByRole("button", { name: "Make the link" }));
+  const made = { status: 201, body: { token: "fr1_abc", ends: "2026-12-15T10:00:00Z" } };
+
+  it("makes a reset link with one's own password, once, and says it cannot be shown again", async () => {
+    const sent = world({ "POST /api/v1/accounts/A2/reset": made });
+    const client = open(<ResetLinkDialog accountId="A2" name="Maya" onClose={() => {}} />);
+    await ownField();
+    makeLink();
+    expect(screen.getByText("Type your own password.")).toBeTruthy();
+    expect(sent).toHaveLength(0);
+    type("Your password", OWN);
+    makeLink();
     expect(((await screen.findByLabelText("The link")) as HTMLInputElement).value).toBe(`${window.location.origin}/reset#fr1_abc`);
     expect(screen.getByText("This link is shown only now: it cannot be shown again.")).toBeTruthy();
-    expect(sent).toHaveLength(1);
-    expect(sent[0]?.url).toBe("/api/v1/accounts/A2/reset");
+    expect(sent).toEqual([{ url: "/api/v1/accounts/A2/reset", method: "POST", body: { current: OWN } }]);
+    await settle();
+    expect(kept(client)).not.toContain(OWN);
+  });
+
+  it("says a wrong password at the field, and makes nothing", async () => {
+    world({ "POST /api/v1/accounts/A2/reset": wrongOwn });
+    open(<ResetLinkDialog accountId="A2" name="Maya" onClose={() => {}} />);
+    const own = await ownField();
+    type("Your password", "not it at all");
+    makeLink();
+    await screen.findByText("That is not your password.");
+    expect([own.value, document.activeElement === own]).toEqual(["", true]);
+    expect(screen.queryByLabelText("The link")).toBeNull();
+  });
+
+  it("asks for no password where there is none: under --no-login", async () => {
+    const sent = world({ "GET /api/v1/session": { body: { setup: false, no_login: true } }, "POST /api/v1/accounts/A2/reset": made });
+    open(<ResetLinkDialog accountId="A2" name="Maya" onClose={() => {}} />);
+    await settle();
+    expect(screen.queryByLabelText("Your password")).toBeNull();
+    makeLink();
+    await screen.findByLabelText("The link");
+    expect(sent).toEqual([{ url: "/api/v1/accounts/A2/reset", method: "POST", body: {} }]);
   });
 });
 

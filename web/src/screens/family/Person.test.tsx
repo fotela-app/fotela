@@ -91,8 +91,11 @@ describe("one person's page", () => {
     expect(screen.getByText("Mother · Member · joined 2 December 2026")).toBeTruthy();
 
     type("Role", "administrator");
+    fireEvent.change(await screen.findByLabelText("Your password"), { target: { value: "my own" } });
+    click("Make administrator");
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]).toEqual({ url: "/api/v1/accounts/A2", method: "POST", body: { role: "administrator" } });
+    expect(sent[0]).toEqual({ url: "/api/v1/accounts/A2", method: "POST", body: { role: "administrator", current: "my own" } });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     click("Save");
     expect(sent).toHaveLength(1);
@@ -116,6 +119,27 @@ describe("one person's page", () => {
     type("Account ends", "never");
     await waitFor(() => expect(sent).toHaveLength(5));
     expect(sent[4]?.body).toEqual({ ends: null });
+  });
+
+  it("asks before it makes an administrator, and leaves the role as it was when that is cancelled or refused", async () => {
+    const state = { accounts: [ME, ANNA(), OTHER_ADMIN] };
+    const sent = world(state, { "POST /api/v1/accounts/A2": { status: 403, body: { error: "the password is wrong", code: "wrong_current" } } });
+    open();
+    const role = (await screen.findByLabelText("Role")) as HTMLSelectElement;
+    type("Role", "administrator");
+    expect(await screen.findByRole("dialog", { name: "Make Anna Lin an administrator?" })).toBeTruthy();
+    click("Cancel");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect([role.value, sent.length]).toEqual(["member", 0]);
+
+    type("Role", "administrator");
+    fireEvent.change(await screen.findByLabelText("Your password"), { target: { value: "not mine" } });
+    click("Make administrator");
+    await screen.findByText("That is not your password.");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    click("Cancel");
+    expect(role.value).toBe("member");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("stops a grant, changes its level and shares another library", async () => {
@@ -264,7 +288,10 @@ describe("one person's page", () => {
     await screen.findByRole("button", { name: "Make a reset link" });
     click("Make a reset link");
     expect(await screen.findByText("A new password for Anna Lin")).toBeTruthy();
-    await waitFor(() => expect(sent).toEqual([{ url: "/api/v1/accounts/A2/reset", method: "POST", body: {} }]));
+    expect(sent).toHaveLength(0);
+    type("Your password", "my own");
+    click("Make the link");
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/v1/accounts/A2/reset", method: "POST", body: { current: "my own" } }]));
   });
 
   it("shows nothing to anyone but an administrator, and no turn off or remove on one's own page", async () => {
