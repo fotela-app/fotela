@@ -278,11 +278,16 @@ export const asset = object({
 });
 export type Asset = Infer<typeof asset>;
 
-export const device = object({ device_id: str, name: str, created: str, "last_used?": str });
+/** `by` says how a device was added when not with the password: "code" is a one-time code; more words may come. */
+export const device = object({ device_id: str, name: str, created: str, "last_used?": str, "by?": str });
 export type Device = Infer<typeof device>;
 
 export const devices = object({ devices: list(device) });
 export type Devices = Infer<typeof devices>;
+
+/** `POST /api/v1/devices/code` (201): the code is in this answer and nowhere else; `origin` is the address the phone uses. */
+export const deviceCode = object({ code: str, origin: str, ends: str });
+export type DeviceCode = Infer<typeof deviceCode>;
 
 export const managedAccount = object({
   account_id: str,

@@ -152,7 +152,7 @@ OpenSpec `family-and-friends` (briefs 36 and 37), 2026-12-14. People with a coll
 
 ### 28.11 A one-time code that logs a phone in
 
-OpenSpec `add-a-phone`, 2026-12-21; the shapes are in [the app contract](../reference/app-contract.md), "Adding a phone with a code". A person signed in on the page asks for a code, and the phone that sends it to `POST /api/v1/devices` gets a token of that account. The page's panel and the scanners of the phone apps are not built yet: this is the server's half.
+OpenSpec `add-a-phone`, 2026-12-21; the shapes are in [the app contract](../reference/app-contract.md), "Adding a phone with a code". A person signed in on the page asks for a code, and the phone that sends it to `POST /api/v1/devices` gets a token of that account. This is the server's half; the page's panel is in [the web page](web-page.md) §32.3. The scanners of the phone apps are not built yet.
 
 - **The table** (`crates/fotela/src/device_code.rs`, `DeviceCodes`, held by `App::device_codes`) is in memory only, so `serve` writes nothing new and a restart forgets every code. It is keyed by the BLAKE3 hash of the code. An entry holds the account, the account's stored password hash when it asked, and when it ends (`sign_in_life_ms`, 5 minutes). An account has at most one entry, so accounts bound the table. Nothing in it can be printed (no `Debug`), because the entry has a password hash.
 - **One use.** `DeviceCodes::take` removes the entry under the lock, so of two phones that send one code at once, one gets a token. The device name is checked first, so a bad name does not use the code up. What is refused later does: a phone refused for the 50-device limit needs a new code.
