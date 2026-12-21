@@ -2572,6 +2572,7 @@ pub(crate) mod tests {
                 name: format!("Phone {n}"),
                 token: fotela_core::accounts::device_token_hash(&token),
                 created: Timestamp::from_unix_seconds(0),
+                by: None,
                 extra: BTreeMap::new(),
             });
             self.app.auth.replace(doc);

@@ -392,6 +392,7 @@ fn using_a_reset_link_sets_the_password_and_drops_the_devices_and_works_only_onc
         name: "Phone".into(),
         token_hash: device_token_hash("fd1_x"),
         verified: old,
+        by: None,
     })
     .unwrap()
     .unwrap();

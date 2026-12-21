@@ -75,6 +75,7 @@ pub(crate) async fn issue(
         name,
         token_hash: device_token_hash(&token),
         verified: account.password.clone(),
+        by: None,
     };
     let writer = app.writer.clone();
     let shared = app.clone();

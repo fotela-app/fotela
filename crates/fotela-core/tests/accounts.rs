@@ -8,7 +8,7 @@ use fotela_core::accounts::{
     hash_password, new_device_token, usable, verify_password, views,
 };
 use fotela_core::{Error, Instance, VerifyOptions};
-use fotela_protocol::{AccountId, AccountsDoc, DeviceId, Grant, Group, GroupId, Level, Role, Timestamp};
+use fotela_protocol::{AccountId, AccountsDoc, DEVICE_BY_CODE, DeviceId, Grant, Group, GroupId, Level, Role, Timestamp};
 use std::fs;
 use std::path::PathBuf;
 
@@ -574,6 +574,7 @@ fn device_for(inst: &Instance, id: &AccountId, name: &str) -> NewDevice {
         name: name.into(),
         token_hash: device_token_hash(&new_device_token().unwrap()),
         verified: password_of(inst, id),
+        by: None,
     }
 }
 
@@ -626,6 +627,22 @@ fn a_device_is_added_to_its_account_and_listed_without_its_hash() {
         !text.contains("blake3") && !text.contains(&hash) && !text.contains(&token),
         "{text}"
     );
+}
+
+#[test]
+fn how_a_device_was_added_is_kept_when_the_document_is_written_again() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    inst.device_add(NewDevice {
+        by: Some(DEVICE_BY_CODE.into()),
+        ..device_for(&inst, &anna, "by a code")
+    })
+    .unwrap()
+    .unwrap();
+    add_device(&inst, &anna, "by the password");
+    let kept: Vec<Option<String>> = (inst.accounts().unwrap().devices.into_iter()).map(|d| d.by).collect();
+    assert_eq!(kept, [Some("code".to_owned()), None]);
 }
 
 #[test]
