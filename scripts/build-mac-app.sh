@@ -51,6 +51,10 @@ esac
 STAGE=$APP/target/stage
 BUNDLE=$APP/target/release/bundle
 
+# Paths in the programs (a panic's file name) say "~", not this computer's home folder and so its
+# user name: the programs ship.
+export RUSTFLAGS="--remap-path-prefix=$HOME=~${RUSTFLAGS:+ $RUSTFLAGS}"
+
 cargo tauri --version >/dev/null 2>&1 || cargo install tauri-cli --version 2.13.0 --locked
 (cd "$ROOT/web" && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
 (cd "$ROOT" && FOTELA_REQUIRE_WEB=1 cargo build --release --locked -p fotela -p fotela-raw -p fotela-faces -p fotela-search)
