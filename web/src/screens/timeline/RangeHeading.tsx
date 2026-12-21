@@ -10,7 +10,12 @@ const TABS = 80;
 const TEXT = "text-3xl font-bold";
 const LARGEST = 28;
 const LARGEST_ON_A_PHONE = 21;
-let measure: ((text: string) => number) | undefined;
+let measureText: ((text: string) => number) | undefined;
+/** The width of `text` in the heading's font at its largest; the measurer is made the first time. */
+function measure(text: string): number {
+  measureText ??= measurer(TEXT);
+  return measureText(text);
+}
 
 /**
  * The dates of the photos in view, large, under the toolbar of the dated timeline: "8–30 November 2026". The newest
@@ -67,7 +72,6 @@ export const RangeHeading = memo(function RangeHeading({ rows, margin, top }: { 
   const largest = wide ? LARGEST : LARGEST_ON_A_PHONE;
   let size = largest;
   if (text !== "" && room > 0) {
-    measure ??= measurer(TEXT);
     const needed = measure(text);
     // A little to spare: the page draws it with its letters a little closer than the measure does.
     if (needed > 0) size = Math.min(largest, Math.floor(((LARGEST * room * 0.98) / needed) * 10) / 10);
