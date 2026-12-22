@@ -531,3 +531,41 @@ export function ClockIcon({ size = 20 }: { size?: number }) {
     </Icon>
   );
 }
+
+/** A place on a map. */
+export function PinIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M12 21s6.5-6 6.5-11a6.5 6.5 0 0 0-13 0c0 5 6.5 11 6.5 11Z" />
+      <circle cx="12" cy="10" r="2.3" />
+    </Icon>
+  );
+}
+
+/** A description: lines of text. */
+export function TextIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <path d="M5 6.5h14M5 11.5h14M5 16.5h8" />
+    </Icon>
+  );
+}
+
+/** Copies: two sheets, one over the other. */
+export function CopyIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <rect x="8.5" y="8.5" width="11" height="11" rx="2" />
+      <path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2" />
+    </Icon>
+  );
+}
+
+/** Stopped: a square. */
+export function StopIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
+    </Icon>
+  );
+}

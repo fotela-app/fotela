@@ -155,6 +155,7 @@ describe("creating a library", () => {
     const { sent } = openAt(PATH, { ...state, "POST /api/admin/libraries": { status: 201, body: { ...made, external_root: "/mnt/photos" } } });
     fireEvent.click(await screen.findByRole("button", { name: "Create a library" }));
     const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("link", { name: "From another service" }).getAttribute("href")).toContain("/settings/from-another-service");
     fill(dialog, "Short name", "pets");
     fill(dialog, "Folder of an external library (optional)", "/mnt/photos");
     fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));

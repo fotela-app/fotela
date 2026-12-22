@@ -36,4 +36,7 @@ export const watched = {
   deleteTitle: "Delete files after import",
   deleteText: "From now on, a file in this folder is deleted once its copy in the library has been read back and matches. Files imported before stay.",
   pending: "Saved. The list shows the change once the watcher has read it.",
+  otherService: "An export from another photo service, such as a Google Takeout, belongs in",
+  otherServiceLink: "From another service",
+  otherServiceEnd: ": there its albums and details come along.",
 } as const;

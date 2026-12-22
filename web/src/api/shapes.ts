@@ -591,6 +591,67 @@ export type Ended = Infer<{ fields: typeof ended }>;
 const skipped = object({ path: str, reason: str });
 export type Skipped = Infer<typeof skipped>;
 
+/** A long list as the move from another service gives it: how many, and the first hundred at most. */
+const cut = <S extends Shape>(item: S) => object({ count: num, first: list(item) });
+const decided = object({ recorded: num, already_had: num, before: num, refused: num });
+
+/** What a move looked at (`applied` false) or brought in; `stopped` is why it did not get through. */
+export const migrateReport = object({
+  applied: bool,
+  stopped: orNull(str),
+  notes: cut(str),
+  files: object({
+    total: num,
+    new: num,
+    new_bytes: num,
+    already_there: num,
+    another_copy: num,
+    in_trash: num,
+    purged: num,
+    not_reached: num,
+    left_out: list(object({ reason: str, files: num })),
+    not_a_photo: cut(skipped),
+    unreadable: cut(skipped),
+  }),
+  decided: object({
+    captured: decided,
+    description: decided,
+    place: decided,
+    favorite: decided,
+    rating: decided,
+    tags: decided,
+    names: decided,
+    in_albums: decided,
+  }),
+  albums: object({ new: cut(str), stay_deleted: num }),
+  months: list(object({ month: str, tagged: num, offset_min: orNull(num), based_on: num, from_month: orNull(str) })),
+});
+export type MigrateReport = Infer<typeof migrateReport>;
+
+const asked = { run: num, source: str, folder: str, library: str, apply: bool, started: str } as const;
+
+/** `GET /api/admin/migrate`: the services there are, the move that runs and how the last one ended. */
+export const migrateState = object({
+  sources: list(object({ id: str, service: str })),
+  "running?": object({
+    ...asked,
+    stopping: bool,
+    bytes_read: num,
+    "progress?": object({ step: str, done: num, total: num }),
+  }),
+  // Exactly one of `refused`, `failed` and `report`.
+  "last?": object({
+    ...asked,
+    finished: str,
+    stop_asked: bool,
+    "free?": num,
+    "refused?": str,
+    "failed?": str,
+    "report?": migrateReport,
+  }),
+});
+export type MigrateState = Infer<typeof migrateState>;
+
 export const watchedFolder = object({
   dir: str,
   library: str,

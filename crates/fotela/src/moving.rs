@@ -48,6 +48,8 @@ struct Shared {
 }
 
 struct Running {
+    /// Counted since the server started: two short runs can end in the same second.
+    run: u64,
     what: What,
     apply: bool,
     started: Timestamp,
@@ -66,6 +68,7 @@ enum End {
 }
 
 struct Last {
+    run: u64,
     what: What,
     apply: bool,
     started: Timestamp,
@@ -81,6 +84,8 @@ struct Last {
 struct Now {
     running: Option<Running>,
     last: Option<Last>,
+    /// The number of the newest run.
+    runs: u64,
 }
 
 /// The run that goes on, and how the last one ended.
@@ -172,7 +177,9 @@ impl Moves {
             if now.running.is_some() {
                 return Err("photos are being moved in already; stop that first, or wait until it is through".into());
             }
+            now.runs += 1;
             now.running = Some(Running {
+                run: now.runs,
                 what: what.clone(),
                 apply,
                 started: time_now(),
@@ -224,6 +231,7 @@ impl Moves {
         let mut now = self.now();
         if let Some(running) = now.running.take() {
             now.last = Some(Last {
+                run: running.run,
                 what: running.what,
                 apply: running.apply,
                 started: running.started,
@@ -244,8 +252,9 @@ impl Moves {
 
     fn answer(&self) -> Value {
         let now = self.now();
-        let of = |what: &What, apply: bool, started: Timestamp| {
+        let of = |run: u64, what: &What, apply: bool, started: Timestamp| {
             json!({
+                "run": run,
                 "source": what.source,
                 "folder": what.folder,
                 "library": what.library,
@@ -258,7 +267,7 @@ impl Moves {
             .map(|e| json!({ "id": e.about.id, "service": e.about.service }));
         let mut out = json!({ "sources": sources.collect::<Vec<_>>() });
         if let Some(r) = &now.running {
-            let mut running = of(&r.what, r.apply, r.started);
+            let mut running = of(r.run, &r.what, r.apply, r.started);
             running["stopping"] = r.shared.stop.load(Ordering::Relaxed).into();
             running["bytes_read"] = r.shared.bytes.load(Ordering::Relaxed).into();
             if let Some(progress) = &r.progress {
@@ -267,7 +276,7 @@ impl Moves {
             out["running"] = running;
         }
         if let Some(l) = &now.last {
-            let mut last = of(&l.what, l.apply, l.started);
+            let mut last = of(l.run, &l.what, l.apply, l.started);
             last["finished"] = json!(l.finished);
             last["stop_asked"] = l.asked.into();
             match &l.end {
@@ -575,9 +584,10 @@ mod tests {
     fn a_source_that_panics_ends_its_run_and_neither_the_writer_nor_the_next_run() {
         let (_dir, writer) = library();
         let moves = Arc::new(Moves::default());
-        for _ in 0..2 {
+        for n in 1..3 {
             moves.start(writer.clone(), Box::new(Panics), what(), true, || None).unwrap();
             let last = until_ended(&moves);
+            assert_eq!(last["run"], n);
             assert!(last["failed"].as_str().unwrap().contains("unexpected"), "{last}");
         }
         assert!(!writer.stopped());
