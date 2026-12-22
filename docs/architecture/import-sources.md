@@ -99,7 +99,7 @@ The title and the date of the album file identify an album, so two folders that 
 
 **What the JSON gives.** A description, a place, a favourite, the names of people, and the time the photo was taken, as a moment in UTC. A time equal to the upload time is not used. A time within 24 hours of the upload time gets the tag `date near upload`. It gives no rating and no other tags.
 
-**Notes.** The report says in numbers: files outside Google Photos; folders that are no album because of a day or a year; albums with no title; folders with more than one album file; album descriptions and texts; archived photos; photos with no JSON file; JSON files that belong to no photo (a part of the export may be missing); and file names that cannot be read. The first comes from `look`. The others come as `Item::Note` after the last folder.
+**Notes.** The report says in numbers: files outside Google Photos; folders that are no album because of a day or a year; albums with no title; folders with more than one album file (Google can put two albums of one name into one folder; nothing tells their photos apart, so they become one album); album descriptions and texts; archived photos; photos with no JSON file; JSON files that belong to no photo (a part of the export may be missing); and file names that cannot be read. The first comes from `look`. The others come as `Item::Note` after the last folder.
 
 ## Adding a source
 
@@ -110,6 +110,7 @@ Write a module in `fotela-sources`, and add its line to `OFFERED`. Add its sampl
 - No command, route or page runs the importer.
 - The importer keeps no digests of what it has read, so a second run reads again the files that the library has.
 - A source cannot take options, give faces, or read over HTTP.
-- It has been tried on made-up photos only.
+- Apart from made-up photos, it has been tried on some folders of one real, older Takeout, on macOS, by calling the importer directly. It has not run inside `serve`, and a real import has not been stopped half way.
+- A check does not know which videos and pictures fotela does not support (`.mpg`, `.mts` and `.wmv` videos, for example): it counts them as new. The import then lists each one as not imported.
 - What the Takeout source expects of an export as Google makes it today (names of JSON files, album files, year folders, edited copies) comes from the code of other tools. It has not been checked on such an export. Favourites, the bin and Live Photos have not been checked on a real export either.
 - When one half of a Live Photo cannot be read, the other half is imported alone. Once the missing half can be read, a later run imports it as an asset of its own.
