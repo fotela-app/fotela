@@ -36,7 +36,7 @@ pub trait Source: Send {
     fn about(&self) -> About;
     /// Whether this is what it should be, and what of it cannot come along. Called once, first.
     fn look(&mut self) -> Result<Overview, Stop>;
-    /// The next photos, in the source's own order, a few hundred at a time; an empty list when nothing is left.
+    /// The next photos, in the source's own order, a few hundred or a folder at a time; an empty list when nothing is left.
     fn next(&mut self) -> Result<Vec<Item>, Stop>;
     /// The bytes of one file, from the start. May be called more than once for one file.
     fn open(&self, file: &FileRef) -> Result<Box<dyn std::io::Read + Send + '_>, Trouble>;

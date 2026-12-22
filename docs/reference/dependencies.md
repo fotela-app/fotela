@@ -28,7 +28,7 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | Time | `chrono` (only because `nom-exif`'s types use it) | media | MIT OR Apache-2.0 |
 | Time zones, with the tz database bundled (never the system's) | `jiff` | core | Unlicense OR MIT |
 | `config.toml`, see §28.9 (already in the lock file through `rawler`; direct since 2026-12-04, the user's decision) | `toml` | core | MIT OR Apache-2.0 |
-| Directory walking | `walkdir` | store, core; sources in its tests | Unlicense OR MIT |
+| Directory walking | `walkdir` | store, core, sources | Unlicense OR MIT |
 | Errors | `thiserror` | protocol, store, media, index, core | MIT OR Apache-2.0 |
 | Temporary folders for the decoder programs | `tempfile` | media | MIT OR Apache-2.0 |
 | Image decoding and scaling (`fast_image_resize` is not used), see §16 | `image` | media, `fotela-raw` | MIT OR Apache-2.0 |

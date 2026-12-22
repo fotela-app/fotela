@@ -32,6 +32,7 @@ mod lease;
 mod links;
 mod lock_modes;
 mod merge;
+mod moving_from_takeout;
 mod pair;
 mod reextract;
 mod rescan;

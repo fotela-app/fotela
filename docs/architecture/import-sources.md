@@ -7,7 +7,7 @@ applies_to: [crates/fotela-sources/src/, crates/fotela-core/src/bring/, crates/f
 
 # Importing from another photo service
 
-fotela has one importer for moving a library in from another photo service with what the service knows about it: albums, favourites, descriptions, dates, places, ratings, tags and names of people. **People cannot use it yet.** No command, route or page runs it, and no service is on the list of sources (`fotela_sources::OFFERED` is empty).
+fotela has one importer for moving a library in from another photo service with what the service knows about it: albums, favourites, descriptions, dates, places, ratings, tags and names of people. **People cannot use it yet.** No command, route or page runs it. The list of sources (`fotela_sources::OFFERED`) holds one, [Google Takeout](#google-takeout), but nothing in the program reads the list.
 
 It is not for a folder of photos:
 
@@ -26,7 +26,7 @@ A source reads one export and implements the trait `Source` (`fotela-sources/src
 
 - `about` gives its id and the service's name. The id never changes, because what the source recorded is found again by it.
 - `look` comes first. It says whether the folder is what it should be, and what cannot come along.
-- `next` gives the photos, a few hundred at a time. It can also give more about the photo with a given key (`Item::More`), and a sentence for the person about what it found while listing (`Item::Note`), which goes into the report after the notes of `look`.
+- `next` gives the photos, a few hundred or a folder at a time. It can also give more about the photo with a given key (`Item::More`), and a sentence for the person about what it found while listing (`Item::Note`), which goes into the report after the notes of `look`.
 - `open` gives the bytes of one file.
 
 A source describes and hands over bytes. It is given nothing to write to the library with. `fotela-sources` depends on `fotela-protocol` and on no other crate of fotela, so code in it has no way to call the store, the index or the journal. A test (`crates/fotela-sources/tests/rules.rs`) looks through its text for calls that write a file or open a connection; that finds a mistake, not somebody who hides one, so a new source is still read in review.
@@ -74,14 +74,42 @@ A check does not read a file that the library has no name and size for, unless t
 - A copy that the library has under another name, a purged photo, and a file that is no photo or cannot be read, count as new.
 - A date or a place counts as recorded even when the new file turns out to have its own.
 
+## Google Takeout
+
+The source with the id `takeout` (`fotela-sources/src/takeout/source.rs`) reads a Takeout export of Google Photos that is already unpacked. It gives one folder of the export at a time. It gives everything about a photo at once, so it never uses `Item::More`.
+
+**What counts as one.** A folder is Google's when a JSON file in it describes a photo (it has `photoTakenTime`). The person can choose that folder or any folder above it. An album file alone is no proof, because other programs write similar JSON. A folder with no such file is refused with a sentence. When the chosen folder itself holds `.zip`, `.tgz` or `.tar.gz` files, the sentence says to unpack them first. Files outside Google Photos, hidden files and symbolic links are not looked at.
+
+**Parts side by side.** An export in several parts can be unpacked into several folders under the chosen one. Folders at the same path below the folder that holds Google Photos' folders are one folder of the export. A part that holds photos only is found by that folder's name and depth. So a photo can have its JSON, and a folder its album file, in another part. A picture and its video, and an edited copy and its original, are matched within one part only.
+
+**Albums.** A folder is an album when it has an album file: a JSON file that names an album and describes no photo. `metadata.json` is preferred. These are no albums:
+
+- A folder with the name of a year, such as `Photos from 2019`, in the languages the code lists (`YEAR_PREFIXES` in `takeout/album.rs`).
+- An album whose title is a date or a year folder's name, or whose description is Google's sentence for automatic uploads.
+- An album with no title.
+- A folder with no album file.
+
+The title and the date of the album file identify an album, so two folders that agree in both are one album. Descriptions, texts and comments of albums are not imported.
+
+**Edited copies.** A file whose name ends in `-edited`, or the same word in one of the languages of `EDITED`, is left out when its original is in the same folder. The original may have another format. Without its original the copy is imported. The JSON [pairing](takeout-and-time-zones.md#202-how-files-are-matched-to-assets-and-json-to-files) knows only the English `-edited`, so a lone copy in another language can arrive without its original's JSON.
+
+**Live Photos.** A HEIC, HEIF, JPEG, PNG or WebP picture and an MP4, MOV, M4V, MP or `MP~<number>` video with the same name before the extension go together. A video that is `<name>.MP` goes with `<name>.MP.jpg`. There must be exactly one picture and one video, and a video with a JSON file of its own that differs from the picture's stays alone. The importer then decides, as for any import, whether the two are one asset: a long video stays an asset of its own.
+
+**The bin and the archive.** A photo whose JSON says `trashed` is left out, and its Live Photo video with it. fotela has no archive, so an archived photo is imported like the others.
+
+**What the JSON gives.** A description, a place, a favourite, the names of people, and the time the photo was taken, as a moment in UTC. A time equal to the upload time is not used. A time within 24 hours of the upload time gets the tag `date near upload`. It gives no rating and no other tags.
+
+**Notes.** The report says in numbers: files outside Google Photos; folders that are no album because of a day or a year; albums with no title; folders with more than one album file; album descriptions and texts; archived photos; photos with no JSON file; JSON files that belong to no photo (a part of the export may be missing); and file names that cannot be read. The first comes from `look`. The others come as `Item::Note` after the last folder.
+
 ## Adding a source
 
 Write a module in `fotela-sources`, and add its line to `OFFERED`. Add its sample to `crates/fotela-core/tests/source_kit.rs`: that test runs every source of the list through the real importer, and fails for one without a sample. `example.rs` reads a service that does not exist and shows how a source is written; it is not offered.
 
 ## Not done, not verified
 
-- No source is offered. No command, route or page runs the importer.
+- No command, route or page runs the importer.
 - The importer keeps no digests of what it has read, so a second run reads again the files that the library has.
 - A source cannot take options, give faces, or read over HTTP.
 - It has been tried on made-up photos only.
+- What the Takeout source expects of an export as Google makes it today (names of JSON files, album files, year folders, edited copies) comes from the code of other tools. It has not been checked on such an export. Favourites, the bin and Live Photos have not been checked on a real export either.
 - When one half of a Live Photo cannot be read, the other half is imported alone. Once the missing half can be read, a later run imports it as an asset of its own.
