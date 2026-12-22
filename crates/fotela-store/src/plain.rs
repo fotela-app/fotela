@@ -589,39 +589,44 @@ impl PlainStore {
     }
 }
 
+/// Copies `src` into a new file of this staging folder, hashing as it goes. Nothing is left when
+/// reading or writing fails.
+pub(crate) fn stage_in(dir: &Path, src: &mut dyn Read) -> Result<Staged> {
+    fs::create_dir_all(dir).map_err(io_err(dir))?;
+    let path = dir.join(unique_name("s-"));
+    let mut file = File::create_new(&path).map_err(io_err(&path))?;
+    let mut hasher = blake3::Hasher::new();
+    let mut len = 0u64;
+    let mut buf = vec![0u8; 1 << 16];
+    let copied = (|| -> std::io::Result<()> {
+        loop {
+            let n = match src.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(n) => n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            hasher.update(&buf[..n]);
+            file.write_all(&buf[..n])?;
+            len += n as u64;
+        }
+    })();
+    if let Err(e) = copied {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(io_err(&path)(e));
+    }
+    Ok(Staged {
+        path,
+        hash: ContentHash::from_bytes(hasher.finalize().as_bytes()),
+        len,
+    })
+}
+
 impl BlobStore for PlainStore {
     fn stage(&self, lib: &LibraryId, src: &mut dyn Read) -> Result<Staged> {
         self.fence.check()?;
-        let dir = self.originals(lib)?.join(STAGING);
-        fs::create_dir_all(&dir).map_err(io_err(&dir))?;
-        let path = dir.join(unique_name("s-"));
-        let mut file = File::create_new(&path).map_err(io_err(&path))?;
-        let mut hasher = blake3::Hasher::new();
-        let mut len = 0u64;
-        let mut buf = vec![0u8; 1 << 16];
-        let copied = (|| -> std::io::Result<()> {
-            loop {
-                let n = match src.read(&mut buf) {
-                    Ok(0) => return Ok(()),
-                    Ok(n) => n,
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(e),
-                };
-                hasher.update(&buf[..n]);
-                file.write_all(&buf[..n])?;
-                len += n as u64;
-            }
-        })();
-        if let Err(e) = copied {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(io_err(&path)(e));
-        }
-        Ok(Staged {
-            path,
-            hash: ContentHash::from_bytes(hasher.finalize().as_bytes()),
-            len,
-        })
+        stage_in(&self.originals(lib)?.join(STAGING), src)
     }
 
     fn open_staged(&self, staged: &Staged) -> Result<Box<dyn BlobRead>> {

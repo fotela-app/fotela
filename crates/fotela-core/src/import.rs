@@ -88,6 +88,15 @@ pub const PURGED: &str = "this content was purged; delete the file by hand if it
 /// Why an upload fails whose bytes do not match the hash its client stated.
 pub(crate) const HASH_MISMATCH: &str = "the bytes do not match the stated content hash";
 
+/// A file whose bytes are in the library's staging folder already, for
+/// [`Instance::import_staged`].
+#[derive(Debug)]
+pub struct StagedFile {
+    /// The name it had where it comes from.
+    pub name: String,
+    pub staged: Staged,
+}
+
 /// Where a file to import comes from.
 pub(crate) enum ImportSource {
     /// A file outside the data directory: copied into staging.
@@ -101,6 +110,9 @@ pub(crate) enum ImportSource {
         state: Box<UploadState>,
         area: UploadArea,
     },
+    /// Staged by an importer beside the writer: used where it is. Taken out
+    /// by the one worker that prepares it.
+    Staged { name: String, staged: Mutex<Option<Staged>> },
 }
 
 impl ImportSource {
@@ -109,6 +121,7 @@ impl ImportSource {
         match self {
             ImportSource::Path(path) => path.clone(),
             ImportSource::Upload { state, .. } => PathBuf::from(&state.name),
+            ImportSource::Staged { name, .. } => PathBuf::from(name),
         }
     }
 
@@ -116,6 +129,7 @@ impl ImportSource {
         match self {
             ImportSource::Path(path) => file_name(path),
             ImportSource::Upload { state, .. } => Some(state.name.clone()),
+            ImportSource::Staged { name, .. } => Some(name.clone()),
         }
     }
 }
@@ -249,19 +263,7 @@ impl Instance {
         units: Vec<Vec<PathBuf>>,
         restore_as: Option<&'static str>,
     ) -> Result<Vec<UnitFile>> {
-        self.writable()?;
-        let lib = self
-            .libraries()
-            .iter()
-            .find(|l| &l.library_id == lib)
-            .ok_or_else(|| Error::Rejected(format!("no library with the id {lib}")))?
-            .clone();
-        if !self.blobs().capabilities(&lib.library_id).writable {
-            return Err(Error::Rejected(format!(
-                "library {} is an external library: its files stay where they are",
-                lib.slug
-            )));
-        }
+        let lib = self.library_to_import_into(lib)?;
         let units: Vec<Vec<(ImportSource, u64)>> = units
             .into_iter()
             .filter(|unit| !unit.is_empty())
@@ -277,6 +279,51 @@ impl Instance {
         let mut files = Vec::new();
         if !units.is_empty() {
             self.import_all(&lib, units, &mut ImportReport::default(), Some(&mut files), "dir", restore_as)?;
+        }
+        Ok(files)
+    }
+
+    /// The library with this id, unless nothing can be imported into it.
+    fn library_to_import_into(&self, lib: &LibraryId) -> Result<LibraryDoc> {
+        self.writable()?;
+        let lib = self
+            .libraries()
+            .iter()
+            .find(|l| &l.library_id == lib)
+            .ok_or_else(|| Error::Rejected(format!("no library with the id {lib}")))?
+            .clone();
+        if !self.blobs().capabilities(&lib.library_id).writable {
+            return Err(Error::Rejected(format!(
+                "library {} is an external library: its files stay where they are",
+                lib.slug
+            )));
+        }
+        Ok(lib)
+    }
+
+    /// Import files an importer staged beside the writer (`UploadArea::stage`),
+    /// through the same batches and with the same answers as
+    /// [`Instance::import_units`]: purged content is skipped, and what is in
+    /// the trash stays there. The `path` of an answer is the file's name. A
+    /// file that is not imported is gone from staging afterwards.
+    pub fn import_staged(&self, lib: &LibraryId, units: Vec<Vec<StagedFile>>) -> Result<Vec<UnitFile>> {
+        let lib = self.library_to_import_into(lib)?;
+        let units: Vec<Vec<(ImportSource, u64)>> = units
+            .into_iter()
+            .filter(|unit| !unit.is_empty())
+            .map(|unit| {
+                unit.into_iter()
+                    .map(|StagedFile { name, staged }| {
+                        let len = staged.len();
+                        let staged = Mutex::new(Some(staged));
+                        (ImportSource::Staged { name, staged }, len)
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut files = Vec::new();
+        if !units.is_empty() {
+            self.import_all(&lib, units, &mut ImportReport::default(), Some(&mut files), "dir", None)?;
         }
         Ok(files)
     }
@@ -665,6 +712,11 @@ fn prepare_with(store: &Stores, lib: &LibraryDoc, source: &ImportSource) -> Prep
                 }
                 staged
             }
+            ImportSource::Staged { staged, .. } => staged
+                .lock()
+                .expect("no worker panics holding it")
+                .take()
+                .expect("a source is prepared once"),
         };
         if staged.is_empty() {
             return Outcome::Skipped("empty file".into());
