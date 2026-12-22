@@ -184,7 +184,7 @@ impl Source for Shoebox {
 
         // What fotela has no place for is said before anything is imported.
         let comments = index.get("comments").and_then(Value::as_u64).unwrap_or(0);
-        let notes = (comments > 0).then(|| format!("{comments} comments have no place in fotela"));
+        let notes = (comments > 0).then(|| format!("comments that have no place in fotela: {comments}"));
         Ok(Overview {
             notes: notes.into_iter().collect(),
         })
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(source.about(), ABOUT);
         assert_eq!(
             source.look().unwrap().notes,
-            vec!["3 comments have no place in fotela".to_owned()]
+            vec!["comments that have no place in fotela: 3".to_owned()]
         );
         let file = |id: &str, name: &str| FileRef {
             id: id.into(),

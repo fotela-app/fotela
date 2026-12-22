@@ -105,7 +105,7 @@ fn a_library_comes_with_what_the_service_knew() {
     let report = run(&sb, &inst);
 
     assert_eq!(report.stopped, None);
-    assert_eq!(report.notes, ["2 comments have no place in fotela"]);
+    assert_eq!(report.notes, ["comments that have no place in fotela: 2"]);
     let f = &report.files;
     assert_eq!((f.total, f.new, f.another_copy), (6, 5, 1), "{f:?}");
     assert_eq!(counted(f), f.total);
