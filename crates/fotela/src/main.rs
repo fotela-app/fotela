@@ -115,8 +115,7 @@ enum Command {
     /// --apply is given. A folder of plain photos is not an export: it belongs
     /// to `fotela watch` or an external library.
     Migrate {
-        /// The service the export is from: takeout (Google Photos).
-        #[arg(long, value_name = "SERVICE")]
+        #[arg(long, value_name = "SERVICE", help = migrate_cli::from_help())]
         from: String,
         /// The folder of the export, unpacked.
         folder: PathBuf,

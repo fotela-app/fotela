@@ -94,7 +94,9 @@ fn an_administrator_looks_through_an_export_and_then_imports_it_without_the_pass
     let export = takeout(&cli);
     let (server, admin) = start(&cli);
     let first = status(&server, &admin);
-    assert_eq!(first, json!({ "sources": [{ "id": "takeout", "service": "Google Photos" }] }));
+    let google = json!({ "id": "takeout", "service": "Google Photos" });
+    assert!(first["sources"].as_array().unwrap().contains(&google), "{first}");
+    assert_eq!(first.as_object().unwrap().len(), 1, "nothing runs and nothing ran: {first}");
 
     // The import too needs the password while nothing was looked through.
     for apply in [false, true] {

@@ -14,14 +14,25 @@ use std::time::{Duration, Instant};
 /// How often a step that goes on says how far it came.
 const SAY_EVERY: Duration = Duration::from_secs(10);
 
+/// The services there are, by the word `--from` takes: "takeout (Google Photos)".
+fn offered() -> String {
+    let each: Vec<String> = OFFERED
+        .iter()
+        .map(|e| format!("{} ({})", e.about.id, e.about.service))
+        .collect();
+    each.join(", ")
+}
+
+/// The help of `--from`.
+pub fn from_help() -> String {
+    format!("The service the export is from: {}", offered())
+}
+
 pub fn run(from: &str, folder: PathBuf, library: &str, apply: bool, json: bool, data: Option<PathBuf>) -> Result<bool, Failure> {
-    let entry = OFFERED.iter().find(|e| e.about.id == from).ok_or_else(|| {
-        let offered: Vec<String> = OFFERED
-            .iter()
-            .map(|e| format!("{} ({})", e.about.id, e.about.service))
-            .collect();
-        Failure::Usage(format!("--from takes one of: {}; not {from:?}", offered.join(", ")))
-    })?;
+    let entry = OFFERED
+        .iter()
+        .find(|e| e.about.id == from)
+        .ok_or_else(|| Failure::Usage(format!("--from takes one of: {}; not {from:?}", offered())))?;
     let data = data.ok_or_else(|| Failure::Usage("no data directory: pass --data <DIR> or set FOTELA_DATA".into()))?;
     let inst = Instance::open(&data, env()?)?;
     if !json {

@@ -1,4 +1,5 @@
-//! Two rules about the crate itself: what it may depend on, and what a source may do.
+//! Rules about the crate itself: what it may depend on, what a source may do, and that the guide
+//! for writing one shows code that is there.
 
 use std::path::Path;
 
@@ -54,4 +55,21 @@ fn no_source_writes_a_file_or_opens_a_connection_of_its_own() {
         seen += 1;
     }
     assert!(seen >= 2, "only {seen} source files seen");
+}
+
+#[test]
+fn the_code_the_guide_shows_is_in_the_crate() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |path: &str| std::fs::read_to_string(here.join(path)).unwrap();
+    // Without the indentation, which a guide may leave out.
+    let plain = |text: &str| text.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+    let code = plain(&(read("src/example.rs") + "\n" + &read("src/lib.rs")));
+    let guide = plain(&read("../../docs/guides/writing-an-import-source.md"));
+    let mut seen = 0;
+    for shown in guide.split("```rust\n").skip(1) {
+        let shown = shown.split("```").next().unwrap_or_default();
+        assert!(code.contains(shown), "the guide shows code that is not there:\n{shown}");
+        seen += 1;
+    }
+    assert!(seen >= 4, "only {seen} pieces of code seen in the guide");
 }
