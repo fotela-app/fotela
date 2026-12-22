@@ -55,7 +55,7 @@ const report = (more: Report = {}, files: Report = {}, decided: Report = {}) => 
 
 const asked = { run: 1, source: "takeout", folder: FOLDER, library: "family", apply: false, started: "2026-12-22T10:00:00Z" };
 const ran = (more: Report) => ({ ...asked, finished: "2026-12-22T10:05:00Z", stop_asked: false, ...more });
-const running = (more: Report = {}) => ({ ...asked, stopping: false, bytes_read: 0, ...more });
+const running = (more: Report = {}) => ({ ...asked, stopping: false, bytes_read: 0, progress: { step: "listing", done: 0, total: 0 }, ...more });
 const state = (more: Report = {}) => {
   const body = { sources, ...more };
   // A made-up answer of another shape than the server's would test nothing.

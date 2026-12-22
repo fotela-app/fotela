@@ -241,3 +241,25 @@ fn a_backup_runs_while_photos_are_moved_in_and_both_finish() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+#[test]
+fn nothing_is_moved_in_without_an_account_whose_password_can_be_asked() {
+    // With --no-login, and before the first account is made, whoever reaches the server administers
+    // it: the password is what keeps them from having it read any folder.
+    for args in [&[][..], &["--no-login"]] {
+        let cli = Cli::new();
+        let export = takeout(&cli);
+        let tuned = [("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))];
+        let server = Server::start_plain_args(&cli, args, &tuned).0;
+        for apply in [false, true] {
+            assert_eq!(ask(&server, "", &export, apply, None).status, 400, "{args:?}");
+            let reply = ask(&server, "", &export, apply, Some(PASSWORD));
+            let refused = (403, "log in to move photos in".to_owned());
+            assert_eq!((reply.status, error_of(&reply)), refused, "{args:?}");
+        }
+        let now = server.request(MOVE, &[]).json();
+        assert!(now["sources"].is_array(), "{args:?}: {now}");
+        assert!(now.get("running").is_none() && now.get("last").is_none(), "{args:?}: {now}");
+        assert!(cli.assets().is_empty(), "{args:?}");
+    }
+}

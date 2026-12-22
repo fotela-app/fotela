@@ -637,7 +637,7 @@ export const migrateState = object({
     ...asked,
     stopping: bool,
     bytes_read: num,
-    "progress?": object({ step: str, done: num, total: num }),
+    progress: object({ step: str, done: num, total: num }),
   }),
   // Exactly one of `refused`, `failed` and `report`.
   "last?": object({

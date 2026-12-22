@@ -21,7 +21,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::bring::{BringReport, Progress, STOPPED, bring};
+use fotela_core::bring::{BringReport, Progress, STOPPED, Step, bring};
 use fotela_core::{Error, Writer};
 use fotela_protocol::Timestamp;
 use fotela_sources::{About, Entry, FileRef, Item, OFFERED, Overview, Source, Stop, Trouble};
@@ -53,7 +53,7 @@ struct Running {
     what: What,
     apply: bool,
     started: Timestamp,
-    progress: Option<Progress>,
+    progress: Progress,
     shared: Arc<Shared>,
 }
 
@@ -183,7 +183,12 @@ impl Moves {
                 what: what.clone(),
                 apply,
                 started: time_now(),
-                progress: None,
+                // Before the importer first says anything it is asking the source.
+                progress: Progress {
+                    step: Step::Listing,
+                    done: 0,
+                    total: 0,
+                },
                 shared: shared.clone(),
             });
         }
@@ -196,7 +201,7 @@ impl Moves {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 bring(&writer, &mut source, &what.library, apply, &mut |progress| {
                     if let Some(running) = moves.now().running.as_mut() {
-                        running.progress = Some(progress);
+                        running.progress = progress;
                     }
                     !shared.stop.load(Ordering::Relaxed)
                 })
@@ -270,9 +275,7 @@ impl Moves {
             let mut running = of(r.run, &r.what, r.apply, r.started);
             running["stopping"] = r.shared.stop.load(Ordering::Relaxed).into();
             running["bytes_read"] = r.shared.bytes.load(Ordering::Relaxed).into();
-            if let Some(progress) = &r.progress {
-                running["progress"] = json!(progress);
-            }
+            running["progress"] = json!(r.progress);
             out["running"] = running;
         }
         if let Some(l) = &now.last {

@@ -218,9 +218,8 @@ function Underway({
   refusal: ReactNode;
 }) {
   const progress = running.progress;
-  const counted = progress !== undefined && progress.step !== "listing" && progress.total > 0;
+  const counted = progress.step !== "listing" && progress.total > 0;
   const line = (() => {
-    if (progress === undefined) return "";
     if (progress.step === "listing") return t("moving.found", { count: progress.done });
     if (!counted) return "";
     const of = { done: formatNumber(progress.done), total: formatNumber(progress.total) };
@@ -249,7 +248,7 @@ function Underway({
           <p className="flex flex-wrap justify-between gap-x-3 text-sm text-muted">
             {running.apply ? (
               <>
-                <span data-format>{progress?.step === "files" ? t("moving.read", { size: formatBytes(running.bytes_read) }) : ""}</span>
+                <span data-format>{progress.step === "files" ? t("moving.read", { size: formatBytes(running.bytes_read) }) : ""}</span>
                 <span>{t("moving.detailsLast")}</span>
               </>
             ) : (
