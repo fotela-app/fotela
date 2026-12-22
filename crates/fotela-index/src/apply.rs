@@ -1,7 +1,7 @@
 //! The single place where a journal record changes the index.
 
 use crate::feed::{ChangeKind, stamp};
-use crate::{IndexError, Result, Verdict, resolve_alias, resolve_asset, source};
+use crate::{IndexError, Result, Verdict, brought, resolve_alias, resolve_asset, source};
 use fotela_protocol::journal::{FaceRef, field, valid_id};
 use fotela_protocol::{AccountId, GroupId, LibraryId, LocalDateTime, Op, Record};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -53,7 +53,7 @@ pub fn parse_field_value(name: &str, value: &Value) -> Option<Value> {
     }
 }
 
-fn fold_tag(tag: &str) -> Option<(String, String)> {
+pub(crate) fn fold_tag(tag: &str) -> Option<(String, String)> {
     let name = tag.trim();
     if name.is_empty() || name.len() > 256 {
         None
@@ -64,7 +64,7 @@ fn fold_tag(tag: &str) -> Option<(String, String)> {
 
 /// The id of an existing asset of this library that `id` denotes, following
 /// merge aliases.
-fn existing_asset(conn: &Connection, lib: &LibraryId, id: &str) -> Result<Option<String>> {
+pub(crate) fn existing_asset(conn: &Connection, lib: &LibraryId, id: &str) -> Result<Option<String>> {
     let id = resolve_alias(conn, lib, id)?;
     let found = conn
         .prepare_cached("SELECT 1 FROM asset WHERE asset_id = ?1 AND library_id = ?2")?
@@ -362,7 +362,12 @@ pub fn validate_op(conn: &Connection, lib: &LibraryId, op: &Op) -> Result<std::r
 pub fn apply_record(conn: &Connection, lib: &LibraryId, record: &Record) -> Result<Applied> {
     let mut out = Applied::default();
     match record.parsed_op() {
-        Ok(Some(op)) => apply_op(conn, lib, record, &op, &mut out)?,
+        Ok(Some(op)) => {
+            apply_op(conn, lib, record, &op, &mut out)?;
+            if !out.invalid && brought::brings(&record.actor) {
+                brought::note(conn, lib, &record.actor, &op)?;
+            }
+        }
         Ok(None) => out.unknown_op = true,
         Err(_) => out.invalid = true,
     }
