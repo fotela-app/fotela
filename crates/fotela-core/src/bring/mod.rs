@@ -12,9 +12,11 @@
 
 mod decisions;
 mod files;
+mod folder;
 mod report;
 
 pub use decisions::{Counts, Decided};
+pub use folder::ExportRules;
 pub use report::{Albums, BringReport, Files, LeftOut};
 
 use crate::takeout::month_hints;

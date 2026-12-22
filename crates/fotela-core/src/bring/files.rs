@@ -325,12 +325,21 @@ impl<'a, H: Hands> Pass<'a, H> {
                     len += n as u64;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => return Got::Unreadable(format!("cannot be read: {e}")),
+                Err(e) => return self.broken(file, format!("cannot be read: {e}")),
             }
         }
         match wrong_length(file, len) {
             Some(why) => Got::Unreadable(why),
             None => Got::Some(ContentHash::from_bytes(hasher.finalize().as_bytes())),
+        }
+    }
+
+    /// Reading a file broke off. When that was because the whole source has gone, the file is not
+    /// unreadable but not reached: the source is asked for it once more.
+    fn broken<T>(&self, file: &FileRef, why: String) -> Got<T> {
+        match self.source.open(file) {
+            Err(Trouble::Stop(gone)) => Got::Ended(Ended::Source(gone)),
+            _ => Got::Unreadable(why),
         }
     }
 
@@ -353,7 +362,7 @@ impl<'a, H: Hands> Pass<'a, H> {
                 }),
             },
             Err(e) => match reader.failed {
-                Some(why) => Got::Unreadable(why),
+                Some(why) => self.broken(file, why),
                 None => Got::Ended(Ended::Here(format!("the library's disk cannot be written to: {e}"))),
             },
         }

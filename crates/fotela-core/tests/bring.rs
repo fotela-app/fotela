@@ -4,7 +4,8 @@ use crate::common;
 
 use common::*;
 use fotela_core::bring::{BringReport, Files, Progress, Step, bring};
-use fotela_core::{Env, Error, Instance, Tuning, Writer};
+use fotela_core::watch::config::Named;
+use fotela_core::{Env, Error, Instance, Resolved, Tuning, Writer};
 use fotela_protocol::Op;
 use fotela_sources::example::Shoebox;
 use fotela_sources::{About, AlbumRef, FileRef, Found, Given, Item, Overview, Source, Stop, Trouble};
@@ -486,6 +487,8 @@ enum Wrong {
     Gives(Vec<u8>),
     /// Reading fails after the first bytes.
     Breaks,
+    /// Breaks while it is read, and is gone when it is asked for again.
+    BreaksForGood,
     /// Bytes without end; how many were taken is added up.
     Endless(Arc<AtomicUsize>),
 }
@@ -575,9 +578,10 @@ impl Source for Listed {
             *n
         };
         Ok(match self.wrong.get(&file.id) {
+            Some(Wrong::BreaksForGood) if nth > 1 => return Err(Trouble::Stop(Stop("gone".into()))),
             Some(Wrong::StopsAt(at)) if *at == nth => return Err(Trouble::Stop(Stop("gone".into()))),
             Some(Wrong::Gives(bytes)) => Box::new(&bytes[..]),
-            Some(Wrong::Breaks) => Box::new(Broken(false)),
+            Some(Wrong::Breaks | Wrong::BreaksForGood) => Box::new(Broken(false)),
             Some(Wrong::Endless(taken)) => Box::new(Endless(taken.clone())),
             _ => Box::new(&self.bytes[&file.id][..]),
         })
@@ -736,6 +740,61 @@ fn a_source_that_stops_between_a_picture_and_its_video_brings_neither() {
         );
         assert_eq!(sb.asset_ids().len(), before + 1);
         assert!(staging(&sb).is_empty());
+    }
+}
+
+#[test]
+fn a_source_that_goes_away_while_a_file_is_read_leaves_it_not_reached_and_not_unreadable() {
+    for known in [false, true] {
+        let sb = Sandbox::new();
+        let inst = sb.open();
+        if known {
+            // Then the file is hashed before anything is staged.
+            sb.write("b.png", &screenshot(2));
+            inst.import("family", &sb.src()).unwrap();
+        }
+        let mut source = Listed::default();
+        for (key, n) in [("a", 1), ("b", 2), ("c", 3)] {
+            source.photo(key, &[(&format!("{key}.png"), screenshot(n))], Given::default());
+        }
+        source.wrong.insert("b/b.png".into(), Wrong::BreaksForGood);
+        let report = listed(&inst, &mut source, true);
+        let f = &report.files;
+        assert_eq!(report.stopped.as_deref(), Some("gone"), "known: {known}");
+        assert_eq!((f.new, f.unreadable.len(), f.not_reached), (1, 0, 2), "known: {known}, {f:?}");
+        assert!(staging(&sb).is_empty());
+    }
+}
+
+#[test]
+fn an_export_is_read_from_no_folder_fotela_writes_in_or_empties() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let folder = |name: &str| {
+        let dir = sb.dir.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    };
+    let (kept, emptied, inside) = (folder("kept"), folder("emptied"), folder("emptied/Takeout"));
+    for (dir, delete) in [(&kept, false), (&emptied, true)] {
+        inst.watch_add(&Named::look(dir), "family", delete, &Resolved::default())
+            .unwrap();
+    }
+    let rules = inst.export_rules().unwrap();
+    let refused = |dir: &std::path::Path| rules.check(dir).unwrap_err().to_string();
+
+    assert_eq!(rules.check(&kept).unwrap(), std::fs::canonicalize(&kept).unwrap());
+    assert_eq!(rules.check(&sb.src()).unwrap(), std::fs::canonicalize(sb.src()).unwrap());
+    for dir in [&emptied, &inside] {
+        assert!(refused(dir).contains("deleted after import"), "{}", refused(dir));
+    }
+    for dir in [sb.data(), sb.data().join("originals"), sb.dir.path().to_owned()] {
+        assert!(refused(&dir).contains("the data directory"), "{}", refused(&dir));
+    }
+    let file = sb.src().join("a.png");
+    std::fs::write(&file, b"x").unwrap();
+    for dir in [file, sb.src().join("missing")] {
+        assert!(refused(&dir).contains("is not a folder"), "{}", refused(&dir));
     }
 }
 
