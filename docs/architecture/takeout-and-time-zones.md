@@ -1,7 +1,7 @@
 ---
 title: Takeout metadata and time zones
 status: current
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 applies_to: [crates/fotela-core/src/takeout/, crates/fotela-sources/src/takeout/, crates/fotela-core/src/time_zone.rs]
 ---
 
@@ -9,7 +9,7 @@ applies_to: [crates/fotela-core/src/takeout/, crates/fotela-sources/src/takeout/
 
 `fotela-sources/src/takeout/` reads Google Takeout's JSON files (`pair.rs`: which `.json` belongs to which file; `sidecar.rs`: the fields). `fotela-core/src/takeout/` uses them to fill in only what an asset lacks, through journal ops with actor `takeout`: a capture time for an undated asset (stored as UTC with offset 0 and tagged `time zone unknown`, plus `date near upload` when it is within 24 h of the upload time; a taken time equal to the upload time is skipped), description, GPS, favourite. Media files match assets by imported name and size, then content hash. `fotela-core/src/time_zone.rs` turns tagged UTC times into local times with `jiff`'s bundled tz database (never the system's). Both commands are dry runs unless `--apply`.
 
-Which to use: `fotela takeout` fills in what photos already in the library lack, while [moving in](import-sources.md#google-takeout) brings the photos and albums as well (not usable yet).
+Which to use: `fotela takeout` fills in what photos already in the library lack, while [moving in](import-sources.md#google-takeout) (`fotela migrate --from takeout`) brings the photos and albums as well.
 
 ## 20. Filling in metadata from Takeout, and time zones
 

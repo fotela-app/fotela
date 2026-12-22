@@ -1020,6 +1020,7 @@ dependencies = [
  "fotela-core",
  "fotela-media",
  "fotela-protocol",
+ "fotela-sources",
  "futures-util",
  "getrandom 0.4.3",
  "rcgen",

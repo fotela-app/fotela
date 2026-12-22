@@ -1,13 +1,13 @@
 ---
 title: Importing from another photo service
 status: current
-last_reviewed: 2026-12-21
-applies_to: [crates/fotela-sources/src/, crates/fotela-core/src/bring/, crates/fotela-index/src/brought.rs]
+last_reviewed: 2026-12-22
+applies_to: [crates/fotela-sources/src/, crates/fotela-core/src/bring/, crates/fotela-index/src/brought.rs, crates/fotela/src/migrate_cli.rs]
 ---
 
 # Importing from another photo service
 
-fotela has one importer for moving a library in from another photo service with what the service knows about it: albums, favourites, descriptions, dates, places, ratings, tags and names of people. **People cannot use it yet.** No command, route or page runs it. The list of sources (`fotela_sources::OFFERED`) holds one, [Google Takeout](#google-takeout), but nothing in the program reads the list.
+fotela has one importer for moving a library in from another photo service with what the service knows about it: albums, favourites, descriptions, dates, places, ratings, tags and names of people. The command `fotela migrate --from <service> <folder> --library <slug> [--apply]` runs it (`crates/fotela/src/migrate_cli.rs`): a check, unless `--apply` is given. No route or page runs it. The services it takes are the list `fotela_sources::OFFERED`, which holds one, [Google Takeout](#google-takeout) (`takeout`).
 
 It is not for a folder of photos:
 
@@ -16,7 +16,7 @@ It is not for a folder of photos:
 | A folder that keeps getting photos | [A watched folder](watched-folders.md) |
 | A folder that should stay where it is | [An external library](external-libraries.md) |
 | A folder to copy in once | [`fotela import`](../reference/commands.md) |
-| A library in another photo service | This importer |
+| A library in another photo service | `fotela migrate`, which is this importer |
 
 `fotela-sources` holds what reads a service. `fotela-core/src/bring/` holds everything that is the same for every service, and `bring` is its entry point.
 
@@ -34,6 +34,8 @@ A source describes and hands over bytes. It is given nothing to write to the lib
 A source has two ways to fail. `Trouble::This` says that one file cannot be had. `Stop` says that nothing more can be had.
 
 ## A run
+
+Before a run, the command checks the folder (`Instance::export_rules`): it must not contain, or lie in, the data directory, the cache folder or a watched folder whose files are removed after import.
 
 `bring(hands, source, slug, apply, go_on)` imports into one library. With `apply` false it is a check: it writes nothing and reports what would come. An external library is refused.
 
@@ -103,11 +105,11 @@ The title and the date of the album file identify an album, so two folders that 
 
 ## Adding a source
 
-Write a module in `fotela-sources`, and add its line to `OFFERED`. Add its sample to `crates/fotela-core/tests/source_kit.rs`: that test runs every source of the list through the real importer, and fails for one without a sample. `example.rs` reads a service that does not exist and shows how a source is written; it is not offered.
+Write a module in `fotela-sources`, and add its line to `OFFERED`. Name it in the help of `--from` too (`Command::Migrate` in `crates/fotela/src/main.rs`), which lists the services by hand. Add its sample to `crates/fotela-core/tests/source_kit.rs`: that test runs every source of the list through the real importer, and fails for one without a sample. `example.rs` reads a service that does not exist and shows how a source is written; it is not offered.
 
 ## Not done, not verified
 
-- No command, route or page runs the importer.
+- No route or page runs the importer. `fotela migrate` has been run on made-up exports only.
 - The importer keeps no digests of what it has read, so a second run reads again the files that the library has.
 - A source cannot take options, give faces, or read over HTTP.
 - Apart from made-up photos, it has been tried on some folders of one real, older Takeout, on macOS, by calling the importer directly. It has not run inside `serve`, and a real import has not been stopped half way.
