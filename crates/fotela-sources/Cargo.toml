@@ -15,10 +15,10 @@ workspace = true
 [dependencies]
 fotela-protocol.workspace = true
 serde_json.workspace = true
+walkdir.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-walkdir.workspace = true
 
 [[test]]
 name = "integration"

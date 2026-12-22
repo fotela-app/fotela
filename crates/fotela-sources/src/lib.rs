@@ -25,7 +25,10 @@ pub struct Entry {
 }
 
 /// Every source people are offered. The example is not among them.
-pub const OFFERED: &[Entry] = &[];
+pub const OFFERED: &[Entry] = &[Entry {
+    about: takeout::ABOUT,
+    open: |folder| Box::new(takeout::Takeout::new(folder)),
+}];
 
 /// One export being read: `look` once, then `next` until it is empty, `open` for the bytes.
 pub trait Source: Send {

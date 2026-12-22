@@ -11,12 +11,13 @@ use common::*;
 use fotela_core::bring::{BringReport, Files, Progress, bring};
 use fotela_core::{Instance, VerifyOptions};
 use fotela_sources::example::{ABOUT, Shoebox};
+use fotela_sources::takeout::{self, Takeout};
 use fotela_sources::{About, FileRef, Item, OFFERED, Overview, Source, Stop, Trouble};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A small made-up export of one source, written into `folder`.
 struct Sample {
@@ -35,14 +36,24 @@ struct Sample {
 
 /// The samples: the example, and one for each source of `fotela_sources::OFFERED`.
 fn samples() -> Vec<Sample> {
-    vec![Sample {
-        about: ABOUT,
-        open: |folder| Box::new(Shoebox::new(folder)),
-        write: shoebox,
-        photos: 5,
-        albums: &["Summer"],
-        breakable: "2019/b.png",
-    }]
+    vec![
+        Sample {
+            about: ABOUT,
+            open: |folder| Box::new(Shoebox::new(folder)),
+            write: shoebox,
+            photos: 5,
+            albums: &["Summer"],
+            breakable: "2019/b.png",
+        },
+        Sample {
+            about: takeout::ABOUT,
+            open: |folder| Box::new(Takeout::new(folder)),
+            write: google,
+            photos: 5,
+            albums: &["Summer"],
+            breakable: "Takeout/Google Photos/Photos from 2019/b.png",
+        },
+    ]
 }
 
 fn put(folder: &Path, rel: &str, bytes: &[u8]) {
@@ -72,6 +83,43 @@ fn shoebox(folder: &Path) {
         "albums": [{"id": "s", "name": "Summer", "files": ["Summer/a.png", "2020/live.jpg"]}],
     });
     put(folder, "shoebox.json", index.to_string().as_bytes());
+}
+
+/// A photo's JSON as Google writes it, with more fields.
+fn google_json(title: &str, more: &str) -> Vec<u8> {
+    format!(
+        r#"{{"title":"{title}","photoTakenTime":{{"timestamp":"1562241600"}},"creationTime":{{"timestamp":"1600000000"}}{more}}}"#
+    )
+    .into_bytes()
+}
+
+fn google(folder: &Path) {
+    let year = "Takeout/Google Photos/Photos from 2019";
+    let album = "Takeout/Google Photos/Summer";
+    let liked = r#","favorited":true,"description":"the beach""#;
+    for dir in [year, album] {
+        put(folder, &format!("{dir}/a.png"), &screenshot(1));
+        put(folder, &format!("{dir}/a.png.json"), &google_json("a.png", liked));
+    }
+    put(folder, &format!("{year}/b.png"), &screenshot(2));
+    put(
+        folder,
+        &format!("{year}/b.png.supplemental-metadata.json"),
+        &google_json("b.png", ""),
+    );
+    put(folder, &format!("{year}/c.png"), &screenshot(3));
+    put(folder, &format!("{year}/c.png.json"), &google_json("c.png", ""));
+    put(folder, &format!("{album}/live.jpg"), &photo(4));
+    put(folder, &format!("{album}/live.jpg.json"), &google_json("live.jpg", ""));
+    put(folder, &format!("{album}/live.mov"), &live_video(4));
+    put(folder, &format!("{album}/d.png"), &screenshot(5));
+    put(
+        folder,
+        &format!("{album}/d.png.supplemental-metadata.json"),
+        &google_json("d.png", ""),
+    );
+    let named = json!({"title": "Summer", "description": "", "access": "protected"});
+    put(folder, &format!("{album}/metadata.json"), named.to_string().as_bytes());
 }
 
 /// A sandbox whose source folder holds the sample's export.
@@ -181,6 +229,36 @@ impl Source for Leaves {
         if self.opened.get() > self.after {
             return Err(Trouble::Stop(Stop("the source is gone".into())));
         }
+        self.inner.open(file)
+    }
+}
+
+/// A source one of whose files is replaced once everything has been listed: a source that finds
+/// its photos by listing folders would otherwise never have seen it.
+struct Breaks {
+    inner: Box<dyn Source>,
+    file: PathBuf,
+    done: bool,
+}
+
+impl Source for Breaks {
+    fn about(&self) -> About {
+        self.inner.about()
+    }
+    fn look(&mut self) -> Result<Overview, Stop> {
+        self.inner.look()
+    }
+    fn next(&mut self) -> Result<Vec<Item>, Stop> {
+        let items = self.inner.next()?;
+        if items.is_empty() && !std::mem::replace(&mut self.done, true) {
+            // A folder where the file was: no system reads that as a file.
+            std::fs::remove_file(&self.file)
+                .and_then(|()| std::fs::create_dir(&self.file))
+                .unwrap_or_else(|e| panic!("{}: {e}", self.file.display()));
+        }
+        Ok(items)
+    }
+    fn open(&self, file: &FileRef) -> Result<Box<dyn Read + Send + '_>, Trouble> {
         self.inner.open(file)
     }
 }
@@ -317,13 +395,15 @@ fn one_unreadable_file_does_not_stop_the_others() {
     for sample in samples() {
         let id = sample.about.id;
         let sb = exported(&sample);
-        // A folder where the file was: no system reads that as a file.
         let broken = sb.src().join(sample.breakable);
-        std::fs::remove_file(&broken)
-            .and_then(|()| std::fs::create_dir(&broken))
-            .unwrap_or_else(|e| panic!("{id}: {}: {e}", sample.breakable));
         let inst = sb.open();
-        let report = brought(&sample, &sb, &inst, true);
+        let mut source = Breaks {
+            inner: (sample.open)(&sb.src()),
+            file: broken.clone(),
+            done: false,
+        };
+        let report = bring(&inst, &mut source, "family", true, &mut always).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(broken.is_dir(), "{id}: nothing was broken");
         assert_eq!(report.stopped, None, "{id}");
         assert_eq!(sb.asset_ids().len(), sample.photos - 1, "{id}: {:?}", report.files);
         let name = broken.file_name().unwrap().to_str().unwrap();

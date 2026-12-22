@@ -1,10 +1,15 @@
-//! What Google Takeout's JSON files say, and which media file each describes.
+//! Google Takeout: what its JSON files say, which media file each describes, and the source that
+//! reads an unpacked export.
 //!
-//! Nothing here does IO: the caller passes in bytes and file names.
+//! `album`, `pair` and `sidecar` do no IO: the caller passes in bytes and file names. `source`
+//! reads the export from disk and writes nothing.
 
 pub mod album;
 pub mod pair;
 pub mod sidecar;
+mod source;
+
+pub use source::{ABOUT, Takeout};
 
 /// The second tag of an asset whose Takeout taken time lies within a day of
 /// its upload time: on real exports these are often scanning or upload
