@@ -8,6 +8,7 @@ mod backup_external;
 mod backup_put_back;
 mod backup_restore;
 mod batch;
+mod bring;
 mod cache;
 mod changes;
 mod collect;

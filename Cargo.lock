@@ -1042,6 +1042,7 @@ dependencies = [
  "fotela-index",
  "fotela-media",
  "fotela-protocol",
+ "fotela-sources",
  "fotela-store",
  "getrandom 0.4.3",
  "image",

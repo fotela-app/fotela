@@ -269,7 +269,7 @@ pub fn run(instance: &Instance, slug: &str, dir: &Path, apply: bool) -> Result<T
 
 /// For each tagged month, the most common offset among that month's samples,
 /// or else the nearest month's that has any.
-fn month_hints(tagged: &BTreeMap<i64, u64>, samples: &[(i32, i64)]) -> Vec<MonthHint> {
+pub(crate) fn month_hints(tagged: &BTreeMap<i64, u64>, samples: &[(i32, i64)]) -> Vec<MonthHint> {
     // month -> diff -> count; diffs ascending, so a tie keeps the smaller.
     let mut per_month: BTreeMap<i64, BTreeMap<i32, u64>> = BTreeMap::new();
     for (diff, month) in samples {
@@ -319,18 +319,18 @@ fn utc_datetime(seconds: i64) -> Option<jiff::civil::DateTime> {
 }
 
 /// `YYYY-MM-DDTHH:MM:SS` of a Unix time in UTC.
-fn utc_wall(seconds: i64) -> Option<String> {
+pub(crate) fn utc_wall(seconds: i64) -> Option<String> {
     Some(utc_datetime(seconds)?.strftime(WALL_FORMAT).to_string())
 }
 
 /// Month number (`year * 12 + month - 1`) of a Unix time in UTC.
-fn utc_month(seconds: i64) -> Option<i64> {
+pub(crate) fn utc_month(seconds: i64) -> Option<i64> {
     let dt = utc_datetime(seconds)?;
     Some(i64::from(dt.year()) * 12 + i64::from(dt.month()) - 1)
 }
 
 /// A wall time as written in the index, read as if it were UTC, in Unix seconds.
-fn parse_wall(text: &str) -> Option<i64> {
+pub(crate) fn parse_wall(text: &str) -> Option<i64> {
     let dt = jiff::civil::DateTime::strptime(WALL_FORMAT, text).ok()?;
     Some(jiff::tz::Offset::UTC.to_timestamp(dt).ok()?.as_second())
 }
