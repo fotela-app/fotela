@@ -46,7 +46,15 @@ pub const ABOUT: About = About {
 
 ### `look`: is this the right folder?
 
-`look` is called once, first. When the folder is not an export of the service, it returns `Stop` with one sentence for the person, which starts with "this folder is not". When it is, it returns `Overview`, whose `notes` say what cannot come along:
+`look` is called once, first. When the folder is not an export of the service, it returns `Stop` with a sentence that says what is missing, followed by `PLAIN_FOLDER`, which says where a folder of photos goes instead:
+
+```rust
+            Stop(format!(
+                "this folder is not a Shoebox export: there is no shoebox.json in it that can be read. {PLAIN_FOLDER}"
+            ))
+```
+
+When it is one, `look` returns `Overview`, whose `notes` say what cannot come along:
 
 ```rust
         // What fotela has no place for is said before anything is imported.

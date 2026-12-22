@@ -30,6 +30,9 @@ pub const OFFERED: &[Entry] = &[Entry {
     open: |folder| Box::new(takeout::Takeout::new(folder)),
 }];
 
+/// Where a folder goes that is no export: a source that refuses one ends its sentence with this.
+pub const PLAIN_FOLDER: &str = "A folder of photos belongs in a watched folder or an external library";
+
 /// One export being read: `look` once, then `next` until it is empty, `open` for the bytes.
 pub trait Source: Send {
     /// The source's name for itself.

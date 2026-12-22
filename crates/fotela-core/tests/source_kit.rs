@@ -12,7 +12,7 @@ use fotela_core::bring::{BringReport, Files, Progress, bring};
 use fotela_core::{Instance, VerifyOptions};
 use fotela_sources::example::{ABOUT, Shoebox};
 use fotela_sources::takeout::{self, Takeout};
-use fotela_sources::{About, FileRef, Item, OFFERED, Overview, Source, Stop, Trouble};
+use fotela_sources::{About, FileRef, Item, OFFERED, Overview, PLAIN_FOLDER, Source, Stop, Trouble};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -300,6 +300,22 @@ fn a_source_s_id_is_short_and_plain() {
         let sb = exported(&sample);
         let about = (sample.open)(&sb.src()).about();
         assert_eq!(about, sample.about, "{}", sample.about.id);
+    }
+}
+
+#[test]
+fn a_folder_of_photos_is_refused_and_told_where_it_goes() {
+    for sample in samples() {
+        let id = sample.about.id;
+        let sb = Sandbox::new();
+        put(&sb.src(), "holiday/a.png", &screenshot(1));
+        let inst = sb.open();
+        let report = brought(&sample, &sb, &inst, true);
+        let why = report
+            .stopped
+            .unwrap_or_else(|| panic!("{id}: a folder of photos was taken for an export"));
+        assert!(why.ends_with(PLAIN_FOLDER), "{id}: {why}");
+        assert!(sb.asset_ids().is_empty(), "{id}");
     }
 }
 

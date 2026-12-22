@@ -87,7 +87,7 @@ Layers: `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `
 | Search: the `fotela-search` helper, its packs, the vectors, the worker in `serve`, the search routes | `docs/architecture/search.md` |
 | External libraries, `scan` | `docs/architecture/external-libraries.md` |
 | Watched folders | `docs/architecture/watched-folders.md` |
-| Importing from another photo service: `fotela-sources`, `bring` | `docs/architecture/import-sources.md` |
+| Importing from another photo service: `fotela-sources`, `bring` | `docs/architecture/import-sources.md`; adding a service: `docs/guides/writing-an-import-source.md` |
 | Merge, Live Photos | `docs/architecture/merge-and-live-photos.md` |
 | Trash and purge | `docs/architecture/trash.md` |
 | Backup and restore | `docs/architecture/backup.md` |

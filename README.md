@@ -87,9 +87,21 @@ directory, ports, volumes), is in [Installing fotela](docs/guides/installing.md)
 - **Your source folders are left alone.** Importing copies photos in: the folder they came from is
   never changed, and a second import adds nothing. A folder can also be indexed where it is, and
   fotela never writes to it.
+- **Moving in keeps what you did.** From Google Photos, a Takeout export brings the photos with
+  their albums, favourites, descriptions, dates and places. fotela first shows what would come,
+  and importing the same export again adds nothing.
 - **Backups are built in.** Choose a drive in Settings and press Back up now. A backup holds every
   photo and everything decided about them, can be locked with a password, and is restored whole
   with one command.
+
+Which way in is for what:
+
+| You have | Use |
+|---|---|
+| A library in Google Photos | Settings, From another service |
+| A folder that keeps getting photos, from a phone's sync app say | Settings, Watched folders |
+| Photos in a folder that should stay where they are | Settings, Libraries: an external library |
+| Some photos on this computer | Upload them on the page |
 
 This is what a library looks like on disk:
 
@@ -110,6 +122,7 @@ db/index.db                                                     a cache; delete 
 | Albums, and a link through which guests add their photos | A map of where pictures were taken |
 | Faces, so you can find a person years later | Backups on a schedule, and to another computer |
 | Search by describing the picture, with a model you choose to download | Bringing a library over from Immich or Apple Photos |
+| Moving in from Google Photos with a Takeout export, albums and details included | |
 | Uploading from the browser, and folders that pick up new pictures on their own | Encryption of the library itself, so a stolen computer is no use to a thief |
 | A bin that keeps what you delete for thirty days | |
 | Backups to a drive you choose, with a password if you want one, and restoring from them | |

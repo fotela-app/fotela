@@ -19,7 +19,7 @@ use super::album::{self, Album, Kind, is_year};
 use super::pair::pair;
 use super::sidecar::{self, Sidecar};
 use super::{DATE_NEAR_UPLOAD, NEAR_UPLOAD_SECONDS};
-use crate::{About, AlbumRef, FileRef, Found, Given, Item, Overview, Source, Stop, Taken, Trouble, When};
+use crate::{About, AlbumRef, FileRef, Found, Given, Item, Overview, PLAIN_FOLDER, Source, Stop, Taken, Trouble, When};
 
 /// The id is kept with what was imported, so it never changes.
 pub const ABOUT: About = About {
@@ -550,9 +550,7 @@ impl Source for Takeout {
                 "this folder holds a Takeout that is still packed: unpack its parts first, then choose the folder they are in"
                     .into()
             } else {
-                "this folder is not a Google Takeout: no photo in it has Google's JSON file beside it. A folder of photos \
-                 belongs in a watched folder or an external library"
-                    .into()
+                format!("this folder is not a Google Takeout: no photo in it has Google's JSON file beside it. {PLAIN_FOLDER}")
             }));
         }
 

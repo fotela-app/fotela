@@ -52,8 +52,6 @@ A run that ended early is finished by running it again. What it brought stays. W
 - A source that stops while it gives files: the run still records the values of the photos it brought.
 - No room, a disk that cannot be written to, or a person's stop, during the files: the run records no values.
 
-`serve` has no importer. When it gets one, the importer is not meant to be a job of the desk. The desk (`console::Jobs`, `crates/fotela/src/console.rs`) runs one long job for the whole server: meanwhile it refuses every other one, the backup included, and the settings changes that hold it. An import of a large library can be expected to take hours (not measured).
-
 ## What is recorded
 
 Only what fotela lacks is recorded, through ordinary journal operations.
@@ -123,7 +121,7 @@ The title and the date of the album file identify an album, so two folders that 
 
 ## Adding a source
 
-Write a module in `fotela-sources`, and add its line to `OFFERED`. Name it in the help of `--from` too (`Command::Migrate` in `crates/fotela/src/main.rs`), which lists the services by hand. Add its sample to `crates/fotela-core/tests/source_kit.rs`: that test runs every source of the list through the real importer, and fails for one without a sample. `example.rs` reads a service that does not exist and shows how a source is written; it is not offered.
+[Writing an import source](../guides/writing-an-import-source.md) goes through it step by step, along `example.rs`, a source for a service that does not exist; it is not offered. The command, its help and the page take the services from `OFFERED`. `crates/fotela-core/tests/source_kit.rs` runs every source of the list through the real importer, and fails for one without a sample.
 
 ## Not done, not verified
 

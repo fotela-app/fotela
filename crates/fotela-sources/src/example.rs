@@ -26,7 +26,7 @@ use std::path::{Component, Path, PathBuf};
 use fotela_protocol::{Gps, LocalDateTime};
 use serde_json::Value;
 
-use crate::{About, AlbumRef, FileRef, Found, Given, Item, Overview, Source, Stop, Taken, Trouble, When};
+use crate::{About, AlbumRef, FileRef, Found, Given, Item, Overview, PLAIN_FOLDER, Source, Stop, Taken, Trouble, When};
 
 /// The id is kept with what was imported, so it never changes.
 pub const ABOUT: About = About {
@@ -166,7 +166,11 @@ impl Source for Shoebox {
     }
 
     fn look(&mut self) -> Result<Overview, Stop> {
-        let refused = || Stop("this folder is not a Shoebox export: there is no shoebox.json in it that can be read".into());
+        let refused = || {
+            Stop(format!(
+                "this folder is not a Shoebox export: there is no shoebox.json in it that can be read. {PLAIN_FOLDER}"
+            ))
+        };
         let bytes = std::fs::read(self.folder.join(INDEX)).map_err(|_| refused())?;
         let index: Value = serde_json::from_slice(&bytes).map_err(|_| refused())?;
         let entries = index.get("photos").and_then(Value::as_array).ok_or_else(refused)?;
@@ -263,7 +267,8 @@ mod tests {
 
     #[test]
     fn a_folder_that_is_no_export_is_refused_with_a_sentence() {
-        let sentence = "this folder is not a Shoebox export: there is no shoebox.json in it that can be read";
+        let sentence = "this folder is not a Shoebox export: there is no shoebox.json in it that can be read. A folder of \
+                        photos belongs in a watched folder or an external library";
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(Shoebox::new(empty.path()).look(), Err(Stop(sentence.into())));
         for index in ["not json", "[1]", "{}", r#"{"photos":{}}"#] {
