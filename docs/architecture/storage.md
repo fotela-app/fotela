@@ -85,7 +85,7 @@ pub struct NameHint {
 }
 ```
 
-- `Staged` exposes `content_hash()` and `len()`; its content is read back through `open_staged`. In the encrypted implementation the staging area already holds ciphertext, and `open_staged` returns a decrypting stream; the upper layers see no difference.
+- `Staged` exposes `content_hash()` and `len()`; its content is read back through `open_staged`. In the encrypted implementation the staging area already holds ciphertext, and `open_staged` returns a decrypting stream; the upper layers see no difference. `UploadArea::stage` makes a `Staged` in the same way (`stage_in`, `plain.rs`) beside the writer, for [the importer from another photo service](import-sources.md); the encrypted implementation must cover it too.
 - The standard library is enough for the "never overwrite" of `commit`: first create a hard link (this fails when the target exists), then delete the staged file. When the file system does not support hard links (exFAT, some network drives), it falls back to "check, then rename". There is no race in that, because only one writer runs at a time.
 - The encrypted implementation ignores the date in `NameHint` and names files only by a keyed hash.
 - **Name clashes**: when `commit` finds a file already at the target path, it reads that file and computes its content hash.

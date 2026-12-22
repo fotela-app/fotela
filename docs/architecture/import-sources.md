@@ -29,7 +29,7 @@ A source reads one export and implements the trait `Source` (`fotela-sources/src
 - `next` gives the photos, a few hundred at a time. It can also give more about the photo with a given key (`Item::More`).
 - `open` gives the bytes of one file.
 
-A source describes and hands over bytes. It is given nothing to write to the library with. `fotela-sources` depends on `fotela-protocol` and on no other crate of fotela, so code in it has no way to call the store, the index or the journal; that it writes nowhere else is for review to see.
+A source describes and hands over bytes. It is given nothing to write to the library with. `fotela-sources` depends on `fotela-protocol` and on no other crate of fotela, so code in it has no way to call the store, the index or the journal. A test (`crates/fotela-sources/tests/rules.rs`) looks through its text for calls that write a file or open a connection; that finds a mistake, not somebody who hides one, so a new source is still read in review.
 
 A source has two ways to fail. `Trouble::This` says that one file cannot be had. `Stop` says that nothing more can be had.
 
