@@ -162,6 +162,20 @@ describe("the section that moves a library from another service", () => {
     expect(main().getByText(`Google Photos · ${FOLDER} · into Name family`)).toBeTruthy();
   });
 
+  it("offers a service it has no text of its own for, and shows what it says", async () => {
+    // What the guide for writing a source promises: the page needs no change.
+    const two = [...sources, { id: "shoebox", service: "Shoebox" }];
+    const found = report({ notes: cut(["photos with no details: 1"]) }, { another_copy: 1, left_out: [{ reason: "in Shoebox's bin", files: 2 }] });
+    open({ sources: two, last: { ...ran({ free: 9_000_000_000, report: found }), source: "shoebox" } });
+    expect(await screen.findByText("in Shoebox's bin")).toBeTruthy();
+    expect(main().getByText("photos with no details: 1")).toBeTruthy();
+    expect(main().getByText(`Shoebox · ${FOLDER} · into Name family`)).toBeTruthy();
+    expect(main().queryByText(/Google/)).toBeNull();
+    press("Not now");
+    expect(main().getByText("Shoebox")).toBeTruthy();
+    expect(main().getAllByRole("button", { name: "Choose…" })).toHaveLength(2);
+  });
+
   it("imports what was found without asking for the password again", async () => {
     const { sent } = open({ last: ran({ report: report() }) }, { [POST]: accepted });
     fireEvent.click(await screen.findByRole("button", { name: "Import" }));

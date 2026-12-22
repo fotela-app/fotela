@@ -98,10 +98,10 @@ Which way in is for what:
 
 | You have | Use |
 |---|---|
-| A library in Google Photos | Settings, From another service |
+| A library in Google Photos | Settings, From another service (not in 0.1.0 yet) |
 | A folder that keeps getting photos, from a phone's sync app say | Settings, Watched folders |
 | Photos in a folder that should stay where they are | Settings, Libraries: an external library |
-| Some photos on this computer | Upload them on the page |
+| Some photos to add once | Upload them on the page, or `fotela import <folder>` where fotela runs |
 
 This is what a library looks like on disk:
 

@@ -103,7 +103,7 @@ The same photo in two places of the export is two `Found`s with two keys. fotela
 | A photo the service has no details of | Give it, with an empty `Given` and its album if you know it. Say in a `Note` how many there were |
 | Details of a photo that is not there | Give it with size 0. The report then names it, so the person learns that a part is missing |
 | A photo in the service's bin | `left_out`. Decide for each place by itself: a copy elsewhere that is not in the bin still comes |
-| An edited copy beside its original | `left_out`; the original comes. Without its original, give the copy |
+| An edited copy beside its original | Ask in the issue. For Google Photos the copy is left out when its original is there |
 | The service's own files (its index, its details) | Do not give them. The report counts what you give, so it would list them as "not a photo" |
 | Hidden files, and symbolic links | Pass over them |
 | Any other file beside the photos | Give it. fotela looks at the content, and the report names what is no photo |
@@ -206,7 +206,7 @@ Compare the report with numbers you counted yourself in the export:
 
 Run the last command again: it must bring nothing new.
 
-If you have no real export, say so in the pull request. The files of the test kit will do for a try.
+If you have no real export, the files of the test kit will do for a try.
 
 ## 5. The page
 
@@ -218,8 +218,10 @@ The page offers the service without any change to it, and shows the reasons and 
 - `docs/guides/running-fotela.md` and the row of `fotela migrate` in `docs/reference/commands.md` name the services.
 - In each file you change, set `last_reviewed` at the top to the day.
 
-## Before the pull request
+## Before you hand it over
 
-- [ ] It was tried on a real export, and the pull request says from which year, and gives numbers only.
+A collaborator sends it as a pull request. Anyone else has agreed in the issue how it gets in.
+
+- [ ] The pull request says whether it was tried on a real export: from which year, and in numbers only. If it was not, `import-sources.md` says so too.
 - [ ] No real photo, name or place is in the diff.
 - [ ] `cargo test -p fotela-sources`, the test kit, and the checks in [CONTRIBUTING.md](../../CONTRIBUTING.md) pass.

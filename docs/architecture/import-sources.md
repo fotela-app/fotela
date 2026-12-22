@@ -128,7 +128,7 @@ The title and the date of the album file identify an album, so two folders that 
 - `fotela migrate` and the routes have been run on made-up exports only.
 - The importer keeps no digests of what it has read, so a second run reads again the files that the library has.
 - A source cannot take options, give faces, or read over HTTP.
-- Apart from made-up photos, it has been tried on some folders of one real, older Takeout, on macOS, by calling the importer directly. A real export has not been imported inside `serve`, nor stopped half way.
+- Apart from made-up photos, it has been tried on one real, older Takeout, on macOS, by calling the importer directly: a check of the whole of it, and an import of some of its folders. A real export has not been imported inside `serve`, nor stopped half way.
 - A check does not know which videos and pictures fotela does not support (`.mpg`, `.mts` and `.wmv` videos, for example): it counts them as new. The import then lists each one as not imported.
 - What the Takeout source expects of an export as Google makes it today (names of JSON files, album files, year folders, edited copies) comes from the code of other tools. It has not been checked on such an export. Favourites, the bin and Live Photos have not been checked on a real export either.
 - When one half of a Live Photo cannot be read, the other half is imported alone. Once the missing half can be read, a later run imports it as an asset of its own.
