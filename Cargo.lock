@@ -1142,6 +1142,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fotela-sources"
+version = "0.1.0"
+dependencies = [
+ "fotela-protocol",
+ "serde_json",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "fotela-store"
 version = "0.1.0"
 dependencies = [
