@@ -5,6 +5,7 @@
 //! compiler's business and not a reviewer's.
 
 pub mod example;
+pub mod takeout;
 
 /// A source's name for itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

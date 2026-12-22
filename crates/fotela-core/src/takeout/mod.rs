@@ -1,20 +1,18 @@
 //! Reading what Google Takeout knows about exported files.
 //!
 //! Takeout puts a JSON sidecar beside each media file, holding when it was
-//! taken, a caption, a place and whether it is a favourite. This module parses
-//! those sidecars and pairs them with their files. Nothing here writes, and
-//! nothing here does IO: the caller passes in bytes and file names.
+//! taken, a caption, a place and whether it is a favourite. Parsing those
+//! sidecars and pairing them with their files is
+//! `fotela_sources::takeout`'s, which the Takeout source uses too.
 //!
 //! [`run`] is the one place that reads a Takeout folder: it finds the assets
 //! already in a library that the folder describes and records, through
 //! ordinary journal operations, what they are missing. The folder is only read.
 
-pub mod pair;
-pub mod sidecar;
-
 use crate::{Instance, Result, io_err};
 use fotela_protocol::journal::field::{CAPTURED, DESCRIPTION, GPS};
 use fotela_protocol::{ContentHash, Op};
+use fotela_sources::takeout::{pair, sidecar};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -23,13 +21,7 @@ use std::path::{Path, PathBuf};
 /// until a person chooses its time zone.
 pub const TIME_ZONE_UNKNOWN: &str = "time zone unknown";
 
-/// The second tag of an asset whose Takeout taken time lies within a day of
-/// its upload time: on real exports these are often scanning or upload
-/// sessions rather than capture times, so they are marked to be told apart.
-pub const DATE_NEAR_UPLOAD: &str = "date near upload";
-
-/// How close to the upload time a taken time is "near upload", in seconds.
-pub const NEAR_UPLOAD_SECONDS: i64 = 24 * 60 * 60;
+pub use fotela_sources::takeout::{DATE_NEAR_UPLOAD, NEAR_UPLOAD_SECONDS};
 
 /// Counts for one field.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
