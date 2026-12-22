@@ -26,7 +26,7 @@ A source reads one export and implements the trait `Source` (`fotela-sources/src
 
 - `about` gives its id and the service's name. The id never changes, because what the source recorded is found again by it.
 - `look` comes first. It says whether the folder is what it should be, and what cannot come along.
-- `next` gives the photos, a few hundred at a time. It can also give more about the photo with a given key (`Item::More`).
+- `next` gives the photos, a few hundred at a time. It can also give more about the photo with a given key (`Item::More`), and a sentence for the person about what it found while listing (`Item::Note`), which goes into the report after the notes of `look`.
 - `open` gives the bytes of one file.
 
 A source describes and hands over bytes. It is given nothing to write to the library with. `fotela-sources` depends on `fotela-protocol` and on no other crate of fotela, so code in it has no way to call the store, the index or the journal. A test (`crates/fotela-sources/tests/rules.rs`) looks through its text for calls that write a file or open a connection; that finds a mistake, not somebody who hides one, so a new source is still read in review.

@@ -242,7 +242,7 @@ mod tests {
             .into_iter()
             .filter_map(|item| match item {
                 Item::Photo(found) => Some(found),
-                Item::More { .. } => None,
+                Item::More { .. } | Item::Note(_) => None,
             })
             .collect()
     }

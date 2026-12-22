@@ -52,6 +52,8 @@ pub enum Item {
     Photo(Found),
     /// More about the photo with this key.
     More { key: String, given: Given },
+    /// A sentence for the person: what cannot come along, known only now.
+    Note(String),
 }
 
 /// Nothing more can be had from the source, and why.

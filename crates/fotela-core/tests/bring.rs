@@ -493,6 +493,8 @@ enum Wrong {
 /// A source that is a list in memory, for what no export folder can be made to do.
 #[derive(Default)]
 struct Listed {
+    /// What `look` says.
+    notes: Vec<String>,
     items: Vec<Item>,
     bytes: HashMap<String, Vec<u8>>,
     wrong: HashMap<String, Wrong>,
@@ -558,7 +560,9 @@ impl Source for Listed {
         fotela_sources::example::ABOUT
     }
     fn look(&mut self) -> Result<Overview, Stop> {
-        Ok(Overview::default())
+        Ok(Overview {
+            notes: self.notes.clone(),
+        })
     }
     fn next(&mut self) -> Result<Vec<Item>, Stop> {
         Ok(std::mem::take(&mut self.items))
@@ -972,6 +976,24 @@ fn of_two_photos_with_one_key_both_arrive_and_the_later_gets_what_is_said_later(
     let members = rows(&inst, "album_asset");
     assert_eq!(members.len(), 1);
     assert_eq!(members[0][1], asset_of(&inst, &screenshot(2)).as_str());
+}
+
+#[test]
+fn a_note_said_while_listing_follows_those_said_first_and_is_no_photo() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    for apply in [false, true] {
+        let mut source = Listed {
+            notes: vec!["said first".into()],
+            ..Default::default()
+        };
+        source.items.push(Item::Note("said among the photos".into()));
+        source.photo("1", &[("a.png", screenshot(1))], Given::default());
+        source.items.push(Item::Note("said last".into()));
+        let report = listed(&inst, &mut source, apply);
+        assert_eq!(report.notes, ["said first", "said among the photos", "said last"]);
+        assert_eq!((report.files.total, report.files.new), (1, 1));
+    }
 }
 
 #[test]

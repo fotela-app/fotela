@@ -216,6 +216,7 @@ fn list(
             match item {
                 Item::Photo(found) => photos.push(found),
                 Item::More { key, given } => later.push((key, given)),
+                Item::Note(note) => notes.push(note),
             }
         }
     }
