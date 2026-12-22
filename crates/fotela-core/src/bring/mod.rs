@@ -87,8 +87,8 @@ impl Setup {
     }
 }
 
-/// Why nothing more is done, in the words of the report.
-const ENOUGH: &str = "stopped before it was through";
+/// Said in the report of an import that was asked to stop.
+pub const STOPPED: &str = "stopped before it was through";
 
 /// Import `source` into the library `slug`, or with `apply` false only say what would come.
 ///
@@ -127,7 +127,7 @@ pub fn bring(
     let mut values_too = true;
     while done < coming.len() {
         if !go_on(progress(Step::Files, done, coming.len())) {
-            report.stopped = Some(ENOUGH.into());
+            report.stopped = Some(STOPPED.into());
             values_too = false;
             break;
         }
@@ -208,7 +208,7 @@ fn list(
     let mut later: Vec<(String, Given)> = Vec::new();
     loop {
         if !go_on(progress(Step::Listing, photos.len(), 0)) {
-            return Err(Stop(ENOUGH.into()));
+            return Err(Stop(STOPPED.into()));
         }
         let items = source.next()?;
         if items.is_empty() {
@@ -272,7 +272,7 @@ fn values(
     let mut done = 0;
     while done < total {
         let short = if apply { setup.no_room_for(0)? } else { None };
-        let stop = short.or_else(|| (!go_on(progress(Step::Decisions, done, total))).then(|| ENOUGH.into()));
+        let stop = short.or_else(|| (!go_on(progress(Step::Decisions, done, total))).then(|| STOPPED.into()));
         if let Some(why) = stop {
             report.stopped.get_or_insert(why);
             break;

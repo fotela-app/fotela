@@ -2,12 +2,12 @@
 title: Importing from another photo service
 status: current
 last_reviewed: 2026-12-22
-applies_to: [crates/fotela-sources/src/, crates/fotela-core/src/bring/, crates/fotela-index/src/brought.rs, crates/fotela/src/migrate_cli.rs]
+applies_to: [crates/fotela-sources/src/, crates/fotela-core/src/bring/, crates/fotela-index/src/brought.rs, crates/fotela/src/migrate_cli.rs, crates/fotela/src/moving.rs]
 ---
 
 # Importing from another photo service
 
-fotela has one importer for moving a library in from another photo service with what the service knows about it: albums, favourites, descriptions, dates, places, ratings, tags and names of people. The command `fotela migrate --from <service> <folder> --library <slug> [--apply]` runs it (`crates/fotela/src/migrate_cli.rs`): a check, unless `--apply` is given. No route or page runs it. The services it takes are the list `fotela_sources::OFFERED`, which holds one, [Google Takeout](#google-takeout) (`takeout`).
+fotela has one importer for moving a library in from another photo service with what the service knows about it: albums, favourites, descriptions, dates, places, ratings, tags and names of people. The command `fotela migrate --from <service> <folder> --library <slug> [--apply]` runs it (`crates/fotela/src/migrate_cli.rs`): a check, unless `--apply` is given. While `serve` runs, an administrator starts it ([In `serve`](#in-serve)). The services it takes are the list `fotela_sources::OFFERED`, which holds one, [Google Takeout](#google-takeout) (`takeout`).
 
 It is not for a folder of photos:
 
@@ -103,16 +103,34 @@ The title and the date of the album file identify an album, so two folders that 
 
 **Notes.** The report says in numbers: files outside Google Photos; folders that are no album because of a day or a year; albums with no title; folders with more than one album file (Google can put two albums of one name into one folder; nothing tells their photos apart, so they become one album); album descriptions and texts; archived photos; photos with no JSON file; JSON files that belong to no photo (a part of the export may be missing); and file names that cannot be read. The first comes from `look`. The others come as `Item::Note` after the last folder.
 
+## In `serve`
+
+`crates/fotela/src/moving.rs` runs `bring` on a thread of its own, one run at a time. It is no job of the job desk: an import can take hours, and a backup, a scan or a new library do not wait for it. It writes in short jobs of the writer thread, batch by batch, as an upload does. All three routes need an administrator.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /api/admin/migrate` | | `sources` (`id`, `service`); `running`; `last` |
+| `POST /api/admin/migrate` | `{"source", "folder", "library", "apply", "password"?}` | 202 `{}`; 409 while one runs |
+| `POST /api/admin/migrate/stop` | `{}` | 202 `{}`; 409 when nothing runs |
+
+- **Starting.** `folder` is an absolute path; unknown keys are refused. The folder is checked as the command checks it. A folder that is refused, an unknown library and an external one are 400 with a sentence.
+- **The password** is asked again, as for a watched folder, because the server reads files outside the data directory (`login::password_again`). It is not asked for the source, folder and library of the last run since the server started: the import after its check, or going on after a stop. With login off, only that last run can be started again, and there is none, so nothing can be moved in.
+- **`running`** has the `source`, `folder`, `library`, `apply`, `started`, `stopping`, `bytes_read` and, once there is any, `progress` (`step`, `done`, `total`; 0 while the total is not known).
+- **`last`** has the same first five, `finished`, `stop_asked`, `free` (bytes free on the disk of the data directory when it ended), and one of `report`, `refused` (the folder is not the service's export) and `failed`. In the report the lists of names (`notes`, `albums.new`, `files.not_a_photo`, `files.unreadable`) are `{"count", "first"}`, with at most 100 names. `last` is kept in memory only.
+- **Stopping** reaches into a file. The importer gets the source in a wrapper: its reader counts the bytes, and once Stop was asked it breaks off and the source says it is gone. So the file it was at counts as not reached, and one long video does not hold up the stop.
+- **When `serve` ends**, the run ends with it. Running it again brings what is missing.
+- **Trouble** with a source, a panic in it included, ends the run and never the writer.
+
 ## Adding a source
 
 Write a module in `fotela-sources`, and add its line to `OFFERED`. Name it in the help of `--from` too (`Command::Migrate` in `crates/fotela/src/main.rs`), which lists the services by hand. Add its sample to `crates/fotela-core/tests/source_kit.rs`: that test runs every source of the list through the real importer, and fails for one without a sample. `example.rs` reads a service that does not exist and shows how a source is written; it is not offered.
 
 ## Not done, not verified
 
-- No route or page runs the importer. `fotela migrate` has been run on made-up exports only.
+- `fotela migrate` and the routes have been run on made-up exports only.
 - The importer keeps no digests of what it has read, so a second run reads again the files that the library has.
 - A source cannot take options, give faces, or read over HTTP.
-- Apart from made-up photos, it has been tried on some folders of one real, older Takeout, on macOS, by calling the importer directly. It has not run inside `serve`, and a real import has not been stopped half way.
+- Apart from made-up photos, it has been tried on some folders of one real, older Takeout, on macOS, by calling the importer directly. A real export has not been imported inside `serve`, nor stopped half way.
 - A check does not know which videos and pictures fotela does not support (`.mpg`, `.mts` and `.wmv` videos, for example): it counts them as new. The import then lists each one as not imported.
 - What the Takeout source expects of an export as Google makes it today (names of JSON files, album files, year folders, edited copies) comes from the code of other tools. It has not been checked on such an export. Favourites, the bin and Live Photos have not been checked on a real export either.
 - When one half of a Live Photo cannot be read, the other half is imported alone. Once the missing half can be read, a later run imports it as an asset of its own.

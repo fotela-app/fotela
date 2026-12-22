@@ -26,6 +26,7 @@ mod listening;
 mod login;
 mod maintenance;
 mod migrate_cli;
+mod moving;
 mod origin;
 mod quiet;
 mod range;

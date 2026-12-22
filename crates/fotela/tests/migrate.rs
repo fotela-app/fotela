@@ -199,3 +199,43 @@ fn with_json_only_the_report_is_printed() {
         assert_eq!(run.json()["files"]["total"], 3);
     }
 }
+
+#[test]
+fn an_import_killed_at_any_point_and_run_again_ends_as_if_it_had_not_been_killed() {
+    let points = [
+        "import.committed_one@2",
+        "import.sidecar_one@2",
+        "import.sidecars@1",
+        "op.appended@1",
+    ];
+    for point in points {
+        let cli = Cli::new();
+        let export = takeout(&cli);
+        for n in 0..5 {
+            photo(&export, SUMMER, &format!("n{n}.jpg"), &format!("another {n}"));
+        }
+        let folder = export.to_str().unwrap();
+        let args = ["migrate", "--from", "takeout", folder, "--library", "family", "--apply"];
+        assert_eq!(cli.crash(point, &args).code, 86, "{point}");
+
+        cli.run(&args).ok();
+        let said = dump(&cli);
+        assert_eq!(cli.assets().len(), 6, "{point}");
+        assert_eq!(said.matches("at the lake").count() % 6, 0, "{point}: {said}");
+        assert!(said.contains("Summer"), "{point}");
+        let again = migrate(&cli, &export, &["--apply", "--json"]).ok().json();
+        // One of the six is in the export twice.
+        assert_eq!(again["files"]["already_there"], 7, "{point}");
+        for kind in ["captured", "description", "favorite", "in_albums"] {
+            let counts = &again["decided"][kind];
+            assert_eq!(
+                (&counts["recorded"], &counts["already_had"]),
+                (&0.into(), &6.into()),
+                "{point} {kind}"
+            );
+        }
+        assert_eq!(dump(&cli), said, "{point}");
+        cli.run(&["verify", "--full"]).ok();
+        assert!(cli.files("originals/family/.staging").is_empty(), "{point}");
+    }
+}
