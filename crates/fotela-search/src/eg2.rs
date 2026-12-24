@@ -21,7 +21,8 @@ type Plan = Arc<TypedSimplePlan>;
 pub struct Eg2 {
     params: Eg2Params,
     dim: usize,
-    vision: Plan,
+    /// The photo encoder; none when loaded for texts only.
+    vision: Option<Plan>,
     backbone: Plan,
     words: File,
     tokenizer: tokenizers::Tokenizer,
@@ -32,7 +33,8 @@ fn tract(e: impl std::fmt::Display) -> String {
 }
 
 impl Eg2 {
-    pub fn open(pack: &Pack) -> Result<Eg2, String> {
+    /// `texts_only` leaves the photo encoder out: about 0.7 GB less memory.
+    pub fn open(pack: &Pack, texts_only: bool) -> Result<Eg2, String> {
         let params = pack.known.eg2.ok_or("the pack has no eg2 parameters")?;
         let p = &params;
         if p.patch == 0 || p.pool == 0 || p.soft_tokens == 0 || p.width == 0 || pack.known.dim > p.output {
@@ -40,15 +42,20 @@ impl Eg2 {
         }
         let patches = p.soft_tokens * p.pool * p.pool;
         let patch_len = p.patch * p.patch * 3;
-        let vision = tract_onnx::onnx()
-            .with_ignore_output_shapes(true)
-            .with_ignore_value_info(true)
-            .model_for_path(pack.file(p.vision_encoder)?)
-            .and_then(|m| m.with_input_fact(0, f32::fact([1, patches, patch_len]).into()))
-            .and_then(|m| m.with_input_fact(1, i64::fact([1, patches, 2]).into()))
-            .and_then(|m| m.into_optimized())
-            .and_then(|m| m.into_runnable())
-            .map_err(|e| format!("the photo encoder cannot be run: {}", tract(e)))?;
+        let vision = if texts_only {
+            None
+        } else {
+            let plan = tract_onnx::onnx()
+                .with_ignore_output_shapes(true)
+                .with_ignore_value_info(true)
+                .model_for_path(pack.file(p.vision_encoder)?)
+                .and_then(|m| m.with_input_fact(0, f32::fact([1, patches, patch_len]).into()))
+                .and_then(|m| m.with_input_fact(1, i64::fact([1, patches, 2]).into()))
+                .and_then(|m| m.into_optimized())
+                .and_then(|m| m.into_runnable())
+                .map_err(|e| format!("the photo encoder cannot be run: {}", tract(e)))?;
+            Some(plan)
+        };
         // The backbone's own shape information is needed to analyse its
         // symbolic length: it is not ignored, as the photo encoder's is. The
         // length is a symbol of the model's own scope.
@@ -156,6 +163,9 @@ pub fn target_size(height: usize, width: usize, patch: usize, pool: usize, patch
 
 impl Family for Eg2 {
     fn embed_photo(&mut self, rgb: &[u8], width: usize, height: usize) -> Result<Vec<f32>, String> {
+        if self.vision.is_none() {
+            return Err("the model is loaded for texts only".into());
+        }
         let (patch, pool) = (self.params.patch, self.params.pool);
         let patches = self.params.soft_tokens * pool * pool;
         let (th, tw) = target_size(height, width, patch, pool, patches);
@@ -182,6 +192,8 @@ impl Family for Eg2 {
         }
         let out = self
             .vision
+            .as_ref()
+            .ok_or("the model is loaded for texts only")?
             .run(tvec![
                 Tensor::from_shape(&[1, patches, patch_len], &pixels)
                     .map_err(tract)?

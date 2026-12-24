@@ -37,10 +37,10 @@ const IDLE: Duration = Duration::from_secs(3600);
 /// The longest first line.
 const MAX_FIRST: u64 = 1024;
 /// The longest answer of the child: a vector.
-const MAX_ANSWER: u64 = 1 << 20;
+pub(crate) const MAX_ANSWER: u64 = 1 << 20;
 /// How often a connection waiting for the helper's answer is looked at, to end the helper when it
 /// was closed.
-const WATCH: Duration = Duration::from_millis(200);
+pub(crate) const WATCH: Duration = Duration::from_millis(200);
 const CODE_PREFIX: &str = "fs1";
 
 /// The helper's own key, certificate and token.
@@ -51,7 +51,7 @@ pub struct Identity {
 }
 
 impl Identity {
-    fn folder(models: &Path) -> PathBuf {
+    pub(crate) fn folder(models: &Path) -> PathBuf {
         models.join("remote")
     }
 
@@ -106,11 +106,16 @@ impl Identity {
 
     /// What an administrator gives fotela to pair it.
     pub fn code(&self) -> String {
-        let fingerprint: String = Sha256::digest(&self.certificate).iter().map(|b| format!("{b:02x}")).collect();
-        format!("{CODE_PREFIX}.{}.{fingerprint}", self.token)
+        self.code_for(&self.token)
     }
 
-    fn config(&self) -> Result<ServerConfig, String> {
+    /// The same with another token: a household's, on a shared helper.
+    pub fn code_for(&self, token: &str) -> String {
+        let fingerprint: String = Sha256::digest(&self.certificate).iter().map(|b| format!("{b:02x}")).collect();
+        format!("{CODE_PREFIX}.{token}.{fingerprint}")
+    }
+
+    pub(crate) fn config(&self) -> Result<ServerConfig, String> {
         #[allow(
             deprecated,
             reason = "ring is the approved provider; the deprecation only steers to aws-lc-rs"
@@ -131,14 +136,14 @@ fn valid_token(token: &str) -> bool {
     token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn new_token() -> Result<String, String> {
+pub(crate) fn new_token() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| format!("no random bytes for a token: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Writes `bytes` to `path` whole, readable by its owner only.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let staged = path.with_extension("new");
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -192,16 +197,16 @@ pub fn listen(address: &str, models: &Path, helper: &Path) -> Result<(), String>
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct First {
-    token: String,
+pub(crate) struct First {
+    pub(crate) token: String,
     #[serde(default)]
     low_priority: bool,
 }
 
 /// A socket whose reads and writes must all be done by `until`, when it is set: the handshake and
 /// the token together, however slowly they are sent.
-struct Socket {
-    tcp: TcpStream,
+pub(crate) struct Socket {
+    pub(crate) tcp: TcpStream,
     until: Option<Instant>,
 }
 
@@ -237,9 +242,10 @@ impl Write for Socket {
     }
 }
 
-type Tls = BufReader<StreamOwned<ServerConnection, Socket>>;
+pub(crate) type Tls = BufReader<StreamOwned<ServerConnection, Socket>>;
 
-fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: &Path) -> Result<(), String> {
+/// The handshake and the first line, all within [`DEADLINE`]; no line when it is not one of ours.
+pub(crate) fn begin(tcp: TcpStream, config: Arc<ServerConfig>) -> Result<(Tls, Option<First>), String> {
     let _ = tcp.set_nodelay(true);
     let tls = ServerConnection::new(config).map_err(|e| e.to_string())?;
     let socket = Socket {
@@ -248,7 +254,22 @@ fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: 
     };
     let mut stream = BufReader::new(StreamOwned::new(tls, socket));
     let first = read_line(&mut stream, MAX_FIRST).map_err(|why| format!("no token: {why}"))?;
-    let first = serde_json::from_slice::<First>(&first).ok();
+    Ok((stream, serde_json::from_slice::<First>(&first).ok()))
+}
+
+/// The connection is served from now on: no deadline but for a write, and for a long silence.
+pub(crate) fn served(stream: &mut Tls) -> Result<(), String> {
+    let socket = &mut stream.get_mut().sock;
+    socket.until = None;
+    socket
+        .tcp
+        .set_read_timeout(Some(IDLE))
+        .and_then(|()| socket.tcp.set_write_timeout(Some(DEADLINE)))
+        .map_err(|e| e.to_string())
+}
+
+fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: &Path) -> Result<(), String> {
+    let (mut stream, first) = begin(tcp, config)?;
     let token = Identity::token(models).unwrap_or_default();
     let paired = !token.is_empty()
         && first
@@ -260,13 +281,7 @@ fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: 
     };
     let ready = format!("{{\"paired\":\"fotela-search {}\"}}", env!("CARGO_PKG_VERSION"));
     answer(&mut stream, ready.as_bytes())?;
-    let socket = &mut stream.get_mut().sock;
-    socket.until = None;
-    socket
-        .tcp
-        .set_read_timeout(Some(IDLE))
-        .and_then(|()| socket.tcp.set_write_timeout(Some(DEADLINE)))
-        .map_err(|e| e.to_string())?;
+    served(&mut stream)?;
 
     let mut command = Command::new(helper);
     command.arg("serve").arg("--models").arg(models);
@@ -359,7 +374,7 @@ fn connection(tcp: TcpStream, config: Arc<ServerConfig>, models: &Path, helper: 
 }
 
 /// Whether the other side closed `tcp`; nothing is read from it.
-fn closed(tcp: &TcpStream) -> bool {
+pub(crate) fn closed(tcp: &TcpStream) -> bool {
     if tcp.set_nonblocking(true).is_err() {
         return false;
     }
@@ -373,7 +388,7 @@ fn closed(tcp: &TcpStream) -> bool {
 }
 
 /// The child, ended when the connection is.
-struct Ended(Child);
+pub(crate) struct Ended(pub(crate) Child);
 
 impl Drop for Ended {
     fn drop(&mut self) {
@@ -382,7 +397,7 @@ impl Drop for Ended {
     }
 }
 
-fn answer(stream: &mut Tls, line: &[u8]) -> Result<(), String> {
+pub(crate) fn answer(stream: &mut Tls, line: &[u8]) -> Result<(), String> {
     let tls = stream.get_mut();
     tls.write_all(line)
         .and_then(|()| tls.write_all(b"\n"))
@@ -391,7 +406,7 @@ fn answer(stream: &mut Tls, line: &[u8]) -> Result<(), String> {
 }
 
 /// One line, its newline included, of at most `max` bytes.
-fn read_line(stream: &mut impl BufRead, max: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn read_line(stream: &mut impl BufRead, max: u64) -> Result<Vec<u8>, String> {
     let mut line = Vec::new();
     match stream.take(max).read_until(b'\n', &mut line) {
         Ok(_) if line.last() == Some(&b'\n') => Ok(line),
