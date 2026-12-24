@@ -2,7 +2,7 @@
 //! name the operator gave it and the SHA-256 of its token. The token itself is printed once, in the
 //! pairing code, and kept nowhere: 128 random bits, so a plain hash cannot be searched for it.
 
-use crate::listen::{Identity, new_token, write_private};
+use crate::listen::{Identity, new_token, open_private, write_private};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -48,7 +48,7 @@ fn change<T>(models: &Path, change: impl FnOnce(&mut Doc) -> Result<T, String>) 
     let folder = Identity::folder(models);
     let failed = |e: std::io::Error| format!("{}: {e}", folder.display());
     std::fs::create_dir_all(&folder).map_err(failed)?;
-    let lock = std::fs::File::create(folder.join("households.lock")).map_err(failed)?;
+    let lock = open_private(&folder.join("households.lock")).map_err(failed)?;
     lock.lock().map_err(failed)?;
     let mut doc = read(models)?;
     let done = change(&mut doc)?;
@@ -137,8 +137,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(path(dir.path())).unwrap().permissions().mode();
-            assert_eq!(mode & 0o077, 0, "its owner's only");
+            for file in std::fs::read_dir(Identity::folder(dir.path())).unwrap().map(|f| f.unwrap()) {
+                let mode = file.metadata().unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0, "its owner's only: {:?}", file.path());
+            }
         }
     }
 

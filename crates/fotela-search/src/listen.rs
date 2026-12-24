@@ -142,9 +142,8 @@ pub(crate) fn new_token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Writes `bytes` to `path` whole, readable by its owner only.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let staged = path.with_extension("new");
+/// Opens `path` to be written from its start, made for its owner only.
+pub(crate) fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -152,8 +151,13 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let written = options
-        .open(&staged)
+    options.open(path)
+}
+
+/// Writes `bytes` to `path` whole, readable by its owner only.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let staged = path.with_extension("new");
+    let written = open_private(&staged)
         .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
         .and_then(|()| std::fs::rename(&staged, path));
     written.map_err(|e| format!("{}: {e}", path.display()))
