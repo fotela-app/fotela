@@ -2,7 +2,7 @@
 title: Running fotela
 status: current
 last_reviewed: 2026-12-23
-applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, scripts/build-search-pack.sh]
+applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs, scripts/build-search-pack.sh]
 ---
 
 # Running fotela
@@ -31,6 +31,7 @@ target/release/fotela listen set --listen 0.0.0.0:8470 --origin http://nas.local
 target/release/fotela device list [--login anna]   # the devices (phone apps) logged in to accounts; also `device revoke <device_id>`; only while no server runs
 echo 'the password' | target/release/fotela account create anna --admin [--name Anna]   # an account (the first must be an administrator); also `account list`, and `account password <login>` (a new password, the same way; how a locked-out administrator gets back in); only while no server runs
 target/release/fotela takeout <takeout-dir> --library family [--apply]   # fill missing metadata from Takeout sidecars
+target/release/fotela migrate --from takeout <takeout-dir> --library family [--apply]   # move in from another photo service: its photos and albums, and what it knows of them; a check unless --apply; only while no server runs
 target/release/fotela time-zone America/New_York --library family [--from D --to D] [--apply]
 target/release/fotela reextract --library family [--apply]   # rewrite sidecars written by an older metadata extractor
 target/release/fotela trash add <asset-id>... --library family   # also `trash list`, `trash empty [--older-than 30d] [--apply]`; `fotela restore <asset-id>... --library family` takes assets out of the trash; `serve --empty-trash` empties daily what is 30 days old (never without the flag), and an administrator can have it emptied on the page (POST /api/admin/trash/empty); neither while a backup folder is set up and its newest backup is not complete
@@ -39,6 +40,18 @@ target/release/fotela repair --pair-live-photos [--apply]    # merge Live Photo 
 target/release/fotela faces status --library family   # whether faces are on, the model, and how many photos have been looked at; also `faces detect` (look at the rest now, as `serve` does in the background) and `faces clear` (remove what was found, under every model; names and answers stay); only while no server runs. An administrator turns faces on and chooses the model on the page (POST /api/admin/libraries/family/faces)
 target/release/fotela search status   # the model packs the search helper knows, which is installed, and how many photos of each library have their vector; also `search install <file>...` (the pack's files, checked against their SHA-256), `search index --library family` (give the rest their vector now), `search query --library family "a dog on a beach"` and `search clear --library family`; only while no server runs
 ```
+
+Which way in is for what:
+
+| You have | Use |
+| --- | --- |
+| A folder that keeps getting photos | `fotela watch` ([watched folders](../architecture/watched-folders.md)) |
+| A folder that should stay where it is | An external library: `fotela library create --external`, then `fotela scan` ([external libraries](../architecture/external-libraries.md)) |
+| A folder of photos to copy in once | `fotela import` |
+| An export from another photo service, with its albums and details | `fotela migrate` ([importing](../architecture/import-sources.md)) |
+
+`fotela migrate --from` takes `takeout` (an unpacked Google Takeout of Google Photos), the one
+service there is. It never writes in the export. Without `--apply` it only says what would come.
 
 Where the data directory lives (design §29; read by every command):
 

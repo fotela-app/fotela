@@ -23,11 +23,29 @@ static PERSON_MERGES: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomic
 /// How many ratings they recorded, and how many of those were cleared again.
 static RATINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static RATINGS_CLEARED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// How many operations an importer from another service recorded: the index keeps what those were.
+static BROUGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// How many rows the rebuilt indexes held of what importers brought: to assets, and albums.
+static BROUGHT_ASSET_ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static BROUGHT_ALBUM_ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The number of rows a dump says a table has.
+fn rows(dump: &str, table: &str) -> usize {
+    let head = format!("# {table} (");
+    let line = dump
+        .lines()
+        .find_map(|l| l.strip_prefix(&head))
+        .expect("the table is in the dump");
+    line.trim_end_matches(')').parse().unwrap()
+}
 
 /// Count an operation the journal took; `rated` holds the assets whose last
 /// rating record set one.
-fn recorded(op: &Op, rated: &mut Vec<String>) {
+fn recorded(op: &Op, actor: &str, rated: &mut Vec<String>) {
     use std::sync::atomic::Ordering::Relaxed;
+    if actor != ACTORS[0] {
+        BROUGHT.fetch_add(1, Relaxed);
+    }
     let name = op.name();
     if name.starts_with("person.") || name.starts_with("face") {
         FACE_OPS.fetch_add(1, Relaxed);
@@ -78,6 +96,8 @@ impl Rng {
 
 const TAGS: [&str; 6] = ["Beach", "beach", "BEACH", "家", "trip ", "Zürich"];
 const ALBUMS: [&str; 3] = ["A1", "A2", "A3"];
+/// A person, and the importers whose records the index remembers apart.
+const ACTORS: [&str; 3] = ["user:test", "takeout", "migrate:example"];
 /// Account ids albums are shown to.
 const PEOPLE: [&str; 2] = ["01JDXP00000000000000000005", "01JDXP00000000000000000007"];
 const GROUPS: [&str; 2] = ["01JDXQ00000000000000000003", "01JDXQ00000000000000000004"];
@@ -302,7 +322,8 @@ fn run(seed: u64, steps: usize) {
                     let Some(op) = random_op(&mut rng, &live, &gone, &rated) else {
                         continue;
                     };
-                    ops.push(op.clone());
+                    let actor = ACTORS[rng.below(ACTORS.len())];
+                    ops.push((op.clone(), actor));
                     purging.push(match &op {
                         Op::AssetPurge { asset, .. } => Some(asset.clone()),
                         _ => None,
@@ -310,17 +331,17 @@ fn run(seed: u64, steps: usize) {
                     items.push(GroupItem {
                         op,
                         op_id: None,
-                        actor: "user:test".into(),
+                        actor: actor.into(),
                     });
                 }
                 let results = match inst.as_ref().unwrap().submit_group("family", items) {
                     Ok(results) => results,
                     Err(e) => panic!("{context}: {e}"),
                 };
-                for ((result, purged), op) in results.into_iter().zip(purging).zip(ops) {
+                for ((result, purged), (op, actor)) in results.into_iter().zip(purging).zip(ops) {
                     if result.is_ok() {
                         gone.extend(purged);
-                        recorded(&op, &mut rated);
+                        recorded(&op, actor, &mut rated);
                     }
                 }
             }
@@ -332,10 +353,11 @@ fn run(seed: u64, steps: usize) {
                     Op::AssetPurge { asset, .. } => Some(asset.clone()),
                     _ => None,
                 };
-                match inst.as_ref().unwrap().submit("family", op.clone(), None, "user:test") {
+                let actor = ACTORS[rng.below(ACTORS.len())];
+                match inst.as_ref().unwrap().submit("family", op.clone(), None, actor) {
                     Ok(_) => {
                         gone.extend(purged);
-                        recorded(&op, &mut rated);
+                        recorded(&op, actor, &mut rated);
                     }
                     Err(Error::Rejected(_)) => {}
                     Err(e) => panic!("{context}: {e}"),
@@ -355,6 +377,9 @@ fn run(seed: u64, steps: usize) {
     i.rebuild_index().unwrap();
     assert_eq!(first, i.dump().unwrap(), "seed {seed}: rebuilding twice gives the same index");
     assert_eq!(live, first, "seed {seed}: the live index equals the rebuilt one");
+    for (table, count) in [("brought_asset", &BROUGHT_ASSET_ROWS), ("brought_album", &BROUGHT_ALBUM_ROWS)] {
+        count.fetch_add(rows(&first, table), std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// Floors well below what the 24 seeds recorded when this was written.
@@ -362,6 +387,9 @@ const FACE_OPS_AT_LEAST: usize = 200;
 const PERSON_MERGES_AT_LEAST: usize = 10;
 const RATINGS_AT_LEAST: usize = 20;
 const RATINGS_CLEARED_AT_LEAST: usize = 8;
+const BROUGHT_AT_LEAST: usize = 200;
+const BROUGHT_ASSET_ROWS_AT_LEAST: usize = 100;
+const BROUGHT_ALBUM_ROWS_AT_LEAST: usize = 10;
 
 #[test]
 fn live_index_equals_rebuilt_index() {
@@ -393,6 +421,21 @@ fn live_index_equals_rebuilt_index() {
     assert!(
         cleared >= RATINGS_CLEARED_AT_LEAST,
         "only {cleared}: the runs no longer clear a rating"
+    );
+    let brought = BROUGHT.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!("an importer recorded {brought} of the operations");
+    assert!(
+        brought >= BROUGHT_AT_LEAST,
+        "only {brought}: the runs no longer record as an importer"
+    );
+    let (assets, albums) = (
+        BROUGHT_ASSET_ROWS.load(std::sync::atomic::Ordering::Relaxed),
+        BROUGHT_ALBUM_ROWS.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    eprintln!("the rebuilt indexes remember {assets} things brought to assets and {albums} albums");
+    assert!(
+        assets >= BROUGHT_ASSET_ROWS_AT_LEAST && albums >= BROUGHT_ALBUM_ROWS_AT_LEAST,
+        "only {assets} and {albums}: the runs no longer compare what an importer brought"
     );
 }
 

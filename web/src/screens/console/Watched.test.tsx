@@ -48,6 +48,8 @@ describe("the watched folders section", () => {
   it("says when nothing is watched", async () => {
     openAt(PATH, { "GET /api/watch": { body: { folders: [] } } });
     expect(await screen.findByText("No folder is watched")).toBeTruthy();
+    const moving = within(screen.getByRole("main")).getByRole("link", { name: "From another service" });
+    expect(moving.getAttribute("href")).toBe("/settings/from-another-service?library=family");
   });
 
   it("shows a folder that cannot be listed, its problem, the files skipped and failed, and the watcher's own problem, in the server's words", async () => {

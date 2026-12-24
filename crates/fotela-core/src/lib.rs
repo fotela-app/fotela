@@ -12,6 +12,7 @@
 
 pub mod accounts;
 pub mod backup;
+pub mod bring;
 mod changes;
 mod config;
 mod detail;
@@ -50,7 +51,7 @@ pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, Sys
 pub use fotela_index::{CollectRow, GuestAsset};
 pub use fotela_store::BlobRead;
 pub use fotela_store::{FsChecks, FsFamily, FsKind};
-pub use import::{FileOutcome, ImportReport, Skipped, UnitFile};
+pub use import::{FileOutcome, ImportReport, Skipped, StagedFile, UnitFile};
 pub use instance::{ExternalFolder, Instance, LibraryStatus, Located, Resolved, Status};
 pub use lease::LeaseHandle;
 pub use merge::{MergePair, MergeReport, Merged};

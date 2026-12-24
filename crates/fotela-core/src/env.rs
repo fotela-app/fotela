@@ -46,6 +46,9 @@ pub struct Tuning {
     pub batch_files: usize,
     /// ... or this many bytes, whichever comes first.
     pub batch_bytes: u64,
+    /// An import from another service keeps this many bytes of the library's
+    /// disk free, for the journal, the index and everybody else.
+    pub bring_room: u64,
     /// Threads that hash and extract metadata.
     pub workers: usize,
     /// A journal segment is sealed after this many records ...
@@ -134,6 +137,7 @@ impl Default for Tuning {
         Self {
             batch_files: 64,
             batch_bytes: 256 << 20,
+            bring_room: 256 << 20,
             workers: std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(2),
             segment_max_records: 4096,
             segment_max_bytes: 8 << 20,

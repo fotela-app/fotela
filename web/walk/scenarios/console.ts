@@ -8,12 +8,13 @@ import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
 import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
 import { maintenance as maintenanceWords } from "../../src/i18n/en/maintenance.ts";
+import { moving as movingWords } from "../../src/i18n/en/moving.ts";
 import { server as serverWords } from "../../src/i18n/en/server.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
 import { watched as watchedWords } from "../../src/i18n/en/watched.ts";
 import type { RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
-import { freePort } from "../server.ts";
+import { freePort, madeUpTakeout } from "../server.ts";
 import {
   browse,
   byDesign,
@@ -38,12 +39,12 @@ import {
 const WHO = "Anna";
 
 /** From the front page, through the account's settings, to one of the administrators' sections. */
-async function reach(page: RecordingPage, origin: string, section: string): Promise<void> {
+async function reach(page: RecordingPage, origin: string, section: string, title = section): Promise<void> {
   await page.goto(`${origin}/`);
   await waitForAccount(page, WHO);
   await page.getByRole("link", { name: say(shellWords.accountOf, { name: WHO }) }).click();
   await page.getByRole("link", { name: section, exact: true }).click();
-  await page.getByRole("heading", { name: section, level: 1, exact: true }).waitFor();
+  await page.getByRole("heading", { name: title, level: 1, exact: true }).waitFor();
 }
 
 /** Counts the page's reads of one path of the server. */
@@ -139,6 +140,53 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             const left = succeeded(await anna.get("/api/watch"), "watch") as { folders: unknown[] };
             if (left.folders.length !== 0) throw new Error("the server still watches a folder the page stopped watching");
             report.exercised("a folder was watched through the page, shown once the watcher had it, and no longer watched");
+            page.expectClean(designed);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "An administrator looks through a Google Takeout, imports it and finds its album, in Settings → From another service",
+        async () => {
+          const server = await serve(ctx, freshData(ctx));
+          try {
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            const page = await pageOf(browser, server.url, "the administrator, moving in");
+            await withSessionOf(page, server.url, anna);
+            const reads = countReads(page, "/api/admin/migrate");
+            await reach(page, server.url, shellWords.fromService, movingWords.title);
+            const journal = async () => (succeeded(await anna.get("/api/admin/server"), "server") as { libraries: { slug: string; assets: number; journal_seq: number }[] }).libraries.find((one) => one.slug === "family");
+            const before = await journal();
+            const look = async (folder: string) => {
+              const dialog = page.getByRole("dialog", { name: say(movingWords.dialogTitle, { service: "Google Photos" }), exact: true });
+              await dialog.getByLabel(movingWords.folder, { exact: true }).fill(folder);
+              await dialog.getByLabel(movingWords.library, { exact: true }).selectOption("family");
+              await dialog.getByLabel(jobsWords.yourPassword, { exact: true }).fill(PASSWORD);
+              await dialog.getByRole("button", { name: movingWords.look, exact: true }).click();
+              await dialog.waitFor({ state: "detached" });
+            };
+            await page.getByRole("button", { name: movingWords.choose, exact: true }).click();
+            await look(realpathSync(mkdtempSync(join(ctx.dir, "plain-"))));
+            await page.getByRole("heading", { name: movingWords.refused, exact: true }).waitFor();
+            await page.getByRole("button", { name: movingWords.chooseAnother, exact: true }).click();
+            await look(madeUpTakeout(ctx.dir));
+            // A check counts a file it has not opened as new: the two photos and the one that is none.
+            await page.getByRole("heading", { name: say(movingWords.canComeIn, { count: 3 }), exact: true }).waitFor();
+            const looked = await journal();
+            if (looked?.assets !== before?.assets || looked?.journal_seq !== before?.journal_seq) throw new Error("the look through the export changed the library");
+            await page.getByRole("button", { name: movingWords.import, exact: true }).click();
+            await page.getByRole("heading", { name: say(movingWords.came, { count: 2 }), exact: true }).waitFor();
+            await page.getByText("clip.mts").waitFor();
+            const after = await journal();
+            if (after?.assets !== (before?.assets ?? 0) + 2) throw new Error(`the library has ${after?.assets} photos after ${before?.assets} and two that came in`);
+            const ended = reads();
+            await page.waitForTimeout(3000);
+            if (reads() !== ended) throw new Error("the page still reads the import after it ended");
+            await page.getByRole("link", { name: movingWords.show, exact: true }).click();
+            const albums = succeeded(await anna.get("/api/v1/libraries/family/albums"), "albums");
+            if (!JSON.stringify(albums).includes('"Moved"')) throw new Error("the album of the export is not in the library");
+            report.exercised("a folder that is no export was refused; a made-up Takeout was looked through with nothing written, then imported without the password again: two photos and their album");
             page.expectClean(designed);
           } finally {
             await server.stop();

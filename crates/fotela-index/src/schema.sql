@@ -57,6 +57,8 @@ CREATE TABLE blob (
   PRIMARY KEY (library_id, content_hash)       -- deduplication within a library
 ) STRICT;
 CREATE INDEX blob_asset ON blob (asset_id);
+-- whether the library has a file of this name and size (an import asks it of every file)
+CREATE INDEX blob_named ON blob (library_id, original_name, size);
 
 -- every layer of every overridable field
 CREATE TABLE asset_field (
@@ -179,6 +181,22 @@ CREATE TABLE face_skipped (
   asset_id TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
   x INTEGER NOT NULL, y INTEGER NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL,
   PRIMARY KEY (asset_id, x, y, w, h)
+) STRICT;
+
+-- what an importer from another service recorded (actors `takeout` and `migrate:<source>`), kept
+-- when a person undoes it, so that the importer does not record it a second time
+CREATE TABLE brought_asset (
+  asset_id TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
+  actor    TEXT NOT NULL,
+  what     TEXT NOT NULL CHECK (what IN ('tag', 'field', 'favorite', 'album')),
+  detail   TEXT NOT NULL,                       -- the folded tag, the field's name, '', the album's id
+  PRIMARY KEY (asset_id, actor, what, detail)
+) STRICT;
+CREATE TABLE brought_album (
+  library_id TEXT NOT NULL,
+  actor      TEXT NOT NULL,
+  album_id   TEXT NOT NULL,                     -- kept when the album is gone
+  PRIMARY KEY (library_id, actor, album_id)
 ) STRICT;
 
 CREATE TABLE purged (                          -- content hashes purged for good

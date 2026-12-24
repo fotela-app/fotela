@@ -1,4 +1,5 @@
 // Settings → Libraries: every library with its counts, creating one, and scanning an external one.
+import { Link } from "@tanstack/react-router";
 import { type FormEvent, useRef, useState } from "react";
 import { useBackup, useCreateLibrary, useLibraries, useJobs, useScan, useServerState } from "../../api/queries";
 import type { Jobs, LibraryCounts, ScanFinding } from "../../api/shapes";
@@ -78,6 +79,13 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
                 <FolderInput {...props} value={folder} onChange={setFolder} prompt={t("libraries.folderPrompt")} />
               )}
             </Field>
+            <p className="text-sm text-muted">
+              {t("libraries.otherService")}{" "}
+              <Link to="/settings/$section" params={{ section: "from-another-service" }} search={(search) => search} className="underline">
+                {t("libraries.otherServiceLink")}
+              </Link>
+              {t("libraries.otherServiceEnd")}
+            </p>
             {external ? <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={errorOf("own")} hint={t("libraries.passwordHint")} /> : null}
           </>
         )}

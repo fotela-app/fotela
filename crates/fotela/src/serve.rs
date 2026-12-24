@@ -166,6 +166,8 @@ pub(crate) struct App {
     pub(crate) backup: Arc<crate::backup::BackupDesk>,
     /// The one long job that runs, and how the last of each kind ended.
     pub(crate) jobs: Arc<crate::console::Jobs>,
+    /// Moving in from another photo service: the run that goes on, beside the desk, and the last one.
+    pub(crate) moves: Arc<crate::moving::Moves>,
     /// What the server knew once it was listening, for `GET /api/admin/server`.
     pub(crate) started: crate::console::Started,
     /// The uploads being received now.
@@ -1462,6 +1464,9 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("POST", "/api/backup/put-back", Administrator, post(crate::restore::put_back)),
         entry("GET", "/api/admin/server", Administrator, get(crate::console::server)),
         entry("GET", "/api/admin/jobs", Administrator, get(crate::console::jobs)),
+        entry("GET", "/api/admin/migrate", Administrator, get(crate::moving::status)),
+        entry("POST", "/api/admin/migrate", Administrator, post(crate::moving::start)),
+        entry("POST", "/api/admin/migrate/stop", Administrator, post(crate::moving::stop)),
         entry("POST", "/api/admin/watch", Administrator, post(crate::watched::add)),
         entry("POST", "/api/admin/watch/change", Administrator, post(crate::watched::change)),
         entry("POST", "/api/admin/watch/remove", Administrator, post(crate::watched::remove)),
@@ -2068,6 +2073,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             libraries,
             backup,
             jobs,
+            moves: Default::default(),
             started,
             receiving,
             share: RwLock::new(share),
@@ -2467,6 +2473,7 @@ pub(crate) mod tests {
                 libraries,
                 backup,
                 jobs,
+                moves: Default::default(),
                 started: crate::console::Started {
                     data_dir: data.display().to_string(),
                     mode: fotela_protocol::Mode::Plain,
@@ -3141,7 +3148,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 163 * 4 + 163 * 3);
+        assert_eq!(cases, 166 * 4 + 166 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3230,7 +3237,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (72, 2));
+        assert_eq!((changes, for_devices), (74, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3358,7 +3365,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 163);
+        assert_eq!(listed.len(), 166);
     }
 
     #[test]

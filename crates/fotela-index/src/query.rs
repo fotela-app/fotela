@@ -496,7 +496,48 @@ pub fn primary_blobs_named(conn: &Connection, lib: &LibraryId, name: &str, size:
         .collect()
 }
 
-/// What an asset has now, as far as reading Takeout metadata needs to know.
+/// A file of a library with this imported name and size, whatever its role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedFile {
+    pub asset_id: String,
+    pub content_hash: ContentHash,
+    /// Its asset is in the trash.
+    pub trashed: bool,
+}
+
+/// Blobs of `lib` of any role, in the trash or not, whose `original_name` is
+/// exactly `name` and whose size is `size`. Ordered by asset id, then hash.
+pub fn blobs_named(conn: &Connection, lib: &LibraryId, name: &str, size: u64) -> Result<Vec<NamedFile>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT b.asset_id, b.content_hash, a.trashed_at IS NOT NULL
+         FROM blob b JOIN asset a ON a.asset_id = b.asset_id
+         WHERE b.library_id = ?1 AND b.original_name = ?2 AND b.size = ?3
+         ORDER BY b.asset_id, b.content_hash",
+    )?;
+    let rows = stmt
+        .query_map(params![lib.as_str(), name, size as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(asset_id, hash, trashed)| {
+            Ok(NamedFile {
+                asset_id,
+                content_hash: ContentHash::parse(&hash).map_err(|e| IndexError::Other(e.to_string()))?,
+                trashed,
+            })
+        })
+        .collect()
+}
+
+/// Whether the asset is in the album.
+pub fn in_album(conn: &Connection, album_id: &str, asset_id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM album_asset WHERE album_id = ?1 AND asset_id = ?2")?
+        .exists([album_id, asset_id])?)
+}
+
+/// What an asset has now, as far as filling in what another service knows needs it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssetValues {
     /// Effective capture time and offset (`asset.captured_local`, `asset.captured_offset`).
@@ -509,6 +550,8 @@ pub struct AssetValues {
     /// Whether the asset has a place (`asset.lat` is not null).
     pub has_place: bool,
     pub favorite: bool,
+    /// 1 to 5; `None` when not rated.
+    pub rating: Option<u8>,
     /// Case-folded names of the asset's tags, sorted.
     pub tags: Vec<String>,
 }
@@ -518,7 +561,7 @@ pub struct AssetValues {
 pub fn asset_values(conn: &Connection, asset_id: &str) -> Result<Option<AssetValues>> {
     let row = conn
         .prepare_cached(
-            "SELECT captured_local, captured_offset, description, lat IS NOT NULL, favorite
+            "SELECT captured_local, captured_offset, description, lat IS NOT NULL, favorite, rating
              FROM asset WHERE asset_id = ?1",
         )?
         .query_row([asset_id], |r| {
@@ -528,10 +571,11 @@ pub fn asset_values(conn: &Connection, asset_id: &str) -> Result<Option<AssetVal
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, bool>(3)?,
                 r.get::<_, bool>(4)?,
+                r.get::<_, Option<u8>>(5)?,
             ))
         })
         .optional()?;
-    let Some((captured_local, captured_offset, description, has_place, favorite)) = row else {
+    let Some((captured_local, captured_offset, description, has_place, favorite, rating)) = row else {
         return Ok(None);
     };
     let exif: Option<String> = conn
@@ -555,6 +599,7 @@ pub fn asset_values(conn: &Connection, asset_id: &str) -> Result<Option<AssetVal
         description: description.filter(|d| !d.is_empty()),
         has_place,
         favorite,
+        rating,
         tags,
     }))
 }
@@ -2492,7 +2537,7 @@ mod tests {
         let c = ix.conn();
         c.execute(
             "UPDATE asset SET captured_local = '2015-07-04T20:00:00', captured_offset = 60,
-                              description = 'Sand', lat = 1.5, lon = 2.5, favorite = 1
+                              description = 'Sand', lat = 1.5, lon = 2.5, favorite = 1, rating = 4
              WHERE asset_id = 'FULL'",
             [],
         )
@@ -2522,6 +2567,7 @@ mod tests {
                 description: Some("Sand".into()),
                 has_place: true,
                 favorite: true,
+                rating: Some(4),
                 tags: vec!["beach".into(), "time zone unknown".into()],
             }
         );
@@ -2532,6 +2578,7 @@ mod tests {
             description: None,
             has_place: false,
             favorite: false,
+            rating: None,
             tags: vec![],
         };
         assert_eq!(asset_values(c, "EMPTY").unwrap().unwrap(), nothing);

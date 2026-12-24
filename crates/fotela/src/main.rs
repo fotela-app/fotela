@@ -25,6 +25,8 @@ mod libraries;
 mod listening;
 mod login;
 mod maintenance;
+mod migrate_cli;
+mod moving;
 mod origin;
 mod quiet;
 mod range;
@@ -104,6 +106,25 @@ enum Command {
     Device {
         #[command(subcommand)]
         command: DeviceCommand,
+    },
+    /// Move in from another photo service: its photos, with the albums, favourites, descriptions, dates, places and names it knows.
+    ///
+    /// It reads an export of the service and never writes in it. Photos the
+    /// library has already are not added again, and get what they lack. What
+    /// was deleted or changed in fotela stays so. It is only a check unless
+    /// --apply is given. A folder of plain photos is not an export: it belongs
+    /// to `fotela watch` or an external library.
+    Migrate {
+        #[arg(long, value_name = "SERVICE", help = migrate_cli::from_help())]
+        from: String,
+        /// The folder of the export, unpacked.
+        folder: PathBuf,
+        /// The library to import into.
+        #[arg(long, value_name = "SLUG")]
+        library: String,
+        /// Import it. Without it nothing is written.
+        #[arg(long)]
+        apply: bool,
     },
     /// Read what a Google Takeout export knows about files already in a library:
     /// capture time (for undated assets), description, place and favourite.
@@ -1101,26 +1122,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     "favourite:    {} {rec}, {} already a favourite, {} not favourited",
                     f.recorded, f.already_had, f.sidecar_has_none
                 );
-                if !report.months.is_empty() {
-                    println!(
-                        "capture times recorded in UTC, tagged \"time zone unknown\"; choose their zone with `fotela time-zone`:"
-                    );
-                    for m in &report.months {
-                        match m.offset_min {
-                            Some(off) => {
-                                let from = m.from_month.as_ref().map(|f| format!(", from {f}")).unwrap_or_default();
-                                println!(
-                                    "  {}  {} tagged, nearby photos suggest {} ({}{from})",
-                                    m.month,
-                                    m.tagged,
-                                    utc_offset(off),
-                                    photos(m.based_on)
-                                );
-                            }
-                            None => println!("  {}  {} tagged, no suggestion", m.month, m.tagged),
-                        }
-                    }
-                }
+                migrate_cli::print_months(&report.months);
                 if !report.applied {
                     println!("dry run: nothing was written; run again with --apply to record this");
                 }
@@ -1181,6 +1183,12 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 }
             });
         }
+        Command::Migrate {
+            from,
+            folder,
+            library,
+            apply,
+        } => return migrate_cli::run(&from, folder, &library, apply, json, cli.data.clone()),
         Command::Backup { command } => return backup_cli::run(command, json, cli.data.clone()),
         Command::Faces { command } => return faces_cli::run(command, json, cli.data.clone()),
         Command::Search { command } => return search_cli::run(command, json, cli.data.clone()),

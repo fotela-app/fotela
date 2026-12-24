@@ -6,6 +6,7 @@ import {
   BackIcon,
   ClockIcon,
   Dot,
+  DownloadIcon,
   DriveIcon,
   EyeIcon,
   PersonIcon,
@@ -26,7 +27,7 @@ const tile =
 // The section is what is current, whichever library the address names.
 const here = { includeSearch: false };
 
-type Section = "account" | "devices" | "time-zones" | "server" | "libraries" | "search" | "watched-folders" | "backup" | "maintenance";
+type Section = "account" | "devices" | "time-zones" | "server" | "libraries" | "search" | "watched-folders" | "from-another-service" | "backup" | "maintenance";
 
 /** The sections of the administrators, in the order they are offered, each with its icon. */
 const ADMINISTRATORS = [
@@ -34,6 +35,7 @@ const ADMINISTRATORS = [
   ["libraries", "shell.libraries", PhotosIcon],
   ["search", "shell.search", SearchIcon],
   ["watched-folders", "shell.watchedFolders", EyeIcon],
+  ["from-another-service", "shell.fromService", DownloadIcon],
   ["backup", "shell.backup", DriveIcon],
   ["maintenance", "shell.maintenance", WrenchIcon],
 ] as const;

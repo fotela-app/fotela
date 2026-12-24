@@ -1,13 +1,15 @@
 ---
 title: Takeout metadata and time zones
 status: current
-last_reviewed: 2026-12-01
-applies_to: [crates/fotela-core/src/takeout/, crates/fotela-core/src/time_zone.rs]
+last_reviewed: 2026-12-22
+applies_to: [crates/fotela-core/src/takeout/, crates/fotela-sources/src/takeout/, crates/fotela-core/src/time_zone.rs]
 ---
 
 # Takeout metadata and time zones
 
-`fotela-core/src/takeout/` reads Google Takeout sidecars (`pair.rs`: which `.json` belongs to which file; `sidecar.rs`: the fields) and fills in only what an asset lacks, through journal ops with actor `takeout`: a capture time for an undated asset (stored as UTC with offset 0 and tagged `time zone unknown`, plus `date near upload` when it is within 24 h of the upload time; a taken time equal to the upload time is skipped), description, GPS, favourite. Media files match assets by imported name and size, then content hash. `fotela-core/src/time_zone.rs` turns tagged UTC times into local times with `jiff`'s bundled tz database (never the system's). Both commands are dry runs unless `--apply`.
+`fotela-sources/src/takeout/` reads Google Takeout's JSON files (`pair.rs`: which `.json` belongs to which file; `sidecar.rs`: the fields). `fotela-core/src/takeout/` uses them to fill in only what an asset lacks, through journal ops with actor `takeout`: a capture time for an undated asset (stored as UTC with offset 0 and tagged `time zone unknown`, plus `date near upload` when it is within 24 h of the upload time; a taken time equal to the upload time is skipped), description, GPS, favourite. Media files match assets by imported name and size, then content hash. `fotela-core/src/time_zone.rs` turns tagged UTC times into local times with `jiff`'s bundled tz database (never the system's). Both commands are dry runs unless `--apply`.
+
+Which to use: `fotela takeout` fills in what photos already in the library lack, while [moving in](import-sources.md#google-takeout) (`fotela migrate --from takeout`) brings the photos and albums as well.
 
 ## 20. Filling in metadata from Takeout, and time zones
 
@@ -23,7 +25,7 @@ Both open the data directory as the writer (a dry run too, so that the dry run s
 ### 20.2 How files are matched to assets, and JSON to files
 
 - **Matching to assets**: first look in the index for the primary file by "name at import + size", and only when there is a candidate compute the content hash (BLAKE3); only the same hash counts as the same asset. A file whose name and size match nothing has its content not read, so most of a 97 GB Takeout need not be read. The video half of a Live Photo matches no primary file, and counts as "not in the library".
-- **Matching to JSON** (within the same directory, tried in turn): `<name>.json`; `<name>.supplemental-metadata.json`; for a duplicate `<stem>(<k>).<extension>` use `<stem>.<extension>(<k>).json`; an `-edited` copy uses the original's JSON; a JSON whose name Google has shortened: after removing `.json` it has at least 30 characters, it is a prefix of the file name, and its `title` is exactly this file name, and there is only one such. An album's `metadata.json` never is one. These rules were measured on the user's Takeout on the Unraid: of 26,380 media files, 23,303 are `<name>.json`, 1,454 are duplicates, 100 are shortened names, 1,169 are `-edited` copies, and 354 have no JSON.
+- **Matching to JSON** (within the same directory, tried in turn): `<name>.json`; `<name>.supplemental-metadata.json`; for a duplicate `<stem>(<k>).<extension>` use `<stem>.<extension>(<k>).json`, or the same with `.supplemental-metadata` before or after `(<k>)`; an `-edited` copy uses the original's JSON; last, a JSON found by its `title`. For that last rule, take the JSON's name without `.json` (and without `(<k>)` for a duplicate). It must be the file's name before the extension, or the first 30 characters or more of `<name>.supplemental-metadata`, or the name before the extension followed by the beginning of `.supplemental-metadata`. Its `title` must fit the file name: `_` in the file name may stand for a character that is no letter or digit, a title may have no extension, and a file name of 47 characters or more may be cut from a longer title with the same extension. Only one JSON may fit. An album's `metadata.json` never is one. An earlier, narrower form of these rules was measured on the user's Takeout on the Unraid: of 26,380 media files, 23,303 are `<name>.json`, 1,454 are duplicates, 100 are shortened names, 1,169 are `-edited` copies, and 354 have no JSON. The rules for newer names were not measured there.
 - **The same picture appearing several times** (once in a year folder and once in an album folder): processed in byte order of the relative path, the first copy that has a JSON decides, and the later ones count as "already decided". A copy with no JSON, or whose JSON cannot be read, does not count as deciding, and a later copy can still decide.
 
 ### 20.3 What is recorded, and when
@@ -59,5 +61,5 @@ The offset is kept in the record because it is known for certain. The rest of th
 
 The time zone can also be chosen in the page (`GET /api/time-zones`, and `GET`/`POST /api/libraries/{slug}/time-zone`; §22), not only with the command.
 
-- Importing files from Takeout, album membership, people, Google's `title` (which is the file name), guessing dates from file names.
+- By `fotela takeout`: importing files from Takeout, album membership, people, Google's `title` (which is the file name), guessing dates from file names.
 - The full Takeout on the user's Unraid has not been run; only a sample of 470 JSON files, and for description, place and favourite not one was ever recorded on real data.
