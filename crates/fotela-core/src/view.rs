@@ -91,8 +91,8 @@ impl ThumbSize {
     /// The longer edge, in pixels.
     pub fn edge(self) -> u32 {
         match self {
-            ThumbSize::Tile => 256,
-            ThumbSize::Preview => 1440,
+            ThumbSize::Tile => fotela_media::TILE_EDGE,
+            ThumbSize::Preview => fotela_media::PREVIEW_EDGE,
         }
     }
 

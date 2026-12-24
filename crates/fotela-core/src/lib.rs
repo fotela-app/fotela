@@ -28,6 +28,7 @@ pub mod links;
 mod merge;
 mod ops;
 mod pair;
+pub mod photo;
 mod rebuild;
 mod reextract;
 mod repair;

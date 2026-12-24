@@ -1,8 +1,8 @@
 ---
 title: Faces
 status: current
-last_reviewed: 2026-12-17
-applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-media/src/helper.rs, crates/fotela/src/quiet.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-core/examples/face_proposal.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
+last_reviewed: 2026-12-23
+applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-media/src/faces/, crates/fotela-media/src/photo.rs, crates/fotela-media/src/helper.rs, crates/fotela/src/quiet.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-core/examples/face_proposal.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
 ---
 
 # Faces
@@ -77,10 +77,13 @@ wrong EdgeFace vectors (cosine 0.70 to the reference) when the batch size was le
 
 `LibraryFaces` (`fotela-core/src/faces/library.rs`) looks for faces on one library's photos under
 one model version, one photo at a time, and keeps what it found in memory for the proposal.
+Choosing a photo (`begin`) and keeping its faces (`store`) are two steps, so that several photos can
+be out at once; `look` does both for the next photo.
 
 - **Which photos**: the assets not in the trash whose primary file is an image
   (`fotela_index::face_candidates`), newest first. A video's frames are not looked at.
-- **The picture**: the original decoded upright at full size by `fotela_media::upright`, the same
+- **The picture** (`fotela_media::faces::look`, `fotela-media/src/faces/find.rs`): the original decoded
+  upright at full size by `fotela_media::upright`, the same
   decoding a thumbnail is made by (one decoder path; a type with no thumbnail has no faces), then
   scaled down in memory to the 1440 preview's size, which the detector runs on. Nothing of it is
   written. Boxes and landmarks are kept in the journal's units, 1/10000 of the picture as shown
@@ -95,7 +98,7 @@ one model version, one photo at a time, and keeps what it found in memory for th
   scaled landmarks: the landmarks found at the larger size are what helps.
 - **Kept**: one entry per photo and model version through `DerivedStore`, kind
   `faces-<version>` (`faces-sface-d7911c85`), keyed by the content hash of the primary file. Its
-  layout (`found.rs`) is `ffc1`, the orientation (u8), the vector's length (u16) and the number
+  layout (`PhotoFaces`, `fotela-media/src/faces/found.rs`) is `ffc1`, the orientation (u8), the vector's length (u16) and the number
   of faces (u16), then for each face its box (4 × u16), five landmarks (10 × i16), score (f32),
   shorter side in pixels (u32) and vector (f32 each), little-endian: 4.4 KB for a photo of eight
   SFace faces. A photo with no face has an entry too, so it is not looked at again. An entry made
@@ -455,8 +458,11 @@ with it.
   similarity fit (against a numpy Umeyama reference) and the warp, all on synthetic input; and
   `tests/cli.rs`, which runs the program on usage errors, a missing detector, a missing EdgeFace
   file (only `--model edgeface` fails) and bad input; `serve` is exercised by `fotela-media`'s.
-- `crates/fotela-core/src/faces/`: the entry layout read back and anything else read as missing,
-  boxes to 1/10000 clipped to the picture, a face measured in the photo at full size as shown, the
+- `crates/fotela-media/src/faces/`: the entry layout, whose bytes are held by a test, read back and
+  anything else read as missing; boxes to 1/10000 clipped to the picture. `photo.rs`: the thumbnails,
+  the vector and the faces made from one decoding are the bytes the separate functions give, and the
+  helpers are given the same pictures.
+- `crates/fotela-core/src/faces/`: a face measured in the photo at full size as shown, the
   detail's faces (assigned, suggested, unknown; ignored and unclear ones left out), the face
   cut-out; `tests/faces.rs`: a far-away face neither asked about nor boxed in the detail until
   somebody decides about it; a face rejected for a person not suggested for them (a look-alike's

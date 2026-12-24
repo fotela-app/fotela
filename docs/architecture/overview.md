@@ -137,6 +137,7 @@ tokens, the upload routes and the version 1 interface (§28, §30, §31) exist f
 | crate | Job | Depends on |
 |---|---|---|
 | `fotela-protocol` | Every on-disk format and outward data structure: IDs, sidecars, journal records, version numbers. Does no IO | No internal dependency. Published on its own, as D7 says |
+| `fotela-job` | The messages between fotela and a photo worker ([worker-protocol](../reference/worker-protocol.md)). Does no IO | Depends on `serde` alone and on no fotela crate, so that it can be used without the rest. Nothing speaks it yet |
 | `fotela-store` | The `BlobStore` / `MetaStore` interfaces, the plaintext implementation, the read-only external library implementation, the backup tool's wrapper; the encrypted implementation (P5) is not built | protocol |
 | `fotela-media` | Type sniffing, EXIF and video metadata extraction; decoding and scaling for thumbnails, with HEIC, DNG and video frames done by separate programs; calling the face and search helpers, here or on another computer over TLS | protocol |
 | `fotela-index` | SQLite schema, queries, and the two functions that turn a sidecar or a journal record into rows. There are no migrations: a schema change bumps `SCHEMA_VERSION` and the index is rebuilt | protocol |
