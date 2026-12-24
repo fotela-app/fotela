@@ -3489,9 +3489,10 @@ while (my $line = <STDIN>) {
                 honest(job, original)
             });
             assert_eq!(before.choose("b").0, 200);
-            before.until("the first photos under the new model", |m| {
+            let model = before.until("the first photos under the new model", |m| {
                 m["switch"]["progress"]["done"].as_u64() > Some(0)
             });
+            assert!(model["switch"].get("waiting").is_none(), "a worker has the model: {model}");
             before.speed("paused");
             // What was away has come back.
             let done = |m: &Value| m["switch"]["progress"]["done"].as_u64().map(|n| n as usize);
