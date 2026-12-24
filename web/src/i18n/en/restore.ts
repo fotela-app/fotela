@@ -89,6 +89,7 @@ export const restore = {
   copyChecked: "Every file was checked.",
   copyNotChecked: "It was not checked, because it is not on a disk of this computer.",
   copyAside: "Its watched folders and network address are switched off.",
+  copySearch: "It does not use the shared search helper of the original.",
   copyNotComplete: "The backup it was made from is not complete.",
   copyErrors: { one: "The copy is made, but the check found 1 problem", other: "The copy is made, but the check found {count} problems" },
   copyErrorsHint: "Run fotela verify on the copy to see what is wrong.",

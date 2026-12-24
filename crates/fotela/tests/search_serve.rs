@@ -468,3 +468,65 @@ fn only_a_reader_of_the_library_may_search_it_and_the_text_is_never_logged() {
     assert!(said.contains("a query failed"), "{said}");
     assert!(!said.contains("zebra"), "the text is not logged: {said}");
 }
+
+#[test]
+fn the_shared_helper_config_toml_names_is_said_kept_from_the_page_and_checked_at_start() {
+    let cli = world();
+    let helper = stand_in();
+    let config = cli.data().join("config.toml");
+    let entry = |address: &str| {
+        let token = cli.data().parent().unwrap().join("no-such-token");
+        format!(
+            "[search_helper]\naddress = \"{address}\"\nfingerprint = \"{}\"\ntoken_file = \"{}\"\n",
+            "ab".repeat(32),
+            token.display()
+        )
+    };
+    // One that cannot be read stops the start, with why, though a flag says where to listen: search
+    // must not go to a model here unnoticed.
+    for (entry, said) in [
+        (entry("nowhere"), "[search_helper] address = \"nowhere\" is not host:port"),
+        (entry("nowhere").replace('"', ""), "config.toml cannot be read"),
+    ] {
+        std::fs::write(&config, entry).unwrap();
+        let run = cli.run(&["serve", "--port", "0"]);
+        assert_ne!(run.code, 0);
+        assert!(run.stderr.contains(said), "{}", run.stderr);
+    }
+
+    // A token file that is missing does not: search says it is off, and no model is run here.
+    std::fs::write(&config, entry("127.0.0.1:9")).unwrap();
+    // It stays when fotela writes the file itself.
+    cli.run(&["listen", "set", "--port", "8470"]).ok();
+    let kept = std::fs::read_to_string(&config).unwrap();
+    assert!(kept.contains("[serve]") && kept.contains(&entry("127.0.0.1:9")), "{kept}");
+    let server = serve(&cli, helper.path());
+    let admin = server.setup("anna", "Anna", "anna-password-1");
+    let began = Instant::now();
+    let state = loop {
+        let state = get_ok(&server, "/api/v1/libraries/family/search/state", &admin);
+        if state.get("checking").is_none() {
+            break state;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "{state}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(state["ready"], false);
+    assert!(state["reason"].as_str().unwrap().contains("token cannot be read"), "{state}");
+    assert_eq!(search(&server, &admin, "three men").status, 503);
+    assert!(
+        !helper.path().join("started.log").exists(),
+        "the helper beside fotela is not a way out"
+    );
+    let model = get_ok(&server, "/api/admin/search/model", &admin);
+    assert_eq!(
+        model["helper"],
+        json!({ "where": "remote", "address": "127.0.0.1:9", "operator": true })
+    );
+
+    // The page cannot choose another.
+    let body = json!({ "password": "anna-password-1", "where": "this" }).to_string();
+    let reply = server.post("/api/admin/search/helper", &body, &with(&admin));
+    assert_eq!(reply.status, 409, "{}", text(&reply));
+    assert!(text(&reply).contains("config.toml"), "{}", text(&reply));
+}

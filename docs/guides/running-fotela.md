@@ -1,7 +1,7 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-23
 applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs, scripts/build-search-pack.sh]
 ---
 
@@ -97,7 +97,8 @@ each one reads is in [HEIC](../architecture/heic.md), [DNG](../architecture/dng.
 `fotela-search`, the search helper, is built by `cargo build` beside `fotela` (`FOTELA_SEARCH_DIR`
 names another folder) and takes its models from the models folder (`db/models/` in the cache
 folder), or runs on another computer with `fotela-search serve --listen <address> --models <dir>`,
-paired by an administrator ([search](../architecture/search.md)).
+paired by an administrator, or once for the fotelas of several households with `--shared`, named in
+`config.toml` ([search](../architecture/search.md)).
 
 `fotela-faces`, the face helper, is built by `cargo build` beside `fotela` and reads its models
 from `fotela-face-models/` beside itself; `FOTELA_FACES_DIR` names one folder holding both. A model

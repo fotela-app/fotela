@@ -67,7 +67,8 @@ function Change({ model }: { model: SearchModel }) {
 function Standing({ model, onDownload }: { model: SearchModel; onDownload: (pack: SearchPack) => void }) {
   const chosen = model.packs.find((pack) => pack.id === model.model);
   const first = !model.ready && model.serving === undefined;
-  const offer = first && chosen !== undefined && !chosen.installed && model.download === undefined ? chosen : undefined;
+  // A shared helper's models are installed by whoever runs it.
+  const offer = first && model.helper.shared !== true && chosen !== undefined && !chosen.installed && model.download === undefined ? chosen : undefined;
   const short = offer?.memory !== undefined && model.helper.memory !== undefined && model.helper.memory < offer.memory.minimum;
   const tone: Tone = model.ready ? "ok" : model.reason === undefined ? "busy" : "attention";
   return (
@@ -170,10 +171,11 @@ function Indexing({ model }: { model: SearchModel }) {
   const libraries = useLibraries().data ?? [];
   if (!model.ready || libraries.length === 0) return null;
   return (
-    <Group title={t("search.indexing")} foot={t("search.indexingLead")}>
+    <Group title={t("search.indexing")} foot={model.helper.shared === true ? t("search.indexingShared") : t("search.indexingLead")}>
       <Rows list>
         {libraries.map((library) => (
-          <LibraryIndexing key={library.slug} slug={library.slug} name={library.name} speed={model.speed} />
+          // The speed is not a shared helper's: photos there wait for a worker, paused or not.
+          <LibraryIndexing key={library.slug} slug={library.slug} name={library.name} speed={model.helper.shared === true ? "" : model.speed} />
         ))}
       </Rows>
     </Group>
@@ -274,7 +276,7 @@ function Pack({ pack, model, ask }: { pack: SearchPack; model: SearchModel; ask:
             {t("search.delete")}
           </Button>
         ) : null}
-        {pack.installed || downloading !== undefined || first ? null : (
+        {pack.installed || downloading !== undefined || first || model.helper.shared === true ? null : (
           <Button
             variant="go"
             className="min-h-11 px-3 text-sm rail:min-h-9"
@@ -315,7 +317,7 @@ function Models({ model, ask, error }: { model: SearchModel; ask: (asking: Askin
       title={t("search.models")}
       foot={
         <>
-          {t("search.modelsLead")}
+          {model.helper.shared === true ? t("search.modelsShared") : t("search.modelsLead")}
           {memory !== undefined ? (
             <>
               {" "}
@@ -331,7 +333,7 @@ function Models({ model, ask, error }: { model: SearchModel; ask: (asking: Askin
         ))}
       </Rows>
       <ErrorText error={error} />
-      {model.packs.some((pack) => !pack.installed) ? (
+      {model.helper.shared !== true && model.packs.some((pack) => !pack.installed) ? (
         <Disclosure summary={t("search.installOffline")}>
           <p className="text-sm">{remote !== undefined ? t("search.installHowRemote", { address: remote }) : t("search.installHow")}</p>
         </Disclosure>
@@ -520,6 +522,11 @@ function Where({ model }: { model: SearchModel }) {
   );
 }
 
+/** Where the helper runs, when whoever runs the server says so in config.toml: nothing to choose. */
+function Told({ address }: { address: string }) {
+  return <Row icon={<ServerIcon />} label={t("search.runsOn")} hint={t("search.operatorLead", { address })} />;
+}
+
 export function Search() {
   const model = useSearchModel({ enabled: useAdministrator() });
   const [asking, setAsking] = useState<Asking | null>(null);
@@ -532,10 +539,10 @@ export function Search() {
           <Standing model={data} onDownload={(pack) => setAsking({ what: "download", pack })} />
           <Indexing model={data} />
           <Models model={data} ask={setAsking} error={choose.error ?? remove.error} />
-          <Group title={t("search.howRuns")} foot={t("search.speedLead")}>
+          <Group title={t("search.howRuns")} foot={data.helper.shared === true ? undefined : t("search.speedLead")}>
             <Rows>
-              <Speed model={data} />
-              <Where model={data} />
+              {data.helper.shared === true ? null : <Speed model={data} />}
+              {data.helper.operator === true ? <Told address={data.helper.address ?? ""} /> : <Where model={data} />}
             </Rows>
           </Group>
           {asking !== null ? <AskDialog asking={asking} model={data} choose={choose} remove={remove} onClose={() => setAsking(null)} /> : null}

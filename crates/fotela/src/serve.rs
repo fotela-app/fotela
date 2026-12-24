@@ -2004,6 +2004,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         ))
     };
     let search_folder = instance.search_folder();
+    let search_helper = instance.search_helper_settings().map_err(std::io::Error::other)?;
     let writer = Writer::start(instance);
     if lease.is_some() {
         // A signal stops the writer, which releases the lease after its last write.
@@ -2082,7 +2083,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             trash_retention_s: trash_timing.2,
             requests: crate::quiet::Requests::new(),
             faces: crate::faces::FaceDesk::new(),
-            search: crate::search::SearchDesk::new(search_folder),
+            search: crate::search::SearchDesk::new(search_folder, search_helper),
             folder_dialog: Default::default(),
             resources,
             links: RwLock::new(Arc::new(links)),
@@ -2363,10 +2364,24 @@ pub(crate) mod tests {
         /// packs are taken without their check. A script, so not on Windows.
         #[cfg(unix)]
         pub(crate) fn searching(accounts: Vec<Person>, program: &std::path::Path) -> Self {
-            Library::built(accounts, false, None, Some(program.to_path_buf()))
+            Library::built(accounts, false, None, Some((program.to_path_buf(), None)))
         }
 
-        fn built(accounts: Vec<Person>, no_login: bool, backup_tool: Option<PathBuf>, search: Option<PathBuf>) -> Self {
+        /// The same, with a shared search helper named in `config.toml`.
+        pub(crate) fn searching_with(
+            accounts: Vec<Person>,
+            program: &std::path::Path,
+            shared: fotela_core::SearchHelperSettings,
+        ) -> Self {
+            Library::built(accounts, false, None, Some((program.to_path_buf(), Some(shared))))
+        }
+
+        fn built(
+            accounts: Vec<Person>,
+            no_login: bool,
+            backup_tool: Option<PathBuf>,
+            search: Option<(PathBuf, Option<fotela_core::SearchHelperSettings>)>,
+        ) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let data = dir.path().join("data");
             Instance::init(&data, &quick_env()).unwrap();
@@ -2475,8 +2490,8 @@ pub(crate) mod tests {
                 requests: crate::quiet::Requests::new(),
                 faces: crate::faces::FaceDesk::new(),
                 search: match &search {
-                    None => crate::search::SearchDesk::new(search_folder),
-                    Some(program) => {
+                    None => crate::search::SearchDesk::new(search_folder, None),
+                    Some((program, shared)) => {
                         let models = search_folder.for_helper().to_path_buf();
                         let helper = fotela_core::search::SearchHelper::stand_in(program, &[], &models);
                         crate::search::SearchDesk::with(
@@ -2484,6 +2499,7 @@ pub(crate) mod tests {
                             Some(helper),
                             fotela_core::search::SearchHelper::unchecked_as,
                         )
+                        .naming(shared.clone())
                     }
                 },
                 folder_dialog: Default::default(),

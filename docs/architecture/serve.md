@@ -1,7 +1,7 @@
 ---
 title: The server and the web slice
 status: current
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-23
 applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/invitations.rs, crates/fotela/src/folders.rs, crates/fotela/src/folder_dialog.rs, crates/fotela/src/resources.rs, crates/fotela/src/faces.rs, crates/fotela/src/search.rs, crates/fotela-core/src/view.rs, crates/fotela/tests/common/mod.rs, crates/fotela/src/maintenance.rs]
 ---
 
@@ -15,7 +15,7 @@ The page is a static SPA in `web/` (plan D20, design §32): Vite, React, TanStac
 
 **Faces** ([faces](faces.md)): one background thread of `serve`, neither the writer nor a job of the administrator's desk, finds faces on the photos of the libraries that have them on and keeps them under `derived/`, each photo once no request is being answered and none has been for 20 ms (2 s at most); it keeps the latest proposal of each library in memory, where the face routes read it. The guard counts every request for it while it is answered (`quiet::Requests`, which the search worker waits for too), but a file being received, which lasts as long as the network takes. The face reads are `Reader` routes, never `Shown`; `POST /api/admin/libraries/{slug}/faces` is the administrator's, and the write route refuses `faces.enable` and `faces.model`.
 
-**Search** ([search](search.md)): one background thread of `serve` as the face worker is, which gives every photo its vector through `fotela-search`, giving way to requests the same way (the guard's count covers the search routes too), at the speed an administrator chose. The search reads are `Reader` routes, never `Shown`; the model and the speed are the administrator's (`/api/admin/search/model`, `POST /api/admin/search/indexing`). A switch of the model runs two engines, searches answering with the one before until every photo has the new one's vector. While the pack is not checked, or failed, the search answers 503 `search_off` with why.
+**Search** ([search](search.md)): one background thread of `serve` as the face worker is, which gives every photo its vector through `fotela-search` (none while the helper is one shared by several households, which takes search texts only), giving way to requests the same way (the guard's count covers the search routes too), at the speed an administrator chose. The search reads are `Reader` routes, never `Shown`; the model and the speed are the administrator's (`/api/admin/search/model`, `POST /api/admin/search/indexing`). A switch of the model runs two engines, searches answering with the one before until every photo has the new one's vector. While the pack is not checked, or failed, the search answers 503 `search_off` with why.
 
 Thumbnails are made on first request and cached in `derived/` under a key of content hash + `THUMB_VERSION` + orientation; the same version string goes into the URL so it can be cached forever. What cannot be thumbnailed returns 404 with `no-store` and nothing is cached, so support added later needs no cleanup.
 

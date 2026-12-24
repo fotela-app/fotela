@@ -12,10 +12,11 @@ pub trait Family {
 }
 
 /// The code of the pack's family, with its files loaded, under the pack's pipeline. A pipeline
-/// kept from before (`pack::PREVIOUS`) is matched here with the code that runs it.
-pub fn open(pack: &Pack) -> Result<Box<dyn Family>, String> {
+/// kept from before (`pack::PREVIOUS`) is matched here with the code that runs it. `texts_only`
+/// leaves out what only photos need: a photo is then refused.
+pub fn open(pack: &Pack, texts_only: bool) -> Result<Box<dyn Family>, String> {
     match (pack.known.family, pack.pipeline) {
-        ("eg2", crate::pack::PIPELINE) => Ok(Box::new(crate::eg2::Eg2::open(pack)?)),
+        ("eg2", crate::pack::PIPELINE) => Ok(Box::new(crate::eg2::Eg2::open(pack, texts_only)?)),
         ("eg2", other) => Err(format!("this helper has no code for {other} in the family eg2")),
         (other, _) => Err(format!("this helper does not run models of the family {other:?}")),
     }
