@@ -101,6 +101,15 @@ describe("faces in the libraries section", () => {
     expect(await within(await cardOnceRead("Name family")).findByText("Finding faces: 1,200 of 5,300 photos")).toBeTruthy();
   });
 
+  it("says why photos wait while no photo worker can be used", async () => {
+    const waiting = { reason: "The photo worker is busy with another household's photos.", since: "2026-12-24T10:00:00Z" };
+    const state = facesOn({ progress: { done: 1, total: 3, running: true }, waiting });
+    openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: state } });
+    const card = await cardOnceRead("Name family");
+    expect(await within(card).findByText(waiting.reason)).toBeTruthy();
+    expect(within(card).getByText(/Photos wait since/)).toBeTruthy();
+  });
+
   it("shows nothing of faces for a library whose faces route answers 404", async () => {
     const { reads } = openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn() } });
     await within(await cardOnceRead("Name family")).findByRole("switch", { name: "Find faces in Name family" });

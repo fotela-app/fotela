@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const TUNING: &str = "batch_files=4,durable=0,password_memory_kib=64,password_passes=1,watch_settle_ms=150,\
+pub const TUNING: &str = "batch_files=4,durable=0,password_memory_kib=64,password_passes=1,watch_settle_ms=150,\
                       watch_scan_every_ms=300,worker_again_ms=200,worker_idle_ms=500";
 
 /// Everything the stand-in offers, and vectors under the model the search helper has.
@@ -49,7 +49,7 @@ fn photo(name: &str, year: u32) -> Vec<u8> {
 }
 
 /// Adds `worker` to a data directory's `config.toml`, its token in a file beside the directory.
-fn pair(data: &Path, worker: &StandIn, connections: usize) {
+pub fn pair(data: &Path, worker: &StandIn, connections: usize) {
     let token = data.with_extension("token");
     std::fs::write(&token, TOKEN).unwrap();
     let config = data.join("config.toml");
@@ -329,8 +329,8 @@ fn a_search_is_answered_while_no_worker_can_be_reached() {
         search_state(&server).get("waiting").is_some() && faces_state(&server).get("waiting").is_some()
     });
     for state in [search_state(&server), faces_state(&server)] {
-        assert_eq!(state["waiting"]["reason"], "It cannot be reached.", "{state}");
-        assert!(state["waiting"]["since"].as_u64().unwrap() > 1_700_000_000_000, "{state}");
+        assert_eq!(state["waiting"]["reason"], "The photo worker cannot be reached.", "{state}");
+        assert!(state["waiting"]["since"].as_str().unwrap().starts_with("20"), "{state}");
         assert_eq!(state["progress"]["done"], 2, "what was found before is kept: {state}");
         assert_eq!(state["progress"]["running"], true);
         let text = state.to_string();
@@ -480,7 +480,7 @@ fn a_worker_with_another_certificate_or_token_is_not_used_and_the_state_says_so(
     other.fingerprint.clone_from(&world.worker.fingerprint);
     pair(&world.cli.data(), &other, 1);
     let server = world.serve();
-    let reason = "It does not take this server's token, or is not the one config.toml names.";
+    let reason = "The photo worker does not take this server's token, or is not the one config.toml names.";
     until("the reason", || search_state(&server)["waiting"]["reason"] == reason);
     assert_eq!(other.jobs().len(), 0);
     drop(server);
@@ -499,7 +499,7 @@ fn a_worker_with_another_certificate_or_token_is_not_used_and_the_state_says_so(
     std::fs::remove_file(&token).unwrap();
     let (server, said) = world.serve_with(&[], "");
     until("the reason", || {
-        search_state(&server)["waiting"]["reason"] == "Its token cannot be read; the server's log says why."
+        search_state(&server)["waiting"]["reason"] == "The photo worker's token cannot be read; the server's log says why."
     });
     drop(server);
     let said = String::from_utf8_lossy(&said.finish()).into_owned();
@@ -517,7 +517,7 @@ fn a_busy_worker_is_asked_again_and_another_one_takes_the_photos_meanwhile() {
     world.worker.turns_away(Some(busy.clone()));
     let server = world.serve();
     until("the reason", || {
-        search_state(&server)["waiting"]["reason"] == "It is busy with another household's photos."
+        search_state(&server)["waiting"]["reason"] == "The photo worker is busy with another household's photos."
     });
     world.worker.turns_away(None);
     searched(&server, 2);
@@ -586,4 +586,211 @@ fn several_connections_have_several_photos_at_once_and_none_twice() {
     hashes.sort();
     hashes.dedup();
     assert_eq!((hashes.len(), world.worker.jobs().len()), (12, 12));
+}
+
+/// The real `fotela-worker`: in `FOTELA_WORKER_DIR`, or else beside the `fotela` that is tested.
+struct Real {
+    child: std::process::Child,
+    address: String,
+}
+
+impl Drop for Real {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn worker_program() -> Option<std::path::PathBuf> {
+    let beside = Path::new(env!("CARGO_BIN_EXE_fotela")).parent().unwrap().to_owned();
+    let dir = std::env::var_os("FOTELA_WORKER_DIR").map_or(beside, Into::into);
+    let program = dir.join("fotela-worker");
+    if program.is_file() {
+        return Some(program);
+    }
+    let promised = std::env::var("FOTELA_TEST_WORKER").is_ok_and(|v| v == "works");
+    assert!(!promised, "FOTELA_TEST_WORKER promises {}", program.display());
+    eprintln!("fotela-worker: NOT TESTED ({} is not there)", program.display());
+    None
+}
+
+impl Real {
+    /// Starts it, and names it in the `config.toml` of `data`, as its pairing code says.
+    fn start(program: &Path, folder: &Path, data: &Path) -> Real {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let added = Command::new(program)
+            .args(["household", "add", "home", "--data"])
+            .arg(folder)
+            .output()
+            .unwrap();
+        let said = String::from_utf8(added.stdout).unwrap();
+        let code = said.trim().strip_prefix("pairing code: fw1.").expect("a pairing code");
+        let (token, fingerprint) = code.split_once('.').unwrap();
+        let mut command = Command::new(program);
+        command.args(["serve", "--listen", "127.0.0.1:0", "--data"]).arg(folder);
+        if let Some(models) = std::env::var_os("FOTELA_SEARCH_MODELS") {
+            command.arg("--models").arg(models);
+        }
+        let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let address = line.trim().strip_prefix("fotela-worker: listening on ").unwrap().to_owned();
+        std::fs::write(data.with_extension("token"), token).unwrap();
+        let text = format!(
+            "\n[[workers]]\naddress = {address:?}\nfingerprint = {fingerprint:?}\ntoken_file = {:?}\n",
+            data.with_extension("token")
+        );
+        let config = data.join("config.toml");
+        let before = std::fs::read_to_string(&config).unwrap_or_default();
+        std::fs::write(config, before + &text).unwrap();
+        Real { child, address }
+    }
+}
+
+/// Every file below `root` with its bytes.
+fn contents(root: &Path, keep: impl Fn(&str) -> bool) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<String> = list(root).into_iter().filter(|f| keep(f)).collect();
+    files.sort();
+    files
+        .into_iter()
+        .map(|f| (f.clone(), std::fs::read(root.join(&f)).unwrap()))
+        .collect()
+}
+
+/// The vectors of `family` under `identity`, by the photo's hash: a table keeps them in the order
+/// they came in.
+fn vectors(data: &Path, identity: &str, dim: usize) -> std::collections::BTreeMap<Vec<u8>, Vec<u8>> {
+    let folder = data.join(format!("derived/family/vectors-{identity}"));
+    let (rows, table) = (
+        std::fs::read(folder.join("rows")).unwrap(),
+        std::fs::read(folder.join("vectors")).unwrap(),
+    );
+    let (rows, _) = rows[64..].as_chunks::<36>();
+    (rows.iter().zip(table[64..].chunks_exact(dim * 4)))
+        .filter(|(row, _)| row[32] == 1)
+        .map(|(row, vector)| (row.to_vec(), vector.to_vec()))
+        .collect()
+}
+
+#[test]
+fn a_library_indexed_by_a_worker_equals_one_indexed_here() {
+    let Some(program) = worker_program() else { return };
+    let works = |name: &str| std::env::var(name).is_ok_and(|v| v.split(',').any(|p| p == "works" || p.ends_with("=works")));
+    // Said to work: the same two helpers for the library indexed here and for the worker.
+    let (faces, search) = (works("FOTELA_TEST_FACES"), works("FOTELA_TEST_SEARCH"));
+    if !faces || !search {
+        eprintln!("faces and vectors of a real worker: NOT TESTED without FOTELA_TEST_FACES and FOTELA_TEST_SEARCH");
+    }
+
+    let cli = Cli::new();
+    for known in &fotela_media::faces::KNOWN_FACES {
+        cli.write(&format!("faces/{}", known.file), known.jpeg);
+    }
+    let turned = JpegSpec {
+        orientation: Some(6),
+        ..Default::default()
+    };
+    cli.write("turned.jpg", &photo_jpeg(&turned, 1600, 400));
+    cli.write("wide.png", &fotela_media::testkit::picture_png(b"", 1500, 200));
+    cli.write("photo.dng", fotela_media::raw::KNOWN_DNG);
+    cli.import().ok();
+    if faces {
+        cli.run(&["debug", "op", "--library", "family", "faces.enable", r#"{"value":true}"#])
+            .ok();
+    }
+    if search {
+        // The pack as `fotela-search install` leaves it.
+        let models = cli.data().join("db/models");
+        std::fs::create_dir_all(&models).unwrap();
+        let from = Path::new(&std::env::var_os("FOTELA_SEARCH_MODELS").unwrap()).join("eg2");
+        std::os::unix::fs::symlink(from, models.join("eg2")).unwrap();
+    }
+    // The same library again, for the worker.
+    let there = cli.dir.path().join("there");
+    let copied = std::process::Command::new("cp")
+        .args(["-R", "-p"])
+        .args([cli.data(), there.clone()])
+        .status();
+    assert!(copied.unwrap().success());
+    let truth = |data: &Path| {
+        (
+            contents(&data.join("originals"), |_| true),
+            contents(&data.join("meta"), |_| true),
+        )
+    };
+    let before = truth(&there);
+
+    let tuning = format!("{TUNING},worker_idle_ms=10000");
+    let env = |data: &Path| {
+        vec![
+            ("FOTELA_DEBUG_TUNING".to_owned(), tuning.clone().into()),
+            ("FOTELA_DATA".to_owned(), data.as_os_str().to_owned()),
+        ]
+    };
+    let serve = |data: &Path| {
+        let env = env(data);
+        let env: Vec<(&str, &OsStr)> = env
+            .iter()
+            .map(|(k, v): &(String, std::ffi::OsString)| (k.as_str(), v.as_os_str()))
+            .collect();
+        Server::start_plain(&cli, &env).0
+    };
+    let finished = |server: &Server| {
+        let began = Instant::now();
+        loop {
+            let (f, s) = (faces_state(server), search_state(server));
+            let left = |p: &Value| p["running"] == true || p["done"] == 0;
+            if (!faces || !left(&f["progress"])) && (!search || (s["ready"] == true && !left(&s["progress"]))) {
+                return;
+            }
+            assert!(began.elapsed() < Duration::from_secs(300), "not finished: {f} {s}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+
+    // Here: the thumbnails made as somebody looks, the rest in the background.
+    let here = serve(&cli.data());
+    let mut shown = 0;
+    for (id, _) in cli.assets() {
+        for edge in [256, 1440] {
+            let reply = here.get(&format!("/t/{id}/{edge}"));
+            shown += usize::from(reply.status == 200);
+        }
+    }
+    finished(&here);
+    drop(here);
+
+    let folder = cli.dir.path().join("worker");
+    let worker = Real::start(&program, &folder, &there);
+    let server = serve(&there);
+    let thumbnail = |f: &str| f.split('/').nth(1).is_some_and(|k| k.starts_with("thumb"));
+    let of_photos = |data: &Path| contents(&data.join("derived"), thumbnail);
+    let ours = of_photos(&cli.data());
+    let names = |of: &[(String, Vec<u8>)]| of.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    assert!(ours.len() >= 12 && shown >= ours.len(), "{shown} shown: {:?}", names(&ours));
+    until("the worker's thumbnails", || of_photos(&there).len() >= ours.len());
+    finished(&server);
+    drop(server);
+    assert!(!worker.address.is_empty());
+    let theirs = of_photos(&there);
+    assert_eq!(names(&theirs), names(&ours));
+    assert!(theirs == ours, "a thumbnail differs in its bytes");
+    if faces {
+        let kept = |data: &Path| {
+            contents(&data.join("derived"), |f| {
+                f.split('/').nth(1).is_some_and(|k| k.starts_with("faces"))
+            })
+        };
+        let (theirs, ours) = (kept(&there), kept(&cli.data()));
+        assert!(ours.len() >= 4);
+        assert_eq!(names(&theirs), names(&ours));
+        assert!(theirs == ours, "the faces of a photo differ");
+    }
+    if search {
+        let (theirs, ours) = (vectors(&there, IDENTITY, 512), vectors(&cli.data(), IDENTITY, 512));
+        assert!(ours.len() >= 6);
+        assert!(theirs == ours, "a vector differs");
+    }
+    assert!(truth(&there) == before, "the originals or the records changed");
 }

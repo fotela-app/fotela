@@ -133,6 +133,16 @@ export function Said({ children, className }: { children: string; className?: st
   );
 }
 
+/** Why photos wait while no photo worker can be used, and since when. */
+export function PhotosWait({ why }: { why: { reason: string; since?: string } }) {
+  return (
+    <>
+      <Said>{why.reason}</Said>
+      {why.since === undefined ? null : <> {t("search.waitingSince", { since: formatInstant(why.since) })}</>}
+    </>
+  );
+}
+
 type Running = NonNullable<Jobs["running"]>;
 
 /** A job that runs: a bar with its name, and how far it has come once the total is known. */

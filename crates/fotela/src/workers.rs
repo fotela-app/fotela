@@ -21,7 +21,7 @@ use fotela_core::remote::Pairing;
 use fotela_core::worker::{Answer, Ended, Worker};
 use fotela_core::{IndexReader, ThumbSize, Tuning, WorkerSettings};
 use fotela_job::{Can, Code, Job};
-use fotela_protocol::LibraryId;
+use fotela_protocol::{LibraryId, Timestamp};
 use std::collections::HashSet;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -57,12 +57,14 @@ impl Trouble {
     /// Why, for people: no address, nothing the worker said.
     fn reason(self) -> &'static str {
         match self {
-            Trouble::NoToken => "Its token cannot be read; the server's log says why.",
-            Trouble::Unreachable => "It cannot be reached.",
-            Trouble::NotPaired => "It does not take this server's token, or is not the one config.toml names.",
-            Trouble::Busy => "It is busy with another household's photos.",
-            Trouble::Unusable => "It does not answer as this version of fotela expects: upgrade the older of the two.",
-            Trouble::Failing => "It failed on photo after photo.",
+            Trouble::NoToken => "The photo worker's token cannot be read; the server's log says why.",
+            Trouble::Unreachable => "The photo worker cannot be reached.",
+            Trouble::NotPaired => "The photo worker does not take this server's token, or is not the one config.toml names.",
+            Trouble::Busy => "The photo worker is busy with another household's photos.",
+            Trouble::Unusable => {
+                "The photo worker does not answer as this version of fotela expects: upgrade the older of the two."
+            }
+            Trouble::Failing => "The photo worker failed on photo after photo.",
         }
     }
 }
@@ -73,8 +75,8 @@ struct Standing {
     /// What it could do when it was last reached.
     can: Option<Can>,
     looked: Option<Instant>,
-    /// Why it is not used, and since when (UTC milliseconds).
-    trouble: Option<(Trouble, u64)>,
+    /// Why it is not used, and since when.
+    trouble: Option<(Trouble, Timestamp)>,
     /// Not before this.
     again: Option<Instant>,
     /// Times in a row it could not be used.
@@ -189,17 +191,17 @@ impl Workers {
         self.reached().iter().any(|can| board::makes(can, &thing))
     }
 
-    /// Why no worker can be used now, and since when (UTC milliseconds); `None` when one can, or
+    /// Why no worker can be used now, and since when; `None` when one can, or
     /// has not been tried yet.
-    fn trouble(&self) -> Option<(Trouble, u64)> {
-        let each: Option<Vec<(Trouble, u64)>> = self.workers.iter().map(|one| lock(&one.standing).trouble).collect();
+    fn trouble(&self) -> Option<(Trouble, Timestamp)> {
+        let each: Option<Vec<(Trouble, Timestamp)>> = self.workers.iter().map(|one| lock(&one.standing).trouble).collect();
         each?.into_iter().min_by_key(|(_, since)| *since)
     }
 
     /// What an answer says while photos wait for a worker that cannot be used: why, and since when.
     pub(crate) fn waiting(&self) -> Option<serde_json::Value> {
         let (trouble, since) = self.trouble()?;
-        Some(serde_json::json!({ "reason": trouble.reason(), "since": since }))
+        Some(serde_json::json!({ "reason": trouble.reason(), "since": since.to_string() }))
     }
 
     /// The worker answered, and can do `can`.
@@ -237,7 +239,7 @@ impl Workers {
                 if trouble != Trouble::Busy {
                     eprintln!("workers: {}: {why}; trying it again", one.settings.address);
                 }
-                now_ms()
+                Timestamp::from_unix_seconds((crate::auth::now_ms() / 1000) as i64)
             }
         };
         standing.trouble = Some((trouble, since));
@@ -291,10 +293,6 @@ impl Workers {
             );
         }
     }
-}
-
-fn now_ms() -> u64 {
-    crate::auth::now_ms()
 }
 
 /// The pairing of `[[workers]]` entry. The reason there is none never holds the token.

@@ -1841,6 +1841,7 @@ fn waiting(app: &App) -> Option<serde_json::Value> {
         return None;
     }
     let side = app.search.ready().ok()?;
+    // No `since`: nothing is wrong with the worker, whoever runs it installs the model there.
     let none_has_it = app.workers.any_was_reached() && !app.workers.makes_vectors(side.identity());
     (app.workers.waiting())
         .or_else(|| none_has_it.then(|| serde_json::json!({ "reason": "No photo worker has this search model." })))
@@ -2044,6 +2045,9 @@ fn admin_state(app: &App) -> serde_json::Value {
             pack
         })
         .collect();
+    if app.workers.are_set_up() {
+        body["workers"] = true.into();
+    }
     body["speeds"] = Speed::ALL.iter().map(|s| s.name()).collect();
     {
         let download = desk.download.lock().unwrap_or_else(|p| p.into_inner());
