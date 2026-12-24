@@ -1072,6 +1072,11 @@ impl DerivedStore for PlainStore {
         read_optional(&self.derived_path(lib, kind, of)?)
     }
 
+    fn has_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<bool> {
+        let path = self.derived_path(lib, kind, of)?;
+        path.try_exists().map_err(io_err(&path))
+    }
+
     fn remove_derived(&self, lib: &LibraryId, of: &ContentHash) -> Result<u32> {
         let root = self.derived_root.join(self.slug(lib)?.as_str());
         let kinds = match fs::read_dir(&root) {

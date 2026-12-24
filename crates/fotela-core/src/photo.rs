@@ -1,8 +1,13 @@
-//! The original of a photo that something is to be made of.
+//! The original of a photo that something is to be made of, and the
+//! thumbnails of one that were made elsewhere.
 
-use fotela_index::PrimaryBlob;
+use crate::scan::ORIGINAL_MISSING;
+use crate::view::ThumbSize;
+use crate::{IndexReader, Result, Viewer};
+use fotela_index::{self as index, ArrivedPhoto, PrimaryBlob};
 use fotela_media::Stored;
-use fotela_store::BlobRead;
+use fotela_protocol::{ContentHash, LibraryId};
+use fotela_store::{BlobRead, BlobStore, DerivedStore, StoreError};
 use std::io::BufReader;
 
 /// What there is to read of a photo that was chosen.
@@ -19,18 +24,99 @@ pub struct Original {
     pub reader: BufReader<Box<dyn BlobRead>>,
     pub mime: String,
     pub stored: Stored,
+    /// The bytes of its file, as the index has them.
+    pub bytes: u64,
 }
 
-impl Original {
-    pub(crate) fn of(file: Box<dyn BlobRead>, blob: &PrimaryBlob) -> Original {
-        Original {
-            reader: BufReader::new(file),
-            mime: blob.mime.clone(),
-            stored: Stored {
-                orientation: blob.orientation,
-                size: blob.dimensions,
-                duration_ms: blob.duration_ms,
-            },
+/// A photo as it was chosen: which file, and which way it is turned.
+#[derive(Debug, Clone, Copy)]
+pub struct Chosen<'a> {
+    pub asset_id: &'a str,
+    pub content_hash: &'a ContentHash,
+    pub orientation: Option<u32>,
+}
+
+impl Chosen<'_> {
+    /// Whether `blob` is still that photo, turned the same way.
+    fn is(&self, blob: &PrimaryBlob) -> bool {
+        blob.content_hash == *self.content_hash && blob.orientation == self.orientation
+    }
+
+    /// Whether the asset's photo is still this one.
+    pub(crate) fn is_now(&self, reader: &IndexReader) -> Result<bool> {
+        Ok(index::primary_blob(reader.conn(), self.asset_id)?.is_some_and(|b| self.is(&b)))
+    }
+}
+
+impl Viewer {
+    /// Opens the original of a photo.
+    pub fn open_photo(&self, reader: &IndexReader, photo: Chosen) -> Result<Opened> {
+        let conn = reader.conn();
+        let Some(blob) = index::primary_blob(conn, photo.asset_id)?.filter(|b| photo.is(b)) else {
+            return Ok(Opened::Gone);
+        };
+        if index::asset_has_tag(conn, &blob.asset_id, ORIGINAL_MISSING)? || self.no_longer_that_file(&blob)? {
+            return Ok(Opened::Unreadable("the original is missing".into()));
         }
+        let opened = self.stores().open(&blob.library_id, &blob.locator);
+        match opened {
+            Ok(file) => Ok(Opened::Original(Original {
+                reader: BufReader::new(file),
+                mime: blob.mime,
+                stored: Stored {
+                    orientation: blob.orientation,
+                    size: blob.dimensions,
+                    duration_ms: blob.duration_ms,
+                },
+                bytes: blob.size,
+            })),
+            Err(e) if self.folder_is_gone(&blob.library_id, &e) => {
+                Ok(Opened::Unreadable("the library's folder is not there".into()))
+            }
+            // Gone from the disk without being purged: `verify` says so; it has no picture.
+            Err(StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Opened::Unreadable("the original is missing".into()))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The photos of `lib`, the last to arrive first.
+    pub fn photos_by_arrival(&self, reader: &IndexReader, lib: &LibraryId) -> Result<Vec<ArrivedPhoto>> {
+        Ok(index::photos_by_arrival(reader.conn(), lib)?)
+    }
+
+    /// The sizes in which a photo turned this way has no thumbnail stored.
+    pub fn lacks_thumbnails(&self, lib: &LibraryId, of: &ContentHash, orientation: Option<u32>) -> Result<Vec<ThumbSize>> {
+        let mut lacks = Vec::new();
+        for size in [ThumbSize::Tile, ThumbSize::Preview] {
+            if !self.stores().has_derived(lib, &size.kind(orientation), of)? {
+                lacks.push(size);
+            }
+        }
+        Ok(lacks)
+    }
+
+    /// Keeps a thumbnail made elsewhere, one that is not provisional. Says whether it did: not of a
+    /// photo that changed or went since it was chosen.
+    pub fn keep_thumbnail(
+        &self,
+        reader: &IndexReader,
+        lib: &LibraryId,
+        photo: Chosen,
+        size: ThumbSize,
+        jpeg: &[u8],
+    ) -> Result<bool> {
+        if !photo.is_now(reader)? {
+            return Ok(false);
+        }
+        let of = photo.content_hash;
+        self.stores().put_derived(lib, &size.kind(photo.orientation), of, jpeg)?;
+        // Purged meanwhile: the purge removed what was there then, so this has to go as well.
+        if index::find_blob(reader.conn(), lib, of)?.is_none() {
+            let _ = self.stores().remove_derived(lib, of);
+            return Ok(false);
+        }
+        Ok(true)
     }
 }

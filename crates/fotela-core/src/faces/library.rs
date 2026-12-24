@@ -6,14 +6,13 @@
 //! into the index.
 
 use super::{Detected, FaceDecisions, Params, Proposal, attach, kind, propose};
-use crate::photo::{Opened, Original};
-use crate::scan::ORIGINAL_MISSING;
+use crate::photo::{Chosen, Opened};
 use crate::{IndexReader, Result, Viewer};
 use fotela_index::{self as index, FaceCandidate};
 use fotela_media::faces::{FaceEngine, FaceModel, Found, NotLooked, PhotoFaces, look};
 use fotela_protocol::journal::{FaceBox, FaceRef};
 use fotela_protocol::{ContentHash, LibraryId};
-use fotela_store::{BlobStore, DerivedStore};
+use fotela_store::DerivedStore;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// What became of the photo [`LibraryFaces::look`] took.
@@ -186,29 +185,35 @@ impl LibraryFaces {
         Some(c)
     }
 
+    /// The photos still to look at, without those that are out.
+    pub fn waiting(&self) -> impl Iterator<Item = &FaceCandidate> {
+        self.todo.iter()
+    }
+
+    /// Takes the photo `hash` turned as `orientation` says, wherever it is in the list: something
+    /// came of it elsewhere. As from [`begin`](LibraryFaces::begin), it is out then; `None` when it
+    /// is not waiting (any more).
+    pub fn take(&mut self, hash: &ContentHash, orientation: Option<u32>) -> Option<FaceCandidate> {
+        let of = |c: &FaceCandidate| c.content_hash == *hash && c.orientation == orientation;
+        let at = self.todo.iter().position(of)?;
+        let c = self.todo.remove(at)?;
+        self.out.push(Out {
+            candidate: c.clone(),
+            listed: true,
+        });
+        Some(c)
+    }
+
     /// Opens the original of a photo that [`begin`](LibraryFaces::begin) gave.
     pub fn open(&self, viewer: &Viewer, reader: &IndexReader, c: &FaceCandidate) -> Result<Opened> {
-        let conn = reader.conn();
-        let Some(blob) = index::primary_blob(conn, &c.asset_id)?.filter(|b| is_now(b, c)) else {
-            return Ok(Opened::Gone);
-        };
-        if index::asset_has_tag(conn, &blob.asset_id, ORIGINAL_MISSING)? || viewer.no_longer_that_file(&blob)? {
-            return Ok(Opened::Unreadable("the original is missing".into()));
-        }
-        match viewer.stores().open(&blob.library_id, &blob.locator) {
-            Ok(file) => Ok(Opened::Original(Original::of(file, &blob))),
-            Err(e) if viewer.folder_is_gone(&blob.library_id, &e) => {
-                Ok(Opened::Unreadable("the library's folder is not there".into()))
-            }
-            Err(e) => Err(e.into()),
-        }
+        viewer.open_photo(reader, chosen(c))
     }
 
     /// Keeps the faces found on a photo that is out: [`Looked::Stored`], or [`Looked::Gone`] when
     /// it changed or went meanwhile, and then nothing is kept. After an error it is still out.
     pub fn store(&mut self, viewer: &Viewer, reader: &IndexReader, c: &FaceCandidate, faces: Vec<Found>) -> Result<Looked> {
         let conn = reader.conn();
-        if index::primary_blob(conn, &c.asset_id)?.is_none_or(|b| !is_now(&b, c)) {
+        if !chosen(c).is_now(reader)? {
             self.let_go(c);
             return Ok(Looked::Gone);
         }
@@ -333,9 +338,12 @@ fn same(a: &FaceCandidate, b: &FaceCandidate) -> bool {
     a.asset_id == b.asset_id && a.content_hash == b.content_hash && a.orientation == b.orientation
 }
 
-/// Whether an asset's primary file is still the photo `c`, turned the same way.
-fn is_now(blob: &index::PrimaryBlob, c: &FaceCandidate) -> bool {
-    blob.content_hash == c.content_hash && blob.orientation == c.orientation
+fn chosen(c: &FaceCandidate) -> Chosen<'_> {
+    Chosen {
+        asset_id: &c.asset_id,
+        content_hash: &c.content_hash,
+        orientation: c.orientation,
+    }
 }
 
 fn orientation(c: &FaceCandidate) -> u8 {

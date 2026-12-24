@@ -101,7 +101,7 @@ impl ThumbSize {
     }
 
     /// Where thumbnails of this size, turned this way, are cached.
-    fn kind(self, orientation: Option<u32>) -> String {
+    pub(crate) fn kind(self, orientation: Option<u32>) -> String {
         format!("thumb{}-v{THUMB_VERSION}-o{}", self.edge(), orientation.unwrap_or(0))
     }
 }

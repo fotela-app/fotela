@@ -256,6 +256,8 @@ pub trait DerivedStore: Send + Sync {
     fn put_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash, bytes: &[u8]) -> Result<()>;
     /// `None` when there is no such entry.
     fn get_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<Option<Vec<u8>>>;
+    /// Whether there is such an entry, without reading it.
+    fn has_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<bool>;
     /// Remove the entry of `of` under every kind of `lib`, and say how many
     /// were removed. Entries already gone are not an error.
     fn remove_derived(&self, lib: &LibraryId, of: &ContentHash) -> Result<u32>;
