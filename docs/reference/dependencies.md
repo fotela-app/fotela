@@ -1,7 +1,7 @@
 ---
 title: Dependencies
 status: current
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-24
 applies_to: [Cargo.toml, deny.toml]
 ---
 
@@ -36,15 +36,15 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | Password hashing (Argon2id), see §27 | `argon2` | core | MIT OR Apache-2.0 |
 | Random numbers for salts, tokens and upload ids | `getrandom` | core, `fotela` | MIT OR Apache-2.0 |
 | File-system notifications for watched folders, kept below 9, see §26 | `notify` | core | CC0-1.0 |
-| The kind of file system (`statfs`), lock errors, the host name, see §29; the size of the data directory's file system (`statvfs`), see [serve](../architecture/serve.md); Unix only | `rustix` | store, `fotela` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| The kind of file system (`statfs`), lock errors, the host name, see §29; the size of the data directory's file system (`statvfs`), see [serve](../architecture/serve.md); ending what a photo worker's session started; Unix only | `rustix` | store, `fotela`, `fotela-search`, `fotela-worker` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | The machine's memory and load, and the server's CPU time and resident memory (`system` only; `disk` too on Windows, for the data directory's disk), see [serve](../architecture/serve.md) | `sysinfo` 0.38 | `fotela` | MIT |
 | DNG development, see §18 | `rawler` | `fotela-raw` only | LGPL-2.1 |
 | Running the face models (pure Rust, CPU only, one thread; pinned to 0.23.11), see [faces](../architecture/faces.md); and the search model, with `tract-linalg`'s `multithread-mm` for its threads, see [search](../architecture/search.md) | `tract-onnx`, `tract-linalg` | `fotela-faces` and `fotela-search` only | MIT OR Apache-2.0 |
 | The search model's tokenizer (`fancy-regex`, not Oniguruma, whose BSD-2-Clause is not on the list) | `tokenizers` | `fotela-search` | Apache-2.0 |
-| TLS 1.3 for the search helper on another computer (ring, no TLS 1.2, the certificate pinned), and for the search model's download, see [search](../architecture/search.md) | `rustls` (`ring`) | media, `fotela`, `fotela-search` | Apache-2.0 OR ISC OR MIT (ring: Apache-2.0 AND ISC) |
-| The remote search helper's own key and self-signed certificate | `rcgen` | media, `fotela`, `fotela-search` | MIT OR Apache-2.0 |
-| SHA-256: a search pack's files and the helper's certificate | `sha2` | media, `fotela-search` | MIT OR Apache-2.0 |
-| The pairing token compared in constant time | `subtle` | `fotela-search` | BSD-3-Clause |
+| TLS 1.3 for the search helper and the photo worker on another computer (ring, no TLS 1.2, the certificate pinned), and for the search model's download, see [search](../architecture/search.md) | `rustls` (`ring`) | media, `fotela`, `fotela-search`, `fotela-worker` | Apache-2.0 OR ISC OR MIT (ring: Apache-2.0 AND ISC) |
+| The key and self-signed certificate of the remote search helper and of the photo worker | `rcgen` | media, `fotela`, `fotela-search`, `fotela-worker` | MIT OR Apache-2.0 |
+| SHA-256: a search pack's files, the certificates' fingerprints and the households' tokens | `sha2` | media, `fotela-search`, `fotela-worker` | MIT OR Apache-2.0 |
+| The pairing token compared in constant time | `subtle` | `fotela-search`, `fotela-worker` | BSD-3-Clause |
 | The search model's download over HTTPS, and the system's certificates it is checked against | `ureq` (`rustls-no-provider`), `rustls-native-certs` | `fotela-search` | MIT OR Apache-2.0; Apache-2.0 OR ISC OR MIT |
 
 With the indirect dependencies, everything falls within the allow-list (MIT, Apache-2.0

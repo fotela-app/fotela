@@ -64,9 +64,10 @@ fn main() -> ExitCode {
         }),
         // The front's own: what works here, and the process of a session.
         ["can"] => say_can(args.models.as_deref()),
-        ["work", can] => serde_json::from_str(can)
-            .map_err(|e| e.to_string())
-            .and_then(|can| work::serve(can, args.models)),
+        ["work", can, front] => serde_json::from_str(can).map_err(|e| e.to_string()).and_then(|can| {
+            session::end_with_the_front(front.parse().map_err(|_| USAGE)?);
+            work::serve(can, args.models)
+        }),
         _ => Err(USAGE.to_owned()),
     };
     match done {
@@ -153,7 +154,11 @@ fn serve(args: Args, exe: &Path) -> Result<(), String> {
     let line = session::ask_once(&with_models(vec!["can".into()]), FINDS_OUT_WITHIN)?;
     let can: fotela_job::Can = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
     let line = String::from_utf8(line).map_err(|e| e.to_string())?;
-    let program = with_models(vec!["work".into(), line.trim_end().into()]);
+    let program = with_models(vec![
+        "work".into(),
+        line.trim_end().into(),
+        std::process::id().to_string().into(),
+    ]);
 
     let places = args.places.unwrap_or(1);
     {

@@ -17,6 +17,7 @@ const STAND_IN: &str = r#"echo "start $$" >> "$0"
       echo "job $photo" >> "$0"
       case "$photo" in
         hang*) sleep 300 ;;
+        slow*) sleep 1.5 ;;
         crash*) exit 1 ;;
         other*) echo '{"message":"made","result":{"kind":"faces","version":"another"},"bytes":1}'; printf x ;;
         words*) echo 'marked words' ;;
@@ -284,6 +285,39 @@ fn a_removed_household_is_cut_off_at_once() {
         assert_eq!(error(Some((Client::hello(&w.address, token).1, vec![]))).0, Code::Refused);
     }
     ask(&mut stays_on, "photo");
+}
+
+#[test]
+fn a_client_that_leaves_in_the_middle_of_a_photo_ends_the_work_and_frees_the_place() {
+    let w = World::new(Places::new(1, 1, TURN));
+    let token = w.household("one");
+    for (n, goodbye) in [false, true].into_iter().enumerate() {
+        let mut client = w.client(&token);
+        client.say(&ToWorker::Job(job("image/jpeg", b"hang", faces())));
+        client.send(b"hang");
+        w.until("working", || w.log().matches("job hang").count() == n + 1);
+        let began = Instant::now();
+        // Closed, or the encrypted goodbye alone, with the connection under it still open.
+        let kept = goodbye.then(|| {
+            client.0.get_mut().conn.send_close_notify();
+            client.send(b"");
+            client
+        });
+        w.until("cleared", || w.scratch().is_empty() && lock(&w.front.open).all == 0);
+        assert!(began.elapsed() < Duration::from_secs(5), "{goodbye}: {:?}", began.elapsed());
+        drop(kept);
+    }
+    // The next job already there is no goodbye, and is done after this one.
+    let mut client = w.client(&token);
+    let photo = job("image/jpeg", b"slow", faces());
+    for _ in 0..2 {
+        client.say(&ToWorker::Job(photo.clone()));
+        client.send(b"slow");
+    }
+    let done = (0..4)
+        .filter(|_| matches!(client.hear(), Some((FromWorker::Done { .. }, _))))
+        .count();
+    assert_eq!(done, 2);
 }
 
 #[test]

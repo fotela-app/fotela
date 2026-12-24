@@ -356,8 +356,10 @@ fn receive(stream: &mut Tls, job: &Job, file: &mut std::fs::File, watch: &mut Wa
     Ok(hash.finalize().to_hex().as_str() == job.hash)
 }
 
-/// Whether the other side closed `tcp`; nothing is read from it.
-fn closed(tcp: &TcpStream) -> bool {
+/// Whether the other side closed the connection, asked while it has nothing to say. It does not wait
+/// for more than what has begun to come.
+fn closed(stream: &mut Tls) -> bool {
+    let tcp = &stream.get_ref().sock.tcp;
     if tcp.set_nonblocking(true).is_err() {
         return false;
     }
@@ -365,7 +367,8 @@ fn closed(tcp: &TcpStream) -> bool {
     let _ = tcp.set_nonblocking(false);
     match peeked {
         Ok(0) => true,
-        Ok(_) => false,
+        // Perhaps the encrypted goodbye, and perhaps the next job already.
+        Ok(_) => stream.buffer().is_empty() && more(stream).is_err(),
         Err(e) => !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted),
     }
 }
@@ -515,7 +518,7 @@ fn work(stream: &mut Tls, front: &Front, job: &Job, watch: &mut Watch, session: 
         let (said, body) = match session.answers.recv_timeout(WATCH) {
             Ok(Answer::Said(said, body)) => (said, body),
             Err(RecvTimeoutError::Timeout) => {
-                if closed(&stream.get_ref().sock.tcp) {
+                if closed(stream) {
                     return Err(Stop::Closed.into());
                 }
                 if watch.removed() {

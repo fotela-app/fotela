@@ -36,6 +36,10 @@ impl Drop for Worker {
 impl Worker {
     /// With its temporary files in `temporary`, were it to write any outside its own folder.
     fn start(data: &Path, temporary: &Path) -> Worker {
+        Worker::start_with(data, temporary, &[])
+    }
+
+    fn start_with(data: &Path, temporary: &Path, env: &[(&str, &Path)]) -> Worker {
         let mut command = Command::new(PROGRAM);
         command.args(["serve", "--listen", "127.0.0.1:0", "--data"]).arg(data);
         if let Some(models) = models() {
@@ -43,6 +47,7 @@ impl Worker {
         }
         let mut child = command
             .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, temporary)))
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -255,17 +260,21 @@ fn what_a_worker_cannot_do_is_said_for_each_result_and_the_rest_is_made() {
     }
 }
 
+fn holds(bytes: &[u8], mark: &[u8]) -> bool {
+    bytes.windows(mark.len()).any(|w| w == mark)
+}
+
 /// Every file under `folder` that holds `mark`.
 fn holding(folder: &Path, mark: &[u8]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
-        if path.to_string_lossy().as_bytes().windows(mark.len()).any(|w| w == mark) {
+        if holds(path.to_string_lossy().as_bytes(), mark) {
             found.push(path.clone());
         }
         if path.is_dir() {
             found.extend(holding(&path, mark));
-        } else if std::fs::read(&path).is_ok_and(|b| b.windows(mark.len()).any(|w| w == mark)) {
+        } else if std::fs::read(&path).is_ok_and(|b| holds(&b, mark)) {
             found.push(path);
         }
     }
@@ -283,7 +292,7 @@ fn marked_metadata_is_in_no_output_and_no_file() {
         ..Default::default()
     };
     let good = photo_jpeg(&marked, 900, 600);
-    assert!(good.windows(MARK.len()).any(|w| w == MARK.as_bytes()));
+    assert!(holds(&good, MARK.as_bytes()));
     let broken = [&good[..good.len() / 3], MARK.as_bytes()].concat();
     let (mut client, welcome) = Client::welcome(&worker.address, &token);
     let want = everything(&welcome.can);
@@ -294,10 +303,11 @@ fn marked_metadata_is_in_no_output_and_no_file() {
         ("image/x-adobe-dng", &broken),
     ];
     for (mime, bytes) in photos {
-        let said = client.ask(&job(mime, bytes, want.clone()), bytes);
-        assert_eq!(said.last().unwrap().0, FromWorker::Done { leave: false }, "{mime}");
-        let said = format!("{:?}", said.iter().map(|(m, _)| m).collect::<Vec<_>>());
+        let results = client.ask(&job(mime, bytes, want.clone()), bytes);
+        assert_eq!(results.last().unwrap().0, FromWorker::Done { leave: false }, "{mime}");
+        let said = format!("{:?}", results.iter().map(|(m, _)| m).collect::<Vec<_>>());
         assert!(!said.contains(MARK), "{said}");
+        assert!(!results.iter().any(|(_, body)| holds(body, MARK.as_bytes())), "{mime}");
         // Between two photos of one household too.
         assert_eq!(holding(data.path(), MARK.as_bytes()), Vec::<PathBuf>::new(), "{mime}");
     }
@@ -344,18 +354,88 @@ fn a_household_is_added_listed_and_removed_from_the_command_line() {
     }
 }
 
-/// It can open no library: what could is not in it.
+/// It can open no library: nothing that knows one is in it, however far down.
 #[test]
 fn a_worker_is_built_without_what_knows_a_library() {
-    let manifest = include_str!("../Cargo.toml");
-    let after = manifest.split_once("\n[dependencies]\n").unwrap().1;
-    let own: Vec<&str> = after.lines().filter(|l| l.starts_with("fotela-")).collect();
-    assert_eq!(
-        own,
-        [
-            "fotela-job = { path = \"../fotela-job\" }",
-            "fotela-media.workspace = true",
-            "fotela-media = { workspace = true, features = [\"testkit\"] }"
-        ]
+    let lock = include_str!("../../../Cargo.lock");
+    let needs = |name: &str| -> Vec<&str> {
+        let package = lock
+            .split("[[package]]")
+            .find(|p| p.contains(&format!("\nname = \"{name}\"\n")));
+        let list = package.unwrap().split_once("dependencies = [").map_or("", |(_, list)| list);
+        list.lines()
+            .filter_map(|l| l.trim().strip_prefix('"')?.split(['"', ' ']).next())
+            .collect()
+    };
+    let mut own = vec!["fotela-worker"];
+    let mut at = 0;
+    while let Some(name) = own.get(at).copied() {
+        let more: Vec<&str> = needs(name)
+            .into_iter()
+            .filter(|n| n.starts_with("fotela-") && !own.contains(n))
+            .collect();
+        own.extend(more);
+        at += 1;
+    }
+    own.sort_unstable();
+    assert_eq!(own, ["fotela-job", "fotela-media", "fotela-protocol", "fotela-worker"]);
+}
+
+/// A decoder that hangs, and a worker killed while it does.
+#[cfg(unix)]
+#[test]
+fn a_killed_worker_leaves_no_decoder_running() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(folder) = std::env::var_os("FOTELA_RAW_DIR").map(PathBuf::from) else {
+        return promised("FOTELA_TEST_RAW", "a decoder that hangs (FOTELA_RAW_DIR is not set)");
+    };
+    let (data, temporary, hangs) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
     );
+    let pids = hangs.path().join("pids");
+    let stand_in = hangs.path().join("fotela-raw");
+    // The real one until the file `hang` is there.
+    let script = format!(
+        "#!/bin/sh\n[ -e '{0}/hang' ] || exec '{1}/fotela-raw' \"$@\"\necho $PPID $$ > '{0}/pids.new'; mv '{0}/pids.new' '{0}/pids'\nsleep 300\n",
+        hangs.path().display(),
+        folder.display()
+    );
+    std::fs::write(&stand_in, script).unwrap();
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let token = household(data.path(), "one");
+    let mut worker = Worker::start_with(data.path(), temporary.path(), &[("FOTELA_RAW_DIR", hangs.path())]);
+    let (mut client, welcome) = Client::welcome(&worker.address, &token);
+    if !welcome.can.types.iter().any(|t| t == "image/x-adobe-dng") {
+        return promised("FOTELA_TEST_RAW", "a decoder that hangs");
+    }
+    std::fs::write(hangs.path().join("hang"), "").unwrap();
+    let want = Want {
+        thumbnails: everything(&welcome.can).thumbnails,
+        ..Default::default()
+    };
+    client.say(&ToWorker::Job(job("image/x-adobe-dng", KNOWN_DNG, want)));
+    client.send(KNOWN_DNG);
+    let began = Instant::now();
+    let running = loop {
+        if let Ok(text) = std::fs::read_to_string(&pids) {
+            break text;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "it did not begin");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // One that ended and that nobody has waited for yet (`Z`: a container may have no init) is not.
+    let alive = |pid: &str| {
+        let ps = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+        let state = String::from_utf8(ps.stdout).unwrap();
+        !state.trim().is_empty() && !state.trim().starts_with('Z')
+    };
+    let pids: Vec<&str> = running.split_whitespace().collect();
+    assert!(pids.len() == 2 && pids.iter().all(|p| alive(p)), "{running}");
+    worker.child.kill().unwrap();
+    worker.child.wait().unwrap();
+    // By the time the next one takes a connection.
+    let _next = Worker::start(data.path(), temporary.path());
+    assert!(!pids.iter().any(|p| alive(p)), "{running}");
 }

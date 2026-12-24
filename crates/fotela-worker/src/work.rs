@@ -5,7 +5,7 @@ use crate::session::{ORIGINAL, read_line};
 use fotela_job::{Can, Code, FromWorker, Job, MAX_LINE, MAX_ORIGINAL, Made, Pack, ToWorker, What};
 use fotela_media::faces::{self, FaceEngine, FaceModel, NotLooked, PhotoFaces};
 use fotela_media::photo::{self, NotDescribed, Wanted};
-use fotela_media::search::{self, PIXELS, SearchEngine};
+use fotela_media::search::{self, PIXELS, SearchEngine, SearchHelper};
 use fotela_media::{Stored, THUMB_VERSION, ThumbError, can_thumbnail};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -64,7 +64,7 @@ pub fn serve(can: Can, models: Option<PathBuf>) -> Result<(), String> {
         faces: None,
         search: None,
         can,
-        models,
+        helper: models.as_deref().and_then(search::this_helper),
     };
     let mut from = std::io::stdin().lock();
     while let Some(line) = read_line(&mut from, MAX_LINE) {
@@ -82,7 +82,7 @@ struct Bench {
     /// The search model loaded, and the identity it was asked for under.
     search: Option<(String, SearchEngine)>,
     can: Can,
-    models: Option<PathBuf>,
+    helper: Option<SearchHelper>,
 }
 
 impl Bench {
@@ -187,11 +187,7 @@ impl Bench {
         }
         let has = |p: &&Pack| p.identity == identity || p.previous.iter().any(|i| i == identity);
         let pack = self.can.search.iter().find(has).ok_or(Code::Unsupported)?;
-        let helper = self
-            .models
-            .as_deref()
-            .and_then(search::this_helper)
-            .ok_or(Code::Unsupported)?;
+        let helper = self.helper.as_ref().ok_or(Code::Unsupported)?;
         // Two at once would take the memory of both.
         self.search = None;
         let before = (pack.identity != identity).then_some(identity);
@@ -244,5 +240,62 @@ impl Out {
                 out.flush()
             });
         self.lost = said.err().map(|e| e.to_string());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_search_model_is_loaded_once_and_replaced_when_another_version_of_it_is_asked_for() {
+        // The helper is this process's own child here, not a session's.
+        let _held = crate::session::hold();
+        let dir = tempfile::tempdir().unwrap();
+        let loads = dir.path().join("loads");
+        // Says which version it was told to load, and gives a vector of its own for each.
+        let script = r#"name=stand-new
+            while IFS= read -r request; do
+              case "$request" in
+                *'"load"'*)
+                  case "$request" in *stand-old*) name=stand-old ;; esac
+                  echo "$name" >> LOADS
+                  echo "{\"identity\":\"$name\",\"dim\":2}" ;;
+                *'"photo"'*)
+                  head -c 6 >/dev/null
+                  v='[0.6,0.8]'; [ "$name" = stand-new ] || v='[0.8,0.6]'
+                  echo "{\"identity\":\"$name\",\"vector\":$v}" ;;
+              esac
+            done"#;
+        let script = script.replace("LOADS", &format!("'{}'", loads.display()));
+        let helper = SearchHelper::stand_in(Path::new("/bin/sh"), &["-c", &script, "fotela-search"], Path::new("/m"));
+        let mut bench = Bench {
+            faces: None,
+            search: None,
+            can: Can {
+                search: vec![Pack {
+                    id: "stand".into(),
+                    dim: 2,
+                    identity: "stand-new".into(),
+                    previous: vec!["stand-old".into()],
+                }],
+                ..Default::default()
+            },
+            helper: Some(helper),
+        };
+        let picture = image::RgbImage::new(2, 1);
+        for (identity, vector) in [
+            ("stand-new", [0.6, 0.8]),
+            ("stand-new", [0.6, 0.8]),
+            ("stand-old", [0.8, 0.6]),
+            ("stand-new", [0.6, 0.8]),
+        ] {
+            assert_eq!(bench.search(identity), Ok(()));
+            let (_, engine) = bench.search.as_ref().unwrap();
+            assert_eq!(engine.photo(&picture).unwrap(), vector, "{identity}");
+        }
+        assert_eq!(std::fs::read_to_string(&loads).unwrap(), "stand-new\nstand-old\nstand-new\n");
+        assert_eq!(bench.search("stand-other"), Err(Code::Unsupported));
+        assert!(bench.search.is_some(), "the one loaded stays");
     }
 }

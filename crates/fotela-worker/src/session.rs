@@ -5,7 +5,8 @@
 //! results. When the session ends, everything it started ends before anybody else is served: on Linux
 //! the front is the parent of every process whose own parent has gone, so that one a decoder left
 //! behind is found, also when it made itself independent. When something cannot be ended or removed,
-//! the whole worker stops: its container then takes the rest with it.
+//! the whole worker stops: its container then takes the rest with it. A session whose front is gone,
+//! however it went, ends itself and its decoders ([`end_with_the_front`]).
 
 use fotela_job::{FromWorker, Job, MAX_LINE, MAX_RESULT, ToWorker};
 use std::collections::BTreeSet;
@@ -26,7 +27,7 @@ pub const ORIGINAL: &str = "original";
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
 /// What a session's process gets of the front's environment: where the decoders are, and what their
 /// libraries and Windows need. Nothing else, so that no secret in it is within a photo's reach.
-const KEPT: [&str; 9] = [
+const KEPT: [&str; 8] = [
     "PATH",
     "LD_LIBRARY_PATH",
     "SystemRoot",
@@ -34,12 +35,14 @@ const KEPT: [&str; 9] = [
     "FOTELA_RAW_DIR",
     "FOTELA_FACES_DIR",
     "FOTELA_SEARCH_DIR",
-    "FOTELA_VIDEO_DIR",
     "LANG",
 ];
 
 /// The sessions' processes that are running.
 static RUNNING: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+
+/// How often a session's process looks whether its front is still there.
+const LOOKS: Duration = Duration::from_millis(100);
 
 /// How a session's process is started, and where the scratch folders are.
 #[derive(Clone)]
@@ -65,13 +68,42 @@ pub fn clear_scratch(scratch: &Path) -> Result<std::fs::File, String> {
     let lock = crate::identity::open_private(&scratch.join("scratch.lock")).map_err(failed)?;
     lock.try_lock()
         .map_err(|_| format!("another fotela-worker uses {}", scratch.display()))?;
+    let mut left = Vec::new();
     for entry in std::fs::read_dir(scratch).map_err(failed)? {
         let entry = entry.map_err(failed)?;
         if entry.file_name().to_string_lossy().starts_with(PLACE) {
-            remove_folder(&entry.path()).map_err(failed)?;
+            left.push(entry.path());
         }
     }
+    if !left.is_empty() {
+        // The sessions of a front killed just now end by themselves.
+        std::thread::sleep(LOOKS * 5);
+    }
+    for folder in left {
+        remove_folder(&folder).map_err(failed)?;
+    }
     Ok(lock)
+}
+
+/// In a session's process: ends it and the decoders it runs once `front`, which started it, is gone.
+/// A decoder that hangs would otherwise go on beside the next front's households. On Windows a session
+/// only ends when it next reads its pipe.
+pub fn end_with_the_front(front: u32) {
+    #[cfg(unix)]
+    std::thread::spawn(move || {
+        use rustix::process::{Signal, getpgrp, getpid, getppid, kill_process_group};
+        let front = i32::try_from(front).unwrap_or(0);
+        while getppid().is_some_and(|parent| parent.as_raw_nonzero().get() == front) {
+            std::thread::sleep(LOOKS);
+        }
+        // Its own group, as the front makes one for each session.
+        if getpgrp() == getpid() {
+            let _ = kill_process_group(getpgrp(), Signal::KILL);
+        }
+        std::process::exit(1);
+    });
+    #[cfg(not(unix))]
+    let _ = front;
 }
 
 fn remove_folder(path: &Path) -> std::io::Result<()> {
@@ -224,6 +256,12 @@ impl Drop for Session {
 fn stop(why: &str) -> ! {
     eprintln!("fotela-worker: {why}: stopped, so that nobody else is served beside it");
     std::process::exit(1);
+}
+
+/// While it is held, no session ends, and so nothing this process started itself is taken for left behind.
+#[cfg(test)]
+pub fn hold() -> impl Sized {
+    running()
 }
 
 fn running() -> std::sync::MutexGuard<'static, BTreeSet<u32>> {
