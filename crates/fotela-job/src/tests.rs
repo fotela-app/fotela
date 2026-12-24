@@ -292,7 +292,8 @@ fn a_worker_that_lists_too_much_or_a_name_that_is_none_is_not_sound() {
 /// So that it can be used, and later moved, without the rest of fotela.
 #[test]
 fn the_contract_depends_on_no_other_fotela_crate() {
-    let manifest = include_str!("../Cargo.toml");
+    // A checkout on Windows may end its lines with `\r\n`.
+    let manifest = include_str!("../Cargo.toml").replace("\r\n", "\n");
     let (_, after) = manifest.split_once("\n[dependencies]\n").unwrap();
     let own: Vec<&str> = after
         .lines()
