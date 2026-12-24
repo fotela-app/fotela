@@ -12,9 +12,12 @@ use fotela_core::search::{Cursor, DIR_ENV, Embedded, Filters, KNOWN, LibraryVect
 use fotela_core::{Instance, Viewer};
 #[cfg(unix)]
 use fotela_core::{
+    photo::Opened,
     search::{SearchEngine, SearchHelper},
     trash,
 };
+#[cfg(unix)]
+use fotela_index::SearchCandidate;
 #[cfg(unix)]
 use fotela_media::testkit::{JpegSpec, photo_jpeg};
 use fotela_protocol::{ContentHash, LibraryId};
@@ -281,6 +284,65 @@ fn every_photo_gets_its_vector_once_and_a_purge_takes_it_away() {
     assert!(table.get(&purged_hash).is_none());
     assert!(table.get(&library.hash(&kept)).is_some());
     let _ = unreadable;
+}
+
+#[cfg(unix)]
+#[test]
+fn several_photos_can_be_out_for_their_vectors_at_once_and_none_is_given_out_twice() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let ids: Vec<String> = (1..=5)
+        .map(|n| import_one(&sb, &inst, &format!("{n}.jpg"), &picture(n)))
+        .collect();
+    let library = Library::of(&inst);
+    let reader = library.viewer.reader().unwrap();
+    let mut vectors = LibraryVectors::open(&library.viewer, library.lib.clone(), &space()).unwrap();
+    vectors.refresh(&reader).unwrap();
+    let out: Vec<_> = std::iter::from_fn(|| vectors.begin()).collect();
+    assert_eq!(
+        out.iter().map(|c| &c.asset_id).collect::<Vec<_>>(),
+        ids.iter().rev().collect::<Vec<_>>()
+    );
+    vectors.refresh(&reader).unwrap();
+    assert!(!vectors.has_next(), "not listed again while they are out");
+    assert_eq!(vectors.progress(), (0, 5), "none has its vector");
+    let [a, b, c, d, e] = <[_; 5]>::try_from(out).unwrap();
+
+    // Answered in another order than given out.
+    assert!(matches!(
+        vectors.open_original(&library.viewer, &reader, &c).unwrap(),
+        Opened::Original(o) if o.mime == "image/jpeg"
+    ));
+    assert_eq!(vectors.store(&reader, &c, &[0.6, 0.8]).unwrap(), Embedded::Stored);
+    assert_eq!(vectors.store(&reader, &a, &[0.6, 0.8]).unwrap(), Embedded::Stored);
+    assert_eq!(vectors.progress(), (2, 5));
+    // One lost with its worker is the next again; one that cannot be read is not.
+    vectors.give_back(b.clone());
+    vectors.pass_over(&d);
+    vectors.refresh(&reader).unwrap();
+    assert_eq!(vectors.begin(), Some(b.clone()));
+    assert_eq!(vectors.begin(), None);
+    // Turned since, as the index has it: nothing is kept.
+    let turned = SearchCandidate {
+        orientation: Some(6),
+        ..b.clone()
+    };
+    assert_eq!(vectors.store(&reader, &turned, &[0.6, 0.8]).unwrap(), Embedded::Gone);
+    assert!(vectors.table().get(&b.content_hash).is_none());
+    drop(reader);
+
+    // Purged while it was out: nothing is kept, and it does not come back.
+    trash::trash(&inst, "family", std::slice::from_ref(&e.asset_id), ACTOR).unwrap();
+    assert_eq!(trash::empty(&inst, "family", 0, ACTOR).unwrap().unwrap().purged, 1);
+    let reader = library.viewer.reader().unwrap();
+    assert!(matches!(
+        vectors.open_original(&library.viewer, &reader, &e).unwrap(),
+        Opened::Gone
+    ));
+    assert_eq!(vectors.store(&reader, &e, &[0.6, 0.8]).unwrap(), Embedded::Gone);
+    assert!(vectors.table().get(&e.content_hash).is_none());
+    vectors.give_back(e);
+    assert!(!vectors.has_next());
 }
 
 #[test]

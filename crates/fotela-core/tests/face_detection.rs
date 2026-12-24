@@ -10,6 +10,7 @@
 use crate::common;
 use common::*;
 use fotela_core::faces::{LibraryFaces, Looked, Params, PhotoFaces, face_jpeg, kind};
+use fotela_core::photo::Opened;
 use fotela_core::{IndexReader, Instance, ThumbSize, Viewer, trash};
 use fotela_index::FaceCandidate;
 use fotela_media::faces::{DIR_ENV, FaceEngine, FaceModel, KNOWN_FACES, helper_in};
@@ -99,6 +100,66 @@ fn a_purge_removes_the_faces_found_on_a_photo() {
         let left = store.get_derived(&lib, &kind(version), &candidate.content_hash).unwrap();
         assert_eq!(left, None, "{version}");
     }
+}
+
+#[test]
+fn several_photos_can_be_out_for_their_faces_at_once_and_none_is_given_out_twice() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    for n in 1..=5 {
+        import_one(&sb, &inst, &format!("{n}.jpg"), &photo(n));
+    }
+    let lib = inst.libraries()[0].library_id.clone();
+    let viewer = Viewer::beside(&inst).unwrap();
+    let reader = viewer.reader().unwrap();
+    let version = "sface-00000000";
+    let mut faces = LibraryFaces::new(lib.clone(), FaceModel::SFace, version);
+    faces.refresh(&viewer, &reader).unwrap();
+    let out: Vec<FaceCandidate> = std::iter::from_fn(|| faces.begin()).collect();
+    faces.refresh(&viewer, &reader).unwrap();
+    assert!(!faces.has_next(), "not listed again while they are out");
+    assert_eq!(faces.progress(), (0, 5), "none has been looked at");
+    let [a, b, c, d, e] = <[_; 5]>::try_from(out).unwrap();
+
+    // Answered in another order than given out.
+    assert!(matches!(faces.open(&viewer, &reader, &c).unwrap(), Opened::Original(o) if o.mime == "image/jpeg"));
+    assert_eq!(faces.store(&viewer, &reader, &c, Vec::new()).unwrap(), Looked::Stored(0));
+    assert_eq!(faces.store(&viewer, &reader, &a, Vec::new()).unwrap(), Looked::Stored(0));
+    assert_eq!(faces.progress(), (2, 5));
+    // One lost with its worker is the next again; one that cannot be read is not.
+    faces.give_back(b.clone());
+    faces.pass_over(&d);
+    assert_eq!(faces.progress(), (3, 5));
+    faces.refresh(&viewer, &reader).unwrap();
+    assert_eq!(faces.begin(), Some(b.clone()));
+    assert_eq!(faces.begin(), None);
+    // Its date is another since, which says nothing of its faces: it is still the one that is out.
+    let time = json!({"asset": b.asset_id, "name": "captured", "value": {"local": "2001-02-03T04:05:06", "offset_min": 0}});
+    inst.submit("family", op("field.set", time), None, ACTOR).unwrap();
+    let edited = viewer.reader().unwrap();
+    assert!(faces.refresh(&viewer, &edited).unwrap(), "the list has the new date");
+    assert!(!faces.has_next());
+    // Turned since, as the index has it: nothing is kept.
+    let turned = FaceCandidate {
+        orientation: Some(6),
+        ..b.clone()
+    };
+    assert_eq!(faces.store(&viewer, &reader, &turned, Vec::new()).unwrap(), Looked::Gone);
+    let store = PlainStore::open(sb.data()).unwrap();
+    let kept = |c: &FaceCandidate| store.get_derived(&lib, &kind(version), &c.content_hash).unwrap();
+    assert!(kept(&b).is_none() && kept(&a).is_some());
+    drop(reader);
+
+    // Purged while it was out: nothing is kept, and it does not come back.
+    trash::trash(&inst, "family", std::slice::from_ref(&e.asset_id), ACTOR).unwrap();
+    assert_eq!(trash::empty(&inst, "family", 0, ACTOR).unwrap().unwrap().purged, 1);
+    let reader = viewer.reader().unwrap();
+    assert!(matches!(faces.open(&viewer, &reader, &e).unwrap(), Opened::Gone));
+    assert_eq!(faces.store(&viewer, &reader, &e, Vec::new()).unwrap(), Looked::Gone);
+    assert!(kept(&e).is_none());
+    faces.refresh(&viewer, &reader).unwrap();
+    faces.give_back(e);
+    assert!(!faces.has_next());
 }
 
 #[test]
