@@ -108,6 +108,13 @@ pub struct HelperInfo {
     /// helper before this said none.
     #[serde(default)]
     pub memory: Option<u64>,
+    /// One model for several households: it takes search texts only, and nobody changes its models
+    /// from here.
+    #[serde(default)]
+    pub shared: bool,
+    /// The longest text it takes, in characters, when it says so.
+    #[serde(default)]
+    pub max_characters: Option<usize>,
     pub packs: Vec<PackInfo>,
 }
 
@@ -121,6 +128,9 @@ struct LoadAnswer {
 struct VectorAnswer {
     identity: String,
     vector: Vec<f32>,
+    /// The number of the text it answers, from a shared helper.
+    #[serde(default)]
+    n: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -320,6 +330,7 @@ impl SearchSession {
     /// Loads pack `id` and checks it on [`KNOWN`].
     fn checked(&mut self, id: &str, identity: Option<&str>) -> Result<LoadAnswer, String> {
         let session = self;
+        session.acquaint()?;
         let loaded = session.load(id, identity)?;
         let expected = EXPECTED
             .iter()
@@ -327,8 +338,13 @@ impl SearchSession {
             .ok_or_else(|| format!("{} has no known vectors to be checked against", loaded.identity))?;
         let expected: Expected =
             serde_json::from_str(expected.1).map_err(|e| format!("the known vectors cannot be read: {e}"))?;
-        let (photos, texts) = session.known(&loaded)?;
-        check(&photos, &texts, &expected)?;
+        if session.texts_only {
+            let texts = session.known_texts(&loaded)?;
+            check_texts(&texts, &expected)?;
+        } else {
+            let (photos, texts) = session.known(&loaded)?;
+            check(&photos, &texts, &expected)?;
+        }
         Ok(loaded)
     }
 }
@@ -353,6 +369,7 @@ impl SearchHelper {
     /// For tests: the same under `identity`.
     pub fn unchecked_as(&self, id: &str, identity: Option<&str>) -> Result<SearchEngine, HelperFailure> {
         let mut session = SearchSession::new(self.clone());
+        session.acquaint().map_err(|e| session.failure(e))?;
         let loaded = session.load(id, identity).map_err(|e| session.failure(e))?;
         Ok(SearchEngine::of(loaded, session))
     }
@@ -408,10 +425,7 @@ fn check(photos: &[Vec<f32>], texts: &[Vec<f32>], expected: &Expected) -> Result
         .zip(wanted)
         .zip(KNOWN.iter().map(|k| k.file).chain(KNOWN.iter().map(|k| k.text)))
     {
-        let cosine = dot(got, want);
-        if got.len() != want.len() || cosine.is_nan() || cosine < KNOWN_COSINE {
-            return Err(format!("{what} gives another vector than it should (cosine {cosine:.4})"));
-        }
+        as_known(got, want, what)?;
     }
     for (i, photo) in photos.iter().enumerate() {
         for (j, text) in texts.iter().enumerate() {
@@ -424,6 +438,23 @@ fn check(photos: &[Vec<f32>], texts: &[Vec<f32>], expected: &Expected) -> Result
         }
     }
     Ok(())
+}
+
+/// Whether `got` is the vector `what` should give.
+fn as_known(got: &[f32], want: &[f32], what: &str) -> Result<(), String> {
+    let cosine = dot(got, want);
+    if got.len() != want.len() || cosine.is_nan() || cosine < KNOWN_COSINE {
+        return Err(format!("{what} gives another vector than it should (cosine {cosine:.4})"));
+    }
+    Ok(())
+}
+
+/// [`check`] for a helper that takes texts only.
+fn check_texts(texts: &[Vec<f32>], expected: &Expected) -> Result<(), String> {
+    if texts.len() != KNOWN.len() || expected.texts.len() != KNOWN.len() {
+        return Err("the known vectors are not one per text".into());
+    }
+    (texts.iter().zip(&expected.texts).zip(&KNOWN)).try_for_each(|((got, want), known)| as_known(got, want, known.text))
 }
 
 /// One vector each.
@@ -524,6 +555,11 @@ pub struct SearchSession {
     /// A remote helper, connected to again, gives the pack another identity now: it was upgraded.
     upgraded: bool,
     threads: usize,
+    /// The helper said it is shared by several households: it takes no photo, no threads and no
+    /// priority, and numbers its answers.
+    texts_only: bool,
+    /// The number of the last text asked of a shared helper.
+    asked: u64,
 }
 
 impl SearchSession {
@@ -540,6 +576,8 @@ impl SearchSession {
             pack: None,
             upgraded: false,
             threads: 1,
+            texts_only: false,
+            asked: 0,
         }
     }
 
@@ -607,7 +645,24 @@ impl SearchSession {
     }
 
     fn hello(&mut self) -> Result<HelperInfo, String> {
-        parse(&self.ask(line(serde_json::json!({ "hello": 1 })))?)
+        let info: HelperInfo = parse(&self.ask(line(serde_json::json!({ "hello": 1 })))?)?;
+        self.texts_only = info.shared;
+        if info.shared {
+            // It has no priority of each connection's own: a search waits its turn there, and
+            // cutting it short to ask again would only put it at the end of the queue.
+            self.helper.low_priority = false;
+            self.searched = None;
+            lock(&self.in_flight).low = false;
+        }
+        Ok(info)
+    }
+
+    /// Learns what a remote helper is before anything else is asked of it.
+    fn acquaint(&mut self) -> Result<(), String> {
+        if matches!(self.process, Link::Remote(_)) {
+            self.hello()?;
+        }
+        Ok(())
     }
 
     fn load(&mut self, id: &str, identity: Option<&str>) -> Result<LoadAnswer, String> {
@@ -641,7 +696,7 @@ impl SearchSession {
             }
             // The program here is the same: its pack's own identity, unless another was asked.
             self.load(&id, (remote || asked).then_some(identity.as_str()))?;
-            if self.threads > 1 {
+            if self.threads > 1 && !self.texts_only {
                 let threads = self.threads;
                 self.send(line(serde_json::json!({ "threads": threads })))?;
             }
@@ -657,6 +712,9 @@ impl SearchSession {
             ));
         }
         self.ready()?;
+        if self.texts_only {
+            return Err("fotela-search: this helper is shared and takes no photos".into());
+        }
         let mut request = line(serde_json::json!({ "photo": [width, height], "bytes": picture.as_raw().len() }));
         request.extend_from_slice(picture.as_raw());
         parse(&self.ask(request)?)
@@ -664,13 +722,27 @@ impl SearchSession {
 
     fn text(&mut self, text: &str) -> Result<VectorAnswer, String> {
         self.ready()?;
-        parse(&self.ask(line(serde_json::json!({ "text": text })))?)
+        if !self.texts_only {
+            return parse(&self.ask(line(serde_json::json!({ "text": text })))?);
+        }
+        // Its answers carry their request's number: one that is not this text's is somebody's
+        // else or an earlier search's, and the ones after it cannot be trusted either.
+        self.asked += 1;
+        let n = self.asked;
+        let answer = parse::<VectorAnswer>(&self.ask(line(serde_json::json!({ "text": text, "n": n })))?);
+        match answer {
+            Ok(answer) if answer.n == Some(n) => Ok(answer),
+            _ => {
+                self.process.end();
+                Err("fotela-search: the shared helper answered another search than the one asked".into())
+            }
+        }
     }
 
     fn threads(&mut self, threads: usize) -> Result<(), String> {
         // Kept first: a helper that does not take them now (ended, or cut) is started again with them.
         self.threads = threads;
-        if self.process.is_running() {
+        if self.process.is_running() && !self.texts_only {
             self.ask(line(serde_json::json!({ "threads": threads })))?;
         }
         Ok(())
@@ -688,6 +760,13 @@ impl SearchSession {
             texts.push(vector(self.text(known.text)?, &loaded.identity, loaded.dim)?);
         }
         Ok((photos, texts))
+    }
+
+    /// The known texts' vectors under `loaded`.
+    fn known_texts(&mut self, loaded: &LoadAnswer) -> Result<Vectors, String> {
+        (KNOWN.iter())
+            .map(|known| vector(self.text(known.text)?, &loaded.identity, loaded.dim))
+            .collect()
     }
 }
 
@@ -830,6 +909,11 @@ impl SearchEngine {
         self.dim
     }
 
+    /// Whether its helper is shared by several households and takes no photos.
+    pub fn texts_only(&self) -> bool {
+        self.session().texts_only
+    }
+
     pub fn helper(&self) -> SearchHelper {
         self.session().helper.clone()
     }
@@ -872,7 +956,9 @@ impl SearchEngine {
     pub fn set_low_priority(&self, low: bool) {
         let mut session = self.session();
         session.searched = None;
-        session.reprioritise(low);
+        if !session.texts_only {
+            session.reprioritise(low);
+        }
     }
 
     /// For a search that waited too long, when the helper runs at the lowest priority: ends the
@@ -1109,6 +1195,7 @@ mod tests {
         let answer = |identity: &str, vector: Vec<f32>| VectorAnswer {
             identity: identity.into(),
             vector,
+            n: None,
         };
         assert!(vector(answer("eg2-00000000", unit(4, 0)), "eg2-00000000", 4).is_ok());
         assert!(vector(answer("eg2-11111111", unit(4, 0)), "eg2-00000000", 4).is_err());
