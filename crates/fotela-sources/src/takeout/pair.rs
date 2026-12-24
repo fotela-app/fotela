@@ -8,6 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Shortened sidecar names are only trusted from this many characters.
 const MIN_SHORT_PREFIX: usize = 30;
 
+/// A file name of this many characters or more may have been cut, and its
+/// title then only begins with its stem.
+const MIN_CUT_NAME: usize = 47;
+
 /// For the file names of one directory, which sidecar (a file name in the
 /// same directory) belongs to each media file. `title_of` reads the `title`
 /// field of a sidecar by its file name (the caller opens and parses it); it is
@@ -48,17 +52,25 @@ fn rules_1_to_3(name: &str, present: &BTreeSet<&str>) -> Option<String> {
     if has(&supplemental) {
         return Some(supplemental);
     }
-    let (stem, ext) = split_ext(name)?;
-    let (base, k) = stem.strip_suffix(')')?.rsplit_once('(')?;
-    if k.is_empty() || !k.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
+    let (base, ext, k) = split_counter(name)?;
     let counted = format!("{base}.{ext}({k}).json");
     if has(&counted) {
         return Some(counted);
     }
     let counted_supplemental = format!("{base}.{ext}.supplemental-metadata({k}).json");
-    has(&counted_supplemental).then_some(counted_supplemental)
+    if has(&counted_supplemental) {
+        return Some(counted_supplemental);
+    }
+    let supplemental_counted = format!("{base}.{ext}({k}).supplemental-metadata.json");
+    has(&supplemental_counted).then_some(supplemental_counted)
+}
+
+/// `<base>(<k>).<ext>` as its base, extension and counter.
+fn split_counter(name: &str) -> Option<(&str, &str, &str)> {
+    let (stem, ext) = split_ext(name)?;
+    let (base, k) = stem.strip_suffix(')')?.rsplit_once('(')?;
+    let digits = !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit());
+    digits.then_some((base, ext, k))
 }
 
 fn rule_4(name: &str, present: &BTreeSet<&str>) -> Option<String> {
@@ -67,28 +79,82 @@ fn rule_4(name: &str, present: &BTreeSet<&str>) -> Option<String> {
     rules_1_to_3(&orig, present)
 }
 
+/// By title. The name itself is tried first; for `<base>(<k>).<ext>`, then
+/// `<base>.<ext>` with the counter, which Google puts on the files and not in
+/// the title.
 fn rule_5(name: &str, names: &[String], title_of: &impl Fn(&str) -> Option<String>) -> Option<String> {
-    let long = format!("{name}.supplemental-metadata");
-    let mut found = None;
-    for candidate in names {
-        if candidate == "metadata.json" {
-            continue;
-        }
-        let Some(p) = candidate.strip_suffix(".json") else {
-            continue;
-        };
-        if p.chars().count() < MIN_SHORT_PREFIX || !(name.starts_with(p) || long.starts_with(p)) {
-            continue;
-        }
-        if title_of(candidate).as_deref() != Some(name) {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(candidate.clone());
+    let mut found = fitting(name, None, names, title_of);
+    if found.is_empty()
+        && let Some((base, ext, k)) = split_counter(name)
+    {
+        found = fitting(&format!("{base}.{ext}"), Some(k), names, title_of);
     }
-    found
+    // More than one fits: ambiguous, so none.
+    match found[..] {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
+/// The sidecars whose name and title both fit `target`. With a `counter`,
+/// only those that carry it.
+fn fitting<'a>(
+    target: &str,
+    counter: Option<&str>,
+    names: &'a [String],
+    title_of: &impl Fn(&str) -> Option<String>,
+) -> Vec<&'a String> {
+    let stem = split_ext(target).map_or(target, |(stem, _)| stem);
+    let long = format!("{target}.supplemental-metadata");
+    let long_stem = format!("{stem}.supplemental-metadata");
+    let marker = counter.map(|k| format!("({k})"));
+    names
+        .iter()
+        .filter(|candidate| {
+            if *candidate == "metadata.json" {
+                return false;
+            }
+            let Some(mut p) = candidate.strip_suffix(".json") else {
+                return false;
+            };
+            if let Some(marker) = &marker {
+                let Some(rest) = p.strip_suffix(marker.as_str()) else {
+                    return false;
+                };
+                p = rest;
+            }
+            let chars = p.chars().count();
+            let name_fits = (chars >= MIN_SHORT_PREFIX && long.starts_with(p))
+                || p == stem
+                || (chars > stem.chars().count() && long_stem.starts_with(p));
+            name_fits && title_of(candidate).is_some_and(|title| title_fits(&title, target, stem))
+        })
+        .collect()
+}
+
+/// Whether a JSON's `title` can be the name of the file `target`.
+fn title_fits(title: &str, target: &str, stem: &str) -> bool {
+    let length = title.chars().count();
+    let target_length = target.chars().count();
+    if starts_like(title, target) && length == target_length {
+        return true;
+    }
+    // A photo uploaded without an extension.
+    if starts_like(title, stem) && length == stem.chars().count() {
+        return true;
+    }
+    // The file name was cut.
+    let extension = |name: &str| split_ext(name).map(|(_, ext)| ext.to_lowercase());
+    target_length >= MIN_CUT_NAME && length > target_length && starts_like(title, stem) && extension(title) == extension(target)
+}
+
+/// Whether `title` begins with `part` of a file name, character by character,
+/// a `_` in the file name also matching any character that is not
+/// alphanumeric: Google replaces those a file name cannot hold.
+fn starts_like(title: &str, part: &str) -> bool {
+    let mut title = title.chars();
+    part.chars()
+        .all(|p| title.next().is_some_and(|t| t == p || (p == '_' && !t.is_alphanumeric())))
 }
 
 #[cfg(test)]
@@ -202,6 +268,78 @@ mod tests {
     }
 
     #[test]
+    fn the_names_of_newer_exports_are_found() {
+        // 51 characters, its sidecar cut at 46, the title longer than both.
+        let cut = format!("{}.jpg", "Holiday at the lake with the whole family, two.");
+        let title = "Holiday at the lake with the whole family, two.and more.JPG";
+        assert_eq!(cut.chars().count(), 51);
+        let side = format!("{}.json", &cut[..46]);
+        let other = format!("{}.json", &cut[..45]);
+        // 36 characters, so the sidecar is cut within `supplemental-metadata`.
+        let long = "Picnic by the river in late June.jpg";
+        let counted = "Picnic by the river in late June(1).jpg";
+        let cut_counted = "Picnic by the river in late June.jpg.suppl(1).json";
+
+        let table: Vec<Row> = vec![
+            (
+                vec!["IMG_0001(1).jpg", "IMG_0001.jpg(1).supplemental-metadata.json"],
+                vec![],
+                vec![("IMG_0001(1).jpg", "IMG_0001.jpg(1).supplemental-metadata.json")],
+            ),
+            (
+                vec![counted, cut_counted],
+                vec![(cut_counted, long)],
+                vec![(counted, cut_counted)],
+            ),
+            // The counter is another one.
+            (
+                vec![counted, "Picnic by the river in late June.jpg.suppl(2).json"],
+                vec![("Picnic by the river in late June.jpg.suppl(2).json", long)],
+                vec![],
+            ),
+            // `_` for `?`, and no extension in title and sidecar.
+            (
+                vec!["Who is it_.jpg", "Who is it_.json"],
+                vec![("Who is it_.json", "Who is it?")],
+                vec![("Who is it_.jpg", "Who is it_.json")],
+            ),
+            (
+                vec!["Who is it_.jpg", "Who is it_.suppl.json"],
+                vec![("Who is it_.suppl.json", "Who is it?.jpg")],
+                vec![("Who is it_.jpg", "Who is it_.suppl.json")],
+            ),
+            // A letter is not replaced by `_`.
+            (
+                vec!["Who is it_.jpg", "Who is it_.json"],
+                vec![("Who is it_.json", "Who is its")],
+                vec![],
+            ),
+            (vec![&cut, &side], vec![(&side, title)], vec![(&cut, &side)]),
+            (vec![&cut, &side, &other], vec![(&side, title), (&other, title)], vec![]),
+            // A cut name keeps its extension.
+            (
+                vec![&cut, &side],
+                vec![(&side, "Holiday at the lake with the whole family, two.and more.png")],
+                vec![],
+            ),
+            // Short names are never taken as cut, and merely similar ones are not enough.
+            (
+                vec!["beach.jpg", "beach.json"],
+                vec![("beach.json", "beach at noon.jpg")],
+                vec![],
+            ),
+            (
+                vec!["beach.jpg", "beach 2.json", "bea.json"],
+                vec![("beach 2.json", "beach.jpg"), ("bea.json", "beach.jpg")],
+                vec![],
+            ),
+        ];
+        for (listing, titles, expected) in table {
+            assert_eq!(run(&listing, &titles), expect(&expected), "{listing:?}");
+        }
+    }
+
+    #[test]
     fn titles_are_read_only_when_rules_one_to_four_find_nothing() {
         let names: Vec<String> = [
             "a.jpg",
@@ -223,7 +361,8 @@ mod tests {
         let odd = ["", ".", "(1)", "a(1)", "a.(1)", "x-edited", "-edited.jpg", "全家福(1).jpg"];
         let mut listing: Vec<&str> = odd.to_vec();
         listing.push("全家福.jpg(1).json");
-        let result = run(&listing, &[]);
+        listing.extend([".json", "(1).json", "_.json", "全.json"]);
+        let result = run(&listing, &[(".json", ""), ("_.json", "é"), ("全.json", "全家福")]);
         assert_eq!(result.get("全家福(1).jpg").map(String::as_str), Some("全家福.jpg(1).json"));
     }
 }

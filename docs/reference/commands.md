@@ -2,14 +2,14 @@
 title: Commands (P0)
 status: current
 last_reviewed: 2026-12-23
-applies_to: [crates/fotela/src/main.rs, crates/fotela/src/search_cli.rs]
+applies_to: [crates/fotela/src/main.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs]
 ---
 
 # Commands (P0)
 
 ## 8. Commands
 
-Each command and its options are in `crates/fotela/src/main.rs` (`backup` in `backup_cli.rs`, `faces` in `faces_cli.rs`, `search` in `search_cli.rs`);
+Each command and its options are in `crates/fotela/src/main.rs` (`backup` in `backup_cli.rs`, `faces` in `faces_cli.rs`, `search` in `search_cli.rs`, `migrate` in `migrate_cli.rs`);
 `fotela <command> --help` prints them. [Running fotela](../guides/running-fotela.md) shows them
 in use.
 
@@ -22,6 +22,7 @@ in use.
 | `fotela watch add <dir> --library <slug> [--delete-after-import]`, `watch list`, `watch remove <dir>`, `watch run [--once]` | Watched folders (§26) |
 | `fotela account create <login> [--name …] [--admin]`, `account password <login>`, `account list` | Accounts (§27); the password is read from the first line of standard input; `account password` sets a new one and signs the account's devices out |
 | `fotela device list [--login …]`, `device revoke <device_id>` | The devices logged in to accounts (§28) |
+| `fotela migrate --from takeout <dir> --library <slug> [--apply]` | Moves in from another photo service: the photos of its export, with the albums and what the service knows of them. A check unless `--apply` is given ([importing](../architecture/import-sources.md)) |
 | `fotela takeout <dir> --library <slug> [--apply]` | Fills in missing metadata from Google Takeout sidecars (§20) |
 | `fotela time-zone <zone> --library <slug> [--from D] [--to D] [--apply]` | Turns capture times recorded in UTC into local times (§20) |
 | `fotela reextract --library <slug> [--apply]` | Rewrites sidecars written by an older metadata extractor (§21) |

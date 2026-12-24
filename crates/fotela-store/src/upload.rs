@@ -3,7 +3,8 @@
 //! is read by anything but the upload routes and the sweep.
 
 use crate::fsutil::{atomic_write, create_dirs, io_err, read_optional, remove_optional, sync_dir};
-use crate::{Result, StoreError};
+use crate::plain::stage_in;
+use crate::{Result, Staged, StoreError};
 use fotela_protocol::{ContentHash, LibraryId};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -443,6 +444,13 @@ impl UploadArea {
         Ok(None)
     }
 
+    /// Copies `src` into the library's staging folder, hashing as it goes, beside whoever writes
+    /// the library: what `BlobStore::stage` does, for a thread that has no store. Dropping the
+    /// answer removes the file, and the next open of the data directory removes one left behind.
+    pub fn stage(&self, lib: &LibraryId, src: &mut dyn Read) -> Result<Staged> {
+        stage_in(self.dir(lib)?, src)
+    }
+
     /// Bytes free for an unprivileged writer on the filesystem of the library's
     /// originals; `None` where that is not known (not Unix).
     pub fn free_space(&self, lib: &LibraryId) -> Result<Option<u64>> {
@@ -801,5 +809,36 @@ mod tests {
             let (free, total) = area.space(&family).unwrap().unwrap();
             assert!(total >= free && total > 0);
         }
+    }
+
+    #[test]
+    fn a_file_staged_beside_the_store_is_hashed_and_gone_when_dropped() {
+        let (dir, stores, lib) = setup();
+        let area = stores.upload_area();
+        let staged = area.stage(&lib, &mut &b"hello"[..]).unwrap();
+        assert_eq!(staged.len(), 5);
+        assert_eq!(staged.content_hash().as_str(), blake3::hash(b"hello").to_hex().as_str());
+        let names = || -> Vec<String> {
+            let all = fs::read_dir(staging(&dir)).unwrap();
+            all.map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+        };
+        assert!(names()[0].starts_with("s-"), "cleared at the next open, unlike an upload");
+        assert!(area.list(&lib).unwrap().is_empty(), "not an upload");
+        drop(staged);
+        assert!(names().is_empty());
+
+        // Half a file, then an error.
+        struct Breaks(bool);
+        impl Read for Breaks {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    return Err(std::io::Error::other("gone"));
+                }
+                buf[..3].copy_from_slice(b"abc");
+                Ok(3)
+            }
+        }
+        assert!(area.stage(&lib, &mut Breaks(false)).is_err());
+        assert!(names().is_empty());
     }
 }

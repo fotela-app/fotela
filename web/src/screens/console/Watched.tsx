@@ -1,4 +1,5 @@
 // Settings → Watched folders: what GET /api/watch answers, and adding, changing and removing a folder.
+import { Link } from "@tanstack/react-router";
 import { type FormEvent, useRef, useState } from "react";
 import { useChangeWatch, useLibraries, useWatch } from "../../api/queries";
 import type { Library, Skipped, WatchedFolder, WatchState } from "../../api/shapes";
@@ -346,6 +347,13 @@ export function Watched() {
               {loginOff ? <NeedsLogin /> : null}
               <output className="text-muted empty:sr-only">{awaited(state) ? t("watched.pending") : ""}</output>
             </StatusCard>
+            <p className="text-sm text-muted">
+              {t("watched.otherService")}{" "}
+              <Link to="/settings/$section" params={{ section: "from-another-service" }} search={(search) => search} className="underline">
+                {t("watched.otherServiceLink")}
+              </Link>
+              {t("watched.otherServiceEnd")}
+            </p>
             {count === 0 ? null : (
               <ul className="flex flex-col gap-5">
                 {state.folders.map((folder) => (

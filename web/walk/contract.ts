@@ -5,7 +5,7 @@ import { opId } from "../src/api/opId.ts";
 import type { Report } from "./report.ts";
 import { copyFileSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
-import { freePort, makeData, savePort, start, type Running } from "./server.ts";
+import { freePort, madeUpTakeout, makeData, savePort, start, type Running } from "./server.ts";
 
 /** Optional fields no answer here has, or always has, and why. Key: `<shape>.<path>`; a list's items add no `[]`. */
 export const NEVER_SEEN_HERE: Record<string, string> = {
@@ -24,6 +24,8 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "asset.name": "every sample is imported from a file, which gives it a name",
   "asset.faces": "faces are not turned on in the contract's libraries; the faces walk checks them",
   "asset.files.name": "every sample file was imported with a name",
+  "migrateState.last.failed": "only a library that cannot be written ends so; the Rust tests do",
+  "migrateState.last.free": "every system the walk runs on says how much is free",
   "backup.dir": "no backup folder is set in the samples, and the contract sets none",
   "backup.password": "no backup folder is set in the samples",
   "backup.external": "no backup folder is set in the samples",
@@ -367,6 +369,30 @@ async function consoleChecks(report: Report, api: Api, dir: string, password: st
     }
     expectShape("server state with four libraries", shapes.serverState, await ok(api.get("/api/admin/server"), "server"));
     expectShape("trash plan", shapes.trashPlan, await ok(api.get("/api/admin/trash"), "trash plan"));
+  });
+  await report.check("moving in from another service fits its shape before, while and after a check and an import run", async () => {
+    const state = async () => {
+      const now = await ok(api.get("/api/admin/migrate"), "migrate");
+      expectShape("moving in", shapes.migrateState, now);
+      return now as shapes.MigrateState;
+    };
+    const run = async (body: Record<string, unknown>) => {
+      const before = (await state()).last?.run;
+      await ok(api.post("/api/admin/migrate", body), "migrate begun");
+      for (let i = 0; i < 4000; i++) {
+        const now = await state();
+        if (now.running === undefined && now.last?.run !== before) return now.last;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error("the import has not ended after 20 s");
+    };
+    const what = { source: "takeout", folder: madeUpTakeout(dir, 500), library: "contract-plain" };
+    const looked = await run({ ...what, apply: false, password });
+    if (looked?.report?.files.new !== 503 || looked.free === undefined) throw new Error(`the check says ${JSON.stringify(looked?.report?.files)}`);
+    const brought = await run({ ...what, apply: true });
+    if (brought?.report?.files.new !== 2 || brought.report.files.not_a_photo.count !== 501 || brought.report.files.not_a_photo.first.length !== 100) throw new Error(`the import says ${JSON.stringify(brought?.report?.files).slice(0, 400)}`);
+    const refused = await run({ ...what, folder: mkdtempSync(join(dir, "contract-plain-")), apply: false, password });
+    if (refused?.refused === undefined) throw new Error(`a folder that is no export ends as ${JSON.stringify(refused)}`);
   });
   await report.check("a watched folder is added, changed and removed, and the watched folders fit their shape", async () => {
     expectShape("no watched folder", shapes.watchState, await ok(api.get("/api/watch"), "watch"));

@@ -17,6 +17,7 @@ fotela-protocol.workspace = true
 fotela-store.workspace = true
 fotela-media.workspace = true
 fotela-index.workspace = true
+fotela-sources.workspace = true
 argon2.workspace = true
 blake3.workspace = true
 getrandom.workspace = true

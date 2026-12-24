@@ -43,6 +43,8 @@ mod locking;
 mod login;
 mod maintenance;
 mod merge;
+mod migrate;
+mod moving_routes;
 mod nfs;
 mod originals;
 mod originals_bounds;

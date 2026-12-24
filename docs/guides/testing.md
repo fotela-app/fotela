@@ -18,7 +18,8 @@ The commands to run are in `CLAUDE.md` ("Commands"). This guide says what each k
 | `#[cfg(test)]` modules in `crates/*/src/` | Unit tests of one module, including the golden tests of `fotela-protocol` (golden tests and the frozen fixture, below) |
 | `crates/fotela-store/tests/` | The store: the plaintext store, the external (read-only) store, the combined `Stores`, the file system probe, the backup set and restic |
 | `crates/fotela-media/tests/` | Metadata extraction against the real encodings in `fixtures/` (their origin is in `fixtures/README.md`), and the known DNG |
-| `crates/fotela-core/tests/` | The core on a real data directory, with a deterministic environment: import, journal, rebuild, verify, merge, scan, watch, uploads, trash, backup, accounts, leases and lock modes, the changes feed. `common/mod.rs` makes the sandbox |
+| `crates/fotela-sources/tests/` | What the crate of the other photo services may not do: depend on another crate of fotela, write a file, open a connection |
+| `crates/fotela-core/tests/` | The core on a real data directory, with a deterministic environment: import, journal, rebuild, verify, merge, scan, watch, uploads, trash, backup, accounts, leases and lock modes, the changes feed, the importer from another photo service (`bring.rs`) and the rules every one of its sources keeps (`source_kit.rs`). `common/mod.rs` makes the sandbox |
 | `crates/fotela/tests/` | The real binary: the command line, the HTTP server, crashes, locking, listening, backup, the page. `common/mod.rs` holds the harness (`Cli`, `Server`, `Reply`, `item_named`) |
 | `crates/fotela-raw/tests/` | The DNG helper program |
 | `web/src/**/*.test.ts(x)` | The page's logic and components (vitest in a fake browser, `npm test`) |

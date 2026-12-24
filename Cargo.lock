@@ -1020,6 +1020,7 @@ dependencies = [
  "fotela-core",
  "fotela-media",
  "fotela-protocol",
+ "fotela-sources",
  "futures-util",
  "getrandom 0.4.3",
  "rcgen",
@@ -1042,6 +1043,7 @@ dependencies = [
  "fotela-index",
  "fotela-media",
  "fotela-protocol",
+ "fotela-sources",
  "fotela-store",
  "getrandom 0.4.3",
  "image",
@@ -1147,6 +1149,16 @@ dependencies = [
  "tract-linalg",
  "tract-onnx",
  "ureq",
+]
+
+[[package]]
+name = "fotela-sources"
+version = "0.1.0"
+dependencies = [
+ "fotela-protocol",
+ "serde_json",
+ "tempfile",
+ "walkdir",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 fotela-core.workspace = true
 fotela-protocol.workspace = true
+fotela-sources.workspace = true
 axum.workspace = true
 blake3.workspace = true
 clap.workspace = true

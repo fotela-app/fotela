@@ -15,6 +15,7 @@ fotela-store = { path = "crates/fotela-store" }
 fotela-media = { path = "crates/fotela-media" }
 fotela-index = { path = "crates/fotela-index" }
 fotela-core = { path = "crates/fotela-core" }
+fotela-sources = { path = "crates/fotela-sources" }
 
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
