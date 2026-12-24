@@ -34,6 +34,8 @@ struct Shared {
     jobs: Mutex<Vec<Job>>,
     /// Said in place of a welcome.
     turned_away: Mutex<Option<FromWorker>>,
+    places: AtomicUsize,
+    taken: AtomicUsize,
     connections: AtomicUsize,
     /// Connections are closed as they are made, and open ones at their next job.
     down: AtomicBool,
@@ -148,6 +150,8 @@ impl StandIn {
             answers: Mutex::new(Arc::new(honest)),
             jobs: Mutex::new(Vec::new()),
             turned_away: Mutex::new(None),
+            places: AtomicUsize::new(usize::MAX),
+            taken: AtomicUsize::new(0),
             connections: AtomicUsize::new(0),
             down: AtomicBool::new(false),
         });
@@ -180,6 +184,11 @@ impl StandIn {
     /// Whoever connects is told this in place of a welcome.
     pub fn turns_away(&self, with: Option<FromWorker>) {
         *self.shared.turned_away.lock().unwrap() = with;
+    }
+
+    /// Takes this many connections at once, and tells one more to ask again in a minute.
+    pub fn has_places(&self, places: usize) {
+        self.shared.places.store(places, Ordering::SeqCst);
     }
 
     pub fn set_down(&self, down: bool) {
@@ -228,6 +237,22 @@ impl Shared {
                 seconds: None,
             };
             say(&mut stream, &refused, &[]);
+            return;
+        }
+        struct Place<'a>(&'a AtomicUsize);
+        impl Drop for Place<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let before = self.taken.fetch_add(1, Ordering::SeqCst);
+        let _place = Place(&self.taken);
+        if before >= self.places.load(Ordering::SeqCst) {
+            let busy = FromWorker::Error {
+                code: Code::Busy,
+                seconds: Some(60),
+            };
+            say(&mut stream, &busy, &[]);
             return;
         }
         let welcome = FromWorker::Welcome(Welcome {

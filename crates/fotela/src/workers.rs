@@ -83,6 +83,17 @@ struct Standing {
     tries: u32,
     /// Connections or photos in a row that went wrong.
     failures: u32,
+    /// Connections it has welcomed that are still open.
+    open: u32,
+}
+
+/// A connection counted in [`Standing::open`] until it ends.
+struct Open<'a>(&'a One);
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.standing).open -= 1;
+    }
 }
 
 struct One {
@@ -220,8 +231,9 @@ impl Workers {
     }
 
     /// The worker answered, and can do `can`.
-    fn is_reached(&self, one: &One, worker: &Worker) {
+    fn is_reached<'a>(&self, one: &'a One, worker: &Worker) -> Open<'a> {
         let mut standing = lock(&one.standing);
+        standing.open += 1;
         let known = standing.can.as_ref() == Some(worker.can());
         if standing.trouble.is_some_and(|(t, _)| t != Trouble::Busy) || !known {
             let can = worker.can();
@@ -243,11 +255,17 @@ impl Workers {
         }
         standing.trouble = None;
         standing.again = None;
+        Open(one)
     }
 
-    /// The worker cannot be used, and is left alone for a while: for `wait`, when it said so.
+    /// The worker cannot be used, and is left alone for a while: for `wait`, when it said so. What
+    /// several of its connections find at the same time counts once.
     fn is_in_trouble(&self, one: &One, trouble: Trouble, why: &str, wait: Option<Duration>) {
         let mut standing = lock(&one.standing);
+        let found = standing.trouble.is_some_and(|(t, _)| t != Trouble::Busy);
+        if found && standing.again.is_some_and(|at| at > Instant::now()) {
+            return;
+        }
         let since = match standing.trouble {
             Some((was, since)) if was == trouble => since,
             _ => {
@@ -391,6 +409,13 @@ fn connection_of(app: &App, n: usize, first: bool) {
     let mut worker = match pairing(&one.settings).map(|pairing| Worker::connect(&pairing)) {
         Err(why) => return desk.is_in_trouble(one, Trouble::NoToken, &why, None),
         Ok(Err(ended)) => {
+            if let Ended::Busy(wait) = &ended
+                && lock(&one.standing).open > 0
+            {
+                // The other connections have the places: only this one waits.
+                std::thread::sleep(*wait);
+                return;
+            }
             let (trouble, wait) = match &ended {
                 Ended::Unreachable(_) => (Trouble::Unreachable, None),
                 Ended::NotPaired(_) => (Trouble::NotPaired, None),
@@ -401,7 +426,7 @@ fn connection_of(app: &App, n: usize, first: bool) {
         }
         Ok(Ok(worker)) => worker,
     };
-    desk.is_reached(one, &worker);
+    let _open = desk.is_reached(one, &worker);
     let mut reader = match app.viewer.reader() {
         Ok(reader) => reader,
         Err(e) => return desk.is_in_trouble(one, Trouble::Failing, &e.to_string(), None),
@@ -606,16 +631,22 @@ mod tests {
     #[test]
     fn a_worker_that_cannot_be_used_is_left_alone_longer_each_time_and_a_busy_one_as_long_as_it_says() {
         let workers = workers(1);
+        let time_passes = || lock(&workers.workers[0].standing).again = Some(Instant::now());
         let mut waits = Vec::new();
         for _ in 0..4 {
-            away(&workers, 0, Trouble::Unreachable);
+            // Each of its connections finds the same outage.
+            for _ in 0..4 {
+                away(&workers, 0, Trouble::Unreachable);
+            }
             waits.push(left_alone(&workers));
+            time_passes();
         }
         assert_eq!(waits, [1, 6, 60, 60]);
         let since = workers.trouble().unwrap();
         away(&workers, 0, Trouble::Unreachable);
         assert_eq!(workers.trouble(), Some(since), "since the first time in a row");
         let one = &workers.workers[0];
+        time_passes();
         workers.is_in_trouble(one, Trouble::Busy, "", Some(Duration::from_secs(20)));
         assert_eq!(left_alone(&workers), 20);
     }

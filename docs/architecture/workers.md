@@ -73,7 +73,8 @@ server that is too small for the models must not start them because of a broken 
   again, so the one in use (after a restart, the one most faces are kept under) stays until every
   worker named was heard from and none offers it any more. A worker that is gone for good is taken out
   of `config.toml`: until then, `serve` waits for it.
-- **Search** still answers here, from the vectors here, and a worker never sees a search text. The
+- **Search** still answers here, from the vectors here, and a worker never sees a search text. So the
+  search model is needed here too, or a [shared search helper](search.md), as well as on a worker. The
   helper loads only what reads texts (`texts_only`, about 0.7 GB less memory) and runs at normal
   priority. A helper of an older version on another computer loads everything, and is still sent no
   photo. Of the speeds only `paused` matters: then no photo is sent for its vector.
@@ -82,8 +83,9 @@ server that is too small for the models must not start them because of a broken 
 
 | What happens | What `serve` does |
 | --- | --- |
-| It cannot be reached, its certificate or token is wrong, it speaks another version, or five photos or connections in a row went wrong | leaves it alone 10 seconds, then a minute, then 10 minutes each time, and uses the others |
+| It cannot be reached, its certificate or token is wrong, it speaks another version, or five photos or connections in a row went wrong | leaves it alone 10 seconds, then a minute, then 10 minutes each time, and uses the others; what several connections find at once counts once. A new start of `serve` tries it at once |
 | It is busy with another household | asks again when it said to |
+| It has fewer places than `connections` | goes on with the connections that have one; the others ask again when it said to |
 | The connection breaks on a photo | sends the photo again, to any worker |
 | Two connections in a row end on the same photo | passes it over until `serve` starts again |
 | The photo cannot be decoded | passes it over at once |

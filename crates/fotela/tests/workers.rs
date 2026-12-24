@@ -536,6 +536,30 @@ fn a_busy_worker_is_asked_again_and_another_one_takes_the_photos_meanwhile() {
 }
 
 #[test]
+fn a_connection_with_no_place_left_does_not_hold_up_the_one_that_has_it() {
+    let names: Vec<String> = (0..6).map(|n| format!("p{n}")).collect();
+    let world = World::without_a_worker(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    world.worker.has_places(1);
+    pair(&world.cli.data(), &world.worker, 3);
+    world.worker.answers(|job, original| {
+        std::thread::sleep(Duration::from_millis(500));
+        honest(job, original)
+    });
+    let server = world.serve();
+    until("a photo to be away", || !world.worker.jobs().is_empty());
+    let began = Instant::now();
+    while world.thumbnails() < 12 {
+        let state = search_state(&server);
+        assert!(state.get("waiting").is_none(), "no other household has the place: {state}");
+        assert!(
+            began.elapsed() < Duration::from_secs(40),
+            "the others were told to come in a minute"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
 fn a_worker_that_does_not_read_a_type_leaves_it_to_one_that_does() {
     let world = World::new(&["one"]).without_search();
     world.worker.offers(Can {
