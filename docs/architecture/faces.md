@@ -77,6 +77,8 @@ wrong EdgeFace vectors (cosine 0.70 to the reference) when the batch size was le
 
 `LibraryFaces` (`fotela-core/src/faces/library.rs`) looks for faces on one library's photos under
 one model version, one photo at a time, and keeps what it found in memory for the proposal.
+Choosing a photo (`begin`) and keeping its faces (`store`) are two steps, so that several photos can
+be out at once; `look` does both for the next photo.
 
 - **Which photos**: the assets not in the trash whose primary file is an image
   (`fotela_index::face_candidates`), newest first. A video's frames are not looked at.

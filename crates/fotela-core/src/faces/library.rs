@@ -6,15 +6,15 @@
 //! into the index.
 
 use super::{Detected, FaceDecisions, Params, Proposal, attach, kind, propose};
+use crate::photo::{Opened, Original};
 use crate::scan::ORIGINAL_MISSING;
 use crate::{IndexReader, Result, Viewer};
 use fotela_index::{self as index, FaceCandidate};
-use fotela_media::faces::{FaceEngine, FaceModel, NotLooked, PhotoFaces, look};
+use fotela_media::faces::{FaceEngine, FaceModel, Found, NotLooked, PhotoFaces, look};
 use fotela_protocol::journal::{FaceBox, FaceRef};
 use fotela_protocol::{ContentHash, LibraryId};
 use fotela_store::{BlobStore, DerivedStore};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::BufReader;
 
 /// What became of the photo [`LibraryFaces::look`] took.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,8 +47,17 @@ pub struct LibraryFaces {
     found: HashMap<ContentHash, PhotoFaces>,
     /// Photos not to be looked at again while this value lives.
     skipped: HashSet<ContentHash>,
-    /// The candidates still to look at, in order.
+    /// The candidates still to look at, in order, without those that are out.
     todo: VecDeque<FaceCandidate>,
+    /// The photos being looked at.
+    out: Vec<Out>,
+}
+
+/// A photo that [`LibraryFaces::begin`] gave.
+struct Out {
+    candidate: FaceCandidate,
+    /// Whether it is still one of the candidates, as it was when it was given.
+    listed: bool,
 }
 
 impl LibraryFaces {
@@ -62,6 +71,7 @@ impl LibraryFaces {
             found: HashMap::new(),
             skipped: HashSet::new(),
             todo: VecDeque::new(),
+            out: Vec::new(),
         }
     }
 
@@ -96,11 +106,20 @@ impl LibraryFaces {
                 changed = true;
             }
         }
-        self.todo = fresh
-            .iter()
-            .filter(|c| !self.found.contains_key(&c.content_hash) && !self.skipped.contains(&c.content_hash))
-            .cloned()
-            .collect();
+        for out in &mut self.out {
+            out.listed = false;
+        }
+        let mut todo = VecDeque::new();
+        for c in &fresh {
+            if self.found.contains_key(&c.content_hash) || self.skipped.contains(&c.content_hash) {
+                continue;
+            }
+            match self.out.iter_mut().find(|o| same(&o.candidate, c)) {
+                Some(out) => out.listed = true,
+                None => todo.push_back(c.clone()),
+            }
+        }
+        self.todo = todo;
         self.candidates = fresh;
         Ok(changed)
     }
@@ -108,7 +127,8 @@ impl LibraryFaces {
     /// How many photos have been looked at, and how many there are.
     pub fn progress(&self) -> (u64, u64) {
         let total = self.candidates.len() as u64;
-        (total - self.todo.len() as u64, total)
+        let out = self.out.iter().filter(|o| o.listed).count();
+        (total - (self.todo.len() + out) as u64, total)
     }
 
     /// Whether a photo is left to look at.
@@ -125,64 +145,115 @@ impl LibraryFaces {
 
     /// Looks for faces on the next photo and keeps them.
     pub fn look(&mut self, viewer: &Viewer, reader: &IndexReader, engine: &FaceEngine) -> Result<Looked> {
-        let Some(c) = self.todo.front().cloned() else {
+        let Some(c) = self.begin() else {
             return Ok(Looked::Nothing);
         };
-        let looked = self.look_at(viewer, reader, engine, &c)?;
+        let looked = self.look_at(viewer, reader, engine, &c);
         match &looked {
-            Looked::Stored(_) | Looked::Gone => {
-                self.todo.pop_front();
-            }
-            Looked::Unreadable(_) => self.skip(),
-            Looked::Helper(_) | Looked::Nothing => {}
+            Ok(Looked::Stored(_) | Looked::Gone) => {}
+            Ok(Looked::Unreadable(_)) => self.pass_over(&c),
+            Ok(Looked::Helper(_) | Looked::Nothing) | Err(_) => self.give_back(c),
         }
-        Ok(looked)
+        looked
     }
 
     fn look_at(&mut self, viewer: &Viewer, reader: &IndexReader, engine: &FaceEngine, c: &FaceCandidate) -> Result<Looked> {
-        let conn = reader.conn();
-        let Some(blob) = index::primary_blob(conn, &c.asset_id)? else {
-            return Ok(Looked::Gone);
-        };
-        if blob.content_hash != c.content_hash || blob.orientation != c.orientation {
-            return Ok(Looked::Gone);
-        }
-        if index::asset_has_tag(conn, &blob.asset_id, ORIGINAL_MISSING)? || viewer.no_longer_that_file(&blob)? {
-            return Ok(Looked::Unreadable("the original is missing".into()));
-        }
-        let opened = viewer.stores().open(&blob.library_id, &blob.locator);
-        let original = match opened {
-            Ok(file) => BufReader::new(file),
-            Err(e) if viewer.folder_is_gone(&blob.library_id, &e) => {
-                return Ok(Looked::Unreadable("the library's folder is not there".into()));
+        let original = match self.open(viewer, reader, c)? {
+            Opened::Original(original) => original,
+            Opened::Unreadable(why) => return Ok(Looked::Unreadable(why)),
+            Opened::Gone => {
+                self.let_go(c);
+                return Ok(Looked::Gone);
             }
-            Err(e) => return Err(e.into()),
         };
-        let stored = fotela_media::Stored {
-            orientation: blob.orientation,
-            size: blob.dimensions,
-            duration_ms: blob.duration_ms,
+        match look(original.reader, &original.mime, original.stored, engine, self.model) {
+            Ok(faces) => self.store(viewer, reader, c, faces),
+            Err(NotLooked::Picture(e)) => Ok(Looked::Unreadable(e.to_string())),
+            Err(NotLooked::Helper(why)) => Ok(Looked::Helper(why)),
+        }
+    }
+
+    /// Takes the next photo, to be looked at elsewhere. Several can be out at once, and none is
+    /// given out twice. Each ends with one of [`store`](LibraryFaces::store),
+    /// [`give_back`](LibraryFaces::give_back), [`pass_over`](LibraryFaces::pass_over) and
+    /// [`let_go`](LibraryFaces::let_go).
+    pub fn begin(&mut self) -> Option<FaceCandidate> {
+        let c = self.todo.pop_front()?;
+        self.out.push(Out {
+            candidate: c.clone(),
+            listed: true,
+        });
+        Some(c)
+    }
+
+    /// Opens the original of a photo that [`begin`](LibraryFaces::begin) gave.
+    pub fn open(&self, viewer: &Viewer, reader: &IndexReader, c: &FaceCandidate) -> Result<Opened> {
+        let conn = reader.conn();
+        let Some(blob) = index::primary_blob(conn, &c.asset_id)?.filter(|b| is_now(b, c)) else {
+            return Ok(Opened::Gone);
         };
-        let faces = match look(original, &blob.mime, stored, engine, self.model) {
-            Ok(faces) => faces,
-            Err(NotLooked::Picture(e)) => return Ok(Looked::Unreadable(e.to_string())),
-            Err(NotLooked::Helper(why)) => return Ok(Looked::Helper(why)),
-        };
+        if index::asset_has_tag(conn, &blob.asset_id, ORIGINAL_MISSING)? || viewer.no_longer_that_file(&blob)? {
+            return Ok(Opened::Unreadable("the original is missing".into()));
+        }
+        match viewer.stores().open(&blob.library_id, &blob.locator) {
+            Ok(file) => Ok(Opened::Original(Original::of(file, &blob))),
+            Err(e) if viewer.folder_is_gone(&blob.library_id, &e) => {
+                Ok(Opened::Unreadable("the library's folder is not there".into()))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Keeps the faces found on a photo that is out: [`Looked::Stored`], or [`Looked::Gone`] when
+    /// it changed or went meanwhile, and then nothing is kept. After an error it is still out.
+    pub fn store(&mut self, viewer: &Viewer, reader: &IndexReader, c: &FaceCandidate, faces: Vec<Found>) -> Result<Looked> {
+        let conn = reader.conn();
+        if index::primary_blob(conn, &c.asset_id)?.is_none_or(|b| !is_now(&b, c)) {
+            self.let_go(c);
+            return Ok(Looked::Gone);
+        }
         let entry = PhotoFaces {
             orientation: orientation(c),
             faces,
         };
         let stores = viewer.stores();
         stores.put_derived(&self.library_id, &self.kind, &c.content_hash, &entry.encode())?;
-        // Purged while it was looked at: the purge removed what was there
+        // Purged since it was asked: the purge removed what was there
         // then, so this has to go as well.
         if index::find_blob(conn, &self.library_id, &c.content_hash)?.is_none() {
             let _ = stores.remove_derived(&self.library_id, &c.content_hash);
+            self.let_go(c);
             return Ok(Looked::Gone);
         }
         let count = entry.faces.len();
         self.found.insert(c.content_hash.clone(), entry);
+        self.let_go(c);
         Ok(Looked::Stored(count))
+    }
+
+    /// Nothing came of a photo that is out: it is the next one again.
+    pub fn give_back(&mut self, c: FaceCandidate) {
+        // One that left the list, or is turned otherwise now, is not put back in it.
+        if self.no_longer_out(&c) {
+            self.todo.push_front(c);
+        }
+    }
+
+    /// Gives up on a photo that is out while this value lives.
+    pub fn pass_over(&mut self, c: &FaceCandidate) {
+        self.no_longer_out(c);
+        self.skipped.insert(c.content_hash.clone());
+    }
+
+    /// Forgets a photo that is out: it changed or went, and the next refresh sees it as it is.
+    pub fn let_go(&mut self, c: &FaceCandidate) {
+        self.no_longer_out(c);
+    }
+
+    /// Whether `c` was out and is still in the list.
+    fn no_longer_out(&mut self, c: &FaceCandidate) -> bool {
+        let at = self.out.iter().position(|o| same(&o.candidate, c));
+        at.is_some_and(|at| self.out.swap_remove(at).listed)
     }
 
     /// What was found on one asset's photo, if it has been looked at.
@@ -255,6 +326,16 @@ impl LibraryFaces {
         let attached = attach(&detected, &decisions);
         propose(&detected, &attached, &p)
     }
+}
+
+/// Whether two candidates are the same picture of the same asset: its date may be another since.
+fn same(a: &FaceCandidate, b: &FaceCandidate) -> bool {
+    a.asset_id == b.asset_id && a.content_hash == b.content_hash && a.orientation == b.orientation
+}
+
+/// Whether an asset's primary file is still the photo `c`, turned the same way.
+fn is_now(blob: &index::PrimaryBlob, c: &FaceCandidate) -> bool {
+    blob.content_hash == c.content_hash && blob.orientation == c.orientation
 }
 
 fn orientation(c: &FaceCandidate) -> u8 {
