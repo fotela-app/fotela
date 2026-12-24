@@ -1,0 +1,19 @@
+[package]
+name = "fotela-job"
+description = "The messages between fotela and a photo worker. No IO."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# On purpose no other fotela crate, and serde alone: a scheduler or another worker can use the
+# messages without the rest (OpenSpec derived-workers, decision 9; a test holds it).
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
