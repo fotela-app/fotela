@@ -1081,6 +1081,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fotela-job"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fotela-media"
 version = "0.1.0"
 dependencies = [
