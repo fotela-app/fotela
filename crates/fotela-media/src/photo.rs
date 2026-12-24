@@ -87,7 +87,7 @@ pub fn make<R: BufRead + Seek>(mut original: R, mime: &str, stored: Stored, want
 /// [`make`] for a type developed at the size asked for.
 fn develop_each<R: BufRead + Seek>(mut original: R, mime: &str, stored: Stored, wanted: &Wanted, done: &mut dyn FnMut(Made)) {
     let mut at = |edge: u32| -> Result<_, ThumbError> {
-        original.rewind().map_err(|e| ThumbError::Decode(e.to_string()))?;
+        original.rewind().map_err(|e| ThumbError::Decoder(e.to_string()))?;
         let (picture, orientation, provisional) = decode_any(&mut original, mime, stored, edge)?;
         Ok((
             shown(Cow::Owned(picture.image), orientation, edge),

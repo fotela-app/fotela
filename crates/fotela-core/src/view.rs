@@ -999,7 +999,7 @@ impl Viewer {
                     provisional: made.provisional,
                 }))
             }
-            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_)) => Ok(None),
+            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_) | ThumbError::Decoder(_)) => Ok(None),
         }
     }
 
@@ -1031,7 +1031,7 @@ impl Viewer {
         };
         match fotela_media::thumbnail(original, &blob.mime, stored, u32::MAX) {
             Ok(made) => Ok(Some((made.jpeg, copy_name(blob.original_name.as_deref(), &blob.asset_id)))),
-            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_)) => Ok(None),
+            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_) | ThumbError::Decoder(_)) => Ok(None),
         }
     }
 }

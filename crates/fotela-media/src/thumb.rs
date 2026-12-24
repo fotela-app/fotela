@@ -32,6 +32,10 @@ pub enum ThumbError {
     Unsupported(String),
     #[error("cannot decode: {0}")]
     Decode(String),
+    /// The program that decodes HEIC or DNG was not there, was ended or took too long, or there was
+    /// no room for its files: the picture may be good. (A video's failures are all `Decode`.)
+    #[error("cannot decode: {0}")]
+    Decoder(String),
 }
 
 fn format_of(mime: &str) -> Option<ImageFormat> {

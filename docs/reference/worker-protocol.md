@@ -1,7 +1,7 @@
 ---
 title: Photo worker messages
 status: draft
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 applies_to: [crates/fotela-job/]
 ---
 
@@ -9,9 +9,9 @@ applies_to: [crates/fotela-job/]
 
 A photo worker makes a photo's thumbnails, faces and search vector on another computer. This page is
 what fotela and a worker say to each other, for somebody who writes either in another language. The
-same messages as Rust types are the crate `fotela-job`, whose tests hold every line below. It is a
-draft because no program speaks it yet: the crate is there, the worker and the client in `serve` are
-not.
+same messages as Rust types are the crate `fotela-job`, whose tests hold every line below. The worker
+is [`fotela-worker`](../../crates/fotela-worker/README.md). This page is a draft because `serve` does not
+speak it yet.
 
 fotela connects to the worker and sends it the photo. A worker connects to nothing, and is told
 neither where a photo is kept nor what it is called, so it holds no key to a library.
@@ -102,11 +102,11 @@ for, or that is under another version.
 | `busy` | Every place is taken | After `seconds` |
 | `refused` | The token is not known, or the message is not one the worker takes | No: something is set up wrong |
 | `protocol` | The worker does not speak that version | No: one of the two has to be upgraded |
-| `unsupported` | It cannot read this type, or has no such version or model | Not to this worker |
+| `unsupported` | It cannot read this type (an `error`, said before the photo is received), or has no such version or model (`not_made`) | Not to this worker |
 | `undecodable` | No picture can be made of the photo | No |
 | `too_large` | The original is larger than the worker takes | Not to this worker |
 | `wrong_hash` | The bytes that came are not those announced | Yes |
-| `failed` | Anything else, and any code the reader does not know | Yes |
+| `failed` | Anything else, and any code the reader does not know: a decoder that was ended or took too long, a full disk | Yes, a few times: a photo can be what ends a decoder |
 
 A code comes without more words, because what a decoder says of a file can quote the file.
 

@@ -1,7 +1,7 @@
 ---
 title: Testing
 status: current
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-24
 applies_to: [crates/*/tests/integration.rs, crates/fotela-core/tests/, crates/fotela/tests/, crates/fotela-store/tests/, crates/fotela-media/tests/, crates/fotela-protocol/src/, web/walk/]
 ---
 
@@ -48,6 +48,10 @@ It only simulates a killed process, not a power cut: it checks that the order of
 The golden tests of `fotela-protocol` (sidecar bytes, journal lines, the account document with devices, the backup tags, the trash run document) compare the bytes written with bytes checked in. They guard the on-disk format (`docs/reference/what-must-never-change.md`): a change that makes one fail changes the format.
 
 `crates/fotela/tests/fixtures/plain-v1/` is a data directory written once on macOS and checked in byte for byte (`.gitattributes` marks it `-text`). Every platform's tests copy it, rebuild the index from it and serve it (`fixture.rs`); `plain-v1.dump` is the canonical dump of the index of that run. It is never regenerated or reformatted: if a change cannot read it, the change is wrong. A new format feature gets a new folder beside it (`fixtures/README.md`).
+
+### The photo worker
+
+`crates/fotela-worker/src/front/tests.rs` and `src/session/tests.rs` run it against stand-in decoders; `tests/integration.rs` runs the program with real photos and compares every result with the one made here, byte for byte. Two things show only on Linux: `nothing_a_session_started_outlives_it` looks for a process that made itself independent there alone, and a run in a container with a read-only file system and no network shows that the worker writes only in `--data` and connects to nothing.
 
 ### The tests that need an external program
 

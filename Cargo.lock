@@ -1176,6 +1176,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "fotela-worker"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "fotela-job",
+ "fotela-media",
+ "getrandom 0.4.3",
+ "image",
+ "rcgen",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
