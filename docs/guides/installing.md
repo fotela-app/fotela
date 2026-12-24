@@ -21,7 +21,8 @@ included, took photos, was installed again over itself, and was removed with the
 image was pulled from `ghcr.io` without a login and used on both platforms.
 
 **Not verified yet:** `--origin` and its account prompt on Linux, an x86_64 computer that is not
-emulated, a Linux host folder mounted as `/data`, and on macOS whether the launchd agent may read a
+emulated, a Linux host folder mounted as `/data`, a photo worker used from another computer (it was
+reached from the same one only), the search model downloaded by the Compose example, and on macOS whether the launchd agent may read a
 watched folder under `~/Documents` or a backup folder on an external drive, which macOS privacy
 settings can deny to a program running in the background. Taking over an install from before
 fotela kept where it listens in the data directory (2026-12-04) was run on macOS 27 (arm64) only,
