@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { facesState, mismatch } from "../../api/shapes";
 import { facesOn } from "../../faces/world.test-helper";
 import { counts, openAt, refusal, serverState } from "./world.test-helper";
 
@@ -108,6 +109,16 @@ describe("faces in the libraries section", () => {
     const card = await cardOnceRead("Name family");
     expect(await within(card).findByText(waiting.reason)).toBeTruthy();
     expect(within(card).getByText(/Photos wait since/)).toBeTruthy();
+  });
+
+  it("says that no photo worker has the model without a date", async () => {
+    const waiting = { reason: "No photo worker has this version of the face model." };
+    const state = facesOn({ progress: { done: 1, total: 3, running: true }, waiting });
+    expect(mismatch(facesState, state)).toBeNull();
+    openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: state } });
+    const card = await cardOnceRead("Name family");
+    expect(await within(card).findByText(waiting.reason)).toBeTruthy();
+    expect(within(card).queryByText(/Photos wait since/)).toBeNull();
   });
 
   it("shows nothing of faces for a library whose faces route answers 404", async () => {

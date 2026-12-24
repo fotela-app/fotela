@@ -1,7 +1,7 @@
 ---
 title: How serve writes the journal
 status: current
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-24
 applies_to: [crates/fotela-core/src/writer.rs, crates/fotela/src/search.rs, crates/fotela/src/invitations.rs, crates/fotela-core/src/ops.rs, crates/fotela/src/maintenance.rs, crates/fotela/src/moving.rs]
 ---
 
@@ -14,7 +14,7 @@ OpenSpec change `serve-write-ops`. Everything a person decides (tags, albums, fa
 `serve` writes nineteen things only, each added by the user; another is the user's decision:
 
 1. the journal, through the writer thread (`Writer`, which calls `Instance::submit_group`);
-2. thumbnails, face data and search vectors under `derived/` (face data by the face worker and vectors by the search worker, each off the writer thread: [faces](faces.md), [search](search.md));
+2. thumbnails, face data and search vectors under `derived/` (face data by the face worker and vectors by the search worker, each off the writer thread: [faces](faces.md), [search](search.md); with [photo workers](workers.md) thumbnails by the threads that talk to them, and the other two by the same faces and search workers, from what a photo worker returned and `serve` checked);
 3. imports from configured watched folders (§26) and from uploads (§30), through the writer thread and the same import pipeline; the bodies of uploads are received into the library's staging folder until they are imported;
 4. the account document (§27), through `Instance::account_setup`, `account_create`, `account_change`, `account_remove`, `device_add` and `device_remove` inside a `Writer::run` closure;
 5. lock state under `.fotela-lock/` with its twins beside the index, and the filesystem probe's own files, removed before the open finishes (§29);

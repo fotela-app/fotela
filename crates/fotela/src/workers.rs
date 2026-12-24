@@ -205,7 +205,7 @@ impl Workers {
         }
         let (thing, usable) = (thing?, self.usable());
         let has_the_model = usable.iter().any(|(_, can)| board::makes(can, thing));
-        if usable.is_empty() || (has_the_model && !lock(&self.board).is_stuck(&usable)) {
+        if usable.is_empty() || (has_the_model && !lock(&self.board).is_stuck(thing, &usable)) {
             return None;
         }
         let away = (self.workers.iter())

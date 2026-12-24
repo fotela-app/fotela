@@ -203,7 +203,7 @@ const photosWaiting = object({ reason: str, "since?": str });
 
 /**
  * `GET …/faces`: whether the library finds faces, with which model, how far it has got, and what waits for an answer.
- * `waiting` while photos are left and no photo worker can be used.
+ * `waiting` while photos are left that no photo worker can be sent; no `since` when none has the model.
  */
 export const facesState = object({
   enabled: bool,

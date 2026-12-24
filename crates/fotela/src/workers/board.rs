@@ -353,9 +353,19 @@ impl Board {
         }
     }
 
-    /// Whether photos wait and none of these workers, each by its place, makes anything of them.
-    pub(crate) fn is_stuck(&self, usable: &[(usize, Can)]) -> bool {
-        self.lacks_any() && self.out.is_empty() && !usable.iter().any(|(n, can)| self.has_for(*n, can))
+    /// Whether photos wait for `thing`, none is out, and none of these workers, each by its place,
+    /// makes it of any of them.
+    pub(crate) fn is_stuck(&self, thing: &Thing, usable: &[(usize, Can)]) -> bool {
+        let mut waiting = (self.lacking.values())
+            .filter(|entry| entry.things.contains(thing))
+            .peekable();
+        waiting.peek().is_some()
+            && waiting.all(|Entry { photo, .. }| {
+                let does = |(n, can): &(usize, Can)| {
+                    takes(can, photo) && makes(can, thing) && !self.not_by.contains(&(*n, photo.key.clone(), thing.clone()))
+                };
+                !self.out.contains(&photo.key) && !usable.iter().any(does)
+            })
     }
 
     /// How long a new photo still waits for a thread that has not looked since it came.
@@ -606,6 +616,30 @@ mod tests {
         assert_eq!(want.thumbnails.unwrap().edges, both());
         assert_eq!(want.faces.as_deref(), Some(FACES));
         assert_eq!(want.vector.unwrap().identity, IDENTITY);
+    }
+
+    #[test]
+    fn only_what_no_worker_makes_is_stuck_and_not_the_rest_of_the_photos() {
+        let mut board = board(&[1, 2]);
+        let without_faces = Can {
+            faces: Vec::new(),
+            ..can()
+        };
+        let usable = [(0, without_faces.clone())];
+        assert!(board.is_stuck(&faces(), &usable));
+        assert!(!board.is_stuck(&vector(), &usable), "the faces wait, the vectors do not");
+        assert!(!board.is_stuck(&faces(), &[(0, without_faces), (1, can())]));
+        assert!(
+            !board.is_stuck(&Thing::Vector("other-0000000a".into()), &usable),
+            "nothing waits for it"
+        );
+        let of_no_use = Can {
+            types: vec!["image/png".into()],
+            ..can()
+        };
+        assert!(board.is_stuck(&vector(), &[(0, of_no_use.clone())]));
+        let _out = next(&mut board).unwrap();
+        assert!(!board.is_stuck(&vector(), &[(0, of_no_use)]), "one is being looked at");
     }
 
     #[test]
