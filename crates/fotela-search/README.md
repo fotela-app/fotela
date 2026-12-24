@@ -85,6 +85,10 @@ a fotela on another computer, over TLS 1.3 (`src/listen.rs`):
   certificate>`. `fotela-search pair --models <dir>` prints the code again;
   `--reset` makes a new token, which unpairs every fotela that had the old one
   at once (the token is read again for each connection).
+- Keep a copy of `key.der` and `certificate.der` from that folder. When one is
+  lost or cannot be read the helper does not start and says so: with another
+  certificate every fotela, and every household of a shared helper, has to be
+  paired again. To start again without them, remove `<dir>/remote/`.
 - fotela checks the certificate by its SHA-256 and the handshake's signature
   with it; no certificate authority is involved.
 - On each connection the first line must be `{"token", "low_priority"}`, sent

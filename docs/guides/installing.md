@@ -1,7 +1,7 @@
 ---
 title: Installing fotela
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml, scripts/build-mac-app.sh]
 ---
 
@@ -148,7 +148,8 @@ An administrator who forgot their password stops the container and sets a new on
   computer is too small for the model ([search](../architecture/search.md)); the service is in
   `docker/compose.yaml`, commented out. Its key, certificate, token and models are in the volume
   `/models`; it prints its pairing code when it starts (`docker compose logs fotela-search`, or
-  `fotela-search pair --models /models`). An administrator gives fotela the helper's address
+  `fotela-search pair --models /models`). Keep a copy of `key.der` and `certificate.der` from
+  `/models/remote`: without them the helper does not start. An administrator gives fotela the helper's address
   (`host:8471`) and the code, with their password again (`POST /api/admin/search/helper`), then
   downloads the model there from Settings → Search. Without a connection, install it from its
   files in a mounted folder, naming each file of the pack:
