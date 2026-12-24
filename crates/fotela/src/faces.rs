@@ -406,7 +406,8 @@ impl Worker {
         if matches!(eyes, Eyes::Nobody) {
             return Ok(Some(REFRESH));
         }
-        for delivery in app.workers.take(Desk::Faces) {
+        let mut deliveries = app.workers.take(Desk::Faces).into_iter();
+        while let Some(delivery) = deliveries.next() {
             let (key, Thing::Faces(version)) = (&delivery.key, &delivery.thing) else {
                 continue;
             };
@@ -417,10 +418,11 @@ impl Worker {
             let Some(c) = library.faces.take(&key.hash, key.orientation) else {
                 continue;
             };
-            match delivery.came {
+            match &delivery.came {
                 Came::Faces(found) => {
-                    if let Err(e) = library.faces.store(viewer, reader, &c, found) {
+                    if let Err(e) = library.faces.store(viewer, reader, &c, found.clone()) {
                         library.faces.give_back(c);
+                        app.workers.put_back(Desk::Faces, std::iter::once(delivery).chain(deliveries));
                         return Err(e);
                     }
                 }

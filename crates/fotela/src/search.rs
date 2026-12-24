@@ -971,6 +971,7 @@ impl Worker {
                 // A cache that cannot be read or written now may be later; nothing here is the
                 // truth, and nothing stops the server.
                 eprintln!("search: {e}; trying again in a minute");
+                self.let_go(app);
                 self.reader = None;
                 self.libraries.clear();
                 desk.wait_wake(Duration::from_secs(60));
@@ -978,20 +979,22 @@ impl Worker {
         }
     }
 
-    /// Photos need no vectors while search is off: which model they would be for is not known.
+    /// Asks for no vectors while search is off, as which model they would be for is not known, or
+    /// while they cannot be kept. What a worker makes meanwhile waits until it is known.
     fn let_go(&self, app: &App) {
         if app.workers.are_set_up() {
             for doc in app.libraries.now().iter() {
                 app.workers.wants(&doc.library_id, Desk::Search, Instant::now(), None);
             }
-            app.workers.take(Desk::Search);
         }
     }
 
-    /// Keeps the vectors that came from the photo workers.
+    /// Keeps the vectors that came from the photo workers. Every library is listed: a photo that is
+    /// on no list is one that went.
     fn take_vectors(&mut self, app: &App) -> fotela_core::Result<()> {
         let reader = self.reader.as_ref().expect("opened by the caller");
-        for delivery in app.workers.take(Desk::Search) {
+        let mut deliveries = app.workers.take(Desk::Search).into_iter();
+        while let Some(delivery) = deliveries.next() {
             let (key, Thing::Vector(identity)) = (&delivery.key, &delivery.thing) else {
                 continue;
             };
@@ -1003,12 +1006,14 @@ impl Worker {
                 continue;
             };
             let dim = usize::from(library.vectors.table().space().dim());
-            match delivery.came {
-                Came::Vector(vector) if vector.len() == dim => match library.vectors.store(reader, &c, &vector) {
+            match &delivery.came {
+                Came::Vector(vector) if vector.len() == dim => match library.vectors.store(reader, &c, vector) {
                     Ok(_) => library.errors = 0,
                     Err(e) => {
                         library.vectors.give_back(c);
-                        // Everything is listed again a minute later.
+                        // Everything is listed again a minute later, and these are tried again.
+                        app.workers
+                            .put_back(Desk::Search, std::iter::once(delivery).chain(deliveries));
                         return Err(e);
                     }
                 },
@@ -1334,8 +1339,31 @@ impl Worker {
             }
         }
 
+        let reader = self.reader.as_ref().expect("opened above");
+        let mut listed = Vec::new();
+        for doc in libraries.iter() {
+            let looked = Instant::now();
+            let mut fresh = false;
+            for side in &sides {
+                let library = self
+                    .libraries
+                    .get_mut(&(doc.library_id.clone(), side.identity().to_owned()))
+                    .expect("kept above");
+                if refresh || !library.listed {
+                    library.vectors.refresh(reader)?;
+                    library.listed = true;
+                    fresh = true;
+                }
+            }
+            if fresh {
+                listed.push((&doc.library_id, looked));
+            }
+        }
         if workers {
             self.take_vectors(app)?;
+            for (lib, looked) in listed {
+                self.ask_workers(app, lib, &sides, looked);
+            }
         }
         let reader = self.reader.as_ref().expect("opened above");
         let mut more = false;
@@ -1344,22 +1372,6 @@ impl Worker {
         let mut took = false;
         for doc in libraries.iter() {
             let lib = &doc.library_id;
-            let looked = Instant::now();
-            let mut listed = false;
-            for side in &sides {
-                let library = self
-                    .libraries
-                    .get_mut(&(lib.clone(), side.identity().to_owned()))
-                    .expect("kept above");
-                if refresh || !library.listed {
-                    library.vectors.refresh(reader)?;
-                    library.listed = true;
-                    listed = true;
-                }
-            }
-            if workers && listed {
-                self.ask_workers(app, lib, &sides, looked);
-            }
             self.publish(desk, lib, engines);
             for _ in 0..TURN {
                 if speed == Speed::Paused || desk.woken(false) {
@@ -3397,6 +3409,33 @@ while (my $line = <STDIN>) {
             photos.dedup();
             assert_eq!(photos.len(), 13, "one was described before and after");
         }
+    }
+
+    #[test]
+    fn what_a_worker_made_while_search_was_off_is_kept_and_not_asked_for_again() {
+        let w = World::by(By::Worker);
+        w.serving("eg2-1");
+        let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let holds = held.clone();
+        w.worker().answers(move |job, original| {
+            while holds.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            honest(job, original)
+        });
+        w.more_photos(1);
+        soon("the photo is away", || w.described("eg2-1").len() == 3);
+        let (program, aside) = (w.helper.path().join("fotela-search"), w.helper.path().join("aside"));
+        std::fs::rename(&program, &aside).unwrap();
+        w.check_again();
+        w.state(|s| s["ready"] == false);
+        held.store(false, Ordering::SeqCst);
+        // Longer than search, while it is off, looks for something to do.
+        std::thread::sleep(Duration::from_millis(3000));
+        std::fs::rename(&aside, &program).unwrap();
+        w.check_again();
+        w.serving_all("eg2-1", 2);
+        w.described_once("eg2-1", 3);
     }
 
     /// What `check` finds at start, `settings.json` saying `settings`: the identity searches are
