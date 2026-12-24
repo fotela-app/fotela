@@ -112,6 +112,15 @@ fn promised(variable: &str, what: &str) {
     eprintln!("{what}: NOT TESTED");
 }
 
+/// The variable that promises a decoder for `mime`.
+fn promise_of(mime: &str) -> &'static str {
+    if mime.contains("dng") {
+        "FOTELA_TEST_RAW"
+    } else {
+        "FOTELA_TEST_HEIF"
+    }
+}
+
 fn everything(can: &Can) -> Want {
     Want {
         thumbnails: Some(Thumbnails {
@@ -157,14 +166,7 @@ fn a_worker_gives_byte_for_byte_what_fotela_makes_itself() {
     ];
     for (mime, orientation, bytes) in photos {
         if !can.types.iter().any(|t| t == mime) {
-            promised(
-                if mime.contains("dng") {
-                    "FOTELA_TEST_RAW"
-                } else {
-                    "FOTELA_TEST_HEIF"
-                },
-                mime,
-            );
+            promised(promise_of(mime), mime);
             continue;
         }
         let want = everything(&can);
@@ -305,6 +307,11 @@ fn marked_metadata_is_in_no_output_and_no_file() {
         ("image/x-adobe-dng", &broken),
     ];
     for (mime, bytes) in photos {
+        // One it does not offer is refused before it is received.
+        if !welcome.can.types.iter().any(|t| t == mime) {
+            promised(promise_of(mime), mime);
+            continue;
+        }
         let results = client.ask(&job(mime, bytes, want.clone()), bytes);
         assert_eq!(results.last().unwrap().0, FromWorker::Done { leave: false }, "{mime}");
         let said = format!("{:?}", results.iter().map(|(m, _)| m).collect::<Vec<_>>());
