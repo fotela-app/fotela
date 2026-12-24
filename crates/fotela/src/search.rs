@@ -25,6 +25,7 @@ use crate::console::Kind;
 use crate::interim::Peer;
 use crate::login::{bad_request, password_again};
 use crate::serve::{App, Failure, Message, Path, Query, blocking, only_keys};
+use crate::workers::{Came, Desk, Key, Thing};
 use axum::Extension;
 use axum::Json;
 use axum::body::Bytes;
@@ -466,6 +467,8 @@ pub(crate) struct SearchDesk {
     /// The helper `config.toml` names, set by whoever runs the server: it goes before one paired on
     /// the page, and the page cannot change it.
     operator: Option<SearchHelperSettings>,
+    /// Photo workers give the photos their vectors: the helper is asked texts only.
+    workers: bool,
     /// Held while an engine's helper runs below 8 GB during a switch ([`Turn`]).
     alone: Mutex<()>,
     /// How long a helper asked nothing is kept, in milliseconds: [`REST`], shorter in tests.
@@ -507,6 +510,11 @@ impl SearchDesk {
         SearchDesk { operator, ..self }
     }
 
+    /// The desk when photo workers are set up.
+    pub(crate) fn beside_workers(self, workers: bool) -> SearchDesk {
+        SearchDesk { workers, ..self }
+    }
+
     /// `helper` instead of the one the settings name.
     pub(crate) fn with(folder: SearchFolder, helper: Option<SearchHelper>, make: Make) -> SearchDesk {
         let settings = read_settings(&folder);
@@ -519,6 +527,7 @@ impl SearchDesk {
             packs: RwLock::new(Vec::new()),
             about: RwLock::new(None),
             operator: None,
+            workers: false,
             alone: Mutex::new(()),
             rest_ms: AtomicU64::new(REST.as_millis() as u64),
             quiet_ms: AtomicU64::new(QUIET.as_millis() as u64),
@@ -553,7 +562,12 @@ impl SearchDesk {
     }
 
     fn helper(&self) -> Option<SearchHelper> {
-        self.helper.read().unwrap_or_else(|p| p.into_inner()).clone()
+        let helper = self.helper.read().unwrap_or_else(|p| p.into_inner()).clone();
+        if self.workers {
+            helper.map(SearchHelper::for_texts_only)
+        } else {
+            helper
+        }
     }
 
     /// What searches are answered with now, else why not.
@@ -915,6 +929,7 @@ impl Worker {
                 return;
             }
             Engine::Off(_) => {
+                self.let_go(app);
                 if desk.wait_wake(REFRESH) {
                     // A setting changed: the chosen pack may be another.
                     self.off_since = None;
@@ -963,11 +978,70 @@ impl Worker {
         }
     }
 
+    /// Photos need no vectors while search is off: which model they would be for is not known.
+    fn let_go(&self, app: &App) {
+        if app.workers.are_set_up() {
+            for doc in app.libraries.now().iter() {
+                app.workers.wants(&doc.library_id, Desk::Search, Instant::now(), None);
+            }
+            app.workers.take(Desk::Search);
+        }
+    }
+
+    /// Keeps the vectors that came from the photo workers.
+    fn take_vectors(&mut self, app: &App) -> fotela_core::Result<()> {
+        let reader = self.reader.as_ref().expect("opened by the caller");
+        for delivery in app.workers.take(Desk::Search) {
+            let (key, Thing::Vector(identity)) = (&delivery.key, &delivery.thing) else {
+                continue;
+            };
+            // Search moved to another model since it was asked for.
+            let Some(library) = self.libraries.get_mut(&(key.library.clone(), identity.clone())) else {
+                continue;
+            };
+            let Some(c) = library.vectors.take(&key.hash, key.orientation) else {
+                continue;
+            };
+            let dim = usize::from(library.vectors.table().space().dim());
+            match delivery.came {
+                Came::Vector(vector) if vector.len() == dim => match library.vectors.store(reader, &c, &vector) {
+                    Ok(_) => library.errors = 0,
+                    Err(e) => {
+                        library.vectors.give_back(c);
+                        // Everything is listed again a minute later.
+                        return Err(e);
+                    }
+                },
+                Came::Vector(_) | Came::Faces(_) | Came::Nothing => library.vectors.pass_over(&c),
+            }
+        }
+        Ok(())
+    }
+
+    /// Says which photos of `lib` lack a vector under the model in use, and under the one search
+    /// moves to; none are asked for while search is paused.
+    fn ask_workers(&self, app: &App, lib: &LibraryId, sides: &[&Arc<Side>], looked: Instant) {
+        let paused = app.search.settings().speed == Speed::Paused;
+        let mut lacks = Vec::new();
+        for side in sides {
+            let library = self.libraries.get(&(lib.clone(), side.identity().to_owned()));
+            for c in library.iter().flat_map(|l| l.vectors.waiting()) {
+                let key = Key {
+                    library: lib.clone(),
+                    hash: c.content_hash.clone(),
+                    orientation: c.orientation,
+                };
+                lacks.push((key, Thing::Vector(side.identity().to_owned())));
+            }
+        }
+        app.workers.wants(lib, Desk::Search, looked, (!paused).then_some(lacks));
+    }
+
     /// The engines changed: what was kept for the old ones is let go.
     fn engines_changed(&mut self, app: &App, engines: Engine) {
         let desk = &app.search;
         if let Engine::Ready(e) = &engines {
-            if desk.shared() {
+            if desk.shared() && !app.workers.are_set_up() {
                 eprintln!("search: the helper is shared and takes search texts only: new photos wait for a worker");
             }
             let keep: Vec<&str> = [Some(e.serving.identity()), e.target.as_ref().map(|t| t.identity())]
@@ -1207,8 +1281,10 @@ impl Worker {
         if desk.woken(true) {
             self.refreshed = None;
         }
-        // A shared helper takes no photo: they wait for a worker, and none is passed over.
-        let speed = if desk.shared() || engines.serving.engine.texts_only() {
+        let workers = app.workers.are_set_up();
+        // A shared helper takes no photo: they wait for a worker, and none is passed over. With
+        // workers no helper does.
+        let speed = if workers || desk.shared() || engines.serving.engine.texts_only() {
             Speed::Paused
         } else {
             desk.settings().speed
@@ -1234,7 +1310,6 @@ impl Worker {
         let reader = self.reader.as_mut().expect("opened above");
         self.stale |= reader.changed()?;
         let refresh = self.refreshed.is_none() || (self.stale && self.refreshed.is_some_and(|t| t.elapsed() >= REFRESH));
-        let reader = self.reader.as_ref().expect("opened above");
 
         // The serving side first: a photo new during a switch is found at once.
         let sides: Vec<&Arc<Side>> = [Some(&engines.serving), engines.target.as_ref()]
@@ -1259,12 +1334,18 @@ impl Worker {
             }
         }
 
+        if workers {
+            self.take_vectors(app)?;
+        }
+        let reader = self.reader.as_ref().expect("opened above");
         let mut more = false;
         // Searches answered at normal priority: that helper's photos wait until they are quiet.
         let mut hold = None;
         let mut took = false;
         for doc in libraries.iter() {
             let lib = &doc.library_id;
+            let looked = Instant::now();
+            let mut listed = false;
             for side in &sides {
                 let library = self
                     .libraries
@@ -1273,7 +1354,11 @@ impl Worker {
                 if refresh || !library.listed {
                     library.vectors.refresh(reader)?;
                     library.listed = true;
+                    listed = true;
                 }
+            }
+            if workers && listed {
+                self.ask_workers(app, lib, &sides, looked);
             }
             self.publish(desk, lib, engines);
             for _ in 0..TURN {
@@ -1749,6 +1834,18 @@ fn progress_json(p: Progress) -> serde_json::Value {
     serde_json::json!({ "done": p.done, "total": p.total, "passed_over": p.passed_over })
 }
 
+/// Why the photos without a vector wait, when they do: no photo worker can be used, or none has the
+/// model in use.
+fn waiting(app: &App) -> Option<serde_json::Value> {
+    if !app.workers.are_set_up() {
+        return None;
+    }
+    let side = app.search.ready().ok()?;
+    let none_has_it = app.workers.any_was_reached() && !app.workers.makes_vectors(side.identity());
+    (app.workers.waiting())
+        .or_else(|| none_has_it.then(|| serde_json::json!({ "reason": "No photo worker has this search model." })))
+}
+
 /// `GET /api/v1/libraries/{slug}/search/state`: whether search can be used, how far the library's
 /// photos are, and a switch's progress in it.
 pub(crate) async fn state(State(app): State<Arc<App>>, Path(slug): Path<String>) -> Result<Response, Failure> {
@@ -1757,12 +1854,16 @@ pub(crate) async fn state(State(app): State<Arc<App>>, Path(slug): Path<String>)
     let published = desk.progress(&lib);
     let progress = published.map(|p| p.serving).unwrap_or_default();
     let speed = desk.settings().speed;
-    let indexing = desk.ready().is_ok() && speed != Speed::Paused && !desk.shared();
+    let workers = app.workers.are_set_up();
+    let indexing = desk.ready().is_ok() && speed != Speed::Paused && (workers || !desk.shared());
     // Not yet looked at: whether photos are left is not known, so it runs until it is.
     let running = indexing && published.is_none_or(|p| p.serving.left);
     let mut body = standing(&app);
     body["progress"] = progress_json(progress);
     body["progress"]["running"] = running.into();
+    if running && let Some(waiting) = waiting(&app) {
+        body["waiting"] = waiting;
+    }
     let per_photo = *desk.per_photo.read().unwrap_or_else(|p| p.into_inner());
     if running && let Some(per_photo) = per_photo {
         let left = progress.total.saturating_sub(progress.done + progress.passed_over);

@@ -18,6 +18,7 @@
 
 use crate::auth::Identity;
 use crate::serve::{App, Failure, Path, Query, blocking, fail_stop, only_keys};
+use crate::workers::{Came, Desk, Key, Thing};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -143,14 +144,9 @@ impl FaceDesk {
         *self.engine.write().unwrap_or_else(|p| p.into_inner()) = engine;
     }
 
-    /// Whether `model` can be used: it passed its check, or, while the check
-    /// runs, its files are there.
-    pub(crate) fn available(&self, model: FaceModel) -> bool {
-        self.unavailable(model).is_none()
-    }
-
-    /// Why `model` cannot be used, for people; `None` when it can.
-    pub(crate) fn unavailable(&self, model: FaceModel) -> Option<&'static str> {
+    /// Why the helper beside fotela cannot use `model`, for people; `None` when it can: it passed its
+    /// check, or, while the check runs, its files are there.
+    fn unavailable(&self, model: FaceModel) -> Option<&'static str> {
         let missing = || !self.helper.as_ref().is_some_and(|h| h.has(model));
         let no_helper = !self.helper.as_ref().is_some_and(|h| h.program().is_file());
         match self.engine() {
@@ -199,6 +195,16 @@ impl FaceDesk {
             .unwrap_or_else(|p| p.into_inner());
         std::mem::take(&mut *woken)
     }
+}
+
+/// Why `model` cannot be used, for people; `None` when it can. With photo workers it is theirs, and
+/// while none was reached yet it is taken to be there.
+fn unavailable(app: &App, model: FaceModel) -> Option<&'static str> {
+    if !app.workers.are_set_up() {
+        return app.faces.unavailable(model);
+    }
+    let lacks = app.workers.any_was_reached() && !app.workers.offers_faces(model.name());
+    lacks.then_some("No photo worker has this face model.")
 }
 
 /// The model a library's record names; `sface` when none does, `None` for
@@ -259,9 +265,23 @@ struct Worker {
     worked: Option<Instant>,
 }
 
+/// Who looks at the photos.
+#[derive(Clone, Copy)]
+enum Eyes<'a> {
+    /// The helper beside fotela.
+    Here(&'a FaceEngine),
+    /// The photo workers: this thread says which photos lack their faces, and keeps what comes back.
+    Workers,
+    Nobody,
+}
+
 impl Worker {
     fn turn(&mut self, app: &App) {
         let desk = &app.faces;
+        if app.workers.are_set_up() {
+            // No helper is started beside `serve`, nor when a worker cannot be reached.
+            return self.round(app, Eyes::Workers, None);
+        }
         let engine = match desk.engine() {
             Engine::Off(Off::Check | Off::Failing) if self.off_since.is_some_and(|t| t.elapsed() >= RECHECK) => {
                 self.off_since = None;
@@ -275,10 +295,16 @@ impl Worker {
             Engine::Ready(engine) => Some(engine),
             Engine::Off(_) => None,
         };
-        match self.step(app, engine.as_deref()) {
+        let eyes = engine.as_deref().map_or(Eyes::Nobody, Eyes::Here);
+        self.round(app, eyes, engine.as_deref());
+    }
+
+    fn round(&mut self, app: &App, eyes: Eyes, engine: Option<&FaceEngine>) {
+        let desk = &app.faces;
+        match self.step(app, eyes) {
             Ok(None) => {}
             Ok(Some(wait)) => {
-                if let Some(engine) = &engine
+                if let Some(engine) = engine
                     && engine.awake()
                     && self.worked.is_none_or(|t| t.elapsed() >= REST)
                 {
@@ -317,7 +343,7 @@ impl Worker {
     /// One round: the libraries' settings, new photos, a few looked at, the
     /// proposals that are due. `None` when there is more to do at once, or
     /// how long to wait for something to do.
-    fn step(&mut self, app: &App, engine: Option<&FaceEngine>) -> fotela_core::Result<Option<Duration>> {
+    fn step(&mut self, app: &App, eyes: Eyes) -> fotela_core::Result<Option<Duration>> {
         let desk = &app.faces;
         let viewer = &app.viewer;
         // Something was done while photos were being looked at, with no wait
@@ -341,10 +367,25 @@ impl Worker {
             let lib = &doc.library_id;
             let settings = reader.face_settings(lib)?;
             let model = model_of(settings.model.as_deref());
-            let version = model.and_then(|m| engine.and_then(|e| e.version(m)));
-            let (Some(model), Some(version), true) = (model, version, settings.enabled) else {
+            let in_use = (self.libraries.get(lib))
+                .filter(|l| Some(l.faces.model()) == model)
+                .map(|l| l.version.clone());
+            let version = match (model.filter(|_| settings.enabled), eyes) {
+                (Some(m), Eyes::Here(engine)) => engine.version(m).map(str::to_owned),
+                (Some(m), Eyes::Workers) => match app.workers.face_version(m.name(), in_use.as_deref()) {
+                    // No worker was reached yet: what was found before is shown.
+                    None if in_use.is_none() => viewer.face_version_kept(lib, m)?,
+                    version => version,
+                },
+                _ => None,
+            };
+            let (Some(model), Some(version)) = (model, version) else {
                 self.libraries.remove(lib);
                 desk.publish(lib, None);
+                // Until a worker is reached its version is not known: that is said by saying nothing.
+                if !settings.enabled || app.workers.any_was_reached() {
+                    app.workers.wants(lib, Desk::Faces, Instant::now(), None);
+                }
                 continue;
             };
             let same = self
@@ -354,20 +395,55 @@ impl Worker {
             if !same {
                 // A new switch or another model: detection starts again under
                 // this version, and decisions land on what it finds (`attach`).
-                self.libraries.insert(lib.clone(), Library::new(lib, model, version));
+                self.libraries.insert(lib.clone(), Library::new(lib, model, &version));
             }
             on.push(lib.clone());
         }
-        let Some(engine) = engine else {
+        if matches!(eyes, Eyes::Nobody) {
             return Ok(Some(REFRESH));
-        };
+        }
+        for delivery in app.workers.take(Desk::Faces) {
+            let (key, Thing::Faces(version)) = (&delivery.key, &delivery.thing) else {
+                continue;
+            };
+            // Faces were turned off, or another version is in use, since it was asked for.
+            let Some(library) = self.libraries.get_mut(&key.library).filter(|l| l.version == *version) else {
+                continue;
+            };
+            let Some(c) = library.faces.take(&key.hash, key.orientation) else {
+                continue;
+            };
+            match delivery.came {
+                Came::Faces(found) => {
+                    if let Err(e) = library.faces.store(viewer, reader, &c, found) {
+                        library.faces.give_back(c);
+                        return Err(e);
+                    }
+                }
+                Came::Nothing | Came::Vector(_) => library.faces.pass_over(&c),
+            }
+            library.dirty = true;
+            library.unproposed = true;
+        }
 
         let mut more = false;
         let mut wait = REFRESH;
         for lib in &on {
             let library = self.libraries.get_mut(lib).expect("kept above");
             if refresh || !library.listed {
+                let looked = Instant::now();
                 library.unproposed |= library.faces.refresh(viewer, reader)?;
+                if matches!(eyes, Eyes::Workers) {
+                    let lacks = library.faces.waiting().map(|c| {
+                        let key = Key {
+                            library: lib.clone(),
+                            hash: c.content_hash.clone(),
+                            orientation: c.orientation,
+                        };
+                        (key, Thing::Faces(library.version.clone()))
+                    });
+                    app.workers.wants(lib, Desk::Faces, looked, Some(lacks.collect()));
+                }
                 library.listed = true;
                 // Decisions may have changed with anything else.
                 library.dirty = true;
@@ -379,6 +455,7 @@ impl Worker {
                 desk.publish(lib, Some(library.published()));
             }
             for _ in 0..TURN {
+                let Eyes::Here(engine) = eyes else { break };
                 if !library.faces.has_next() || desk.woken(false) {
                     break;
                 }
@@ -413,7 +490,7 @@ impl Worker {
                     Looked::Nothing => break,
                 }
             }
-            more |= library.faces.has_next();
+            more |= matches!(eyes, Eyes::Here(_)) && library.faces.has_next();
             match library.due() {
                 Some(later) if !later.is_zero() => wait = wait.min(later),
                 Some(_) => library.remake(lib, reader)?,
@@ -560,7 +637,7 @@ impl Now {
 
     /// Whether the library's model can be used to find faces now.
     fn usable(&self, app: &App) -> bool {
-        self.settings.enabled && model_of(self.settings.model.as_deref()).is_some_and(|m| app.faces.available(m))
+        self.settings.enabled && model_of(self.settings.model.as_deref()).is_some_and(|m| unavailable(app, m).is_none())
     }
 
     /// What to ask now: the latest proposal less what was decided since.
@@ -579,7 +656,7 @@ fn state(app: &App, now: &Now) -> serde_json::Value {
     let models: Vec<serde_json::Value> = FaceModel::ALL
         .into_iter()
         .map(|m| {
-            let why = app.faces.unavailable(m);
+            let why = unavailable(app, m);
             let mut entry = serde_json::json!({ "name": m.name(), "available": why.is_none() });
             if m == FaceModel::EdgeFace {
                 entry["personal_use_only"] = true.into();
@@ -595,13 +672,17 @@ fn state(app: &App, now: &Now) -> serde_json::Value {
         .published
         .as_ref()
         .map_or((0, 0, usable), |p| (p.done, p.total, p.running && usable));
-    serde_json::json!({
+    let mut state = serde_json::json!({
         "enabled": enabled,
         "model": model,
         "models": models,
         "progress": { "done": done, "total": total, "running": running },
         "counts": now.questions().counts(),
-    })
+    });
+    if running && let Some(waiting) = app.workers.waiting() {
+        state["waiting"] = waiting;
+    }
+    state
 }
 
 fn library_of(app: &App, slug: &str) -> Result<LibraryId, Failure> {
@@ -1160,14 +1241,14 @@ pub(crate) async fn set(
     let will_be_on = enabled.unwrap_or(settings.enabled);
     let will_use = model.or_else(|| model_of(settings.model.as_deref()));
     if let Some(m) = model
-        && let Some(why) = app.faces.unavailable(m)
+        && let Some(why) = unavailable(&app, m)
     {
         return Err(bad(format!("{} cannot be used on this server: {}", m.name(), clause(why))));
     }
     if will_be_on {
         let why = match will_use {
             None => Some("This server does not know the library's face model."),
-            Some(m) => app.faces.unavailable(m),
+            Some(m) => unavailable(&app, m),
         };
         if let Some(why) = why {
             return Err(bad(format!("faces cannot be turned on: {}", clause(why))));

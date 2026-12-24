@@ -1528,12 +1528,14 @@ pub struct ArrivedPhoto {
     pub mime: String,
     /// The bytes of its file.
     pub bytes: u64,
+    /// When it came, as recorded: later ones sort after earlier ones.
+    pub imported_at: String,
 }
 
 /// The library's photos, the last to arrive first, whenever they were taken.
 pub fn photos_by_arrival(conn: &Connection, lib: &LibraryId) -> Result<Vec<ArrivedPhoto>> {
     let mut stmt = conn.prepare_cached(concat!(
-        "SELECT a.asset_id, b.content_hash, a.orientation, b.mime, b.size ",
+        "SELECT a.asset_id, b.content_hash, a.orientation, b.mime, b.size, a.imported_at ",
         photos!(),
         " ORDER BY a.imported_at DESC, a.asset_id DESC"
     ))?;
@@ -1546,6 +1548,7 @@ pub fn photos_by_arrival(conn: &Connection, lib: &LibraryId) -> Result<Vec<Arriv
             orientation: r.get::<_, Option<i64>>(2)?.and_then(|o| u32::try_from(o).ok()),
             mime: r.get(3)?,
             bytes: r.get::<_, i64>(4)?.try_into().unwrap_or(0),
+            imported_at: r.get(5)?,
         });
     }
     Ok(out)

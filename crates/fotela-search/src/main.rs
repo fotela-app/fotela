@@ -17,7 +17,8 @@
 //!     packs it knows, each with its identity, those of the pipelines kept
 //!     from before (`previous`) and whether it is installed;
 //!   - `{"load": "<id>"}`: loads that pack: `{"identity", "dim"}`; with
-//!     `"identity"`, under one of `previous`;
+//!     `"identity"`, under one of `previous`; with `"texts_only": true`,
+//!     without its photo encoder, for less memory: it then takes no photo;
 //!   - `{"photo": [width, height], "bytes": width × height × 3}` and the
 //!     photo's pixels, upright, RGB, rows top to bottom:
 //!     `{"identity", "vector"}`, of unit length;
@@ -128,6 +129,9 @@ struct Request {
     load: Option<String>,
     /// With `load`: one of the pack's identities (a pipeline kept from before); else its own.
     identity: Option<String>,
+    /// With `load`: only texts will be asked, so the photo encoder is left out.
+    #[serde(default)]
+    texts_only: bool,
     photo: Option<[usize; 2]>,
     text: Option<String>,
     threads: Option<usize>,
@@ -310,6 +314,7 @@ fn parse_args(args: &[String]) -> Option<Command> {
 struct Loaded {
     pack: pack::Pack,
     model: Box<dyn family::Family>,
+    texts_only: bool,
 }
 
 fn serve(models: &Path, low_priority: bool) -> Result<(), String> {
@@ -420,7 +425,7 @@ fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &
     if kinds_of(request) != 1
         || request.download.is_some()
         || (request.photo.is_none() && request.bytes != 0)
-        || (request.load.is_none() && request.identity.is_some())
+        || (request.load.is_none() && (request.identity.is_some() || request.texts_only))
     {
         return Err("a request has one of hello, load, photo (with its bytes), text, threads, remove or download".into());
     }
@@ -441,13 +446,17 @@ fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &
         };
         if loaded
             .as_ref()
-            .is_none_or(|l| l.pack.known.id != id || l.pack.identity != identity)
+            .is_none_or(|l| l.pack.known.id != id || l.pack.identity != identity || l.texts_only != request.texts_only)
         {
             // The one in use is let go first: two would not fit in memory.
             *loaded = None;
             let pack = pack::Pack::open_as(models, id, &identity)?;
-            let model = family::open(&pack, false)?;
-            *loaded = Some(Loaded { pack, model });
+            let model = family::open(&pack, request.texts_only)?;
+            *loaded = Some(Loaded {
+                pack,
+                model,
+                texts_only: request.texts_only,
+            });
         }
         let l = loaded.as_ref().ok_or("no pack is loaded")?;
         return Ok(serde_json::json!({ "identity": l.pack.identity, "dim": l.pack.known.dim }));
@@ -497,6 +506,7 @@ fn hello(models: &Path) -> serde_json::Value {
         "helper": env!("CARGO_PKG_VERSION"),
         "pipeline": pack::PIPELINE,
         "memory": memory(),
+        "loads_texts_only": true,
         "packs": packs,
     })
 }

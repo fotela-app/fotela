@@ -65,12 +65,18 @@ pub fn can() -> Can {
 
 /// A vector of unit length that says which photo it is of.
 pub fn vector_of(hash: &str) -> Vec<f32> {
-    let raw: Vec<f32> = hash.bytes().take(DIM as usize).map(|b| f32::from(b) - 40.0).collect();
+    vector_as_long(hash, DIM as usize)
+}
+
+/// The same with `dim` numbers.
+pub fn vector_as_long(hash: &str, dim: usize) -> Vec<f32> {
+    let raw: Vec<f32> = hash.bytes().cycle().take(dim).map(|b| f32::from(b) - 40.0).collect();
     let length = raw.iter().map(|v| v * v).sum::<f32>().sqrt();
     raw.iter().map(|v| v / length).collect()
 }
 
-/// The thumbnails as fotela makes them, no faces, and [`vector_of`] the photo.
+/// The thumbnails as fotela makes them, no faces, and [`vector_of`] the photo; under a model of
+/// fotela's own, [`vector_as_long`] as that one's.
 pub fn honest(job: &Job, original: &[u8]) -> Vec<Said> {
     let stored = Stored {
         orientation: job.orientation,
@@ -98,7 +104,8 @@ pub fn honest(job: &Job, original: &[u8]) -> Vec<Said> {
         }
     }
     if let Some(v) = &job.want.vector {
-        let bytes = vector_of(&job.hash).iter().flat_map(|n| n.to_le_bytes()).collect();
+        let dim = if v.identity == IDENTITY { DIM as usize } else { 512 };
+        let bytes = vector_as_long(&job.hash, dim).iter().flat_map(|n| n.to_le_bytes()).collect();
         let made = Made::Vector {
             identity: v.identity.clone(),
             pixels: v.pixels,

@@ -388,6 +388,13 @@ impl Viewer {
         self.library(slug)
     }
 
+    /// The version of `model` most of a library's photos were looked at under, when any were.
+    pub fn face_version_kept(&self, lib: &LibraryId, model: FaceModel) -> Result<Option<String>> {
+        let kinds = self.stores().derived_kinds(lib, &kind(model.name()))?;
+        let most = kinds.into_iter().max_by_key(|(_, entries)| *entries);
+        Ok(most.and_then(|(name, _)| name.strip_prefix(&kind("")).map(str::to_owned)))
+    }
+
     /// Removes what was found on the photos of `slug` under every model
     /// version (each is found again), and says how many entries were removed.
     pub fn clear_faces(&self, slug: &str) -> Result<u32> {

@@ -254,6 +254,9 @@ impl DerivedStore for Stores {
     fn has_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<bool> {
         self.plain.has_derived(lib, kind, of)
     }
+    fn derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<Vec<(String, u64)>> {
+        self.plain.derived_kinds(lib, prefix)
+    }
     fn remove_derived(&self, lib: &LibraryId, of: &ContentHash) -> Result<u32> {
         self.plain.remove_derived(lib, of)
     }

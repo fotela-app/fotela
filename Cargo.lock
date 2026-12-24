@@ -1018,6 +1018,7 @@ dependencies = [
  "blake3",
  "clap",
  "fotela-core",
+ "fotela-job",
  "fotela-media",
  "fotela-protocol",
  "fotela-sources",

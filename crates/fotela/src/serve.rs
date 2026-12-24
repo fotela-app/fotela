@@ -190,6 +190,8 @@ pub(crate) struct App {
     pub(crate) faces: crate::faces::FaceDesk,
     /// Search: the model's state, the settings, each library's progress, the query cache.
     pub(crate) search: crate::search::SearchDesk,
+    /// The photo workers of `config.toml`, and what the photos lack.
+    pub(crate) workers: crate::workers::Workers,
     /// Whether a folder dialog is open on this computer: one at a time.
     pub(crate) folder_dialog: crate::folder_dialog::Desk,
     /// The machine and the server's use of it, as last sampled.
@@ -2005,6 +2007,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     };
     let search_folder = instance.search_folder();
     let search_helper = instance.search_helper_settings().map_err(std::io::Error::other)?;
+    let workers = crate::workers::Workers::new(instance.worker_settings().map_err(std::io::Error::other)?, instance.tuning());
     let writer = Writer::start(instance);
     if lease.is_some() {
         // A signal stops the writer, which releases the lease after its last write.
@@ -2083,7 +2086,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             trash_retention_s: trash_timing.2,
             requests: crate::quiet::Requests::new(),
             faces: crate::faces::FaceDesk::new(),
-            search: crate::search::SearchDesk::new(search_folder, search_helper),
+            search: crate::search::SearchDesk::new(search_folder, search_helper).beside_workers(workers.are_set_up()),
+            workers,
             folder_dialog: Default::default(),
             resources,
             links: RwLock::new(Arc::new(links)),
@@ -2106,6 +2110,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         // After the server answers: the helper's check takes about a second.
         crate::faces::start(app.clone());
         crate::search::start(app.clone());
+        crate::workers::start(&app);
         // Served until the process is stopped, on whichever listener it has then.
         std::future::pending::<std::io::Result<()>>().await
     });
@@ -2502,6 +2507,7 @@ pub(crate) mod tests {
                         .naming(shared.clone())
                     }
                 },
+                workers: crate::workers::Workers::new(Vec::new(), &quick_env().tuning),
                 folder_dialog: Default::default(),
                 resources: crate::resources::Resources::new(data.to_path_buf()),
                 links: RwLock::new(Arc::new(LinksDoc::empty())),

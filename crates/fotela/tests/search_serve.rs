@@ -15,11 +15,11 @@ use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::time::{Duration, Instant};
 
-const IDENTITY: &str = "eg2-6fdcc303";
+pub const IDENTITY: &str = "eg2-6fdcc303";
 
-/// A folder holding the stand-in `fotela-search`. It writes the arguments of each start, and each
-/// threads request, to `started.log` beside it.
-fn stand_in() -> tempfile::TempDir {
+/// A folder holding the stand-in `fotela-search`. It writes the arguments of each start, each
+/// threads request, each load for texts only and each photo to `started.log` beside it.
+pub fn stand_in() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     let expected: Value = serde_json::from_str(
         &std::fs::read_to_string(
@@ -58,12 +58,14 @@ while (my $line = <STDIN>) {{
   if ($line =~ /"hello"/) {{
     print '{{"helper":"0","pipeline":"p","packs":[{{"id":"eg2","name":"EmbeddingGemma 2","family":"eg2","dim":512,"licence":"Apache-2.0","size":10,"identity":"{IDENTITY}","installed":true}}]}}' . "\n";
   }} elsif ($line =~ /"load"/) {{
+    note("texts only") if $line =~ /"texts_only":true/;
     print '{{"identity":"{IDENTITY}","dim":512}}' . "\n";
   }} elsif ($line =~ /"threads":(\d+)/) {{
     note("threads $1");
     print "{{\"threads\":$1}}\n";
   }} elsif ($line =~ /"photo":\[(\d+),(\d+)\]/) {{
     my ($w, $h) = ($1, $2);
+    note("photo");
     my ($n) = $line =~ /"bytes":(\d+)/;
     my ($got, $buf) = (0, '');
     while ($got < $n) {{ my $r = read(STDIN, $buf, $n - $got); die "short" unless $r; $got += $r; }}
