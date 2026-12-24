@@ -44,7 +44,7 @@ const MAX_ANSWER: u64 = 1 << 20;
 pub const KNOWN_COSINE: f32 = 0.999;
 
 /// What a shared helper says to one whose token it does not know, or no longer.
-const NOT_A_HOUSEHOLD: &str = "refused: not a household of this helper";
+pub const NOT_A_HOUSEHOLD: &str = "refused: not a household of this helper";
 
 /// A photo and a text that describes it, for the check.
 pub struct KnownPair {

@@ -195,6 +195,15 @@ fn search_helper_of(table: &toml::Table) -> Result<Option<SearchHelperSettings>>
     }))
 }
 
+/// The same, of the file's bytes.
+fn search_helper_in(bytes: &[u8]) -> Result<Option<SearchHelperSettings>> {
+    match parse(bytes) {
+        Ok((_, table)) => search_helper_of(&table),
+        Err(why) if bytes.windows(SEARCH_HELPER.len()).any(|w| w == SEARCH_HELPER.as_bytes()) => Err(why),
+        Err(_) => Ok(None),
+    }
+}
+
 /// `head` and `table` as the file is written: the head comment, a blank
 /// line, the TOML. The comment `init` wrote first is replaced by today's.
 fn render(head: &str, table: &toml::Table) -> Result<Vec<u8>> {
@@ -269,17 +278,12 @@ impl Instance {
 
     /// The `[search_helper]` table of `config.toml`, when there is one; an
     /// entry that cannot be read is an error, so that search never falls back
-    /// to a model of its own unnoticed. A file that is no TOML at all has
-    /// none: what listens is refused for it already, unless a flag of `serve`
-    /// is the way past it.
+    /// to a model of its own unnoticed. A file that is no TOML at all is an
+    /// error when it names the table anywhere; else it has none, so that a
+    /// flag of `serve` stays the way past it.
     pub fn search_helper_settings(&self) -> Result<Option<SearchHelperSettings>> {
-        let bytes = self.meta().get_doc(&DocScope::Instance, CONFIG)?;
-        match bytes.as_deref().map(parse) {
-            Some(Ok((_, table))) => search_helper_of(&table),
-            Some(Err(why)) => {
-                eprintln!("search: {why}; a [search_helper] in it is not used");
-                Ok(None)
-            }
+        match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
+            Some(bytes) => search_helper_in(&bytes),
             None => Ok(None),
         }
     }
@@ -453,7 +457,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_search_helper_reads_back_and_one_that_cannot_be_read_says_what_is_wrong() {
-        let read = |text: &str| search_helper_of(&parse(text.as_bytes())?.1);
+        let read = |text: &str| search_helper_in(text.as_bytes());
         assert_eq!(read(DEFAULT_CONFIG).unwrap(), None);
         let good = helper_table(&"AB".repeat(32));
         assert_eq!(
@@ -464,9 +468,12 @@ mod tests {
                 token_file: "/run/secrets/search".into(),
             })
         );
+        // A flag of `serve` is the way past a file that cannot be read, when it names no helper.
+        assert_eq!(read("[serve\n").unwrap(), None);
         for (text, said) in [
             ("search_helper = 1\n".to_owned(), "[search_helper] is not a table"),
             ("[search_helper]\n".to_owned(), "[search_helper] has no address"),
+            (good.replace("address = \"", "address = "), "cannot be read"),
             (good.replace("search:8471", "search"), "is not host:port"),
             (good.replace("search:8471", ":8471"), "is not host:port"),
             (good.replace("search:8471", "search:x"), "is not host:port"),

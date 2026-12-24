@@ -482,18 +482,24 @@ fn the_shared_helper_config_toml_names_is_said_kept_from_the_page_and_checked_at
             token.display()
         )
     };
-    // One that cannot be read stops the start, with why.
-    std::fs::write(&config, entry("nowhere")).unwrap();
-    let run = cli.run(&["serve", "--port", "0"]);
-    assert_ne!(run.code, 0);
-    assert!(
-        run.stderr.contains("[search_helper] address = \"nowhere\" is not host:port"),
-        "{}",
-        run.stderr
-    );
+    // One that cannot be read stops the start, with why, though a flag says where to listen: search
+    // must not go to a model here unnoticed.
+    for (entry, said) in [
+        (entry("nowhere"), "[search_helper] address = \"nowhere\" is not host:port"),
+        (entry("nowhere").replace('"', ""), "config.toml cannot be read"),
+    ] {
+        std::fs::write(&config, entry).unwrap();
+        let run = cli.run(&["serve", "--port", "0"]);
+        assert_ne!(run.code, 0);
+        assert!(run.stderr.contains(said), "{}", run.stderr);
+    }
 
     // A token file that is missing does not: search says it is off, and no model is run here.
     std::fs::write(&config, entry("127.0.0.1:9")).unwrap();
+    // It stays when fotela writes the file itself.
+    cli.run(&["listen", "set", "--port", "8470"]).ok();
+    let kept = std::fs::read_to_string(&config).unwrap();
+    assert!(kept.contains("[serve]") && kept.contains(&entry("127.0.0.1:9")), "{kept}");
     let server = serve(&cli, helper.path());
     let admin = server.setup("anna", "Anna", "anna-password-1");
     let began = Instant::now();

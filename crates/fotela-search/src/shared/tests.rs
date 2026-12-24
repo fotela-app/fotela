@@ -446,3 +446,8 @@ fn a_model_from_before_is_held_beside_the_one_now_until_nobody_uses_it_and_never
         "the one now is never let go"
     );
 }
+
+#[test]
+fn fotela_knows_the_refusal_of_a_household_removed() {
+    assert_eq!(super::REFUSED, fotela_media::search::NOT_A_HOUSEHOLD);
+}

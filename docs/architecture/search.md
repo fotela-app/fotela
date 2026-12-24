@@ -152,7 +152,8 @@ vectors of photos, the ranking and the photos stay in each household's own fotel
 
   The token (the code's middle part) is alone in its file, outside the data directory, because
   `config.toml` goes into the backup. The entry goes before a helper paired on the page, whose
-  route then answers 409. An entry that cannot be read stops `serve` at its start; a token file
+  route then answers 409. An entry that cannot be read stops `serve` at its start, with a listening
+  flag too, and so does a `config.toml` that is no TOML and names the table; a token file
   that cannot, turns search off with a reason and is tried again as an unreachable helper is. So
   does a token the helper refuses: the search refused has the file read again, so a token replaced
   in it is taken without a restart. There
