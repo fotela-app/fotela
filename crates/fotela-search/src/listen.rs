@@ -59,14 +59,28 @@ impl Identity {
     pub fn load_or_make(models: &Path) -> Result<Identity, String> {
         let dir = Identity::folder(models);
         let read = |name: &str| std::fs::read(dir.join(name));
-        if let (Ok(key), Ok(certificate)) = (read("key.der"), read("certificate.der")) {
-            let token = Identity::token(models).ok_or_else(|| {
-                format!(
-                    "{} cannot be read: make another with pair --reset",
-                    dir.join("token").display()
-                )
-            })?;
-            return Ok(Identity { key, certificate, token });
+        // The token is written last: with it, the others are there and whole.
+        let kept = || match (read("key.der"), read("certificate.der"), Identity::token(models)) {
+            (Ok(key), Ok(certificate), Some(token)) => Some(Identity { key, certificate, token }),
+            _ => None,
+        };
+        if let Some(identity) = kept() {
+            return Ok(identity);
+        }
+        // One program at a time makes it (a helper that starts, a household added): a code with the
+        // fingerprint of a certificate written over would never pair.
+        let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
+        std::fs::create_dir_all(&dir).map_err(failed)?;
+        let lock = open_private(&dir.join("identity.lock")).map_err(failed)?;
+        lock.lock().map_err(failed)?;
+        if let Some(identity) = kept() {
+            return Ok(identity);
+        }
+        if read("key.der").is_ok() && read("certificate.der").is_ok() {
+            return Err(format!(
+                "{} cannot be read: make another with pair --reset",
+                dir.join("token").display()
+            ));
         }
         let key = rcgen::KeyPair::generate().map_err(|e| format!("no key could be made: {e}"))?;
         let params = rcgen::CertificateParams::new(vec!["fotela-search".to_owned()])
@@ -79,7 +93,6 @@ impl Identity {
             certificate: certificate.der().to_vec(),
             token: new_token()?,
         };
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         write_private(&dir.join("key.der"), &identity.key)?;
         write_private(&dir.join("certificate.der"), &identity.certificate)?;
         write_private(&dir.join("token"), identity.token.as_bytes())?;
@@ -525,6 +538,21 @@ while (my $line = <STDIN>) {{
                 "the helper for that connection still runs"
             );
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn programs_that_make_the_identity_at_the_same_moment_have_the_same_one() {
+        for _ in 0..5 {
+            let dir = tempfile::tempdir().unwrap();
+            let codes: Vec<String> = std::thread::scope(|s| {
+                let made: Vec<_> = (0..8)
+                    .map(|_| s.spawn(|| Identity::load_or_make(dir.path()).unwrap().code()))
+                    .collect();
+                made.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            let kept = Identity::load_or_make(dir.path()).unwrap().code();
+            assert!(codes.iter().all(|c| *c == kept), "a code that is not the helper's");
         }
     }
 

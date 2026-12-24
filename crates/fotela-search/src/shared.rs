@@ -41,6 +41,9 @@ const OF_A_HOUSEHOLD: usize = 8;
 /// Connections whose token has not come yet, of one address: enough for many households behind one
 /// (a container network's proxy) that connect again at the same moment, and never every place.
 const UNKNOWN: usize = 32;
+/// The same of every address together. One more ends the one that has waited longest: a household
+/// says its token within milliseconds, one that only takes places up does not.
+const UNKNOWN_IN_ALL: usize = 128;
 /// Models in memory at once: the one now, and one from before that a household still needs.
 const MODELS: usize = 2;
 
@@ -370,7 +373,42 @@ enum Stopped {
 struct Open {
     all: usize,
     households: HashMap<Id, usize>,
-    unknown: HashMap<IpAddr, usize>,
+    unknown: VecDeque<Unknown>,
+    last: u64,
+}
+
+/// A connection whose token has not come yet.
+struct Unknown {
+    number: u64,
+    peer: IpAddr,
+    /// Its connection, to end it.
+    tcp: TcpStream,
+}
+
+impl Open {
+    /// A place for a connection of `peer` with no token yet, and its number.
+    fn admit(&mut self, peer: IpAddr, tcp: TcpStream) -> Option<u64> {
+        if self.unknown.iter().filter(|u| u.peer == peer).count() >= UNKNOWN {
+            return None;
+        }
+        if self.unknown.len() >= UNKNOWN_IN_ALL
+            && let Some(longest) = self.unknown.pop_front()
+        {
+            // Its thread finds it closed, and ends.
+            let _ = longest.tcp.shutdown(std::net::Shutdown::Both);
+        }
+        self.last += 1;
+        self.unknown.push_back(Unknown {
+            number: self.last,
+            peer,
+            tcp,
+        });
+        Some(self.last)
+    }
+
+    fn admitted(&mut self, number: u64) {
+        self.unknown.retain(|u| u.number != number);
+    }
 }
 
 struct Front {
@@ -381,14 +419,14 @@ struct Front {
 }
 
 /// One more under `key`, unless it has `most`.
-fn enter<K: std::hash::Hash + Eq>(places: &mut HashMap<K, usize>, key: K, most: usize) -> bool {
+fn enter(places: &mut HashMap<Id, usize>, key: Id, most: usize) -> bool {
     let n = places.entry(key).or_default();
     let free = *n < most;
     *n += usize::from(free);
     free
 }
 
-fn leave<K: std::hash::Hash + Eq>(places: &mut HashMap<K, usize>, key: &K) {
+fn leave(places: &mut HashMap<Id, usize>, key: &Id) {
     if let Some(n) = places.get_mut(key) {
         *n -= 1;
         if *n == 0 {
@@ -448,28 +486,30 @@ fn serve(listener: TcpListener, front: Arc<Front>, helper: &Path, patience: Pati
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let Ok(peer) = stream.peer_addr() else { continue };
-        {
+        let Ok(same) = stream.try_clone() else { continue };
+        let number = {
             let mut open = lock(&front.open);
-            if open.all >= CONNECTIONS || !enter(&mut open.unknown, peer.ip(), UNKNOWN) {
-                drop(open);
-                eprintln!("fotela-search: {peer}: a connection was closed: too many are open");
-                continue;
-            }
-            open.all += 1;
-        }
+            let number = (open.all < CONNECTIONS).then(|| open.admit(peer.ip(), same)).flatten();
+            open.all += usize::from(number.is_some());
+            number
+        };
+        let Some(number) = number else {
+            eprintln!("fotela-search: {peer}: a connection was closed: too many are open");
+            continue;
+        };
         let front = front.clone();
         let on = front.clone();
         let spawned = std::thread::Builder::new().name("connection".into()).spawn(move || {
             // Given back even after a panic.
             let _place = Place { front: &front };
-            if let Err(why) = connection(stream, peer.ip(), &front) {
+            if let Err(why) = connection(stream, number, &front) {
                 eprintln!("fotela-search: {peer}: {why}");
             }
         });
         if spawned.is_err() {
             let mut open = lock(&on.open);
             open.all -= 1;
-            leave(&mut open.unknown, &peer.ip());
+            open.admitted(number);
             eprintln!("fotela-search: no thread for a connection");
         }
     }
@@ -486,16 +526,21 @@ impl Drop for Place<'_> {
     }
 }
 
-/// A place of a connection with no token yet, or of its household; given back when dropped.
-struct Held<'a, K: std::hash::Hash + Eq> {
-    front: &'a Front,
-    places: fn(&mut Open) -> &mut HashMap<K, usize>,
-    key: K,
+/// The place of a connection with no token yet, by its number; given back when dropped.
+struct Waits<'a>(&'a Front, u64);
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.open).admitted(self.1);
+    }
 }
 
-impl<K: std::hash::Hash + Eq> Drop for Held<'_, K> {
+/// A connection's place among its household's; given back when dropped.
+struct Held<'a>(&'a Front, Id);
+
+impl Drop for Held<'_> {
     fn drop(&mut self) {
-        leave((self.places)(&mut lock(&self.front.open)), &self.key);
+        leave(&mut lock(&self.0.open).households, &self.1);
     }
 }
 
@@ -510,12 +555,8 @@ struct Request {
     text: Option<String>,
 }
 
-fn connection(tcp: TcpStream, peer: IpAddr, front: &Front) -> Result<(), String> {
-    let unknown = Held {
-        front,
-        places: |open| &mut open.unknown,
-        key: peer,
-    };
+fn connection(tcp: TcpStream, number: u64, front: &Front) -> Result<(), String> {
+    let unknown = Waits(front, number);
     let (mut stream, first) = begin(tcp, front.config.clone())?;
     let household = first.map(|f| households::id_of(&f.token));
     let Some(household) = household.filter(|id| households::known(&front.models, id)) else {
@@ -528,11 +569,7 @@ fn connection(tcp: TcpStream, peer: IpAddr, front: &Front) -> Result<(), String>
         let _ = answer(&mut stream, json!({ "error": busy }).to_string().as_bytes());
         return Err(busy.into());
     }
-    let _place = Held {
-        front,
-        places: |open| &mut open.households,
-        key: household,
-    };
+    let _place = Held(front, household);
     let ready = json!({ "paired": format!("fotela-search {}", env!("CARGO_PKG_VERSION")) });
     answer(&mut stream, ready.to_string().as_bytes())?;
     served(&mut stream)?;

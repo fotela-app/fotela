@@ -131,11 +131,12 @@ household is one fotela.
   identities and gives nothing up for the others; at most two are in memory, the
   one from before let go after 10 minutes without a text.
 - **Connections.** At most 256, of them 8 of one household and, before a
-  connection has said its token, 32 from one address; one more is answered
-  `busy: …` or closed.
+  connection has said its token, 32 from one address and 128 in all; one more
+  is answered `busy: …` or closed, and one more than the 128 ends the one that
+  has waited longest.
 - **What is kept.** No text is written to a file, printed or logged, by the
   front or by the model process, whose panics print the place only and which
-  leaves no core dump. The memory a text was in is not wiped.
+  leaves no core dump and on Linux hands none to a program that collects them. The memory a text was in is not wiped.
 
 The operator installs the pack (`install` or `download`, above) before it
 starts, and restarts it to use another.

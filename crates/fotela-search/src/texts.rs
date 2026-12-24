@@ -41,6 +41,14 @@ pub fn say_no_texts() {
             .unwrap_or_default();
         eprintln!("fotela-search: stopped by a fault at {at}");
     }));
+    if let Err(e) = no_core() {
+        eprintln!("fotela-search: core files cannot be turned off: {e}");
+    }
+}
+
+/// No core file, and on Linux no memory handed to a program that collects them (`core_pattern` with
+/// a pipe), which the kernel does not hold to the size limit.
+fn no_core() -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use rustix::process::{Resource, Rlimit, setrlimit};
@@ -48,10 +56,14 @@ pub fn say_no_texts() {
             current: Some(0),
             maximum: Some(0),
         };
-        if let Err(e) = setrlimit(Resource::Core, none) {
-            eprintln!("fotela-search: core files cannot be turned off: {e}");
-        }
+        setrlimit(Resource::Core, none)?;
     }
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+        set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
+    }
+    Ok(())
 }
 
 pub fn serve(models: &Path) -> Result<(), String> {
@@ -113,6 +125,15 @@ fn answer(models: &Path, loaded: &mut Vec<Loaded>, request: &Request) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_crash_leaves_no_core_and_hands_none_to_a_collector() {
+        use rustix::process::{DumpableBehavior, Resource, dumpable_behavior, getrlimit};
+        no_core().unwrap();
+        assert_eq!(dumpable_behavior().unwrap(), DumpableBehavior::NotDumpable);
+        assert_eq!(getrlimit(Resource::Core).current, Some(0));
+    }
 
     /// Run again as a program of its own, as what a panic prints cannot be read from inside.
     #[test]

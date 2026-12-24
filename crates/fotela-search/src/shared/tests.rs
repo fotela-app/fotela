@@ -5,7 +5,7 @@ use super::*;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 
 /// Accepts any certificate: who the helper is, is tested in `tests/listen.rs`.
 #[derive(Debug)]
@@ -450,4 +450,33 @@ fn a_model_from_before_is_held_beside_the_one_now_until_nobody_uses_it_and_never
 #[test]
 fn fotela_knows_the_refusal_of_a_household_removed() {
     assert_eq!(super::REFUSED, fotela_media::search::NOT_A_HOUSEHOLD);
+}
+
+#[test]
+fn many_that_say_no_token_leave_a_place_for_a_household() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut open = super::Open::default();
+    let mut ends = Vec::new();
+    // Taken one after the other from ever other addresses, more than there are places.
+    let mut admit = |peer: u32| {
+        ends.push(TcpStream::connect(address).unwrap());
+        open.admit(IpAddr::from(peer.to_be_bytes()), listener.accept().unwrap().0)
+    };
+    for peer in 0..4 {
+        for _ in 0..super::UNKNOWN {
+            assert!(admit(peer).is_some());
+        }
+        assert!(admit(peer).is_none(), "one address has its own limit");
+    }
+    let household = admit(1000).expect("a place when all are taken");
+    assert_eq!(open.unknown.len(), super::UNKNOWN_IN_ALL);
+    // The longest waiting is closed, and the household's is not.
+    let ended = |tcp: &TcpStream| {
+        tcp.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        matches!((&*tcp).read(&mut [0]), Ok(0))
+    };
+    assert!(ended(&ends[0]) && !ended(&ends[1]) && !ended(ends.last().unwrap()));
+    open.admitted(household);
+    assert_eq!(open.unknown.len(), super::UNKNOWN_IN_ALL - 1);
 }

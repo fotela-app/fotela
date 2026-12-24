@@ -356,6 +356,9 @@ enum Off {
     NoToken,
     /// The helper `config.toml` names is another one, or does not take the token.
     NoHousehold,
+    /// The shared helper cannot load the model from before, under which the photos have their
+    /// vectors, and takes no photo to make others.
+    Before,
 }
 
 impl Off {
@@ -372,6 +375,9 @@ impl Off {
             Off::Unreachable => "The search helper on the other computer cannot be reached; it is tried again.",
             Off::NotPaired => {
                 "The search helper at the paired address is not the paired one, or no longer takes its pairing: pair it again."
+            }
+            Off::Before => {
+                "The shared search helper cannot load the model that looked at this server's photos. It is tried again."
             }
             Off::NoToken => "The shared search helper's token cannot be read; the server's log says why. It is tried again.",
             Off::NoHousehold => {
@@ -393,8 +399,8 @@ impl Off {
     /// 1 min, then every 10 min; anything else after [`RECHECK`].
     fn again_after(self, tries: u32) -> Duration {
         match (self, tries) {
-            (Off::Unreachable | Off::NoToken | Off::NoHousehold, 0 | 1) => Duration::from_secs(10),
-            (Off::Unreachable | Off::NoToken | Off::NoHousehold, 2) => Duration::from_secs(60),
+            (Off::Unreachable | Off::NoToken | Off::NoHousehold | Off::Before, 0 | 1) => Duration::from_secs(10),
+            (Off::Unreachable | Off::NoToken | Off::NoHousehold | Off::Before, 2) => Duration::from_secs(60),
             _ => RECHECK,
         }
     }
@@ -659,7 +665,7 @@ impl SearchDesk {
                     Ok(engine) => Ok(Side::new(id, engine)),
                     Err(failure) => {
                         eprintln!("search: {id}: {failure}");
-                        Err(Off::of(&failure, Off::Check))
+                        Err(self.off_of(&failure, Off::Check))
                     }
                 }
             }
@@ -693,6 +699,15 @@ impl SearchDesk {
 
     fn quiet(&self) -> Duration {
         Duration::from_millis(self.quiet_ms.load(Ordering::SeqCst))
+    }
+
+    /// Why `failure` turns search off, or holds a switch. A helper `config.toml` names is not paired
+    /// on the page, where a refused pairing is made again.
+    fn off_of(&self, failure: &HelperFailure, otherwise: Off) -> Off {
+        match Off::of(failure, otherwise) {
+            Off::NotPaired if self.operator.is_some() => Off::NoHousehold,
+            off => off,
+        }
     }
 
     fn about(&self) -> Option<About> {
@@ -1020,11 +1035,7 @@ impl Worker {
                 })
                 .sum()
         };
-        let (mut engine, record) = check(desk, &vectors);
-        if let (Engine::Off(Off::NotPaired), Some(_)) = (&engine, &desk.operator) {
-            // Not a pairing of the page's, to be made again there.
-            engine = Engine::Off(Off::NoHousehold);
-        }
+        let (engine, record) = check(desk, &vectors);
         if let Record::Begin(serving) = &record {
             let serving = serving.clone();
             eprintln!(
@@ -1121,7 +1132,7 @@ impl Worker {
             }
             Err(failure) => {
                 eprintln!("search: {failure}");
-                Err(Off::of(&failure, Off::Check))
+                Err(desk.off_of(&failure, Off::Check))
             }
         };
         let was = Serving {
@@ -1157,6 +1168,11 @@ impl Worker {
     /// deleted, or one an upgrade changed). Safe to repeat.
     fn tidy(&mut self, app: &Arc<App>, engines: &Engines) {
         let desk = &app.search;
+        if desk.shared() {
+            // It takes no photo to make them again, and what it does not know a helper before it may:
+            // nothing is removed.
+            return;
+        }
         let mut keep: Vec<String> = vec![engines.serving.identity().to_owned()];
         if let Some(target) = &engines.target {
             keep.push(target.identity().to_owned());
@@ -1331,16 +1347,10 @@ impl Worker {
                         // taken again later.
                         break;
                     }
-                    Embedded::Helper(HelperFailure {
-                        trouble: Some(trouble),
-                        message,
-                    }) => {
+                    Embedded::Helper(failure) if failure.trouble.is_some() => {
                         // The connection's fault, not the photo's: nothing is passed over.
-                        eprintln!("search: {message}");
-                        let off = match trouble {
-                            Trouble::NotPaired => Off::NotPaired,
-                            Trouble::Unreachable | Trouble::Cut => Off::Unreachable,
-                        };
+                        eprintln!("search: {}", failure.message);
+                        let off = desk.off_of(&failure, Off::Unreachable);
                         self.stopped(app, engines, side, off);
                         return Ok(Some(REFRESH));
                     }
@@ -1525,7 +1535,7 @@ fn check(desk: &SearchDesk, vectors: &dyn Fn(&str, usize) -> u64) -> (Engine, Re
         Ok(packs) => packs,
         Err(failure) => {
             eprintln!("search: {failure}");
-            return (Engine::Off(Off::of(&failure, Off::Check)), Record::Keep);
+            return (Engine::Off(desk.off_of(&failure, Off::Check)), Record::Keep);
         }
     };
     // Below 8 GB, one model in memory at a time while the engines are checked, and none once they
@@ -1571,12 +1581,29 @@ fn check_with(
         Ok(side) => (ready(side, None, None), record),
         Err(off) => (Engine::Off(off), Record::Keep),
     };
+    // Without the model from before, the chosen one answers with what it has and is given the rest.
+    // A shared helper takes no photo, so nothing would give it any: search says why it is off, and
+    // the model from before is tried again.
+    let without = |target: Result<Side, Off>, (pack, identity): (&str, &str), off: Off, record| {
+        let count = |id: &str, identity: &str| packs.iter().find(|p| p.id == id).map_or(0, |p| vectors(identity, p.dim));
+        match &target {
+            Ok(side) if desk.shared() && count(&side.pack, side.identity()) < count(pack, identity) => {
+                let off = match off {
+                    Off::Unreachable | Off::NoHousehold | Off::NotPaired => off,
+                    _ => Off::Before,
+                };
+                (Engine::Off(off), Record::Keep)
+            }
+            _ => alone(target, record),
+        }
+    };
     let Some(serving) = settings.serving.clone() else {
         let Some((pack, identity)) = upgrade_from(packs, chosen, vectors) else {
             return alone(target, Record::Keep);
         };
-        let Ok(from) = desk.side(helper, packs, &pack, Some(&identity)) else {
-            return alone(target, Record::Keep);
+        let from = match desk.side(helper, packs, &pack, Some(&identity)) {
+            Ok(from) => from,
+            Err(off) => return without(target, (&pack, &identity), off, Record::Keep),
         };
         let begin = Record::Begin(Serving {
             pack,
@@ -1598,8 +1625,7 @@ fn check_with(
         (Ok(from), Ok(target)) => (ready(from, Some(target), None), Record::Keep),
         (Ok(from), Err(off)) => (ready(from, None, Some(off)), Record::Keep),
         // What search answered with is gone: the chosen pack answers, with what it has.
-        (Err(_), Ok(target)) => (ready(target, None, None), Record::Settle),
-        (Err(_), Err(off)) => (Engine::Off(off), Record::Keep),
+        (Err(off), target) => without(target, (&serving.pack, &serving.identity), off, Record::Settle),
     }
 }
 
@@ -3230,7 +3256,8 @@ while (my $line = <STDIN>) {
         /// The kinds of request it was asked, in order, each with "low" when its connection asked
         /// for the lowest priority.
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-        /// A photo on a connection at the lowest priority does not end while it is set.
+        /// A photo on a connection at the lowest priority does not end while it is set; a shared
+        /// helper cannot load the model from before.
         stuck: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// It is shared by several households (decision 12 of `derived-workers`): it says so,
         /// refuses everything but texts, and takes a second and a half for one that says "slow".
@@ -3398,7 +3425,8 @@ while (my $line = <STDIN>) {
                     "load" => {
                         let pack = request["load"].as_str().unwrap_or_default().to_owned();
                         let asked_as = request["identity"].as_str().unwrap_or(identity(&pack)).to_owned();
-                        if asked_as != identity(&pack) && !previous(&pack).contains(&asked_as.as_str()) {
+                        let before = asked_as != identity(&pack);
+                        if before && (shared && stuck.load(Ordering::SeqCst) || !previous(&pack).contains(&asked_as.as_str())) {
                             format!(r#"{{"error":"cannot load {asked_as}"}}"#)
                         } else {
                             loaded = pack;
@@ -3764,12 +3792,86 @@ while (my $line = <STDIN>) {
         std::fs::write(&token_file, "not a token\n").unwrap();
         assert_eq!(off(&desk), Some(Off::NoToken));
         std::fs::write(&token_file, "0".repeat(32)).unwrap();
-        assert_eq!(off(&desk), Some(Off::NotPaired), "another household's, or a removed one");
+        assert_eq!(off(&desk), Some(Off::NoHousehold), "another household's, or a removed one");
         std::fs::write(&token_file, format!("{}\n", remote.token)).unwrap();
         assert_eq!(off(&desk), None, "read again at each check");
         assert!(desk.shared());
         assert_eq!((desk.max_query(), desk.small_memory()), (100, false));
         assert_eq!(paired.asked("hello"), 0, "the one paired on the page is not used");
+    }
+
+    #[test]
+    fn a_shared_helper_that_cannot_load_the_model_from_before_does_not_leave_search_empty() {
+        let remote = shared_remote();
+        remote.upgrade();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = SearchFolder::in_cache(dir.path(), false);
+        let token_file = dir.path().join("token");
+        std::fs::write(&token_file, &remote.token).unwrap();
+        // Every photo has its vector under the model from before, none under the one now.
+        let vectors = |identity: &str, _: usize| if identity == "eg2-1" { 5 } else { 0 };
+        let begun = r#"{"serving":{"pack":"eg2","identity":"eg2-1","why":"upgrade"}}"#;
+        for settings in ["{}", begun] {
+            folder.replace_settings(settings.as_bytes()).unwrap();
+            let folder = SearchFolder::in_cache(dir.path(), false);
+            let desk = SearchDesk::with(folder, None, SearchHelper::unchecked_as).naming(Some(remote.named(&token_file)));
+            remote.stuck.store(true, Ordering::SeqCst);
+            let (engine, record) = check(&desk, &vectors);
+            assert!(matches!(engine, Engine::Off(_)), "{settings}: search would find nothing");
+            assert!(matches!(record, Record::Keep), "{settings}: the switch is not forgotten");
+            // Loaded the next time: answered as before the upgrade.
+            remote.stuck.store(false, Ordering::SeqCst);
+            let (engine, _) = check(&desk, &vectors);
+            let Engine::Ready(engines) = engine else {
+                panic!("{settings}: off")
+            };
+            assert_eq!(engines.serving.identity(), "eg2-1", "{settings}");
+        }
+    }
+
+    #[test]
+    fn vectors_a_shared_helper_does_not_know_are_kept_because_it_cannot_make_them_again() {
+        let w = World::new().with_password();
+        w.serving("eg2-1");
+        assert_eq!(w.choose("b").0, 200);
+        w.serving("b-1");
+        assert_eq!(w.choose("eg2").0, 200);
+        w.serving("eg2-1");
+        assert!(w.vectors("b-1"));
+        let remote = shared_remote();
+        w.pair_with(&remote);
+        w.until("checked with the shared helper", |m| {
+            m["helper"]["shared"] == true && m.get("checking").is_none()
+        });
+        std::thread::sleep(Duration::from_millis(1000));
+        assert!(w.vectors("b-1") && w.vectors("eg2-1"));
+    }
+
+    #[test]
+    fn a_token_refused_while_photos_are_looked_at_is_not_said_to_be_paired_on_the_page() {
+        // `config.toml` names a helper of this household's own.
+        let remote = Remote::start();
+        let (helper, program) = stand_in();
+        let token_file = helper.path().join("token");
+        std::fs::write(&token_file, &remote.token).unwrap();
+        let lib = Library::searching_with(vec![(1, Role::Administrator, vec![])], &program, remote.named(&token_file));
+        let admin = lib.session(1);
+        let w = World { lib, helper, admin };
+        w.state(|s| s["ready"] == true && s["progress"]["done"] == 1);
+        remote.retoken(&"cd".repeat(16));
+        remote.restart();
+        w.more_photos(1);
+        let state = w.state(|s| s["ready"] == false && s.get("checking").is_none());
+        assert!(
+            state["reason"]
+                .as_str()
+                .unwrap()
+                .contains("does not take this server's token"),
+            "{state}"
+        );
+        // Tried again after 10 s, not 10 minutes.
+        std::fs::write(w.helper.path().join("token"), "cd".repeat(16)).unwrap();
+        w.state(|s| s["ready"] == true && s["progress"]["done"] == 2);
     }
 
     #[test]

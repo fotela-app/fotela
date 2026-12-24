@@ -165,6 +165,11 @@ vectors of photos, the ranking and the photos stay in each household's own fotel
   gives them theirs (the workers of the same OpenSpec change, not built yet); its models cannot be
   downloaded or deleted from here (409); a text is never cut to be asked again, which would put it
   at the end of the line. A search over `max_characters` characters is 400.
+- **Vectors are not lost to it.** Nothing here can make a photo's vector again beside a shared
+  helper, so none is removed while it is used, also under models it does not know. When, after an
+  upgrade, it cannot load the model the photos have their vectors under, search is off with that
+  reason and tries again (`Off::Before`), where a helper of one's own would move to the new model and
+  fill it.
 - **No mix-up.** Each text carries a number the answer must repeat, on both hops. An answer with
   another number, or none, fails that search and ends the connection, so nothing late is read as
   the next one's. The query cache is each fotela's own.
