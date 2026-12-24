@@ -1270,8 +1270,8 @@ impl Worker {
     /// deleted, or one an upgrade changed). Safe to repeat.
     fn tidy(&mut self, app: &Arc<App>, engines: &Engines) {
         let desk = &app.search;
-        if desk.shared() {
-            // It takes no photo to make them again, and what it does not know a helper before it may:
+        if desk.describes() == Describes::Nobody {
+            // Nobody could make them again, and what this helper does not know the one before it may:
             // nothing is removed.
             return;
         }
@@ -1707,12 +1707,21 @@ fn check_with(
         Err(off) => (Engine::Off(off), Record::Keep),
     };
     // Without the model from before, the chosen one answers with what it has and is given the rest.
-    // A shared helper takes no photo, so nothing would give it any: search says why it is off, and
-    // the model from before is tried again.
+    // Not when nobody would give it any, nor when a shared helper still has the model from before and
+    // cannot load it now: search then says why it is off, and that model is tried again. A model the
+    // shared helper does not have it can never load, and while search is off no worker is asked for
+    // anything: the workers give the chosen one the rest.
     let without = |target: Result<Side, Off>, (pack, identity): (&str, &str), off: Off, record| {
         let count = |id: &str, identity: &str| packs.iter().find(|p| p.id == id).map_or(0, |p| vectors(identity, p.dim));
+        let before = packs.iter().find(|p| p.id == pack && p.installed);
+        let has = before.is_some_and(|p| p.identity == identity || p.previous.iter().any(|i| i == identity));
+        let waits = match desk.describes() {
+            Describes::Helper => false,
+            Describes::Workers => desk.shared() && has,
+            Describes::Nobody => true,
+        };
         match &target {
-            Ok(side) if desk.shared() && count(&side.pack, side.identity()) < count(pack, identity) => {
+            Ok(side) if waits && count(&side.pack, side.identity()) < count(pack, identity) => {
                 let off = match off {
                     Off::Unreachable | Off::NoHousehold | Off::NotPaired => off,
                     _ => Off::Before,
@@ -4268,6 +4277,89 @@ while (my $line = <STDIN>) {
                 panic!("{settings}: off")
             };
             assert_eq!(engines.serving.identity(), "eg2-1", "{settings}");
+        }
+    }
+
+    #[test]
+    fn search_goes_on_when_a_shared_helper_drops_the_model_from_before_and_a_worker_gives_the_photos_the_rest() {
+        let w = World::by(By::WorkerBesideShared);
+        w.more_photos(2);
+        w.serving_all("eg2-1", 3);
+        w.speed("paused");
+        w.upgrade_helper();
+        w.until("the upgrade begun", |m| m["switch"]["identity"] == "eg2-2");
+        let remote = w.shared.as_ref().unwrap();
+        remote.forgot.store(true, Ordering::SeqCst);
+        remote.restart();
+        w.check_again();
+        let model = w.until("the model now is used", |m| m["identity"] == "eg2-2");
+        assert_eq!(model["ready"], true, "{model}");
+        w.worker().offers(offered(true));
+        w.speed("low");
+        w.serving_all("eg2-2", 3);
+        w.described_once("eg2-2", 4);
+        assert_eq!(w.search("").0, 200);
+        assert!(!w.vectors("eg2-1"), "nothing can use them any more");
+    }
+
+    #[test]
+    fn beside_a_shared_helper_the_vectors_of_a_model_that_is_gone_are_removed_where_a_worker_can_make_them_again() {
+        let w = World::by(By::WorkerBesideShared);
+        w.serving("eg2-1");
+        assert_eq!(w.choose("b").0, 200);
+        w.serving("b-1");
+        assert_eq!(w.choose("eg2").0, 200);
+        w.serving("eg2-1");
+        assert!(w.vectors("b-1"), "it is still installed there");
+        let remote = w.shared.as_ref().unwrap();
+        remote.both.store(false, Ordering::SeqCst);
+        remote.restart();
+        w.check_again();
+        soon("the vectors of the model that is gone are removed", || !w.vectors("b-1"));
+        assert!(w.vectors("eg2-1"));
+        w.described_once("eg2-1", 2);
+    }
+
+    #[test]
+    fn beside_workers_a_shared_helper_is_asked_again_only_for_a_model_from_before_that_it_still_has() {
+        let remote = shared_remote();
+        remote.upgrade();
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("token");
+        std::fs::write(&token_file, &remote.token).unwrap();
+        // Every photo has its vector under a model from before, none under the one now.
+        let vectors = |identity: &str, _: usize| if identity == "eg2-2" { 0 } else { 5 };
+        let checked = |settings: &str, workers: bool| {
+            let folder = SearchFolder::in_cache(dir.path(), false);
+            folder.replace_settings(settings.as_bytes()).unwrap();
+            let desk = SearchDesk::with(folder, None, SearchHelper::unchecked_as)
+                .naming(Some(remote.named(&token_file)))
+                .beside_workers(workers);
+            let (engine, record) = check(&desk, &vectors);
+            let found = match engine {
+                Engine::Ready(engines) => Ok(engines.serving.identity().to_owned()),
+                Engine::Off(off) => Err(off),
+                Engine::Checking => unreachable!(),
+            };
+            (found, matches!(record, Record::Settle))
+        };
+        // It has the model and cannot load it now.
+        let kept = r#"{"serving":{"pack":"eg2","identity":"eg2-1","why":"upgrade"}}"#;
+        remote.stuck.store(true, Ordering::SeqCst);
+        for settings in ["{}", kept] {
+            assert_eq!(checked(settings, true), (Err(Off::Before), false), "{settings}");
+        }
+        remote.stuck.store(false, Ordering::SeqCst);
+        for settings in ["{}", kept] {
+            assert_eq!(checked(settings, true), (Ok("eg2-1".into()), false), "{settings}");
+        }
+        // A pipeline two releases old, and a pack that is not installed there: it never can. The
+        // workers give the photos the rest, where nobody would without them.
+        let forgotten = r#"{"serving":{"pack":"eg2","identity":"eg2-0"}}"#;
+        let missing = r#"{"model":"eg2","serving":{"pack":"b","identity":"b-1"}}"#;
+        for settings in [forgotten, missing] {
+            assert_eq!(checked(settings, true), (Ok("eg2-2".into()), true), "{settings}");
+            assert_eq!(checked(settings, false), (Err(Off::Before), false), "{settings}");
         }
     }
 
