@@ -138,17 +138,20 @@ impl Workers {
         lock(&self.board).take(desk)
     }
 
-    /// What each worker can do that was reached and can be used.
-    fn reached(&self) -> Vec<Can> {
-        (self.workers.iter())
-            .filter_map(|one| {
+    /// What each worker can do that was reached and can be used, with its place in the list.
+    fn usable(&self) -> Vec<(usize, Can)> {
+        (self.workers.iter().enumerate())
+            .filter_map(|(n, one)| {
                 let standing = lock(&one.standing);
-                standing
-                    .can
-                    .clone()
-                    .filter(|_| standing.trouble.is_none_or(|(t, _)| t == Trouble::Busy))
+                let fine = standing.trouble.is_none_or(|(t, _)| t == Trouble::Busy);
+                standing.can.clone().filter(|_| fine).map(|can| (n, can))
             })
             .collect()
+    }
+
+    /// What each worker could do when it was last reached; `None` while one of them never was.
+    fn all_known(&self) -> Option<Vec<Can>> {
+        self.workers.iter().map(|one| lock(&one.standing).can.clone()).collect()
     }
 
     /// Whether any worker was reached since the server started, whatever became of it.
@@ -156,16 +159,17 @@ impl Workers {
         self.workers.iter().any(|one| lock(&one.standing).can.is_some())
     }
 
-    /// The version of the face model `name` to look for faces under. The one `in_use` stays while a
-    /// worker that is reached offers it, and while none is: another version begins every library
-    /// again.
+    /// The version of the face model `name` to look for faces under. Another version begins every
+    /// library again, so the one `in_use` (or kept from before) stays until every worker was heard
+    /// from and none offers it any more: not for an outage, nor for which worker answers first.
     pub(crate) fn face_version(&self, name: &str, in_use: Option<&str>) -> Option<String> {
         let of = |version: &&String| fotela_core::faces::model_of_version(version).is_some_and(|m| m.name() == name);
-        let offered: Vec<String> = (self.reached().iter())
+        let offered: Vec<String> = (self.workers.iter())
+            .filter_map(|one| lock(&one.standing).can.clone())
             .flat_map(|can| can.faces.iter().filter(of).cloned().collect::<Vec<_>>())
             .collect();
         if let Some(now) = in_use
-            && (offered.is_empty() || offered.iter().any(|v| v == now))
+            && (offered.is_empty() || offered.iter().any(|v| v == now) || self.all_known().is_none())
         {
             return Some(now.to_owned());
         }
@@ -185,23 +189,34 @@ impl Workers {
         })
     }
 
-    /// Whether a worker that was reached makes vectors under `identity`.
-    pub(crate) fn makes_vectors(&self, identity: &str) -> bool {
-        let thing = Thing::Vector(identity.to_owned());
-        self.reached().iter().any(|can| board::makes(can, &thing))
-    }
-
-    /// Why no worker can be used now, and since when; `None` when one can, or
-    /// has not been tried yet.
+    /// Why no worker can be used now, and since when; `None` when one can, or has not been tried yet.
     fn trouble(&self) -> Option<(Trouble, Timestamp)> {
         let each: Option<Vec<(Trouble, Timestamp)>> = self.workers.iter().map(|one| lock(&one.standing).trouble).collect();
         each?.into_iter().min_by_key(|(_, since)| *since)
     }
 
-    /// What an answer says while photos wait for a worker that cannot be used: why, and since when.
-    pub(crate) fn waiting(&self) -> Option<serde_json::Value> {
-        let (trouble, since) = self.trouble()?;
-        Some(serde_json::json!({ "reason": trouble.reason(), "since": since.to_string() }))
+    /// What an answer says of photos that wait for `thing`, once that is known: why, and since when.
+    /// That no worker can be used, or those that can are of no use for what is left and another is
+    /// away, or `lacks` when none has the model.
+    pub(crate) fn waiting(&self, thing: Option<&Thing>, lacks: &str) -> Option<serde_json::Value> {
+        let say = |(trouble, since): (Trouble, Timestamp)| serde_json::json!({ "reason": trouble.reason(), "since": since.to_string() });
+        if let Some(trouble) = self.trouble() {
+            return Some(say(trouble));
+        }
+        let (thing, usable) = (thing?, self.usable());
+        let has_the_model = usable.iter().any(|(_, can)| board::makes(can, thing));
+        if usable.is_empty() || (has_the_model && !lock(&self.board).is_stuck(&usable)) {
+            return None;
+        }
+        let away = (self.workers.iter())
+            .filter_map(|one| lock(&one.standing).trouble)
+            .min_by_key(|(_, since)| *since);
+        match away {
+            Some(trouble) => Some(say(trouble)),
+            // One not reached yet may have it.
+            None if has_the_model || self.all_known().is_none() => None,
+            None => Some(serde_json::json!({ "reason": lacks })),
+        }
     }
 
     /// The worker answered, and can do `can`.
@@ -343,6 +358,9 @@ fn list(app: &App) {
             let reader = reader.as_mut().expect("opened above");
             let libraries: Vec<LibraryId> = app.libraries.now().iter().map(|d| d.library_id.clone()).collect();
             if !reader.changed()? && libraries == listed {
+                if let Some(cans) = desk.all_known() {
+                    lock(&desk.board).give_up(&cans);
+                }
                 return Ok(());
             }
             for library in &libraries {
@@ -493,8 +511,9 @@ fn one_photo(app: &App, one: &One, reader: &mut IndexReader, worker: &mut Worker
             Answer::Vector(vector) => lock(&desk.board).deliver(sent, thing, Came::Vector(vector)),
             Answer::Not(_, code) => not_made(code),
             Answer::Wrong(_) => {
+                // Held against the worker and not the photo: another one may do it well.
                 wrong = true;
-                not_made(Code::Failed);
+                not_made(Code::Unsupported);
             }
         }
     });
@@ -540,4 +559,124 @@ fn one_photo(app: &App, one: &One, reader: &mut IndexReader, worker: &mut Worker
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fotela_media::testkit::worker::{FACES, IDENTITY, can};
+
+    const NEWER: &str = "sface-0000000b";
+    const LACKS: &str = "none has it";
+
+    fn workers(n: usize) -> Workers {
+        let settings = (0..n).map(|n| WorkerSettings {
+            address: format!("worker{n}:1"),
+            fingerprint: "0".repeat(64),
+            token_file: "/nowhere".into(),
+            connections: 1,
+        });
+        let tuning = Tuning {
+            worker_again_ms: 1000,
+            ..Tuning::default()
+        };
+        Workers::new(settings.collect(), &tuning)
+    }
+
+    /// The worker `n` was reached, and offers this version of the face model.
+    fn reached(workers: &Workers, n: usize, version: &str) {
+        let mut standing = lock(&workers.workers[n].standing);
+        standing.can = Some(Can {
+            faces: vec![version.into()],
+            ..can()
+        });
+        standing.trouble = None;
+    }
+
+    fn away(workers: &Workers, n: usize, trouble: Trouble) {
+        workers.is_in_trouble(&workers.workers[n], trouble, "a reason", None);
+    }
+
+    /// How long the worker is left alone now, in whole seconds.
+    fn left_alone(workers: &Workers) -> u64 {
+        let again = lock(&workers.workers[0].standing).again.unwrap();
+        again.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u64
+    }
+
+    #[test]
+    fn a_worker_that_cannot_be_used_is_left_alone_longer_each_time_and_a_busy_one_as_long_as_it_says() {
+        let workers = workers(1);
+        let mut waits = Vec::new();
+        for _ in 0..4 {
+            away(&workers, 0, Trouble::Unreachable);
+            waits.push(left_alone(&workers));
+        }
+        assert_eq!(waits, [1, 6, 60, 60]);
+        let since = workers.trouble().unwrap();
+        away(&workers, 0, Trouble::Unreachable);
+        assert_eq!(workers.trouble(), Some(since), "since the first time in a row");
+        let one = &workers.workers[0];
+        workers.is_in_trouble(one, Trouble::Busy, "", Some(Duration::from_secs(20)));
+        assert_eq!(left_alone(&workers), 20);
+    }
+
+    #[test]
+    fn five_failures_in_a_row_leave_a_worker_alone_and_one_photo_made_between_them_does_not_count() {
+        let workers = workers(1);
+        let one = &workers.workers[0];
+        for _ in 0..FAILURES - 1 {
+            workers.went_wrong(one, "a reason");
+        }
+        assert_eq!(workers.trouble(), None);
+        lock(&one.standing).failures = 0;
+        for _ in 0..FAILURES {
+            workers.went_wrong(one, "a reason");
+        }
+        assert_eq!(workers.trouble().unwrap().0, Trouble::Failing);
+        assert_eq!(lock(&one.standing).failures, 0, "counted anew when it is asked again");
+        assert_eq!(left_alone(&workers), 1);
+    }
+
+    #[test]
+    fn nothing_is_said_to_wait_while_one_worker_can_do_it_or_was_not_tried_yet() {
+        let workers = workers(2);
+        let vector = Thing::Vector(IDENTITY.into());
+        let says = |thing: &Thing| {
+            let waiting = workers.waiting(Some(thing), LACKS)?;
+            Some(waiting["reason"].as_str().unwrap().to_owned())
+        };
+        assert_eq!(says(&vector), None, "none was tried yet");
+        away(&workers, 0, Trouble::NotPaired);
+        assert_eq!(says(&vector), None, "the other was not");
+        reached(&workers, 1, FACES);
+        assert_eq!(says(&vector), None);
+        // Another model, which only the one that is away may have.
+        let other = Thing::Vector("other-0000000a".into());
+        assert_eq!(says(&other).unwrap(), Trouble::NotPaired.reason());
+        reached(&workers, 0, FACES);
+        assert_eq!(says(&other).unwrap(), LACKS);
+        assert_eq!(says(&vector), None);
+        away(&workers, 0, Trouble::Unreachable);
+        away(&workers, 1, Trouble::Busy);
+        assert!(says(&vector).is_some());
+    }
+
+    #[test]
+    fn faces_stay_with_the_version_in_use_until_no_worker_offers_it_whichever_answers_first() {
+        let workers = workers(2);
+        let version = |in_use| workers.face_version("sface", in_use);
+        assert_eq!(version(None), None, "not known yet");
+        assert_eq!(version(Some(FACES)).unwrap(), FACES);
+        // The upgraded one answers first after a start.
+        reached(&workers, 1, NEWER);
+        assert_eq!(version(Some(FACES)).unwrap(), FACES);
+        assert_eq!(version(None).unwrap(), NEWER, "nothing was found before");
+        reached(&workers, 0, FACES);
+        assert_eq!(version(Some(FACES)).unwrap(), FACES);
+        // The one that is behind cannot be reached for a while.
+        away(&workers, 0, Trouble::Unreachable);
+        assert_eq!(version(Some(FACES)).unwrap(), FACES);
+        reached(&workers, 0, NEWER);
+        assert_eq!(version(Some(FACES)).unwrap(), NEWER);
+    }
 }

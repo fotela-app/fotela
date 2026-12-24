@@ -1,7 +1,7 @@
 ---
 title: The server and the web slice
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/invitations.rs, crates/fotela/src/folders.rs, crates/fotela/src/folder_dialog.rs, crates/fotela/src/resources.rs, crates/fotela/src/faces.rs, crates/fotela/src/search.rs, crates/fotela-core/src/view.rs, crates/fotela/tests/common/mod.rs, crates/fotela/src/maintenance.rs]
 ---
 
@@ -72,7 +72,7 @@ The library list and the timeline are `GET /api/v1/libraries` and `GET /api/v1/l
 
 - **The cursor** is `(sort_ts, asset_id)`, and the order is `sort_ts` descending, `asset_id` ascending. Burst shots in the same second and undated files of the same import share many equal `sort_ts` values, so there must be a second key. The query goes straight through the `asset_timeline` index, and a test asserts that it makes no temporary sort.
 - **Dated and undated assets are two timelines.** The `sort_ts` of an undated asset is its import time, and mixed in they would all pile up at "today".
-- **Two thumbnail sizes**: 256 (the grid) and 1440 (viewing one picture), as in plan §3.3. They are made on demand and put in `derived/` after they are made. A picture smaller than the target size is not enlarged.
+- **Two thumbnail sizes**: 256 (the grid) and 1440 (viewing one picture), as in plan §3.3. They are made on demand and put in `derived/` after they are made; with [photo workers](workers.md) each photo gets both as it arrives. A picture smaller than the target size is not enlarged.
 - **The thumbnail version** = the first 8 characters of the original's hash + `THUMB_VERSION` + the orientation recorded in the index. It appears both in the kind name in `derived/` (`thumb256-v3-o6`) and in the `v=` of the address. When the way of decoding or scaling changes, add one to `THUMB_VERSION`; when a later extractor upgrade reads a different orientation, the version changes too. In both cases the old files and the browser caches become invalid by themselves. `THUMB_VERSION` is 3 (`fotela-media/src/thumb.rs`): 2 added the original's colour profile (§17.8), 3 the DNG tone (§18.5).
 - **The orientation is applied once**: for the built-in formats and DNG the decoder does not handle the EXIF orientation, and `thumbnail` turns the picture upright after scaling, by the orientation recorded in the sidecar. For HEIC and video the decoder's rotation is final (§17, §19).
 - **What cannot be thumbnailed is not cached**: when the type is not supported or the file cannot be decoded, the answer is 404 with `no-store`, nothing is left in `derived/`, and the page draws a placeholder itself. So support added later (HEIC, DNG, video) needed no cache to be cleared.

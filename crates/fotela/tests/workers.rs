@@ -284,8 +284,8 @@ fn a_new_photo_goes_before_the_ones_that_already_wait_however_long_ago_it_was_ta
         &[("Fotela-Name", "new.jpg")],
     );
     assert!((200..300).contains(&reply.status));
-    // `serve` lists the photos every two seconds.
-    std::thread::sleep(Duration::from_millis(3000));
+    // `serve` lists the photos every two seconds; a few times that, beside many other tests.
+    std::thread::sleep(Duration::from_millis(8000));
     held.store(false, Ordering::SeqCst);
     until("every thumbnail", || world.thumbnails() == 18);
     let hash = hash_of(&taken_long_ago);
@@ -425,7 +425,7 @@ fn a_result_that_is_not_what_it_says_is_not_kept() {
         search_state(&server)["progress"]["passed_over"] == 1
     });
     a_while();
-    assert_eq!(world.worker.jobs().len(), 2);
+    assert_eq!(world.worker.jobs().len(), 1, "this worker is not asked for it again");
     assert_eq!(world.thumbnails(), 0);
     assert_eq!(world.derived("faces"), Vec::<String>::new());
     assert_eq!(search_state(&server)["progress"]["done"], 0);
@@ -561,6 +561,108 @@ fn a_worker_that_does_not_read_a_type_leaves_it_to_one_that_does() {
     assert_eq!(world.worker.jobs().len(), 0);
     assert!(second.jobs().len() <= 1, "it is not asked again");
     assert_eq!(third.jobs().len(), 1);
+}
+
+#[test]
+fn a_worker_that_fails_on_photo_after_photo_is_left_alone_and_another_one_does_the_work() {
+    let names: Vec<String> = (0..8).map(|n| format!("p{n}")).collect();
+    let world = World::new(&names.iter().map(String::as_str).collect::<Vec<_>>()).without_search();
+    world.worker.answers(|job, _| {
+        let edges = job.want.thumbnails.iter().flat_map(|t| t.edges.clone());
+        let nonsense = |edge| {
+            let made = Made::Thumbnail {
+                edge,
+                version: fotela_media::THUMB_VERSION,
+                provisional: false,
+            };
+            Said::Made(made, b"no picture".to_vec())
+        };
+        edges.map(nonsense).collect()
+    });
+    // Left alone for a minute the first time, so the other one is asked meanwhile.
+    let (server, said) = world.serve_with(&[], ",worker_again_ms=60000");
+    until("five photos", || world.worker.jobs().len() == 5);
+    a_while();
+    assert_eq!(world.worker.jobs().len(), 5, "not asked any more");
+    drop(server);
+    let said = String::from_utf8_lossy(&said.finish()).into_owned();
+    assert!(said.contains("gives results that are not what they say"), "{said}");
+    assert!(!said.contains(TOKEN), "{said}");
+
+    let second = StandIn::start();
+    pair(&world.cli.data(), &second, 1);
+    let _server = world.serve_with(&[], ",worker_again_ms=60000");
+    until("the thumbnails", || world.thumbnails() == 16);
+}
+
+#[test]
+fn a_worker_of_another_protocol_is_not_used_and_the_state_says_what_to_do() {
+    let world = World::new(&["one"]);
+    world.worker.turns_away(Some(FromWorker::Error {
+        code: Code::Protocol,
+        seconds: None,
+    }));
+    let server = world.serve();
+    until("the reason", || {
+        let reason = &search_state(&server)["waiting"]["reason"];
+        reason.as_str().is_some_and(|r| r.contains("upgrade the older of the two"))
+    });
+    assert_eq!(world.worker.jobs().len(), 0);
+}
+
+#[test]
+fn an_entry_of_workers_that_cannot_be_read_stops_serve_at_its_start() {
+    let world = World::without_a_worker(&[]);
+    std::fs::write(world.cli.data().join("config.toml"), "[[workers]]\naddress = \"nowhere\"\n").unwrap();
+    let run = world.cli.run(&["serve", "--port", "0"]);
+    assert_ne!(run.code, 0);
+    assert!(
+        run.stderr.contains("config.toml cannot be read") && run.stderr.contains("[[workers]]"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn a_photo_no_worker_reads_is_passed_over_and_not_waited_for_for_ever() {
+    let world = World::new(&["one"]).with_faces();
+    world.worker.offers(Can {
+        types: vec!["image/png".into()],
+        ..can()
+    });
+    let server = world.serve();
+    until("search to give up on it", || {
+        search_state(&server)["progress"]["passed_over"] == 1
+    });
+    until("faces to be done", || faces_state(&server)["progress"]["running"] == false);
+    assert_eq!(search_state(&server)["progress"]["running"], false);
+    assert_eq!(world.worker.jobs().len(), 0);
+    // Shown as without workers: made here when somebody looks.
+    let id = asset_named(&server, "one.jpg");
+    assert_eq!(server.get(&format!("/t/{id}/256")).status, 200);
+}
+
+#[test]
+fn a_photo_only_a_worker_that_is_away_may_read_waits_and_the_state_says_why() {
+    let world = World::new(&["one"]).with_faces();
+    world.worker.offers(Can {
+        types: vec!["image/png".into()],
+        ..can()
+    });
+    let away = StandIn::start();
+    away.offers(can());
+    away.set_down(true);
+    pair(&world.cli.data(), &away, 1);
+    let server = world.serve();
+    for state in [search_state, faces_state] {
+        until("the reason", || {
+            state(&server)["waiting"]["reason"] == "The photo worker cannot be reached."
+        });
+    }
+    assert_eq!(search_state(&server)["progress"]["passed_over"], 0);
+    away.set_down(false);
+    searched(&server, 1);
+    assert_eq!((world.worker.jobs().len(), away.jobs().len()), (0, 1));
 }
 
 #[test]

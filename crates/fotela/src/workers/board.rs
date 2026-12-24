@@ -136,6 +136,11 @@ struct Entry {
 /// The last to arrive first.
 type Place = Reverse<(String, String)>;
 
+/// Whether a worker that can do `can` takes this photo at all.
+fn takes(can: &Can, photo: &Photo) -> bool {
+    (1..=can.max_bytes).contains(&photo.bytes) && can.types.contains(&photo.mime)
+}
+
 #[derive(Default)]
 pub(crate) struct Board {
     listed: HashMap<LibraryId, Listed>,
@@ -296,7 +301,7 @@ impl Board {
         let photo = &entry.photo;
         let key = &photo.key;
         let mut things: Vec<Thing> = Vec::new();
-        if self.out.contains(key) || photo.bytes == 0 || photo.bytes > can.max_bytes || !can.types.contains(&photo.mime) {
+        if self.out.contains(key) || !takes(can, photo) {
             return things;
         }
         for thing in &entry.things {
@@ -314,6 +319,43 @@ impl Board {
         self.lacking
             .values()
             .any(|entry| !self.things_for(entry, worker, can).is_empty())
+    }
+
+    /// Once nothing is left to send, passes over what none of `cans`, every worker there is, makes
+    /// of a photo because of the photo: its type, its size, or a worker said so. A model none of
+    /// them has is another matter: that waits for it.
+    pub(crate) fn give_up(&mut self, cans: &[Can]) {
+        let of_no_use = |board: &Board, key: &Key, photo: &Photo, thing: &Thing| {
+            let mut makers = cans.iter().enumerate().filter(|(_, can)| makes(can, thing)).peekable();
+            makers.peek().is_some()
+                && makers.all(|(n, can)| !takes(can, photo) || board.not_by.contains(&(n, key.clone(), thing.clone())))
+        };
+        if !self.out.is_empty() || (0..cans.len()).any(|n| self.has_for(n, &cans[n])) {
+            return;
+        }
+        let mut over = Vec::new();
+        for entry in self.lacking.values() {
+            let things: Vec<Thing> = (entry.things.iter())
+                .filter(|thing| of_no_use(self, &entry.photo.key, &entry.photo, thing))
+                .cloned()
+                .collect();
+            if !things.is_empty() {
+                let photo = Arc::clone(&entry.photo);
+                over.push(Sent {
+                    photo,
+                    things,
+                    worker: 0,
+                });
+            }
+        }
+        for sent in over {
+            sent.things.iter().for_each(|thing| self.pass_over(&sent, thing));
+        }
+    }
+
+    /// Whether photos wait and none of these workers, each by its place, makes anything of them.
+    pub(crate) fn is_stuck(&self, usable: &[(usize, Can)]) -> bool {
+        self.lacks_any() && self.out.is_empty() && !usable.iter().any(|(n, can)| self.has_for(*n, can))
     }
 
     /// How long a new photo still waits for a thread that has not looked since it came.

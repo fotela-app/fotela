@@ -1840,11 +1840,8 @@ fn waiting(app: &App) -> Option<serde_json::Value> {
     if !app.workers.are_set_up() {
         return None;
     }
-    let side = app.search.ready().ok()?;
-    // No `since`: nothing is wrong with the worker, whoever runs it installs the model there.
-    let none_has_it = app.workers.any_was_reached() && !app.workers.makes_vectors(side.identity());
-    (app.workers.waiting())
-        .or_else(|| none_has_it.then(|| serde_json::json!({ "reason": "No photo worker has this search model." })))
+    let vector = Thing::Vector(app.search.ready().ok()?.identity().to_owned());
+    app.workers.waiting(Some(&vector), "No photo worker has this search model.")
 }
 
 /// `GET /api/v1/libraries/{slug}/search/state`: whether search can be used, how far the library's

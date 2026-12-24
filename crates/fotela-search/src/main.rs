@@ -671,6 +671,17 @@ mod tests {
             serde_json::json!(pack::Known::find("eg2").unwrap().previous())
         );
         assert!(packs["memory"].as_u64().is_some_and(|m| m > 0), "{packs}");
+        assert_eq!(packs["loads_texts_only"], true);
+        let alone = Request {
+            text: Some("a dog".into()),
+            texts_only: true,
+            ..Request::default()
+        };
+        let refused = answer(dir.path(), &mut loaded, &alone, &[]).unwrap_err();
+        assert!(
+            refused.contains("a request has one of"),
+            "texts_only goes with load: {refused}"
+        );
     }
 
     #[test]

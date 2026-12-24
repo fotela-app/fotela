@@ -289,19 +289,23 @@ fn a_restored_copy_connects_to_no_worker() {
         ];
         Server::start_listening(&s.cli, &["--port", "0"], &env)
     };
+    let has_workers = |server: &Server| {
+        let reply = server.get("/api/admin/search/model");
+        assert_eq!(reply.status, 200);
+        reply.json()["workers"] == true
+    };
     let copy = serve(&target);
-    // Longer than `serve` takes to connect, as the source shows below.
+    assert!(!has_workers(&copy), "none was read, so none is connected to");
     std::thread::sleep(std::time::Duration::from_secs(4));
     assert_eq!(worker.connections(), 0);
-    let state = copy.get("/api/v1/libraries/family/search/state").json();
-    assert!(state.get("waiting").is_none(), "{state}");
     drop(copy);
-    let _source = serve(&s.cli.data());
+    let source = serve(&s.cli.data());
+    assert!(has_workers(&source));
     let began = std::time::Instant::now();
     while worker.jobs().is_empty() {
         assert!(
-            began.elapsed() < std::time::Duration::from_secs(4),
-            "the source connects sooner than that"
+            began.elapsed() < std::time::Duration::from_secs(60),
+            "the source sends its photo"
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }

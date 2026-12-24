@@ -93,6 +93,7 @@ enum Off {
 /// A library's faces as the routes see them, replaced whole.
 pub(crate) struct Published {
     model: FaceModel,
+    version: String,
     done: u64,
     total: u64,
     /// Photos are left to look at, or faces were found that the proposal is not made from yet.
@@ -372,11 +373,14 @@ impl Worker {
                 .map(|l| l.version.clone());
             let version = match (model.filter(|_| settings.enabled), eyes) {
                 (Some(m), Eyes::Here(engine)) => engine.version(m).map(str::to_owned),
-                (Some(m), Eyes::Workers) => match app.workers.face_version(m.name(), in_use.as_deref()) {
-                    // No worker was reached yet: what was found before is shown.
-                    None if in_use.is_none() => viewer.face_version_kept(lib, m)?,
-                    version => version,
-                },
+                (Some(m), Eyes::Workers) => {
+                    let kept = match &in_use {
+                        Some(_) => None,
+                        // Just started: what was found before is shown, and not begun again.
+                        None => viewer.face_version_kept(lib, m)?,
+                    };
+                    app.workers.face_version(m.name(), in_use.as_deref().or(kept.as_deref()))
+                }
                 _ => None,
             };
             let (Some(model), Some(version)) = (model, version) else {
@@ -571,6 +575,7 @@ impl Library {
         let (done, total) = self.faces.progress();
         Published {
             model: self.faces.model(),
+            version: self.version.clone(),
             done,
             total,
             // Until the proposal is made from every face found, the questions are not all known.
@@ -679,7 +684,12 @@ fn state(app: &App, now: &Now) -> serde_json::Value {
         "progress": { "done": done, "total": total, "running": running },
         "counts": now.questions().counts(),
     });
-    if running && let Some(waiting) = app.workers.waiting() {
+    let version = now.published.as_ref().map(|p| Thing::Faces(p.version.clone()));
+    if running
+        && let Some(waiting) = app
+            .workers
+            .waiting(version.as_ref(), "No photo worker has this version of the face model.")
+    {
         state["waiting"] = waiting;
     }
     state

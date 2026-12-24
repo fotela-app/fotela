@@ -69,9 +69,10 @@ Nothing of this is on disk. After a restart it is found again from the index and
 With a worker set up, no face helper is started here, also not while no worker can be reached: a
 server that is too small for the models must not start them because of a broken connection.
 
-- **Faces** are looked for under the version the workers offer. The version in use stays while any
-  reachable worker offers it, and while none is reachable; until the first is reached, faces found
-  earlier are shown under the version most of them are kept under.
+- **Faces** are looked for under the version the workers offer. Another version begins every library
+  again, so the one in use (after a restart, the one most faces are kept under) stays until every
+  worker named was heard from and none offers it any more. A worker that is gone for good is taken out
+  of `config.toml`: until then, `serve` waits for it.
 - **Search** still answers here, from the vectors here, and a worker never sees a search text. The
   helper loads only what reads texts (`texts_only`, about 0.7 GB less memory) and runs at normal
   priority. A helper of an older version on another computer loads everything, and is still sent no
@@ -86,11 +87,13 @@ server that is too small for the models must not start them because of a broken 
 | The connection breaks on a photo | sends the photo again, to any worker |
 | Two connections in a row end on the same photo | passes it over until `serve` starts again |
 | The photo cannot be decoded | passes it over at once |
-| A result failed, or is not what it says | tries once more, then passes that result over |
-| The worker does not read that type or make that result | leaves it to a worker that does; until there is one, the photo waits |
+| A result failed | tries once more, then passes that result over |
+| A result is not what it says | leaves it to another worker, as if this one could not make it |
+| The worker does not take that type or size, or says it cannot make that result | leaves it to a worker that does; once every worker was heard from and none does, it is passed over, when nothing else is left to send |
+| No worker has the search or face model in use | the photos wait for it, and none is passed over |
 
-While photos are left and no worker can be used, the search and face states carry
-`waiting: {"reason", "since"}`, and the settings show it. Neither names an address. Browsing, uploads
+While photos are left that no worker can be sent, the search and face states carry
+`waiting: {"reason", "since"}` (no `since` when only the model is missing), and the settings show it. Neither names an address. Browsing, uploads
 and searches go on.
 
 A connection is opened when a photo waits and closed after 10 seconds with nothing to do, since a
