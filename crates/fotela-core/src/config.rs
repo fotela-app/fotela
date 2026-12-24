@@ -5,7 +5,8 @@
 //!
 //! `[search_helper]`: a search helper shared by the households of a server
 //! (OpenSpec `derived-workers`, decision 12), written by whoever runs the
-//! server and never by fotela.
+//! server and never by fotela. `[[workers]]`: the photo workers `serve` may
+//! send photos to (the same change, decision 8), written likewise.
 //!
 //! The file is written whole and atomically ([`MetaStore::put_doc`]). The
 //! comment at its head and every key this version does not know are kept;
@@ -45,6 +46,9 @@ const FIRST_CONFIG: &str = "\
 
 const SERVE: &str = "serve";
 const SEARCH_HELPER: &str = "search_helper";
+const WORKERS: &str = "workers";
+/// The most connections to one worker.
+const MAX_CONNECTIONS: i64 = 64;
 
 /// Why a port of 0 is not saved.
 pub const PORT_ZERO: &str = "port 0 picks a different port at every start and cannot be saved";
@@ -76,6 +80,19 @@ pub struct SearchHelperSettings {
     pub fingerprint: String,
     /// The file its token is in: not in `config.toml`, which goes into backups.
     pub token_file: PathBuf,
+}
+
+/// An entry of `[[workers]]`: a photo worker on another computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerSettings {
+    /// `host:port`.
+    pub address: String,
+    /// The SHA-256 of its certificate, in lower-case hexadecimal.
+    pub fingerprint: String,
+    /// The file its token is in: not in `config.toml`, which goes into backups.
+    pub token_file: PathBuf,
+    /// The photos it may be sent at once, each on a connection of its own.
+    pub connections: usize,
 }
 
 fn damaged(why: impl std::fmt::Display) -> Error {
@@ -162,32 +179,39 @@ fn serve_of(table: &toml::Table) -> Result<Option<ServeSettings>> {
     }))
 }
 
+/// Where a program on another computer is, how its certificate is known, and where this server's token
+/// for it is: what `[search_helper]` and an entry of `[[workers]]` have in common.
+fn elsewhere_of(table: &toml::Table, name: &str) -> Result<(String, String, PathBuf)> {
+    let text = |key: &str| match table.get(key) {
+        Some(toml::Value::String(text)) => Ok(text.trim().to_owned()),
+        Some(_) => Err(damaged(format!("{name} {key} is not a string"))),
+        None => Err(damaged(format!("{name} has no {key}"))),
+    };
+    let address = text("address")?;
+    let port = address.rsplit_once(':').filter(|(host, _)| !host.is_empty());
+    if port.is_none_or(|(_, port)| port.parse::<u16>().is_err()) || address.contains(char::is_whitespace) {
+        return Err(damaged(format!("{name} address = {address:?} is not host:port")));
+    }
+    let fingerprint = text("fingerprint")?.to_ascii_lowercase();
+    if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(damaged(format!(
+            "{name} fingerprint is not the SHA-256 of a certificate: the last part of the pairing code"
+        )));
+    }
+    let token_file = PathBuf::from(text("token_file")?);
+    if !token_file.is_absolute() {
+        return Err(damaged(format!("{name} token_file is not an absolute path")));
+    }
+    Ok((address, fingerprint, token_file))
+}
+
 /// The `[search_helper]` table of `table`, when there is one.
 fn search_helper_of(table: &toml::Table) -> Result<Option<SearchHelperSettings>> {
     let Some(value) = table.get(SEARCH_HELPER) else {
         return Ok(None);
     };
     let helper = value.as_table().ok_or_else(|| damaged("[search_helper] is not a table"))?;
-    let text = |key: &str| match helper.get(key) {
-        Some(toml::Value::String(text)) => Ok(text.trim().to_owned()),
-        Some(_) => Err(damaged(format!("[search_helper] {key} is not a string"))),
-        None => Err(damaged(format!("[search_helper] has no {key}"))),
-    };
-    let address = text("address")?;
-    let port = address.rsplit_once(':').filter(|(host, _)| !host.is_empty());
-    if port.is_none_or(|(_, port)| port.parse::<u16>().is_err()) || address.contains(char::is_whitespace) {
-        return Err(damaged(format!("[search_helper] address = {address:?} is not host:port")));
-    }
-    let fingerprint = text("fingerprint")?.to_ascii_lowercase();
-    if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(damaged(
-            "[search_helper] fingerprint is not the SHA-256 of a certificate: the last part of the pairing code",
-        ));
-    }
-    let token_file = PathBuf::from(text("token_file")?);
-    if !token_file.is_absolute() {
-        return Err(damaged("[search_helper] token_file is not an absolute path"));
-    }
+    let (address, fingerprint, token_file) = elsewhere_of(helper, "[search_helper]")?;
     Ok(Some(SearchHelperSettings {
         address,
         fingerprint,
@@ -195,12 +219,47 @@ fn search_helper_of(table: &toml::Table) -> Result<Option<SearchHelperSettings>>
     }))
 }
 
-/// The same, of the file's bytes.
-fn search_helper_in(bytes: &[u8]) -> Result<Option<SearchHelperSettings>> {
+/// The `[[workers]]` entries of `table`, in their order.
+fn workers_of(table: &toml::Table) -> Result<Vec<WorkerSettings>> {
+    let Some(value) = table.get(WORKERS) else {
+        return Ok(Vec::new());
+    };
+    let not_a_list = || damaged("workers is not a list of tables: each worker begins with [[workers]]");
+    let mut workers: Vec<WorkerSettings> = Vec::new();
+    for entry in value.as_array().ok_or_else(not_a_list)? {
+        let entry = entry.as_table().ok_or_else(not_a_list)?;
+        let (address, fingerprint, token_file) = elsewhere_of(entry, "[[workers]]")?;
+        let connections = match entry.get("connections") {
+            None => 1,
+            Some(toml::Value::Integer(n)) if (1..=MAX_CONNECTIONS).contains(n) => *n as usize,
+            Some(_) => {
+                return Err(damaged(format!(
+                    "[[workers]] connections is not a number from 1 to {MAX_CONNECTIONS}"
+                )));
+            }
+        };
+        if workers.iter().any(|w| w.address == address) {
+            return Err(damaged(format!(
+                "two [[workers]] have the address {address:?}: set connections instead"
+            )));
+        }
+        workers.push(WorkerSettings {
+            address,
+            fingerprint,
+            token_file,
+            connections,
+        });
+    }
+    Ok(workers)
+}
+
+/// What `read` finds under `key` in the file's bytes. One that is no TOML at all is an error when it
+/// names the key anywhere; else it has nothing under it.
+fn found_in<T: Default>(bytes: &[u8], key: &str, read: impl FnOnce(&toml::Table) -> Result<T>) -> Result<T> {
     match parse(bytes) {
-        Ok((_, table)) => search_helper_of(&table),
-        Err(why) if bytes.windows(SEARCH_HELPER.len()).any(|w| w == SEARCH_HELPER.as_bytes()) => Err(why),
-        Err(_) => Ok(None),
+        Ok((_, table)) => read(&table),
+        Err(why) if bytes.windows(key.len()).any(|w| w == key.as_bytes()) => Err(why),
+        Err(_) => Ok(T::default()),
     }
 }
 
@@ -227,18 +286,20 @@ pub struct SetAside {
     pub kept: Vec<u8>,
     /// What is set aside: the tables alone, under the head comment.
     pub aside: Vec<u8>,
-    /// Whether `[serve]` is among it, and `[search_helper]`.
+    /// Whether `[serve]` is among it, `[search_helper]`, and `[[workers]]`.
     pub serve: bool,
     pub search_helper: bool,
+    pub workers: bool,
 }
 
 /// A `config.toml` restored from a backup, with the tables that belong to
 /// the original's place set aside: `[serve]`, so that a copy restored
 /// elsewhere does not listen where the original did (OpenSpec
-/// `admin-console`, U4), and `[search_helper]`, so that a copy looked at on
-/// the same computer does not find the token file and search as the
-/// original's household. A file that cannot be read is set aside whole and
-/// the copy starts from the default. `None` when it has neither table.
+/// `admin-console`, U4), and `[search_helper]` and `[[workers]]`, so that a
+/// copy looked at on the same computer does not find the token files, search
+/// as the original's household and send its photos to a worker. A file that
+/// cannot be read is set aside whole and the copy starts from the default.
+/// `None` when it has none of them.
 pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
     let Ok((head, mut table)) = parse(bytes) else {
         return Some(SetAside {
@@ -246,10 +307,11 @@ pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
             aside: bytes.to_vec(),
             serve: true,
             search_helper: false,
+            workers: false,
         });
     };
     let mut aside = toml::Table::new();
-    for key in [SERVE, SEARCH_HELPER] {
+    for key in [SERVE, SEARCH_HELPER, WORKERS] {
         if let Some(value) = table.remove(key) {
             aside.insert(key.to_owned(), value);
         }
@@ -262,6 +324,7 @@ pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
         kept: render(&head, &table).ok()?,
         serve: aside.contains_key(SERVE),
         search_helper: aside.contains_key(SEARCH_HELPER),
+        workers: aside.contains_key(WORKERS),
         aside: render(&head, &aside).ok()?,
     })
 }
@@ -283,8 +346,19 @@ impl Instance {
     /// flag of `serve` stays the way past it.
     pub fn search_helper_settings(&self) -> Result<Option<SearchHelperSettings>> {
         match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
-            Some(bytes) => search_helper_in(&bytes),
+            Some(bytes) => found_in(&bytes, SEARCH_HELPER, search_helper_of),
             None => Ok(None),
+        }
+    }
+
+    /// The `[[workers]]` of `config.toml`, in their order. An entry that
+    /// cannot be read is an error, so that photos do not wait unnoticed for a
+    /// worker nobody set up; a file that is no TOML at all is one as for
+    /// [`Instance::search_helper_settings`].
+    pub fn worker_settings(&self) -> Result<Vec<WorkerSettings>> {
+        match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
+            Some(bytes) => found_in(&bytes, WORKERS, workers_of),
+            None => Ok(Vec::new()),
         }
     }
 
@@ -457,7 +531,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_search_helper_reads_back_and_one_that_cannot_be_read_says_what_is_wrong() {
-        let read = |text: &str| search_helper_in(text.as_bytes());
+        let read = |text: &str| found_in(text.as_bytes(), SEARCH_HELPER, search_helper_of);
         assert_eq!(read(DEFAULT_CONFIG).unwrap(), None);
         let good = helper_table(&"AB".repeat(32));
         assert_eq!(
@@ -489,6 +563,65 @@ mod tests {
                 other => panic!("{text:?}: {other:?}"),
             }
         }
+    }
+
+    fn worker_entry(address: &str) -> String {
+        format!(
+            "[[workers]]\naddress = \"{address}\"\nfingerprint = \"{}\"\ntoken_file = \"/run/secrets/worker\"\n",
+            "ab".repeat(32)
+        )
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn workers_read_back_in_their_order_and_one_that_cannot_be_read_says_what_is_wrong() {
+        let read = |text: &str| found_in(text.as_bytes(), WORKERS, workers_of);
+        assert_eq!(read(DEFAULT_CONFIG).unwrap(), []);
+        let worker = |address: &str, connections| WorkerSettings {
+            address: address.into(),
+            fingerprint: "ab".repeat(32),
+            token_file: "/run/secrets/worker".into(),
+            connections,
+        };
+        let one = worker_entry("one:8472");
+        let two = format!("{one}connections = 3\n\n{}", worker_entry("two:8472"));
+        assert_eq!(read(&two).unwrap(), [worker("one:8472", 3), worker("two:8472", 1)]);
+        // A flag of `serve` is the way past a file that cannot be read, when it names no worker.
+        assert_eq!(read("[serve\n").unwrap(), []);
+        for (text, said) in [
+            ("workers = 1\n".to_owned(), "workers is not a list of tables"),
+            ("workers = [1]\n".to_owned(), "workers is not a list of tables"),
+            (one.replace("[[workers]]", "[workers]"), "workers is not a list of tables"),
+            ("[[workers]]\n".to_owned(), "[[workers]] has no address"),
+            (one.replace("address = \"", "address = "), "cannot be read"),
+            (one.replace("one:8472", "one"), "is not host:port"),
+            (
+                one.replace(&"ab".repeat(32), "ab"),
+                "[[workers]] fingerprint is not the SHA-256",
+            ),
+            (one.replace("/run/", "run/"), "token_file is not an absolute path"),
+            (format!("{one}connections = 0\n"), "connections is not a number from 1 to 64"),
+            (format!("{one}connections = 65\n"), "connections is not a number from 1 to 64"),
+            (
+                format!("{one}connections = \"2\"\n"),
+                "connections is not a number from 1 to 64",
+            ),
+            (format!("{one}\n{one}"), "two [[workers]] have the address \"one:8472\""),
+        ] {
+            match read(&text) {
+                Err(Error::Damaged(message)) => assert!(message.contains(said), "{text:?}: {message}"),
+                other => panic!("{text:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_restored_file_has_its_workers_set_aside_too() {
+        let workers = format!("{}\n{}", worker_entry("one:8472"), worker_entry("two:8472"));
+        let set = set_aside(format!("# mine\n\ntop = 1\n\n{workers}").as_bytes()).unwrap();
+        assert_eq!((set.serve, set.search_helper, set.workers), (false, false, true));
+        assert_eq!(set.kept, b"# mine\n\ntop = 1\n");
+        assert_eq!(String::from_utf8(set.aside).unwrap(), format!("# mine\n\n{workers}"));
     }
 
     #[test]

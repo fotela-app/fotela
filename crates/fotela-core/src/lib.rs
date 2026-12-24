@@ -45,7 +45,7 @@ pub mod watch;
 pub mod writer;
 
 pub use changes::{AlbumEntry, ChangeEntry, Changes, ChangesPage, feed_view};
-pub use config::{PORT_ZERO, SearchHelperSettings, ServeSettings, SetAside, set_aside};
+pub use config::{PORT_ZERO, SearchHelperSettings, ServeSettings, SetAside, WorkerSettings, set_aside};
 pub use detail::{AlbumFile, AssetDetail};
 pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};
 pub use fotela_index::{CollectRow, GuestAsset};

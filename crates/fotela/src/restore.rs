@@ -593,6 +593,7 @@ fn copied(report: &RestoreReport, asked: &Asked) -> Value {
         "watched": report.watched.len(),
         "listening_set_aside": report.listening_set_aside,
         "search_helper_set_aside": report.search_helper_set_aside,
+        "workers_set_aside": report.workers_set_aside,
         "external_not_restored": report.external_not_restored,
     })
 }
