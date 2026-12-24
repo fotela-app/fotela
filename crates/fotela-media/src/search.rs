@@ -35,7 +35,7 @@ pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(1800);
 /// without a connection or 60 s without a byte, so this is only for a helper that hangs.
 pub const DOWNLOAD_WAIT: Duration = Duration::from_secs(150);
 /// The pixels fotela sends: the 1440-pixel preview's size.
-pub const PHOTO_EDGE: u32 = 1440;
+pub const PHOTO_EDGE: u32 = crate::PREVIEW_EDGE;
 /// The longest side the helper takes.
 pub const MAX_SIDE: u32 = 4096;
 /// An answer is a vector of at most a few thousand numbers.

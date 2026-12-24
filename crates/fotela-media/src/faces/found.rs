@@ -3,19 +3,12 @@
 //! its primary file (decision 2: faces are derived, decisions are truth).
 //! A photo with no face has an entry too, so that it is not looked at again.
 
-use fotela_media::faces::DetectedFace;
+use super::DetectedFace;
 use fotela_protocol::journal::FaceBox;
 
 /// The first bytes of an entry, and the version of its layout: another
 /// layout is another tag, and an entry with any other is read as missing.
 const TAG: &[u8; 4] = b"ffc1";
-
-/// The derived kind of a model version (`sface-d7911c85` gives
-/// `faces-sface-d7911c85`): vectors of two versions are never compared, so
-/// each has its own entries.
-pub fn kind(version: &str) -> String {
-    format!("faces-{version}")
-}
 
 /// One face, in the units of the photo as shown upright.
 #[derive(Debug, Clone, PartialEq)]
@@ -214,11 +207,5 @@ mod tests {
         assert_eq!(<[u16; 4]>::from(f.face_box), [0, 8000, 1000, 2000]);
         assert_eq!(f.short_side_px, 40, "the size the vector saw");
         assert!(found_in(&face([210.0, 10.0, 20.0, 20.0]), 200, 100).is_none());
-    }
-
-    #[test]
-    fn each_model_version_has_its_own_kind() {
-        assert_eq!(kind("sface-d7911c85"), "faces-sface-d7911c85");
-        assert!(kind("edgeface-233ad9e1").len() <= 32);
     }
 }

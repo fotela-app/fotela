@@ -22,6 +22,12 @@
 //! offered at all; EdgeFace is offered only when its file is there and it
 //! passes too.
 
+pub(crate) mod find;
+mod found;
+
+pub use find::{DESCRIBE_SIDE, NotLooked, look};
+pub use found::{Found, PhotoFaces, found_in};
+
 use crate::helper::{HelperCommand, HelperSession};
 use image::{ImageFormat, RgbImage};
 use serde::Deserialize;
@@ -260,6 +266,26 @@ impl FaceHelper {
             models,
             session: Mutex::new(session),
         })
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+impl FaceHelper {
+    /// A stand-in program, for tests: `program prefix… serve --models …`.
+    pub fn stand_in(program: &Path, prefix: &[&str]) -> FaceHelper {
+        FaceHelper {
+            program: program.to_path_buf(),
+            prefix: prefix.iter().map(OsString::from).collect(),
+            ..FaceHelper::in_folder(Path::new("/nonexistent"))
+        }
+    }
+
+    /// For tests: an engine that was not checked, for SFace as `version`.
+    pub fn unchecked(&self, version: &str) -> FaceEngine {
+        FaceEngine {
+            models: vec![(FaceModel::SFace, version.to_owned())],
+            session: Mutex::new(FaceSession::new(self.clone())),
+        }
     }
 }
 

@@ -20,6 +20,7 @@ mod heif;
 pub mod helper;
 mod icc;
 mod isobmff;
+pub mod photo;
 pub mod raw;
 pub mod remote;
 pub mod search;
@@ -34,7 +35,8 @@ pub use heif::{HeifDecoder, heif_decoder};
 pub use raw::{RawHelper, raw_helper};
 pub use sniff::{Class, Kind, Sniff, sniff};
 pub use thumb::{
-    Stored, THUMB_VERSION, ThumbError, Thumbnail, can_copy, can_thumbnail, developed_at_size, shown_aspect, thumbnail, upright,
+    PREVIEW_EDGE, Stored, THUMB_VERSION, TILE_EDGE, ThumbError, Thumbnail, can_copy, can_thumbnail, developed_at_size,
+    shown_aspect, thumbnail, upright,
 };
 pub use video::{VideoDecoder, video_decoder};
 
