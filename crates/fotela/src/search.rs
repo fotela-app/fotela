@@ -354,6 +354,8 @@ enum Off {
     NotPaired,
     /// `config.toml` names a shared helper whose token cannot be read.
     NoToken,
+    /// The helper `config.toml` names is another one, or does not take the token.
+    NoHousehold,
 }
 
 impl Off {
@@ -372,6 +374,9 @@ impl Off {
                 "The search helper at the paired address is not the paired one, or no longer takes its pairing: pair it again."
             }
             Off::NoToken => "The shared search helper's token cannot be read; the server's log says why. It is tried again.",
+            Off::NoHousehold => {
+                "The shared search helper does not take this server's token, or is not the one config.toml names. It is tried again."
+            }
         }
     }
 
@@ -388,8 +393,8 @@ impl Off {
     /// 1 min, then every 10 min; anything else after [`RECHECK`].
     fn again_after(self, tries: u32) -> Duration {
         match (self, tries) {
-            (Off::Unreachable | Off::NoToken, 0 | 1) => Duration::from_secs(10),
-            (Off::Unreachable | Off::NoToken, 2) => Duration::from_secs(60),
+            (Off::Unreachable | Off::NoToken | Off::NoHousehold, 0 | 1) => Duration::from_secs(10),
+            (Off::Unreachable | Off::NoToken | Off::NoHousehold, 2) => Duration::from_secs(60),
             _ => RECHECK,
         }
     }
@@ -488,10 +493,12 @@ impl SearchDesk {
             Some(_) => None,
             None => helper_for(&folder, &settings),
         };
-        SearchDesk {
-            operator,
-            ..SearchDesk::with(folder, helper, SearchHelper::works_as)
-        }
+        SearchDesk::with(folder, helper, SearchHelper::works_as).naming(operator)
+    }
+
+    /// The desk with the helper `config.toml` names.
+    pub(crate) fn naming(self, operator: Option<SearchHelperSettings>) -> SearchDesk {
+        SearchDesk { operator, ..self }
     }
 
     /// `helper` instead of the one the settings name.
@@ -1013,7 +1020,11 @@ impl Worker {
                 })
                 .sum()
         };
-        let (engine, record) = check(desk, &vectors);
+        let (mut engine, record) = check(desk, &vectors);
+        if let (Engine::Off(Off::NotPaired), Some(_)) = (&engine, &desk.operator) {
+            // Not a pairing of the page's, to be made again there.
+            engine = Engine::Off(Off::NoHousehold);
+        }
         if let Record::Begin(serving) = &record {
             let serving = serving.clone();
             eprintln!(
@@ -1834,6 +1845,13 @@ pub(crate) async fn search(
             eprintln!("search: a query failed: {message}");
             return Err(off(match trouble {
                 Some(Trouble::Unreachable) => Off::Unreachable.reason(),
+                Some(Trouble::NotPaired) if app.search.operator.is_some() => {
+                    // Its token may be another now: read again by the check. No photo is sent to a
+                    // shared helper, so nothing else would notice.
+                    app.search.recheck.store(true, Ordering::SeqCst);
+                    app.search.changed();
+                    Off::NoHousehold.reason()
+                }
                 Some(Trouble::NotPaired) => Off::NotPaired.reason(),
                 Some(Trouble::Cut) | None => "The search helper failed; try again.",
             }));
@@ -3217,6 +3235,8 @@ while (my $line = <STDIN>) {
         /// It is shared by several households (decision 12 of `derived-workers`): it says so,
         /// refuses everything but texts, and takes a second and a half for one that says "slow".
         shared: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// The token it takes now.
+        now: std::sync::Arc<std::sync::Mutex<String>>,
     }
 
     impl Remote {
@@ -3251,9 +3271,11 @@ while (my $line = <STDIN>) {
                 asked: Arc::default(),
                 stuck: Arc::default(),
                 shared: Arc::default(),
+                now: Arc::new(std::sync::Mutex::new(token)),
             };
             let (down, generation, asked) = (remote.down.clone(), remote.generation.clone(), remote.asked.clone());
             let (upgraded, stuck, shared) = (remote.upgraded.clone(), remote.stuck.clone(), remote.shared.clone());
+            let token = remote.now.clone();
             std::thread::spawn(move || {
                 for tcp in listener.incoming() {
                     let Ok(tcp) = tcp else { return };
@@ -3273,7 +3295,7 @@ while (my $line = <STDIN>) {
         fn serve(
             tcp: std::net::TcpStream,
             config: std::sync::Arc<rustls::ServerConfig>,
-            token: &str,
+            token: &std::sync::Mutex<String>,
             (down, generation, stuck): (
                 &std::sync::atomic::AtomicBool,
                 &std::sync::atomic::AtomicU64,
@@ -3301,7 +3323,8 @@ while (my $line = <STDIN>) {
                 return;
             }
             let first: Value = serde_json::from_str(&line).unwrap_or_default();
-            if first["token"] != token {
+            let known = |first: &Value| first["token"] == token.lock().unwrap().as_str();
+            if !known(&first) {
                 let _ = say(&mut stream, r#"{"error":"refused"}"#.into());
                 return;
             }
@@ -3343,6 +3366,10 @@ while (my $line = <STDIN>) {
                             &mut stream,
                             r#"{"error":"refused: a shared search helper takes search texts only"}"#.into(),
                         );
+                        return;
+                    }
+                    "text" if shared && !known(&first) => {
+                        let _ = say(&mut stream, r#"{"error":"refused: not a household of this helper"}"#.into());
                         return;
                     }
                     "text" if shared => {
@@ -3433,6 +3460,20 @@ while (my $line = <STDIN>) {
         fn upgrade(&self) {
             self.upgraded.store(true, std::sync::atomic::Ordering::SeqCst);
             self.restart();
+        }
+
+        /// As `config.toml` names it.
+        fn named(&self, token_file: &Path) -> SearchHelperSettings {
+            SearchHelperSettings {
+                address: self.address.clone(),
+                fingerprint: Pairing::new(&self.address, &self.code).unwrap().parts().2,
+                token_file: token_file.to_path_buf(),
+            }
+        }
+
+        /// Another token from now on: the one before is refused, on a connection open too.
+        fn retoken(&self, token: &str) {
+            *self.now.lock().unwrap() = token.to_owned();
         }
 
         fn set_down(&self, down: bool) {
@@ -3601,6 +3642,56 @@ while (my $line = <STDIN>) {
     }
 
     #[test]
+    fn a_token_replaced_in_its_file_is_taken_at_the_next_search_without_a_restart() {
+        let remote = shared_remote();
+        let (helper, program) = stand_in();
+        let token_file = helper.path().join("token");
+        std::fs::write(&token_file, &remote.token).unwrap();
+        let lib = Library::searching_with(vec![(1, Role::Administrator, vec![])], &program, remote.named(&token_file));
+        let admin = lib.session(1);
+        let w = World { lib, helper, admin };
+        w.state(|s| s["ready"] == true && s.get("checking").is_none());
+        let search = |text: &str| w.get(&format!("/api/v1/libraries/family/search?q={text}"));
+        assert_eq!(search("one").0, 200);
+
+        // Refused on the connection open, and on one made again.
+        remote.retoken(&"cd".repeat(16));
+        let (status, answer) = search("two");
+        assert_eq!(status, 503, "{answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .contains("does not take this server's token"),
+            "{answer}"
+        );
+        let state = w.state(|s| s["ready"] == false && s.get("checking").is_none());
+        assert!(
+            state["reason"]
+                .as_str()
+                .unwrap()
+                .contains("does not take this server's token"),
+            "{state}"
+        );
+
+        // Back by itself once its file has the new one (tried again after 10 s).
+        std::fs::write(w.helper.path().join("token"), "cd".repeat(16)).unwrap();
+        w.state(|s| s["ready"] == true && s.get("checking").is_none());
+        assert_eq!(search("three").0, 200);
+
+        // Replaced in the file first: the search refused has it read.
+        std::fs::write(w.helper.path().join("token"), "ef".repeat(16)).unwrap();
+        remote.retoken(&"ef".repeat(16));
+        assert_eq!(search("four").0, 503);
+        w.state(|s| s["ready"] == true && s.get("checking").is_none());
+        assert_eq!(search("four").0, 200);
+        assert!(
+            w.settings_file().is_none_or(|s| s.get("helper").is_none()),
+            "the token is in its file only"
+        );
+    }
+
+    #[test]
     fn a_search_that_waits_its_turn_at_a_shared_helper_is_not_cut_and_asked_again() {
         let w = World::new().with_password();
         w.serving("eg2-1");
@@ -3664,14 +3755,7 @@ while (my $line = <STDIN>) {
         let settings = serde_json::json!({ "helper": { "address": paired.address, "token": token, "fingerprint": fingerprint } });
         folder.replace_settings(settings.to_string().as_bytes()).unwrap();
         let token_file = dir.path().join("token");
-        let desk = SearchDesk {
-            operator: Some(SearchHelperSettings {
-                address: remote.address.clone(),
-                fingerprint: Pairing::new(&remote.address, &remote.code).unwrap().parts().2,
-                token_file: token_file.clone(),
-            }),
-            ..SearchDesk::with(folder, None, SearchHelper::unchecked_as)
-        };
+        let desk = SearchDesk::with(folder, None, SearchHelper::unchecked_as).naming(Some(remote.named(&token_file)));
         let off = |desk: &SearchDesk| match check(desk, &|_, _| 0).0 {
             Engine::Off(off) => Some(off),
             _ => None,

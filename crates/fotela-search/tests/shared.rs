@@ -200,6 +200,12 @@ fn many_households_each_get_the_vectors_of_their_own_texts_from_one_model() {
             });
         }
     });
+
+    // One removed while its connection is open: fotela is told that it is not paired any more.
+    let engines = [&helpers[0], &helpers[1]].map(|h| h.works("eg2").unwrap());
+    assert!(front.command(&["household", "remove", "h0"]).0);
+    assert_eq!(engines[0].text("a dog").unwrap_err().trouble, Some(Trouble::NotPaired));
+    assert!(engines[1].text("a dog").is_ok());
 }
 
 /// The model process of `front`: the program's one child.

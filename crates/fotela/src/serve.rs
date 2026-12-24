@@ -2358,10 +2358,24 @@ pub(crate) mod tests {
         /// packs are taken without their check. A script, so not on Windows.
         #[cfg(unix)]
         pub(crate) fn searching(accounts: Vec<Person>, program: &std::path::Path) -> Self {
-            Library::built(accounts, false, None, Some(program.to_path_buf()))
+            Library::built(accounts, false, None, Some((program.to_path_buf(), None)))
         }
 
-        fn built(accounts: Vec<Person>, no_login: bool, backup_tool: Option<PathBuf>, search: Option<PathBuf>) -> Self {
+        /// The same, with a shared search helper named in `config.toml`.
+        pub(crate) fn searching_with(
+            accounts: Vec<Person>,
+            program: &std::path::Path,
+            shared: fotela_core::SearchHelperSettings,
+        ) -> Self {
+            Library::built(accounts, false, None, Some((program.to_path_buf(), Some(shared))))
+        }
+
+        fn built(
+            accounts: Vec<Person>,
+            no_login: bool,
+            backup_tool: Option<PathBuf>,
+            search: Option<(PathBuf, Option<fotela_core::SearchHelperSettings>)>,
+        ) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let data = dir.path().join("data");
             Instance::init(&data, &quick_env()).unwrap();
@@ -2470,7 +2484,7 @@ pub(crate) mod tests {
                 faces: crate::faces::FaceDesk::new(),
                 search: match &search {
                     None => crate::search::SearchDesk::new(search_folder, None),
-                    Some(program) => {
+                    Some((program, shared)) => {
                         let models = search_folder.for_helper().to_path_buf();
                         let helper = fotela_core::search::SearchHelper::stand_in(program, &[], &models);
                         crate::search::SearchDesk::with(
@@ -2478,6 +2492,7 @@ pub(crate) mod tests {
                             Some(helper),
                             fotela_core::search::SearchHelper::unchecked_as,
                         )
+                        .naming(shared.clone())
                     }
                 },
                 folder_dialog: Default::default(),

@@ -43,6 +43,9 @@ const MAX_ANSWER: u64 = 1 << 20;
 /// The least cosine between a known vector and the one the helper gives.
 pub const KNOWN_COSINE: f32 = 0.999;
 
+/// What a shared helper says to one whose token it does not know, or no longer.
+const NOT_A_HOUSEHOLD: &str = "refused: not a household of this helper";
+
 /// A photo and a text that describes it, for the check.
 pub struct KnownPair {
     pub file: &'static str,
@@ -729,7 +732,18 @@ impl SearchSession {
         // else or an earlier search's, and the ones after it cannot be trusted either.
         self.asked += 1;
         let n = self.asked;
-        let answer = parse::<VectorAnswer>(&self.ask(line(serde_json::json!({ "text": text, "n": n })))?);
+        let answer = match self.ask(line(serde_json::json!({ "text": text, "n": n }))) {
+            Ok(answer) => parse::<VectorAnswer>(&answer),
+            Err(why) => {
+                if why.contains(NOT_A_HOUSEHOLD) {
+                    // Its token was taken back while the connection was open: connecting again says
+                    // so as any refused pairing does ([`Trouble::NotPaired`]).
+                    self.process.end();
+                    self.ready()?;
+                }
+                return Err(why);
+            }
+        };
         match answer {
             Ok(answer) if answer.n == Some(n) => Ok(answer),
             _ => {

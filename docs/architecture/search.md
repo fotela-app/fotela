@@ -153,7 +153,9 @@ vectors of photos, the ranking and the photos stay in each household's own fotel
   The token (the code's middle part) is alone in its file, outside the data directory, because
   `config.toml` goes into the backup. The entry goes before a helper paired on the page, whose
   route then answers 409. An entry that cannot be read stops `serve` at its start; a token file
-  that cannot, turns search off with a reason and is tried again as an unreachable helper is. There
+  that cannot, turns search off with a reason and is tried again as an unreachable helper is. So
+  does a token the helper refuses: the search refused has the file read again, so a token replaced
+  in it is taken without a restart. There
   is never a fallback to a model here: each household would load one. A restore sets the entry
   aside ([backup](backup.md)), so that a copy does not search as the original's household.
 - **`hello` says it is shared** (`shared`, `max_characters`), and then: the check compares the two
