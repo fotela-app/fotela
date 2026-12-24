@@ -12,6 +12,9 @@ import { ErrorText } from "./ErrorText";
 import { useAdministrator } from "./SettingsFrame";
 import { useWide } from "./useWide";
 
+/** The longest search a server takes that does not say (`max_characters`). */
+const MAX_CHARACTERS = 1000;
+
 /** How long the words rest before they are searched for; Enter searches at once. */
 const PAUSE_MS = 500;
 
@@ -220,6 +223,8 @@ export function SearchBox({ slug, onShown }: { slug: string; onShown?: (shown: b
   const [words, setWords] = useState("");
   const [filters, setFilters] = useState<SearchFilters>({});
   const [open, setOpen] = useState(false);
+  // Asked with the first key, as the results ask it too: a page where nobody searches asks nothing.
+  const most = useSearchState(slug, { enabled: open }).data?.max_characters ?? MAX_CHARACTERS;
   // On a phone the field is shown only once asked for.
   const [shown, setShown] = useState(false);
 
@@ -308,7 +313,8 @@ export function SearchBox({ slug, onShown }: { slug: string; onShown?: (shown: b
               aria-controls={panelId}
               placeholder={t("search.field")}
               value={typed}
-              maxLength={1000}
+              // Counted by the browser in UTF-16 units, so never more characters than the server takes; an emoji counts as two.
+              maxLength={most}
               onChange={(event) => {
                 setTyped(event.target.value);
                 // The panel is opened by what is typed, not by the cursor coming in: Tab goes on past the field.

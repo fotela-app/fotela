@@ -1,7 +1,7 @@
 ---
 title: Installing fotela
 status: current
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-23
 applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml, scripts/build-mac-app.sh]
 ---
 
@@ -154,6 +154,16 @@ An administrator who forgot their password stops the container and sets a new on
   files in a mounted folder, naming each file of the pack:
   `docker compose run --rm -v "$PWD/pack:/pack" fotela-search install --models /models /pack/<file>...`. Only a fotela with that code is answered;
   publish the port only where fotela can reach it.
+- **One search helper for several households.** Where one server runs a fotela for each of several
+  households, one helper can answer the searches of all, with the model in memory once. Install the
+  model as above, then start the service with `--shared` after its `command`. For each household
+  run `docker compose exec fotela-search fotela-search household add <label> --models /models`; it
+  prints `fs1.<token>.<fingerprint>` once. Put the token alone in a file that household's container
+  can read, and in its `config.toml` the `[search_helper]` table
+  ([search](../architecture/search.md)), then start it again. `household remove <label>` ends its
+  access at once. A search is then at most 100 characters, and the shared helper takes no photos:
+  new ones are not found by search until the workers that give them their vectors exist, which this
+  version does not have. For one household, or to have new photos searched, use a helper of its own.
 
 A tag `v<version>` pushes `:<version>`, and `:latest` unless the version is a prerelease. This
 happens when the tag is pushed, before a person publishes the draft release. The package is public

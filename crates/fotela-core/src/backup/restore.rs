@@ -74,6 +74,9 @@ pub struct RestoreReport {
     /// `config.toml`) was set aside in `config.toml.restored`; the copy
     /// listens on the default.
     pub listening_set_aside: bool,
+    /// Whether its search helper (the `[search_helper]` table) was: the copy
+    /// uses the one beside it.
+    pub search_helper_set_aside: bool,
     /// Slugs of the external libraries whose files were restored.
     pub external: Vec<String>,
     /// Slugs of external libraries whose files are in the backup and were not asked for.
@@ -352,15 +355,15 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         fs::rename(&watch_doc, &watch_aside).map_err(io_err(&watch_doc))?;
     }
     let config_doc = restoring.join(CONFIG);
-    let mut listening_set_aside = false;
+    let (mut listening_set_aside, mut search_helper_set_aside) = (false, false);
     if config_doc.is_file() {
         let bytes = fs::read(&config_doc).map_err(io_err(&config_doc))?;
-        if let Some((kept, aside)) = crate::config::set_serve_aside(&bytes) {
+        if let Some(set) = crate::config::set_aside(&bytes) {
             // Aside first: until `config.toml` is rewritten the setting is in both.
             let config_aside = restoring.join(CONFIG_ASIDE);
-            fs::write(&config_aside, aside).map_err(io_err(&config_aside))?;
-            fs::write(&config_doc, kept).map_err(io_err(&config_doc))?;
-            listening_set_aside = true;
+            fs::write(&config_aside, set.aside).map_err(io_err(&config_aside))?;
+            fs::write(&config_doc, set.kept).map_err(io_err(&config_doc))?;
+            (listening_set_aside, search_helper_set_aside) = (set.serve, set.search_helper);
         }
     }
     failpoint::hit("backup.restored_cut");
@@ -409,6 +412,7 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
             .map(|b| b.backup_id.clone()),
         watched,
         listening_set_aside,
+        search_helper_set_aside,
         external,
         external_not_restored,
         not_checked,

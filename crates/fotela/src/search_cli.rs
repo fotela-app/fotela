@@ -121,7 +121,8 @@ struct Answer {
 }
 
 fn helper(inst: &Instance) -> Result<SearchHelper, Failure> {
-    crate::search::helper_of(&inst.search_folder())
+    crate::search::helper_of(inst)
+        .map_err(Failure::Usage)?
         .ok_or_else(|| Failure::Usage("there is no folder to look for fotela-search in".into()))
 }
 
@@ -218,6 +219,11 @@ pub fn run(command: SearchCommand, json: bool, data: Option<PathBuf>) -> Result<
         }
         SearchCommand::Index { library, threads } => {
             let engine = engine(&inst)?;
+            if engine.texts_only() {
+                return Err(Failure::Usage(
+                    "the search helper is shared and takes no photos: photos are given their vectors by a worker".into(),
+                ));
+            }
             let threads =
                 threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(1).max(1));
             engine

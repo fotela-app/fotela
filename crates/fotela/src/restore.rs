@@ -592,6 +592,7 @@ fn copied(report: &RestoreReport, asked: &Asked) -> Value {
         "errors": report.verify.errors.len(),
         "watched": report.watched.len(),
         "listening_set_aside": report.listening_set_aside,
+        "search_helper_set_aside": report.search_helper_set_aside,
         "external_not_restored": report.external_not_restored,
     })
 }

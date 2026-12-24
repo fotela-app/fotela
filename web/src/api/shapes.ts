@@ -567,6 +567,7 @@ const copyFindings = object({
   "errors?": num,
   "watched?": num,
   "listening_set_aside?": bool,
+  "search_helper_set_aside?": bool,
   "external_not_restored?": list(str),
 });
 
@@ -655,13 +656,17 @@ const searchProgress = object({ done: num, total: num, passed_over: num, "runnin
 /** A switch to another model, or its upgrade (`why` "upgrade"): its progress, or why it waits. */
 const searchSwitch = object({ model: str, "identity?": str, why: str, "held?": str, "progress?": searchProgress });
 
-/** `GET /api/v1/libraries/{slug}/search/state`: whether search can be used, and how far the library's photos are. */
+/**
+ * `GET /api/v1/libraries/{slug}/search/state`: whether search can be used, and how far the library's photos are.
+ * `max_characters` is the longest search text taken; an older server leaves it out and takes 1,000.
+ */
 export const searchState = object({
   ready: bool,
   "reason?": str,
   "checking?": bool,
   model: str,
   speed: str,
+  "max_characters?": num,
   progress: searchProgress,
   "switch?": searchSwitch,
 });
@@ -691,6 +696,7 @@ export const searchModel = object({
   "checking?": bool,
   model: str,
   speed: str,
+  "max_characters?": num,
   "identity?": str,
   "serving?": str,
   "switch?": searchSwitch,
@@ -698,6 +704,7 @@ export const searchModel = object({
   "download_failed?": object({ model: str, reason: str }),
   packs: list(searchPack),
   speeds: list(str),
-  helper: object({ where: str, "address?": str, "version?": str, "outdated?": bool, "memory?": num }),
+  // `shared`: by several households, for search texts only; `operator`: named in config.toml, not chosen on the page.
+  helper: object({ where: str, "address?": str, "version?": str, "outdated?": bool, "memory?": num, "shared?": bool, "operator?": bool }),
 });
 export type SearchModel = Infer<typeof searchModel>;

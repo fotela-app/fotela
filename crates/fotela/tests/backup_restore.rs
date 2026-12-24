@@ -493,6 +493,7 @@ fn a_restored_copy_listens_on_the_default_and_has_the_original_s_setting_set_asi
     let run = s.restore(&target, &["--json"]);
     assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
     assert_eq!(run.json()["listening_set_aside"], true);
+    assert_eq!(run.json()["search_helper_set_aside"], false);
     assert_eq!(
         fs::read_to_string(target.join("config.toml")).unwrap(),
         "# Mine.\n\nlater = \"a key of a later version\"\n",
@@ -526,6 +527,30 @@ fn a_restored_copy_listens_on_the_default_and_has_the_original_s_setting_set_asi
         fs::read(target.join("config.toml")).unwrap(),
         fs::read(plain.cli.data().join("config.toml")).unwrap()
     );
+}
+
+#[test]
+fn a_restored_copy_does_not_search_as_the_household_of_the_original() {
+    let Some(s) = Set::new(None) else { return };
+    let helper = format!(
+        "[search_helper]\naddress = \"search:8471\"\nfingerprint = \"{}\"\ntoken_file = \"/run/secrets/search\"\n",
+        "ab".repeat(32)
+    );
+    fs::write(s.cli.data().join("config.toml"), format!("# Mine.\n\n{helper}")).unwrap();
+    s.push();
+    let target = s.copy("copy");
+    let report = s.restore(&target, &["--json"]).ok().json();
+    assert_eq!(
+        (&report["listening_set_aside"], &report["search_helper_set_aside"]),
+        (&false.into(), &true.into())
+    );
+    assert_eq!(fs::read_to_string(target.join("config.toml")).unwrap(), "# Mine.\n");
+    assert_eq!(
+        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
+        format!("# Mine.\n\n{helper}")
+    );
+    let human = s.restore(&s.copy("copy2"), &[]).ok();
+    assert!(human.stdout.contains("the search helper"), "{}", human.stdout);
 }
 
 #[test]

@@ -1999,6 +1999,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         ))
     };
     let search_folder = instance.search_folder();
+    let search_helper = instance.search_helper_settings().map_err(std::io::Error::other)?;
     let writer = Writer::start(instance);
     if lease.is_some() {
         // A signal stops the writer, which releases the lease after its last write.
@@ -2076,7 +2077,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             trash_retention_s: trash_timing.2,
             requests: crate::quiet::Requests::new(),
             faces: crate::faces::FaceDesk::new(),
-            search: crate::search::SearchDesk::new(search_folder),
+            search: crate::search::SearchDesk::new(search_folder, search_helper),
             folder_dialog: Default::default(),
             resources,
             links: RwLock::new(Arc::new(links)),
@@ -2468,7 +2469,7 @@ pub(crate) mod tests {
                 requests: crate::quiet::Requests::new(),
                 faces: crate::faces::FaceDesk::new(),
                 search: match &search {
-                    None => crate::search::SearchDesk::new(search_folder),
+                    None => crate::search::SearchDesk::new(search_folder, None),
                     Some(program) => {
                         let models = search_folder.for_helper().to_path_buf();
                         let helper = fotela_core::search::SearchHelper::stand_in(program, &[], &models);

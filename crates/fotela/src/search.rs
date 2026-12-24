@@ -36,7 +36,7 @@ use fotela_core::search::{
     Cancel, Cursor, Embedded, Filters, HelperFailure, LibraryVectors, PackInfo, Page, Pairing, SearchEngine, SearchHelper,
     Trouble, VectorSpace, this_helper,
 };
-use fotela_core::{Error, IndexReader};
+use fotela_core::{Error, IndexReader, Instance, SearchHelperSettings};
 use fotela_protocol::LibraryId;
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
@@ -102,7 +102,8 @@ struct Downloading {
 /// Query vectors kept, by pack identity and text: the pages of one search rank against the same
 /// vector, bit for bit, and a search asked again costs nothing.
 const QUERIES: usize = 64;
-/// The longest query, in characters; the helper reads at most 256 tokens of it.
+/// The longest query, in characters; the helper reads at most 256 tokens of it, and a shared one
+/// takes fewer characters ([`SearchDesk::max_query`]).
 const MAX_QUERY: usize = 1000;
 /// A page of a search: the default and the most.
 const PAGE: (usize, usize) = (50, 200);
@@ -351,6 +352,8 @@ enum Off {
     Unreachable,
     /// The helper at the paired address is not the paired one, or refused the pairing.
     NotPaired,
+    /// `config.toml` names a shared helper whose token cannot be read.
+    NoToken,
 }
 
 impl Off {
@@ -368,6 +371,7 @@ impl Off {
             Off::NotPaired => {
                 "The search helper at the paired address is not the paired one, or no longer takes its pairing: pair it again."
             }
+            Off::NoToken => "The shared search helper's token cannot be read; the server's log says why. It is tried again.",
         }
     }
 
@@ -384,8 +388,8 @@ impl Off {
     /// 1 min, then every 10 min; anything else after [`RECHECK`].
     fn again_after(self, tries: u32) -> Duration {
         match (self, tries) {
-            (Off::Unreachable, 0 | 1) => Duration::from_secs(10),
-            (Off::Unreachable, 2) => Duration::from_secs(60),
+            (Off::Unreachable | Off::NoToken, 0 | 1) => Duration::from_secs(10),
+            (Off::Unreachable | Off::NoToken, 2) => Duration::from_secs(60),
             _ => RECHECK,
         }
     }
@@ -425,6 +429,17 @@ enum Turn<'a> {
     Wait,
 }
 
+/// What a helper says of itself.
+#[derive(Clone)]
+struct About {
+    version: String,
+    /// Its computer's memory.
+    memory: Option<u64>,
+    /// It is shared by several households: search texts only, and its models are not ours to change.
+    shared: bool,
+    max_characters: Option<usize>,
+}
+
 /// Search for every library, between the worker and the routes.
 pub(crate) struct SearchDesk {
     folder: SearchFolder,
@@ -435,8 +450,11 @@ pub(crate) struct SearchDesk {
     settings: RwLock<Settings>,
     /// The packs the helper knows, as it last said.
     packs: RwLock<Vec<PackInfo>>,
-    /// The helper's version and its computer's memory, as it last said.
-    about: RwLock<Option<(String, Option<u64>)>>,
+    /// What the helper last said of itself.
+    about: RwLock<Option<About>>,
+    /// The helper `config.toml` names, set by whoever runs the server: it goes before one paired on
+    /// the page, and the page cannot change it.
+    operator: Option<SearchHelperSettings>,
     /// Held while an engine's helper runs below 8 GB during a switch ([`Turn`]).
     alone: Mutex<()>,
     /// How long a helper asked nothing is kept, in milliseconds: [`REST`], shorter in tests.
@@ -462,10 +480,18 @@ pub(crate) struct SearchDesk {
 impl SearchDesk {
     /// The helper beside the executable (or in `FOTELA_SEARCH_DIR`), with its packs in `folder`;
     /// checked by [`start`], not here.
-    pub(crate) fn new(folder: SearchFolder) -> SearchDesk {
+    /// `operator` is the helper `config.toml` names, if any.
+    pub(crate) fn new(folder: SearchFolder, operator: Option<SearchHelperSettings>) -> SearchDesk {
         let settings = read_settings(&folder);
-        let helper = helper_for(&folder, &settings);
-        SearchDesk::with(folder, helper, SearchHelper::works_as)
+        let helper = match operator {
+            // Its token is read when search is checked.
+            Some(_) => None,
+            None => helper_for(&folder, &settings),
+        };
+        SearchDesk {
+            operator,
+            ..SearchDesk::with(folder, helper, SearchHelper::works_as)
+        }
     }
 
     /// `helper` instead of the one the settings name.
@@ -479,6 +505,7 @@ impl SearchDesk {
             settings: RwLock::new(settings),
             packs: RwLock::new(Vec::new()),
             about: RwLock::new(None),
+            operator: None,
             alone: Mutex::new(()),
             rest_ms: AtomicU64::new(REST.as_millis() as u64),
             quiet_ms: AtomicU64::new(QUIET.as_millis() as u64),
@@ -636,7 +663,12 @@ impl SearchDesk {
     fn packs_now(&self, helper: &SearchHelper) -> Result<Vec<PackInfo>, HelperFailure> {
         let hello = helper.hello()?;
         *self.packs.write().unwrap_or_else(|p| p.into_inner()) = hello.packs.clone();
-        *self.about.write().unwrap_or_else(|p| p.into_inner()) = Some((hello.version, hello.memory));
+        *self.about.write().unwrap_or_else(|p| p.into_inner()) = Some(About {
+            version: hello.version,
+            memory: hello.memory,
+            shared: hello.shared,
+            max_characters: hello.max_characters,
+        });
         Ok(hello.packs)
     }
 
@@ -656,13 +688,40 @@ impl SearchDesk {
         Duration::from_millis(self.quiet_ms.load(Ordering::SeqCst))
     }
 
-    /// Whether the helper's computer has less than 8 GB, or did not say.
+    fn about(&self) -> Option<About> {
+        self.about.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Whether the helper is shared by several households, as it last said.
+    fn shared(&self) -> bool {
+        self.about().is_some_and(|a| a.shared)
+    }
+
+    /// The longest search text taken now, in characters.
+    fn max_query(&self) -> usize {
+        self.about()
+            .and_then(|a| a.max_characters)
+            .map_or(MAX_QUERY, |m| m.min(MAX_QUERY))
+    }
+
+    /// Whether the helper's computer has less than 8 GB, or did not say. A shared one holds its
+    /// models as it can: its memory is not ours to spare.
     fn small_memory(&self) -> bool {
-        let about = self.about.read().unwrap_or_else(|p| p.into_inner());
-        about
-            .as_ref()
-            .and_then(|(_, memory)| *memory)
-            .is_none_or(|m| m < SMALL_MEMORY)
+        self.about()
+            .is_none_or(|a| !a.shared && a.memory.is_none_or(|m| m < SMALL_MEMORY))
+    }
+
+    /// The helper `config.toml` names, its token read now; `Off::NoToken`, logged, when it cannot be.
+    fn take_operators(&self) -> Result<(), Off> {
+        let Some(operator) = &self.operator else {
+            return Ok(());
+        };
+        let helper = operators_helper(&self.folder, operator).map_err(|why| {
+            eprintln!("search: {why}");
+            Off::NoToken
+        })?;
+        *self.helper.write().unwrap_or_else(|p| p.into_inner()) = Some(helper);
+        Ok(())
     }
 
     /// Whether `side`'s helper may run now. Below 8 GB during a switch the other is ended first,
@@ -712,9 +771,24 @@ fn helper_for(folder: &SearchFolder, settings: &Settings) -> Option<SearchHelper
     }
 }
 
+/// The helper `[search_helper]` of `config.toml` names. The reason it cannot be used never holds the
+/// token.
+fn operators_helper(folder: &SearchFolder, operator: &SearchHelperSettings) -> Result<SearchHelper, String> {
+    let file = operator.token_file.display();
+    let token = std::fs::read_to_string(&operator.token_file)
+        .map_err(|e| format!("the token file {file} of [search_helper] cannot be read: {e}"))?;
+    let pairing = Pairing::from_parts(&operator.address, token.trim(), &operator.fingerprint)
+        .map_err(|_| format!("the token file {file} of [search_helper] holds no token: the second part of the pairing code"))?;
+    Ok(SearchHelper::remote(pairing, folder.for_helper()))
+}
+
 /// The helper the commands of `fotela search` use: the one `serve` uses.
-pub(crate) fn helper_of(folder: &SearchFolder) -> Option<SearchHelper> {
-    helper_for(folder, &read_settings(folder))
+pub(crate) fn helper_of(inst: &Instance) -> Result<Option<SearchHelper>, String> {
+    let folder = inst.search_folder();
+    match inst.search_helper_settings().map_err(|e| e.to_string())? {
+        Some(operator) => operators_helper(&folder, &operator).map(Some),
+        None => Ok(helper_for(&folder, &read_settings(&folder))),
+    }
 }
 
 /// Why the settings were not saved.
@@ -871,6 +945,9 @@ impl Worker {
     fn engines_changed(&mut self, app: &App, engines: Engine) {
         let desk = &app.search;
         if let Engine::Ready(e) = &engines {
+            if desk.shared() {
+                eprintln!("search: the helper is shared and takes search texts only: new photos wait for a worker");
+            }
             let keep: Vec<&str> = [Some(e.serving.identity()), e.target.as_ref().map(|t| t.identity())]
                 .into_iter()
                 .flatten()
@@ -1103,7 +1180,12 @@ impl Worker {
         if desk.woken(true) {
             self.refreshed = None;
         }
-        let speed = desk.settings().speed;
+        // A shared helper takes no photo: they wait for a worker, and none is passed over.
+        let speed = if desk.shared() || engines.serving.engine.texts_only() {
+            Speed::Paused
+        } else {
+            desk.settings().speed
+        };
         // Below 8 GB during a switch: the target at the lowest speed, and only once the serving
         // helper rested (a search uses it meanwhile).
         let small = engines.target.is_some() && desk.small_memory();
@@ -1422,6 +1504,9 @@ enum Record {
 /// settings should say of a switch. `vectors` counts the photos with a vector under an identity
 /// (of that length) in every library.
 fn check(desk: &SearchDesk, vectors: &dyn Fn(&str, usize) -> u64) -> (Engine, Record) {
+    if let Err(off) = desk.take_operators() {
+        return (Engine::Off(off), Record::Keep);
+    }
     let Some(helper) = desk.helper().filter(SearchHelper::is_present) else {
         return (Engine::Off(Off::NoHelper), Record::Keep);
     };
@@ -1561,6 +1646,14 @@ fn library_of(app: &App, slug: &str) -> Result<LibraryId, Failure> {
         .ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such library".into()))
 }
 
+/// 409: what a shared helper leaves to whoever runs it.
+fn operators_only() -> Failure {
+    Failure(
+        StatusCode::CONFLICT,
+        "the search helper is shared by several households: whoever runs it installs and deletes its models".into(),
+    )
+}
+
 /// Writes a change of the settings for a route.
 async fn save_for(app: &Arc<App>, change: impl FnOnce(&mut Settings) + Send + 'static) -> Result<(), Failure> {
     let on = app.clone();
@@ -1583,6 +1676,7 @@ fn standing(app: &App) -> serde_json::Value {
         "ready": desk.ready().is_ok(),
         "model": settings.pack(),
         "speed": settings.speed.name(),
+        "max_characters": desk.max_query(),
     });
     if let Err(why) = desk.ready() {
         body["reason"] = why.into();
@@ -1626,7 +1720,7 @@ pub(crate) async fn state(State(app): State<Arc<App>>, Path(slug): Path<String>)
     let published = desk.progress(&lib);
     let progress = published.map(|p| p.serving).unwrap_or_default();
     let speed = desk.settings().speed;
-    let indexing = desk.ready().is_ok() && speed != Speed::Paused;
+    let indexing = desk.ready().is_ok() && speed != Speed::Paused && !desk.shared();
     // Not yet looked at: whether photos are left is not known, so it runs until it is.
     let running = indexing && published.is_none_or(|p| p.serving.left);
     let mut body = standing(&app);
@@ -1695,8 +1789,9 @@ pub(crate) async fn search(
     if text.is_empty() {
         return Err(bad("\"q\" is empty"));
     }
-    if text.chars().count() > MAX_QUERY {
-        return Err(bad(format!("\"q\" is longer than {MAX_QUERY} characters")));
+    let most = app.search.max_query();
+    if text.chars().count() > most {
+        return Err(bad(format!("\"q\" is longer than {most} characters")));
     }
     let favorite = match q.favorite.as_deref() {
         None | Some("0") | Some("false") => false,
@@ -1788,13 +1883,15 @@ fn admin_state(app: &App) -> serde_json::Value {
     }
     let packs = desk.packs.read().unwrap_or_else(|p| p.into_inner()).clone();
     let in_use = in_use(app);
+    let about = desk.about();
+    let shared = about.as_ref().is_some_and(|a| a.shared);
     body["packs"] = packs
         .iter()
         .map(|p| {
             let mut pack = serde_json::json!({
                 "id": p.id, "name": p.name, "family": p.family, "dim": p.dim,
                 "licence": p.licence, "size": p.size, "installed": p.installed,
-                "removable": p.installed && !in_use.contains(&p.id),
+                "removable": p.installed && !shared && !in_use.contains(&p.id),
             });
             if let Some((_, minimum, recommended)) = MEMORY.iter().find(|(family, _, _)| *family == p.family) {
                 pack["memory"] = serde_json::json!({ "minimum": minimum, "recommended": recommended });
@@ -1813,17 +1910,20 @@ fn admin_state(app: &App) -> serde_json::Value {
         }
     }
     // Never the token.
-    body["helper"] = match desk.settings().helper {
-        Some(pairing) => serde_json::json!({ "where": "remote", "address": pairing.address() }),
-        None => serde_json::json!({ "where": "this" }),
+    body["helper"] = match (&desk.operator, desk.settings().helper) {
+        (Some(operator), _) => serde_json::json!({ "where": "remote", "address": operator.address, "operator": true }),
+        (None, Some(pairing)) => serde_json::json!({ "where": "remote", "address": pairing.address() }),
+        (None, None) => serde_json::json!({ "where": "this" }),
     };
     // A helper of another version than fotela's: a remote one not yet upgraded.
-    if let Some((version, memory)) = desk.about.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
-        body["helper"]["version"] = version.as_str().into();
-        body["helper"]["outdated"] = (version != env!("CARGO_PKG_VERSION")).into();
-        // The memory of the computer it runs on, as it said.
-        if let Some(memory) = memory {
-            body["helper"]["memory"] = (*memory).into();
+    if let Some(about) = about {
+        body["helper"]["outdated"] = (about.version != env!("CARGO_PKG_VERSION")).into();
+        body["helper"]["version"] = about.version.into();
+        if about.shared {
+            body["helper"]["shared"] = true.into();
+        } else if let Some(memory) = about.memory {
+            // The memory of the computer it runs on, as it said.
+            body["helper"]["memory"] = memory.into();
         }
     }
     body
@@ -1935,10 +2035,10 @@ fn start_download(
 /// switch begins. A server that never set search up connects nowhere, and a computer with less
 /// memory than the pack needs downloads nothing (the console says why).
 fn download_upgrade(app: &Arc<App>, engines: &Engines) {
-    if engines.held != Some(Off::NotInstalled) {
+    let desk = &app.search;
+    if engines.held != Some(Off::NotInstalled) || desk.shared() {
         return;
     }
-    let desk = &app.search;
     {
         let download = desk.download.lock().unwrap_or_else(|p| p.into_inner());
         if download.running.is_some() || download.tried.is_some_and(|t| t.elapsed() < DOWNLOAD_AGAIN) {
@@ -1956,12 +2056,7 @@ fn download_upgrade(app: &Arc<App>, engines: &Engines) {
     let (Some(helper), Some(pack)) = (desk.helper(), pack) else {
         return;
     };
-    let memory = desk
-        .about
-        .read()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_ref()
-        .and_then(|(_, m)| *m);
+    let memory = desk.about().and_then(|a| a.memory);
     if let (Some(memory), Some(minimum)) = (memory, minimum_memory(&pack.family))
         && memory < minimum
     {
@@ -2050,14 +2145,11 @@ pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<R
         .iter()
         .find(|p| p.id == id)
         .ok_or_else(|| bad(format!("{id:?} is not a search model this server knows")))?;
+    if !pack.installed && app.search.shared() {
+        return Err(operators_only());
+    }
     if !pack.installed {
-        let memory = app
-            .search
-            .about
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .and_then(|(_, m)| *m);
+        let memory = app.search.about().and_then(|a| a.memory);
         if let (Some(memory), Some(minimum)) = (memory, minimum_memory(&pack.family))
             && memory < minimum
         {
@@ -2122,6 +2214,9 @@ pub(crate) async fn remove_pack(State(app): State<Arc<App>>, body: Bytes) -> Res
             eprintln!("search: {failure}");
             off("The search helper cannot be asked which models it has.")
         })?;
+        if desk.shared() {
+            return Err(operators_only());
+        }
         let pack = packs
             .iter()
             .find(|p| p.id == id)
@@ -2176,6 +2271,13 @@ pub(crate) async fn pair(
         place: Option<String>,
         address: Option<String>,
         code: Option<String>,
+    }
+    if app.search.operator.is_some() {
+        return Failure(
+            StatusCode::CONFLICT,
+            "where search runs is set in config.toml ([search_helper]) by whoever runs this server".into(),
+        )
+        .into_response();
     }
     // A fixed message: what serde says may quote the body, and the body holds the code.
     let shape = "the body is {\"password\", \"where\": \"this\"} or {\"password\", \"address\", \"code\"}";
@@ -2274,7 +2376,7 @@ mod tests {
 /// `settings.json`, read again at start by [`check`]).
 #[cfg(all(test, unix))]
 mod switching {
-    use super::{Engine, Ordering, Record, SearchDesk, SearchFolder, SearchHelper, check};
+    use super::{Engine, Off, Ordering, Pairing, Record, SearchDesk, SearchFolder, SearchHelper, SearchHelperSettings, check};
     use crate::serve::tests::Library;
     use fotela_protocol::accounts::Role;
     use serde_json::Value;
@@ -3112,6 +3214,9 @@ while (my $line = <STDIN>) {
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         /// A photo on a connection at the lowest priority does not end while it is set.
         stuck: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// It is shared by several households (decision 12 of `derived-workers`): it says so,
+        /// refuses everything but texts, and takes a second and a half for one that says "slow".
+        shared: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Remote {
@@ -3145,9 +3250,10 @@ while (my $line = <STDIN>) {
                 upgraded: Arc::default(),
                 asked: Arc::default(),
                 stuck: Arc::default(),
+                shared: Arc::default(),
             };
             let (down, generation, asked) = (remote.down.clone(), remote.generation.clone(), remote.asked.clone());
-            let (upgraded, stuck) = (remote.upgraded.clone(), remote.stuck.clone());
+            let (upgraded, stuck, shared) = (remote.upgraded.clone(), remote.stuck.clone(), remote.shared.clone());
             std::thread::spawn(move || {
                 for tcp in listener.incoming() {
                     let Ok(tcp) = tcp else { return };
@@ -3155,8 +3261,9 @@ while (my $line = <STDIN>) {
                         (config.clone(), token.clone(), down.clone(), generation.clone(), asked.clone());
                     let upgraded = upgraded.load(std::sync::atomic::Ordering::SeqCst);
                     let stuck = stuck.clone();
+                    let shared = shared.load(std::sync::atomic::Ordering::SeqCst);
                     std::thread::spawn(move || {
-                        Remote::serve(tcp, config, &token, (&down, &generation, &stuck), upgraded, &asked)
+                        Remote::serve(tcp, config, &token, (&down, &generation, &stuck), (upgraded, shared), &asked)
                     });
                 }
             });
@@ -3172,7 +3279,7 @@ while (my $line = <STDIN>) {
                 &std::sync::atomic::AtomicU64,
                 &std::sync::atomic::AtomicBool,
             ),
-            upgraded: bool,
+            (upgraded, shared): (bool, bool),
             asked: &std::sync::Mutex<Vec<String>>,
         ) {
             let born = generation.load(std::sync::atomic::Ordering::SeqCst);
@@ -3231,12 +3338,35 @@ while (my $line = <STDIN>) {
                     .unwrap()
                     .push(if low { format!("{kind} low") } else { kind.to_owned() });
                 let answer = match kind {
+                    "photo" | "threads" | "remove" if shared => {
+                        let _ = say(
+                            &mut stream,
+                            r#"{"error":"refused: a shared search helper takes search texts only"}"#.into(),
+                        );
+                        return;
+                    }
+                    "text" if shared => {
+                        if request["text"].as_str().unwrap().contains("slow") {
+                            std::thread::sleep(std::time::Duration::from_millis(1500));
+                        }
+                        let mut answer: Value = serde_json::from_str(&vector(&loaded, &as_identity)).unwrap();
+                        answer["n"] = request["n"].clone();
+                        answer.to_string()
+                    }
                     "hello" => {
                         let pack = |id: &str| {
                             serde_json::json!({ "id": id, "name": id, "family": id, "dim": 8, "licence": "Apache-2.0",
                                 "size": 1, "identity": identity(id), "previous": previous(id), "installed": true })
                         };
-                        serde_json::json!({ "helper": "0", "pipeline": "p", "memory": 17_179_869_184_u64, "packs": [pack("eg2"), pack("b")] }).to_string()
+                        let mut hello = serde_json::json!({ "helper": "0", "pipeline": "p", "memory": 17_179_869_184_u64, "packs": [pack("eg2"), pack("b")] });
+                        if shared {
+                            hello["shared"] = true.into();
+                            hello["max_characters"] = 100.into();
+                            // Its container's limit: not a reason to spare it here.
+                            hello["memory"] = 2_147_483_648_u64.into();
+                            hello["packs"][1]["installed"] = false.into();
+                        }
+                        hello.to_string()
                     }
                     "load" => {
                         let pack = request["load"].as_str().unwrap_or_default().to_owned();
@@ -3415,6 +3545,147 @@ while (my $line = <STDIN>) {
         assert_eq!(answer["helper"]["where"], "this");
         assert!(w.settings().get("helper").is_none());
         w.serving_all("eg2-1", 2);
+    }
+
+    fn shared_remote() -> Remote {
+        let remote = Remote::start();
+        remote.shared.store(true, Ordering::SeqCst);
+        remote
+    }
+
+    #[test]
+    fn with_a_shared_helper_and_no_worker_no_photo_is_sent_and_search_stays_on() {
+        let w = World::new().with_password();
+        w.serving("eg2-1");
+        let (_, state) = w.get("/api/v1/libraries/family/search/state");
+        assert_eq!(state["max_characters"], 1000, "a helper of one's own takes what it took");
+        let long = |n: usize| format!("/api/v1/libraries/family/search?q={}", "%E7%8B%97".repeat(n));
+        assert_eq!(w.get(&long(101)).0, 200);
+
+        let remote = shared_remote();
+        w.pair_with(&remote);
+        w.until("checked with the shared helper", |m| {
+            m["helper"]["shared"] == true && m.get("checking").is_none()
+        });
+        w.more_photos(2);
+        let state = w.state(|s| s["progress"]["total"] == 3);
+        // Longer than five photos refused would take to turn search off.
+        std::thread::sleep(Duration::from_millis(1500));
+        let (_, later) = w.get("/api/v1/libraries/family/search/state");
+        for state in [state, later] {
+            assert_eq!(state["ready"], true, "{state}");
+            assert_eq!(
+                state["progress"],
+                serde_json::json!({ "done": 1, "total": 3, "passed_over": 0, "running": false }),
+                "the new photos wait, none passed over"
+            );
+        }
+        assert_eq!((remote.asked("photo"), remote.asked("threads")), (0, 0));
+
+        // The photo with a vector is found, the others are said to wait.
+        let (status, found) = w.search("");
+        assert_eq!(
+            (status, &found["searched"], &found["waiting"]),
+            (200, &1.into(), &2.into()),
+            "{found}"
+        );
+        // Characters, not bytes.
+        assert_eq!(w.get(&long(100)).0, 200);
+        let (status, refused) = w.get(&long(101));
+        assert_eq!(status, 400);
+        assert!(
+            refused["error"].as_str().unwrap().contains("longer than 100 characters"),
+            "{refused}"
+        );
+        assert_eq!(w.state(|_| true)["max_characters"], 100);
+    }
+
+    #[test]
+    fn a_search_that_waits_its_turn_at_a_shared_helper_is_not_cut_and_asked_again() {
+        let w = World::new().with_password();
+        w.serving("eg2-1");
+        let remote = shared_remote();
+        w.pair_with(&remote);
+        w.until("checked with the shared helper", |m| {
+            m["helper"]["shared"] == true && m.get("checking").is_none()
+        });
+        // The connection of the check is closed when nobody searched: this search opens the next.
+        assert_eq!(w.search("").0, 200);
+        let before = (remote.asked("text"), remote.asked("load"));
+        let (status, answer) = w.get("/api/v1/libraries/family/search?q=a+slow+dog");
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(
+            (remote.asked("text"), remote.asked("load")),
+            (before.0 + 1, before.1),
+            "asked once, on the connection it had"
+        );
+    }
+
+    #[test]
+    fn a_shared_helpers_models_are_not_deleted_or_downloaded_from_here() {
+        let w = World::new().with_password();
+        w.serving("eg2-1");
+        let remote = shared_remote();
+        w.pair_with(&remote);
+        let model = w.until("checked with the shared helper", |m| {
+            m["helper"]["shared"] == true && m.get("checking").is_none()
+        });
+        assert!(
+            model["packs"].as_array().unwrap().iter().all(|p| p["removable"] == false),
+            "{model}"
+        );
+        assert!(
+            model["helper"].get("memory").is_none(),
+            "its memory is not ours to judge: {model}"
+        );
+        for (path, body) in [("model", r#"{"model":"b"}"#), ("packs/remove", r#"{"model":"eg2"}"#)] {
+            let (status, answer) = w.post(&format!("/api/admin/search/{path}"), body);
+            assert_eq!(status, 409, "{path}: {answer}");
+            assert!(
+                answer["error"].as_str().unwrap().contains("shared by several households"),
+                "{answer}"
+            );
+        }
+        assert_eq!(remote.asked("remove"), 0);
+        assert_eq!(w.model()["model"], "eg2");
+    }
+
+    #[test]
+    fn the_helper_config_toml_names_is_used_once_its_token_can_be_read_and_before_a_paired_one() {
+        let remote = shared_remote();
+        let paired = Remote::start();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = SearchFolder::in_cache(dir.path(), false);
+        let (_, token, fingerprint) = {
+            let pairing = Pairing::new(&paired.address, &paired.code).unwrap();
+            let (address, token, fingerprint) = pairing.parts();
+            (address.to_owned(), token.to_owned(), fingerprint)
+        };
+        let settings = serde_json::json!({ "helper": { "address": paired.address, "token": token, "fingerprint": fingerprint } });
+        folder.replace_settings(settings.to_string().as_bytes()).unwrap();
+        let token_file = dir.path().join("token");
+        let desk = SearchDesk {
+            operator: Some(SearchHelperSettings {
+                address: remote.address.clone(),
+                fingerprint: Pairing::new(&remote.address, &remote.code).unwrap().parts().2,
+                token_file: token_file.clone(),
+            }),
+            ..SearchDesk::with(folder, None, SearchHelper::unchecked_as)
+        };
+        let off = |desk: &SearchDesk| match check(desk, &|_, _| 0).0 {
+            Engine::Off(off) => Some(off),
+            _ => None,
+        };
+        assert_eq!(off(&desk), Some(Off::NoToken), "no file");
+        std::fs::write(&token_file, "not a token\n").unwrap();
+        assert_eq!(off(&desk), Some(Off::NoToken));
+        std::fs::write(&token_file, "0".repeat(32)).unwrap();
+        assert_eq!(off(&desk), Some(Off::NotPaired), "another household's, or a removed one");
+        std::fs::write(&token_file, format!("{}\n", remote.token)).unwrap();
+        assert_eq!(off(&desk), None, "read again at each check");
+        assert!(desk.shared());
+        assert_eq!((desk.max_query(), desk.small_memory()), (100, false));
+        assert_eq!(paired.asked("hello"), 0, "the one paired on the page is not used");
     }
 
     #[test]
