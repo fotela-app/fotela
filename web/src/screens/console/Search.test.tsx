@@ -104,6 +104,21 @@ describe("the search section", () => {
     expect(await screen.findByText("The search model failed its check.")).toBeTruthy();
   });
 
+  it("says why the photos of a switch or an upgrade wait for a photo worker, and since when", async () => {
+    const progress = { done: 1, total: 4, passed_over: 0 };
+    const upgrade = { model: "eg2", identity: "eg2-2", why: "upgrade", progress, waiting: { reason: "No photo worker has this search model." } };
+    expect(mismatch(searchModel, model({ switch: upgrade }))).toBeNull();
+    openAt(PATH, routes(() => model({ workers: true, switch: upgrade })));
+    expect(await screen.findByText("No photo worker has this search model.")).toBeTruthy();
+    expect(screen.getByText("Search is being updated: 25%")).toBeTruthy();
+    expect(screen.queryByText(/Photos wait since/)).toBeNull();
+    cleanup();
+    const waiting = { reason: "The photo worker cannot be reached.", since: "2026-12-24T10:00:00Z" };
+    openAt(PATH, routes(() => model({ workers: true, model: "b", switch: { model: "b", identity: "b-1", why: "chosen", progress, waiting } })));
+    expect(await screen.findByText("The photo worker cannot be reached.")).toBeTruthy();
+    expect(screen.getByText(/Photos wait since/)).toBeTruthy();
+  });
+
   it("says why search cannot be used, in the server's words", async () => {
     openAt(PATH, routes(() => model({ ready: false, reason: "The search helper on another computer cannot be reached." })));
     expect(await screen.findByText("The search helper on another computer cannot be reached.")).toBeTruthy();

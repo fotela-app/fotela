@@ -435,6 +435,12 @@ impl Board {
         taken
     }
 
+    /// Results `desk` took and could not keep now.
+    pub(crate) fn put_back(&mut self, desk: Desk, deliveries: impl Iterator<Item = Delivery>) {
+        self.inbox.entry(desk).or_default().extend(deliveries);
+        self.arrange();
+    }
+
     /// `thing` was not made, for the reason `code`.
     pub(crate) fn not_made(&mut self, sent: &Sent, thing: &Thing, code: Code) {
         let of = (sent.photo.key.clone(), thing.clone());
@@ -720,6 +726,22 @@ mod tests {
         board.photos(&library(1), later(), vec![(photo(1), both())]);
         board.returned(&again);
         assert!(next(&mut board).unwrap().things.contains(&Thing::Thumbnail(256)));
+    }
+
+    #[test]
+    fn a_result_that_could_not_be_stored_comes_back_and_its_photo_is_not_sent_again_meanwhile() {
+        let mut board = board(&[1]);
+        let sent = next(&mut board).unwrap();
+        for thing in [&vector(), &faces()] {
+            board.deliver(&sent, thing, Came::Nothing);
+        }
+        board.back(&sent, None);
+        let taken = board.take(Desk::Search);
+        board.put_back(Desk::Search, taken.clone().into_iter());
+        // Listed again, as it has no vector yet.
+        board.wants(&library(1), Desk::Search, later(), Some(vec![(photo(1).key, vector())]));
+        assert!(!next(&mut board).unwrap().things.contains(&vector()));
+        assert_eq!(board.take(Desk::Search), taken);
     }
 
     #[test]

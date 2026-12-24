@@ -30,7 +30,7 @@ function share(progress: { done: number; total: number } | undefined): string {
 
 const packName = (id: string, model: SearchModel) => model.packs.find((pack) => pack.id === id)?.name ?? id;
 
-/** A switch to another model, or an upgrade, as it goes: or why it waits. */
+/** A switch to another model, or an upgrade, as it goes and why its photos wait: or why it is held. */
 function Change({ model }: { model: SearchModel }) {
   const change = model.switch;
   if (change === undefined) return null;
@@ -56,6 +56,11 @@ function Change({ model }: { model: SearchModel }) {
           </p>
         </>
       ) : null}
+      {change.waiting === undefined ? null : (
+        <p className="text-sm" data-format>
+          <PhotosWait why={change.waiting} />
+        </p>
+      )}
       <p className="text-sm text-muted">
         {change.why === "upgrade" ? t("search.updatingNote") : t("search.switchingNote", { serving: packName(serving, model), model: packName(change.model, model) })}
       </p>

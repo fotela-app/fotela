@@ -2324,7 +2324,22 @@ pub(crate) mod tests {
     fn quick_env() -> Env {
         let mut env = Env::default();
         env.tuning.durable = false;
+        env.tuning.worker_again_ms = 200;
+        env.tuning.worker_idle_ms = 500;
         env
+    }
+
+    /// How a [`Library`] searches.
+    #[derive(Default)]
+    pub(crate) struct Searching {
+        /// The helper: a stand-in, whose packs are taken without their check.
+        pub(crate) program: PathBuf,
+        /// The shared helper `config.toml` names in its place.
+        pub(crate) shared: Option<fotela_core::SearchHelperSettings>,
+        /// The photo workers `config.toml` names.
+        pub(crate) workers: Vec<fotela_core::WorkerSettings>,
+        /// A folder whose `data` a server left, to go on with in place of a new one.
+        pub(crate) left: Option<tempfile::TempDir>,
     }
 
     fn account(n: u128, role: Role, grants: Vec<Grant>) -> Account {
@@ -2365,38 +2380,25 @@ pub(crate) mod tests {
             Library::built(accounts, no_login, backup_tool, None)
         }
 
-        /// As [`Library::new`], with search running: the helper is the stand-in `program`, whose
-        /// packs are taken without their check. A script, so not on Windows.
+        /// As [`Library::new`], with search running. Its stand-ins are scripts, so not on Windows.
         #[cfg(unix)]
-        pub(crate) fn searching(accounts: Vec<Person>, program: &std::path::Path) -> Self {
-            Library::built(accounts, false, None, Some((program.to_path_buf(), None)))
+        pub(crate) fn searching(accounts: Vec<Person>, search: Searching) -> Self {
+            Library::built(accounts, false, None, Some(search))
         }
 
-        /// The same, with a shared search helper named in `config.toml`.
-        pub(crate) fn searching_with(
-            accounts: Vec<Person>,
-            program: &std::path::Path,
-            shared: fotela_core::SearchHelperSettings,
-        ) -> Self {
-            Library::built(accounts, false, None, Some((program.to_path_buf(), Some(shared))))
-        }
-
-        fn built(
-            accounts: Vec<Person>,
-            no_login: bool,
-            backup_tool: Option<PathBuf>,
-            search: Option<(PathBuf, Option<fotela_core::SearchHelperSettings>)>,
-        ) -> Self {
-            let dir = tempfile::tempdir().unwrap();
+        fn built(accounts: Vec<Person>, no_login: bool, backup_tool: Option<PathBuf>, mut search: Option<Searching>) -> Self {
+            let left = search.as_mut().and_then(|s| s.left.take());
+            let new = left.is_none();
+            let dir = left.unwrap_or_else(|| tempfile::tempdir().unwrap());
             let data = dir.path().join("data");
-            Instance::init(&data, &quick_env()).unwrap();
-            {
+            if new {
+                Instance::init(&data, &quick_env()).unwrap();
                 let mut inst = Instance::open(&data, quick_env()).unwrap();
                 inst.create_library("family", None).unwrap();
                 inst.create_library("trips", None).unwrap();
             }
             let inst = Instance::open(&data, quick_env()).unwrap();
-            for slug in ["family", "trips"] {
+            for slug in ["family", "trips"].into_iter().filter(|_| new) {
                 let src = dir.path().join(format!("src-{slug}"));
                 std::fs::create_dir_all(&src).unwrap();
                 let spec = JpegSpec {
@@ -2496,18 +2498,22 @@ pub(crate) mod tests {
                 faces: crate::faces::FaceDesk::new(),
                 search: match &search {
                     None => crate::search::SearchDesk::new(search_folder, None),
-                    Some((program, shared)) => {
+                    Some(searching) => {
                         let models = search_folder.for_helper().to_path_buf();
-                        let helper = fotela_core::search::SearchHelper::stand_in(program, &[], &models);
+                        let helper = fotela_core::search::SearchHelper::stand_in(&searching.program, &[], &models);
                         crate::search::SearchDesk::with(
                             search_folder,
                             Some(helper),
                             fotela_core::search::SearchHelper::unchecked_as,
                         )
-                        .naming(shared.clone())
+                        .naming(searching.shared.clone())
+                        .beside_workers(!searching.workers.is_empty())
                     }
                 },
-                workers: crate::workers::Workers::new(Vec::new(), &quick_env().tuning),
+                workers: crate::workers::Workers::new(
+                    search.as_ref().map(|s| s.workers.clone()).unwrap_or_default(),
+                    &quick_env().tuning,
+                ),
                 folder_dialog: Default::default(),
                 resources: crate::resources::Resources::new(data.to_path_buf()),
                 links: RwLock::new(Arc::new(LinksDoc::empty())),
@@ -2516,6 +2522,14 @@ pub(crate) mod tests {
             runtime.block_on(async { app.listeners.begin(Serving::start(&app, listener)).await });
             if search.is_some() {
                 crate::search::start(app.clone());
+                crate::workers::start(&app);
+                if app.workers.are_set_up() {
+                    // The faces thread does not run here: a photo would wait half a minute for it.
+                    for library in app.libraries.now().iter() {
+                        let (faces, now) = (crate::workers::Desk::Faces, std::time::Instant::now());
+                        app.workers.wants(&library.library_id, faces, now, None);
+                    }
+                }
             }
             Library {
                 dir,

@@ -722,8 +722,11 @@ export type SignInWaited = Infer<typeof signInWaited>;
 /** A library's photos with a vector: `passed_over` those no picture could be made of. */
 const searchProgress = object({ done: num, total: num, passed_over: num, "running?": bool, "seconds_left?": num });
 
-/** A switch to another model, or its upgrade (`why` "upgrade"): its progress, or why it waits. */
-const searchSwitch = object({ model: str, "identity?": str, why: str, "held?": str, "progress?": searchProgress });
+/**
+ * A switch to another model, or its upgrade (`why` "upgrade"): its progress, with `waiting` while photos are left
+ * that no photo worker can be sent, or why it is held.
+ */
+const searchSwitch = object({ model: str, "identity?": str, why: str, "held?": str, "progress?": searchProgress, "waiting?": photosWaiting });
 
 /**
  * `GET /api/v1/libraries/{slug}/search/state`: whether search can be used, and how far the library's photos are.

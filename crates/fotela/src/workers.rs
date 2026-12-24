@@ -149,6 +149,12 @@ impl Workers {
         lock(&self.board).take(desk)
     }
 
+    /// Results `desk` took and could not keep now: it takes them again later, and no photo is sent
+    /// for them meanwhile.
+    pub(crate) fn put_back(&self, desk: Desk, deliveries: impl Iterator<Item = Delivery>) {
+        lock(&self.board).put_back(desk, deliveries);
+    }
+
     /// What each worker can do that was reached and can be used, with its place in the list.
     fn usable(&self) -> Vec<(usize, Can)> {
         (self.workers.iter().enumerate())
