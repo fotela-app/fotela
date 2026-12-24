@@ -1,7 +1,7 @@
 ---
 title: Faces
 status: current
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-23
 applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-media/src/faces/, crates/fotela-media/src/photo.rs, crates/fotela-media/src/helper.rs, crates/fotela/src/quiet.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-core/examples/face_proposal.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
 ---
 

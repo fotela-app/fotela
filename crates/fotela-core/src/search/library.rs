@@ -9,16 +9,11 @@ use crate::photo::{Opened, Original};
 use crate::scan::ORIGINAL_MISSING;
 use crate::{IndexReader, Result, Viewer};
 use fotela_index::{self as index, Filters, SearchCandidate};
-use fotela_media::search::{HelperFailure, PHOTO_EDGE, SearchEngine};
+use fotela_media::search::{HelperFailure, PHOTO_EDGE, PIXELS, SearchEngine};
 use fotela_protocol::{ContentHash, LibraryId};
 use fotela_store::{BlobStore, VectorSpace, VectorStore, VectorTable};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
-
-/// The version of the decoding of the pixels a vector is made from, kept
-/// with each vector: a later change of decoding can find the vectors an
-/// older one made and make them again, deliberately.
-pub const PIXELS: u8 = 1;
 
 /// What became of the photo [`LibraryVectors::embed`] took.
 #[derive(Debug, Clone, PartialEq, Eq)]

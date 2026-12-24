@@ -58,7 +58,9 @@ crate besides `fotela-faces` that may depend on `tract-onnx` (`deny.toml`).
 (hash, live byte, orientation, pixel version) and a bare array of 512 little-endian `f32` per
 photo. A photo's picture is its upright original decoded in memory at 1440 pixels
 (`fotela_media::upright`), never a thumbnail; a photo turned another way since gets a new vector.
-A purge kills the photo's vector. `serve`'s worker and its read side share one table per library
+A purge kills the photo's vector. Choosing a photo (`LibraryVectors::begin`) and keeping its vector
+(`store`) are two steps, so that several can be out at once; `embed` does both for the next photo, and
+one turned or purged meanwhile is not kept. `serve`'s worker and its read side share one table per library
 and identity.
 
 ## In `serve`

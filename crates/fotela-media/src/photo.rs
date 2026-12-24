@@ -266,7 +266,7 @@ mod tests {
                     "FOTELA_TEST_HEIF"
                 });
                 assert!(
-                    !said.unwrap_or_default().contains("=works"),
+                    !said.unwrap_or_default().contains("works"),
                     "{mime}: no decoder, though one was promised"
                 );
                 eprintln!("{mime}: NOT TESTED (no decoder)");

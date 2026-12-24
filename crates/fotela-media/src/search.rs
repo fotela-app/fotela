@@ -36,6 +36,10 @@ pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(1800);
 pub const DOWNLOAD_WAIT: Duration = Duration::from_secs(150);
 /// The pixels fotela sends: the 1440-pixel preview's size.
 pub const PHOTO_EDGE: u32 = crate::PREVIEW_EDGE;
+/// The version of the decoding of the pixels a vector is made from, kept
+/// with each vector: a later change of decoding can find the vectors an
+/// older one made and make them again, deliberately.
+pub const PIXELS: u8 = 1;
 /// The longest side the helper takes.
 pub const MAX_SIDE: u32 = 4096;
 /// An answer is a vector of at most a few thousand numbers.
