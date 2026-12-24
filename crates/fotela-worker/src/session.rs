@@ -23,7 +23,7 @@ const PLACE: &str = "place-";
 /// The original, in the scratch folder.
 pub const ORIGINAL: &str = "original";
 /// How long what a session left behind may take to end.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
 /// What a session's process gets of the front's environment: where the decoders are, and what their
 /// libraries and Windows need. Nothing else, so that no secret in it is within a photo's reach.
@@ -282,7 +282,25 @@ fn end(mut child: Child) {
     let _ = child.wait();
     running.remove(&child.id());
     #[cfg(target_os = "linux")]
-    if !end_left_behind(&running) {
+    let ended = end_left_behind(&running);
+    // Its group is gone once every process in it has ended and been waited for, by the system here.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let ended = {
+        let until = std::time::Instant::now() + ENDS_WITHIN;
+        let group = rustix::process::Pid::from_child(&child);
+        loop {
+            // Another error means that what is left has ended and is still to be waited for.
+            if rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH) {
+                break true;
+            }
+            if std::time::Instant::now() > until {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    #[cfg(unix)]
+    if !ended {
         stop("something a photo's decoder started does not end");
     }
 }
