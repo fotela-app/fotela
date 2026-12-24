@@ -568,6 +568,7 @@ const copyFindings = object({
   "watched?": num,
   "listening_set_aside?": bool,
   "search_helper_set_aside?": bool,
+  "workers_set_aside?": bool,
   "external_not_restored?": list(str),
 });
 

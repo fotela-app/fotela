@@ -56,6 +56,27 @@ fn saving_keeps_the_head_comment_and_the_keys_it_does_not_know_and_replaces_only
 }
 
 #[test]
+fn saving_where_serve_listens_keeps_the_photo_workers() {
+    let sb = Sandbox::new();
+    let (fingerprint, token_file) = ("ab".repeat(32), sb.data().join("token"));
+    let entry = |address: &str| {
+        format!(
+            "[[workers]]\naddress = \"{address}\"\nfingerprint = \"{fingerprint}\"\ntoken_file = '{}'\nconnections = 2\n",
+            token_file.display()
+        )
+    };
+    let workers = format!("{}\n{}", entry("one:8472"), entry("two:8472"));
+    fs::write(sb.data().join("config.toml"), workers).unwrap();
+    let inst = sb.open();
+    let before = inst.worker_settings().unwrap();
+    let of = |w: &fotela_core::WorkerSettings| (w.address.clone(), w.token_file.clone(), w.connections);
+    let expected = ["one:8472", "two:8472"].map(|a| (a.to_owned(), token_file.clone(), 2));
+    assert_eq!(before.iter().map(of).collect::<Vec<_>>(), expected);
+    inst.save_serve_settings(&settings("127.0.0.1:9001", &[], &[])).unwrap();
+    assert_eq!(inst.worker_settings().unwrap(), before);
+}
+
+#[test]
 fn the_comment_init_wrote_before_anything_was_configurable_is_replaced_at_the_first_save() {
     let sb = Sandbox::new();
     let first = "# fotela configuration.\n#\n# Nothing is configurable yet. The mode of this data directory (plain or\n# encrypted) is recorded in instance.json and cannot be changed in place.\n";

@@ -578,6 +578,12 @@ describe("restoring", () => {
     expect(screen.getByText('fotela --data "/mnt/copy" serve')).toBeTruthy();
   });
 
+  it("says that a copy uses neither the search helper nor the photo workers of the original", async () => {
+    const findings = { dir: "/mnt/copy", time, complete: true, made: true, errors: 0, search_helper_set_aside: true, workers_set_aside: true };
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { last: { copy: { ...ended, findings } } } });
+    expect(await screen.findByText("Every file was checked. It does not use the shared search helper of the original. It does not use the photo workers of the original.")).toBeTruthy();
+  });
+
   it("gives the server's words when a copy was not finished", async () => {
     open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { last: { copy: { ...ended, ok: false, findings: { dir: "/mnt/copy", time } } } } });
     expect(await screen.findByRole("heading", { name: "The copy was not finished" })).toBeTruthy();
