@@ -31,6 +31,18 @@ fn can() -> Can {
     can
 }
 
+const NEW_FACES: &str = "sface-0000000b";
+
+/// The same of an upgraded worker: another version of the face model, and a new pipeline of the
+/// search model, with the one before kept.
+fn upgraded() -> Can {
+    let mut can = can();
+    can.faces = vec![NEW_FACES.into()];
+    let eg2 = can.search.last_mut().unwrap();
+    eg2.previous = vec![std::mem::replace(&mut eg2.identity, "eg2-0000000b".into())];
+    can
+}
+
 struct World {
     cli: Cli,
     worker: StandIn,
@@ -645,6 +657,96 @@ fn an_entry_of_workers_that_cannot_be_read_stops_serve_at_its_start() {
         "{}",
         run.stderr
     );
+}
+
+/// What the photos were looked at for, as (version, photo), as often as they were: the faces and the
+/// search vectors asked of these workers.
+fn looked_for(workers: [&StandIn; 2]) -> Vec<(String, String)> {
+    let versions = |job: &Job| {
+        let vector = job.want.vector.as_ref().map(|v| v.identity.clone());
+        job.want.faces.clone().into_iter().chain(vector).collect::<Vec<_>>()
+    };
+    let mut looked: Vec<(String, String)> = (workers.into_iter().flat_map(StandIn::jobs))
+        .flat_map(|job| versions(&job).into_iter().map(move |version| (version, job.hash.clone())))
+        .collect();
+    looked.sort();
+    looked
+}
+
+#[test]
+fn upgrading_one_of_two_workers_describes_no_photo_again() {
+    let world = World::new(&["one", "two", "three"]).with_faces();
+    let second = StandIn::start();
+    second.offers(can());
+    pair(&world.cli.data(), &second, 1);
+    let upload = |server: &Server, name: &str| {
+        let named = format!("{name}.jpg");
+        let reply = server.post_bytes(
+            "/api/v1/libraries/family/uploads",
+            &photo(name, 2020),
+            &[("Fotela-Name", &named)],
+        );
+        assert!((200..300).contains(&reply.status), "{}", String::from_utf8_lossy(&reply.body));
+    };
+    let looked_at = |server: &Server, photos: u64| {
+        searched(server, photos);
+        until("the faces", || {
+            let progress = &faces_state(server)["progress"];
+            progress["done"] == photos && progress["running"] == false
+        });
+    };
+    #[track_caller]
+    fn once_each(looked: &[(String, String)], version: &str, photos: usize) {
+        let mut of: Vec<&str> = (looked.iter().filter(|(v, _)| v == version))
+            .map(|(_, photo)| photo.as_str())
+            .collect();
+        assert_eq!(of.len(), photos, "{version}: {looked:#?}");
+        of.dedup();
+        assert_eq!(of.len(), photos, "one was looked at twice for {version}");
+    }
+
+    // One of the two is upgraded while the server runs.
+    let server = world.serve();
+    looked_at(&server, 3);
+    world.worker.offers(upgraded());
+    upload(&server, "four");
+    looked_at(&server, 4);
+    drop(server);
+
+    // And it is the first to answer when the server starts again. It makes the vectors of the model
+    // in use, and the faces wait for the other one.
+    second.set_down(true);
+    let server = world.serve();
+    upload(&server, "five");
+    searched(&server, 5);
+    a_while();
+    let faces = faces_state(&server);
+    assert_eq!(faces["progress"]["done"], 4, "{faces}");
+    assert_eq!(faces["waiting"]["reason"], "The photo worker cannot be reached.", "{faces}");
+    second.set_down(false);
+    looked_at(&server, 5);
+    let looked = looked_for([&world.worker, &second]);
+    once_each(&looked, IDENTITY, 5);
+    once_each(&looked, FACES, 5);
+    assert_eq!(looked.len(), 10, "nothing under another version: {looked:#?}");
+    assert_eq!(server.get("/api/v1/libraries/family/search?q=three%20men").status, 200);
+
+    // Once the other is upgraded too, faces are looked for again, once; search follows the helper here,
+    // which is as it was. A new photo has the server connect, and learn of it: the connections it had
+    // are closed by now.
+    a_while();
+    second.offers(upgraded());
+    upload(&server, "six");
+    until("the faces of the new version", || {
+        let looked = looked_for([&world.worker, &second]);
+        looked.iter().filter(|(version, _)| version == NEW_FACES).count() == 6
+    });
+    looked_at(&server, 6);
+    a_while();
+    let looked = looked_for([&world.worker, &second]);
+    once_each(&looked, NEW_FACES, 6);
+    once_each(&looked, FACES, 5);
+    once_each(&looked, IDENTITY, 6);
 }
 
 #[test]
