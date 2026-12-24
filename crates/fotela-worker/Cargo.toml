@@ -10,7 +10,7 @@ autotests = false
 
 # On purpose neither fotela-core, -store nor -index: a worker cannot open a library (a test holds it).
 [dependencies]
-fotela-job = { path = "../fotela-job" }
+fotela-job.workspace = true
 fotela-media.workspace = true
 blake3.workspace = true
 getrandom.workspace = true

@@ -244,7 +244,7 @@ fn clip(label: &str) -> Vec<u8> {
     })
 }
 
-fn hash_of(bytes: &[u8]) -> String {
+pub fn hash_of(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 

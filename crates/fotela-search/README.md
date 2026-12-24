@@ -46,6 +46,7 @@ it says so; each answer is one line of JSON.
 | `{"hello": 1}` | `{"helper": "<version>", "pipeline": "...", "memory": <bytes>, "packs": [{"id", "name", "family", "dim", "licence", "size", "identity", "previous", "installed"}]}`: `memory` is the computer's (its container's limit when less); `previous`, the pack's identities under the pipelines kept from before |
 | `{"load": "eg2"}` | `{"identity": "eg2-6fdcc303", "dim": 512}`; the pack in use is let go first |
 | `{"load": "eg2", "identity": "…"}` | the same under one of `previous` (or its own identity); another is refused |
+| `{"load": "eg2", "texts_only": true}` | the same without the photo encoder, about 0.7 GB less memory: texts get the same vectors, and a photo is refused. `hello` says `"loads_texts_only": true` when the helper knows this |
 | `{"remove": "eg2"}` | `{"removed": true}`, or `false` when it was not installed; the pack is let go first when it is in use. The folder is moved aside, then removed |
 | `{"photo": [w, h], "bytes": w*h*3}` then the pixels (upright RGB, rows top to bottom; each side 1 to 4096) | `{"identity": ..., "vector": [...]}`, of unit length |
 | `{"text": "..."}` (1 to 4096 bytes) | the same |

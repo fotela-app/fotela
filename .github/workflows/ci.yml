@@ -206,6 +206,8 @@ jobs:
       - run: cargo nextest run --workspace --profile ci ${{ matrix.partition && format('--partition {0}', matrix.partition) || '' }}
         env:
           FOTELA_TEST_RAW: works
+          # The photo worker is built by the same cargo run as well.
+          FOTELA_TEST_WORKER: works
       # nextest does not run doc tests. There are none yet; this keeps the first
       # one from going unrun.
       - if: matrix.doc

@@ -71,5 +71,7 @@ mod watch_bulk;
 mod watch_cli;
 mod watch_serve;
 mod windows;
+#[cfg(unix)]
+mod workers;
 mod write;
 mod zone;

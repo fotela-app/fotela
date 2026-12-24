@@ -130,6 +130,11 @@ pub struct Tuning {
     /// sixth) and the watchdog's limit (a half) follow from it. A constant
     /// for users; tests shorten it.
     pub lease_ttl_ms: u64,
+    /// `serve` leaves a photo worker that cannot be used alone this long, six times as long the
+    /// second time in a row, and sixty times from then on.
+    pub worker_again_ms: u64,
+    /// A connection to a photo worker with nothing to do is closed after this long.
+    pub worker_idle_ms: u64,
 }
 
 impl Default for Tuning {
@@ -172,6 +177,8 @@ impl Default for Tuning {
             trash_empty_every_ms: 24 * 3600 * 1000,
             trash_retention_s: 30 * 24 * 3600,
             lease_ttl_ms: 60_000,
+            worker_again_ms: 10_000,
+            worker_idle_ms: 10_000,
         }
     }
 }

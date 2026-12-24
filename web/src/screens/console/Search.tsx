@@ -15,7 +15,7 @@ import { formatBytes, formatMemory, formatNumber, formatPercent, t } from "../..
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { Button, Dialog, Disclosure, DownloadIcon, Field, Group, inputClass, PackageIcon, PhotosIcon, Pill, ProcessorIcon, progressBar, Row, Rows, Segmented, SearchIcon, ServerIcon, StatusCard, type Tone } from "../../ui";
-import { ConsolePage, NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
+import { ConsolePage, NeedsLogin, OwnPassword, PhotosWait, Said, useLoginOff, wrongPassword } from "./parts";
 
 type Asking = { what: "use" | "delete" | "download"; pack: SearchPack };
 
@@ -128,6 +128,7 @@ function LibraryIndexing({ slug, name, speed }: { slug: string; name: string; sp
   const { done, total, passed_over: unread, running, seconds_left: seconds } = state.progress;
   const looked = Math.min(done, total);
   const waiting = Math.max(0, total - done - unread);
+  const why = waiting > 0 && speed !== "paused" ? state.waiting : undefined;
   const of = t("search.indexingOf", { done: formatNumber(looked), total: formatNumber(total) });
   return (
     <li>
@@ -144,6 +145,11 @@ function LibraryIndexing({ slug, name, speed }: { slug: string; name: string; sp
                     : running === true && seconds !== undefined
                       ? timeLeft(seconds)
                       : t("search.indexingWaiting", { count: waiting })}
+                </span>
+              ) : null}
+              {why !== undefined ? (
+                <span className="block" data-format>
+                  <PhotosWait why={why} />
                 </span>
               ) : null}
               {unread > 0 ? (
@@ -166,16 +172,21 @@ function LibraryIndexing({ slug, name, speed }: { slug: string; name: string; sp
   );
 }
 
+/** A shared helper takes no photos: with no photo workers either, they wait for one, and the speed is nobody's. */
+const nobodyLooks = (model: SearchModel) => model.helper.shared === true && model.workers !== true;
+
 /** Every library's photos and how far the model in use has looked at them. */
 function Indexing({ model }: { model: SearchModel }) {
   const libraries = useLibraries().data ?? [];
   if (!model.ready || libraries.length === 0) return null;
+  const waits = nobodyLooks(model);
+  const foot = model.workers === true ? t("search.indexingWorkers") : waits ? t("search.indexingShared") : t("search.indexingLead");
   return (
-    <Group title={t("search.indexing")} foot={model.helper.shared === true ? t("search.indexingShared") : t("search.indexingLead")}>
+    <Group title={t("search.indexing")} foot={foot}>
       <Rows list>
         {libraries.map((library) => (
           // The speed is not a shared helper's: photos there wait for a worker, paused or not.
-          <LibraryIndexing key={library.slug} slug={library.slug} name={library.name} speed={model.helper.shared === true ? "" : model.speed} />
+          <LibraryIndexing key={library.slug} slug={library.slug} name={library.name} speed={waits ? "" : model.speed} />
         ))}
       </Rows>
     </Group>
@@ -402,14 +413,18 @@ function speedSaid(speed: string): [string, string] {
 function Speed({ model }: { model: SearchModel }) {
   const set = useSetSearchSpeed();
   const shown = set.isPending ? (set.variables?.speed ?? model.speed) : model.speed;
+  // Photo workers have their own pace: paused or not is all there is to choose.
+  const on = model.speed === "paused" ? "low" : model.speed;
+  const said = (speed: string) => (model.workers === true && speed !== "paused" ? ([t("search.speedOn"), t("search.speedOnNote")] as const) : speedSaid(speed));
+  const speeds = model.workers === true ? ["paused", on] : model.speeds;
   return (
     <>
-      <Row icon={<ProcessorIcon />} label={t("search.speed")} hint={speedSaid(shown)[1]}>
+      <Row icon={<ProcessorIcon />} label={t("search.speed")} hint={said(shown)[1]}>
         <Segmented
           label={t("search.speedChoose")}
           value={shown}
           disabled={set.isPending}
-          options={model.speeds.map((speed) => ({ value: speed, label: speedSaid(speed)[0] }))}
+          options={speeds.map((speed) => ({ value: speed, label: said(speed)[0] }))}
           onChange={(speed) => set.mutate({ speed })}
         />
       </Row>
@@ -539,9 +554,9 @@ export function Search() {
           <Standing model={data} onDownload={(pack) => setAsking({ what: "download", pack })} />
           <Indexing model={data} />
           <Models model={data} ask={setAsking} error={choose.error ?? remove.error} />
-          <Group title={t("search.howRuns")} foot={data.helper.shared === true ? undefined : t("search.speedLead")}>
+          <Group title={t("search.howRuns")} foot={nobodyLooks(data) ? undefined : t(data.workers === true ? "search.speedWorkers" : "search.speedLead")}>
             <Rows>
-              {data.helper.shared === true ? null : <Speed model={data} />}
+              {nobodyLooks(data) ? null : <Speed model={data} />}
               {data.helper.operator === true ? <Told address={data.helper.address ?? ""} /> : <Where model={data} />}
             </Rows>
           </Group>

@@ -1062,6 +1062,24 @@ impl crate::VectorStore for PlainStore {
     }
 }
 
+/// The folders in `dir` that are folders themselves: a symbolic link is never followed, and
+/// anything else is left where it is. None when `dir` is not there.
+fn folders(dir: &Path) -> Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_err(dir)(e)),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_err(dir))?;
+        if entry.file_type().map_err(io_err(dir))?.is_dir() {
+            out.push(entry.path());
+        }
+    }
+    Ok(out)
+}
+
 impl DerivedStore for PlainStore {
     fn put_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash, bytes: &[u8]) -> Result<()> {
         // Never flushed: losing a cache entry to a power cut costs nothing.
@@ -1070,6 +1088,29 @@ impl DerivedStore for PlainStore {
 
     fn get_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<Option<Vec<u8>>> {
         read_optional(&self.derived_path(lib, kind, of)?)
+    }
+
+    fn has_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<bool> {
+        let path = self.derived_path(lib, kind, of)?;
+        path.try_exists().map_err(io_err(&path))
+    }
+
+    fn derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<Vec<(String, u64)>> {
+        let root = self.derived_root.join(self.slug(lib)?.as_str());
+        let mut kinds = Vec::new();
+        for kind in folders(&root)? {
+            let Some(name) = (kind.file_name().and_then(|n| n.to_str())).filter(|n| n.starts_with(prefix)) else {
+                continue;
+            };
+            let mut entries = 0;
+            for shard in folders(&kind)? {
+                entries += fs::read_dir(&shard).map_err(io_err(&shard))?.count() as u64;
+            }
+            if entries > 0 {
+                kinds.push((name.to_owned(), entries));
+            }
+        }
+        Ok(kinds)
     }
 
     fn remove_derived(&self, lib: &LibraryId, of: &ContentHash) -> Result<u32> {
@@ -1115,23 +1156,6 @@ impl DerivedStore for PlainStore {
 
     fn remove_derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<u32> {
         let root = self.derived_root.join(self.slug(lib)?.as_str());
-        // The folders of `dir` that are folders themselves: a symbolic link is
-        // never followed, and anything else is left where it is.
-        let folders = |dir: &Path| -> Result<Vec<PathBuf>> {
-            let entries = match fs::read_dir(dir) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-                Err(e) => return Err(io_err(dir)(e)),
-            };
-            let mut out = Vec::new();
-            for entry in entries {
-                let entry = entry.map_err(io_err(dir))?;
-                if entry.file_type().map_err(io_err(dir))?.is_dir() {
-                    out.push(entry.path());
-                }
-            }
-            Ok(out)
-        };
         let mut removed = 0;
         for kind in folders(&root)? {
             if !kind

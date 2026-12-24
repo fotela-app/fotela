@@ -270,6 +270,47 @@ fn the_timeline_of_the_copy_equals_the_sources() {
     assert_eq!(timeline(&target), theirs);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_restored_copy_connects_to_no_worker() {
+    let Some(s) = Set::new(None) else { return };
+    let worker = fotela_media::testkit::worker::StandIn::start();
+    s.cli
+        .write("one.jpg", &fotela_media::testkit::photo_jpeg(&Default::default(), 300, 200));
+    s.cli.import().ok();
+    crate::workers::pair(&s.cli.data(), &worker, 1);
+    s.push();
+    let target = s.copy("copy");
+    s.restore(&target, &[]).ok();
+    let serve = |data: &Path| {
+        let env = [
+            ("FOTELA_DATA", data.as_os_str()),
+            ("FOTELA_DEBUG_TUNING", std::ffi::OsStr::new(crate::workers::TUNING)),
+        ];
+        Server::start_listening(&s.cli, &["--port", "0"], &env)
+    };
+    let has_workers = |server: &Server| {
+        let reply = server.get("/api/admin/search/model");
+        assert_eq!(reply.status, 200);
+        reply.json()["workers"] == true
+    };
+    let copy = serve(&target);
+    assert!(!has_workers(&copy), "none was read, so none is connected to");
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(worker.connections(), 0);
+    drop(copy);
+    let source = serve(&s.cli.data());
+    assert!(has_workers(&source));
+    let began = std::time::Instant::now();
+    while worker.jobs().is_empty() {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(60),
+            "the source sends its photo"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn an_older_backup_is_restored_to_the_state_it_was_made_in() {
     let Some(s) = Set::new(None) else { return };

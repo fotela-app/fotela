@@ -65,6 +65,9 @@ and identity.
 
 ## In `serve`
 
+With [photo workers](workers.md) set up, the helper here is asked texts only and loads without its photo
+encoder; the thread below says which photos lack a vector and keeps what comes back.
+
 `crates/fotela/src/search.rs`. One background worker, a thread of its own as the face worker is:
 
 - after the server answers it checks the chosen pack; until it passes, the search routes answer
@@ -167,7 +170,7 @@ vectors of photos, the ranking and the photos stay in each household's own fotel
 - **`hello` says it is shared** (`shared`, `max_characters`), and then: the check compares the two
   known texts only; no photo, thread count or priority is sent, and the speed is as `paused`;
   photos with no vector are said to wait, none is passed over and search stays on, until a worker
-  gives them theirs (the workers of the same OpenSpec change, not built yet); its models cannot be
+  gives them theirs ([photo workers](workers.md)); its models cannot be
   downloaded or deleted from here (409); a text is never cut to be asked again, which would put it
   at the end of the line. A search over `max_characters` characters is 400.
 - **Vectors are not lost to it.** Nothing here can make a photo's vector again beside a shared
@@ -240,7 +243,7 @@ begins from the one with the most (the chosen pack's first among equals): `servi
 | --- | --- | --- |
 | `GET /api/v1/libraries/{slug}/search?q=…` | reader | a page of photos, the nearest first ([app contract](../reference/app-contract.md)) |
 | `GET /api/v1/libraries/{slug}/search/state` | reader | whether search can be used, the speed, the library's progress |
-| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library and `why` (`chosen` or `upgrade`), the speeds, `helper` (where it runs, its `version`, `outdated`, its computer's `memory` in bytes when it said, `shared` for one shared by several households, which leaves `memory` out, `operator` when `config.toml` names it), each pack's `memory` (`minimum`, `recommended`, bytes) when its family has figures |
+| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library and `why` (`chosen` or `upgrade`), the speeds, `workers` (true) when photo workers look at the photos, `helper` (where it runs, its `version`, `outdated`, its computer's `memory` in bytes when it said, `shared` for one shared by several households, which leaves `memory` out, `operator` when `config.toml` names it), each pack's `memory` (`minimum`, `recommended`, bytes) when its family has figures |
 | `POST /api/admin/search/indexing` `{"speed"}` | administrator | the same, after the speed is saved |
 | `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; for a pack not installed, 202 with `download` (`model`, `done`, `total`, bytes) once its download has started, the choice saved when it is installed; 409 below the pack's minimum memory or while another job runs; 400 for a pack the helper does not know |
 | `POST /api/admin/search/download/cancel` | administrator | the same, the download asked to end; 409 when none runs. A download that failed or was cancelled is said in `download_failed` (`model`, `reason`) until another starts |

@@ -198,12 +198,19 @@ export type Face = Infer<typeof face>;
 export const faceCounts = object({ people: num, suggestions: num, groups: num, few: num, skipped: num, unmatched: num });
 export type FaceCounts = Infer<typeof faceCounts>;
 
-/** `GET …/faces`: whether the library finds faces, with which model, how far it has got, and what waits for an answer. */
+/** Why photos wait while no photo worker can be used, and since when, where there is a time to say. */
+const photosWaiting = object({ reason: str, "since?": str });
+
+/**
+ * `GET …/faces`: whether the library finds faces, with which model, how far it has got, and what waits for an answer.
+ * `waiting` while photos are left that no photo worker can be sent; no `since` when none has the model.
+ */
 export const facesState = object({
   enabled: bool,
   model: str,
   models: list(object({ name: str, available: bool, "personal_use_only?": bool, "reason?": str })),
   progress: object({ done: num, total: num, running: bool }),
+  "waiting?": photosWaiting,
   counts: faceCounts,
 });
 export type FacesState = Infer<typeof facesState>;
@@ -730,6 +737,7 @@ export const searchState = object({
   speed: str,
   "max_characters?": num,
   progress: searchProgress,
+  "waiting?": photosWaiting,
   "switch?": searchSwitch,
 });
 export type SearchState = Infer<typeof searchState>;
@@ -766,6 +774,8 @@ export const searchModel = object({
   "download_failed?": object({ model: str, reason: str }),
   packs: list(searchPack),
   speeds: list(str),
+  // Photo workers look at the photos: of the speeds, only whether it is paused matters.
+  "workers?": bool,
   // `shared`: by several households, for search texts only; `operator`: named in config.toml, not chosen on the page.
   helper: object({ where: str, "address?": str, "version?": str, "outdated?": bool, "memory?": num, "shared?": bool, "operator?": bool }),
 });

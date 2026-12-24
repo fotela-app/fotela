@@ -1018,6 +1018,7 @@ dependencies = [
  "blake3",
  "clap",
  "fotela-core",
+ "fotela-job",
  "fotela-media",
  "fotela-protocol",
  "fotela-sources",
@@ -1095,6 +1096,7 @@ name = "fotela-media"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "fotela-job",
  "fotela-media",
  "fotela-protocol",
  "image",

@@ -223,6 +223,29 @@ describe("the search section", () => {
     expect(main.queryByRole("button", { name: "Pair" })).toBeNull();
   });
 
+  it("with photo workers says who looks at the photos and why they wait, and offers only to pause", async () => {
+    const working = model({ workers: true, helper: { where: "remote", address: "search:8471", shared: true, operator: true, version: "0.0.1", outdated: false } });
+    expect(mismatch(searchModel, working)).toBeNull();
+    const waiting = { reason: "The photo worker cannot be reached.", since: "2026-12-24T10:00:00Z" };
+    const { sent } = openAt(PATH, {
+      ...routes(() => working),
+      "GET /api/v1/libraries/family/search/state": () => ({
+        body: { ready: true, model: "eg2", speed: "low", progress: { done: 4, total: 6, passed_over: 0, running: true }, waiting },
+      }),
+      "POST /api/admin/search/indexing": { body: model({ workers: true, speed: "paused" }) },
+    });
+    expect(await screen.findByText("The photo worker cannot be reached.")).toBeTruthy();
+    expect(screen.getByText(/Photos wait since/)).toBeTruthy();
+    expect(screen.getByText(/Photo workers look at each new photo/)).toBeTruthy();
+    expect(screen.queryByText(/New photos wait for a worker/)).toBeNull();
+    const speed = screen.getByRole("radiogroup", { name: "Speed of looking at photos" });
+    expect(within(speed).getAllByRole("radio")).toHaveLength(2);
+    expect((within(speed).getByRole("radio", { name: "On" }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(speed).getByRole("radio", { name: "Paused" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/indexing", method: "POST", body: { speed: "paused" } }]));
+    await waitFor(() => expect(screen.queryByText("The photo worker cannot be reached.")).toBeNull());
+  });
+
   it("sets the speed", async () => {
     const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/indexing": { body: model({ speed: "full" }) } });
     const speed = await screen.findByRole("radiogroup", { name: "Speed of looking at photos" });

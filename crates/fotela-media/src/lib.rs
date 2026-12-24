@@ -29,6 +29,7 @@ mod sniff;
 pub mod testkit;
 mod thumb;
 pub mod video;
+pub mod worker;
 
 pub use faces::{Described, DetectedFace, FaceEngine, FaceHelper, FaceModel, FaceSession, Faces, face_engine};
 pub use heif::{HeifDecoder, heif_decoder};

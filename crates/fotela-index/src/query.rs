@@ -1518,6 +1518,42 @@ pub fn face_candidates(conn: &Connection, lib: &LibraryId) -> Result<Vec<FaceCan
         .collect()
 }
 
+/// A photo background work looks at, as it came into the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrivedPhoto {
+    pub asset_id: String,
+    pub content_hash: ContentHash,
+    /// The EXIF orientation the photo is turned by.
+    pub orientation: Option<u32>,
+    pub mime: String,
+    /// The bytes of its file.
+    pub bytes: u64,
+    /// When it came, as recorded: later ones sort after earlier ones.
+    pub imported_at: String,
+}
+
+/// The library's photos, the last to arrive first, whenever they were taken.
+pub fn photos_by_arrival(conn: &Connection, lib: &LibraryId) -> Result<Vec<ArrivedPhoto>> {
+    let mut stmt = conn.prepare_cached(concat!(
+        "SELECT a.asset_id, b.content_hash, a.orientation, b.mime, b.size, a.imported_at ",
+        photos!(),
+        " ORDER BY a.imported_at DESC, a.asset_id DESC"
+    ))?;
+    let mut rows = stmt.query(params![lib.as_str(), role::PRIMARY])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        out.push(ArrivedPhoto {
+            asset_id: r.get(0)?,
+            content_hash: ContentHash::parse(&r.get::<_, String>(1)?).map_err(|e| IndexError::Other(e.to_string()))?,
+            orientation: r.get::<_, Option<i64>>(2)?.and_then(|o| u32::try_from(o).ok()),
+            mime: r.get(3)?,
+            bytes: r.get::<_, i64>(4)?.try_into().unwrap_or(0),
+            imported_at: r.get(5)?,
+        });
+    }
+    Ok(out)
+}
+
 /// What a search is narrowed to before anything is ranked: each filter that
 /// is set must hold, on top of the photos background work looks at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

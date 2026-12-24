@@ -42,6 +42,7 @@ mod signals;
 mod throttle;
 mod upload;
 mod watched;
+mod workers;
 
 use clap::{Args, Parser, Subcommand};
 use fotela_core::watch::config::Named;
@@ -567,6 +568,8 @@ fn env() -> Result<Env, Failure> {
                 "sign_in_wait_ms" => t.sign_in_wait_ms = number,
                 "login_queue" => t.login_queue = number as usize,
                 "lease_ttl_ms" => t.lease_ttl_ms = number,
+                "worker_again_ms" => t.worker_again_ms = number,
+                "worker_idle_ms" => t.worker_idle_ms = number,
                 "guest_files_per_link" => t.guest_files_per_link = number,
                 "guest_bytes_per_link" => t.guest_bytes_per_link = number,
                 "guest_floor_bytes" => t.guest_floor_bytes = number,

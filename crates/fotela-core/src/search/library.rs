@@ -5,13 +5,12 @@
 //! pixels, in memory; nothing is written for it but the vector. A photo
 //! turned another way since gets a new one.
 
-use crate::photo::{Opened, Original};
-use crate::scan::ORIGINAL_MISSING;
+use crate::photo::{Chosen, Opened};
 use crate::{IndexReader, Result, Viewer};
 use fotela_index::{self as index, Filters, SearchCandidate};
 use fotela_media::search::{HelperFailure, PHOTO_EDGE, PIXELS, SearchEngine};
 use fotela_protocol::{ContentHash, LibraryId};
-use fotela_store::{BlobStore, VectorSpace, VectorStore, VectorTable};
+use fotela_store::{VectorSpace, VectorStore, VectorTable};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -215,26 +214,28 @@ impl LibraryVectors {
         Some(c)
     }
 
+    /// The photos still without a vector, without those that are out.
+    pub fn waiting(&self) -> impl Iterator<Item = &SearchCandidate> {
+        self.todo.iter()
+    }
+
+    /// Takes the photo `hash` turned as `orientation` says, wherever it is in the list: something
+    /// came of it elsewhere. As from [`begin`](LibraryVectors::begin), it is out then; `None` when it
+    /// is not waiting (any more).
+    pub fn take(&mut self, hash: &ContentHash, orientation: Option<u32>) -> Option<SearchCandidate> {
+        let of = |c: &SearchCandidate| c.content_hash == *hash && c.orientation == orientation;
+        let at = self.todo.iter().position(of)?;
+        let c = self.todo.remove(at)?;
+        self.out.push(Out {
+            candidate: c.clone(),
+            listed: true,
+        });
+        Some(c)
+    }
+
     /// Opens the original of a photo that [`begin`](LibraryVectors::begin) gave.
     pub fn open_original(&self, viewer: &Viewer, reader: &IndexReader, c: &SearchCandidate) -> Result<Opened> {
-        let conn = reader.conn();
-        let Some(blob) = index::primary_blob(conn, &c.asset_id)?.filter(|b| is_now(b, c)) else {
-            return Ok(Opened::Gone);
-        };
-        if index::asset_has_tag(conn, &blob.asset_id, ORIGINAL_MISSING)? || viewer.no_longer_that_file(&blob)? {
-            return Ok(Opened::Unreadable("the original is missing".into()));
-        }
-        match viewer.stores().open(&blob.library_id, &blob.locator) {
-            Ok(file) => Ok(Opened::Original(Original::of(file, &blob))),
-            Err(e) if viewer.folder_is_gone(&blob.library_id, &e) => {
-                Ok(Opened::Unreadable("the library's folder is not there".into()))
-            }
-            // Gone from the disk without being purged: `verify` says so; it has no picture.
-            Err(fotela_store::StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                Ok(Opened::Unreadable("the original is missing".into()))
-            }
-            Err(e) => Err(e.into()),
-        }
+        viewer.open_photo(reader, chosen(c))
     }
 
     /// Keeps the vector of a photo that is out, made under this table's identity:
@@ -242,7 +243,7 @@ impl LibraryVectors {
     /// nothing is kept. After an error it is still out.
     pub fn store(&mut self, reader: &IndexReader, c: &SearchCandidate, vector: &[f32]) -> Result<Embedded> {
         let conn = reader.conn();
-        if index::primary_blob(conn, &c.asset_id)?.is_none_or(|b| !is_now(&b, c)) {
+        if !chosen(c).is_now(reader)? {
             self.let_go(c);
             return Ok(Embedded::Gone);
         }
@@ -291,7 +292,10 @@ fn same(a: &SearchCandidate, b: &SearchCandidate) -> bool {
     a.content_hash == b.content_hash && a.orientation == b.orientation
 }
 
-/// Whether an asset's primary file is still the photo `c`, turned the same way.
-fn is_now(blob: &index::PrimaryBlob, c: &SearchCandidate) -> bool {
-    blob.content_hash == c.content_hash && blob.orientation == c.orientation
+fn chosen(c: &SearchCandidate) -> Chosen<'_> {
+    Chosen {
+        asset_id: &c.asset_id,
+        content_hash: &c.content_hash,
+        orientation: c.orientation,
+    }
 }
