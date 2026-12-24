@@ -1095,6 +1095,7 @@ name = "fotela-media"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "fotela-job",
  "fotela-media",
  "fotela-protocol",
  "image",

@@ -524,6 +524,17 @@ fn is_vector(vector: &[f32], model: FaceModel) -> bool {
     vector.len() == model.dimensions() && vector.iter().all(|v| v.is_finite()) && (length - 1.0).abs() <= 1e-3
 }
 
+/// Whether every face of an entry is one `model` describes: what is asked of a helper's answer, of
+/// one that was made elsewhere. That its boxes are inside the photo is so once it is decoded.
+pub(crate) fn describes(entry: &PhotoFaces, model: FaceModel) -> bool {
+    (entry.faces.iter()).all(|f| (0.0..=1.0).contains(&f.score) && is_vector(&f.vector, model))
+}
+
+/// The model a version is one of.
+pub fn model_of_version(version: &str) -> Option<FaceModel> {
+    FaceModel::ALL.into_iter().find(|m| check_version(version, *m).is_ok())
+}
+
 /// A helper that passed its check, with the models that passed, kept running
 /// for the next picture. Shared between threads, it answers one at a time.
 #[derive(Debug)]

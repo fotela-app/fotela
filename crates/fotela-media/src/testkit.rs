@@ -7,6 +7,8 @@
 //! Each takes a `payload` so tests can make as many distinct files as they
 //! like.
 
+pub mod worker;
+
 #[derive(Debug, Clone, Default)]
 pub struct JpegSpec<'a> {
     /// `YYYY:MM:DD HH:MM:SS`, as EXIF writes it.

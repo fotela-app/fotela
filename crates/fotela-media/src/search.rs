@@ -892,11 +892,16 @@ fn vector(answer: VectorAnswer, identity: &str, dim: usize) -> Result<Vec<f32>, 
             answer.identity
         ));
     }
-    let length = answer.vector.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt();
-    if answer.vector.len() != dim || !answer.vector.iter().all(|v| v.is_finite()) || (length - 1.0).abs() > 1e-3 {
+    if !is_vector(&answer.vector, dim) {
         return Err("fotela-search gave a vector of another length, or not of unit length".into());
     }
     Ok(answer.vector)
+}
+
+/// Whether `vector` has `dim` numbers, all finite, and is of unit length.
+pub(crate) fn is_vector(vector: &[f32], dim: usize) -> bool {
+    let length = vector.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt();
+    vector.len() == dim && vector.iter().all(|v| v.is_finite()) && (length - 1.0).abs() <= 1e-3
 }
 
 /// A helper whose pack passed its check, kept running for the next request.

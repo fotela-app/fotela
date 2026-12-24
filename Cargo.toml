@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 fotela-protocol = { path = "crates/fotela-protocol" }
 fotela-store = { path = "crates/fotela-store" }
+fotela-job = { path = "crates/fotela-job" }
 fotela-media = { path = "crates/fotela-media" }
 fotela-index = { path = "crates/fotela-index" }
 fotela-core = { path = "crates/fotela-core" }

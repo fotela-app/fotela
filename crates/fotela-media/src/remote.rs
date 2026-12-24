@@ -188,7 +188,7 @@ fn config(fingerprint: [u8; 32]) -> Result<ClientConfig, String> {
         .with_no_client_auth())
 }
 
-type Stream = BufReader<StreamOwned<ClientConnection, TcpStream>>;
+pub(crate) type Stream = BufReader<StreamOwned<ClientConnection, TcpStream>>;
 
 /// A connection to a remote helper, made at the first request and kept for the next ones.
 pub(crate) struct RemoteSession {
@@ -308,47 +308,7 @@ impl RemoteSession {
 
     fn connect(&self) -> Result<Stream, (Trouble, String)> {
         let unreachable = |why: String| (Trouble::Unreachable, why);
-        let addresses: Vec<_> = self
-            .pairing
-            .address
-            .to_socket_addrs()
-            .map_err(|e| unreachable(format!("cannot be found: {e}")))?
-            .collect();
-        let mut tcp = Err(unreachable("has no address".into()));
-        for address in addresses {
-            match TcpStream::connect_timeout(&address, CONNECT) {
-                Ok(stream) => {
-                    tcp = Ok(stream);
-                    break;
-                }
-                Err(e) => tcp = Err(unreachable(format!("cannot be reached: {e}"))),
-            }
-        }
-        let tcp = tcp?;
-        let deadline = |t| tcp.set_read_timeout(Some(t)).and_then(|()| tcp.set_write_timeout(Some(t)));
-        deadline(CONNECT).map_err(|e| unreachable(e.to_string()))?;
-        let _ = tcp.set_nodelay(true);
-        let config = config(self.pairing.fingerprint).map_err(unreachable)?;
-        let name = ServerName::try_from(CERTIFICATE_NAME).expect("a DNS name");
-        let mut tls = ClientConnection::new(Arc::new(config), name).map_err(|e| unreachable(e.to_string()))?;
-        let mut tcp_ref = &tcp;
-        while tls.is_handshaking() {
-            if let Err(e) = tls.complete_io(&mut tcp_ref) {
-                let paired = e
-                    .get_ref()
-                    .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-                    .is_some_and(|r| matches!(r, rustls::Error::General(_) | rustls::Error::InvalidCertificate(_)));
-                return Err(if paired {
-                    (
-                        Trouble::NotPaired,
-                        format!("is not the paired helper: its certificate is another, or not signed with its key ({e})"),
-                    )
-                } else {
-                    unreachable(format!("the secure connection failed: {e}"))
-                });
-            }
-        }
-        let mut stream = BufReader::new(StreamOwned::new(tls, tcp));
+        let mut stream = encrypted(&self.pairing, CERTIFICATE_NAME)?;
         let mut first = serde_json::to_vec(&serde_json::json!({
             "token": self.pairing.token,
             "low_priority": self.low_priority,
@@ -376,8 +336,55 @@ impl RemoteSession {
     }
 }
 
+/// An encrypted connection to the paired program at `pairing`'s address, with nothing said on it
+/// yet, not even the token. `name` is the one its certificate is made for. Reading and writing wait
+/// at most [`CONNECT`].
+pub(crate) fn encrypted(pairing: &Pairing, name: &'static str) -> Result<Stream, (Trouble, String)> {
+    let unreachable = |why: String| (Trouble::Unreachable, why);
+    let addresses: Vec<_> = pairing
+        .address
+        .to_socket_addrs()
+        .map_err(|e| unreachable(format!("cannot be found: {e}")))?
+        .collect();
+    let mut tcp = Err(unreachable("has no address".into()));
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, CONNECT) {
+            Ok(stream) => {
+                tcp = Ok(stream);
+                break;
+            }
+            Err(e) => tcp = Err(unreachable(format!("cannot be reached: {e}"))),
+        }
+    }
+    let tcp = tcp?;
+    let deadline = |t| tcp.set_read_timeout(Some(t)).and_then(|()| tcp.set_write_timeout(Some(t)));
+    deadline(CONNECT).map_err(|e| unreachable(e.to_string()))?;
+    let _ = tcp.set_nodelay(true);
+    let config = config(pairing.fingerprint).map_err(unreachable)?;
+    let name = ServerName::try_from(name).expect("a DNS name");
+    let mut tls = ClientConnection::new(Arc::new(config), name).map_err(|e| unreachable(e.to_string()))?;
+    let mut tcp_ref = &tcp;
+    while tls.is_handshaking() {
+        if let Err(e) = tls.complete_io(&mut tcp_ref) {
+            let paired = e
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+                .is_some_and(|r| matches!(r, rustls::Error::General(_) | rustls::Error::InvalidCertificate(_)));
+            return Err(if paired {
+                (
+                    Trouble::NotPaired,
+                    format!("is not the paired helper: its certificate is another, or not signed with its key ({e})"),
+                )
+            } else {
+                unreachable(format!("the secure connection failed: {e}"))
+            });
+        }
+    }
+    Ok(BufReader::new(StreamOwned::new(tls, tcp)))
+}
+
 /// One line, its newline included, of at most `max` bytes.
-fn read_line(stream: &mut impl BufRead, max: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn read_line(stream: &mut impl BufRead, max: u64) -> Result<Vec<u8>, String> {
     let mut line = Vec::new();
     match stream.take(max).read_until(b'\n', &mut line) {
         Ok(_) if line.last() == Some(&b'\n') => Ok(line),

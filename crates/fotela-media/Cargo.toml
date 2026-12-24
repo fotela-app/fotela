@@ -14,9 +14,10 @@ workspace = true
 
 [features]
 # Builders for small synthetic media files, used by tests across the workspace.
-testkit = []
+testkit = ["dep:rcgen"]
 
 [dependencies]
+fotela-job.workspace = true
 fotela-protocol.workspace = true
 chrono.workspace = true
 image.workspace = true
@@ -29,6 +30,7 @@ thiserror.workspace = true
 # A remote search helper's connection: TLS 1.3, its certificate pinned by its SHA-256.
 rustls.workspace = true
 sha2.workspace = true
+rcgen = { workspace = true, optional = true }
 
 [dev-dependencies]
 fotela-media = { path = ".", features = ["testkit"] }
