@@ -1,7 +1,11 @@
 //! `config.toml`: the settings a person may change, at the root of the data
-//! directory. One table so far, `[serve]`: where `fotela serve` listens when
+//! directory. `[serve]`: where `fotela serve` listens when
 //! it is started with none of `--port`, `--listen`, `--origin` or
 //! `--trust-proxy` (OpenSpec `admin-console`, U3 and D8).
+//!
+//! `[search_helper]`: a search helper shared by the households of a server
+//! (OpenSpec `derived-workers`, decision 12), written by whoever runs the
+//! server and never by fotela.
 //!
 //! The file is written whole and atomically ([`MetaStore::put_doc`]). The
 //! comment at its head and every key this version does not know are kept;
@@ -14,6 +18,7 @@
 use crate::{Error, Instance, Result};
 use fotela_store::DocScope;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 
 pub(crate) const CONFIG: &str = "config.toml";
 
@@ -39,6 +44,7 @@ const FIRST_CONFIG: &str = "\
 ";
 
 const SERVE: &str = "serve";
+const SEARCH_HELPER: &str = "search_helper";
 
 /// Why a port of 0 is not saved.
 pub const PORT_ZERO: &str = "port 0 picks a different port at every start and cannot be saved";
@@ -58,6 +64,18 @@ pub struct ServeSettings {
     /// The names the share address is reached by, as written; empty when
     /// there is no share address.
     pub share_origins: Vec<String>,
+}
+
+/// The `[search_helper]` table: the helper search uses instead of the one
+/// beside fotela or one paired on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHelperSettings {
+    /// `host:port`.
+    pub address: String,
+    /// The SHA-256 of its certificate, in lower-case hexadecimal.
+    pub fingerprint: String,
+    /// The file its token is in: not in `config.toml`, which goes into backups.
+    pub token_file: PathBuf,
 }
 
 fn damaged(why: impl std::fmt::Display) -> Error {
@@ -144,6 +162,48 @@ fn serve_of(table: &toml::Table) -> Result<Option<ServeSettings>> {
     }))
 }
 
+/// The `[search_helper]` table of `table`, when there is one.
+fn search_helper_of(table: &toml::Table) -> Result<Option<SearchHelperSettings>> {
+    let Some(value) = table.get(SEARCH_HELPER) else {
+        return Ok(None);
+    };
+    let helper = value.as_table().ok_or_else(|| damaged("[search_helper] is not a table"))?;
+    let text = |key: &str| match helper.get(key) {
+        Some(toml::Value::String(text)) => Ok(text.trim().to_owned()),
+        Some(_) => Err(damaged(format!("[search_helper] {key} is not a string"))),
+        None => Err(damaged(format!("[search_helper] has no {key}"))),
+    };
+    let address = text("address")?;
+    let port = address.rsplit_once(':').filter(|(host, _)| !host.is_empty());
+    if port.is_none_or(|(_, port)| port.parse::<u16>().is_err()) || address.contains(char::is_whitespace) {
+        return Err(damaged(format!("[search_helper] address = {address:?} is not host:port")));
+    }
+    let fingerprint = text("fingerprint")?.to_ascii_lowercase();
+    if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(damaged(
+            "[search_helper] fingerprint is not the SHA-256 of a certificate: the last part of the pairing code",
+        ));
+    }
+    let token_file = PathBuf::from(text("token_file")?);
+    if !token_file.is_absolute() {
+        return Err(damaged("[search_helper] token_file is not an absolute path"));
+    }
+    Ok(Some(SearchHelperSettings {
+        address,
+        fingerprint,
+        token_file,
+    }))
+}
+
+/// The same, of the file's bytes.
+fn search_helper_in(bytes: &[u8]) -> Result<Option<SearchHelperSettings>> {
+    match parse(bytes) {
+        Ok((_, table)) => search_helper_of(&table),
+        Err(why) if bytes.windows(SEARCH_HELPER.len()).any(|w| w == SEARCH_HELPER.as_bytes()) => Err(why),
+        Err(_) => Ok(None),
+    }
+}
+
 /// `head` and `table` as the file is written: the head comment, a blank
 /// line, the TOML. The comment `init` wrote first is replaced by today's.
 fn render(head: &str, table: &toml::Table) -> Result<Vec<u8>> {
@@ -160,21 +220,50 @@ fn render(head: &str, table: &toml::Table) -> Result<Vec<u8>> {
     .into_bytes())
 }
 
-/// A `config.toml` restored from a backup, with its `[serve]` table set
-/// aside, so that a copy restored elsewhere does not listen where the
-/// original did (OpenSpec `admin-console`, U4): what the copy keeps, and
-/// what is set aside (the table alone, under the head comment). A file that
-/// cannot be read is set aside whole and the copy starts from the default.
-/// `None` when there is no `[serve]` table.
-pub fn set_serve_aside(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+/// What [`set_aside`] made of a restored `config.toml`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SetAside {
+    /// What the copy keeps.
+    pub kept: Vec<u8>,
+    /// What is set aside: the tables alone, under the head comment.
+    pub aside: Vec<u8>,
+    /// Whether `[serve]` is among it, and `[search_helper]`.
+    pub serve: bool,
+    pub search_helper: bool,
+}
+
+/// A `config.toml` restored from a backup, with the tables that belong to
+/// the original's place set aside: `[serve]`, so that a copy restored
+/// elsewhere does not listen where the original did (OpenSpec
+/// `admin-console`, U4), and `[search_helper]`, so that a copy looked at on
+/// the same computer does not find the token file and search as the
+/// original's household. A file that cannot be read is set aside whole and
+/// the copy starts from the default. `None` when it has neither table.
+pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
     let Ok((head, mut table)) = parse(bytes) else {
-        return Some((DEFAULT_CONFIG.as_bytes().to_vec(), bytes.to_vec()));
+        return Some(SetAside {
+            kept: DEFAULT_CONFIG.as_bytes().to_vec(),
+            aside: bytes.to_vec(),
+            serve: true,
+            search_helper: false,
+        });
     };
-    let serve = table.remove(SERVE)?;
-    let aside = toml::Table::from_iter([(SERVE.to_owned(), serve)]);
+    let mut aside = toml::Table::new();
+    for key in [SERVE, SEARCH_HELPER] {
+        if let Some(value) = table.remove(key) {
+            aside.insert(key.to_owned(), value);
+        }
+    }
+    if aside.is_empty() {
+        return None;
+    }
     // Both made from what was just read: neither can fail to be written.
-    let (kept, aside) = (render(&head, &table).ok()?, render(&head, &aside).ok()?);
-    Some((kept, aside))
+    Some(SetAside {
+        kept: render(&head, &table).ok()?,
+        serve: aside.contains_key(SERVE),
+        search_helper: aside.contains_key(SEARCH_HELPER),
+        aside: render(&head, &aside).ok()?,
+    })
 }
 
 impl Instance {
@@ -184,6 +273,18 @@ impl Instance {
         match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
             None => Ok(None),
             Some(bytes) => serve_of(&parse(&bytes)?.1),
+        }
+    }
+
+    /// The `[search_helper]` table of `config.toml`, when there is one; an
+    /// entry that cannot be read is an error, so that search never falls back
+    /// to a model of its own unnoticed. A file that is no TOML at all is an
+    /// error when it names the table anywhere; else it has none, so that a
+    /// flag of `serve` stays the way past it.
+    pub fn search_helper_settings(&self) -> Result<Option<SearchHelperSettings>> {
+        match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
+            Some(bytes) => search_helper_in(&bytes),
+            None => Ok(None),
         }
     }
 
@@ -327,21 +428,79 @@ mod tests {
     #[test]
     fn a_restored_file_keeps_everything_but_its_serve_table_which_is_set_aside_under_its_head() {
         let text = "# mine\n\ntop = 1\n\n[serve]\nlisten = \"0.0.0.0:8470\"\nextra = true\n\n[other]\na = 2\n";
-        let (kept, aside) = set_serve_aside(text.as_bytes()).unwrap();
-        let (kept, aside) = (String::from_utf8(kept).unwrap(), String::from_utf8(aside).unwrap());
+        let set = set_aside(text.as_bytes()).unwrap();
+        assert_eq!((set.serve, set.search_helper), (true, false));
+        let (kept, aside) = (String::from_utf8(set.kept).unwrap(), String::from_utf8(set.aside).unwrap());
         assert_eq!(kept, "# mine\n\ntop = 1\n\n[other]\na = 2\n");
         assert_eq!(aside, "# mine\n\n[serve]\nextra = true\nlisten = \"0.0.0.0:8470\"\n");
         assert_eq!(read(&kept).unwrap(), None);
         assert_eq!(read(&aside).unwrap(), Some(settings("0.0.0.0:8470", &[], &[])));
 
-        let (kept, _) = set_serve_aside(b"# only\n\n[serve]\nlisten = \"0.0.0.0:1\"\n").unwrap();
-        assert_eq!(kept, b"# only\n", "a file left with no key is its head comment");
-        assert_eq!(set_serve_aside(FIRST_CONFIG.as_bytes()), None, "nothing to set aside");
+        let set = set_aside(b"# only\n\n[serve]\nlisten = \"0.0.0.0:1\"\n").unwrap();
+        assert_eq!(set.kept, b"# only\n", "a file left with no key is its head comment");
+        assert_eq!(set_aside(FIRST_CONFIG.as_bytes()), None, "nothing to set aside");
         let broken = b"[serve\nlisten = 1\n";
+        let set = set_aside(broken).unwrap();
         assert_eq!(
-            set_serve_aside(broken),
-            Some((DEFAULT_CONFIG.as_bytes().to_vec(), broken.to_vec())),
+            (set.kept.as_slice(), set.aside.as_slice()),
+            (DEFAULT_CONFIG.as_bytes(), broken.as_slice()),
             "a file that cannot be read is set aside whole"
         );
+    }
+
+    fn helper_table(fingerprint: &str) -> String {
+        format!(
+            "[search_helper]\naddress = \"search:8471\"\nfingerprint = \"{fingerprint}\"\ntoken_file = \"/run/secrets/search\"\n"
+        )
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_search_helper_reads_back_and_one_that_cannot_be_read_says_what_is_wrong() {
+        let read = |text: &str| search_helper_in(text.as_bytes());
+        assert_eq!(read(DEFAULT_CONFIG).unwrap(), None);
+        let good = helper_table(&"AB".repeat(32));
+        assert_eq!(
+            read(&good).unwrap(),
+            Some(SearchHelperSettings {
+                address: "search:8471".into(),
+                fingerprint: "ab".repeat(32),
+                token_file: "/run/secrets/search".into(),
+            })
+        );
+        // A flag of `serve` is the way past a file that cannot be read, when it names no helper.
+        assert_eq!(read("[serve\n").unwrap(), None);
+        for (text, said) in [
+            ("search_helper = 1\n".to_owned(), "[search_helper] is not a table"),
+            ("[search_helper]\n".to_owned(), "[search_helper] has no address"),
+            (good.replace("address = \"", "address = "), "cannot be read"),
+            (good.replace("search:8471", "search"), "is not host:port"),
+            (good.replace("search:8471", ":8471"), "is not host:port"),
+            (good.replace("search:8471", "search:x"), "is not host:port"),
+            (helper_table("ab"), "[search_helper] fingerprint is not the SHA-256"),
+            (good.replace("/run/", "run/"), "token_file is not an absolute path"),
+            (
+                good.replace("\"/run/secrets/search\"", "2"),
+                "[search_helper] token_file is not a string",
+            ),
+        ] {
+            match read(&text) {
+                Err(Error::Damaged(message)) => assert!(message.contains(said), "{text:?}: {message}"),
+                other => panic!("{text:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_restored_file_has_its_search_helper_set_aside_too() {
+        let helper = helper_table(&"ab".repeat(32));
+        let text = format!("# mine\n\ntop = 1\n\n{helper}\n[serve]\nlisten = \"0.0.0.0:8470\"\n");
+        let set = set_aside(text.as_bytes()).unwrap();
+        assert_eq!((set.serve, set.search_helper), (true, true));
+        assert_eq!(set.kept, b"# mine\n\ntop = 1\n");
+        let aside = String::from_utf8(set.aside).unwrap();
+        assert!(aside.contains("[serve]") && aside.contains(&helper), "{aside}");
+        let set = set_aside(helper.as_bytes()).unwrap();
+        assert_eq!((set.serve, set.search_helper), (false, true));
     }
 }

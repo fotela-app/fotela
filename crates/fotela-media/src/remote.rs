@@ -215,6 +215,11 @@ struct Paired {
     paired: String,
 }
 
+#[derive(Deserialize)]
+struct Refused {
+    error: String,
+}
+
 impl RemoteSession {
     pub(crate) fn new(pairing: Pairing, low_priority: bool, timeout: Duration, max_answer: u64) -> RemoteSession {
         RemoteSession {
@@ -356,6 +361,11 @@ impl RemoteSession {
             .map_err(|e| unreachable(format!("the connection was lost: {e}")))?;
         let answer = read_line(&mut stream, 4096).map_err(unreachable)?;
         if serde_json::from_slice::<Paired>(&answer).is_err() {
+            // A shared helper with no place for one more connection of this household: tried again,
+            // as one that cannot be reached is; the pairing is right.
+            if serde_json::from_slice::<Refused>(&answer).is_ok_and(|r| r.error.starts_with("busy")) {
+                return Err(unreachable("has no place for another connection now".into()));
+            }
             return Err((Trouble::NotPaired, "refused the pairing: pair it again".into()));
         }
         let tcp = &stream.get_ref().sock;

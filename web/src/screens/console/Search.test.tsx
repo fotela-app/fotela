@@ -197,6 +197,32 @@ describe("the search section", () => {
     expect(within(card).getByText(/It is not downloaded: the computer search runs on has less memory than it needs/)).toBeTruthy();
   });
 
+  it("of a helper several households share offers no download, no deletion and no speed, and says new photos wait for a worker", async () => {
+    const missing = { ...other, id: "c", name: "Third model", installed: false, removable: false };
+    const shared = model({
+      packs: [eg2, { ...other, removable: false }, missing],
+      helper: { where: "remote", address: "search:8471", shared: true, operator: true, version: "0.0.1", outdated: false },
+    });
+    expect(mismatch(searchModel, shared)).toBeNull();
+    openAt(PATH, {
+      ...routes(() => shared),
+      "GET /api/v1/libraries/family/search/state": () => ({
+        body: { ready: true, model: "eg2", speed: "paused", max_characters: 100, progress: { done: 4, total: 6, passed_over: 0, running: false } },
+      }),
+    });
+    expect(await screen.findByText("Search is ready")).toBeTruthy();
+    expect(await screen.findByText("2 photos wait.")).toBeTruthy();
+    expect(screen.getByText(/New photos wait for a worker/)).toBeTruthy();
+    expect(screen.getByText(/shared by several households/)).toBeTruthy();
+    const main = within(screen.getByRole("main"));
+    expect(main.queryByRole("button", { name: /Download|Delete/ })).toBeNull();
+    expect(main.queryByText("No internet on the server?")).toBeNull();
+    expect(main.queryByRole("radio")).toBeNull();
+    // Where it runs is told, not chosen.
+    expect(screen.getByText(/search:8471/).textContent).toContain("config.toml");
+    expect(main.queryByRole("button", { name: "Pair" })).toBeNull();
+  });
+
   it("sets the speed", async () => {
     const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/indexing": { body: model({ speed: "full" }) } });
     const speed = await screen.findByRole("radiogroup", { name: "Speed of looking at photos" });

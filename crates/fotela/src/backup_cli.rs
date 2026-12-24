@@ -370,6 +370,9 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
             "where the original listened is not used by the copy, which listens on 127.0.0.1:8470; the setting is in config.toml.restored, and `fotela listen set` changes it"
         );
     }
+    if restored.search_helper_set_aside {
+        println!("the search helper the original shared is not used by the copy; its setting is in config.toml.restored");
+    }
     for slug in &restored.external {
         println!(
             "the files of the external library {slug} are in its own folder below --external-to; library.json still names the original folder"
