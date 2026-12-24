@@ -3715,7 +3715,10 @@ while (my $line = <STDIN>) {
         assert_eq!(status, 200, "{answer}");
         assert_eq!(answer["helper"]["where"], "this");
         assert!(w.settings().get("helper").is_none());
-        w.serving_all("eg2-1", 2);
+        // The remote one is not asked any more. Beside a test there is no helper, or one with no model.
+        let asked = remote.asked("hello");
+        w.until("checked with the helper here", |m| m["ready"] == false);
+        assert_eq!(remote.asked("hello"), asked);
     }
 
     fn shared_remote() -> Remote {
