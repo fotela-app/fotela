@@ -19,7 +19,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -43,6 +43,9 @@ pub(crate) const MAX_ANSWER: u64 = 1 << 20;
 pub(crate) const WATCH: Duration = Duration::from_millis(200);
 const CODE_PREFIX: &str = "fs1";
 
+/// A key and its certificate.
+type Pair = (Vec<u8>, Vec<u8>);
+
 /// The helper's own key, certificate and token.
 pub struct Identity {
     key: Vec<u8>,
@@ -55,16 +58,31 @@ impl Identity {
         models.join("remote")
     }
 
-    /// The identity kept in `models`, made the first time.
+    /// The key and certificate kept in `models`; `None` only when there is no certificate. The
+    /// certificate is written after the key: with it, the key is there and whole.
+    fn kept(models: &Path) -> Result<Option<Pair>, String> {
+        let read = |name: &str| std::fs::read(Identity::folder(models).join(name));
+        match read("certificate.der") {
+            Ok(certificate) => match read("key.der") {
+                Ok(key) => Ok(Some((key, certificate))),
+                Err(e) => Err(unreadable(models, "key.der", &e)),
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(unreadable(models, "certificate.der", &e)),
+        }
+    }
+
+    /// The identity kept in `models`, made the first time. It is never made again in the place of
+    /// one that cannot be read: every fotela paired with this helper knows its certificate.
     pub fn load_or_make(models: &Path) -> Result<Identity, String> {
         let dir = Identity::folder(models);
-        let read = |name: &str| std::fs::read(dir.join(name));
-        // The token is written last: with it, the others are there and whole.
-        let kept = || match (read("key.der"), read("certificate.der"), Identity::token(models)) {
-            (Ok(key), Ok(certificate), Some(token)) => Some(Identity { key, certificate, token }),
-            _ => None,
+        let whole = || {
+            Ok::<_, String>(match (Identity::kept(models)?, Identity::token(models)) {
+                (Some((key, certificate)), Some(token)) => Some(Identity { key, certificate, token }),
+                _ => None,
+            })
         };
-        if let Some(identity) = kept() {
+        if let Some(identity) = whole()? {
             return Ok(identity);
         }
         // One program at a time makes it (a helper that starts, a household added): a code with the
@@ -73,14 +91,20 @@ impl Identity {
         std::fs::create_dir_all(&dir).map_err(failed)?;
         let lock = open_private(&dir.join("identity.lock")).map_err(failed)?;
         lock.lock().map_err(failed)?;
-        if let Some(identity) = kept() {
+        if let Some(identity) = whole()? {
             return Ok(identity);
         }
-        if read("key.der").is_ok() && read("certificate.der").is_ok() {
+        if Identity::kept(models)?.is_some() {
             return Err(format!(
                 "{} cannot be read: make another with pair --reset",
                 dir.join("token").display()
             ));
+        }
+        // The token is written last, and a household is added after it: with either, there was a
+        // certificate.
+        let no_token = std::fs::read(dir.join("token")).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+        if !no_token || !crate::households::labels(models)?.is_empty() {
+            return Err(unreadable(models, "certificate.der", &ErrorKind::NotFound.into()));
         }
         let key = rcgen::KeyPair::generate().map_err(|e| format!("no key could be made: {e}"))?;
         let params = rcgen::CertificateParams::new(vec!["fotela-search".to_owned()])
@@ -111,10 +135,14 @@ impl Identity {
 
     /// A new token: every fotela paired with the old one must be paired again.
     pub fn reset_token(models: &Path) -> Result<Identity, String> {
-        let mut identity = Identity::load_or_make(models)?;
-        identity.token = new_token()?;
-        write_private(&Identity::folder(models).join("token"), identity.token.as_bytes())?;
-        Ok(identity)
+        // The old token may be what cannot be read.
+        let (key, certificate) = match Identity::load_or_make(models) {
+            Ok(identity) => (identity.key, identity.certificate),
+            Err(why) => Identity::kept(models)?.ok_or(why)?,
+        };
+        let token = new_token()?;
+        write_private(&Identity::folder(models).join("token"), token.as_bytes())?;
+        Ok(Identity { key, certificate, token })
     }
 
     /// What an administrator gives fotela to pair it.
@@ -143,6 +171,15 @@ impl Identity {
             })
             .map_err(|e| format!("the key and certificate cannot be used: {e}"))
     }
+}
+
+fn unreadable(models: &Path, name: &str, why: &std::io::Error) -> String {
+    let dir = Identity::folder(models);
+    format!(
+        "{}: {why}: put it back from a copy, or remove {} to start again, after which every fotela is paired again",
+        dir.join(name).display(),
+        dir.display()
+    )
 }
 
 fn valid_token(token: &str) -> bool {
@@ -556,6 +593,56 @@ while (my $line = <STDIN>) {{
         }
     }
 
+    #[test]
+    fn an_identity_that_cannot_be_read_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = Identity::folder(dir.path());
+        let code = || Identity::load_or_make(dir.path()).map(|i| i.code());
+        let first = code().unwrap();
+        let (token, aside) = (remote.join("token"), remote.join("aside"));
+        // Somebody may be paired with it: by its own token, or as a household of a shared helper.
+        for household in [false, true] {
+            if household {
+                crate::households::add(dir.path(), "one").unwrap();
+                std::fs::rename(&token, remote.join("token.aside")).unwrap();
+            }
+            for name in ["key.der", "certificate.der"] {
+                let file = remote.join(name);
+                std::fs::rename(&file, &aside).unwrap();
+                assert!(code().unwrap_err().contains(name), "{name} is gone");
+                assert!(Identity::reset_token(dir.path()).is_err(), "{name} is gone");
+                // There, but not to be read.
+                std::fs::create_dir(&file).unwrap();
+                assert!(code().unwrap_err().contains(name), "{name} cannot be read");
+                std::fs::remove_dir(&file).unwrap();
+                std::fs::rename(&aside, &file).unwrap();
+            }
+        }
+        std::fs::rename(remote.join("token.aside"), &token).unwrap();
+        assert_eq!(code().unwrap(), first);
+    }
+    #[test]
+    fn a_first_start_that_was_killed_before_the_certificate_was_written_is_done_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Identity::load_or_make(dir.path()).unwrap().code();
+        for name in ["certificate.der", "token"] {
+            std::fs::remove_file(Identity::folder(dir.path()).join(name)).unwrap();
+        }
+        assert_ne!(Identity::load_or_make(dir.path()).unwrap().code(), first);
+    }
+    #[test]
+    fn a_token_that_is_lost_is_made_again_by_a_reset_and_the_certificate_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let certificate = |code: String| code.rsplit('.').next().unwrap().to_owned();
+        let first = Identity::load_or_make(dir.path()).unwrap().code();
+        std::fs::remove_file(Identity::folder(dir.path()).join("token")).unwrap();
+        let why = Identity::load_or_make(dir.path()).err().unwrap();
+        assert!(why.contains("pair --reset"), "{why}");
+        let reset = Identity::reset_token(dir.path()).unwrap().code();
+        assert_ne!(reset, first);
+        assert_eq!(certificate(reset.clone()), certificate(first));
+        assert_eq!(Identity::load_or_make(dir.path()).unwrap().code(), reset);
+    }
     #[test]
     fn the_identity_is_made_once_kept_private_and_a_reset_changes_only_the_token() {
         let dir = tempfile::tempdir().unwrap();

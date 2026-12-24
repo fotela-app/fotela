@@ -1,7 +1,7 @@
 ---
 title: Search
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 applies_to: [crates/fotela-search/, crates/fotela-media/src/search.rs, crates/fotela-media/src/remote.rs, crates/fotela-media/assets/search/, crates/fotela-core/src/search/, crates/fotela-store/src/search_folder.rs, crates/fotela-store/src/vectors.rs, crates/fotela/src/search.rs, crates/fotela/src/search_cli.rs, crates/fotela/tests/search_serve.rs, crates/fotela/tests/search_cli.rs, crates/fotela-core/tests/search.rs, scripts/build-search-pack.sh, scripts/search-pack/]
 ---
 
@@ -135,6 +135,9 @@ they come) and its CPU priority is asked per connection.
   tried again after 10 s, 1 min, then every 10 min. A photo is never passed over because of it,
   and there is no fallback to a helper here. One that is not the paired one (another certificate,
   a token refused) says to pair it again.
+- The helper makes its key, certificate and token once and never replaces ones it cannot read: it
+  stops with the name of the file, since with another certificate every fotela is paired again. A
+  lost token alone is made again by `fotela-search pair --reset`.
 
 ### A helper shared by several households
 
