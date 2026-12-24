@@ -177,6 +177,32 @@ mod tests {
         assert_eq!(PhotoFaces::decode(&[b"ffc2", &bytes[4..]].concat()), None);
     }
 
+    /// Entries of this layout are on disk: written another way they would all be made again, and
+    /// read another way they would be wrong.
+    #[test]
+    fn an_entry_written_before_is_read_the_same_and_written_the_same() {
+        #[rustfmt::skip]
+        let bytes: [u8; 53] = [
+            b'f', b'f', b'c', b'1', 6, 2, 0, 1, 0, // tag, orientation, vector length, faces
+            0xc4, 0x09, 0xc4, 0x09, 0xd0, 0x07, 0x88, 0x13, // the box: 2500, 2500, 2000, 5000
+            1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0, 0xff, 0xff, 0xfe, 0xff, // landmarks
+            0x00, 0x00, 0x40, 0x3f, 40, 0, 0, 0, // score 0.75, shorter side 40
+            0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x80, 0xbf, // the vector: 0.5, -1
+        ];
+        let photo = PhotoFaces {
+            orientation: 6,
+            faces: vec![Found {
+                face_box: FaceBox::new(2500, 2500, 2000, 5000).unwrap(),
+                landmarks: [[1, 2], [3, 4], [5, 6], [7, 8], [-1, -2]],
+                score: 0.75,
+                short_side_px: 40,
+                vector: vec![0.5, -1.0],
+            }],
+        };
+        assert_eq!(photo.encode(), bytes);
+        assert_eq!(PhotoFaces::decode(&bytes), Some(photo));
+    }
+
     #[test]
     fn a_box_in_pixels_becomes_ten_thousandths_of_the_picture_clipped_to_it() {
         let f = found_in(&face([50.0, 25.0, 40.0, 50.0]), 200, 100).unwrap();
