@@ -289,7 +289,7 @@ mod tests {
             let found = look(original(), mime, stored, &face, FaceModel::SFace);
             let readable = small.is_ok();
             assert_eq!(readable, bytes != b"no picture", "{mime}: {small:?}");
-            let apart = readable.then(&given);
+            let apart = readable.then(given);
 
             let mut made = Vec::new();
             make(
@@ -317,7 +317,7 @@ mod tests {
                 panic!("{mime}: {made:?}")
             };
             assert!((a, b, c, d) == (&small, &large, &vector, &found), "{mime}: {made:?}");
-            assert_eq!(readable.then(&given), apart, "{mime}: the helpers were given other pictures");
+            assert_eq!(readable.then(given), apart, "{mime}: the helpers were given other pictures");
             if !developed_at_size(mime) {
                 assert_eq!(read.get(), once, "{mime}: read as for one thumbnail");
             }
