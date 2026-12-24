@@ -1859,8 +1859,9 @@ fn standing(app: &App) -> serde_json::Value {
     body
 }
 
-/// The switch under way, if any: the pack switched to, and why it is held when it is.
-fn switching(app: &App) -> Option<serde_json::Value> {
+/// The switch under way, if any: the pack switched to with its `progress` (one library's, or every
+/// library's together) and why its photos wait when they do, or why it is held.
+fn switching(app: &App, progress: Option<Progress>) -> Option<serde_json::Value> {
     let desk = &app.search;
     let Engine::Ready(engines) = desk.engine() else {
         return None;
@@ -1872,7 +1873,16 @@ fn switching(app: &App) -> Option<serde_json::Value> {
         "chosen"
     };
     if let Some(target) = &engines.target {
-        return Some(serde_json::json!({ "model": target.pack, "identity": target.identity(), "why": why }));
+        let mut switch = serde_json::json!({ "model": target.pack, "identity": target.identity(), "why": why });
+        if let Some(progress) = progress {
+            switch["progress"] = progress_json(progress);
+            if progress.left
+                && let Some(waiting) = waiting(app, target)
+            {
+                switch["waiting"] = waiting;
+            }
+        }
+        return Some(switch);
     }
     engines
         .held
@@ -1883,13 +1893,13 @@ fn progress_json(p: Progress) -> serde_json::Value {
     serde_json::json!({ "done": p.done, "total": p.total, "passed_over": p.passed_over })
 }
 
-/// Why the photos without a vector wait, when they do: no photo worker can be used, or none has the
-/// model in use.
-fn waiting(app: &App) -> Option<serde_json::Value> {
-    if app.search.describes() != Describes::Workers {
+/// Why the photos with no vector of `side`'s model wait, when they do: no photo worker can be used, or
+/// none has that model. Nothing while the photos are paused, which is why then.
+fn waiting(app: &App, side: &Side) -> Option<serde_json::Value> {
+    if app.search.describes() != Describes::Workers || app.search.settings().speed == Speed::Paused {
         return None;
     }
-    let vector = Thing::Vector(app.search.ready().ok()?.identity().to_owned());
+    let vector = Thing::Vector(side.identity().to_owned());
     app.workers.waiting(Some(&vector), "No photo worker has this search model.")
 }
 
@@ -1901,13 +1911,14 @@ pub(crate) async fn state(State(app): State<Arc<App>>, Path(slug): Path<String>)
     let published = desk.progress(&lib);
     let progress = published.map(|p| p.serving).unwrap_or_default();
     let speed = desk.settings().speed;
-    let indexing = desk.ready().is_ok() && speed != Speed::Paused && desk.describes() != Describes::Nobody;
+    let serving = desk.ready().ok();
+    let indexing = serving.is_some() && speed != Speed::Paused && desk.describes() != Describes::Nobody;
     // Not yet looked at: whether photos are left is not known, so it runs until it is.
     let running = indexing && published.is_none_or(|p| p.serving.left);
     let mut body = standing(&app);
     body["progress"] = progress_json(progress);
     body["progress"]["running"] = running.into();
-    if running && let Some(waiting) = waiting(&app) {
+    if running && let Some(waiting) = serving.and_then(|side| waiting(&app, &side)) {
         body["waiting"] = waiting;
     }
     let per_photo = *desk.per_photo.read().unwrap_or_else(|p| p.into_inner());
@@ -1915,10 +1926,10 @@ pub(crate) async fn state(State(app): State<Arc<App>>, Path(slug): Path<String>)
         let left = progress.total.saturating_sub(progress.done + progress.passed_over);
         body["progress"]["seconds_left"] = (per_photo.as_secs_f64() * left as f64).ceil().into();
     }
-    if let Some(mut switch) = switching(&app) {
-        if let Some(target) = published.and_then(|p| p.target) {
-            switch["progress"] = progress_json(target);
-            switch["progress"]["running"] = (indexing && target.left).into();
+    let target = published.and_then(|p| p.target);
+    if let Some(mut switch) = switching(&app, target) {
+        if let (Some(target), Some(progress)) = (target, switch.get_mut("progress")) {
+            progress["running"] = (indexing && target.left).into();
         }
         body["switch"] = switch;
     }
@@ -2059,17 +2070,14 @@ fn admin_state(app: &App) -> serde_json::Value {
         body["identity"] = side.identity().into();
         body["serving"] = side.pack.as_str().into();
     }
-    if let Some(mut switch) = switching(app) {
-        let all = desk.progress.read().unwrap_or_else(|p| p.into_inner());
-        let mut sum = Progress::default();
-        for target in all.values().filter_map(|p| p.target) {
-            sum.done += target.done;
-            sum.total += target.total;
-            sum.passed_over += target.passed_over;
-        }
-        if switch.get("held").is_none() {
-            switch["progress"] = progress_json(sum);
-        }
+    let mut every = Progress::default();
+    for target in (desk.progress.read().unwrap_or_else(|p| p.into_inner()).values()).filter_map(|p| p.target) {
+        every.done += target.done;
+        every.total += target.total;
+        every.passed_over += target.passed_over;
+        every.left |= target.left;
+    }
+    if let Some(switch) = switching(app, Some(every)) {
         body["switch"] = switch;
     }
     let packs = desk.packs.read().unwrap_or_else(|p| p.into_inner()).clone();
@@ -3372,6 +3380,71 @@ while (my $line = <STDIN>) {
         let settings = Path::new(&w.lib.app.started.data_dir).join("db/models/settings.json");
         assert!(!settings.exists(), "nothing was written");
         assert!(w.model().get("switch").is_none());
+    }
+
+    #[test]
+    fn a_switch_while_no_worker_can_be_reached_says_so_and_ends_once_one_can() {
+        let w = World::by(By::Worker);
+        w.serving("eg2-1");
+        w.worker().set_down(true);
+        assert_eq!(w.choose("b").0, 200);
+        let model = w.until("why it waits", |m| m["switch"]["waiting"].is_object());
+        let waiting = &model["switch"]["waiting"];
+        assert_eq!(waiting["reason"], "The photo worker cannot be reached.", "{model}");
+        assert!(waiting["since"].as_str().unwrap().starts_with("20"), "{model}");
+        let said = model.to_string();
+        assert!(!said.contains(&w.worker().address) && !said.contains(TOKEN), "{said}");
+        let (_, state) = w.get("/api/v1/libraries/family/search/state");
+        assert_eq!(&state["switch"]["waiting"], waiting, "{state}");
+        assert!(state.get("waiting").is_none(), "every photo has the vector in use: {state}");
+        assert_eq!(w.search("").0, 200);
+
+        w.worker().set_down(false);
+        w.serving("b-1");
+        w.described_once("b-1", 2);
+    }
+
+    #[test]
+    fn a_server_upgraded_before_its_worker_says_why_the_switch_waits_and_ends_it_once_the_worker_is_upgraded() {
+        const NONE_HAS_IT: &str = "No photo worker has this search model.";
+        for by in By::WORKERS {
+            let w = World::by(by);
+            w.more_photos(2);
+            w.serving_all("eg2-1", 3);
+            w.upgrade_helper();
+            let model = w.until("why it waits", |m| m["switch"]["waiting"].is_object());
+            assert_eq!(
+                model["switch"]["waiting"],
+                serde_json::json!({ "reason": NONE_HAS_IT }),
+                "{model}"
+            );
+            assert_eq!(
+                (&model["switch"]["why"], &model["identity"]),
+                (&"upgrade".into(), &"eg2-1".into())
+            );
+            let state = w.state(|s| s["switch"]["waiting"].is_object());
+            assert_eq!(state["switch"]["waiting"]["reason"], NONE_HAS_IT, "{state}");
+            assert!(state.get("waiting").is_none(), "no photo waits for the model in use: {state}");
+
+            // A new photo is found under the model in use.
+            w.more_photos(3);
+            w.state(|s| s["progress"]["done"] == 4 && s["progress"]["running"] == false);
+            let (status, found) = w.search("");
+            assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(4)), "{found}");
+            assert_eq!(w.described("eg2-2"), Vec::<String>::new());
+
+            w.speed("paused");
+            let model = w.model();
+            assert_eq!(model["switch"]["identity"], "eg2-2", "{model}");
+            assert!(model["switch"].get("waiting").is_none(), "paused is why: {model}");
+            w.speed("low");
+
+            // Noticed by itself: an idle worker is asked again what it can do.
+            w.worker().offers(offered(true));
+            w.serving_all("eg2-2", 4);
+            w.described_once("eg2-1", 5);
+            w.described_once("eg2-2", 5);
+        }
     }
 
     #[test]
