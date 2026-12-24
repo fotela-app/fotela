@@ -2523,7 +2523,10 @@ mod tests {
 #[cfg(all(test, unix))]
 mod switching {
     use super::{Engine, Off, Ordering, Pairing, Record, SearchDesk, SearchFolder, SearchHelper, SearchHelperSettings, check};
-    use crate::serve::tests::Library;
+    use crate::serve::tests::{Library, Searching};
+    use fotela_core::WorkerSettings;
+    use fotela_job::{Can, Job, Made, Pack};
+    use fotela_media::testkit::worker::{self, Said, StandIn, TOKEN};
     use fotela_protocol::accounts::Role;
     use serde_json::Value;
     use std::path::{Path, PathBuf};
@@ -2639,20 +2642,178 @@ while (my $line = <STDIN>) {
         (dir, program)
     }
 
+    /// Who gives the photos their vectors.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum By {
+        /// The helper, as it does the texts'.
+        Helper,
+        /// A photo worker; the helper is this server's own and is asked texts only.
+        Worker,
+        /// A photo worker; the helper is shared by several households.
+        WorkerBesideShared,
+    }
+
+    impl By {
+        const ALL: [By; 3] = [By::Helper, By::Worker, By::WorkerBesideShared];
+        const WORKERS: [By; 2] = [By::Worker, By::WorkerBesideShared];
+    }
+
+    /// What a photo worker with the helper's two packs offers, `upgraded` as the helper's is.
+    fn offered(upgraded: bool) -> Can {
+        let pack = |id: &str, identity: &str, previous: &[&str]| Pack {
+            id: id.into(),
+            dim: 8,
+            identity: identity.into(),
+            previous: previous.iter().map(|&i| i.to_owned()).collect(),
+        };
+        let eg2 = if upgraded {
+            pack("eg2", "eg2-2", &["eg2-1"])
+        } else {
+            pack("eg2", "eg2-1", &[])
+        };
+        Can {
+            search: vec![eg2, pack("b", "b-1", &[])],
+            ..worker::can()
+        }
+    }
+
+    /// As [`worker::honest`], with vectors as long as the two packs' are.
+    fn honest(job: &Job, original: &[u8]) -> Vec<Said> {
+        let vector: Vec<u8> = (worker::vector_as_long(&job.hash, 8).iter())
+            .flat_map(|n| n.to_le_bytes())
+            .collect();
+        let as_long = |said| match said {
+            Said::Made(made @ Made::Vector { .. }, _) => Said::Made(made, vector.clone()),
+            other => other,
+        };
+        worker::honest(job, original).into_iter().map(as_long).collect()
+    }
+
     struct World {
         lib: Library,
         helper: tempfile::TempDir,
         admin: String,
+        /// The photo worker, when one gives the photos their vectors.
+        worker: Option<StandIn>,
+        /// The helper `config.toml` names, when it names one.
+        shared: Option<Remote>,
     }
 
     impl World {
         fn new() -> World {
+            World::by(By::Helper)
+        }
+
+        fn by(by: By) -> World {
+            World::by_from(by, None)
+        }
+
+        fn by_from(by: By, left: Option<tempfile::TempDir>) -> World {
+            eprintln!("photos get their vectors by: {by:?}");
+            let shared = (by == By::WorkerBesideShared).then(|| {
+                let remote = shared_remote();
+                remote.both.store(true, Ordering::SeqCst);
+                remote
+            });
+            World::start((by != By::Helper).then(StandIn::start), shared, left)
+        }
+
+        /// A server started on what this one, which does nothing now, has on its disk: as after it was
+        /// killed. Its helper and its worker are new ones.
+        fn killed_and_started(&self, by: By) -> World {
+            let left = tempfile::tempdir().unwrap();
+            let copied = std::process::Command::new("cp")
+                .args(["-R", "-p", &self.lib.app.started.data_dir])
+                .arg(left.path().join("data"))
+                .status();
+            assert!(copied.unwrap().success());
+            World::by_from(by, Some(left))
+        }
+
+        /// `config.toml` names `remote`, and no worker.
+        fn naming(remote: Remote) -> World {
+            World::start(None, Some(remote), None)
+        }
+
+        fn start(worker: Option<StandIn>, shared: Option<Remote>, left: Option<tempfile::TempDir>) -> World {
             let (helper, program) = stand_in();
-            let lib = Library::searching(vec![(1, Role::Administrator, vec![])], &program);
+            let token_of = |name: &str, token: &str| {
+                let file = helper.path().join(name);
+                std::fs::write(&file, token).unwrap();
+                file
+            };
+            let named = shared.as_ref().map(|r| r.named(&token_of("token", &r.token)));
+            let workers = worker.iter().map(|worker| {
+                worker.offers(offered(false));
+                worker.answers(honest);
+                WorkerSettings {
+                    address: worker.address.clone(),
+                    fingerprint: worker.fingerprint.clone(),
+                    token_file: token_of("worker-token", TOKEN),
+                    connections: 1,
+                }
+            });
+            let searching = Searching {
+                program,
+                shared: named,
+                workers: workers.collect(),
+                left,
+            };
+            let lib = Library::searching(vec![(1, Role::Administrator, vec![])], searching);
             let admin = lib.session(1);
             // Photos wait for searches at normal priority this long, not a minute.
             lib.app.search.quiet_ms.store(300, Ordering::SeqCst);
-            World { lib, helper, admin }
+            World {
+                lib,
+                helper,
+                admin,
+                worker,
+                shared,
+            }
+        }
+
+        fn worker(&self) -> &StandIn {
+            self.worker.as_ref().expect("a photo worker is set up")
+        }
+
+        /// The helper is upgraded, and the server checks search again as when it starts.
+        fn upgrade_helper(&self) {
+            match &self.shared {
+                Some(remote) => remote.upgrade(),
+                None => self.touch("upgraded"),
+            }
+            self.check_again();
+        }
+
+        fn check_again(&self) {
+            self.lib.app.search.recheck.store(true, Ordering::SeqCst);
+            self.lib.app.search.changed();
+        }
+
+        /// The photos the worker was sent for their vector under `identity`, as often as it was.
+        fn described(&self, identity: &str) -> Vec<String> {
+            let asked = |job: &Job| job.want.vector.as_ref().is_some_and(|v| v.identity == identity);
+            let mut photos: Vec<String> = (self.worker.iter().flat_map(StandIn::jobs))
+                .filter(asked)
+                .map(|job| job.hash)
+                .collect();
+            photos.sort();
+            photos
+        }
+
+        /// The worker described `photos` photos under `identity`, none of them twice.
+        #[track_caller]
+        fn described_once(&self, identity: &str, photos: usize) {
+            let mut described = self.described(identity);
+            if self.worker.is_none() {
+                return;
+            }
+            assert_eq!(described.len(), photos, "under {identity}");
+            described.dedup();
+            assert_eq!(described.len(), photos, "one was sent twice under {identity}");
+            if let Some(remote) = &self.shared {
+                assert_eq!(remote.asked("photo"), 0);
+            }
         }
 
         fn get(&self, path: &str) -> (u16, Value) {
@@ -2683,11 +2844,9 @@ while (my $line = <STDIN>) {
             }
         }
 
-        /// `n` more photos in `family`.
+        /// `n` more photos in `family`; the ones of an earlier call are among them.
         fn more_photos(&self, n: usize) {
             use fotela_media::testkit::{JpegSpec, photo_jpeg};
-            let src = self.helper.path().join("more");
-            std::fs::create_dir_all(&src).unwrap();
             for i in 0..n {
                 let payload = format!("more {i}");
                 let spec = JpegSpec {
@@ -2695,8 +2854,20 @@ while (my $line = <STDIN>) {
                     payload: payload.as_bytes(),
                     ..Default::default()
                 };
-                std::fs::write(src.join(format!("more-{i}.jpg")), photo_jpeg(&spec, 64, 32)).unwrap();
+                self.put(&format!("more-{i}.jpg"), &photo_jpeg(&spec, 64, 32));
             }
+            self.import();
+        }
+
+        /// A file to be imported.
+        fn put(&self, name: &str, bytes: &[u8]) {
+            let src = self.helper.path().join("more");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(src.join(name), bytes).unwrap();
+        }
+
+        fn import(&self) {
+            let src = self.helper.path().join("more");
             self.lib.app.writer.run_mut(move |inst| inst.import("family", &src)).unwrap();
         }
 
@@ -2786,151 +2957,170 @@ while (my $line = <STDIN>) {
 
     #[test]
     fn a_switch_answers_with_the_old_model_until_every_photo_has_the_new_ones_then_moves_and_keeps_the_old() {
-        let w = World::new();
-        w.serving("eg2-1");
-        let (status, found) = w.search("");
-        assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(1)), "{found}");
-        assert!(w.vectors("eg2-1"));
-        // What the console shows of memory: the helper's computer's, and what each model needs.
-        let model = w.model();
-        assert_eq!(model["helper"]["memory"], 17_179_869_184_u64, "{model}");
-        assert_eq!(
-            model["packs"][0]["memory"],
-            serde_json::json!({ "minimum": 4_u64 << 30, "recommended": 8_u64 << 30 }),
-            "{model}"
-        );
-        assert!(
-            model["packs"][1].get("memory").is_none(),
-            "a family with no figures says none"
-        );
+        for by in By::ALL {
+            let w = World::by(by);
+            w.serving("eg2-1");
+            let (status, found) = w.search("");
+            assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(1)), "{found}");
+            assert!(w.vectors("eg2-1"));
+            // What the console shows of memory: the helper's computer's, and what each model needs.
+            let model = w.model();
+            let memory = if w.shared.is_some() {
+                Value::Null
+            } else {
+                17_179_869_184_u64.into()
+            };
+            assert_eq!(model["helper"]["memory"], memory, "{model}");
+            assert_eq!(
+                model["packs"][0]["memory"],
+                serde_json::json!({ "minimum": 4_u64 << 30, "recommended": 8_u64 << 30 }),
+                "{model}"
+            );
+            assert!(
+                model["packs"][1].get("memory").is_none(),
+                "a family with no figures says none"
+            );
 
-        // Paused, the switch waits with search answering as before.
-        w.speed("paused");
-        let (status, body) = w.choose("b");
-        assert_eq!(status, 200, "{body}");
-        let model = w.until("the switch begun", |m| m["switch"]["model"] == "b");
-        assert_eq!(model["model"], "b", "the chosen pack");
-        assert_eq!(
-            (model["serving"].clone(), model["identity"].clone()),
-            ("eg2".into(), "eg2-1".into())
-        );
-        assert_eq!(model["switch"]["progress"]["done"], 0, "{model}");
-        assert_eq!(model["switch"]["progress"]["total"], 2, "{model}");
-        let settings = w.settings();
-        assert_eq!(settings["model"], "b");
-        assert_eq!(settings["serving"], serde_json::json!({ "pack": "eg2", "identity": "eg2-1" }));
-        assert_eq!(w.search("").0, 200, "search goes on");
-        assert_eq!(
-            w.search(&format!("eg2-1.{CURSOR}")).0,
-            200,
-            "a cursor of the model searches use"
-        );
-        let (_, state) = w.get("/api/v1/libraries/family/search/state");
-        assert_eq!(state["switch"]["model"], "b", "{state}");
-        assert_eq!(state["switch"]["progress"]["running"], false, "paused: {state}");
+            // Paused, the switch waits with search answering as before.
+            w.speed("paused");
+            let (status, body) = w.choose("b");
+            assert_eq!(status, 200, "{body}");
+            let model = w.until("the switch begun", |m| m["switch"]["model"] == "b");
+            assert_eq!(model["model"], "b", "the chosen pack");
+            assert_eq!(
+                (model["serving"].clone(), model["identity"].clone()),
+                ("eg2".into(), "eg2-1".into())
+            );
+            assert_eq!(model["switch"]["progress"]["done"], 0, "{model}");
+            assert_eq!(model["switch"]["progress"]["total"], 2, "{model}");
+            let settings = w.settings();
+            assert_eq!(settings["model"], "b");
+            assert_eq!(settings["serving"], serde_json::json!({ "pack": "eg2", "identity": "eg2-1" }));
+            assert_eq!(w.search("").0, 200, "search goes on");
+            assert_eq!(
+                w.search(&format!("eg2-1.{CURSOR}")).0,
+                200,
+                "a cursor of the model searches use"
+            );
+            let (_, state) = w.get("/api/v1/libraries/family/search/state");
+            assert_eq!(state["switch"]["model"], "b", "{state}");
+            assert_eq!(state["switch"]["progress"]["running"], false, "paused: {state}");
 
-        w.speed("low");
-        w.serving("b-1");
-        let settings = w.settings();
-        assert!(settings.get("serving").is_none(), "{settings}");
-        assert_eq!(settings["model"], "b");
-        let (status, gone) = w.search(&format!("eg2-1.{CURSOR}"));
-        assert_eq!(
-            (status, gone["start_over"].clone()),
-            (410, true.into()),
-            "a search begun under the old model starts again"
-        );
-        let (status, found) = w.search("");
-        assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(1)), "{found}");
-        let next = found["next"].as_str().map(str::to_owned);
-        assert!(next.as_deref().is_none_or(|n| n.starts_with("b-1.")), "{next:?}");
+            w.speed("low");
+            w.serving("b-1");
+            let settings = w.settings();
+            assert!(settings.get("serving").is_none(), "{settings}");
+            assert_eq!(settings["model"], "b");
+            let (status, gone) = w.search(&format!("eg2-1.{CURSOR}"));
+            assert_eq!(
+                (status, gone["start_over"].clone()),
+                (410, true.into()),
+                "a search begun under the old model starts again"
+            );
+            let (status, found) = w.search("");
+            assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(1)), "{found}");
+            let next = found["next"].as_str().map(str::to_owned);
+            assert!(next.as_deref().is_none_or(|n| n.starts_with("b-1.")), "{next:?}");
 
-        // The old pack stays installed, with its vectors.
-        assert!(w.vectors("eg2-1") && w.vectors("b-1"));
-        assert_eq!(w.removed(), "");
-        let model = w.model();
-        let eg2 = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "eg2").unwrap();
-        assert_eq!(
-            (eg2["installed"].clone(), eg2["removable"].clone()),
-            (true.into(), true.into()),
-            "{model}"
-        );
-        let b = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "b").unwrap();
-        assert_eq!(b["removable"], false, "in use: {model}");
+            // The old pack stays installed, with its vectors.
+            assert!(w.vectors("eg2-1") && w.vectors("b-1"));
+            assert_eq!(w.removed(), "");
+            let model = w.model();
+            let eg2 = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "eg2").unwrap();
+            assert_eq!(
+                (eg2["installed"].clone(), eg2["removable"].clone()),
+                (true.into(), w.shared.is_none().into()),
+                "{model}"
+            );
+            let b = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "b").unwrap();
+            assert_eq!(b["removable"], false, "in use: {model}");
+            w.described_once("eg2-1", 2);
+            w.described_once("b-1", 2);
+        }
     }
 
     #[test]
     fn a_switch_over_more_photos_than_one_round_takes_moves_once_the_last_has_its_vector() {
-        let w = World::new();
-        w.more_photos(11);
-        w.serving_all("eg2-1", 12);
-        assert_eq!(w.choose("b").0, 200);
-        w.serving_all("b-1", 12);
-        assert!(w.settings().get("serving").is_none());
+        for by in By::ALL {
+            let w = World::by(by);
+            w.more_photos(11);
+            w.serving_all("eg2-1", 12);
+            assert_eq!(w.choose("b").0, 200);
+            w.serving_all("b-1", 12);
+            assert!(w.settings().get("serving").is_none());
+            w.described_once("eg2-1", 13);
+            w.described_once("b-1", 13);
+        }
     }
 
     #[test]
     fn a_switch_given_up_keeps_what_it_made_and_going_back_to_a_kept_model_is_at_once() {
-        let w = World::new();
-        w.serving("eg2-1");
-        w.speed("paused");
-        assert_eq!(w.choose("b").0, 200);
-        w.until("the switch begun", |m| m["switch"]["model"] == "b");
-        // Given up: nothing is removed.
-        assert_eq!(w.choose("eg2").0, 200);
-        w.until("given up", |m| m.get("switch").is_none() && m["identity"] == "eg2-1");
-        let settings = w.settings();
-        assert_eq!(settings["model"], "eg2");
-        assert!(settings.get("serving").is_none(), "{settings}");
-        assert_eq!(w.removed(), "");
+        for by in By::ALL {
+            let w = World::by(by);
+            w.serving("eg2-1");
+            w.speed("paused");
+            assert_eq!(w.choose("b").0, 200);
+            w.until("the switch begun", |m| m["switch"]["model"] == "b");
+            // Given up: nothing is removed.
+            assert_eq!(w.choose("eg2").0, 200);
+            w.until("given up", |m| m.get("switch").is_none() && m["identity"] == "eg2-1");
+            let settings = w.settings();
+            assert_eq!(settings["model"], "eg2");
+            assert!(settings.get("serving").is_none(), "{settings}");
+            assert_eq!(w.removed(), "");
 
-        w.speed("low");
-        assert_eq!(w.choose("b").0, 200);
-        w.serving("b-1");
-        // Every photo has its vector under eg2 still: back at once, even paused.
-        w.speed("paused");
-        assert_eq!(w.choose("eg2").0, 200);
-        w.until("back", |m| m.get("switch").is_none() && m["identity"] == "eg2-1");
-        assert!(w.settings().get("serving").is_none());
-        assert!(w.vectors("eg2-1") && w.vectors("b-1"));
-        assert_eq!(w.removed(), "");
-        assert_eq!(w.search("").0, 200);
+            w.speed("low");
+            assert_eq!(w.choose("b").0, 200);
+            w.serving("b-1");
+            // Every photo has its vector under eg2 still: back at once, even paused.
+            w.speed("paused");
+            assert_eq!(w.choose("eg2").0, 200);
+            w.until("back", |m| m.get("switch").is_none() && m["identity"] == "eg2-1");
+            assert!(w.settings().get("serving").is_none());
+            assert!(w.vectors("eg2-1") && w.vectors("b-1"));
+            assert_eq!(w.removed(), "");
+            assert_eq!(w.search("").0, 200);
+            w.described_once("eg2-1", 2);
+            w.described_once("b-1", 2);
+        }
     }
 
     #[test]
     fn an_administrator_deletes_a_model_search_does_not_use_and_its_vectors_go() {
-        let w = World::new();
-        w.serving("eg2-1");
-        let remove = |model: &str| w.post("/api/admin/search/packs/remove", &format!(r#"{{"model":"{model}"}}"#));
-        assert_eq!(remove("eg2").0, 409, "the model in use");
-        w.speed("paused");
-        assert_eq!(w.choose("b").0, 200);
-        w.until("the switch begun", |m| m["switch"]["model"] == "b");
-        assert_eq!(remove("b").0, 409, "the model switched to");
-        assert_eq!(remove("eg2").0, 409, "the model searches are answered with");
-        w.speed("low");
-        w.serving("b-1");
-        assert!(w.vectors("eg2-1"));
+        for by in [By::Helper, By::Worker] {
+            let w = World::by(by);
+            w.serving("eg2-1");
+            let remove = |model: &str| w.post("/api/admin/search/packs/remove", &format!(r#"{{"model":"{model}"}}"#));
+            assert_eq!(remove("eg2").0, 409, "the model in use");
+            w.speed("paused");
+            assert_eq!(w.choose("b").0, 200);
+            w.until("the switch begun", |m| m["switch"]["model"] == "b");
+            assert_eq!(remove("b").0, 409, "the model switched to");
+            assert_eq!(remove("eg2").0, 409, "the model searches are answered with");
+            w.speed("low");
+            w.serving("b-1");
+            assert!(w.vectors("eg2-1"));
 
-        let (status, model) = remove("eg2");
-        assert_eq!(status, 200, "{model}");
-        assert_eq!(w.removed(), "eg2\n");
-        let eg2 = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "eg2").unwrap();
-        assert_eq!(
-            (eg2["installed"].clone(), eg2["removable"].clone()),
-            (false.into(), false.into()),
-            "{model}"
-        );
-        let began = Instant::now();
-        while w.vectors("eg2-1") {
-            assert!(began.elapsed() < Duration::from_secs(30), "its vectors stay");
-            std::thread::sleep(Duration::from_millis(50));
+            let (status, model) = remove("eg2");
+            assert_eq!(status, 200, "{model}");
+            assert_eq!(w.removed(), "eg2\n");
+            let eg2 = model["packs"].as_array().unwrap().iter().find(|p| p["id"] == "eg2").unwrap();
+            assert_eq!(
+                (eg2["installed"].clone(), eg2["removable"].clone()),
+                (false.into(), false.into()),
+                "{model}"
+            );
+            let began = Instant::now();
+            while w.vectors("eg2-1") {
+                assert!(began.elapsed() < Duration::from_secs(30), "its vectors stay");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(w.vectors("b-1"));
+            assert_eq!(remove("eg2").0, 400, "not installed");
+            assert_eq!(remove("zz").0, 400, "not known");
+            assert_eq!(w.post("/api/admin/search/packs/remove", r#"{"model":"eg2","x":1}"#).0, 400);
+            assert_eq!(w.search("").0, 200, "search goes on");
         }
-        assert!(w.vectors("b-1"));
-        assert_eq!(remove("eg2").0, 400, "not installed");
-        assert_eq!(remove("zz").0, 400, "not known");
-        assert_eq!(w.post("/api/admin/search/packs/remove", r#"{"model":"eg2","x":1}"#).0, 400);
-        assert_eq!(w.search("").0, 200, "search goes on");
     }
 
     #[test]
@@ -3136,6 +3326,79 @@ while (my $line = <STDIN>) {
         assert!(w.model().get("switch").is_none());
     }
 
+    #[test]
+    fn a_photo_no_worker_reads_is_passed_over_during_a_switch_and_does_not_hold_it() {
+        for by in By::WORKERS {
+            let w = World::by(by);
+            w.worker().answers(|job, original| {
+                let unsupported = |what| {
+                    let code = fotela_job::Code::Unsupported;
+                    Said::Message(fotela_job::FromWorker::NotMade { what, code })
+                };
+                if job.mime == "image/png" {
+                    return job.want.each().into_iter().map(unsupported).collect();
+                }
+                honest(job, original)
+            });
+            w.serving("eg2-1");
+            w.put("odd.png", &fotela_media::testkit::picture_png(b"", 60, 40));
+            w.import();
+            let over = |s: &Value| s["progress"]["passed_over"] == 1 && s["progress"]["running"] == false;
+            w.state(over);
+            assert_eq!(w.choose("b").0, 200);
+            w.serving_all("b-1", 1);
+            let state = w.state(over);
+            assert_eq!(
+                (&state["progress"]["done"], &state["progress"]["total"]),
+                (&1.into(), &2.into())
+            );
+            w.described_once("b-1", 3);
+        }
+    }
+
+    #[test]
+    fn a_server_killed_in_the_middle_of_a_switch_over_a_worker_goes_on_with_it_when_it_starts() {
+        for by in By::WORKERS {
+            let before = World::by(by);
+            before.more_photos(11);
+            before.serving_all("eg2-1", 12);
+            // Slowly enough to be stopped in the middle.
+            before.worker().answers(|job, original| {
+                std::thread::sleep(Duration::from_millis(400));
+                honest(job, original)
+            });
+            assert_eq!(before.choose("b").0, 200);
+            before.until("the first photos under the new model", |m| {
+                m["switch"]["progress"]["done"].as_u64() > Some(0)
+            });
+            before.speed("paused");
+            // What was away has come back.
+            let done = |m: &Value| m["switch"]["progress"]["done"].as_u64().map(|n| n as usize);
+            let left = before.until("the last photo is kept", |m| done(m) == Some(before.described("b-1").len()));
+            let made = done(&left).unwrap();
+            assert!(made < 13, "{left}");
+
+            let w = before.killed_and_started(by);
+            let model = w.until("the switch goes on", |m| m["switch"]["progress"]["total"] == 13);
+            assert_eq!(
+                (done(&model), &model["switch"]["model"]),
+                (Some(made), &"b".into()),
+                "{model}"
+            );
+            assert_eq!(model["identity"], "eg2-1", "{model}");
+            let (status, found) = w.search("");
+            assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(12)), "{found}");
+            w.speed("low");
+            w.serving_all("b-1", 12);
+            assert_eq!(w.described("eg2-1"), Vec::<String>::new());
+            let mut photos = [before.described("b-1"), w.described("b-1")].concat();
+            assert_eq!(photos.len(), 13);
+            photos.sort();
+            photos.dedup();
+            assert_eq!(photos.len(), 13, "one was described before and after");
+        }
+    }
+
     /// What `check` finds at start, `settings.json` saying `settings`: the identity searches are
     /// answered with, the one switched to, and whether the settings are settled.
     fn at_start(settings: &str, installed: &[&str]) -> (Option<String>, Option<String>, bool) {
@@ -3214,28 +3477,31 @@ while (my $line = <STDIN>) {
 
     #[test]
     fn an_upgrade_answers_under_the_old_pipeline_until_every_photo_has_the_new_ones_then_moves() {
-        let w = World::new();
-        w.more_photos(2);
-        w.serving_all("eg2-1", 3);
-        w.speed("paused");
-        std::fs::write(w.helper.path().join("upgraded"), "").unwrap();
-        w.lib.app.search.recheck.store(true, Ordering::SeqCst);
-        w.lib.app.search.changed();
-        let model = w.until("the upgrade begun", |m| m["switch"]["identity"] == "eg2-2");
-        assert_eq!(model["switch"]["why"], "upgrade", "{model}");
-        assert_eq!(model["identity"], "eg2-1", "searches answered as before: {model}");
-        assert_eq!(
-            w.settings()["serving"],
-            serde_json::json!({ "pack": "eg2", "identity": "eg2-1", "why": "upgrade" })
-        );
-        let (status, found) = w.search("");
-        assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(3)), "{found}");
-        w.speed("low");
-        w.serving_all("eg2-2", 3);
-        assert!(w.settings().get("serving").is_none());
-        assert!(w.model().get("switch").is_none());
-        // The pipeline before is still the helper's: its vectors stay until it is not.
-        assert!(w.vectors("eg2-1") && w.vectors("eg2-2"));
+        for by in By::ALL {
+            let w = World::by(by);
+            w.more_photos(2);
+            w.serving_all("eg2-1", 3);
+            w.speed("paused");
+            w.upgrade_helper();
+            w.worker.iter().for_each(|worker| worker.offers(offered(true)));
+            let model = w.until("the upgrade begun", |m| m["switch"]["identity"] == "eg2-2");
+            assert_eq!(model["switch"]["why"], "upgrade", "{model}");
+            assert_eq!(model["identity"], "eg2-1", "searches answered as before: {model}");
+            assert_eq!(
+                w.settings()["serving"],
+                serde_json::json!({ "pack": "eg2", "identity": "eg2-1", "why": "upgrade" })
+            );
+            let (status, found) = w.search("");
+            assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(3)), "{found}");
+            w.speed("low");
+            w.serving_all("eg2-2", 3);
+            assert!(w.settings().get("serving").is_none());
+            assert!(w.model().get("switch").is_none());
+            // The pipeline before is still the helper's: its vectors stay until it is not.
+            assert!(w.vectors("eg2-1") && w.vectors("eg2-2"));
+            w.described_once("eg2-1", 4);
+            w.described_once("eg2-2", 4);
+        }
     }
 
     #[test]
@@ -3364,6 +3630,10 @@ while (my $line = <STDIN>) {
         /// It is shared by several households (decision 12 of `derived-workers`): it says so,
         /// refuses everything but texts, and takes a second and a half for one that says "slow".
         shared: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Shared, it has `b` installed as well.
+        both: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Upgraded, it does not list the pipeline before.
+        forgot: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// The token it takes now.
         now: std::sync::Arc<std::sync::Mutex<String>>,
     }
@@ -3400,10 +3670,13 @@ while (my $line = <STDIN>) {
                 asked: Arc::default(),
                 stuck: Arc::default(),
                 shared: Arc::default(),
+                both: Arc::default(),
+                forgot: Arc::default(),
                 now: Arc::new(std::sync::Mutex::new(token)),
             };
             let (down, generation, asked) = (remote.down.clone(), remote.generation.clone(), remote.asked.clone());
             let (upgraded, stuck, shared) = (remote.upgraded.clone(), remote.stuck.clone(), remote.shared.clone());
+            let (both, forgot) = (remote.both.clone(), remote.forgot.clone());
             let token = remote.now.clone();
             std::thread::spawn(move || {
                 for tcp in listener.incoming() {
@@ -3413,8 +3686,11 @@ while (my $line = <STDIN>) {
                     let upgraded = upgraded.load(std::sync::atomic::Ordering::SeqCst);
                     let stuck = stuck.clone();
                     let shared = shared.load(std::sync::atomic::Ordering::SeqCst);
+                    let both = both.load(std::sync::atomic::Ordering::SeqCst);
+                    let keeps = upgraded && !forgot.load(std::sync::atomic::Ordering::SeqCst);
                     std::thread::spawn(move || {
-                        Remote::serve(tcp, config, &token, (&down, &generation, &stuck), (upgraded, shared), &asked)
+                        let is = (upgraded, keeps, shared, both);
+                        Remote::serve(tcp, config, &token, (&down, &generation, &stuck), is, &asked)
                     });
                 }
             });
@@ -3430,7 +3706,7 @@ while (my $line = <STDIN>) {
                 &std::sync::atomic::AtomicU64,
                 &std::sync::atomic::AtomicBool,
             ),
-            (upgraded, shared): (bool, bool),
+            (upgraded, keeps, shared, both): (bool, bool, bool, bool),
             asked: &std::sync::Mutex<Vec<String>>,
         ) {
             let born = generation.load(std::sync::atomic::Ordering::SeqCst);
@@ -3464,7 +3740,7 @@ while (my $line = <STDIN>) {
                 "eg2" => "eg2-1",
                 _ => "b-1",
             };
-            let previous = |pack: &str| if pack == "eg2" && upgraded { vec!["eg2-1"] } else { vec![] };
+            let previous = |pack: &str| if pack == "eg2" && keeps { vec!["eg2-1"] } else { vec![] };
             let mut as_identity = String::new();
             let vector = |pack: &str, as_identity: &str| {
                 let mut v = [0; 8];
@@ -3520,7 +3796,7 @@ while (my $line = <STDIN>) {
                             hello["max_characters"] = 100.into();
                             // Its container's limit: not a reason to spare it here.
                             hello["memory"] = 2_147_483_648_u64.into();
-                            hello["packs"][1]["installed"] = false.into();
+                            hello["packs"][1]["installed"] = both.into();
                         }
                         hello.to_string()
                     }
@@ -3776,13 +4052,8 @@ while (my $line = <STDIN>) {
 
     #[test]
     fn a_token_replaced_in_its_file_is_taken_at_the_next_search_without_a_restart() {
-        let remote = shared_remote();
-        let (helper, program) = stand_in();
-        let token_file = helper.path().join("token");
-        std::fs::write(&token_file, &remote.token).unwrap();
-        let lib = Library::searching_with(vec![(1, Role::Administrator, vec![])], &program, remote.named(&token_file));
-        let admin = lib.session(1);
-        let w = World { lib, helper, admin };
+        let w = World::naming(shared_remote());
+        let remote = w.shared.as_ref().unwrap();
         w.state(|s| s["ready"] == true && s.get("checking").is_none());
         let search = |text: &str| w.get(&format!("/api/v1/libraries/family/search?q={text}"));
         assert_eq!(search("one").0, 200);
@@ -3955,13 +4226,8 @@ while (my $line = <STDIN>) {
     #[test]
     fn a_token_refused_while_photos_are_looked_at_is_not_said_to_be_paired_on_the_page() {
         // `config.toml` names a helper of this household's own.
-        let remote = Remote::start();
-        let (helper, program) = stand_in();
-        let token_file = helper.path().join("token");
-        std::fs::write(&token_file, &remote.token).unwrap();
-        let lib = Library::searching_with(vec![(1, Role::Administrator, vec![])], &program, remote.named(&token_file));
-        let admin = lib.session(1);
-        let w = World { lib, helper, admin };
+        let w = World::naming(Remote::start());
+        let remote = w.shared.as_ref().unwrap();
         w.state(|s| s["ready"] == true && s["progress"]["done"] == 1);
         remote.retoken(&"cd".repeat(16));
         remote.restart();
@@ -4011,40 +4277,44 @@ while (my $line = <STDIN>) {
 
     #[test]
     fn a_remote_helper_upgraded_while_the_server_runs_answers_under_the_old_pipeline_then_moves() {
-        let w = World::new().with_password();
-        w.serving("eg2-1");
-        let remote = Remote::start();
-        w.pair_with(&remote);
-        let began = Instant::now();
-        while remote.asked("load") == 0 {
-            assert!(
-                began.elapsed() < Duration::from_secs(30),
-                "not checked with the remote helper"
+        for by in [By::Helper, By::Worker] {
+            let w = World::by(by).with_password();
+            w.serving("eg2-1");
+            let remote = Remote::start();
+            w.pair_with(&remote);
+            let began = Instant::now();
+            while remote.asked("load") == 0 {
+                assert!(
+                    began.elapsed() < Duration::from_secs(30),
+                    "not checked with the remote helper"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            // The check goes on after the load (on Linux CI, about 200 ms over two connections):
+            // searches use the remote helper once it is over.
+            w.until("checked with the remote helper", |m| m.get("checking").is_none());
+            w.serving("eg2-1");
+            assert_eq!(w.search("").0, 200);
+            remote.upgrade();
+            w.worker.iter().for_each(|worker| worker.offers(offered(true)));
+            let (status, answer) = w.get("/api/v1/libraries/family/search?q=a+dog");
+            assert_eq!(status, 200, "answered under the pipeline kept from before: {answer}");
+            let model = w.until("the upgrade begun or done", |m| {
+                m["switch"]["why"] == "upgrade" || m["identity"] == "eg2-2"
+            });
+            assert_eq!(
+                w.settings()
+                    .get("serving")
+                    .map(|s| s["why"].clone())
+                    .unwrap_or("upgrade".into()),
+                "upgrade",
+                "{model}"
             );
-            std::thread::sleep(Duration::from_millis(50));
+            w.serving("eg2-2");
+            let (status, _) = w.search("");
+            assert_eq!(status, 200);
+            w.described_once("eg2-2", 2);
         }
-        // The check goes on after the load (on Linux CI, about 200 ms over two connections):
-        // searches use the remote helper once it is over.
-        w.until("checked with the remote helper", |m| m.get("checking").is_none());
-        w.serving("eg2-1");
-        assert_eq!(w.search("").0, 200);
-        remote.upgrade();
-        let (status, answer) = w.get("/api/v1/libraries/family/search?q=a+dog");
-        assert_eq!(status, 200, "answered under the pipeline kept from before: {answer}");
-        let model = w.until("the upgrade begun or done", |m| {
-            m["switch"]["why"] == "upgrade" || m["identity"] == "eg2-2"
-        });
-        assert_eq!(
-            w.settings()
-                .get("serving")
-                .map(|s| s["why"].clone())
-                .unwrap_or("upgrade".into()),
-            "upgrade",
-            "{model}"
-        );
-        w.serving("eg2-2");
-        let (status, _) = w.search("");
-        assert_eq!(status, 200);
     }
 
     #[test]
