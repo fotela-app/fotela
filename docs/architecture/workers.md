@@ -108,8 +108,10 @@ worker gives the place to somebody else.
 
 ## What is not built or tried
 
-- Workers are not in the release archives or the Docker image, and [installing](../guides/installing.md)
-  does not describe them.
+- A switch or an upgrade of the search model over a real worker has no test: only one model is published
+  ([search](search.md)).
+- A worker on Windows or macOS is built and tested, and is in no release: only on Linux does it end
+  everything a photo started. [Installing](../guides/installing.md#photo-workers) says how to run one.
 
 ## Tests
 

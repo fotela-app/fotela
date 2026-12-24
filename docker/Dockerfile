@@ -12,7 +12,9 @@
 # an account and the names fotela is reached by: see docs/guides/installing.md.
 # The same image runs the search helper for a fotela on another computer
 # (`--entrypoint fotela-search`, `serve --listen 0.0.0.0:8471 --models /models`),
-# its models and pairing in the volume /models.
+# its models and pairing in the volume /models. It runs a photo worker too
+# (`--entrypoint fotela-worker`, `serve --listen 0.0.0.0:8472 --data /worker`),
+# its key and households in the volume /worker: docker/compose.worker.yaml.
 FROM debian:trixie-slim
 
 ARG TARGETPLATFORM
@@ -31,12 +33,13 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends tini ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 1000 --user-group --home-dir /data --no-create-home fotela \
- && mkdir /data /models && chown fotela:fotela /data /models
+ && mkdir -p /data /models /worker/scratch \
+ && chown fotela:fotela /data /models /worker /worker/scratch
 
 COPY ${TARGETPLATFORM}/fotela/ /opt/fotela/
 ENV FOTELA_DATA=/data PATH=/opt/fotela:$PATH
 VOLUME /data
 USER fotela
-EXPOSE 8470 8471
+EXPOSE 8470 8471 8472
 ENTRYPOINT ["tini", "--", "fotela"]
 CMD ["serve", "--listen", "0.0.0.0:8470", "--origin", "http://localhost:8470"]
