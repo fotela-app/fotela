@@ -65,11 +65,12 @@ HEIC, DNG, video, faces, backup, NFS and the page depend on something that is no
 | `FOTELA_TEST_FACES=included=works` (`included`, `sface` or `edgeface`; `works` or `refused`) | the face tests when `fotela-faces` or a named model is missing or fails its check on the known photographs; `included` is the helper with both SFace and EdgeFace (`FOTELA_FACES_DIR`, absolute, names the folder holding `fotela-faces` and `fotela-face-models/`) |
 | `FOTELA_TEST_BACKUP=works` | the backup tests when restic is missing (`FOTELA_BACKUP_TOOL_DIR`, absolute) |
 | `FOTELA_TEST_SEARCH=works` | the tests of the real search helper and pack when `fotela-search` or the pack is missing or fails its check (`FOTELA_SEARCH_DIR`, absolute, names the folder holding `fotela-search`; `FOTELA_SEARCH_MODELS` the models folder with `eg2` installed) |
+| `FOTELA_TEST_WORKER=works` | the comparison with the real photo worker (`crates/fotela/tests/workers.rs`) when `fotela-worker` is not beside `fotela` (`FOTELA_WORKER_DIR`, absolute, names another folder) |
 | `FOTELA_TEST_DOWNLOAD=works` | the one download test that goes out to the network, through the system's certificates (`crates/fotela-search/src/download.rs`); without it it says NOT TESTED |
 | `FOTELA_TEST_WEB=works` | `crates/fotela/tests/page.rs` when the stand-in page is embedded instead of the built one |
 | `FOTELA_TEST_NFS=works` (with `FOTELA_TEST_NFS_DIR`, optionally `FOTELA_TEST_NFS_DIR_B`) | the NFS tests in `crates/fotela/tests/nfs.rs`; without it they print `NOT TESTED`. `scripts/test-nfs.sh` sets this up on Linux as root |
 
-Test binaries run from their crate's folder, so a path in these variables must be absolute. CI sets `FOTELA_TEST_RAW`, and `FOTELA_TEST_BACKUP` with restic fetched by `scripts/fetch-restic.sh`; it has no HEIC decoder, so the HEIC tests there prove nothing. The release workflow runs the workspace tests again with the shipped helpers (`FOTELA_TEST_*=works`). Neither fetches the face models or the search model yet, so the face and search tests there print NOT TESTED (see [faces](../architecture/faces.md) and [search](../architecture/search.md)).
+Test binaries run from their crate's folder, so a path in these variables must be absolute. CI sets `FOTELA_TEST_RAW` and `FOTELA_TEST_WORKER`, and `FOTELA_TEST_BACKUP` with restic fetched by `scripts/fetch-restic.sh`; it has no HEIC decoder, so the HEIC tests there prove nothing. The release workflow runs the workspace tests again with the shipped helpers (`FOTELA_TEST_*=works`). Neither fetches the face models or the search model yet, so the face and search tests there print NOT TESTED (see [faces](../architecture/faces.md) and [search](../architecture/search.md)).
 
 ### The server, the routes and the page
 

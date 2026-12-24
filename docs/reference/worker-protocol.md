@@ -1,6 +1,6 @@
 ---
 title: Photo worker messages
-status: draft
+status: current
 last_reviewed: 2026-12-24
 applies_to: [crates/fotela-job/]
 ---
@@ -10,8 +10,8 @@ applies_to: [crates/fotela-job/]
 A photo worker makes a photo's thumbnails, faces and search vector on another computer. This page is
 what fotela and a worker say to each other, for somebody who writes either in another language. The
 same messages as Rust types are the crate `fotela-job`, whose tests hold every line below. The worker
-is [`fotela-worker`](../../crates/fotela-worker/README.md). This page is a draft because `serve` does not
-speak it yet.
+is [`fotela-worker`](../../crates/fotela-worker/README.md); how `serve` uses it is in
+[Photo workers](../architecture/workers.md).
 
 fotela connects to the worker and sends it the photo. A worker connects to nothing, and is told
 neither where a photo is kept nor what it is called, so it holds no key to a library.

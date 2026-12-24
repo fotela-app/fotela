@@ -1,8 +1,8 @@
 # fotela-worker
 
 Makes the thumbnails, faces and search vectors of photos for fotela on another computer. One worker
-can serve several households; a household is one fotela. fotela does not use it yet: the part of
-`serve` that sends it photos is not built.
+can serve several households; a household is one fotela. How fotela is told of a worker and what it
+sends is in [Photo workers](../../docs/architecture/workers.md).
 
 fotela connects to the worker and sends each photo; the worker connects to nothing. What they say is
 in [Photo worker messages](../../docs/reference/worker-protocol.md).
