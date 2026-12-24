@@ -77,7 +77,10 @@ server that is too small for the models must not start them because of a broken 
   search model is needed here too, or a [shared search helper](search.md), as well as on a worker. The
   helper loads only what reads texts (`texts_only`, about 0.7 GB less memory) and runs at normal
   priority. A helper of an older version on another computer loads everything, and is still sent no
-  photo. Of the speeds only `paused` matters: then no photo is sent for its vector.
+  photo. Of the speeds only `paused` matters: then no photo is sent for its vector. A switch to
+  another model and an upgrade go on over the workers ([search](search.md)). What a worker made while
+  search was off, or while the disk could not be written, is kept until it can be stored, so the photo
+  is not sent again for it.
 
 ## When a worker cannot be used
 
@@ -95,7 +98,9 @@ server that is too small for the models must not start them because of a broken 
 | No worker has the search or face model in use | the photos wait for it, and none is passed over |
 
 While photos are left that no worker can be sent, the search and face states carry
-`waiting: {"reason", "since"}` (no `since` when only the model is missing), and the settings show it. Neither names an address. Browsing, uploads
+`waiting: {"reason", "since"}` (no `since` when only the model is missing), and so does the `switch` of
+the search state for the photos left under the model switched to; the settings show it. None names an
+address. Browsing, uploads
 and searches go on.
 
 A connection is opened when a photo waits and closed after 10 seconds with nothing to do, since a
@@ -103,8 +108,6 @@ worker gives the place to somebody else.
 
 ## What is not built or tried
 
-- A switch or an upgrade of the search model with workers, and beside a shared search helper, has no
-  test yet.
 - Workers are not in the release archives or the Docker image, and [installing](../guides/installing.md)
   does not describe them.
 
