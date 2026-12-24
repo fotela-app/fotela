@@ -40,6 +40,10 @@ impl Worker {
     }
 
     fn start_with(data: &Path, temporary: &Path, env: &[(&str, &Path)]) -> Worker {
+        Worker::start_in(&std::env::current_dir().unwrap(), data, temporary, env)
+    }
+
+    fn start_in(folder: &Path, data: &Path, temporary: &Path, env: &[(&str, &Path)]) -> Worker {
         let mut command = Command::new(PROGRAM);
         command.args(["serve", "--listen", "127.0.0.1:0", "--data"]).arg(data);
         if let Some(models) = models() {
@@ -48,6 +52,7 @@ impl Worker {
         let mut child = command
             .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, temporary)))
             .envs(env.iter().copied())
+            .current_dir(folder)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -245,19 +250,16 @@ fn what_a_worker_cannot_do_is_said_for_each_result_and_the_rest_is_made() {
         thumbnails: thumbnails(THUMB_VERSION),
         ..Default::default()
     };
-    for (mime, code) in [
-        ("image/jpeg", Code::Undecodable),
-        ("video/mp4", Code::Undecodable),
-        ("text/plain", Code::Unsupported),
-    ] {
-        let said = client.ask(&job(mime, b"no picture", want.clone()), b"no picture");
-        let FromWorker::NotMade { what, code: got } = said[0].0 else {
-            panic!("{said:?}")
-        };
-        assert_eq!(what, small, "{mime}");
-        assert!(got == code || mime == "video/mp4", "{mime}: {got:?}");
-        assert_eq!(said[1].0, FromWorker::Done { leave: false });
-    }
+    let said = client.ask(&job("image/jpeg", b"no picture", want.clone()), b"no picture");
+    assert_eq!(said[0], not(small, Code::Undecodable));
+    assert_eq!(said[1].0, FromWorker::Done { leave: false });
+    // Whatever else is on this computer, such as an ffmpeg.
+    let said = client.ask(&job("video/mp4", b"no picture", want), b"no picture");
+    let refused = FromWorker::Error {
+        code: Code::Unsupported,
+        seconds: None,
+    };
+    assert_eq!(said, [(refused, vec![])]);
 }
 
 fn holds(bytes: &[u8], mark: &[u8]) -> bool {
@@ -357,7 +359,8 @@ fn a_household_is_added_listed_and_removed_from_the_command_line() {
 /// It can open no library: nothing that knows one is in it, however far down.
 #[test]
 fn a_worker_is_built_without_what_knows_a_library() {
-    let lock = include_str!("../../../Cargo.lock");
+    // A checkout on Windows may end its lines with `\r\n`.
+    let lock = include_str!("../../../Cargo.lock").replace("\r\n", "\n");
     let needs = |name: &str| -> Vec<&str> {
         let package = lock
             .split("[[package]]")
@@ -381,41 +384,96 @@ fn a_worker_is_built_without_what_knows_a_library() {
     assert_eq!(own, ["fotela-job", "fotela-media", "fotela-protocol", "fotela-worker"]);
 }
 
+/// A folder with a `fotela-raw` that is the real one until the file `instead` is there: then it runs
+/// that. None when there is no real one here.
+#[cfg(unix)]
+fn raw_helper_that_changes() -> Option<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    // As fotela finds it: in the folder that is set, or beside the program.
+    let real = match std::env::var_os("FOTELA_RAW_DIR").filter(|d| !d.is_empty()) {
+        Some(folder) => PathBuf::from(folder),
+        None => Path::new(PROGRAM).parent().unwrap().to_path_buf(),
+    }
+    .join("fotela-raw");
+    if !real.is_file() {
+        promised("FOTELA_TEST_RAW", "a decoder that fails");
+        return None;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let script = format!(
+        "#!/bin/sh\n[ -e '{0}/instead' ] && . '{0}/instead'\nexec '{1}' \"$@\"\n",
+        dir.path().display(),
+        real.display()
+    );
+    let stand_in = dir.path().join("fotela-raw");
+    std::fs::write(&stand_in, script).unwrap();
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Some(dir)
+}
+
+#[cfg(unix)]
+fn small() -> Want {
+    Want {
+        thumbnails: Some(Thumbnails {
+            version: THUMB_VERSION,
+            edges: vec![256],
+        }),
+        ..Default::default()
+    }
+}
+
+/// `undecodable` is never asked again, so a decoder that was ended must not give it.
+#[cfg(unix)]
+#[test]
+fn a_decoder_that_was_ended_is_a_failure_and_one_that_refuses_a_photo_is_the_photos() {
+    let Some(raw) = raw_helper_that_changes() else { return };
+    let (data, temporary) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let token = household(data.path(), "one");
+    let worker = Worker::start_with(data.path(), temporary.path(), &[("FOTELA_RAW_DIR", raw.path())]);
+    let mut client = Client::welcome(&worker.address, &token).0;
+    let mut ask = |instead: &str| {
+        std::fs::write(raw.path().join("instead"), instead).unwrap();
+        let said = client.ask(&job("image/x-adobe-dng", KNOWN_DNG, small()), KNOWN_DNG);
+        assert_eq!(said.last().unwrap().0, FromWorker::Done { leave: false });
+        said[0].0.clone()
+    };
+    assert!(matches!(ask(""), FromWorker::Made { .. }));
+    let what = What::Thumbnail { edge: 256 };
+    let not = |code| FromWorker::NotMade { what, code };
+    assert_eq!(ask("kill -9 $$\n"), not(Code::Failed));
+    assert_eq!(ask("exit 1\n"), not(Code::Undecodable));
+    assert!(matches!(ask(""), FromWorker::Made { .. }), "and the next one is made");
+}
+
+/// A session runs in another folder than the worker was started in.
+#[cfg(unix)]
+#[test]
+fn decoders_are_found_in_a_folder_given_from_where_the_worker_was_started() {
+    let Some(raw) = raw_helper_that_changes() else { return };
+    let (data, temporary) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let token = household(data.path(), "one");
+    let name = Path::new(raw.path().file_name().unwrap());
+    let env = [("FOTELA_RAW_DIR", name)];
+    let worker = Worker::start_in(raw.path().parent().unwrap(), data.path(), temporary.path(), &env);
+    let (mut client, welcome) = Client::welcome(&worker.address, &token);
+    assert!(welcome.can.types.iter().any(|t| t == "image/x-adobe-dng"));
+    let said = client.ask(&job("image/x-adobe-dng", KNOWN_DNG, small()), KNOWN_DNG);
+    assert_eq!(made(&said).len(), 1, "{said:?}");
+}
+
 /// A decoder that hangs, and a worker killed while it does.
 #[cfg(unix)]
 #[test]
 fn a_killed_worker_leaves_no_decoder_running() {
-    use std::os::unix::fs::PermissionsExt;
-    let Some(folder) = std::env::var_os("FOTELA_RAW_DIR").map(PathBuf::from) else {
-        return promised("FOTELA_TEST_RAW", "a decoder that hangs (FOTELA_RAW_DIR is not set)");
-    };
-    let (data, temporary, hangs) = (
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-    );
-    let pids = hangs.path().join("pids");
-    let stand_in = hangs.path().join("fotela-raw");
-    // The real one until the file `hang` is there.
-    let script = format!(
-        "#!/bin/sh\n[ -e '{0}/hang' ] || exec '{1}/fotela-raw' \"$@\"\necho $PPID $$ > '{0}/pids.new'; mv '{0}/pids.new' '{0}/pids'\nsleep 300\n",
-        hangs.path().display(),
-        folder.display()
-    );
-    std::fs::write(&stand_in, script).unwrap();
-    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let Some(raw) = raw_helper_that_changes() else { return };
+    let (data, temporary) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let token = household(data.path(), "one");
-    let mut worker = Worker::start_with(data.path(), temporary.path(), &[("FOTELA_RAW_DIR", hangs.path())]);
-    let (mut client, welcome) = Client::welcome(&worker.address, &token);
-    if !welcome.can.types.iter().any(|t| t == "image/x-adobe-dng") {
-        return promised("FOTELA_TEST_RAW", "a decoder that hangs");
-    }
-    std::fs::write(hangs.path().join("hang"), "").unwrap();
-    let want = Want {
-        thumbnails: everything(&welcome.can).thumbnails,
-        ..Default::default()
-    };
-    client.say(&ToWorker::Job(job("image/x-adobe-dng", KNOWN_DNG, want)));
+    let mut worker = Worker::start_with(data.path(), temporary.path(), &[("FOTELA_RAW_DIR", raw.path())]);
+    let mut client = Client::welcome(&worker.address, &token).0;
+    let pids = raw.path().join("pids");
+    let hang = format!("echo $PPID $$ > '{0}.new'; mv '{0}.new' '{0}'\nsleep 300\n", pids.display());
+    std::fs::write(raw.path().join("instead"), hang).unwrap();
+    client.say(&ToWorker::Job(job("image/x-adobe-dng", KNOWN_DNG, small())));
     client.send(KNOWN_DNG);
     let began = Instant::now();
     let running = loop {

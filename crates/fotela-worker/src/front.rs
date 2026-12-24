@@ -28,6 +28,9 @@ const UNKNOWN_IN_ALL: usize = 128;
 /// How often a connection's household, turn and time are looked at.
 const WATCH: Duration = Duration::from_millis(500);
 
+/// How long the last word of a connection may take.
+const LAST_WORD: Duration = Duration::from_secs(2);
+
 /// How long things may take. Shorter in tests.
 #[derive(Clone, Copy)]
 pub struct Patience {
@@ -173,6 +176,8 @@ impl Drop for Placed<'_> {
 struct Socket {
     tcp: TcpStream,
     until: Option<Instant>,
+    /// The bytes written.
+    sent: u64,
 }
 
 impl Socket {
@@ -199,7 +204,9 @@ impl Read for Socket {
 impl Write for Socket {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.left()?;
-        self.tcp.write(buf)
+        let n = self.tcp.write(buf)?;
+        self.sent += n as u64;
+        Ok(n)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -219,7 +226,11 @@ fn say(stream: &mut Tls, message: &FromWorker, body: &[u8]) -> Result<(), String
         .map_err(|_| "the connection was lost".into())
 }
 
+/// The last thing said on a connection. Who does not take it at once does not get it.
 fn refuse(stream: &mut Tls, code: Code, seconds: Option<u32>) {
+    let socket = &mut stream.get_mut().sock;
+    let soon = Instant::now() + LAST_WORD;
+    socket.until = Some(socket.until.map_or(soon, |until| until.min(soon)));
     let _ = say(stream, &FromWorker::Error { code, seconds }, &[]);
 }
 
@@ -246,8 +257,10 @@ struct Watch<'a> {
     looked: Instant,
     /// When what is going on now began: the wait for a job, or the job.
     began: Instant,
-    /// The last byte of a message or a photo.
+    /// The last byte of a message or a photo, or of a result that was taken.
     heard: Instant,
+    /// An answer was not sent whole.
+    cut: bool,
 }
 
 impl Watch<'_> {
@@ -285,12 +298,62 @@ impl Watch<'_> {
     }
 }
 
+/// Sends an answer in the middle of a job. However slowly it is taken, the household and the time are
+/// looked at. After an error nothing more may be said: a result may have been cut short, and what
+/// followed would be read as the rest of it.
+fn send(stream: &mut Tls, message: &FromWorker, body: &[u8], watch: &mut Watch) -> Result<(), Stop> {
+    let mut line = serde_json::to_vec(message).map_err(|_| Stop::Closed)?;
+    line.push(b'\n');
+    watch.heard = Instant::now();
+    watch.cut = true;
+    for part in [&line, body] {
+        let mut left = part;
+        while !left.is_empty() {
+            let n = attempt(stream, watch, |tls| tls.write(left))?;
+            left = &left[n.unwrap_or(0)..];
+        }
+    }
+    while attempt(stream, watch, |tls| tls.flush())?.is_none() {}
+    watch.cut = false;
+    let socket = &mut stream.get_mut().sock;
+    socket.until = None;
+    socket.tcp.set_read_timeout(Some(WATCH)).map_err(|_| Stop::Closed)
+}
+
+/// Lets `write` take [`WATCH`] at most: nothing when it has to go on. What it wrote is not lost then:
+/// the encryption keeps what is still to be sent, and takes no more before that has gone.
+fn attempt<T>(
+    stream: &mut Tls,
+    watch: &mut Watch,
+    write: impl FnOnce(&mut StreamOwned<ServerConnection, Socket>) -> std::io::Result<T>,
+) -> Result<Option<T>, Stop> {
+    if let Some(stop) = watch.in_a_message() {
+        return Err(stop);
+    }
+    let tls = stream.get_mut();
+    let before = tls.sock.sent;
+    tls.sock.until = Some(Instant::now() + WATCH);
+    let written = write(tls);
+    if tls.sock.sent != before {
+        watch.heard = Instant::now();
+    }
+    match written {
+        Ok(done) => Ok(Some(done)),
+        Err(e) if is_wait(&e) => Ok(None),
+        Err(_) => Err(Stop::Closed),
+    }
+}
+
+fn is_wait(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted)
+}
+
 /// Waits for more to read, at most [`WATCH`]: whether there is some.
 fn more(stream: &mut Tls) -> Result<bool, Stop> {
     match stream.fill_buf() {
         Ok([]) => Err(Stop::Closed),
         Ok(_) => Ok(true),
-        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => Ok(false),
+        Err(e) if is_wait(&e) => Ok(false),
         Err(_) => Err(Stop::Closed),
     }
 }
@@ -298,6 +361,7 @@ fn more(stream: &mut Tls) -> Result<bool, Stop> {
 /// The next line. However slowly it comes, the household and the time are looked at.
 fn next_line(stream: &mut Tls, watch: &mut Watch) -> Result<Vec<u8>, Stop> {
     watch.begin();
+    lock(&watch.front.places).idle(watch.place, Some(watch.began));
     let mut line = Vec::new();
     loop {
         let stop = if line.is_empty() {
@@ -313,6 +377,7 @@ fn next_line(stream: &mut Tls, watch: &mut Watch) -> Result<Vec<u8>, Stop> {
         }
         if line.is_empty() {
             watch.begin();
+            lock(&watch.front.places).idle(watch.place, None);
         }
         watch.heard = Instant::now();
         let buf = stream.buffer();
@@ -380,6 +445,7 @@ fn connection(tcp: TcpStream, opened: &Opened) -> Result<(), String> {
     let socket = Socket {
         tcp,
         until: Some(Instant::now() + HELLO_WITHIN),
+        sent: 0,
     };
     let mut stream = BufReader::new(StreamOwned::new(tls, socket));
     let first = crate::session::read_line(&mut stream, MAX_HELLO).ok_or("no token")?;
@@ -429,6 +495,7 @@ fn connection(tcp: TcpStream, opened: &Opened) -> Result<(), String> {
         looked: now,
         began: now,
         heard: now,
+        cut: false,
     };
     // Ended, with all it started, before the place is given back: dropped before `place`.
     let mut session: Option<Session> = None;
@@ -439,8 +506,11 @@ fn connection(tcp: TcpStream, opened: &Opened) -> Result<(), String> {
         }
     };
     drop(session);
+    let cut = watch.cut;
+    drop(place);
     match stopped {
         Stop::Closed | Stop::Idle => {}
+        _ if cut => {}
         Stop::Removed => {
             refuse(&mut stream, Code::Refused, None);
             eprintln!("fotela-worker: {label} was removed: its connection was ended");
@@ -461,6 +531,9 @@ fn one(stream: &mut Tls, front: &Front, label: &str, watch: &mut Watch, session:
     };
     let within = if job.bytes > front.can.max_bytes {
         Err(Code::TooLarge)
+    } else if !front.can.types.contains(&job.mime) {
+        // Before it is received: another decoder may well take it, and was not offered.
+        Err(Code::Unsupported)
     } else {
         job.check()
     };
@@ -514,6 +587,7 @@ fn work(stream: &mut Tls, front: &Front, job: &Job, watch: &mut Watch, session: 
     session.give(job).map_err(failed)?;
     let mut left: Vec<What> = job.want.each();
     let mut not_made = Vec::new();
+    let mut leaves = false;
     loop {
         let (said, body) = match session.answers.recv_timeout(WATCH) {
             Ok(Answer::Said(said, body)) => (said, body),
@@ -540,7 +614,11 @@ fn work(stream: &mut Tls, front: &Front, job: &Job, watch: &mut Watch, session: 
                 not_made.push(*code);
                 Some(*what)
             }
-            FromWorker::Done { .. } if left.is_empty() => None,
+            FromWorker::Done { leave } if left.is_empty() => {
+                // It needs to be started again.
+                leaves = *leave;
+                None
+            }
             _ => return Err(failed("its process said something else".into())),
         };
         let Some(what) = what else { break };
@@ -548,14 +626,14 @@ fn work(stream: &mut Tls, front: &Front, job: &Job, watch: &mut Watch, session: 
             return Err(failed("its process said something else".into()));
         };
         left.remove(at);
-        say(stream, &said, &body).map_err(|_| Stop::Closed)?;
+        send(stream, &said, &body, watch)?;
         if watch.removed() {
             return Err(Stop::Removed.into());
         }
     }
     session.clear().map_err(failed)?;
-    let leave = lock(&front.places).must_leave(watch.place, Instant::now());
-    say(stream, &FromWorker::Done { leave }, &[]).map_err(|_| Stop::Closed)?;
+    let leave = leaves || lock(&front.places).must_leave(watch.place, Instant::now());
+    send(stream, &FromWorker::Done { leave }, &[], watch)?;
     Ok(Done { leave, not_made })
 }
 

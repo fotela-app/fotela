@@ -26,6 +26,8 @@ struct Held {
     place: u64,
     household: Id,
     since: Instant,
+    /// Since when it has had no photo to work on.
+    idle: Option<Instant>,
     /// It was told to go, and is being cleared.
     leaving: bool,
 }
@@ -69,9 +71,19 @@ impl Places {
                 place: self.last,
                 household,
                 since: now,
+                idle: Some(now),
                 leaving: false,
             });
             return Asked::Granted(self.last);
+        }
+        // Its connection may have been lost with nothing said, as when its computer lost power: it
+        // gets no answer until the worker finds out, unless that place is given up now.
+        let long = self.turn / 4;
+        let unused =
+            |h: &&mut Held| h.household == household && h.idle.is_some_and(|since| now.saturating_duration_since(since) >= long);
+        if let Some(held) = self.held.iter_mut().find(unused) {
+            held.leaving = true;
+            return Asked::Busy(1);
         }
         // Who has a place already is not waited for: another one is only more of the same.
         if has == 0 {
@@ -84,6 +96,13 @@ impl Places {
         let left = |h: &Held| self.turn.saturating_sub(now.saturating_duration_since(h.since)).as_secs();
         let soonest = self.held.iter().map(left).min().unwrap_or(0);
         Asked::Busy(soonest.clamp(1, AGAIN) as u32)
+    }
+
+    /// The one in `place` has nothing to do since `since`, or has a photo again.
+    pub fn idle(&mut self, place: u64, since: Option<Instant>) {
+        if let Some(held) = self.held.iter_mut().find(|h| h.place == place) {
+            held.idle = since;
+        }
     }
 
     /// Whether the one in `place` has to go now, asked between two photos. Said once, it holds.
@@ -179,5 +198,24 @@ mod tests {
         assert!(places.must_leave(first, at(101)), "what was said holds");
         places.give_up(first);
         granted(places.ask(C, at(102)));
+    }
+
+    #[test]
+    fn a_household_gets_the_place_its_own_lost_connection_holds() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut places = Places::new(1, 1, TURN);
+        let lost = granted(places.ask(A, at(0)));
+        places.idle(lost, None);
+        assert_eq!(places.ask(A, at(20)), Asked::Busy(10), "it has a photo");
+        places.idle(lost, Some(at(20)));
+        places.ask(A, at(30));
+        assert!(!places.must_leave(lost, at(30)), "it may have another one soon");
+        assert_eq!(places.ask(B, at(36)), Asked::Busy(10), "of no concern to another");
+        assert!(!places.must_leave(lost, at(36)));
+        assert_eq!(places.ask(A, at(36)), Asked::Busy(1));
+        assert!(places.must_leave(lost, at(36)));
+        places.give_up(lost);
+        granted(places.ask(B, at(37)));
     }
 }

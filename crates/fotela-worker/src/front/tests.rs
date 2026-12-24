@@ -22,6 +22,15 @@ const STAND_IN: &str = r#"echo "start $$" >> "$0"
         other*) echo '{"message":"made","result":{"kind":"faces","version":"another"},"bytes":1}'; printf x ;;
         words*) echo 'marked words' ;;
         early*) echo '{"message":"done"}' ;;
+        big*)
+          echo '{"message":"made","result":{"kind":"faces","version":"stand-1"},"bytes":16000000}'
+          head -c 16000000 /dev/zero
+          echo '{"message":"done"}'
+          continue ;;
+        last*)
+          echo '{"message":"not_made","what":{"kind":"faces"},"code":"failed"}'
+          echo '{"message":"done","leave":true}'
+          continue ;;
       esac
       echo left > "left-$photo"
       said="$photo $$ $others"
@@ -389,6 +398,90 @@ fn a_photo_that_stops_coming_a_job_that_takes_too_long_and_a_long_silence_end_th
         drips.send(&[7]);
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Reads a little of what comes now and then, as over a very slow line, until `w` has cleared the
+/// place: how long that took, and what was read.
+fn drip(w: &World, client: &mut Client) -> (Duration, Vec<u8>) {
+    client.say(&ToWorker::Job(job("image/jpeg", b"big", faces())));
+    client.send(b"big");
+    w.until("working", || w.log().contains("job big"));
+    let (began, mut read) = (Instant::now(), Vec::new());
+    while !w.scratch().is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(20), "still there");
+        let mut some = [0; 2000];
+        let n = client.0.get_mut().read(&mut some).unwrap_or(0);
+        read.extend_from_slice(&some[..n]);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (began.elapsed(), read)
+}
+
+#[test]
+fn a_client_that_takes_its_results_very_slowly_keeps_no_place_and_is_cut_off_when_removed() {
+    let patience = Patience {
+        job: Duration::from_secs(2),
+        ..PATIENCE
+    };
+    let w = World::with(Places::new(1, 1, TURN), patience);
+    let token = w.household("one");
+    let (took, _) = drip(&w, &mut w.client(&token));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+
+    let w = World::new(Places::new(1, 1, TURN));
+    let token = w.household("one");
+    let mut client = w.client(&token);
+    households::remove(w.dir.path(), "one").unwrap();
+    // Before the household is looked up again.
+    let (took, mut read) = drip(&w, &mut client);
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    // What was cut short is not made whole by words that come after it.
+    let _ = client.0.read_to_end(&mut read);
+    let line = read.iter().position(|b| *b == b'\n').unwrap();
+    let rest = &read[line + 1..];
+    assert!(rest.len() < 16_000_000 && rest.iter().all(|b| *b == 0), "{}", rest.len());
+
+    // One that takes them at once gets them whole.
+    let w = World::new(Places::new(1, 1, TURN));
+    let token = w.household("one");
+    let mut client = w.client(&token);
+    for _ in 0..2 {
+        let said = client.ask(&job("image/jpeg", b"big", faces()), b"big");
+        assert_eq!(client::made(&said)[0].1.len(), 16_000_000);
+    }
+}
+
+#[test]
+fn a_household_whose_connection_was_lost_gets_its_place_back_soon() {
+    // Unused for a quarter of a turn: 200 ms.
+    let w = World::new(Places::new(1, 1, Duration::from_millis(800)));
+    let token = w.household("one");
+    let mut lost = w.client(&token);
+    ask(&mut lost, "photo");
+    let began = Instant::now();
+    w.until("a place again", || {
+        matches!(Client::hello(&w.address, &token).1, FromWorker::Welcome(_))
+    });
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+}
+
+#[test]
+fn a_type_that_is_not_offered_is_refused_before_it_is_received() {
+    let w = World::new(Places::new(1, 1, TURN));
+    let token = w.household("one");
+    let mut client = w.client(&token);
+    client.say(&ToWorker::Job(job("video/mp4", b"photo", faces())));
+    assert_eq!(error(client.hear()), (Code::Unsupported, None));
+    assert_eq!(w.log(), "", "no process");
+}
+
+#[test]
+fn a_process_that_has_to_be_started_again_ends_the_connection_after_its_photo() {
+    let w = World::new(Places::new(1, 1, TURN));
+    let mut client = w.client(&w.household("one"));
+    let said = client.ask(&job("image/jpeg", b"last", faces()), b"last");
+    assert_eq!(said.last().unwrap().0, FromWorker::Done { leave: true });
+    assert!(client.hear().is_none());
 }
 
 #[test]

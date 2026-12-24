@@ -18,6 +18,8 @@ fotela-worker household remove <name> --data <folder>  # ends its connections at
 
 - `--data` holds the worker's key and certificate, the list of households (each name with the SHA-256
   of its token, never the token) and `scratch/`. One worker uses a folder at a time.
+  Keep a copy of `key.der` and `certificate.der`: when one is lost or cannot be read the worker does not
+  start, because with another certificate every household has to pair again.
 - `--models` is the folder of a search pack that `fotela-search install` or `download` put there.
   Without it the worker makes no search vectors.
 - `--places` is how many photos are worked on at once (1), and `--each` how many of them may be one
@@ -70,6 +72,9 @@ A household that finds every place taken is told in how many seconds to ask agai
 photo it is at, and does not get it back before those who waited (`src/places.rs`). So a household
 with ten new photos waits about a minute at most behind each one with thousands.
 
-A job may take 10 minutes. A connection that sends nothing for 30 seconds in the middle of a message, or
+A household whose connection was lost with nothing said, as when its computer lost power, gets that place
+back once it has been unused for 15 seconds.
+
+A job may take 10 minutes, the sending of its results with it. A connection that sends nothing for 30 seconds in the middle of a message, or
 asks for nothing for 5 minutes, is ended. At most 256 connections are open, 128 of them, and 32 from one
 address, before they have said a token.

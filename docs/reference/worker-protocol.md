@@ -102,11 +102,11 @@ for, or that is under another version.
 | `busy` | Every place is taken | After `seconds` |
 | `refused` | The token is not known, or the message is not one the worker takes | No: something is set up wrong |
 | `protocol` | The worker does not speak that version | No: one of the two has to be upgraded |
-| `unsupported` | It cannot read this type, or has no such version or model | Not to this worker |
+| `unsupported` | It cannot read this type (an `error`, said before the photo is received), or has no such version or model (`not_made`) | Not to this worker |
 | `undecodable` | No picture can be made of the photo | No |
 | `too_large` | The original is larger than the worker takes | Not to this worker |
 | `wrong_hash` | The bytes that came are not those announced | Yes |
-| `failed` | Anything else, and any code the reader does not know | Yes |
+| `failed` | Anything else, and any code the reader does not know: a decoder that was ended or took too long, a full disk | Yes, a few times: a photo can be what ends a decoder |
 
 A code comes without more words, because what a decoder says of a file can quote the file.
 

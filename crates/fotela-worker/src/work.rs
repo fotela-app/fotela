@@ -89,6 +89,7 @@ impl Bench {
     fn make(&mut self, job: &Job) -> Result<(), String> {
         let want = &job.want;
         let mut out = Out::default();
+        let mut leave = false;
         // What this worker does not have is said first, and the rest is made.
         let thumbnails = want.thumbnails.as_ref();
         let edges: &[u32] = thumbnails.map_or(&[], |t| &t.edges);
@@ -137,7 +138,10 @@ impl Bench {
                     };
                     out.made(made, &t.jpeg);
                 }
-                Err(e) => out.not(What::Thumbnail { edge }, picture(&e)),
+                Err(e) => {
+                    leave |= lost(&e);
+                    out.not(What::Thumbnail { edge }, picture(&e));
+                }
             },
             photo::Made::Vector(vector) => match (vector, &want.vector) {
                 (Ok(vector), Some(v)) => {
@@ -147,7 +151,10 @@ impl Bench {
                     };
                     out.made(made, &vector.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>());
                 }
-                (Err(NotDescribed::Picture(e)), _) => out.not(What::Vector, picture(&e)),
+                (Err(NotDescribed::Picture(e)), _) => {
+                    leave |= lost(&e);
+                    out.not(What::Vector, picture(&e));
+                }
                 _ => out.not(What::Vector, Code::Failed),
             },
             photo::Made::Faces(faces) => match (faces, &want.faces) {
@@ -157,11 +164,14 @@ impl Bench {
                     let version = version.clone();
                     out.made(Made::Faces { version }, &entry.encode());
                 }
-                (Err(NotLooked::Picture(e)), _) => out.not(What::Faces, picture(&e)),
+                (Err(NotLooked::Picture(e)), _) => {
+                    leave |= lost(&e);
+                    out.not(What::Faces, picture(&e));
+                }
                 _ => out.not(What::Faces, Code::Failed),
             },
         });
-        out.say(&FromWorker::Done { leave: false }, &[]);
+        out.say(&FromWorker::Done { leave }, &[]);
         out.lost.map_or(Ok(()), Err)
     }
 
@@ -200,11 +210,19 @@ impl Bench {
     }
 }
 
+/// `undecodable` is for ever, so it is said of the photo alone.
 fn picture(e: &ThumbError) -> Code {
     match e {
-        ThumbError::Unsupported(_) => Code::Unsupported,
         ThumbError::Decode(_) => Code::Undecodable,
+        // The front takes only types whose decoder worked when it started (see `lost`).
+        ThumbError::Unsupported(_) | ThumbError::Decoder(_) => Code::Failed,
     }
+}
+
+/// Whether this process found no decoder for a type the front offers. It does not look for one
+/// again, so the next photo needs another process.
+fn lost(e: &ThumbError) -> bool {
+    matches!(e, ThumbError::Unsupported(_))
 }
 
 /// Standard output, and whether it was lost.

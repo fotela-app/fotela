@@ -86,6 +86,15 @@ fn a_session_gets_a_folder_of_its_own_and_nothing_of_the_fronts_environment() {
 }
 
 #[test]
+fn a_decoders_folder_given_from_the_fronts_folder_is_found_from_a_sessions() {
+    let here = std::env::current_dir().unwrap();
+    assert_eq!(kept("FOTELA_RAW_DIR", "target/release".into()), here.join("target/release"));
+    assert_eq!(kept("FOTELA_RAW_DIR", "/opt/fotela".into()), "/opt/fotela");
+    assert_eq!(kept("FOTELA_RAW_DIR", "".into()), "");
+    assert_eq!(kept("LANG", "C".into()), "C");
+}
+
+#[test]
 fn a_front_removes_what_a_killed_one_left_and_nothing_else_and_shares_its_folder_with_no_other() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("place-0011/deep")).unwrap();

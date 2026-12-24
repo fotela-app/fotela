@@ -7,7 +7,7 @@
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -21,10 +21,25 @@ pub struct Identity {
 impl Identity {
     /// The identity kept in `data`, made the first time.
     pub fn load_or_make(data: &Path) -> Result<Identity, String> {
-        let read = |name: &str| std::fs::read(data.join(name)).ok();
-        // The certificate is written last: with it, the key is there and whole.
-        let kept = || Some((read("certificate.der")?, read("key.der")?)).map(|(certificate, key)| Identity { key, certificate });
-        if let Some(identity) = kept() {
+        // The certificate is written last: with it, the key is there and whole. Only when it is not
+        // there is another made, never because it cannot be read: every household knows this one.
+        let read = |name: &str| std::fs::read(data.join(name));
+        let unreadable = |name: &str, e: std::io::Error| {
+            let file = data.join(name);
+            format!(
+                "{}: {e}: put it back from a copy; with another one every household pairs again",
+                file.display()
+            )
+        };
+        let kept = || match read("certificate.der") {
+            Ok(certificate) => match read("key.der") {
+                Ok(key) => Ok(Some(Identity { key, certificate })),
+                Err(e) => Err(unreadable("key.der", e)),
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(unreadable("certificate.der", e)),
+        };
+        if let Some(identity) = kept()? {
             return Ok(identity);
         }
         // One program at a time makes it (a worker that starts, a household added): a code with the
@@ -33,8 +48,11 @@ impl Identity {
         std::fs::create_dir_all(data).map_err(failed)?;
         let lock = open_private(&data.join("identity.lock")).map_err(failed)?;
         lock.lock().map_err(failed)?;
-        if let Some(identity) = kept() {
+        if let Some(identity) = kept()? {
             return Ok(identity);
+        }
+        if !crate::households::labels(data)?.is_empty() {
+            return Err(unreadable("certificate.der", ErrorKind::NotFound.into()));
         }
         let key = rcgen::KeyPair::generate().map_err(|e| format!("no key could be made: {e}"))?;
         let certificate = rcgen::CertificateParams::new(vec!["fotela-worker".to_owned()])
@@ -117,5 +135,27 @@ mod tests {
             let kept = Identity::load_or_make(dir.path()).unwrap().code_for("t");
             assert!(codes.iter().all(|c| *c == kept), "a code that is not the worker's");
         }
+    }
+    #[test]
+    fn an_identity_that_cannot_be_read_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = || Identity::load_or_make(dir.path()).map(|i| i.code_for("t"));
+        let first = code().unwrap();
+        crate::households::add(dir.path(), "one").unwrap();
+        for name in ["key.der", "certificate.der"] {
+            let (file, aside) = (dir.path().join(name), dir.path().join("aside"));
+            std::fs::rename(&file, &aside).unwrap();
+            assert!(code().unwrap_err().contains(name));
+            // There, but not to be read.
+            std::fs::create_dir(&file).unwrap();
+            assert!(code().unwrap_err().contains(name));
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::rename(&aside, &file).unwrap();
+            assert_eq!(code().unwrap(), first);
+        }
+        // Killed between the two files, before there was a household.
+        crate::households::remove(dir.path(), "one").unwrap();
+        std::fs::remove_file(dir.path().join("certificate.der")).unwrap();
+        assert_ne!(code().unwrap(), first);
     }
 }

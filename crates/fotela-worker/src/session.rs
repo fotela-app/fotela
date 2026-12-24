@@ -38,6 +38,14 @@ const KEPT: [&str; 8] = [
     "LANG",
 ];
 
+/// `value` as a session needs it, which runs in another folder: a decoders' folder as a whole path.
+fn kept(name: &str, value: OsString) -> OsString {
+    if !name.starts_with("FOTELA_") || value.is_empty() {
+        return value;
+    }
+    std::path::absolute(&value).map_or(value, PathBuf::into_os_string)
+}
+
 /// The sessions' processes that are running.
 static RUNNING: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
 
@@ -150,7 +158,10 @@ impl Session {
         command
             .args(&program.args)
             .env_clear()
-            .envs(KEPT.iter().filter_map(|name| Some((name, std::env::var_os(name)?))))
+            .envs(
+                KEPT.iter()
+                    .filter_map(|name| Some((name, kept(name, std::env::var_os(name)?)))),
+            )
             .envs(["TMPDIR", "TMP", "TEMP", "HOME"].map(|name| (name, &folder)))
             .current_dir(&folder)
             .stdin(Stdio::piped())
