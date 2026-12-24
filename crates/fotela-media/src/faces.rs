@@ -267,6 +267,15 @@ impl FaceHelper {
             session: Mutex::new(session),
         })
     }
+
+    /// The engine [`works`](FaceHelper::works) gave another process of this program, with the
+    /// `models` it found: they are not checked again. An answer of another version is refused.
+    pub fn checked_before(&self, models: Vec<(FaceModel, String)>) -> FaceEngine {
+        FaceEngine {
+            models,
+            session: Mutex::new(FaceSession::new(self.clone())),
+        }
+    }
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -282,10 +291,7 @@ impl FaceHelper {
 
     /// For tests: an engine that was not checked, for SFace as `version`.
     pub fn unchecked(&self, version: &str) -> FaceEngine {
-        FaceEngine {
-            models: vec![(FaceModel::SFace, version.to_owned())],
-            session: Mutex::new(FaceSession::new(self.clone())),
-        }
+        self.checked_before(vec![(FaceModel::SFace, version.to_owned())])
     }
 }
 

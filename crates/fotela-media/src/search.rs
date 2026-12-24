@@ -331,6 +331,15 @@ impl SearchHelper {
             Err(e) => Err(session.failure(e)),
         }
     }
+
+    /// Pack `id`, loaded under `identity`, which another process of this program found to work: it
+    /// is not checked again. An answer under another identity is refused.
+    pub fn checked_before(&self, id: &str, identity: Option<&str>) -> Result<SearchEngine, HelperFailure> {
+        let mut session = SearchSession::new(self.clone());
+        session.acquaint().map_err(|e| session.failure(e))?;
+        let loaded = session.load(id, identity).map_err(|e| session.failure(e))?;
+        Ok(SearchEngine::of(loaded, session))
+    }
 }
 
 impl SearchSession {
@@ -375,10 +384,7 @@ impl SearchHelper {
 
     /// For tests: the same under `identity`.
     pub fn unchecked_as(&self, id: &str, identity: Option<&str>) -> Result<SearchEngine, HelperFailure> {
-        let mut session = SearchSession::new(self.clone());
-        session.acquaint().map_err(|e| session.failure(e))?;
-        let loaded = session.load(id, identity).map_err(|e| session.failure(e))?;
-        Ok(SearchEngine::of(loaded, session))
+        self.checked_before(id, identity)
     }
 }
 
