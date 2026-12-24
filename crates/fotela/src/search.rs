@@ -441,6 +441,17 @@ enum Turn<'a> {
     Wait,
 }
 
+/// Who gives the photos their vectors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Describes {
+    /// The helper, as it does the search texts.
+    Helper,
+    /// The photo workers; the helper is asked texts only.
+    Workers,
+    /// The helper is shared and takes texts only, and there are no workers: new photos wait.
+    Nobody,
+}
+
 /// What a helper says of itself.
 #[derive(Clone)]
 struct About {
@@ -563,7 +574,7 @@ impl SearchDesk {
 
     fn helper(&self) -> Option<SearchHelper> {
         let helper = self.helper.read().unwrap_or_else(|p| p.into_inner()).clone();
-        if self.workers {
+        if self.describes() == Describes::Workers {
             helper.map(SearchHelper::for_texts_only)
         } else {
             helper
@@ -728,9 +739,21 @@ impl SearchDesk {
         self.about.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    /// Whether the helper is shared by several households, as it last said.
+    /// Whether the helper is shared by several households, as it last said: whoever runs it installs,
+    /// deletes and throttles its models. Who looks at the photos is [`SearchDesk::describes`].
     fn shared(&self) -> bool {
         self.about().is_some_and(|a| a.shared)
+    }
+
+    /// Who gives the photos their vectors, by what the helper last said.
+    fn describes(&self) -> Describes {
+        if self.workers {
+            Describes::Workers
+        } else if self.shared() {
+            Describes::Nobody
+        } else {
+            Describes::Helper
+        }
     }
 
     /// The longest search text taken now, in characters.
@@ -982,7 +1005,7 @@ impl Worker {
     /// Asks for no vectors while search is off, as which model they would be for is not known, or
     /// while they cannot be kept. What a worker makes meanwhile waits until it is known.
     fn let_go(&self, app: &App) {
-        if app.workers.are_set_up() {
+        if app.search.describes() == Describes::Workers {
             for doc in app.libraries.now().iter() {
                 app.workers.wants(&doc.library_id, Desk::Search, Instant::now(), None);
             }
@@ -1046,7 +1069,7 @@ impl Worker {
     fn engines_changed(&mut self, app: &App, engines: Engine) {
         let desk = &app.search;
         if let Engine::Ready(e) = &engines {
-            if desk.shared() && !app.workers.are_set_up() {
+            if desk.describes() == Describes::Nobody {
                 eprintln!("search: the helper is shared and takes search texts only: new photos wait for a worker");
             }
             let keep: Vec<&str> = [Some(e.serving.identity()), e.target.as_ref().map(|t| t.identity())]
@@ -1286,13 +1309,18 @@ impl Worker {
         if desk.woken(true) {
             self.refreshed = None;
         }
-        let workers = app.workers.are_set_up();
-        // A shared helper takes no photo: they wait for a worker, and none is passed over. With
-        // workers no helper does.
-        let speed = if workers || desk.shared() || engines.serving.engine.texts_only() {
-            Speed::Paused
-        } else {
+        let describes = match desk.describes() {
+            // It said that it is shared when it was connected to again, since search was checked.
+            Describes::Helper if engines.serving.engine.texts_only() => Describes::Nobody,
+            as_checked => as_checked,
+        };
+        let workers = describes == Describes::Workers;
+        // No other than the helper is throttled here. With nobody the photos wait, and none is
+        // passed over.
+        let speed = if describes == Describes::Helper {
             desk.settings().speed
+        } else {
+            Speed::Paused
         };
         // Below 8 GB during a switch: the target at the lowest speed, and only once the serving
         // helper rested (a search uses it meanwhile).
@@ -1849,7 +1877,7 @@ fn progress_json(p: Progress) -> serde_json::Value {
 /// Why the photos without a vector wait, when they do: no photo worker can be used, or none has the
 /// model in use.
 fn waiting(app: &App) -> Option<serde_json::Value> {
-    if !app.workers.are_set_up() {
+    if app.search.describes() != Describes::Workers {
         return None;
     }
     let vector = Thing::Vector(app.search.ready().ok()?.identity().to_owned());
@@ -1864,8 +1892,7 @@ pub(crate) async fn state(State(app): State<Arc<App>>, Path(slug): Path<String>)
     let published = desk.progress(&lib);
     let progress = published.map(|p| p.serving).unwrap_or_default();
     let speed = desk.settings().speed;
-    let workers = app.workers.are_set_up();
-    let indexing = desk.ready().is_ok() && speed != Speed::Paused && (workers || !desk.shared());
+    let indexing = desk.ready().is_ok() && speed != Speed::Paused && desk.describes() != Describes::Nobody;
     // Not yet looked at: whether photos are left is not known, so it runs until it is.
     let running = indexing && published.is_none_or(|p| p.serving.left);
     let mut body = standing(&app);
@@ -2054,7 +2081,7 @@ fn admin_state(app: &App) -> serde_json::Value {
             pack
         })
         .collect();
-    if app.workers.are_set_up() {
+    if desk.describes() == Describes::Workers {
         body["workers"] = true.into();
     }
     body["speeds"] = Speed::ALL.iter().map(|s| s.name()).collect();
