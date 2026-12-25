@@ -19,7 +19,7 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | Purpose | crate | Used by | Licence |
 |---|---|---|---|
 | Hashing | `blake3` | store, core, `fotela`, `fotela-faces` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
-| SQLite | `rusqlite` (`bundled`, which compiles SQLite in); what it compiles is SQLite3 Multiple Ciphers, see [the index](../architecture/index.md#71-one-database-file) | index, core | MIT; `sqlite3mc-src`, the C source: MIT AND CC0-1.0 AND Unlicense AND (CC0-1.0 OR Apache-2.0) |
+| SQLite | `rusqlite` (`bundled`, which compiles SQLite in); what it compiles is SQLite3 Multiple Ciphers, see [the index](../architecture/index.md#71-one-database-file) | index, core | MIT; `sqlite3mc-src`, the C source: MIT AND CC0-1.0 AND Unlicense AND (CC0-1.0 OR Apache-2.0), and inside it SHA-2 under BSD-3-Clause, which its crate does not say and `cargo deny` cannot see |
 | Serialisation | `serde`, `serde_json` | protocol, index, media, core, `fotela`, `fotela-faces`; `serde_json` also store, sources | MIT OR Apache-2.0 |
 | IDs | `ulid` | core | MIT |
 | Command line | `clap` | `fotela` | MIT OR Apache-2.0 |

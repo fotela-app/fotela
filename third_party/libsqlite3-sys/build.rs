@@ -54,5 +54,9 @@ fn main() {
         cc.define(&format!("HAVE_CIPHER_{off}"), "0");
     }
 
+    // An AES for old processors, and the one part under a licence (BSD-2-Clause)
+    // that the rest does not need.
+    cc.define("SQLITE3MC_AES_NO_VPAES", None);
+
     cc.compile("sqlite3");
 }

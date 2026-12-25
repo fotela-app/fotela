@@ -7,7 +7,7 @@ authors = ["The rusqlite developers"]
 edition = "2024"
 rust-version = "1.91"
 description = "Native bindings to SQLite, built from SQLite3 Multiple Ciphers"
-license = "MIT"
+license = "MIT AND BSD-3-Clause"
 links = "sqlite3"
 publish = false
 
