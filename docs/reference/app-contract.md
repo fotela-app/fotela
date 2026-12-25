@@ -436,9 +436,10 @@ An administrator manages the accounts; every account changes its own name and pa
 | `POST /api/v1/account/name` | session | `{"name"}` | 200 `{"account": account}`, the account that asked |
 | `POST /api/v1/account/password` | session | `{"current"?, "new"}` | 204. `current` may be left out only with a device token. With `current` from a browser, every other session and every device token of the account stop; from a device, every session and every other device token stop, and the device that asked keeps its token |
 
-**An account** is `{"account_id", "login", "name", "role", "disabled", "removed", "ends"?,
-"created", "grants": [{"library", "level"}]}`. `role` is `administrator` or `member`, `level`
+**An account** is `{"account_id", "login", "name", "role", "disabled", "removed", "no_password"?,
+"ends"?, "created", "grants": [{"library", "level"}]}`. `role` is `administrator` or `member`, `level`
 is `reader`, `writer` or `owner`, and `library` is a slug. No answer holds a password or a hash.
+`no_password` is there, and `true`, only while nobody can log in to the account because it never had one.
 
 - `grants` replaces the whole list. A `password` set by the administrator stops the account's
   sessions and tokens, as `disabled: true` does.

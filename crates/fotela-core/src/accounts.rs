@@ -11,6 +11,7 @@
 
 use crate::{Error, Instance, Result, Tuning};
 use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
+use fotela_protocol::accounts::PASSWORD_UNSET;
 use fotela_protocol::{
     Account, AccountId, AccountsDoc, Device, DeviceId, Grant, GroupId, Level, LibraryDoc, LibraryId, LinkId, Role, Timestamp,
 };
@@ -234,6 +235,9 @@ pub struct AccountView {
     pub role: Role,
     pub disabled: bool,
     pub removed: bool,
+    /// Nobody can log in to it until a first password is set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_password: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends: Option<Timestamp>,
     pub created: Timestamp,
@@ -259,6 +263,7 @@ pub fn views(doc: &AccountsDoc, libraries: &[LibraryDoc]) -> Vec<AccountView> {
             role: account.role,
             disabled: account.disabled,
             removed: account.removed,
+            no_password: account.password == PASSWORD_UNSET,
             ends: account.ends,
             created: account.created,
             grants: account
@@ -408,6 +413,21 @@ impl Instance {
             },
             true,
         )
+    }
+
+    /// Add the first administrator without a password: nobody can log in to it until one is set, with
+    /// [`Instance::first_link`] or on the command line. Refused: BadLogin, BadName, AccountsExist.
+    pub fn account_without_password(
+        &self,
+        login: String,
+        name: String,
+    ) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
+        self.account_setup(NewAccount {
+            login,
+            name,
+            role: Role::Administrator,
+            password_hash: PASSWORD_UNSET.to_owned(),
+        })
     }
 
     /// Change one account. Refused: NoSuchAccount, Removed, BadName, NoSuchLibrary(slug), LastAdministrator.
@@ -666,7 +686,13 @@ impl Instance {
             Ok(login) => login,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        if let Err(refusal) = check_name(&new.name).and_then(|()| check_hash(&new.password_hash)) {
+        if let Err(refusal) = check_name(&new.name) {
+            return Ok(Err(refusal));
+        }
+        // Only the first account may be without one.
+        if !(setup && new.password_hash == PASSWORD_UNSET)
+            && let Err(refusal) = check_hash(&new.password_hash)
+        {
             return Ok(Err(refusal));
         }
         if setup && !doc.accounts.is_empty() {

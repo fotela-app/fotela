@@ -19,6 +19,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use fotela_core::accounts::{self, AccountChange, NewAccount, PasswordCost, Refusal, check_login, check_name, check_password};
 use fotela_core::{Error, Tuning};
+use fotela_protocol::accounts::PASSWORD_UNSET;
 use fotela_protocol::{Account, AccountId, Role};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -231,7 +232,7 @@ pub(crate) enum Attempt {
 /// one, else for the account whose login name is `login` (ASCII case aside).
 /// `login` is also the throttle's key. Exactly one verification is made when
 /// the throttle lets the attempt through, against the dummy hash when there
-/// is no such account. A failure is counted here, on the blocking thread
+/// is no such account or it has no password. A failure is counted here, on the blocking thread
 /// right after the verification, so that a client that goes away while it
 /// runs is counted as well; a success is not.
 pub(crate) async fn attempt(
@@ -271,8 +272,8 @@ pub(crate) async fn attempt(
                 doc.accounts.iter().find(|a| a.login.to_ascii_lowercase() == lower)
             }
         };
-        let phc = account.map_or(shared.login.dummy.as_str(), |a| a.password.as_str());
-        let right = accounts::verify_password(&password, phc);
+        let set = account.map(|a| a.password.as_str()).filter(|phc| *phc != PASSWORD_UNSET);
+        let right = accounts::verify_password(&password, set.unwrap_or(&shared.login.dummy)) && set.is_some();
         let found = account.filter(|a| right && accounts::usable(a, crate::auth::now())).cloned();
         if found.is_none() {
             shared.login.throttle.failed(addr, &key, shared.auth.now_ms());

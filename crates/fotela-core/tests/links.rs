@@ -5,7 +5,7 @@ use crate::common;
 use common::*;
 use fotela_core::accounts::{NewAccount, PasswordCost, hash_password, verify_password};
 use fotela_core::links::{
-    INVITATION_LIFE_S, Join, KEEP_S, LinkRefusal, NewInvitation, RESET_LIFE_S, invitation_token, invitation_views,
+    INVITATION_LIFE_S, Join, KEEP_S, LinkRefusal, NewInvitation, NoFirstLink, RESET_LIFE_S, invitation_token, invitation_views,
     library_slug_for, link_token_hash, live_invitation, live_reset, new_link_token,
 };
 use fotela_core::{Error, Instance};
@@ -414,6 +414,89 @@ fn using_a_reset_link_sets_the_password_and_drops_the_devices_and_works_only_onc
         inst.reset_use("fr1_unknown", fresh).unwrap().unwrap_err(),
         LinkRefusal::DeadLink
     );
+}
+
+/// The administrator `account create --no-password` makes.
+fn without_password(inst: &Instance) -> AccountId {
+    inst.account_without_password("anna".into(), "Anna".into())
+        .unwrap()
+        .unwrap()
+        .1
+}
+
+#[test]
+fn only_the_newest_first_link_works_and_none_is_made_once_it_was_used() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    assert_eq!(
+        inst.first_link(link_token_hash("fr1_a")).unwrap().unwrap_err(),
+        NoFirstLink::NoAccount
+    );
+    assert!(on_disk(&sb).is_none());
+
+    let anna = without_password(&inst);
+    inst.first_link(link_token_hash("fr1_a")).unwrap().unwrap();
+    let (doc, _) = inst.first_link(link_token_hash("fr1_b")).unwrap().unwrap();
+    assert_eq!(doc.links.len(), 1);
+    let hash = hash_password("a new password", CHEAP).unwrap();
+    assert_eq!(
+        inst.reset_use("fr1_a", hash.clone()).unwrap().unwrap_err(),
+        LinkRefusal::DeadLink
+    );
+    let (accounts, _, id) = inst.reset_use("fr1_b", hash).unwrap().unwrap();
+    assert_eq!(id, anna);
+    assert!(verify_password("a new password", &accounts.accounts[0].password));
+
+    let before = on_disk(&sb);
+    assert_eq!(
+        inst.first_link(link_token_hash("fr1_c")).unwrap().unwrap_err(),
+        NoFirstLink::InUse
+    );
+    assert_eq!(on_disk(&sb), before);
+}
+
+#[test]
+fn no_first_link_is_made_beside_a_second_account_or_after_a_password_set_another_way() {
+    use fotela_core::accounts::AccountChange;
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    without_password(&inst);
+    let ben = member(&inst, "ben");
+    let refused = || inst.first_link(link_token_hash("fr1_a")).unwrap().unwrap_err();
+    assert_eq!(refused(), NoFirstLink::InUse);
+    inst.account_remove(&ben, None, Vec::new()).unwrap().unwrap();
+    assert_eq!(refused(), NoFirstLink::InUse, "a removed account had a password");
+
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = without_password(&inst);
+    let change = AccountChange {
+        password_hash: Some(hash_password("a new password", CHEAP).unwrap()),
+        ..Default::default()
+    };
+    inst.account_change(&anna, change).unwrap().unwrap();
+    assert_eq!(
+        inst.first_link(link_token_hash("fr1_a")).unwrap().unwrap_err(),
+        NoFirstLink::InUse
+    );
+}
+
+#[test]
+fn only_the_first_account_is_made_without_a_password() {
+    use fotela_core::accounts::Refusal;
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let new = |login: &str| NewAccount {
+        login: login.into(),
+        name: login.into(),
+        role: Role::Administrator,
+        password_hash: "unset".into(),
+    };
+    assert_eq!(inst.account_create(new("ben")).unwrap().unwrap_err(), Refusal::BadPassword);
+    anna(&inst);
+    let second = inst.account_without_password("ben".into(), "Ben".into());
+    assert_eq!(second.unwrap().unwrap_err(), Refusal::AccountsExist);
+    assert_eq!(inst.accounts().unwrap().accounts.len(), 1);
 }
 
 #[test]

@@ -292,6 +292,30 @@ and disk. `serve` prints what is fixed when it starts. Name single settings inst
 others open ([the names](../architecture/fixed-settings.md)). Make their first library yourself, as above:
 with `libraries` fixed the page cannot.
 
+To see from outside whether a household's fotela is well and when its last good backup was made, name a
+socket in the same file, in a folder that is there and is not in the data directory:
+
+```toml
+[operator]
+socket = "/run/fotela/operator.sock"
+```
+
+In a container, give the service that folder with `tmpfs: ["/run/fotela:uid=1000,mode=0700"]`. Then
+`fotela operator state` answers while their fotela runs, for example with
+`f exec fotela-one fotela operator state --json`. It names no photo, person or library
+([what it answers](../architecture/operator-channel.md)).
+
+With the socket there you need not choose their administrator's password either. Make the account with
+`--no-password`, start their fotela, and send them the link this prints, with the server's address before
+it and the login name of the account:
+
+```sh
+f run --rm fotela-one account create anna --admin --no-password     # instead of account create above
+f exec fotela-one fotela operator first-link                        # once it runs
+```
+
+The link works once and for 24 hours. Make another if it ran out; the one before stops working.
+
 ## The Mac app
 
 Fotela.app is for a person who never opens a terminal (Apple silicon; the app asks for macOS 13

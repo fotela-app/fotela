@@ -2016,6 +2016,8 @@ pub struct Announcement {
     pub share: Option<(String, Vec<String>)>,
     /// The names of what `config.toml` fixes for administrators.
     pub fixed: Vec<&'static str>,
+    /// The socket on which it answers whoever runs it, when `config.toml` names one.
+    pub operator: Option<String>,
 }
 
 /// Serve `instance` (opened with `Instance::open`) on `options.listen` until
@@ -2082,6 +2084,12 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     let search_helper = instance.search_helper_settings().map_err(std::io::Error::other)?;
     let workers = crate::workers::Workers::new(instance.worker_settings().map_err(std::io::Error::other)?, instance.tuning());
     let fixed = instance.fixed_settings().map_err(std::io::Error::other)?;
+    let operator = instance.operator_settings().map_err(std::io::Error::other)?;
+    if let Some(operator) = &operator {
+        let rules = instance.copy_folder_rules().map_err(std::io::Error::other)?;
+        let clear = rules.check_socket(&operator.socket);
+        clear.map_err(|why| std::io::Error::other(format!("the operator's socket: {why}")))?;
+    }
     let writer = Writer::start(instance);
     if lease.is_some() {
         // A signal stops the writer, which releases the lease after its last write.
@@ -2104,6 +2112,15 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         .build()?;
     let kept = sessions.clone();
     let served = runtime.block_on(async move {
+        // Before anything is served: another program on the path keeps the server from starting.
+        #[cfg(unix)]
+        let channel = match &operator {
+            Some(operator) => Some(
+                crate::operator::open(&operator.socket)
+                    .map_err(|e| std::io::Error::other(format!("the operator's socket {}: {e}", operator.socket.display())))?,
+            ),
+            None => None,
+        };
         let listener = tokio::net::TcpListener::bind(listening.listen).await?;
         let bound = listener.local_addr()?;
         let reach = ReachCell::new(Reach::new(listening, bound, from));
@@ -2120,6 +2137,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             listen: bound.to_string(),
             origins: reach.now().setting.origin_texts(),
             fixed: fixed.names(),
+            operator: operator.map(|o| o.socket.display().to_string()),
             share: share_bound
                 .as_ref()
                 .map(|(_, r)| (r.setting.listen.to_string(), r.setting.origin_texts())),
@@ -2181,6 +2199,10 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         app.listeners.begin(Serving::start(&app, listener)).await;
         if let Some(listener) = share_listener {
             app.listeners.begin_share(serve_share(&app, listener)).await;
+        }
+        #[cfg(unix)]
+        if let Some(channel) = channel {
+            crate::operator::serve(app.clone(), channel);
         }
         ready(&announcement);
         // After the server answers: the helper's check takes about a second.

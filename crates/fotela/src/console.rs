@@ -203,6 +203,15 @@ impl Jobs {
         out
     }
 
+    /// The newest failure among how the last job of each kind ended: its kind and when, and not what
+    /// went wrong, which may name a library or a folder.
+    #[cfg(unix)]
+    pub(crate) fn last_failure(&self) -> Option<(Kind, Timestamp)> {
+        let now = self.now();
+        let failed = now.last.iter().filter(|(_, last)| !last.ok);
+        failed.map(|(kind, last)| (*kind, last.finished)).max_by_key(|(_, at)| *at)
+    }
+
     fn end(&self, ok: bool, summary: String, findings: Option<serde_json::Value>) {
         let mut now = self.now();
         if let Some(r) = now.running.take() {

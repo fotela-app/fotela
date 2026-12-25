@@ -17,7 +17,8 @@ invites people, shares albums and empties the trash, but does not change how the
 settings = ["listen", "folders"]   # or ["all"]
 ```
 
-Without the table nothing is fixed, as on a computer of one's own.
+Without the table nothing is fixed, as on a computer of one's own, except that
+[`[operator]`](operator-channel.md) fixes `listen`.
 
 ## What each name covers
 

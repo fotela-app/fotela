@@ -27,6 +27,9 @@ mod login;
 mod maintenance;
 mod migrate_cli;
 mod moving;
+#[cfg(unix)]
+mod operator;
+mod operator_cli;
 mod origin;
 mod quiet;
 mod range;
@@ -270,6 +273,12 @@ enum Command {
         #[command(subcommand)]
         command: ListenCommand,
     },
+    /// Ask the running server, on the socket that [operator] in config.toml
+    /// names. For whoever runs the server: it tells nothing of what is in a library.
+    Operator {
+        #[command(subcommand)]
+        command: OperatorCommand,
+    },
     /// Tools for development and testing.
     Debug {
         #[command(subcommand)]
@@ -324,6 +333,16 @@ enum ListenCommand {
     Set(ListenArgs),
     /// Say where `fotela serve` listens when started with none of its listening flags.
     Show,
+}
+
+/// Each is a question of the channel, by its name.
+#[derive(Subcommand)]
+enum OperatorCommand {
+    /// Its version and health, the room photos and backups take, the last good backup, the last failure.
+    State,
+    /// Make the link with which the first administrator sets their password: for an account made with
+    /// `fotela account create <login> --admin --no-password`, until it has one.
+    FirstLink,
 }
 
 /// What `fotela listen set` and `show` say.
@@ -452,7 +471,8 @@ enum WatchCommand {
 
 #[derive(Subcommand)]
 enum AccountCommand {
-    /// Create an account. The password is read from the first line of standard input.
+    /// Create an account. The password is read from the first line of standard input,
+    /// unless --no-password is given.
     Create {
         /// The name the person logs in with: 1 to 32 of a-z 0-9 . _ -
         login: String,
@@ -462,6 +482,10 @@ enum AccountCommand {
         /// Make the account an administrator. The first account must be one.
         #[arg(long)]
         admin: bool,
+        /// Make the first administrator without a password. Nobody can log in until they have set one
+        /// with the link of `fotela operator first-link`.
+        #[arg(long, requires = "admin")]
+        no_password: bool,
     },
     /// Set the password of an account, read from the first line of standard input;
     /// how an administrator who forgot theirs gets back in. Only while no server runs.
@@ -931,26 +955,35 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             }
         },
         Command::Account { command } => match command {
-            AccountCommand::Create { login, name, admin } => {
+            AccountCommand::Create {
+                login,
+                name,
+                admin,
+                no_password,
+            } => {
                 let login = fotela_core::accounts::check_login(&login).map_err(|r| Failure::Usage(r.to_string()))?;
                 let name = name.unwrap_or_else(|| login.clone());
                 fotela_core::accounts::check_name(&name).map_err(|r| Failure::Usage(r.to_string()))?;
-                let password = read_password()?;
+                let password = if no_password { None } else { Some(read_password()?) };
                 let inst = Instance::open(&data()?, env()?)?;
                 note_recovery(&inst);
-                let cost = fotela_core::accounts::PasswordCost::from(inst.tuning());
-                let password_hash = fotela_core::accounts::hash_password(&password, cost)?;
-                let new = fotela_core::accounts::NewAccount {
-                    login,
-                    name,
-                    role: if admin {
-                        fotela_protocol::Role::Administrator
-                    } else {
-                        fotela_protocol::Role::Member
-                    },
-                    password_hash,
+                let created = match password {
+                    None => inst.account_without_password(login, name)?,
+                    Some(password) => {
+                        let cost = fotela_core::accounts::PasswordCost::from(inst.tuning());
+                        inst.account_create(fotela_core::accounts::NewAccount {
+                            login,
+                            name,
+                            role: if admin {
+                                fotela_protocol::Role::Administrator
+                            } else {
+                                fotela_protocol::Role::Member
+                            },
+                            password_hash: fotela_core::accounts::hash_password(&password, cost)?,
+                        })?
+                    }
                 };
-                let (doc, id) = match inst.account_create(new)? {
+                let (doc, id) = match created {
                     Ok(created) => created,
                     Err(refusal) => return Err(Failure::Usage(refusal.to_string())),
                 };
@@ -966,6 +999,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                         fotela_protocol::Role::Member => "member",
                     };
                     println!("created {role} {}", view.login);
+                    if view.no_password {
+                        println!("nobody can log in until a password is set");
+                    }
                     if view.role == fotela_protocol::Role::Member {
                         println!(
                             "{} sees no library yet: an administrator grants them on the Accounts page",
@@ -1025,6 +1061,8 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                             "\tremoved"
                         } else if view.disabled {
                             "\tdisabled"
+                        } else if view.no_password {
+                            "\tno password yet"
                         } else {
                             ""
                         };
@@ -1569,6 +1607,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     "listen": said.listen,
                     "origins": said.origins,
                     "fixed": said.fixed,
+                    "operator": said.operator,
                 });
                 let mut value = value;
                 if let Some((at, names)) = &said.share {
@@ -1580,6 +1619,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                             "an administrator cannot change what config.toml fixes: {}",
                             said.fixed.join(", ")
                         );
+                    }
+                    if let Some(socket) = &said.operator {
+                        println!("whoever runs this server is answered at {socket}");
                     }
                     if let Some((at, names)) = &said.share {
                         match names.is_empty() {
@@ -1642,6 +1684,20 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 None => ListenReport::of(&listening::Listening::default_setting(), "default"),
             };
             print(json, &report, || report.say());
+        }
+        Command::Operator { command } => {
+            let settings = fotela_core::operator_settings_at(&data()?)?.ok_or_else(|| {
+                Failure::Usage(
+                    "config.toml has no [operator]: add it with socket = \"/an/absolute/path\" and start fotela serve again"
+                        .into(),
+                )
+            })?;
+            let (question, say): (_, fn(&serde_json::Value)) = match command {
+                OperatorCommand::State => ("state", operator_cli::say_state),
+                OperatorCommand::FirstLink => ("first_link", operator_cli::say_first_link),
+            };
+            let answer = operator_cli::ask(&settings.socket, question).map_err(Failure::Usage)?;
+            print(json, &answer, || say(&answer));
         }
         Command::Debug {
             command: DebugCommand::Routes,

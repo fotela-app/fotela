@@ -9,6 +9,8 @@ import { freePort, madeUpTakeout, makeData, savePort, start, type Running } from
 
 /** Optional fields no answer here has, or always has, and why. Key: `<shape>.<path>`; a list's items add no `[]`. */
 export const NEVER_SEEN_HERE: Record<string, string> = {
+  "managedAccounts.accounts.no_password": "the contract's accounts all have a password; the Rust tests make one without",
+  "oneAccount.account.no_password": "the contract's accounts all have a password; the Rust tests make one without",
   "managedAccounts.accounts.ends": "no account in the contract has an end",
   "serverState.pending.share_listen": "the contract never moves the share address; the Rust tests do",
   "serverState.pending.share_origins": "the contract never moves the share address; the Rust tests do",

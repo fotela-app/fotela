@@ -47,6 +47,8 @@ mod merge;
 mod migrate;
 mod moving_routes;
 mod nfs;
+#[cfg(unix)]
+mod operator;
 mod originals;
 mod originals_bounds;
 mod originals_role;
