@@ -431,15 +431,10 @@ impl BlobStore for SealedStore {
 }
 
 impl SealedStore {
-    /// Puts the staged content at `id`, where nothing is or a damaged file. The sound copy is on
-    /// the disk before the damaged one goes.
+    /// Puts the staged content at `id`, where nothing is or a damaged file, in one step.
     fn replace(&self, library: &Library, staged: &Staged, id: &str) -> Result<()> {
         let sealed = self.seal_original(library, staged, id)?;
-        if !library.originals.put_new(id, &sealed.0)? {
-            library.originals.delete(id)?;
-            library.originals.put_new(id, &sealed.0)?;
-        }
-        Ok(())
+        library.originals.put(id, &sealed.0)
     }
 }
 

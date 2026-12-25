@@ -353,13 +353,13 @@ fn an_upload_goes_on_after_a_crash_in_the_middle_of_a_record() {
 }
 
 #[test]
-fn a_photo_named_twice_by_a_crash_between_the_link_and_the_removal_is_there_once() {
+fn what_a_crash_before_the_sidecar_leaves_is_found_again_and_the_staging_folder_cleared() {
     let (disk, stores) = Disk::new();
     let staging = disk.root().join("originals").join(disk.lib.as_str()).join(".staging");
     let locator = put(&stores, &disk.lib, b"a photo", 0).locator;
-    // What such a crash leaves: the staged bytes, and the container under both its names.
+    // The photo is in its place; its staged bytes and another photo's half-written container are left.
     std::mem::forget(stores.stage(&disk.lib, &mut &b"a photo"[..]).unwrap());
-    fs::hard_link(disk.original(&locator), staging.join("c-left")).unwrap();
+    fs::write(staging.join("c-left"), b"FOTELA").unwrap();
     assert_eq!(fs::read_dir(&staging).unwrap().count(), 2);
     let again = put(&stores, &disk.lib, b"a photo", 0);
     assert_eq!((&again.locator, again.already_present), (&locator, true));

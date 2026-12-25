@@ -27,7 +27,7 @@ A data directory is plaintext or encrypted as a whole. `Stores::sealed` holds a 
 ## What differs from the plaintext store
 
 - **An original's name comes from its content and from how often it was purged.** The caller passes that number in `NameHint::purged` and to `Stores::find_original`; the index counts it ([index](index.md)). So a photo imported again after a purge has a new name, and a delete carried out late does not reach it.
-- **`commit` seals the staged file a second time.** While its bytes arrive their hash is not known, and the key of an original needs its name. The container is written into `.staging/`, flushed, and linked to its place.
+- **`commit` seals the staged file a second time.** While its bytes arrive their hash is not known, and the key of an original needs its name. The container is written into `.staging/`, flushed, and renamed to its place.
 - **A file already at that place is read to its end first.** If it does not open, the new one takes its place: nothing else can have that name, so the old one is a damaged copy. If it opens, it is the same photo.
 - **`stat` gives the length of the content** worked out from the file's length, without a key. It says nothing about damage; reading does.
 - **Three things are refused** with `StoreError::Unsupported`: external libraries, the document `watch.json` of the watched folders, and the backup, whose cut works on plain files and is not built for this mode.

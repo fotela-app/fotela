@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::fsutil::{io_err, link_no_replace, remove_optional, sync_dir};
+use crate::fsutil::{io_err, remove_optional, sync_dir};
 use crate::{Result, StoreError};
 
 /// Knows names and bytes, and nothing of photos or keys. A name can stand for one content only.
@@ -38,16 +38,14 @@ impl Folder {
         Ok(self.root.join(&name[..2]).join(name))
     }
 
-    /// Moves `file`, whose content is flushed, to `name`. `false` when the name is taken.
-    pub fn put_new(&self, name: &str, file: &Path) -> Result<bool> {
+    /// Moves `file`, whose content is flushed, to `name`, in place of what is there.
+    pub fn put(&self, name: &str, file: &Path) -> Result<()> {
         let path = self.path(name)?;
         let dir = path.parent().expect("a folder of names");
         fs::create_dir_all(dir).map_err(io_err(dir))?;
-        let made = link_no_replace(file, &path)?;
-        if made {
-            self.changed(dir);
-        }
-        Ok(made)
+        fs::rename(file, &path).map_err(io_err(&path))?;
+        self.changed(dir);
+        Ok(())
     }
 
     pub fn open(&self, name: &str) -> Result<File> {
