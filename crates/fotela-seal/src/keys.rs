@@ -72,6 +72,12 @@ pub struct Scope {
     key: Secret,
 }
 
+impl std::fmt::Debug for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Scope")
+    }
+}
+
 impl Scope {
     pub fn library(id: &LibraryId, key: &LibraryKey) -> Self {
         let id = ulid_value(id.as_str()).expect("a LibraryId is a ULID");

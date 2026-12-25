@@ -136,16 +136,16 @@ impl<R: Read + Seek> ContainerReader<R> {
         }
         file.read_exact(&mut bytes)?;
         let (header, key) = Header::open(&bytes, scope, kind, Form::Container, name)?;
-        let (last, tail) = shape(size - HEADER_LEN as u64)?;
+        let len = plain_len(size)?;
         let mut reader = Self {
             file,
             chunks: Chunks::new(bytes, header.prefix, &key),
-            len: u64::from(last) * CHUNK as u64 + tail as u64,
-            last,
+            len,
+            last: (len.saturating_sub(1) / CHUNK as u64) as u32,
             at: 0,
             held: None,
         };
-        reader.hold(last)?;
+        reader.hold(reader.last)?;
         Ok(reader)
     }
 
@@ -175,6 +175,12 @@ impl<R: Read + Seek> ContainerReader<R> {
         self.held = Some((number, self.chunks.open(number, last, &sealed)?));
         Ok(())
     }
+}
+
+/// The length of the content of a container of `size` bytes. Only opening it says that it is whole.
+pub fn plain_len(size: u64) -> Result<u64> {
+    let (last, tail) = shape(size.checked_sub(HEADER_LEN as u64).ok_or(SealError::NotThis)?)?;
+    Ok(u64::from(last) * CHUNK as u64 + tail as u64)
 }
 
 /// The number of the last chunk and its plain length, for a file with `sealed` bytes of chunks.
@@ -248,6 +254,7 @@ mod tests {
             let file = sealed(Kind::Original, "a", &plain);
             assert_eq!(file.len(), HEADER_LEN + len + TAG * len.div_ceil(CHUNK).max(1), "{len}");
             assert!(opened("a", &file).unwrap() == plain, "{len}");
+            assert_eq!(plain_len(file.len() as u64), Ok(len as u64));
         }
     }
 

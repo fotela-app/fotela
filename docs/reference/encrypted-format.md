@@ -9,7 +9,7 @@ applies_to: [crates/fotela-seal/]
 
 ## Appendix A: Format specification of the encrypted mode
 
-**This specification has not been reviewed by a cryptographer, so its version is 0 and nobody should keep a photo in it.** The review comes before version 1; a fotela that writes version 1 refuses version 0. The code is `crates/fotela-seal`, and nothing in fotela uses it yet: `fotela init` makes plaintext data directories only.
+**This specification has not been reviewed by a cryptographer, so its version is 0 and nobody should keep a photo in it.** The review comes before version 1; a fotela that writes version 1 refuses version 0. The code is `crates/fotela-seal`, and [the encrypted store](../architecture/encrypted-mode.md) of `fotela-store` keeps files in it. No command uses that store yet: `fotela init` makes plaintext data directories only.
 
 What it is for: whoever runs the machine or the storage reads disks, snapshots and buckets, also at several points in time, and learns no picture, name or date from them. It is not against somebody who controls the running server.
 
@@ -49,12 +49,13 @@ The `v1` in these texts is part of their names and does not follow the format's 
 | Document of a library | its path inside the library's folder under `meta/` | `library.json`, `trash/01J….json` |
 | Document of no library | its path inside the data directory (inside the cache folder for `db/`) | `meta/system/accounts.json`, `db/sessions.json` |
 | Journal segment | `seg-` ‖ its first record's number, 12 digits | `seg-000000004097` |
-| Upload | `u-` ‖ its id, with `.upload` for the bytes and `.json` for the state | `u-01J….upload` |
+| Upload, or another file that waits to become an original | its name in the staging folder: `u-` ‖ its id, with `.upload` for the bytes and `.json` for the state; or `s-` and what follows | `u-5c0f….upload` |
+| Vector table | `vectors-` ‖ the model's identity ‖ `/rows` or `/vectors` | `vectors-eg2-768/rows` |
 
 - `blob_id = keyed_hash(K_name, content_hash (32) ‖ n (4))`, 32 bytes in lowercase hexadecimal. `content_hash` is the BLAKE3 hash of the plaintext, and `n` is how many times this content was purged from the library before, 0 at first, counted from the journal by whoever calls the store. A purged name is therefore never used again, and a delete that a storage carries out late cannot hit the same photo imported anew.
 - `derived_id = keyed_hash(K_derived, content_hash (32) ‖ the derived file's kind)`, written likewise.
 
-The folders these files lie in are set down with the store, which is not built.
+The folders these files lie in are in A.7.
 
 ### A.2 The header and the two forms
 
@@ -65,7 +66,7 @@ Offset  Length  Content
 0       6       magic "FOTELA"
 6       1       format version = 0
 7       1       kind: 1 original, 2 sidecar, 3 derived file, 4 document, 5 journal segment,
-                6 upload, 7 kept for the vector table
+                6 upload, 7 vector table
 8       16      library_id (zeros for a file that belongs to no library)
 24      1       20: a container, with chunks of 2^20 bytes; 0: a file of records
 25      16      file salt (random)
@@ -75,7 +76,7 @@ Offset  Length  Content
 
 A reader refuses any other value in the magic, version, kind and byte 24, and a kind or library other than the one it expects. **Then it makes the header check itself and compares.** So a wrong key or name is known before a chunk or a record is read. Without that, a journal of one record opened under a wrong key would look like a torn end (A.4) and be cut off.
 
-**A container** is written whole: originals, sidecars, documents, derived files, sealed journal segments. Where one is replaced, as a document is, the new one is another file with another salt. **A file of records** grows or changes in place: the open journal segment, an upload being received. **The vector table's form is not fixed**: search opens every vector of a library, so it waits for a measurement.
+**A container** is written whole: originals, sidecars, documents, derived files, sealed journal segments. Where one is replaced, as a document is, the new one is another file with another salt. **A file of records** grows or changes in place: the open journal segment, an upload being received, a vector table.
 
 ### A.3 The container
 
@@ -108,7 +109,11 @@ L       sealed text ‖ tag (16)
 
 **Why the nonce is random.** The first draft used the record's number. A torn record is cut off and the next takes its number, and a restored copy goes on from an older end: both would seal two texts with one key and one nonce.
 
-A record of the journal is the JSON line of §5.4 without its line end. When a segment is sealed it is written anew as a container that holds those lines as a plaintext segment has them, and the hash in the next segment's header is of the container's bytes.
+**A journal segment** holds the lines of §5.4, each without its line end: record 0 is the segment's header line, and record *i* is the journal's record `first_seq + i − 1`. When it is closed it is written anew as a container that holds those lines as a plaintext segment has them, and the container takes the file's name in one step. The next segment's header names it (`seg-000000000001`) with the hash of the container's bytes. So the newest segment can be a container: the machine stopped before the next one was made, and the next writer makes it.
+
+**An upload, and a file that waits to become an original**, is cut into records of 1 to 2^20 bytes. How long each is says only where the bytes were flushed: joined, they are the file. It is sealed anew as an original once its last byte has arrived, since its key needs its `blob_id`.
+
+**A vector table** is two files, `rows` and `vectors`, of the cache. Record 0 of each is the 64-byte header of the plaintext table's file of that name, and record *i* + 1 is what that file has for slot *i*: 36 bytes that say whose vector it is and whether it still counts, or the vector. All records of a file but the first have one length, so a slot's place follows from its number, and a row is written again in place, with a new nonce. A slot that does not open counts as empty, and its photo's vector is made again; the rules above for the end of a file do not apply. Opening 100,000 vectors of 768 numbers for a search takes 0.3 s more than reading them in the clear (measured, one core of an Apple M5); a form with 64 slots to a record was no faster.
 
 ### A.5 The keyring
 
@@ -135,4 +140,29 @@ A record of the journal is the JSON line of §5.4 without its line end. When a s
 
 `crates/fotela-seal/vectors/vectors.json`, with fixed keys, salts and nonces: containers of 0, 1, 2^20 − 1, 2^20, 2^20 + 1 and 3 × 2^20 bytes (the long ones as a digest), records, twelve files of records that a crash or damage left with what a reader makes of each, names, and a keyring with its passphrase and recovery code. The Rust tests make each one again byte for byte.
 
-`crates/fotela-seal/vectors/open.py` is the independent implementation: Python, with OpenSSL's ChaCha20-Poly1305 and Argon2id and its own BLAKE3 and HChaCha20. It opens every vector and makes every one again. It is also the promise that a library can be read without fotela.
+`crates/fotela-seal/vectors/open.py` is the independent implementation: Python, with OpenSSL's ChaCha20-Poly1305 and Argon2id and its own BLAKE3 and HChaCha20. It opens every vector and makes every one again. It is also the promise that a library can be read without fotela: given a data directory and the passphrase, it opens every file in it, compares each original with its name, and writes what they hold into a new folder.
+
+### A.7 Where the files lie
+
+`<…>` as in A.1; `xx` is the first two characters of the name after it. The folders carry no name a person gave.
+
+```
+<data>/
+  instance.json, config.toml        plain: an id and the mode; what whoever runs the server set
+  keys/keyring                      A.5
+  backup.json                       document of no library
+  originals/<library_id>/
+    xx/<blob_id>                    original
+    .staging/                       uploads and what waits to become an original
+  meta/system/<name>                document of no library
+  meta/<library_id>/
+    library.json, trash/…, …        document of that library; also the markers of an interrupted import
+    assets/xx/<blob_id>             sidecar, by the blob_id of the asset's primary original
+    journal/seg-000000000001        journal segment
+<cache>/                            the data directory unless it was given its own
+  derived/<library_id>/<kind>/xx/<derived_id>
+  derived/<library_id>/vectors-<identity>/rows, vectors
+  db/sessions.json, db/models/settings.json      documents of no library
+```
+
+A file being written has a name that begins with `.tmp-`, or lies in `.staging/`, and holds nothing in the clear. The locator of an original is `e:` ‖ its `blob_id`.

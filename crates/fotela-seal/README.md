@@ -2,7 +2,7 @@
 
 The encrypted mode's format in code, and all of fotela's cryptography for it, so that one small crate is what a reviewer reads. The format itself is [encrypted-format](../../docs/reference/encrypted-format.md); this says only where each part of it is.
 
-**The format is version 0: not reviewed, and used by nothing yet.**
+**The format is version 0: not reviewed. `fotela-store` keeps an encrypted data directory in it, and no command makes one yet.**
 
 | File | Holds |
 | --- | --- |
@@ -12,7 +12,7 @@ The encrypted mode's format in code, and all of fotela's cryptography for it, so
 | `src/records.rs` | Files that grow, and what a torn end is (A.4) |
 | `src/keyring.rs` | The keyring, passphrases and the recovery code (A.5) |
 | `src/vectors.rs` | The test that makes `vectors/vectors.json` again (A.6) |
-| `vectors/open.py` | The second implementation, in Python |
+| `vectors/open.py` | The second implementation, in Python; it also opens a whole data directory without fotela |
 
 - The crate opens no file and knows no path: it is given readers, writers and names.
 - Every salt and nonce comes from the operating system's random numbers. Fixed ones are possible only from inside the crate, for the vectors.
@@ -22,4 +22,5 @@ The encrypted mode's format in code, and all of fotela's cryptography for it, so
 cargo test -p fotela-seal
 FOTELA_WRITE_VECTORS=1 cargo test -p fotela-seal vectors    # after a deliberate change of the format, before version 1
 uv run crates/fotela-seal/vectors/open.py                   # or python3 with the package `cryptography`
+uv run crates/fotela-seal/vectors/open.py <data directory> <new folder>    # everything in it, in the clear; the passphrase on the standard input
 ```
