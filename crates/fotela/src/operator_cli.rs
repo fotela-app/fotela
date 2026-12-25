@@ -38,6 +38,9 @@ pub(crate) fn ask(socket: &Path, question: &str) -> Result<Value, String> {
             "no link was made: there is no administrator to make it for. Stop the server and make one with fotela account create <login> --admin --no-password"
                 .into(),
         ),
+        Some("bad_config") => Err(
+            "nothing was changed: the server cannot read [operator] in its config.toml, or it is no longer there".into(),
+        ),
         Some(_) => Err("the server could not find it out; its log says why".into()),
     }
 }
@@ -56,6 +59,18 @@ pub(crate) fn say_first_link(link: &Value) {
     );
 }
 
+pub(crate) fn say_reload(now: &Value) {
+    println!(
+        "{}",
+        match now["look_only"] == true {
+            true => LOOK_ONLY,
+            false => "changes are taken",
+        }
+    );
+}
+
+const LOOK_ONLY: &str = "look only: nothing in a library can be added, changed or deleted";
+
 pub(crate) fn say_state(state: &Value) {
     let text = |value: &Value| value.as_str().unwrap_or("?").to_owned();
     println!(
@@ -65,6 +80,9 @@ pub(crate) fn say_state(state: &Value) {
     );
     if state["health"] != "ok" {
         println!("It cannot record changes: look at its log, then start fotela serve again");
+    }
+    if state["look_only"] == true {
+        println!("{LOOK_ONLY}");
     }
     println!("photos take {}", human_bytes(state["photo_bytes"].as_u64().unwrap_or(0)));
     let backup = &state["backup"];

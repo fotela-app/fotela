@@ -522,7 +522,7 @@ impl Instance {
         by: Option<&AccountId>,
         new_owners: Vec<(String, AccountId)>,
     ) -> Result<std::result::Result<AccountsDoc, Refusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.accounts()?;
         let now = self.env.clock.now();
         let Some(account) = doc.accounts.iter().find(|a| &a.account_id == id) else {
@@ -680,7 +680,7 @@ impl Instance {
         setup: bool,
         invited: Option<Invited>,
     ) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.accounts()?;
         let login = match check_login(&new.login) {
             Ok(login) => login,

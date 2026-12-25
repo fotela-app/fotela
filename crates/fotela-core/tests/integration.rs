@@ -31,6 +31,7 @@ mod journal;
 mod lease;
 mod links;
 mod lock_modes;
+mod look_only;
 mod made_elsewhere;
 mod merge;
 mod moving_from_takeout;

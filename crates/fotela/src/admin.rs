@@ -222,6 +222,8 @@ pub(crate) async fn change(State(app): State<Arc<App>>, Path(account_id): Path<S
             Err(failure) => return failure.into_response(),
         };
     }
+    // While the server is look only an account can be turned off or on, and no more.
+    let more_than_off = object.keys().any(|key| key != "disabled");
     let writer = app.writer.clone();
     let shared = app.clone();
     let target = id.clone();
@@ -230,6 +232,9 @@ pub(crate) async fn change(State(app): State<Arc<App>>, Path(account_id): Path<S
     // client waits.
     let result = tokio::task::spawn_blocking(move || {
         writer.run(move |inst| {
+            if more_than_off && inst.look_only().is_on() {
+                return Err(Error::LookOnly);
+            }
             // Read on the writer thread, before the change, so that no other change comes
             // between. An account whose end has passed keeps nothing from before it: a new
             // end, or none, lets it log in again, but its old sessions stay ended.

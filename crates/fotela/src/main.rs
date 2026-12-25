@@ -343,6 +343,9 @@ enum OperatorCommand {
     /// Make the link with which the first administrator sets their password: for an account made with
     /// `fotela account create <login> --admin --no-password`, until it has one.
     FirstLink,
+    /// Have it read [operator] in config.toml again, after look_only was changed there: with
+    /// look_only = true the libraries can be looked at and downloaded, and nothing in them changed.
+    Reload,
 }
 
 /// What `fotela listen set` and `show` say.
@@ -1695,6 +1698,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let (question, say): (_, fn(&serde_json::Value)) = match command {
                 OperatorCommand::State => ("state", operator_cli::say_state),
                 OperatorCommand::FirstLink => ("first_link", operator_cli::say_first_link),
+                OperatorCommand::Reload => ("reload", operator_cli::say_reload),
             };
             let answer = operator_cli::ask(&settings.socket, question).map_err(Failure::Usage)?;
             print(json, &answer, || say(&answer));
@@ -1705,7 +1709,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let routes: Vec<serde_json::Value> = serve::routes()
                 .iter()
                 .map(
-                    |r| serde_json::json!({ "method": r.method, "path": r.path, "needs": r.needs.name(), "from": r.from.name(), "body": r.body.name(), "fixed_by": r.fixed_by.map(|s| s.name()) }),
+                    |r| serde_json::json!({ "method": r.method, "path": r.path, "needs": r.needs.name(), "from": r.from.name(), "body": r.body.name(), "fixed_by": r.fixed_by.map(|s| s.name()), "goes_on": r.goes_on }),
                 )
                 .collect();
             println!("{}", serde_json::to_string_pretty(&routes).expect("routes serialise"));

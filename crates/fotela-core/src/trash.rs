@@ -274,6 +274,10 @@ fn plan_at(inst: &Instance, lib: &LibraryId, not_after: Timestamp) -> Result<Pla
     })
 }
 
+fn asset_id(e: &Expired) -> Result<AssetId> {
+    AssetId::parse(&e.asset_id).map_err(|err| Error::Damaged(err.to_string()))
+}
+
 /// An emptying under way.
 pub struct Run {
     slug: String,
@@ -296,6 +300,7 @@ pub struct Run {
 /// Plan an emptying and, when there are assets, write its document. `None`
 /// when there is nothing to do.
 pub fn begin(inst: &Instance, slug: &str, older_than_s: u64, actor: &str) -> Result<Option<Run>> {
+    inst.changeable()?;
     let lib = library_id(inst, slug)?;
     let started = inst.env.clock.now();
     let not_after = not_after(inst, older_than_s);
@@ -316,7 +321,7 @@ pub fn begin(inst: &Instance, slug: &str, older_than_s: u64, actor: &str) -> Res
                 .iter()
                 .map(|e| {
                     Ok(Planned {
-                        asset_id: AssetId::parse(&e.asset_id).map_err(|err| Error::Damaged(err.to_string()))?,
+                        asset_id: asset_id(e)?,
                         trashed_at: e.trashed_at,
                         bytes: e.bytes,
                         extra: BTreeMap::new(),
@@ -354,8 +359,15 @@ impl Run {
         self.doc.as_ref().map(|d| d.run_id.as_str())
     }
 
-    /// Purge the next batch. Whether more is left.
+    /// Purge the next batch. Whether more is left. Once the server is look only nothing is: what
+    /// was still to be purged is kept, and [`Run::finish`] records what was.
     pub fn step(&mut self, inst: &Instance) -> Result<bool> {
+        if inst.look_only().is_on() {
+            for e in self.planned.drain(self.next..) {
+                self.kept.push(asset_id(&e)?);
+            }
+            return Ok(false);
+        }
         let end = (self.next + BATCH).min(self.planned.len());
         let batch = self.planned[self.next..end].to_vec();
         self.next = end;
@@ -368,7 +380,7 @@ impl Run {
             )?;
             let limit = self.not_after.to_string();
             for e in batch {
-                let id = AssetId::parse(&e.asset_id).map_err(|err| Error::Damaged(err.to_string()))?;
+                let id = asset_id(&e)?;
                 let at: Option<String> = rusqlite::OptionalExtension::optional(
                     stmt.query_row(rusqlite::params![e.asset_id, self.lib.as_str()], |r| r.get(0)),
                 )?;
@@ -409,8 +421,10 @@ impl Run {
         self.leftovers.extend(inst.take_purge_leftovers(&self.lib));
         let mut removed = 0;
         let mut staying = Vec::new();
+        let remove = !inst.look_only().is_on();
         for leftover in std::mem::take(&mut self.old) {
-            match retry_one(inst, &self.lib, &leftover, true)? {
+            match retry_one(inst, &self.lib, &leftover, remove)? {
+                Retried::Removed if !remove => staying.push(leftover),
                 Retried::Removed => removed += 1,
                 Retried::Skipped => {}
                 Retried::Stays(_) => staying.push(leftover),

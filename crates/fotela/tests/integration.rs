@@ -42,6 +42,8 @@ mod listen_setting;
 mod live;
 mod locking;
 mod login;
+#[cfg(unix)]
+mod look_only;
 mod maintenance;
 mod merge;
 mod migrate;

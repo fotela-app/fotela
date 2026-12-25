@@ -13,6 +13,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const INSTANCE_DOC: &str = "instance.json";
 pub(crate) const IMPORTING: &str = ".importing";
@@ -56,6 +58,7 @@ pub struct Instance {
     /// Files of purged assets that could not be removed, not yet on record.
     pub(crate) leftovers: RefCell<Vec<(LibraryId, fotela_protocol::Leftover)>>,
     pub(crate) read_only: bool,
+    look_only: LookOnly,
     /// What recovery did while opening, for the curious.
     pub(crate) notes: Vec<String>,
     /// Set in a read-only instance whose index is not the one the last
@@ -63,6 +66,17 @@ pub struct Instance {
     /// writable one, whose open rebuilt such an index.
     pub(crate) epoch_stale: bool,
     _lock: DirLock,
+}
+
+/// Whether nothing in a library may be changed for now. One value for the [`Instance`] and whoever
+/// holds a clone.
+#[derive(Debug, Clone, Default)]
+pub struct LookOnly(Arc<AtomicBool>);
+
+impl LookOnly {
+    pub fn is_on(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
 }
 
 /// A folder as it is on the disk now: the path it really has (symbolic links
@@ -405,6 +419,7 @@ impl Instance {
             watch_writes: std::cell::Cell::new(0),
             leftovers: RefCell::new(Vec::new()),
             read_only: false,
+            look_only: LookOnly::default(),
             notes: Vec::new(),
             epoch_stale: false,
             _lock: lock,
@@ -479,6 +494,7 @@ impl Instance {
             watch_writes: std::cell::Cell::new(0),
             leftovers: RefCell::new(Vec::new()),
             read_only: true,
+            look_only: LookOnly::default(),
             notes: Vec::new(),
             epoch_stale,
             _lock: lock,
@@ -628,6 +644,26 @@ impl Instance {
         })
     }
 
+    /// The switch that [`Instance::set_look_only`] throws, to be read on any thread.
+    pub fn look_only(&self) -> &LookOnly {
+        &self.look_only
+    }
+
+    /// Only `serve` does this, as `[operator]` says. The writer thread owns the instance, so what was
+    /// queued before has been done, and what comes after finds it so.
+    pub fn set_look_only(&self, on: bool) {
+        self.look_only.0.store(on, Ordering::Release);
+    }
+
+    /// As [`Instance::writable`], for what changes a library or who may use it: refused while look only.
+    pub(crate) fn changeable(&self) -> Result<()> {
+        self.writable()?;
+        match self.look_only.is_on() {
+            true => Err(Error::LookOnly),
+            false => Ok(()),
+        }
+    }
+
     pub(crate) fn writable(&self) -> Result<()> {
         if self.read_only {
             Err(Error::Environment("this instance was opened read-only".into()))
@@ -703,7 +739,7 @@ impl Instance {
     }
 
     fn new_library(&mut self, slug: &str, name: Option<&str>, external_root: Option<String>) -> Result<LibraryDoc> {
-        self.writable()?;
+        self.changeable()?;
         let slug = Slug::parse(slug)
             .map_err(|_| Error::Rejected(format!("{slug:?} is not a valid library name: use 1 to 32 of a-z, 0-9 and -")))?;
         if self.libraries.iter().any(|l| l.slug == slug) {

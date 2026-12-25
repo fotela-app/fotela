@@ -347,7 +347,7 @@ impl Instance {
 
     /// Make an invitation. Refused, in this order: BadName, NoSuchLibrary(slug), NoSuchGroup, BadKind, NoSuchMember, BadEnd.
     pub fn invitation_create(&self, new: NewInvitation) -> Result<std::result::Result<(LinksDoc, LinkId), LinkRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.links()?;
         let now = self.env.clock.now();
         if check_name(&new.name).is_err() {
@@ -418,7 +418,7 @@ impl Instance {
     /// Take an invitation back: its token is erased. Refused: NoSuchLink (no such invitation, or it
     /// was used or taken back already).
     pub fn invitation_withdraw(&self, id: &LinkId) -> Result<std::result::Result<LinksDoc, LinkRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.links()?;
         let now = self.env.clock.now();
         let Some(link) = doc
@@ -443,7 +443,7 @@ impl Instance {
     /// read it again. The journal's record of the link never holds it. Written before the record
     /// `album.collect`, so that a link the journal knows always has its token.
     pub fn collect_token_put(&self, link_id: &LinkId, album_id: &str, token: String) -> Result<LinksDoc> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.links()?;
         let now = self.env.clock.now();
         doc.links.retain(|l| &l.link_id != link_id);
@@ -458,7 +458,7 @@ impl Instance {
     /// Forget the token of a collect link that was removed (or never became one). Writes nothing
     /// when the document holds no token for it.
     pub fn collect_token_erase(&self, link_id: &LinkId) -> Result<LinksDoc> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.links()?;
         let now = self.env.clock.now();
         let Some(link) = doc
@@ -622,7 +622,7 @@ impl Instance {
     /// used, and the administrator adds the fact by hand. A fact the checks refuse (the member it
     /// names is gone) is skipped and the join goes on.
     pub fn join(&mut self, join: Join) -> Result<std::result::Result<Joined, LinkRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut links = self.links()?;
         let accounts = self.accounts()?;
         let now = self.env.clock.now();

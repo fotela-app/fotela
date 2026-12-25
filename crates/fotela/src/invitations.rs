@@ -555,6 +555,7 @@ pub(crate) async fn join(
         Ok(Ok(Ok(Err(LinkRefusal::DeadLink)))) => dead_link(&app, addr),
         Ok(Ok(Ok(Err(r)))) => link_refusal(&r),
         Ok(Ok(Err(Error::Rejected(message)))) => bad_request(message),
+        Ok(Ok(Err(e @ Error::LookOnly))) => Failure::from(e).into_response(),
         Ok(Ok(Err(e))) => {
             // Said to whoever runs the server; the person joining has no session and is told
             // nothing about it.

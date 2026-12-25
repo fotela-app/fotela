@@ -162,6 +162,8 @@ pub(crate) struct App {
     uploads: RwLock<fotela_core::upload::Desk>,
     /// What whoever runs the server has fixed, read once at start.
     pub(crate) fixed: FixedSettings,
+    /// Whether nothing in a library can be changed for now, as whoever runs the server set it.
+    pub(crate) look_only: fotela_core::LookOnly,
     /// The libraries, for everything that reads the list.
     pub(crate) libraries: Libraries,
     /// The backup that is running, and the last one.
@@ -396,6 +398,9 @@ pub(crate) mod code {
     pub(crate) const SEARCH_OFF: &str = "search_off";
     /// 403 for a change to what whoever runs the server has fixed; asking again does not help.
     pub(crate) const FIXED: &str = "fixed";
+    /// 503 for a change while whoever runs the server has it look only: nothing about what was
+    /// asked, which can be asked again later.
+    pub(crate) const LOOK_ONLY: &str = "look_only";
     /// 403 to a guest whose collect link is switched off.
     pub(crate) const LINK_OFF: &str = "link_off";
     /// 403 to a guest whose collect link has ended.
@@ -469,6 +474,7 @@ async fn no_method() -> Failure {
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         let code = self.1.code.unwrap_or_else(|| code::of_status(self.0));
+        let later = (code == code::LOOK_ONLY).then_some([(header::RETRY_AFTER, LOOK_ONLY_AGAIN_S)]);
         let mut body = serde_json::json!({ "error": self.1.text, "code": code });
         if self.0 == StatusCode::GONE {
             // Said before codes were: a client that reads it keeps working.
@@ -478,13 +484,29 @@ impl IntoResponse for Failure {
             (header::CACHE_CONTROL, "no-store"),
             (HeaderName::from_static("fotela-code"), code),
         ];
-        (self.0, named, Json(body)).into_response()
+        match later {
+            Some(later) => (self.0, named, later, Json(body)).into_response(),
+            None => (self.0, named, Json(body)).into_response(),
+        }
     }
+}
+
+/// How long a client is asked to wait before it tries a change again on a server that is look only.
+const LOOK_ONLY_AGAIN_S: &str = "300";
+
+/// The answer to a change while the server is look only. It never has a `Fotela-Outcome`: to a
+/// phone that is the end of a photo's upload, and this says nothing about the photo.
+fn look_only() -> Failure {
+    Failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Message::coded(code::LOOK_ONLY, Error::LookOnly.to_string()),
+    )
 }
 
 impl From<Error> for Failure {
     fn from(e: Error) -> Self {
         match e {
+            Error::LookOnly => look_only(),
             Error::Rejected(message) => Failure(StatusCode::BAD_REQUEST, message.into()),
             other => {
                 eprintln!("error: {other}");
@@ -1069,10 +1091,14 @@ fn watch_lease(lease: fotela_core::LeaseHandle, writer: Writer, backup: Arc<crat
     });
 }
 
-/// The answer to an error that is not the caller's fault. Nothing more can be
+/// The answer to an error that is not the caller's fault: a server that is look only says so
+/// ([`look_only`]). After any other nothing more can be
 /// recorded once the writer has stopped: end the process once this answer has
 /// had time to go out.
 pub(crate) fn fail_stop(app: &App, e: &Error) -> Failure {
+    if matches!(e, Error::LookOnly) {
+        return look_only();
+    }
     eprintln!("error: {e}");
     if app.writer.stopped() && !crate::signals::stopping() {
         std::thread::spawn(|| {
@@ -1173,7 +1199,14 @@ fn route_of<'a>(app: &'a App, request: &Request) -> Option<&'a Route> {
 /// A request no route matches, or with a method its route does not have, is
 /// let through untouched: the router answers it as it always has.
 async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, port: u16) -> Result<Request, Failure> {
-    let Some(Route { needs, fixed_by, .. }) = route_of(app, &request).copied() else {
+    let Some(Route {
+        method,
+        needs,
+        fixed_by,
+        goes_on,
+        ..
+    }) = route_of(app, &request).copied()
+    else {
         return Ok(request);
     };
     // On a guest route only the guest cookie counts: a session or a device token is not looked at.
@@ -1279,6 +1312,9 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
             // Asked last: whoever may not use the route is told that, fixed or not.
             if let Some(setting) = fixed_by {
                 app.refuse_fixed(setting)?;
+            }
+            if method != "GET" && !goes_on && app.look_only.is_on() {
+                return Err(look_only());
             }
             let access = if decision == Decision::AllowShown {
                 Access::Shown
@@ -1440,6 +1476,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
                 from: auth::From::Page,
                 body: if method == "GET" { BodyKind::Empty } else { BodyKind::Json },
                 fixed_by: None,
+                goes_on: false,
             },
             handler,
         )
@@ -1459,6 +1496,12 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
     // A route that changes what whoever runs the server can fix (`[fixed]` in `config.toml`).
     let fixed_by = |setting, mut route: (Route, MethodRouter<Arc<App>>)| {
         route.0.fixed_by = Some(setting);
+        route
+    };
+    // A route that goes on while the server is look only (`[operator]` in `config.toml`): it changes
+    // nothing in a library. A new route that is not marked is refused then.
+    let goes_on = |mut route: (Route, MethodRouter<Arc<App>>)| {
+        route.0.goes_on = true;
         route
     };
     let mut table: Vec<_> = PAGE_PATHS
@@ -1483,7 +1526,12 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             post(convert_time_zone),
         ),
         entry("GET", "/api/backup", Administrator, get(crate::backup::status)),
-        entry("POST", "/api/backup/start", Administrator, post(crate::backup::start_route)),
+        goes_on(entry(
+            "POST",
+            "/api/backup/start",
+            Administrator,
+            post(crate::backup::start_route),
+        )),
         fixed_by(
             Fixable::Backup,
             entry("POST", "/api/backup/folder", Administrator, post(crate::backup::folder_route)),
@@ -1491,10 +1539,10 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("GET", "/api/backup/backups", Administrator, get(crate::restore::backups)),
         fixed_by(
             Fixable::Folders,
-            entry("POST", "/api/backup/copy", Administrator, post(crate::restore::copy)),
+            goes_on(entry("POST", "/api/backup/copy", Administrator, post(crate::restore::copy))),
         ),
         entry("GET", "/api/backup/look", Administrator, get(crate::restore::found)),
-        entry("POST", "/api/backup/look", Administrator, post(crate::restore::look)),
+        goes_on(entry("POST", "/api/backup/look", Administrator, post(crate::restore::look))),
         entry("POST", "/api/backup/put-back", Administrator, post(crate::restore::put_back)),
         entry("GET", "/api/admin/server", Administrator, get(crate::console::server)),
         entry("GET", "/api/admin/jobs", Administrator, get(crate::console::jobs)),
@@ -1545,7 +1593,12 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
                 post(crate::folder_dialog::choose),
             ),
         ),
-        entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
+        goes_on(entry(
+            "POST",
+            "/api/admin/verify",
+            Administrator,
+            post(crate::maintenance::verify),
+        )),
         entry("GET", "/api/admin/search/model", Administrator, get(crate::search::model)),
         fixed_by(
             Fixable::Search,
@@ -1600,35 +1653,45 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             post(crate::maintenance::trash_empty),
         ),
         entry("POST", "/api/setup", Nothing, post(login::setup)),
-        entry("POST", "/api/v1/account/password", Session, post(login::change_password)),
+        goes_on(entry(
+            "POST",
+            "/api/v1/account/password",
+            Session,
+            post(login::change_password),
+        )),
         entry("POST", "/api/v1/account/name", Session, post(admin::own_name)),
         entry("GET", "/api/v1/accounts", Administrator, get(admin::list)),
         entry("POST", "/api/v1/accounts", Administrator, post(admin::create)),
-        entry("POST", "/api/v1/accounts/{account_id}", Administrator, post(admin::change)),
+        goes_on(entry(
+            "POST",
+            "/api/v1/accounts/{account_id}",
+            Administrator,
+            post(admin::change),
+        )),
         entry(
             "POST",
             "/api/v1/accounts/{account_id}/remove",
             Administrator,
             post(admin::remove),
         ),
-        entry(
+        goes_on(entry(
             "POST",
             "/api/v1/accounts/{account_id}/reset",
             Administrator,
             post(invitations::reset_create),
-        ),
+        )),
         entry(
             "GET",
             "/api/v1/accounts/{account_id}/devices",
             Administrator,
             get(devices::list_of),
         ),
-        entry(
+        goes_on(entry(
             "POST",
             "/api/v1/accounts/{account_id}/devices/{device_id}/remove",
             Administrator,
             post(devices::revoke_of),
-        ),
+        )),
         entry("GET", "/api/v1/invitations", Administrator, get(invitations::list)),
         entry("POST", "/api/v1/invitations", Administrator, post(invitations::create)),
         entry("GET", "/api/v1/invitations/{link_id}", Administrator, get(invitations::read)),
@@ -1639,23 +1702,28 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             post(invitations::withdraw),
         ),
         // The holder of a link has no session: the token in the body is the credential.
-        entry("POST", "/api/join/look", Nothing, post(invitations::join_look)),
+        goes_on(entry("POST", "/api/join/look", Nothing, post(invitations::join_look))),
         entry("POST", "/api/join", Nothing, post(invitations::join)),
-        entry("POST", "/api/reset/look", Nothing, post(invitations::reset_look)),
-        entry("POST", "/api/reset", Nothing, post(invitations::reset)),
-        entry("POST", "/api/v1/sign-in", Nothing, post(sign_in::start)),
-        entry("POST", "/api/v1/sign-in/wait", Nothing, post(sign_in::wait)),
-        entry("POST", "/api/v1/sign-in/cancel", Nothing, post(sign_in::cancel)),
-        entry("POST", "/api/v1/sign-in/look", Session, post(sign_in::look)),
-        entry("POST", "/api/v1/sign-in/approve", Session, post(sign_in::approve)),
+        goes_on(entry("POST", "/api/reset/look", Nothing, post(invitations::reset_look))),
+        goes_on(entry("POST", "/api/reset", Nothing, post(invitations::reset))),
+        goes_on(entry("POST", "/api/v1/sign-in", Nothing, post(sign_in::start))),
+        goes_on(entry("POST", "/api/v1/sign-in/wait", Nothing, post(sign_in::wait))),
+        goes_on(entry("POST", "/api/v1/sign-in/cancel", Nothing, post(sign_in::cancel))),
+        goes_on(entry("POST", "/api/v1/sign-in/look", Session, post(sign_in::look))),
+        goes_on(entry("POST", "/api/v1/sign-in/approve", Session, post(sign_in::approve))),
         entry("GET", "/api/v1", Nothing, get(supported)),
         entry("GET", "/api/v1/session", Nothing, get(interface::session)),
         entry("GET", "/api/v1/server", Administrator, get(crate::resources::server)),
-        entry("POST", "/api/v1/session", Nothing, post(login::log_in)),
-        entry("DELETE", "/api/v1/session", Session, delete(login::log_out)),
-        for_devices("POST", "/api/v1/devices", Nothing, post(devices::issue)),
+        goes_on(entry("POST", "/api/v1/session", Nothing, post(login::log_in))),
+        goes_on(entry("DELETE", "/api/v1/session", Session, delete(login::log_out))),
+        goes_on(for_devices("POST", "/api/v1/devices", Nothing, post(devices::issue))),
         entry("GET", "/api/v1/devices", Session, get(interface::devices)),
-        entry("DELETE", "/api/v1/devices/{device_id}", Session, delete(devices::revoke)),
+        goes_on(entry(
+            "DELETE",
+            "/api/v1/devices/{device_id}",
+            Session,
+            delete(devices::revoke),
+        )),
         entry("GET", "/api/v1/libraries", Session, get(interface::libraries)),
         entry(
             "GET",
@@ -1719,7 +1787,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         ),
         entry("GET", "/api/v1/assets/{asset_id}", Shown(Asset), get(interface::asset)),
         entry("GET", "/api/v1/shared", Session, get(interface::shared)),
-        entry("POST", "/api/v1/shared/seen", Session, post(sharing::seen)),
+        goes_on(entry("POST", "/api/v1/shared/seen", Session, post(sharing::seen))),
         entry("GET", "/api/v1/groups", Session, get(sharing::groups)),
         entry("POST", "/api/admin/groups", Administrator, post(sharing::group_create)),
         entry(
@@ -1833,12 +1901,12 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             get(interface::changes),
         ),
         {
-            let mut route = for_devices(
+            let mut route = goes_on(for_devices(
                 "OPTIONS",
                 "/api/v1/libraries/{slug}/uploads",
                 Nothing,
                 options(upload::preflight),
-            );
+            ));
             route.0.body = BodyKind::Empty;
             route
         },
@@ -1847,7 +1915,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             route.0.body = BodyKind::File;
             route
         },
-        entry("POST", "/api/v1/libraries/{slug}/has", Writer(Slug), post(upload::has)),
+        goes_on(entry("POST", "/api/v1/libraries/{slug}/has", Writer(Slug), post(upload::has))),
         {
             let mut route = entry("GET", "/api/v1/uploads/{id}", Writer(Upload), get(upload::offset));
             route.0.body = BodyKind::Empty;
@@ -1866,9 +1934,9 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         // A guest of a collect link: no session, no token; the cookie that `POST /c/guest` sets.
         entry("GET", "/c", Nothing, get(guest_document)),
         entry("GET", "/c/assets/{file}", Nothing, get(guest_asset)),
-        entry("POST", "/c/guest", Nothing, post(crate::guest::enter)),
+        goes_on(entry("POST", "/c/guest", Nothing, post(crate::guest::enter))),
         {
-            let mut route = entry("OPTIONS", "/c/uploads", CollectLink, options(upload::preflight));
+            let mut route = goes_on(entry("OPTIONS", "/c/uploads", CollectLink, options(upload::preflight)));
             route.0.body = BodyKind::Empty;
             route
         },
@@ -2090,6 +2158,11 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         let clear = rules.check_socket(&operator.socket);
         clear.map_err(|why| std::io::Error::other(format!("the operator's socket: {why}")))?;
     }
+    instance.set_look_only(operator.as_ref().is_some_and(|o| o.look_only));
+    let look_only = instance.look_only().clone();
+    if look_only.is_on() {
+        eprintln!("operator: the server is look only");
+    }
     let writer = Writer::start(instance);
     if lease.is_some() {
         // A signal stops the writer, which releases the lease after its last write.
@@ -2167,6 +2240,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             sign_in_wait_ms,
             uploads: RwLock::new(uploads),
             fixed,
+            look_only,
             libraries,
             backup,
             jobs,
@@ -2576,6 +2650,7 @@ pub(crate) mod tests {
                 sign_in_wait_ms: quick_env().tuning.sign_in_wait_ms,
                 uploads: RwLock::new(uploads),
                 fixed: FixedSettings::default(),
+                look_only: Default::default(),
                 libraries,
                 backup,
                 jobs,

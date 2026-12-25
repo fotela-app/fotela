@@ -119,7 +119,7 @@ impl Instance {
     /// in as many parts as the segments it spans, so segments end where they
     /// would have ended had the operations come one by one.
     pub fn submit_group(&self, slug: &str, items: Vec<GroupItem>) -> Result<Vec<ItemResult>> {
-        self.writable()?;
+        self.changeable()?;
         let lib = self.library(slug)?.library_id.clone();
         let mut results = Vec::with_capacity(items.len());
         let mut items = items.into_iter().peekable();
@@ -372,7 +372,7 @@ impl Instance {
                 assets.len()
             )));
         }
-        self.writable()?;
+        self.changeable()?;
         let lib = self.library(slug)?.library_id.clone();
         let conn = self.index().conn();
         let left_out = index::missing_assets(conn, &lib, assets)?;

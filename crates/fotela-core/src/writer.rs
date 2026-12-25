@@ -116,7 +116,7 @@ impl Writer {
 
     /// Run `f` on the writer thread, in order with the submissions; blocks for its result.
     ///
-    /// An error from `f` other than [`Error::Rejected`] stops the writer; this
+    /// An error from `f` that is not a refusal ([`Error::is_refusal`]) stops the writer; this
     /// call still gets the original error. `f` must not call back into the
     /// writer: it would wait for itself.
     pub fn run<T: Send + 'static>(&self, f: impl FnOnce(&Instance) -> Result<T> + Send + 'static) -> Result<T> {
@@ -135,7 +135,7 @@ impl Writer {
         let job = Job::Run(Box::new(move |inst: &mut Instance| {
             let result = f(inst);
             if let Err(e) = &result
-                && !matches!(e, Error::Rejected(_))
+                && !e.is_refusal()
             {
                 shared.stop(&e.to_string());
             }
@@ -265,6 +265,11 @@ fn record(instance: &Instance, group: Vec<(String, GroupItem, Reply)>, shared: &
             Err(Error::Rejected(m)) => {
                 for reply in replies {
                     let _ = reply.send(Err(Error::Rejected(m.clone())));
+                }
+            }
+            Err(Error::LookOnly) => {
+                for reply in replies {
+                    let _ = reply.send(Err(Error::LookOnly));
                 }
             }
             Err(e) => {

@@ -110,7 +110,7 @@ fn the_state_has_exactly_these_fields_and_only_the_servers_own_user_may_ask() {
     assert!(bytes.as_u64().unwrap() > 0);
     assert_eq!(bytes, page["resources"]["originals_bytes"]);
     let rest = json!({
-        "version": env!("CARGO_PKG_VERSION"), "uptime_seconds": null, "health": "ok", "fixed": ["listen"],
+        "version": env!("CARGO_PKG_VERSION"), "uptime_seconds": null, "health": "ok", "look_only": false, "fixed": ["listen"],
         "photo_bytes": null, "backup": { "set_up": false, "running": false },
     });
     assert_eq!(answer, rest);

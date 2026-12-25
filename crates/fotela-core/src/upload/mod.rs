@@ -235,7 +235,7 @@ impl Instance {
     /// says so: import it alone, hold it for its partner, or import the pair.
     /// The stated hash is checked as it is imported.
     pub fn complete_upload(&self, lib: &LibraryId, id: &UploadId) -> Result<UploadOutcome> {
-        self.writable()?;
+        self.changeable()?;
         self.internal_library(lib)?;
         let area = self.stores().upload_area();
         let state = match area.state(lib, id) {
@@ -282,7 +282,7 @@ impl Instance {
     /// once the batches' sidecars and index are written; a held or failed
     /// one keeps it.
     pub fn import_uploads(&self, lib: &LibraryId, units: Vec<Vec<UploadId>>) -> Result<Vec<(UploadId, UploadOutcome)>> {
-        self.writable()?;
+        self.changeable()?;
         let doc = self.internal_library(lib)?;
         let area = self.stores().upload_area();
         // Each upload in order: either an early answer or a place in one of the two queues
@@ -393,7 +393,7 @@ impl Instance {
     /// there was nothing to adopt; the state file is removed either way,
     /// unless an original could not be read.
     pub fn adopt_upload(&self, lib: &LibraryId, id: &UploadId) -> Result<Option<UploadOutcome>> {
-        self.writable()?;
+        self.changeable()?;
         self.internal_library(lib)?;
         let area = self.stores().upload_area();
         let state = match area.state(lib, id) {

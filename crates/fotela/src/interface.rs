@@ -23,6 +23,9 @@ pub(crate) async fn session(State(app): State<Arc<App>>, identity: Option<Extens
         "setup": app.auth.accounts().accounts.is_empty(),
         "no_login": app.auth.no_login(),
     });
+    if app.look_only.is_on() && identity.is_some() {
+        body["look_only"] = true.into();
+    }
     if let Some(Extension(Identity::Account(account))) = identity {
         body["account"] = shown(&account);
     }
