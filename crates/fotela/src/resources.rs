@@ -139,6 +139,20 @@ fn load_average() -> Option<[f64; 3]> {
     None
 }
 
+/// The bytes of the originals the data directory holds, those in the trash too: an external library's
+/// stay in its own folder.
+pub(crate) fn originals_bytes(app: &App, libraries: &[LibraryCounts]) -> u64 {
+    let docs = app.libraries.now();
+    libraries
+        .iter()
+        .filter(|counts| {
+            docs.iter()
+                .any(|doc| doc.library_id.to_string() == counts.library_id && doc.external_root.is_none())
+        })
+        .map(|counts| counts.bytes)
+        .sum()
+}
+
 impl Resources {
     /// Takes the first sample at once: the memory and the disk are known from the start.
     pub(crate) fn new(data_dir: PathBuf) -> Self {
@@ -223,17 +237,7 @@ impl Resources {
         Self::measure(app);
         let m = *locked(&app.resources.machine);
         let caches = locked(&app.resources.sizes).known;
-        let docs = app.libraries.now();
         let hidden = app.fixed.holds(fotela_core::Fixable::Computer);
-        // The originals the data directory holds: an external library's stay in its own folder.
-        let originals: u64 = libraries
-            .iter()
-            .filter(|counts| {
-                docs.iter()
-                    .any(|doc| doc.library_id.to_string() == counts.library_id && doc.external_root.is_none())
-            })
-            .map(|counts| counts.bytes)
-            .sum();
         let (cores, m) = match hidden {
             true => (0, Machine::default()),
             false => (app.resources.cores, m),
@@ -247,7 +251,7 @@ impl Resources {
             "process_memory": m.process_memory,
             "disk_total": m.disk_total,
             "disk_available": m.disk_available,
-            "originals_bytes": originals,
+            "originals_bytes": originals_bytes(app, libraries),
             "thumbnails_bytes": caches.map(|c| c.derived),
             "index_bytes": caches.map(|c| c.index),
         })

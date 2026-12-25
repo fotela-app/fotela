@@ -622,16 +622,20 @@ fn a_restored_copy_has_no_photo_workers_and_says_where_their_settings_are() {
 }
 
 #[test]
-fn a_restored_copy_has_nothing_fixed() {
+fn a_restored_copy_has_nothing_fixed_and_no_operator() {
     let Some(s) = Set::new(None) else { return };
-    let fixed = "[fixed]\nsettings = [\"all\"]\n";
+    let fixed = "[fixed]\nsettings = [\"all\"]\n\n[operator]\nsocket = \"/run/fotela/operator.sock\"\n";
     fs::write(s.cli.data().join("config.toml"), format!("# Mine.\n\n{fixed}")).unwrap();
     s.push();
     let target = s.copy("copy");
     let report = s.restore(&target, &["--json"]).ok().json();
     assert_eq!(
-        (&report["listening_set_aside"], &report["fixed_set_aside"]),
-        (&false.into(), &true.into())
+        (
+            &report["listening_set_aside"],
+            &report["fixed_set_aside"],
+            &report["operator_set_aside"]
+        ),
+        (&false.into(), &true.into(), &true.into())
     );
     assert_eq!(fs::read_to_string(target.join("config.toml")).unwrap(), "# Mine.\n");
     assert_eq!(
@@ -639,7 +643,11 @@ fn a_restored_copy_has_nothing_fixed() {
         format!("# Mine.\n\n{fixed}")
     );
     let human = s.restore(&s.copy("copy2"), &[]).ok();
-    assert!(human.stdout.contains("had fixed"), "{}", human.stdout);
+    assert!(
+        human.stdout.contains("had fixed") && human.stdout.contains("on the socket"),
+        "{}",
+        human.stdout
+    );
 }
 
 #[test]

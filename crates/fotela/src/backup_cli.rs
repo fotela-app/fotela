@@ -383,6 +383,9 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
             "what whoever ran the original had fixed is not fixed in the copy, where an administrator can change every setting; the list is in config.toml.restored"
         );
     }
+    if restored.operator_set_aside {
+        println!("the copy does not answer on the socket of whoever ran the original; the setting is in config.toml.restored");
+    }
     for slug in &restored.external {
         println!(
             "the files of the external library {slug} are in its own folder below --external-to; library.json still names the original folder"

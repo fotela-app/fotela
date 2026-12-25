@@ -8,7 +8,9 @@
 //! server and never by fotela. `[[workers]]`: the photo workers `serve` may
 //! send photos to (the same change, decision 8), written likewise. `[fixed]`:
 //! the settings an administrator cannot change on this server (OpenSpec
-//! `fixed-settings`), written likewise.
+//! `fixed-settings`), written likewise. `[operator]`: the socket on which
+//! `serve` answers whoever runs it (OpenSpec `operator-channel`), written
+//! likewise.
 //!
 //! The file is written whole and atomically ([`MetaStore::put_doc`]). The
 //! comment at its head and every key this version does not know are kept;
@@ -22,7 +24,7 @@ use crate::{Error, Instance, Result};
 use fotela_store::DocScope;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(crate) const CONFIG: &str = "config.toml";
 
@@ -51,6 +53,7 @@ const SERVE: &str = "serve";
 const SEARCH_HELPER: &str = "search_helper";
 const WORKERS: &str = "workers";
 const FIXED: &str = "fixed";
+const OPERATOR: &str = "operator";
 /// In `[fixed] settings`: every name, also those a later version adds.
 const ALL: &str = "all";
 /// The most connections to one worker.
@@ -99,6 +102,13 @@ pub struct WorkerSettings {
     pub token_file: PathBuf,
     /// The photos it may be sent at once, each on a connection of its own.
     pub connections: usize,
+}
+
+/// The `[operator]` table: how whoever runs the server reaches it while it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorSettings {
+    /// Where `serve` makes its socket.
+    pub socket: PathBuf,
 }
 
 /// A setting whoever runs the server can fix: an administrator then cannot
@@ -317,15 +327,43 @@ fn workers_of(table: &toml::Table) -> Result<Vec<WorkerSettings>> {
     Ok(workers)
 }
 
-/// The `[fixed]` table of `table`: nothing is fixed without one.
+/// The `[operator]` table of `table`, when there is one. A key it does not know is an error: each
+/// closes something, and one that is misspelt, or of a later version, would leave it open unnoticed.
+fn operator_of(table: &toml::Table) -> Result<Option<OperatorSettings>> {
+    let Some(value) = table.get(OPERATOR) else {
+        return Ok(None);
+    };
+    if cfg!(not(unix)) {
+        return Err(damaged("[operator] is for Linux and macOS only"));
+    }
+    let operator = value.as_table().ok_or_else(|| damaged("[operator] is not a table"))?;
+    if let Some(key) = operator.keys().find(|key| *key != "socket") {
+        return Err(damaged(format!("[operator] has {key:?}, which this version does not know")));
+    }
+    let socket = match operator.get("socket") {
+        Some(toml::Value::String(text)) => PathBuf::from(text),
+        Some(_) => return Err(damaged("[operator] socket is not a string")),
+        None => return Err(damaged("[operator] has no socket")),
+    };
+    if !socket.is_absolute() || socket.file_name().is_none() {
+        return Err(damaged("[operator] socket is not the absolute path of a file"));
+    }
+    Ok(Some(OperatorSettings { socket }))
+}
+
+/// What `table` fixes: its `[fixed]` table, and with `[operator]` also where `serve` listens. That is
+/// the only thing `serve` saves in this file, which is then its operator's alone to write.
 fn fixed_of(table: &toml::Table) -> Result<FixedSettings> {
+    let mut found = BTreeSet::new();
+    if table.contains_key(OPERATOR) {
+        found.insert(Fixable::Listen);
+    }
     let Some(value) = table.get(FIXED) else {
-        return Ok(FixedSettings::default());
+        return Ok(FixedSettings(found));
     };
     let not_a_list = || damaged("[fixed] settings is not a list of names");
     let fixed = value.as_table().ok_or_else(|| damaged("[fixed] is not a table"))?;
     let settings = fixed.get("settings").ok_or_else(|| damaged("[fixed] has no settings"))?;
-    let mut found = BTreeSet::new();
     for item in settings.as_array().ok_or_else(not_a_list)? {
         let name = item.as_str().ok_or_else(not_a_list)?;
         if name == ALL {
@@ -375,11 +413,12 @@ pub struct SetAside {
     pub kept: Vec<u8>,
     /// What is set aside: the tables alone, under the head comment.
     pub aside: Vec<u8>,
-    /// Whether `[serve]` is among it, `[search_helper]`, `[[workers]]` and `[fixed]`.
+    /// Whether `[serve]` is among it, `[search_helper]`, `[[workers]]`, `[fixed]` and `[operator]`.
     pub serve: bool,
     pub search_helper: bool,
     pub workers: bool,
     pub fixed: bool,
+    pub operator: bool,
 }
 
 /// A `config.toml` restored from a backup, with the tables that belong to
@@ -387,8 +426,9 @@ pub struct SetAside {
 /// elsewhere does not listen where the original did (OpenSpec
 /// `admin-console`, U4), and `[search_helper]` and `[[workers]]`, so that a
 /// copy looked at on the same computer does not find the token files, search
-/// as the original's household and send its photos to a worker; and `[fixed]`,
-/// so that a library taken home is its administrator's to set up. A file that
+/// as the original's household and send its photos to a worker; and `[fixed]`
+/// and `[operator]`, so that a library taken home is its administrator's to
+/// set up and does not answer where the original did. A file that
 /// cannot be read is set aside whole and the copy starts from the default.
 /// `None` when it has none of them.
 pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
@@ -400,10 +440,11 @@ pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
             search_helper: false,
             workers: false,
             fixed: false,
+            operator: false,
         });
     };
     let mut aside = toml::Table::new();
-    for key in [SERVE, SEARCH_HELPER, WORKERS, FIXED] {
+    for key in [SERVE, SEARCH_HELPER, WORKERS, FIXED, OPERATOR] {
         if let Some(value) = table.remove(key) {
             aside.insert(key.to_owned(), value);
         }
@@ -418,8 +459,20 @@ pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
         search_helper: aside.contains_key(SEARCH_HELPER),
         workers: aside.contains_key(WORKERS),
         fixed: aside.contains_key(FIXED),
+        operator: aside.contains_key(OPERATOR),
         aside: render(&head, &aside).ok()?,
     })
+}
+
+/// The `[operator]` table of the data directory at `data_dir`, read without opening it: whoever asks
+/// a server something does so while it holds the directory.
+pub fn operator_settings_at(data_dir: &Path) -> Result<Option<OperatorSettings>> {
+    let path = data_dir.join(CONFIG);
+    match std::fs::read(&path) {
+        Ok(bytes) => found_in(&bytes, OPERATOR, operator_of),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::Environment(format!("{}: {e}", path.display()))),
+    }
 }
 
 impl Instance {
@@ -463,6 +516,15 @@ impl Instance {
         match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
             Some(bytes) => found_in(&bytes, FIXED, fixed_of),
             None => Ok(FixedSettings::default()),
+        }
+    }
+
+    /// The `[operator]` table of `config.toml`, when there is one; one that
+    /// cannot be read is an error, as for [`Instance::fixed_settings`].
+    pub fn operator_settings(&self) -> Result<Option<OperatorSettings>> {
+        match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
+            Some(bytes) => found_in(&bytes, OPERATOR, operator_of),
+            None => Ok(None),
         }
     }
 
@@ -750,6 +812,57 @@ mod tests {
                 other => panic!("{text:?}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_operators_socket_reads_back_and_a_key_nobody_knows_is_damaged() {
+        let read = |text: &str| found_in(text.as_bytes(), OPERATOR, operator_of);
+        assert_eq!(read(DEFAULT_CONFIG).unwrap(), None);
+        assert_eq!(read("[serve\n").unwrap(), None, "a flag of `serve` is the way past it");
+        let good = "[operator]\nsocket = \"/run/fotela/operator.sock\"\n";
+        let socket = "/run/fotela/operator.sock".into();
+        assert_eq!(read(good).unwrap(), Some(OperatorSettings { socket }));
+        for (text, said) in [
+            ("operator = 1\n".to_owned(), "[operator] is not a table"),
+            ("[operator]\n".to_owned(), "[operator] has no socket"),
+            ("[operator]\nsocket = 1\n".to_owned(), "socket is not a string"),
+            (good.replace("/run/", "run/"), "is not the absolute path of a file"),
+            (
+                "[operator]\nsocket = \"/\"\n".to_owned(),
+                "is not the absolute path of a file",
+            ),
+            (
+                format!("{good}lookonly = true\n"),
+                "has \"lookonly\", which this version does not know",
+            ),
+            (good.replace("[operator]", "[operator"), "cannot be read"),
+        ] {
+            match read(&text) {
+                Err(Error::Damaged(message)) => assert!(message.contains(said), "{text:?}: {message}"),
+                other => panic!("{text:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn with_an_operator_where_the_server_listens_is_fixed_whatever_else_is() {
+        let names = |text: &str| fixed_of(&parse(text.as_bytes()).unwrap().1).unwrap().names();
+        let operator = "[operator]\nsocket = \"/run/fotela/operator.sock\"\n";
+        assert_eq!(names(operator), ["listen"]);
+        assert_eq!(
+            names(&format!("[fixed]\nsettings = [\"backup\"]\n{operator}")),
+            ["listen", "backup"]
+        );
+    }
+
+    #[test]
+    fn a_restored_file_has_no_operator() {
+        let operator = "[operator]\nsocket = \"/run/fotela/operator.sock\"\n";
+        let set = set_aside(format!("# mine\n\ntop = 1\n\n{operator}").as_bytes()).unwrap();
+        assert_eq!((set.fixed, set.operator), (false, true));
+        assert_eq!(set.kept, b"# mine\n\ntop = 1\n");
+        assert_eq!(String::from_utf8(set.aside).unwrap(), format!("# mine\n\n{operator}"));
     }
 
     #[test]

@@ -27,6 +27,9 @@ mod login;
 mod maintenance;
 mod migrate_cli;
 mod moving;
+#[cfg(unix)]
+mod operator;
+mod operator_cli;
 mod origin;
 mod quiet;
 mod range;
@@ -270,6 +273,12 @@ enum Command {
         #[command(subcommand)]
         command: ListenCommand,
     },
+    /// Ask the running server, on the socket that [operator] in config.toml
+    /// names. For whoever runs the server: it tells nothing of what is in a library.
+    Operator {
+        #[command(subcommand)]
+        command: OperatorCommand,
+    },
     /// Tools for development and testing.
     Debug {
         #[command(subcommand)]
@@ -324,6 +333,13 @@ enum ListenCommand {
     Set(ListenArgs),
     /// Say where `fotela serve` listens when started with none of its listening flags.
     Show,
+}
+
+/// Each is a question of the channel, by its name.
+#[derive(Subcommand)]
+enum OperatorCommand {
+    /// Its version and health, the room photos and backups take, the last good backup, the last failure.
+    State,
 }
 
 /// What `fotela listen set` and `show` say.
@@ -1569,6 +1585,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     "listen": said.listen,
                     "origins": said.origins,
                     "fixed": said.fixed,
+                    "operator": said.operator,
                 });
                 let mut value = value;
                 if let Some((at, names)) = &said.share {
@@ -1580,6 +1597,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                             "an administrator cannot change what config.toml fixes: {}",
                             said.fixed.join(", ")
                         );
+                    }
+                    if let Some(socket) = &said.operator {
+                        println!("whoever runs this server is answered at {socket}");
                     }
                     if let Some((at, names)) = &said.share {
                         match names.is_empty() {
@@ -1642,6 +1662,19 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 None => ListenReport::of(&listening::Listening::default_setting(), "default"),
             };
             print(json, &report, || report.say());
+        }
+        Command::Operator { command } => {
+            let settings = fotela_core::operator_settings_at(&data()?)?.ok_or_else(|| {
+                Failure::Usage(
+                    "config.toml has no [operator]: add it with socket = \"/an/absolute/path\" and start fotela serve again"
+                        .into(),
+                )
+            })?;
+            let answer = match command {
+                OperatorCommand::State => operator_cli::ask(&settings.socket, "state"),
+            }
+            .map_err(Failure::Usage)?;
+            print(json, &answer, || operator_cli::say_state(&answer));
         }
         Command::Debug {
             command: DebugCommand::Routes,

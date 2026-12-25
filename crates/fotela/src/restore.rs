@@ -61,6 +61,18 @@ struct Found {
     look: Look,
 }
 
+#[cfg(unix)]
+impl Known {
+    /// The bytes the backups take, and when the newest complete one was made, as last read.
+    pub(crate) fn kept(&self) -> (Option<u64>, Option<Timestamp>) {
+        let Some(list) = &self.list else {
+            return (None, None);
+        };
+        let good = list.backups.iter().filter(|b| b.complete);
+        (list.bytes, good.filter_map(|b| Timestamp::parse(&b.time)).max())
+    }
+}
+
 /// Read the list again, on a thread of its own: at once, or (`!now`) only
 /// when the last reading is old. One reading at a time.
 pub(crate) fn refresh(desk: &Arc<BackupDesk>, now: bool) {
@@ -598,6 +610,7 @@ fn copied(report: &RestoreReport, asked: &Asked) -> Value {
         "search_helper_set_aside": report.search_helper_set_aside,
         "workers_set_aside": report.workers_set_aside,
         "fixed_set_aside": report.fixed_set_aside,
+        "operator_set_aside": report.operator_set_aside,
         "external_not_restored": report.external_not_restored,
     })
 }

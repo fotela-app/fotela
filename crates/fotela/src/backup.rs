@@ -225,6 +225,36 @@ impl BackupDesk {
         out
     }
 
+    /// What whoever runs the server is told: times and numbers, and never a folder or why it failed.
+    #[cfg(unix)]
+    pub(crate) fn for_operator(&self) -> crate::operator::BackupState {
+        use crate::operator::{BackupState, Ended, Try};
+        let now = self.now();
+        // Only from the folder's own list, read again after each backup: this process's notes have the
+        // time a backup ended, and the answer would change when it is started again.
+        let (bytes, last_good) = now.restore.kept();
+        let last = now.last.as_ref().and_then(|l| Some((Timestamp::parse(&l.time)?, l.complete)));
+        let last_try = match (&now.failed, last) {
+            (Some(failed), _) => Some(Try {
+                time: failed.time,
+                result: Ended::Failed,
+            }),
+            (None, Some((time, complete))) => Some(Try {
+                time,
+                result: if complete { Ended::Complete } else { Ended::Incomplete },
+            }),
+            (None, None) => None,
+        };
+        BackupState {
+            // Without a view a failure is that of `backup.json`, which is there and cannot be read.
+            set_up: now.view.is_some() || now.failed.is_some(),
+            running: now.running.is_some(),
+            bytes,
+            last_good,
+            last_try,
+        }
+    }
+
     /// Tell a running backup, or a job that restores, to stop and wait, for at most `limit`, until it has.
     pub(crate) fn halt(&self, limit: Duration) {
         self.stop.store(true, Ordering::SeqCst);
