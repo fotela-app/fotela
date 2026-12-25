@@ -260,15 +260,16 @@ fn a_torn_record_is_cut_off_and_the_next_one_is_sealed_with_another_nonce() {
 fn a_damaged_record_with_others_after_it_is_an_error_and_nothing_is_cut_off() {
     let (disk, stores) = Disk::new();
     append(&stores, &disk.lib, "{\"n\":1}");
-    let before = fs::read(disk.segment(1)).unwrap().len();
     append(&stores, &disk.lib, "{\"n\":2}");
     append(&stores, &disk.lib, "{\"n\":3}");
     drop(stores);
     let sound = fs::read(disk.segment(1)).unwrap();
-    // Its length, the check of its length, its nonce, its text and its tag.
-    for at in [0, 5, 10, 33, 50] {
+    // Every byte of the segment's header line and of the first two records: length, check of the
+    // length, nonce, text and tag.
+    let last = sound.len() - (48 + "{\"n\":3}".len());
+    for at in 64..last {
         let mut file = sound.clone();
-        file[before + at] ^= 1;
+        file[at] ^= 1;
         fs::write(disk.segment(1), &file).unwrap();
         let stores = disk.open();
         let refused = [
@@ -450,7 +451,7 @@ fn the_second_implementation_opens_a_whole_data_directory() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fotela-seal/vectors/open.py");
     let open = |line: &str, args: &[&Path]| {
         let mut run = std::process::Command::new(&python);
-        run.arg("-I").arg(&script).args(args);
+        run.arg("-I").arg(&script).arg("--check-names").args(args);
         run.stdin(std::process::Stdio::piped());
         run.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         let mut run = run.spawn().unwrap();
@@ -473,25 +474,32 @@ fn the_second_implementation_opens_a_whole_data_directory() {
     let mut file = fs::read(&original).unwrap();
     *file.last_mut().unwrap() ^= 1;
     fs::write(&original, file).unwrap();
-    assert!(!open(&format!("{PASSPHRASE}\n"), &[disk.root()]).0);
+    let (fine, said) = open(&format!("{PASSPHRASE}\n"), &[disk.root()]);
+    assert!(!fine && said.contains("1 original, 2 segment"), "{said}");
 }
 
-/// Every way the store writes, each with words that must not be found on the disk: the design's
-/// table of what `serve` writes, but for the database, which is not the store's.
-#[test]
-fn no_file_and_no_name_on_the_disk_holds_a_word_that_was_stored() {
-    let (disk, stores) = Disk::new();
-    let lib = &disk.lib;
-    const WORD: &[u8] = b"Marmalade";
-    let photo: Vec<u8> = WORD.iter().copied().cycle().take(3 << 20).collect();
-    let text = b"{\"title\":\"Marmalade\"}";
+const WORD: &[u8] = b"Marmalade";
+const TEXT: &[u8] = b"{\"title\":\"Marmalade\"}";
+const VECTOR: [f32; 64] = [0.125; 64];
 
-    let locator = put(&stores, lib, &photo, 0).locator;
+fn marked_photo() -> Vec<u8> {
+    WORD.iter().copied().cycle().take(3 << 20).collect()
+}
+
+/// Every way the store writes, each with words that can be looked for: the design's table of what
+/// `serve` writes, but for the database, which is not the store's.
+fn write_everything(stores: &Stores, lib: &LibraryId, sessions: &SessionsFile, search: &SearchFolder) {
+    let photo = marked_photo();
+    let locator = put(stores, lib, &photo, 0).locator;
+    let again = stores.stage(lib, &mut &photo[..]).unwrap();
+    stores.sync_staged(&[&again]).unwrap();
+    stores.restore(lib, again, &locator).unwrap();
     let key = stores.sidecar_key(&locator, &fotela_protocol::AssetId::from_u128(1));
-    stores.put_sidecar(lib, &key, text).unwrap();
-    append(&stores, lib, std::str::from_utf8(text).unwrap());
+    stores.put_sidecar(lib, &key, TEXT).unwrap();
+    let record = std::str::from_utf8(TEXT).unwrap();
+    append(stores, lib, record);
     stores.journal_seal_segment(lib).unwrap();
-    append(&stores, lib, std::str::from_utf8(text).unwrap());
+    append(stores, lib, record);
     for (scope, name) in [
         (DocScope::Library(lib.clone()), ".importing"),
         (DocScope::Library(lib.clone()), "trash/01JDXK3M8Q4T7W2N5R9B6C0FHZ.json"),
@@ -500,7 +508,7 @@ fn no_file_and_no_name_on_the_disk_holds_a_word_that_was_stored() {
         (DocScope::System, "family.json"),
         (DocScope::Instance, "backup.json"),
     ] {
-        stores.put_doc(&scope, name, text).unwrap();
+        stores.put_doc(&scope, name, TEXT).unwrap();
     }
     let content = hash(&photo);
     for kind in ["thumb256-v1", "faces-v1"] {
@@ -508,16 +516,16 @@ fn no_file_and_no_name_on_the_disk_holds_a_word_that_was_stored() {
     }
     let space = VectorSpace::new("eg2-00000001", 64).unwrap();
     let table = stores.vectors(lib, &space).unwrap();
-    let vector = [0.125f32; 64];
-    table.append(&content, 1, 1, &vector).unwrap();
-    // An upload that is arriving, one staged by an import that was cut short.
+    table.append(&content, 1, 1, &VECTOR).unwrap();
+    // An upload that is arriving, and what an import that was cut short left, staged by the
+    // writer and beside it.
     let area = stores.upload_area();
     let id = UploadId::from_bytes(&[5; 16]);
     let state = UploadState {
         owner: Some("Marmalade".into()),
         name: "Marmalade.jpg".into(),
         length: None,
-        stated_hash: Some(content.clone()),
+        stated_hash: Some(content),
         group: None,
         parts: 1,
         created_ms: 1,
@@ -532,42 +540,64 @@ fn no_file_and_no_name_on_the_disk_holds_a_word_that_was_stored() {
     upload.write_all(&photo).unwrap();
     upload.sync().unwrap();
     std::mem::forget(stores.stage(lib, &mut &photo[..]).unwrap());
-    let sessions = SessionsFile::in_cache(disk.root(), false).sealed(&disk.keys);
-    sessions.replace(text).unwrap();
-    assert_eq!(sessions.read().unwrap().as_deref(), Some(&text[..]));
-    let search = SearchFolder::in_cache(disk.root(), false).sealed(&disk.keys);
-    search.replace_settings(text).unwrap();
-    assert_eq!(search.read_settings().unwrap().as_deref(), Some(&text[..]));
+    std::mem::forget(area.stage(lib, &mut &photo[..]).unwrap());
+    sessions.replace(TEXT).unwrap();
+    assert_eq!(sessions.read().unwrap().as_deref(), Some(TEXT));
+    search.replace_settings(TEXT).unwrap();
+    assert_eq!(search.read_settings().unwrap().as_deref(), Some(TEXT));
+}
 
-    let raw = content.to_bytes();
-    let numbers: Vec<u8> = vector.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let words: [(&str, &[u8]); 7] = [
-        ("a word", WORD),
-        ("the word in small letters", b"marmalade"),
-        ("a sidecar's or a record's field", b"\"title\""),
-        ("a content hash", content.as_str().as_bytes()),
-        ("the start of a content hash", &content.as_str().as_bytes()[..12]),
-        ("the bytes of a content hash", &raw),
-        ("a vector", &numbers),
+/// What is looked for, and in how many files and names below `root` each was found.
+fn search_disk(root: &Path) -> Vec<(&'static str, usize)> {
+    let content = hash(&marked_photo());
+    let words: [(&str, Vec<u8>); 7] = [
+        ("a word", WORD.to_vec()),
+        ("the word in small letters", b"marmalade".to_vec()),
+        ("a field of a sidecar or a record", b"\"title\"".to_vec()),
+        ("a content hash", content.as_str().into()),
+        ("the start of a content hash", content.as_str()[..8].into()),
+        ("the bytes of a content hash", content.to_bytes().to_vec()),
+        ("a vector", VECTOR.iter().flat_map(|v| v.to_le_bytes()).collect()),
     ];
-    let files = disk.files();
-    assert!(files.len() >= 20, "{files:#?}");
-    for path in &files {
-        let name = path.strip_prefix(disk.root()).unwrap().to_string_lossy().into_owned();
-        let file = fs::read(path).unwrap();
-        for (what, word) in words {
-            let holds = |bytes: &[u8]| bytes.windows(word.len()).any(|w| w == word);
-            assert!(!holds(&file), "{name} holds {what}");
-            assert!(!holds(name.as_bytes()), "{name} is named after {what}");
+    let mut found = words.each_ref().map(|(what, _)| (*what, 0));
+    for entry in walkdir::WalkDir::new(root).min_depth(1) {
+        let path = entry.unwrap().into_path();
+        let mut bytes = path.strip_prefix(root).unwrap().to_string_lossy().into_owned().into_bytes();
+        if path.is_file() {
+            bytes.push(0);
+            bytes.extend(fs::read(&path).unwrap());
         }
-        assert!(
-            file.starts_with(b"FOTELA\0") || name == "keys/keyring",
-            "{name} is not a sealed file"
-        );
+        for ((_, word), (_, n)) in words.iter().zip(&mut found) {
+            *n += usize::from(bytes.windows(word.len()).any(|w| w == word));
+        }
     }
-    // And the search finds such words where they are: in a plaintext data directory.
+    found.into()
+}
+
+#[test]
+fn no_file_and_no_name_on_the_disk_holds_a_word_that_was_stored() {
+    let (disk, stores) = Disk::new();
+    let sessions = SessionsFile::in_cache(disk.root(), false).sealed(&disk.keys);
+    let search = SearchFolder::in_cache(disk.root(), false).sealed(&disk.keys);
+    write_everything(&stores, &disk.lib, &sessions, &search);
+    assert!(disk.files().len() >= 21, "{:#?}", disk.files());
+    for (what, files) in search_disk(disk.root()) {
+        assert_eq!(files, 0, "{what} is on the disk");
+    }
+    for path in disk.files() {
+        let sealed = fs::read(&path).unwrap().starts_with(b"FOTELA\0");
+        assert!(sealed || path.ends_with("keys/keyring"), "{} is not sealed", path.display());
+    }
+
+    // The same writes and the same search in a plaintext data directory find every one of them.
     let plain = tempfile::tempdir().unwrap();
     let mut stores = Stores::open_with(plain.path(), Durability::Skip).unwrap();
-    stores.create_library(&doc(1, "marmalade")).unwrap();
-    assert!(plain.path().join("meta/marmalade/library.json").is_file());
+    let family = doc(1, "marmalade");
+    stores.create_library(&family).unwrap();
+    let sessions = SessionsFile::in_cache(plain.path(), false);
+    let search = SearchFolder::in_cache(plain.path(), false);
+    write_everything(&stores, &family.library_id, &sessions, &search);
+    for (what, files) in search_disk(plain.path()) {
+        assert!(files > 0, "{what} was not found where it is");
+    }
 }

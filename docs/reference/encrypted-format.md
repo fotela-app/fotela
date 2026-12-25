@@ -140,7 +140,7 @@ L       sealed text ‖ tag (16)
 
 `crates/fotela-seal/vectors/vectors.json`, with fixed keys, salts and nonces: containers of 0, 1, 2^20 − 1, 2^20, 2^20 + 1 and 3 × 2^20 bytes (the long ones as a digest), records, twelve files of records that a crash or damage left with what a reader makes of each, names, and a keyring with its passphrase and recovery code. The Rust tests make each one again byte for byte.
 
-`crates/fotela-seal/vectors/open.py` is the independent implementation: Python, with OpenSSL's ChaCha20-Poly1305 and Argon2id and its own BLAKE3 and HChaCha20. It opens every vector and makes every one again. It is also the promise that a library can be read without fotela: given a data directory and the passphrase, it opens every file in it, compares each original with its name, and writes what they hold into a new folder.
+`crates/fotela-seal/vectors/open.py` is the independent implementation: Python, with OpenSSL's ChaCha20-Poly1305 and Argon2id and its own BLAKE3 and HChaCha20. It opens every vector and makes every one again. It is also the promise that a library can be read without fotela: given a data directory and the passphrase, it opens every file in it and writes what they hold into a new folder, and on request compares each original with its name.
 
 ### A.7 Where the files lie
 

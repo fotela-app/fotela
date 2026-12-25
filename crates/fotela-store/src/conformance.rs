@@ -4,7 +4,9 @@
 //!
 //! Nothing here looks at paths or at the inside of a locator.
 
-use crate::{BlobStore, DerivedStore, DocScope, MetaStore, NameHint, Stores, UploadId, UploadState, VectorSpace, VectorStore};
+use crate::{
+    BlobStore, DerivedStore, DocScope, MetaStore, NameHint, StoreError, Stores, UploadId, UploadState, VectorSpace, VectorStore,
+};
 use fotela_protocol::{AssetId, ContentHash, LibraryId, LocalDateTime};
 use std::io::{Read, Write};
 
@@ -250,6 +252,12 @@ fn journal_segments(store: &dyn Store, lib: &LibraryId) {
     assert!(store.journal_segment(lib, "../library.json").is_err());
 }
 
+/// The encrypted store's locators begin with `e:`.
+fn is_sealed(store: &dyn Store, lib: &LibraryId) -> bool {
+    let first = store.list(lib).unwrap().next().expect("a blob is there by now");
+    first.unwrap().as_str().starts_with("e:")
+}
+
 fn docs(store: &dyn Store, lib: &LibraryId) {
     let scope = DocScope::Library(lib.clone());
     assert_eq!(store.get_doc(&scope, ".importing").unwrap(), None);
@@ -274,8 +282,11 @@ fn docs(store: &dyn Store, lib: &LibraryId) {
     store.put_doc(&DocScope::System, "accounts.json", b"1").unwrap();
     store.put_doc(&DocScope::System, "accounts.json", b"2").unwrap();
     assert_eq!(store.get_doc(&DocScope::System, "accounts.json").unwrap().unwrap(), b"2");
-    // The encrypted store refuses a document of the instance it does not know.
-    assert!(!matches!(store.get_doc(&DocScope::Instance, "accounts.json"), Ok(Some(_))));
+    match store.get_doc(&DocScope::Instance, "accounts.json") {
+        // The encrypted store refuses a document of the instance it does not know.
+        Err(StoreError::Unsupported(_)) if is_sealed(store, lib) => {}
+        other => assert_eq!(other.unwrap(), None),
+    }
     assert_eq!(store.get_doc(&scope, "accounts.json").unwrap(), None);
     store.delete_doc(&DocScope::System, "accounts.json").unwrap();
     store.delete_doc(&DocScope::System, "accounts.json").unwrap();

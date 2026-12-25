@@ -14,11 +14,12 @@ Opens every vector in vectors.json and makes every one again.
 Opens every file of an encrypted data directory, with the passphrase or the
 recovery code as the first line of the standard input, and writes what they
 hold into the new folder, at the same paths. It only reads the data directory.
+A file that does not open is named and passed over. With --check-names it also
+compares each original with its name, about a second for a megabyte.
 
 Written from docs/reference/encrypted-format.md alone. ChaCha20-Poly1305 and
 Argon2id are OpenSSL's; BLAKE3 and HChaCha20 are here, and are checked against
-their authors' own vectors first. This BLAKE3 is slow, about a second for a
-megabyte.
+their authors' own vectors first.
 """
 
 import hashlib
@@ -317,7 +318,7 @@ def what_lies_at(path):
     return None, "document", path
 
 
-def open_library_folder(root, out, line):
+def open_library_folder(root, out, line, check):
     ring = json.loads((root / "keys/keyring").read_text())
     try:
         master = open_master(ring["passphrase"], line, b"/passphrase")
@@ -328,17 +329,17 @@ def open_library_folder(root, out, line):
         library = entry["library_id"]
         keys[library] = open_entry(master, entry, b"/library/" + library.encode()), ulid_bytes(library)
 
-    counts, originals, journals = {}, [], {}
+    counts, originals, journals, bad = {}, [], {}, []
     for file in sorted(f for f in root.rglob("*") if f.is_file()):
         path = file.relative_to(root).as_posix()
         if path in PLAIN or path == "keys/keyring" or path.startswith(("db/index.db", "db/models/", ".fotela-lock/")) \
                 and path != "db/models/settings.json":
             continue
-        library, kind, name = what_lies_at(path)
-        key, whose = keys[library]
-        place = key, whose, KINDS[kind], name
         data = file.read_bytes()
         try:
+            library, kind, name = what_lies_at(path)
+            key, whose = keys[library]
+            place = key, whose, KINDS[kind], name
             if data[24:25] == bytes([20]):
                 text = open_container(data, *place)
             else:
@@ -347,12 +348,15 @@ def open_library_folder(root, out, line):
                     print(f"{path}: it ends in a record that is {end}", file=sys.stderr)
                 joint = b"\n" if kind == "segment" else b""
                 text = b"".join(record + joint for record, _ in found)
-        except (InvalidTag, Damaged) as e:
-            sys.exit(f"{path}: does not open {e}")
+        except (InvalidTag, Damaged, KeyError, IndexError):
+            # What a crash or damage left. The rest is still worth having.
+            bad.append(path)
+            print(f"{path}: does not open", file=sys.stderr)
+            continue
         counts[kind] = counts.get(kind, 0) + 1
         if kind == "segment":
             journals.setdefault(library, []).extend(json.loads(record) for record in text.splitlines()[1:])
-        if kind == "original":
+        if kind == "original" and check:
             originals.append((library, name, blake3(text)))
         if out:
             to = out / path
@@ -364,17 +368,22 @@ def open_library_folder(root, out, line):
         purges = [r for r in journals.get(library, []) if r.get("op") == "asset.purge" and content.hex() in json.dumps(r)]
         naming = derive_key("fotela v1 blob name", keys[library][0])
         if name not in (keyed_hash(naming, content + n.to_bytes(4, "big")).hex() for n in range(len(purges) + 1)):
-            sys.exit(f"{name}: is not the name of what it holds")
+            bad.append(name)
+            print(f"{name}: is not the name of what it holds", file=sys.stderr)
     print("opened: " + ", ".join(f"{n} {kind}" for kind, n in sorted(counts.items())))
+    if bad:
+        sys.exit(f"{len(bad)} files are not right")
 
 
 def main():
     check_primitives()
     if len(sys.argv) > 1:
-        root, *out = map(pathlib.Path, sys.argv[1:3])
+        args = [a for a in sys.argv[1:] if a != "--check-names"]
+        root, *out = map(pathlib.Path, args)
         if out:
             out[0].mkdir()
-        open_library_folder(root, out[0] if out else None, sys.stdin.readline().rstrip("\r\n"))
+        open_library_folder(root, out[0] if out else None, sys.stdin.readline().rstrip("\r\n"),
+                            "--check-names" in sys.argv)
         return
     v = json.loads(pathlib.Path(__file__).with_name("vectors.json").read_text())
     same(v["version"], 0, "the version")
