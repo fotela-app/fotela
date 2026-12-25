@@ -275,6 +275,23 @@ A third household is the same again: a service, a volume, two secrets, two netwo
 and the worker joined to its inner network. The worker gives each household about a minute when several
 have photos waiting.
 
+### When somebody else is the administrator
+
+Each household's administrator can by default change how their fotela is set up: where it listens,
+where it backs up to, which folders of the server it reads. To keep that to yourself, add this to
+`config.toml` in the household's data directory and start their fotela again:
+
+```toml
+[fixed]
+settings = ["all"]
+```
+
+They still invite people, share, empty the trash and start backups. The page shows what you set as set by
+whoever runs the server, and shows how much their fotela keeps on disk instead of the computer's memory
+and disk. `serve` prints what is fixed when it starts. Name single settings instead of `all` to leave the
+others open ([the names](../architecture/fixed-settings.md)). Make their first library yourself, as above:
+with `libraries` fixed the page cannot.
+
 ## The Mac app
 
 Fotela.app is for a person who never opens a terminal (Apple silicon; the app asks for macOS 13

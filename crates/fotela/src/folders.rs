@@ -53,7 +53,7 @@ pub(crate) struct Entry {
 /// `GET /api/admin/folders?path=`: the subfolders of `path`, or of the nearest folder above it
 /// that is there; without `path`, of the home folder of the account the server runs as (else
 /// the first root). A path that is not absolute is 400.
-pub(crate) async fn list(State(_app): State<Arc<App>>, Query(asked): Query<Asked>) -> Result<Response, Failure> {
+pub(crate) async fn list(State(app): State<Arc<App>>, Query(asked): Query<Asked>) -> Result<Response, Failure> {
     let start = match asked.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         Some(path) if !Path::new(path).is_absolute() => {
             return Err(Failure(StatusCode::BAD_REQUEST, "\"path\" is not an absolute path".into()));
@@ -61,9 +61,12 @@ pub(crate) async fn list(State(_app): State<Arc<App>>, Query(asked): Query<Asked
         Some(path) => Some(PathBuf::from(path)),
         None => None,
     };
-    let listing = tokio::task::spawn_blocking(move || listing(start))
+    let mut listing = tokio::task::spawn_blocking(move || listing(start))
         .await
         .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()))?;
+    if app.fixed.holds(fotela_core::Fixable::Computer) {
+        listing.free = None;
+    }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(listing)).into_response())
 }
 

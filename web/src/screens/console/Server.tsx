@@ -155,6 +155,7 @@ function Machine({ resources }: { resources: Resources }) {
 /** The three parts of what fotela keeps, each its own shade, in one bar. */
 const PARTS = ["bg-accent", "bg-good", "bg-edge"] as const;
 
+/** With the computer hidden, this stands where its gauges are, and its total is the figure to read. */
 function Kept({ state }: { state: ServerState }) {
   const { resources } = state;
   const sizes: [string, number | null][] = [
@@ -164,11 +165,12 @@ function Kept({ state }: { state: ServerState }) {
   ];
   const known = sizes.every(([, bytes]) => bytes !== null);
   const total = sizes.reduce((sum, [, bytes]) => sum + (bytes ?? 0), 0);
+  const hidden = state.fixed.includes("computer");
   return (
     <Group
       title={t("server.storage")}
       action={
-        known ? (
+        known && !hidden ? (
           <span className="text-sm text-muted" data-format>
             {formatBytes(total)}
           </span>
@@ -177,6 +179,11 @@ function Kept({ state }: { state: ServerState }) {
     >
       <Rows>
         <div className="flex min-w-0 flex-col gap-3 p-4">
+          {known && hidden ? (
+            <p className={big} data-format>
+              {formatBytes(total)} <span className="text-base font-normal text-muted">{t("server.used")}</span>
+            </p>
+          ) : null}
           {known && total > 0 ? (
             <div aria-hidden="true" className="flex h-2.5 gap-0.5 overflow-hidden rounded-full bg-line">
               {sizes.map(([term, bytes], index) =>
@@ -196,9 +203,11 @@ function Kept({ state }: { state: ServerState }) {
             ))}
           </dl>
         </div>
-        <Row icon={<FolderIcon />} label={t("server.dataDir")}>
-          <Said className="break-all">{state.data_dir}</Said>
-        </Row>
+        {state.data_dir === null ? null : (
+          <Row icon={<FolderIcon />} label={t("server.dataDir")}>
+            <Said className="break-all">{state.data_dir}</Said>
+          </Row>
+        )}
         <Row icon={<LockIcon />} label={t("server.lock")} hint={lockText(state.lock)} />
         <Row icon={<TrashIcon />} label={t("server.emptyTrash")} hint={state.empty_trash ? t("server.emptyTrashOn") : t("server.emptyTrashOff")} />
       </Rows>
@@ -280,7 +289,7 @@ export function Server() {
       {(state) => (
         <>
           <Standing state={state} />
-          <Machine resources={state.resources} />
+          {state.fixed.includes("computer") ? null : <Machine resources={state.resources} />}
           <Kept state={state} />
           <Listening state={state} />
           <Helpers helpers={state.helpers} />

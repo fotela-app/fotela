@@ -267,7 +267,8 @@ export function Listening({ state }: { state: ServerState }) {
   const flags = flagsOf(state);
   const loginOff = useLoginOff();
   const [changing, setChanging] = useState(false);
-  const changeable = state.pending === undefined && flags.length === 0 && !loginOff;
+  const fixed = state.fixed.includes("listen");
+  const changeable = !fixed && state.pending === undefined && flags.length === 0 && !loginOff;
   const source =
     [state.listen, state.origins, state.trust_proxy, state.share_listen, state.share_origins].some((setting) => setting.from === "saved")
       ? t("server.fromSaved")
@@ -282,7 +283,7 @@ export function Listening({ state }: { state: ServerState }) {
           </Button>
         ) : undefined
       }
-      foot={flags.length > 0 || state.pending !== undefined ? undefined : source}
+      foot={fixed ? t("jobs.fixed") : flags.length > 0 || state.pending !== undefined ? undefined : source}
     >
       <Rows>
         <Entry icon={<GlobeIcon />} term={t("server.listen")} setting={state.listen}>
@@ -306,7 +307,7 @@ export function Listening({ state }: { state: ServerState }) {
           <Pill tone={state.login === "accounts" ? "ok" : "attention"}>{state.login === "accounts" ? t("server.loginOn") : t("server.loginOffShort")}</Pill>
         </Row>
       </Rows>
-      {state.pending !== undefined ? (
+      {fixed ? null : state.pending !== undefined ? (
         <Waiting key={`${state.pending.listen} ${state.pending.origins.join(" ")} ${state.pending.trust_proxy.join(" ")} ${state.pending.share_listen ?? ""} ${(state.pending.share_origins ?? []).join(" ")}`} pending={state.pending} />
       ) : flags.length > 0 ? (
         <p className="rounded-xl bg-warn px-4 py-3 text-warn-ink">{t("server.flagNote", { flags: flags.join(", ") })}</p>

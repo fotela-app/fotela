@@ -10,13 +10,14 @@ import { useAdministrator } from "../../shell/SettingsFrame";
 import { AddIcon, Button, Dialog, DriveIcon, Field, FolderIcon, inputClass, PhotosIcon, Pill, RefreshIcon, Row, Rows, SharedIcon, StatusCard, Switch } from "../../ui";
 import { LibraryShareDialog } from "../../sharing/LibraryShareDialog";
 import { FacesSetting } from "./Faces";
-import { Busy, ConsolePage, JobEnded, JobRunning, LibraryName, NeedsLogin, OwnPassword, PathAndReason, useLoginOff, wrongPassword } from "./parts";
+import { Busy, ConsolePage, FixedNote, JobEnded, JobRunning, LibraryName, NeedsLogin, OwnPassword, PathAndReason, useFixed, useLoginOff, wrongPassword } from "./parts";
 
 type Problem = { field: "slug" | "own"; text: string };
 
 function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (text: string) => void }) {
   const create = useCreateLibrary();
   const loginOff = useLoginOff();
+  const foldersFixed = useFixed("folders");
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
   const [folder, setFolder] = useState("");
@@ -70,7 +71,7 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
         <Field label={t("libraries.name")} hint={t("libraries.nameHint")}>
           {(props) => <input {...props} translate="no" className={inputClass} value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" />}
         </Field>
-        {loginOff ? (
+        {foldersFixed ? null : loginOff ? (
           <NeedsLogin />
         ) : (
           <>
@@ -186,6 +187,7 @@ export function Libraries() {
   return (
     <ConsolePage title={t("libraries.title")} query={server}>
       {(state) => {
+        const fixed = state.fixed.includes("libraries");
         const photos = state.libraries.reduce((sum, library) => sum + library.assets, 0);
         const bytes = state.libraries.reduce((sum, library) => sum + library.bytes, 0);
         return (
@@ -202,12 +204,15 @@ export function Libraries() {
                 </>
               }
               action={
-                <Button variant="go" onClick={() => setCreating(true)}>
-                  <AddIcon />
-                  {t("libraries.create")}
-                </Button>
+                fixed ? undefined : (
+                  <Button variant="go" onClick={() => setCreating(true)}>
+                    <AddIcon />
+                    {t("libraries.create")}
+                  </Button>
+                )
               }
             >
+              {fixed ? <FixedNote /> : null}
               <output className="text-muted empty:sr-only">{notice}</output>
             </StatusCard>
             <Busy jobs={jobs} shown={["scan"]} />

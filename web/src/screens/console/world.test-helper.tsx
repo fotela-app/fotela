@@ -38,6 +38,7 @@ export const serverState = (more: Record<string, unknown> = {}) => ({
   helpers: { heif: null, raw: "fotela-raw (included)", video: "ffmpeg (found on this computer)", backup: null },
   empty_trash: false,
   folder_dialog: false,
+  fixed: [],
   recovery: [],
   uptime_seconds: 3 * 86_400 + 4 * 3600,
   resources: resources(),

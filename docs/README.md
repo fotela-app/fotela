@@ -37,6 +37,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [faces.md](architecture/faces.md): finding and describing faces with `fotela-faces`, its models and their licences, the check before a model is used, the faces kept under `derived/`, the background worker in `serve`, the face routes and `fotela faces`.
 - [search.md](architecture/search.md): finding photos by describing them: the `fotela-search` helper, its packs, their download and their check, the vectors under `derived/`, the background worker and its speeds in `serve`, one helper shared by several households, the search routes and `fotela search`.
 - [workers.md](architecture/workers.md): photo workers on other computers: which photo `serve` sends and when, what it keeps of what comes back, and what happens while none can be used.
+- [fixed-settings.md](architecture/fixed-settings.md): settings that whoever runs a server fixes in `config.toml`, so that an administrator cannot change them, and how the computer is hidden from them.
 - [takeout-and-time-zones.md](architecture/takeout-and-time-zones.md): filling metadata from Google Takeout, and fixing time zones (§20).
 - [import-sources.md](architecture/import-sources.md): moving a library in from another photo service: what a source is, how a run goes, what is recorded and what is not (`fotela migrate`, and in `serve` an administrator).
 - [reextract.md](architecture/reextract.md): rewriting sidecars from an older extractor, and picture sizes (§21).

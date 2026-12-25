@@ -1,9 +1,10 @@
 // The administrators' console, reached through the settings: a library created, a folder watched and no longer watched, a
 // verify followed until it ends, and the server moved to another port with the page following it there to keep it.
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import type { Jobs } from "../../src/api/shapes.ts";
+import { backup as backupWords } from "../../src/i18n/en/backup.ts";
 import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
 import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
@@ -217,6 +218,45 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             await page.waitForTimeout(5000);
             if (reads() !== ended) throw new Error(`the page read the jobs ${reads() - ended} more time(s) after the verify had ended`);
             report.exercised(`a full verify was started on the page and shown as complete; the jobs were read ${ended - before} time(s) while it ran, none in the 5 s after`);
+            page.expectClean(designed);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "Where whoever runs the server has fixed everything, an administrator sees each setting and is offered no change",
+        async () => {
+          const data = freshData(ctx);
+          writeFileSync(join(data, "config.toml"), '[fixed]\nsettings = ["all"]\n');
+          const server = await serve(ctx, data);
+          try {
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            const page = await pageOf(browser, server.url, "the administrator, everything fixed");
+            await withSessionOf(page, server.url, anna);
+            const main = page.getByRole("main");
+            // Without restic the backup's page says only that.
+            const { supported } = succeeded(await anna.get("/api/backup"), "backup") as { supported: boolean };
+            if (!supported) report.note("no restic: the backup's page was not walked with everything fixed");
+            const sections: [string, string, string[]][] = [
+              [shellWords.server, serverWords.title, [serverWords.change]],
+              [shellWords.watchedFolders, watchedWords.title, [watchedWords.add]],
+              [shellWords.libraries, librariesWords.title, [librariesWords.create]],
+              [shellWords.fromService, movingWords.title, [movingWords.choose]],
+              ...(supported ? ([[shellWords.backup, backupWords.title, [backupWords.setFolder]]] as [string, string, string[]][]) : []),
+            ];
+            for (const [section, title, buttons] of sections) {
+              await reach(page, server.url, section, title);
+              await main.getByText(jobsWords.fixed, { exact: true }).first().waitFor();
+              await quiet(page);
+              for (const name of buttons) if ((await main.getByRole("button", { name, exact: true }).count()) > 0) throw new Error(`${title} still offers "${name}"`);
+            }
+            await reach(page, server.url, shellWords.server, serverWords.title);
+            await main.getByText(serverWords.storage, { exact: true }).waitFor();
+            await main.getByText(serverWords.used, { exact: true }).waitFor({ timeout: 25000 });
+            const said = await main.innerText();
+            for (const hidden of [data, serverWords.resources, serverWords.memory, serverWords.dataDir]) if (said.includes(hidden)) throw new Error(`the page still says "${hidden}"`);
+            report.exercised(`with everything fixed, ${sections.length} sections said who set it and offered no change, and the server's page showed what fotela keeps and nothing of the computer`);
             page.expectClean(designed);
           } finally {
             await server.stop();
