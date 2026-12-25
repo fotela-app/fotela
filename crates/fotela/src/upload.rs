@@ -454,9 +454,10 @@ fn respond(failure: Failure) -> Response {
     let busy = failure.0 == StatusCode::SERVICE_UNAVAILABLE;
     let mut response = failure.into_response();
     if busy {
-        response
-            .headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
+        // Unless the failure has said it: look only takes longer.
+        (response.headers_mut())
+            .entry(header::RETRY_AFTER)
+            .or_insert(HeaderValue::from_static("30"));
     }
     response
 }
@@ -1725,6 +1726,15 @@ mod tests {
         assert_eq!(reply.status(), 200);
         assert_eq!(reply.header("upload-limit").as_deref(), Some("107374182400"));
         assert_eq!(reply.header("cache-control").as_deref(), Some("no-store"));
+    }
+
+    /// Look only can begin while an upload's bytes come in, and the desk's own answer refuses it then.
+    #[test]
+    fn an_upload_refused_as_look_only_begins_is_told_the_same_time_as_any_other_change() {
+        let refused = respond(Error::LookOnly.into());
+        let again = Failure::from(Error::LookOnly).into_response();
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(refused.headers()[header::RETRY_AFTER], again.headers()[header::RETRY_AFTER]);
     }
 
     #[test]
