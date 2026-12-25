@@ -171,7 +171,8 @@ views say `outside: true` and not which id. The id is only in `accounts.json`, a
 
 ## Not done, not verified
 
-- No real OpenID Connect service was tried, only stand-ins made for the tests, and no phone.
+- One real service was tried (RS256, 3072 bits, `client_id` left out), with requests and not in a browser. In a
+  browser only stand-ins made for the tests were tried, and no phone.
 - Tried in Chrome alone, over https on two registrable names. Safari and Firefox were not tried. The one
   thing asked of a browser that others have been stricter about is a `SameSite=None` cookie on a form sent
   from another site.
