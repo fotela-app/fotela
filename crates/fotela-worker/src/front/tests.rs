@@ -209,6 +209,8 @@ fn ten_photos_are_not_kept_waiting_by_thousands() {
                                 break;
                             }
                         }
+                        // The turn ran out between two jobs.
+                        Some((FromWorker::Error { code: Code::Busy, .. }, _)) => break,
                         other => panic!("{other:?}"),
                     }
                 }
