@@ -51,6 +51,7 @@ struct Line {
 enum Ask {
     State,
     FirstLink,
+    Reload,
 }
 
 /// What a question is answered with, under the question's name.
@@ -59,6 +60,13 @@ enum Ask {
 enum Answer {
     State(State),
     FirstLink(FirstLink),
+    Reload(InForce),
+}
+
+/// What `[operator]` sets that is read again without a restart, as it is in force now.
+#[derive(Clone, Copy, Serialize)]
+struct InForce {
+    look_only: bool,
 }
 
 /// The link with which the first administrator sets their first password.
@@ -78,6 +86,8 @@ struct State {
     version: &'static str,
     uptime_seconds: u64,
     health: Health,
+    #[serde(flatten)]
+    in_force: InForce,
     /// What an administrator cannot change, by the names of `[fixed]`.
     fixed: Vec<&'static str>,
     /// The originals in the data directory, those in the trash too; an external library's are not.
@@ -144,6 +154,8 @@ enum Refused {
     InUse,
     /// No first link: there is no administrator to make it for.
     NoAccount,
+    /// `[operator]` cannot be read again, or is gone; the server goes on as it was.
+    BadConfig,
     /// The server could not find it out; its log says why.
     Failed,
 }
@@ -256,6 +268,35 @@ async fn answer(app: &Arc<App>, line: &[u8]) -> Result<Answer, Refused> {
     match ask {
         Ask::State => state(app).await.map(Answer::State),
         Ask::FirstLink => first_link(app).await.map(Answer::FirstLink),
+        Ask::Reload => reload(app).await.map(Answer::Reload),
+    }
+}
+
+/// Read `[operator]` again. The switch is thrown on the writer thread: once this has answered that the
+/// server is look only, nothing asked for before is still to be recorded.
+async fn reload(app: &Arc<App>) -> Result<InForce, Refused> {
+    let writer = app.writer.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        writer.run(|inst| {
+            // Whatever is wrong with the file is no reason to stop the writer.
+            Ok(inst.operator_settings().ok().flatten().map(|now| {
+                let was = inst.look_only().is_on();
+                inst.set_look_only(now.look_only);
+                (was, now.look_only)
+            }))
+        })
+    });
+    match read.await {
+        Ok(Ok(Some((was, look_only)))) => {
+            match (was, look_only) {
+                (false, true) => eprintln!("operator: the server is look only now"),
+                (true, false) => eprintln!("operator: the server is no longer look only"),
+                _ => {}
+            }
+            Ok(InForce { look_only })
+        }
+        Ok(Ok(None)) => Err(Refused::BadConfig),
+        _ => Err(Refused::Failed),
     }
 }
 
@@ -280,6 +321,9 @@ async fn state(app: &Arc<App>) -> Result<State, Refused> {
         health: match app.writer.stopped() {
             true => Health::CannotRecord,
             false => Health::Ok,
+        },
+        in_force: InForce {
+            look_only: app.look_only.is_on(),
         },
         fixed: app.fixed.names(),
         photo_bytes: originals_bytes(app, &libraries),

@@ -109,6 +109,8 @@ pub struct WorkerSettings {
 pub struct OperatorSettings {
     /// Where `serve` makes its socket.
     pub socket: PathBuf,
+    /// Nothing in a library can be changed, only looked at and downloaded.
+    pub look_only: bool,
 }
 
 /// A setting whoever runs the server can fix: an administrator then cannot
@@ -337,7 +339,7 @@ fn operator_of(table: &toml::Table) -> Result<Option<OperatorSettings>> {
         return Err(damaged("[operator] is for Linux and macOS only"));
     }
     let operator = value.as_table().ok_or_else(|| damaged("[operator] is not a table"))?;
-    if let Some(key) = operator.keys().find(|key| *key != "socket") {
+    if let Some(key) = operator.keys().find(|key| !["socket", "look_only"].contains(&key.as_str())) {
         return Err(damaged(format!("[operator] has {key:?}, which this version does not know")));
     }
     let socket = match operator.get("socket") {
@@ -348,7 +350,12 @@ fn operator_of(table: &toml::Table) -> Result<Option<OperatorSettings>> {
     if !socket.is_absolute() || socket.file_name().is_none() {
         return Err(damaged("[operator] socket is not the absolute path of a file"));
     }
-    Ok(Some(OperatorSettings { socket }))
+    let look_only = match operator.get("look_only") {
+        None => false,
+        Some(toml::Value::Boolean(on)) => *on,
+        Some(_) => return Err(damaged("[operator] look_only is not true or false")),
+    };
+    Ok(Some(OperatorSettings { socket, look_only }))
 }
 
 /// What `table` fixes: its `[fixed]` table, and with `[operator]` also where `serve` listens. That is
@@ -821,8 +828,16 @@ mod tests {
         assert_eq!(read(DEFAULT_CONFIG).unwrap(), None);
         assert_eq!(read("[serve\n").unwrap(), None, "a flag of `serve` is the way past it");
         let good = "[operator]\nsocket = \"/run/fotela/operator.sock\"\n";
-        let socket = "/run/fotela/operator.sock".into();
-        assert_eq!(read(good).unwrap(), Some(OperatorSettings { socket }));
+        let socket = PathBuf::from("/run/fotela/operator.sock");
+        let found = |look_only| {
+            Some(OperatorSettings {
+                socket: socket.clone(),
+                look_only,
+            })
+        };
+        assert_eq!(read(good).unwrap(), found(false));
+        assert_eq!(read(&format!("{good}look_only = false\n")).unwrap(), found(false));
+        assert_eq!(read(&format!("{good}look_only = true\n")).unwrap(), found(true));
         for (text, said) in [
             ("operator = 1\n".to_owned(), "[operator] is not a table"),
             ("[operator]\n".to_owned(), "[operator] has no socket"),
@@ -832,6 +847,7 @@ mod tests {
                 "[operator]\nsocket = \"/\"\n".to_owned(),
                 "is not the absolute path of a file",
             ),
+            (format!("{good}look_only = \"yes\"\n"), "look_only is not true or false"),
             (
                 format!("{good}lookonly = true\n"),
                 "has \"lookonly\", which this version does not know",

@@ -618,6 +618,29 @@ fn an_external_librarys_lost_file_is_not_looked_for_and_its_folder_stays_as_it_i
 }
 
 #[test]
+fn nothing_is_put_back_once_look_only_began_after_the_look() {
+    let Some(w) = World::new(false) else { return };
+    w.push();
+    fs::remove_file(w.original(0)).unwrap();
+    fs::remove_file(w.sidecar(1)).unwrap();
+    let (look, before) = (w.look(false), w.truth());
+    let (target, writer) = (w.target(), Writer::start(w.open()));
+    let throw = |on| {
+        writer.run(move |inst| {
+            inst.set_look_only(on);
+            Ok(())
+        })
+    };
+    throw(true).unwrap();
+    let ended = look.put_back(&target, &writer, &|_, _| {}, &AtomicBool::new(false));
+    assert!(matches!(ended, Err(Error::LookOnly)), "{ended:?}");
+    assert_eq!(w.truth(), before);
+    throw(false).unwrap();
+    writer.shutdown();
+    assert_eq!(w.put_back(w.look(false)).done, 2);
+}
+
+#[test]
 fn a_backup_folder_that_is_gone_ends_the_putting_back_and_not_the_writer() {
     let Some(w) = World::new(false) else { return };
     w.push();

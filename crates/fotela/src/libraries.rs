@@ -143,6 +143,7 @@ pub(crate) async fn create(
     match made {
         Ok(Ok(Ok(doc))) => (StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], Json(doc)).into_response(),
         Ok(Ok(Err(Error::Rejected(message)))) => bad_request(message),
+        Ok(Ok(Err(e @ Error::LookOnly))) => Failure::from(e).into_response(),
         Ok(Ok(Err(e))) => {
             eprintln!("error: {e}");
             Failure(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().into()).into_response()
@@ -253,14 +254,20 @@ async fn steps(writer: &Writer, ticket: &Ticket, slug: String, options: ScanOpti
         }
         let w = writer.clone();
         let (back, more) = off(move || {
-            w.run(move |inst| {
-                let more = run.step(inst)?;
-                Ok((run, more))
+            w.run(move |inst| match run.step(inst) {
+                // The run comes back, to be ended.
+                Err(Error::LookOnly) => Ok((run, None)),
+                more => Ok((run, Some(more?))),
             })
         })
         .await?
         .map_err(said)?;
         run = back;
+        let Some(more) = more else {
+            let w = writer.clone();
+            off(move || w.run(move |inst| run.finish(inst))).await?.map_err(said)?;
+            return Err(Error::LookOnly.to_string());
+        };
         let (done, total) = run.progress();
         ticket.progress(done, total);
         if !more {

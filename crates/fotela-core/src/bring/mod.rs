@@ -179,7 +179,7 @@ fn progress(step: Step, done: usize, total: usize) -> Progress {
 
 fn setup(inst: &Instance, slug: &str, apply: bool) -> Result<Setup> {
     if apply {
-        inst.writable()?;
+        inst.changeable()?;
     }
     let lib = inst.library(slug)?;
     if lib.external_root.is_some() {

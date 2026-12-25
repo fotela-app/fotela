@@ -39,8 +39,9 @@ in use.
 | `fotela listen set --port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]`, `fotela listen show` | Saves where `serve` listens from its next start, in the `[serve]` table of `config.toml`, refused as `serve` would refuse it; `show` says what is saved, or the default, and the URL that reaches it from this computer (§28.9). The page changes it too, while `serve` runs |
 | `fotela operator state` | Asks the running server for its version, its health, the room photos and backups take, the last good backup and the last failure, on the socket `[operator]` in `config.toml` names; it tells nothing of what is in a library ([the operator channel](../architecture/operator-channel.md)). Linux and macOS |
 | `fotela operator first-link` | Has the running server make the link with which the first administrator sets their password: once, for 24 hours, and only while its one account has never had one. A new link replaces the one before |
+| `fotela operator reload` | Has the running server read `[operator]` in `config.toml` again: with `look_only = true` nothing in a library can be added, changed or deleted, and everything can be looked at and downloaded, until it is `false` and read again |
 | `fotela debug dump` | Prints the canonical dump of the database (§8.2) |
-| `fotela debug routes` | Prints every route of `serve`, what it needs (§27.3), and the setting that can close it ([fixed settings](../architecture/fixed-settings.md)) |
+| `fotela debug routes` | Prints every route of `serve`, what it needs (§27.3), the setting that can close it ([fixed settings](../architecture/fixed-settings.md)), and whether it goes on while the server is [look only](../architecture/operator-channel.md) |
 | `fotela debug op --library <slug> <op> <args-json> [--op-id …]` | Submits one operation to the journal, with actor `user:local`, for development and tests. People change things through the page and `POST /api/v1/libraries/<slug>/ops` (§22), and through the commands above |
 
 The data directory is given with `--data <dir>` or the environment variable `FOTELA_DATA`.

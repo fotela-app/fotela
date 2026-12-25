@@ -305,6 +305,10 @@ In a container, give the service that folder with `tmpfs: ["/run/fotela:uid=1000
 `f exec fotela-one fotela operator state --json`. It names no photo, person or library
 ([what it answers](../architecture/operator-channel.md)).
 
+The same table can stop every change while the photos can still be looked at and downloaded, for example
+before you move a household to another server. Add `look_only = true` to it and run
+`f exec fotela-one fotela operator reload`; `look_only = false` and another `reload` end it.
+
 With the socket there you need not choose their administrator's password either. Make the account with
 `--no-password`, start their fotela, and send them the link this prints, with the server's address before
 it and the login name of the account:

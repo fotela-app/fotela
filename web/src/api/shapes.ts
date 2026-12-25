@@ -90,7 +90,7 @@ export function mismatch(shape: Shape, value: unknown, at = ""): string | null {
 export const account = object({ account_id: str, login: str, name: str, role: str });
 export type Account = Infer<typeof account>;
 
-export const session = object({ setup: bool, no_login: bool, "account?": account });
+export const session = object({ setup: bool, no_login: bool, "look_only?": bool, "account?": account });
 export type Session = Infer<typeof session>;
 
 export const library = object({

@@ -12,6 +12,7 @@ import { maintenance as maintenanceWords } from "../../src/i18n/en/maintenance.t
 import { moving as movingWords } from "../../src/i18n/en/moving.ts";
 import { server as serverWords } from "../../src/i18n/en/server.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
+import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
 import { watched as watchedWords } from "../../src/i18n/en/watched.ts";
 import type { RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
@@ -21,6 +22,7 @@ import {
   byDesign,
   type Client,
   type Ctx,
+  fotela,
   freshData,
   logIn,
   pageOf,
@@ -258,6 +260,46 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             for (const hidden of [data, serverWords.resources, serverWords.memory, serverWords.dataDir]) if (said.includes(hidden)) throw new Error(`the page still says "${hidden}"`);
             report.exercised(`with everything fixed, ${sections.length} sections said who set it and offered no change, and the server's page showed what fotela keeps and nothing of the computer`);
             page.expectClean(designed);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "While whoever runs the server has it look only, a photo opens, a change says why not, and it goes on afterwards",
+        async () => {
+          if (process.platform === "win32") return report.note("NOT TESTED: the operator's socket is for Linux and macOS");
+          const data = freshData(ctx);
+          const configure = (lookOnly: boolean) =>
+            writeFileSync(join(data, "config.toml"), `[operator]\nsocket = ${JSON.stringify(join(ctx.dir, "look.sock"))}\nlook_only = ${lookOnly}\n`);
+          configure(true);
+          const server = await serve(ctx, data);
+          try {
+            // The account is made while changes are taken, and then nothing is.
+            configure(false);
+            fotela(ctx, data, ["operator", "reload"]);
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            configure(true);
+            fotela(ctx, data, ["operator", "reload"]);
+            const page = await pageOf(browser, server.url, "look only");
+            await withSessionOf(page, server.url, anna);
+            await page.goto(`${server.url}/`);
+            await page.getByText(shellWords.lookOnly, { exact: true }).waitFor();
+            // One click selects it.
+            await page.locator("[data-asset]").first().dblclick();
+            const favourite = page.getByRole("button", { name: viewerWords.favouriteOn, exact: true });
+            await favourite.click();
+            await page.getByText(/nothing can be changed for now/).waitFor();
+            configure(false);
+            fotela(ctx, data, ["operator", "reload"]);
+            await favourite.click();
+            await page.getByRole("button", { name: viewerWords.favouriteOff, exact: true }).waitFor();
+            await quiet(page);
+            await page.goto(`${server.url}/`);
+            await page.locator("[data-asset]").first().waitFor();
+            await quiet(page);
+            if ((await page.getByText(shellWords.lookOnly, { exact: true }).count()) > 0) throw new Error("the page still says that nothing can be changed");
+            page.expectClean([...designed, { path: /\/ops$/, status: 503 }]);
           } finally {
             await server.stop();
           }

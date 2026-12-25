@@ -191,6 +191,8 @@ pub struct Route {
     pub body: Body,
     /// The setting it changes that whoever runs the server can fix; it is then refused to everybody.
     pub fixed_by: Option<fotela_core::Fixable>,
+    /// It goes on while the server is look only. A `GET` does without this; anything else is refused.
+    pub goes_on: bool,
 }
 
 /// What a request carries besides a cookie.

@@ -277,7 +277,7 @@ impl Instance {
         name: String,
         members: Vec<AccountId>,
     ) -> Result<std::result::Result<(AccountsDoc, GroupId), ShareRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.accounts()?;
         if check_name(&name).is_err() {
             return Ok(Err(ShareRefusal::BadName));
@@ -309,7 +309,7 @@ impl Instance {
         name: Option<String>,
         members: Option<Vec<AccountId>>,
     ) -> Result<std::result::Result<AccountsDoc, ShareRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.accounts()?;
         if !doc.groups.iter().any(|g| &g.group_id == id) {
             return Ok(Err(ShareRefusal::NoSuchGroup));
@@ -340,7 +340,7 @@ impl Instance {
 
     /// Take a group out of the document, with its grants. Refused: NoSuchGroup.
     pub fn group_remove(&self, id: &GroupId) -> Result<std::result::Result<AccountsDoc, ShareRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.accounts()?;
         let Some(at) = doc.groups.iter().position(|g| &g.group_id == id) else {
             return Ok(Err(ShareRefusal::NoSuchGroup));
@@ -367,7 +367,7 @@ impl Instance {
         grantee: Grantee,
         level: Option<Level>,
     ) -> Result<std::result::Result<AccountsDoc, ShareRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.accounts()?;
         let now = self.env.clock.now();
         let Some(library) = self.library_by_slug(slug) else {
@@ -416,7 +416,7 @@ impl Instance {
     /// still grants it, the library is marked left. Refused, writing nothing: NoSuchLibrary,
     /// NoSuchAccount, OwnerCannotLeave, NotShared.
     pub fn library_leave(&self, slug: &str, account: &AccountId) -> Result<std::result::Result<AccountsDoc, ShareRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.accounts()?;
         let Some(library) = self.library_by_slug(slug) else {
             return Ok(Err(ShareRefusal::NoSuchLibrary(slug.to_owned())));

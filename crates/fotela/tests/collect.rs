@@ -83,7 +83,7 @@ fn percent(name: &str) -> String {
     out
 }
 
-fn photo(label: &str) -> Vec<u8> {
+pub(crate) fn photo(label: &str) -> Vec<u8> {
     let spec = JpegSpec {
         date_time_original: Some("2022:05:06 07:08:09"),
         payload: label.as_bytes(),
@@ -110,7 +110,7 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 
 /// One request on its own connection, as the page sends a change (its own Origin, the
 /// `X-Fotela-Request` header), with the interim `104` answers skipped.
-fn raw(server: &Server, method: &str, path: &str, extra: &[(&str, &str)], body: &[u8]) -> Reply {
+pub(crate) fn raw(server: &Server, method: &str, path: &str, extra: &[(&str, &str)], body: &[u8]) -> Reply {
     let mut text = format!(
         "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nOrigin: http://{}\r\nX-Fotela-Request: 1\r\n",
         server.addr, server.addr

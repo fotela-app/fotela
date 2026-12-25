@@ -222,7 +222,7 @@ impl Instance {
     /// Import a file, or every file below a directory, into a library.
     /// Running the same import again changes nothing.
     pub fn import(&self, slug: &str, source: &Path) -> Result<ImportReport> {
-        self.writable()?;
+        self.changeable()?;
         let lib = self.library(slug)?.clone();
         if !self.blobs().capabilities(&lib.library_id).writable {
             return Err(Error::Rejected(format!(
@@ -285,7 +285,7 @@ impl Instance {
 
     /// The library with this id, unless nothing can be imported into it.
     fn library_to_import_into(&self, lib: &LibraryId) -> Result<LibraryDoc> {
-        self.writable()?;
+        self.changeable()?;
         let lib = self
             .libraries()
             .iter()
