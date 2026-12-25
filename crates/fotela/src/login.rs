@@ -19,7 +19,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use fotela_core::accounts::{self, AccountChange, NewAccount, PasswordCost, Refusal, check_login, check_name, check_password};
 use fotela_core::{Error, Tuning};
-use fotela_protocol::accounts::PASSWORD_UNSET;
+use fotela_protocol::accounts::Proof;
 use fotela_protocol::{Account, AccountId, Role};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -147,6 +147,7 @@ pub(crate) fn refusal(r: &Refusal) -> Failure {
         | Refusal::BadPassword
         | Refusal::NoSuchLibrary(_)
         | Refusal::BadDeviceName
+        | Refusal::BadOutsideId
         | Refusal::BadNewOwner => StatusCode::BAD_REQUEST,
         Refusal::NoSuchAccount | Refusal::NoSuchDevice => StatusCode::NOT_FOUND,
         Refusal::LoginTaken
@@ -155,6 +156,8 @@ pub(crate) fn refusal(r: &Refusal) -> Failure {
         | Refusal::AccountsExist
         | Refusal::TooManyDevices
         | Refusal::Removed
+        | Refusal::Outside
+        | Refusal::OutsideIdTaken
         | Refusal::RemoveSelf
         | Refusal::NeedsNewOwner(_) => StatusCode::CONFLICT,
         Refusal::NotVerified => StatusCode::UNAUTHORIZED,
@@ -163,6 +166,7 @@ pub(crate) fn refusal(r: &Refusal) -> Failure {
     let code = match r {
         Refusal::TooManyDevices => Some(code::TOO_MANY_DEVICES),
         Refusal::LoginTaken => Some(code::LOGIN_TAKEN),
+        Refusal::Outside => Some(code::OUTSIDE_ACCOUNT),
         // The same answer as a wrong password (`wrong_login`), on purpose.
         Refusal::NotVerified => Some(code::WRONG_LOGIN),
         _ => None,
@@ -272,7 +276,11 @@ pub(crate) async fn attempt(
                 doc.accounts.iter().find(|a| a.login.to_ascii_lowercase() == lower)
             }
         };
-        let set = account.map(|a| a.password.as_str()).filter(|phc| *phc != PASSWORD_UNSET);
+        let set = account.and_then(|a| match a.proof() {
+            Proof::Password(phc) => Some(phc),
+            // Nobody has a password to it: the same work as for a login nobody has.
+            Proof::Unset | Proof::Outside(_) | Proof::Nothing => None,
+        });
         let right = accounts::verify_password(&password, set.unwrap_or(&shared.login.dummy)) && set.is_some();
         let found = account.filter(|a| right && accounts::usable(a, crate::auth::now())).cloned();
         if found.is_none() {
@@ -394,7 +402,8 @@ pub(crate) async fn log_in(
             // after: end it too.
             let doc = app.auth.accounts();
             let current = doc.accounts.iter().find(|a| a.account_id == account.account_id);
-            if !current.is_some_and(|a| accounts::usable(a, crate::auth::now()) && a.password == account.password) {
+            let same = |a: &Account| accounts::proof_key(a) == accounts::proof_key(&account);
+            if !current.is_some_and(|a| accounts::usable(a, crate::auth::now()) && same(a)) {
                 app.auth.sessions().end(&token);
                 return wrong_login();
             }
@@ -515,6 +524,10 @@ pub(crate) async fn change_password(
     let Identity::Account(account) = identity else {
         return bad_request("log in to change a password".into());
     };
+    // Before the current password is looked at: there is none it could be, from a browser or a phone.
+    if account.is_outside() {
+        return refusal(&Refusal::Outside).into_response();
+    }
     let id = account.account_id.clone();
     // The device the request came with, when it came with a device token of this account.
     let device = match app.auth.carried(&headers) {

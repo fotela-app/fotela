@@ -489,13 +489,28 @@ enum AccountCommand {
         /// with the link of `fotela operator first-link`.
         #[arg(long, requires = "admin")]
         no_password: bool,
+        /// Make the account without a password, tied to this id at the sign-in service of `[sign_in]`
+        /// in config.toml: the service signs the person in.
+        #[arg(long, value_name = "ID", conflicts_with = "no_password", allow_hyphen_values = true)]
+        outside_id: Option<String>,
     },
     /// Set the password of an account, read from the first line of standard input;
     /// how an administrator who forgot theirs gets back in. Only while no server runs.
-    /// The account's devices are signed out.
+    /// The account's devices are signed out, and an account tied to an id at a sign-in
+    /// service is untied from it.
     Password {
         /// The account's login name.
         login: String,
+    },
+    /// Tie an account to an id at the sign-in service of `[sign_in]` in config.toml, which signs the
+    /// person in from then on. Only while no server runs. The account's password is gone, and its
+    /// devices are signed out; `fotela account password` unties it.
+    Tie {
+        /// The account's login name.
+        login: String,
+        /// The id by which the service names the person (`sub`): 1 to 255 visible ASCII characters.
+        #[arg(allow_hyphen_values = true)]
+        id: String,
     },
     /// List the accounts
     List,
@@ -963,25 +978,35 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 name,
                 admin,
                 no_password,
+                outside_id,
             } => {
                 let login = fotela_core::accounts::check_login(&login).map_err(|r| Failure::Usage(r.to_string()))?;
                 let name = name.unwrap_or_else(|| login.clone());
                 fotela_core::accounts::check_name(&name).map_err(|r| Failure::Usage(r.to_string()))?;
-                let password = if no_password { None } else { Some(read_password()?) };
+                if let Some(id) = &outside_id {
+                    fotela_core::accounts::check_outside_id(id).map_err(|r| Failure::Usage(r.to_string()))?;
+                }
+                let role = if admin {
+                    fotela_protocol::Role::Administrator
+                } else {
+                    fotela_protocol::Role::Member
+                };
+                let password = if no_password || outside_id.is_some() {
+                    None
+                } else {
+                    Some(read_password()?)
+                };
                 let inst = Instance::open(&data()?, env()?)?;
                 note_recovery(&inst);
-                let created = match password {
-                    None => inst.account_without_password(login, name)?,
-                    Some(password) => {
+                let created = match (password, &outside_id) {
+                    (None, Some(id)) => inst.account_outside(login, name, role, id)?,
+                    (None, None) => inst.account_without_password(login, name)?,
+                    (Some(password), _) => {
                         let cost = fotela_core::accounts::PasswordCost::from(inst.tuning());
                         inst.account_create(fotela_core::accounts::NewAccount {
                             login,
                             name,
-                            role: if admin {
-                                fotela_protocol::Role::Administrator
-                            } else {
-                                fotela_protocol::Role::Member
-                            },
+                            role,
                             password_hash: fotela_core::accounts::hash_password(&password, cost)?,
                         })?
                     }
@@ -1004,6 +1029,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     println!("created {role} {}", view.login);
                     if view.no_password {
                         println!("nobody can log in until a password is set");
+                    }
+                    if view.outside {
+                        println!("tied to an id at the sign-in service of [sign_in] in config.toml; it has no password");
                     }
                     if view.role == fotela_protocol::Role::Member {
                         println!(
@@ -1032,17 +1060,45 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                         "{login} cannot log in (removed, turned off or ended): an administrator turns it on again on the page first"
                     )));
                 }
-                let id = account.account_id.clone();
+                let (id, was_outside) = (account.account_id.clone(), account.is_outside());
                 let cost = fotela_core::accounts::PasswordCost::from(inst.tuning());
                 let change = fotela_core::accounts::AccountChange {
                     password_hash: Some(fotela_core::accounts::hash_password(&password, cost)?),
+                    untie: true,
                     ..Default::default()
                 };
                 if let Err(refusal) = inst.account_change(&id, change)? {
                     return Err(Failure::Usage(refusal.to_string()));
                 }
-                print(json, &serde_json::json!({ "login": login }), || {
+                print(json, &serde_json::json!({ "login": login, "untied": was_outside }), || {
                     println!("new password set for {login}; its devices are signed out");
+                    if was_outside {
+                        println!(
+                            "{login} was tied to an id at a sign-in service and no longer is: it logs in with its login name and this password"
+                        );
+                    }
+                });
+            }
+            AccountCommand::Tie { login, id } => {
+                let login = fotela_core::accounts::check_login(&login).map_err(|r| Failure::Usage(r.to_string()))?;
+                let inst = Instance::open(&data()?, env()?)?;
+                note_recovery(&inst);
+                let doc = inst.accounts()?;
+                let Some(account) = doc.accounts.iter().find(|a| a.login.to_ascii_lowercase() == login) else {
+                    return Err(Failure::Usage(format!("no account has the login {login}")));
+                };
+                let already = account.proof() == fotela_protocol::accounts::Proof::Outside(&id);
+                if let Err(refusal) = inst.account_tie(&account.account_id, &id)? {
+                    return Err(Failure::Usage(refusal.to_string()));
+                }
+                print(json, &serde_json::json!({ "login": login, "outside": true }), || {
+                    if already {
+                        println!("{login} is tied to that id already; nothing was changed");
+                    } else {
+                        println!(
+                            "{login} is tied to that id: it signs in with the sign-in service of [sign_in] in config.toml, has no password any more, and its devices are signed out"
+                        );
+                    }
                 });
             }
             AccountCommand::List => {
@@ -1066,6 +1122,8 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                             "\tdisabled"
                         } else if view.no_password {
                             "\tno password yet"
+                        } else if view.outside {
+                            "\toutside sign-in"
                         } else {
                             ""
                         };

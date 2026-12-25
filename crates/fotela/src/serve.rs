@@ -379,6 +379,9 @@ pub(crate) mod code {
     pub(crate) const TOO_MANY_DEVICES: &str = "too_many_devices";
     /// 409 when a login name is already an account's: the page tells it from the other 409s of joining.
     pub(crate) const LOGIN_TAKEN: &str = "login_taken";
+    /// 409 where an account would get a password, or say its own, that signs in with the sign-in
+    /// service (`[sign_in]`): it has none, and is given none while the server runs.
+    pub(crate) const OUTSIDE_ACCOUNT: &str = "outside_account";
     /// 409 when another request is receiving this upload right now.
     pub(crate) const UPLOAD_IN_USE: &str = "upload_in_use";
     /// 409 on a `PATCH` to an upload that is complete.
@@ -2408,6 +2411,7 @@ pub(crate) mod tests {
             code::REFUSED,
             code::WRONG_NUMBER,
             code::NOT_FROM_PAGE,
+            code::OUTSIDE_ACCOUNT,
             code::WRONG_HOST,
             code::NO_ACCOUNT,
             code::TOO_MANY_DEVICES,
@@ -2527,6 +2531,7 @@ pub(crate) mod tests {
             ends: None,
             invitation: None,
             left: Vec::new(),
+            outside_id: None,
             removed: false,
             seen_shared: None,
             extra: BTreeMap::new(),

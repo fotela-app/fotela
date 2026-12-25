@@ -1,6 +1,7 @@
 //! Who is logged in. Kept in `db/sessions.json` beside the index, so that a restart does not log
 //! everyone out; the file is a cache, and losing it costs a login and nothing else.
 
+use fotela_core::accounts::proof_key;
 use fotela_protocol::{Account, AccountId, AccountsDoc, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -46,7 +47,7 @@ struct Session {
     last_ms: u64,
     /// Order of the last use, so the least recently used is defined when times are equal.
     last_seq: u64,
-    /// A fingerprint of the account's password hash when the session was made.
+    /// The fingerprint of how the account proved itself when the session was made.
     password: String,
 }
 
@@ -90,10 +91,10 @@ struct FileEntry {
     password: String,
 }
 
-/// The first 16 hex characters of the BLAKE3 hash of the account's stored password hash: what a
-/// session remembers, so that a password changed anywhere ends it.
+/// The first 16 hex characters of the account's [`proof_key`]: what a session remembers, so that a
+/// password changed anywhere, or another outside id, ends it.
 fn fingerprint(account: &Account) -> String {
-    hex(&blake3::hash(account.password.as_bytes()).as_bytes()[..8])
+    hex(&proof_key(account)[..8])
 }
 
 pub struct Sessions {
@@ -418,6 +419,7 @@ mod tests {
             ends: None,
             invitation: None,
             left: Vec::new(),
+            outside_id: None,
             removed: false,
             seen_shared: None,
             extra: Default::default(),

@@ -86,6 +86,9 @@ pub struct RestoreReport {
     /// Whether the socket of whoever ran the original (the `[operator]` table)
     /// was: the copy answers on none.
     pub operator_set_aside: bool,
+    /// Whether the original's sign-in service (the `[sign_in]` table) was: an
+    /// account tied to it signs in to the copy once it has a password.
+    pub sign_in_set_aside: bool,
     /// Slugs of the external libraries whose files were restored.
     pub external: Vec<String>,
     /// Slugs of external libraries whose files are in the backup and were not asked for.
@@ -366,6 +369,7 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
     let config_doc = restoring.join(CONFIG);
     let (mut listening_set_aside, mut search_helper_set_aside) = (false, false);
     let (mut workers_set_aside, mut fixed_set_aside, mut operator_set_aside) = (false, false, false);
+    let mut sign_in_set_aside = false;
     if config_doc.is_file() {
         let bytes = fs::read(&config_doc).map_err(io_err(&config_doc))?;
         if let Some(set) = crate::config::set_aside(&bytes) {
@@ -375,6 +379,7 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
             fs::write(&config_doc, set.kept).map_err(io_err(&config_doc))?;
             (listening_set_aside, search_helper_set_aside) = (set.serve, set.search_helper);
             (workers_set_aside, fixed_set_aside, operator_set_aside) = (set.workers, set.fixed, set.operator);
+            sign_in_set_aside = set.sign_in;
         }
     }
     failpoint::hit("backup.restored_cut");
@@ -427,6 +432,7 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         workers_set_aside,
         fixed_set_aside,
         operator_set_aside,
+        sign_in_set_aside,
         external,
         external_not_restored,
         not_checked,

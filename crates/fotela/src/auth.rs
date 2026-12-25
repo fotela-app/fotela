@@ -692,6 +692,7 @@ mod tests {
             ends: None,
             invitation: None,
             left: Vec::new(),
+            outside_id: None,
             removed: false,
             seen_shared: None,
             extra: BTreeMap::new(),

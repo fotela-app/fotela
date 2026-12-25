@@ -152,6 +152,8 @@ enum Refused {
     BadRequest,
     /// No first link: an account has, or had, a password, or there is more than one account.
     InUse,
+    /// No first link: the one account signs in with the sign-in service.
+    OutsideAccount,
     /// No first link: there is no administrator to make it for.
     NoAccount,
     /// `[operator]` cannot be read again, or is gone; the server goes on as it was.
@@ -308,6 +310,7 @@ async fn first_link(app: &Arc<App>) -> Result<FirstLink, Refused> {
             Ok(FirstLink { path, ends })
         }
         Ok(Err(NoFirstLink::InUse)) => Err(Refused::InUse),
+        Ok(Err(NoFirstLink::Outside)) => Err(Refused::OutsideAccount),
         Ok(Err(NoFirstLink::NoAccount)) => Err(Refused::NoAccount),
         Err(_) => Err(Refused::Failed),
     }
