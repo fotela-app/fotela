@@ -5,6 +5,7 @@
 //! opaque [`Locator`]s and [`SidecarKey`]s and hand them back unchanged.
 
 pub mod backup;
+mod derived;
 mod external;
 mod fence;
 mod fskind;
@@ -12,11 +13,13 @@ mod fsutil;
 pub mod lock_state;
 mod plain;
 mod probe;
+mod sealed;
 pub mod search_folder;
 pub mod session_file;
 mod stores;
 mod upload;
 mod vectors;
+mod waiting;
 
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
@@ -26,6 +29,7 @@ pub use fence::{Fence, LEASE_LOST, STOPPING_TEXT};
 pub use fskind::{FsFamily, FsKind, fs_kind};
 pub use plain::{Durability, PlainStore};
 pub use probe::{FsChecks, PROBE_PREFIX, ProbeCheck, ProbeOps, RealOps, probe_dir};
+pub use sealed::{Keys, SealedStore};
 pub use search_folder::SearchFolder;
 pub use session_file::SessionsFile;
 pub use stores::Stores;
@@ -33,6 +37,7 @@ pub use upload::{GuestMark, UPLOAD_PREFIX, UploadArea, UploadEntry, UploadId, Up
 pub use vectors::{MAX_DIM, Slot, VectorSpace, VectorStore, VectorTable};
 
 use fotela_protocol::{AssetId, ContentHash, FormatError, LibraryId, LocalDateTime, Locator, SidecarKey};
+use fotela_seal::Scope;
 use std::io::{Read, Seek};
 use std::path::PathBuf;
 
@@ -73,9 +78,14 @@ pub struct Staged {
     pub(crate) path: PathBuf,
     pub(crate) hash: ContentHash,
     pub(crate) len: u64,
+    /// The key its content is sealed under, in an encrypted library.
+    pub(crate) seal: Option<Scope>,
 }
 
 impl Staged {
+    pub(crate) fn open(&self) -> Result<Box<dyn BlobRead>> {
+        waiting::open(&self.path, self.seal.as_ref())
+    }
     pub fn content_hash(&self) -> &ContentHash {
         &self.hash
     }
@@ -212,6 +222,17 @@ pub struct JournalInfo {
     pub tail_bytes: u64,
 }
 
+/// One segment of a journal, for checking the chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentText {
+    /// Its whole lines, the header's first.
+    pub text: Vec<u8>,
+    /// It ends in something that is no whole line.
+    pub torn: bool,
+    /// What the header of the next segment says of it once it is closed.
+    pub digest: ContentHash,
+}
+
 pub trait MetaStore: Send + Sync {
     // --- sidecars: the key is fixed at asset creation; writes are atomic.
     fn sidecar_key(&self, primary: &Locator, asset: &AssetId) -> SidecarKey;
@@ -235,6 +256,8 @@ pub trait MetaStore: Send + Sync {
     /// Close the current segment and start the next one, whose header records
     /// the digest of the one just closed. No-op on an empty segment.
     fn journal_seal_segment(&self, lib: &LibraryId) -> Result<()>;
+    /// The segment of this name (of [`JournalInfo::segments`]); `None` when it is gone.
+    fn journal_segment(&self, lib: &LibraryId, name: &str) -> Result<Option<SegmentText>>;
 
     // --- whole-file documents, atomic.
     fn put_doc(&self, scope: &DocScope, name: &str, bytes: &[u8]) -> Result<()>;

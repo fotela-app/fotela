@@ -8,7 +8,7 @@ pub const HEADER_LEN: usize = 64;
 const CHECK: usize = 48;
 const MAGIC: &[u8; 6] = b"FOTELA";
 
-/// What a sealed file is. 7 is kept for the vector table, whose form is not fixed.
+/// What a sealed file is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Kind {
@@ -18,6 +18,7 @@ pub enum Kind {
     Document = 4,
     Segment = 5,
     Upload = 6,
+    Vectors = 7,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,12 @@ pub(crate) struct Header {
     pub form: Form,
     pub salt: [u8; 16],
     pub prefix: [u8; 7],
+}
+
+/// Whether a file that begins with `start` is a container by its own account, and no file of
+/// records: opening it is what tells for sure.
+pub fn is_container(start: &[u8]) -> bool {
+    start.starts_with(MAGIC) && start.get(24) == Some(&(Form::Container as u8))
 }
 
 impl Header {

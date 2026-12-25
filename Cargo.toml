@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 fotela-protocol = { path = "crates/fotela-protocol" }
+fotela-seal = { path = "crates/fotela-seal" }
 fotela-store = { path = "crates/fotela-store" }
 fotela-job = { path = "crates/fotela-job" }
 fotela-media = { path = "crates/fotela-media" }
@@ -76,6 +77,16 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 # An `#[allow]` says why: `#[allow(lint, reason = "...")]`.
 allow_attributes_without_reason = "deny"
+
+# Too slow without: a passphrase takes 64 MiB and three passes, and the tests of the encrypted
+# store seal and open a great deal.
+[profile.dev.package]
+argon2.opt-level = 3
+blake2.opt-level = 3
+chacha20.opt-level = 3
+poly1305.opt-level = 3
+chacha20poly1305.opt-level = 3
+fotela-seal.opt-level = 3
 
 [profile.release]
 debug = "line-tables-only"

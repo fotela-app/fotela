@@ -9,11 +9,11 @@ mod records;
 #[cfg(test)]
 mod vectors;
 
-pub use container::{ContainerReader, ContainerWriter};
-pub use header::{HEADER_LEN, Kind};
+pub use container::{ContainerReader, ContainerWriter, plain_len};
+pub use header::{HEADER_LEN, Kind, is_container};
 pub use keyring::{Keyring, Passphrase, RecoveryCode, Typed, WeakPassphrase};
 pub use keys::{LibraryKey, MasterKey, Scope, SystemKey};
-pub use records::{Next, Records};
+pub use records::{Next, RECORD_HEAD, RECORD_OVERHEAD, Records};
 
 /// The version in every header and in the keyring. 1 is for the format that was reviewed.
 pub const VERSION: u8 = 0;

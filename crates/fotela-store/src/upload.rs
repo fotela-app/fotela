@@ -2,15 +2,17 @@
 //! folder (`u-<id>.upload` and `u-<id>.json`). State, not truth: nothing here
 //! is read by anything but the upload routes and the sweep.
 
-use crate::fsutil::{atomic_write, create_dirs, io_err, read_optional, remove_optional, sync_dir};
-use crate::plain::stage_in;
-use crate::{Result, Staged, StoreError};
+use crate::fsutil::{atomic_write, create_dirs, io_err, name_of, read_optional, remove_optional, sync_dir};
+use crate::plain::STAGING;
+use crate::sealed::{seal, unseal};
+use crate::{Result, Staged, StoreError, waiting};
 use fotela_protocol::{ContentHash, LibraryId};
+use fotela_seal::{Kind, Scope};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io::{Read, SeekFrom, Write};
+use std::path::PathBuf;
 
 /// Staging files of an upload start with this; import's own start with `s-`.
 pub const UPLOAD_PREFIX: &str = "u-";
@@ -204,30 +206,6 @@ pub trait UploadWrite: Write + Send {
     fn sync(&mut self) -> Result<u64>;
 }
 
-struct FileWriter {
-    file: File,
-    path: PathBuf,
-    flush: bool,
-}
-
-impl Write for FileWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.file.write(buf)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
-    }
-}
-
-impl UploadWrite for FileWriter {
-    fn sync(&mut self) -> Result<u64> {
-        if self.flush {
-            self.file.sync_all().map_err(io_err(&self.path))?;
-        }
-        Ok(self.file.metadata().map_err(io_err(&self.path))?.len())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadEntry {
     pub id: UploadId,
@@ -235,133 +213,112 @@ pub struct UploadEntry {
     pub has_state: bool,
 }
 
+/// Where one library's uploads lie.
+#[derive(Clone)]
+pub(crate) struct Area {
+    /// The folder of the library's originals.
+    pub originals: PathBuf,
+    /// The key they are sealed under, in an encrypted library.
+    pub seal: Option<Scope>,
+}
+
+impl Area {
+    pub fn staging(&self) -> PathBuf {
+        self.originals.join(STAGING)
+    }
+}
+
 /// The uploads of every internal library of one data directory. Holds paths
-/// only, so it is cheap to clone and can be used from any thread, beside the
-/// writer. Its library list is a snapshot taken when it was made: libraries
-/// are created only while no server runs.
+/// and keys only, so it is cheap to clone and can be used from any thread,
+/// beside the writer. Its library list is a snapshot taken when it was made:
+/// libraries are created only while no server runs.
 #[derive(Clone)]
 pub struct UploadArea {
-    /// The staging folder of each internal library.
-    staging: HashMap<LibraryId, PathBuf>,
+    libraries: HashMap<LibraryId, Area>,
     external: HashSet<LibraryId>,
-    /// The folder of each internal library's originals, for `free_space`.
-    originals: HashMap<LibraryId, PathBuf>,
     flush: bool,
 }
 
 impl UploadArea {
-    /// `libraries`: each library with its originals folder, `None` for an external one.
-    pub(crate) fn new(libraries: Vec<(LibraryId, Option<PathBuf>)>, staging_name: &str, flush: bool) -> Self {
-        let mut staging = HashMap::new();
-        let mut external = HashSet::new();
-        let mut originals = HashMap::new();
-        for (lib, root) in libraries {
-            match root {
-                Some(root) => {
-                    staging.insert(lib.clone(), root.join(staging_name));
-                    originals.insert(lib, root);
-                }
-                None => {
-                    external.insert(lib);
-                }
-            }
-        }
+    pub(crate) fn new(libraries: HashMap<LibraryId, Area>, external: HashSet<LibraryId>, flush: bool) -> Self {
         Self {
-            staging,
+            libraries,
             external,
-            originals,
             flush,
         }
     }
 
-    fn dir(&self, lib: &LibraryId) -> Result<&Path> {
-        if let Some(dir) = self.staging.get(lib) {
-            Ok(dir)
-        } else if self.external.contains(lib) {
-            Err(StoreError::Unsupported("writing to an external library"))
-        } else {
-            Err(StoreError::UnknownLibrary(lib.to_string()))
+    fn area(&self, lib: &LibraryId) -> Result<&Area> {
+        match self.libraries.get(lib) {
+            _ if self.external.contains(lib) => Err(StoreError::Unsupported("writing to an external library")),
+            Some(area) => Ok(area),
+            None => Err(StoreError::UnknownLibrary(lib.to_string())),
         }
     }
 
+    fn seal(&self, lib: &LibraryId) -> Result<Option<&Scope>> {
+        Ok(self.area(lib)?.seal.as_ref())
+    }
+
     fn bytes_path(&self, lib: &LibraryId, id: &UploadId) -> Result<PathBuf> {
-        Ok(self.dir(lib)?.join(format!("{UPLOAD_PREFIX}{id}{BYTES_EXT}")))
+        Ok(self.area(lib)?.staging().join(format!("{UPLOAD_PREFIX}{id}{BYTES_EXT}")))
     }
 
     fn state_path(&self, lib: &LibraryId, id: &UploadId) -> Result<PathBuf> {
-        Ok(self.dir(lib)?.join(format!("{UPLOAD_PREFIX}{id}{STATE_EXT}")))
+        Ok(self.area(lib)?.staging().join(format!("{UPLOAD_PREFIX}{id}{STATE_EXT}")))
     }
 
     /// Creates `u-<id>.upload` empty and writes the state. Creates the staging
     /// folder if it does not exist.
     pub fn create(&self, lib: &LibraryId, id: &UploadId, state: &UploadState) -> Result<()> {
-        let dir = self.dir(lib)?;
+        let dir = &self.area(lib)?.staging();
         create_dirs(dir, self.flush)?;
-        let path = self.bytes_path(lib, id)?;
-        let file = File::create_new(&path).map_err(io_err(&path))?;
+        waiting::create(&self.bytes_path(lib, id)?, self.seal(lib)?, self.flush)?;
         if self.flush {
-            file.sync_all().map_err(io_err(&path))?;
             sync_dir(dir)?;
         }
-        drop(file);
         self.put_state(lib, id, state)
     }
 
     pub fn state(&self, lib: &LibraryId, id: &UploadId) -> Result<Option<UploadState>> {
-        match read_optional(&self.state_path(lib, id)?)? {
-            Some(bytes) => UploadState::parse(&bytes).map(Some),
-            None => Ok(None),
-        }
+        let path = self.state_path(lib, id)?;
+        let Some(bytes) = read_optional(&path)? else { return Ok(None) };
+        let bytes = match self.seal(lib)? {
+            None => bytes,
+            Some(scope) => unseal(scope, Kind::Upload, name_of(&path), &bytes).map_err(io_err(&path))?,
+        };
+        UploadState::parse(&bytes).map(Some)
     }
 
     /// Replaces the state file whole.
     pub fn put_state(&self, lib: &LibraryId, id: &UploadId, state: &UploadState) -> Result<()> {
-        atomic_write(&self.state_path(lib, id)?, &state.to_bytes(), self.flush)
+        let (path, bytes) = (self.state_path(lib, id)?, state.to_bytes());
+        let bytes = match self.seal(lib)? {
+            None => bytes,
+            Some(scope) => seal(scope, Kind::Upload, name_of(&path), &bytes).map_err(io_err(&path))?,
+        };
+        atomic_write(&path, &bytes, self.flush)
     }
 
     /// Opens the bytes for writing at `offset`: anything after `offset` is cut
     /// off first. A file shorter than `offset` is an error.
     pub fn open_append(&self, lib: &LibraryId, id: &UploadId, offset: u64) -> Result<Box<dyn UploadWrite>> {
-        let path = self.bytes_path(lib, id)?;
-        let mut file = OpenOptions::new().write(true).open(&path).map_err(io_err(&path))?;
-        let len = file.metadata().map_err(io_err(&path))?.len();
-        if len < offset {
-            return Err(StoreError::Other(format!(
-                "upload {id} has {len} bytes, which is fewer than the offset {offset}"
-            )));
-        }
-        if len > offset {
-            file.set_len(offset).map_err(io_err(&path))?;
-        }
-        file.seek(SeekFrom::Start(offset)).map_err(io_err(&path))?;
-        Ok(Box::new(FileWriter {
-            file,
-            path,
-            flush: self.flush,
-        }))
+        waiting::append(&self.bytes_path(lib, id)?, self.seal(lib)?, offset, self.flush)
     }
 
     /// Cuts the bytes back to `len` (a longer file loses its tail; a shorter
     /// one is left as it is). A missing file is not an error.
     pub fn cut_back(&self, lib: &LibraryId, id: &UploadId, len: u64) -> Result<()> {
-        let path = self.bytes_path(lib, id)?;
-        let file = match OpenOptions::new().write(true).open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(io_err(&path)(e)),
-        };
-        if file.metadata().map_err(io_err(&path))?.len() > len {
-            file.set_len(len).map_err(io_err(&path))?;
-            if self.flush {
-                file.sync_all().map_err(io_err(&path))?;
-            }
+        let (path, seal) = (self.bytes_path(lib, id)?, self.seal(lib)?);
+        match waiting::cut(&path, seal, len, self.flush) {
+            Err(StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            done => done,
         }
-        Ok(())
     }
 
     /// Every upload of the library, sorted by id, with which of its two files exist.
     pub fn list(&self, lib: &LibraryId) -> Result<Vec<UploadEntry>> {
-        let dir = self.dir(lib)?;
+        let dir = &self.area(lib)?.staging();
         let entries = match fs::read_dir(dir) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -402,12 +359,14 @@ impl UploadArea {
     /// every two files, so the bytes are read only when there is something to find.
     pub fn same_bytes(&self, lib: &LibraryId, one: &UploadId, other: &UploadId) -> Result<bool> {
         let (one, other) = (self.bytes_path(lib, one)?, self.bytes_path(lib, other)?);
-        let mut a = File::open(&one).map_err(io_err(&one))?;
-        let mut b = File::open(&other).map_err(io_err(&other))?;
-        let len = a.metadata().map_err(io_err(&one))?.len();
-        if len != b.metadata().map_err(io_err(&other))?.len() {
+        let seal = self.seal(lib)?;
+        let (mut a, mut b) = (waiting::open(&one, seal)?, waiting::open(&other, seal)?);
+        let len = a.seek(SeekFrom::End(0)).map_err(io_err(&one))?;
+        if len != b.seek(SeekFrom::End(0)).map_err(io_err(&other))? {
             return Ok(false);
         }
+        a.rewind().map_err(io_err(&one))?;
+        b.rewind().map_err(io_err(&other))?;
         let (mut from_a, mut from_b) = (vec![0; 1 << 20], vec![0; 1 << 20]);
         let mut left = len;
         while left > 0 {
@@ -427,14 +386,14 @@ impl UploadArea {
         let bytes = remove_optional(&self.bytes_path(lib, id)?)?;
         let state = remove_optional(&self.state_path(lib, id)?)?;
         if self.flush && (bytes || state) {
-            sync_dir(self.dir(lib)?)?;
+            sync_dir(&self.area(lib)?.staging())?;
         }
         Ok(())
     }
 
     /// Finds the library holding this upload's state file, across all internal libraries.
     pub fn find(&self, id: &UploadId) -> Result<Option<(LibraryId, UploadState)>> {
-        let mut libs: Vec<&LibraryId> = self.staging.keys().collect();
+        let mut libs: Vec<&LibraryId> = self.libraries.keys().filter(|l| !self.external.contains(l)).collect();
         libs.sort();
         for lib in libs {
             if let Some(state) = self.state(lib, id)? {
@@ -448,7 +407,13 @@ impl UploadArea {
     /// the library: what `BlobStore::stage` does, for a thread that has no store. Dropping the
     /// answer removes the file, and the next open of the data directory removes one left behind.
     pub fn stage(&self, lib: &LibraryId, src: &mut dyn Read) -> Result<Staged> {
-        stage_in(self.dir(lib)?, src)
+        let area = self.area(lib)?;
+        waiting::stage_in(&area.staging(), area.seal.as_ref(), src)
+    }
+
+    /// A complete upload as a staged file, see `Stores::stage_upload`.
+    pub(crate) fn stage_upload(&self, lib: &LibraryId, id: &UploadId) -> Result<Staged> {
+        waiting::stage_there(self.bytes_path(lib, id)?, self.seal(lib)?)
     }
 
     /// Bytes free for an unprivileged writer on the filesystem of the library's
@@ -460,10 +425,9 @@ impl UploadArea {
     /// `(free, total)` bytes of the filesystem of the library's originals, free
     /// as for an unprivileged writer; `None` where that is not known (not Unix).
     pub fn space(&self, lib: &LibraryId) -> Result<Option<(u64, u64)>> {
-        self.dir(lib)?;
+        let root = &self.area(lib)?.originals;
         #[cfg(unix)]
         {
-            let root = &self.originals[lib];
             let st = rustix::fs::statvfs(root).map_err(|e| io_err(root)(e.into()))?;
             Ok(Some((
                 st.f_bavail.saturating_mul(st.f_frsize),
@@ -472,8 +436,7 @@ impl UploadArea {
         }
         #[cfg(not(unix))]
         {
-            // Read so that the field is used on every platform.
-            let _ = &self.originals;
+            let _ = root;
             Ok(None)
         }
     }
@@ -485,6 +448,7 @@ mod tests {
     use crate::{BlobStore, Durability, NameHint, Stores};
     use fotela_protocol::{LibraryDoc, LocalDateTime, Slug, Timestamp};
     use std::io::Read;
+    use std::path::Path;
 
     fn doc(n: u128, slug: &str, external: Option<&Path>) -> LibraryDoc {
         LibraryDoc {

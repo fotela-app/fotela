@@ -18,7 +18,7 @@ use crate::accounts::ACCOUNTS_SHOWN;
 use crate::rebuild::{self, PurgeFiles};
 use crate::{Error, Instance, Result};
 use fotela_index::{self as index, Index};
-use fotela_protocol::journal::{JOURNAL_VERSION, parse_segment_file_name};
+use fotela_protocol::journal::JOURNAL_VERSION;
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Record, SegmentHeader, SidecarFile, SidecarKey};
 use fotela_store::{BlobStore, DocScope, Durability, Stores};
 use std::collections::{HashMap, HashSet};
@@ -333,7 +333,6 @@ impl Instance {
     /// Segment chain and record numbering. Returns the last sequence number.
     fn verify_journal(&self, lib: &LibraryDoc, sink: &mut Sink) -> Result<JournalFacts> {
         let mut purged = HashSet::new();
-        let scope = DocScope::Library(lib.library_id.clone());
         let info = match self.meta().journal_info(&lib.library_id) {
             Ok(info) => info,
             Err(e) => {
@@ -342,17 +341,24 @@ impl Instance {
             }
         };
         let mut expected_seq = 1u64;
-        let mut previous: Option<(String, Vec<u8>, u64)> = None;
+        let mut previous: Option<(String, String, u64)> = None;
         let mut unknown_ops = 0u64;
         for (i, segment) in info.segments.iter().enumerate() {
             let is_last = i + 1 == info.segments.len();
-            let Some(data) = self.meta().get_doc(&scope, &format!("journal/{}", segment.name))? else {
-                sink.error("bad-journal", &segment.name, "segment disappeared while verifying");
-                continue;
+            let read = match self.meta().journal_segment(&lib.library_id, &segment.name) {
+                Ok(Some(read)) => read,
+                Ok(None) => {
+                    sink.error("bad-journal", &segment.name, "segment disappeared while verifying");
+                    continue;
+                }
+                Err(e) => {
+                    sink.error("bad-journal", &segment.name, e.to_string());
+                    continue;
+                }
             };
-            let mut lines: Vec<&[u8]> = data.split(|b| *b == b'\n').collect();
-            let unterminated = lines.pop().unwrap_or_default();
-            if !unterminated.is_empty() {
+            let mut lines: Vec<&[u8]> = read.text.split(|b| *b == b'\n').collect();
+            lines.pop();
+            if read.torn {
                 if is_last {
                     sink.warning(
                         "torn-journal-tail",
@@ -370,7 +376,7 @@ impl Instance {
                     continue;
                 }
             };
-            if Some(header.first_seq) != parse_segment_file_name(&segment.name) || header.first_seq != expected_seq {
+            if header.first_seq != segment.first_seq || header.first_seq != expected_seq {
                 sink.error(
                     "journal-gap",
                     &segment.name,
@@ -380,15 +386,14 @@ impl Instance {
             }
             match (&previous, &header.prev) {
                 (None, None) => {}
-                (Some((name, bytes, records)), Some(prev)) => {
-                    let digest = blake3::hash(bytes).to_hex().to_string();
+                (Some((name, digest, records)), Some(prev)) => {
                     if &prev.name != name || prev.records != *records || prev.last_seq + 1 != header.first_seq {
                         sink.error(
                             "journal-chain",
                             &segment.name,
                             format!("its header does not describe the segment before it ({name})"),
                         );
-                    } else if prev.blake3 != digest {
+                    } else if &prev.blake3 != digest {
                         sink.error("journal-chain", name, "a sealed segment was modified after it was sealed");
                     }
                 }
@@ -437,7 +442,7 @@ impl Instance {
                 expected_seq += 1;
                 sink.report.journal_records += 1;
             }
-            previous = Some((segment.name.clone(), data.clone(), records.len() as u64));
+            previous = Some((segment.name.clone(), read.digest.to_string(), records.len() as u64));
         }
         if unknown_ops > 0 {
             sink.warning(

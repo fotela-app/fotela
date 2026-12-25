@@ -45,6 +45,8 @@ fn stores_with_an_internal_library_pass_the_whole_conformance_suite() {
     stores.create_library(&d).unwrap();
     fotela_store::conformance::run_all(&stores, &d.library_id);
     fotela_store::conformance::derived(&stores, &d.library_id);
+    fotela_store::conformance::uploads(&stores, &d.library_id);
+    fotela_store::conformance::vectors(&stores, &d.library_id);
 }
 
 #[test]

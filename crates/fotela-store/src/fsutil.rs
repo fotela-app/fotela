@@ -1,9 +1,9 @@
 //! Small file-system helpers shared by the plaintext store.
 
-use crate::{Result, StoreError};
+use crate::{Result, StoreError, UPLOAD_PREFIX};
 use std::fs::{self, File};
-use std::io::Write;
-use std::path::Path;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const TMP_PREFIX: &str = ".tmp-";
@@ -13,6 +13,11 @@ pub(crate) fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> StoreError +
         path: path.to_owned(),
         source,
     }
+}
+
+/// The file's own name, of a file fotela named.
+pub(crate) fn name_of(path: &Path) -> &str {
+    path.file_name().and_then(|n| n.to_str()).expect("a name fotela chose")
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -142,4 +147,105 @@ pub(crate) fn safe_join(base: &Path, rel: &str) -> Result<std::path::PathBuf> {
         out.push(part);
     }
     Ok(out)
+}
+
+/// Move `from` to `to` without replacing an existing file.
+/// Returns `false` if `to` already exists.
+pub(crate) fn link_no_replace(from: &Path, to: &Path) -> Result<bool> {
+    match fs::hard_link(from, to) {
+        Ok(()) => {
+            fs::remove_file(from).map_err(io_err(from))?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+        Err(_) => {
+            // File systems without hard links (exFAT, some network
+            // shares). There is a single writer, so check-then-rename is
+            // not racing anyone.
+            if to.symlink_metadata().is_ok() {
+                return Ok(false);
+            }
+            fs::rename(from, to).map_err(io_err(to))?;
+            Ok(true)
+        }
+    }
+}
+
+/// Clears what interrupted writes left in a staging folder.
+pub(crate) fn clear_staging(dir: &Path) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_err(dir)(e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(io_err(dir))?;
+        let path = entry.path();
+        // An upload still arriving (or finished and waiting) survives a restart.
+        let is_upload = entry.file_name().to_str().is_some_and(|n| n.starts_with(UPLOAD_PREFIX))
+            && entry.file_type().map_err(io_err(&path))?.is_file();
+        if !is_upload {
+            remove_optional(&path)?;
+        }
+    }
+    Ok(())
+}
+
+/// The files directly inside `dir`, each as `<folder>/<file>`, sorted; hidden ones left out.
+pub(crate) fn list_folder(dir: &Path, folder: &str) -> Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_err(dir)(e)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_err(dir))?;
+        let file_type = entry.file_type().map_err(io_err(dir))?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with('.') || !file_type.is_file() {
+            continue;
+        }
+        names.push(format!("{folder}/{name}"));
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// The folders in `dir` that are folders themselves: a symbolic link is never followed, and
+/// anything else is left where it is. None when `dir` is not there.
+pub(crate) fn folders(dir: &Path) -> Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_err(dir)(e)),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_err(dir))?;
+        if entry.file_type().map_err(io_err(dir))?.is_dir() {
+            out.push(entry.path());
+        }
+    }
+    Ok(out)
+}
+
+/// Removes what interrupted atomic writes left, anywhere under `meta`.
+pub(crate) fn remove_unfinished(meta: &Path) -> Result<()> {
+    for entry in walkdir::WalkDir::new(meta).into_iter().filter_map(|e| e.ok()) {
+        if entry.file_type().is_file() && entry.file_name().to_str().is_some_and(|n| n.starts_with(TMP_PREFIX)) {
+            remove_optional(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `kind` may be the name of a kind of derived file.
+pub(crate) fn valid_kind(kind: &str) -> bool {
+    (1..=32).contains(&kind.len())
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }

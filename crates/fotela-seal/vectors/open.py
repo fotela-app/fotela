@@ -7,10 +7,19 @@
 
     uv run crates/fotela-seal/vectors/open.py        (or python3, with the package `cryptography`)
 
-Opens every vector in vectors.json and makes every one again. Written from
-docs/reference/encrypted-format.md alone. ChaCha20-Poly1305 and Argon2id are
-OpenSSL's; BLAKE3 (for up to 1024 bytes, all the format needs) and HChaCha20
-are here, and are checked against their authors' own vectors first.
+Opens every vector in vectors.json and makes every one again.
+
+    uv run crates/fotela-seal/vectors/open.py <data directory> [<new folder>]
+
+Opens every file of an encrypted data directory, with the passphrase or the
+recovery code as the first line of the standard input, and writes what they
+hold into the new folder, at the same paths. It only reads the data directory.
+A file that does not open is named and passed over. With --check-names it also
+compares each original with its name, about a second for a megabyte.
+
+Written from docs/reference/encrypted-format.md alone. ChaCha20-Poly1305 and
+Argon2id are OpenSSL's; BLAKE3 and HChaCha20 are here, and are checked against
+their authors' own vectors first.
 """
 
 import hashlib
@@ -28,15 +37,15 @@ CHUNK, TAG, HEADER, MAX_TEXT = 1 << 20, 16, 64, 1 << 24
 MASK = 0xFFFFFFFF
 
 
-# --- BLAKE3, of one chunk at most
+# --- BLAKE3
 
 IV = (0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
 PERMUTATION = (2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
-CHUNK_START, CHUNK_END, ROOT, KEYED_HASH, DERIVE_CONTEXT, DERIVE_MATERIAL = 1, 2, 8, 16, 32, 64
+CHUNK_START, CHUNK_END, PARENT, ROOT, KEYED_HASH, DERIVE_CONTEXT, DERIVE_MATERIAL = 1, 2, 4, 8, 16, 32, 64
 
 
-def blake3_block(chaining, words, length, flags):
-    s = [*chaining, *IV[:4], 0, 0, length, flags]
+def blake3_block(chaining, words, counter, length, flags):
+    s = [*chaining, *IV[:4], counter & MASK, counter >> 32, length, flags]
 
     def mix(a, b, c, d, x, y):
         for word, first, second in ((x, 16, 12), (y, 8, 7)):
@@ -58,14 +67,23 @@ def blake3_block(chaining, words, length, flags):
 
 
 def blake3(data, key=IV, mode=0):
-    assert len(data) <= 1024, "more than one chunk"
+    return struct.pack("<8I", *blake3_tree(data, 0, key, mode, ROOT))
+
+
+def blake3_tree(data, counter, key, mode, root):
+    if len(data) > 1024:
+        # The left half is the largest power of two of chunks that leaves something for the right.
+        left = 1024 << ((len(data) - 1) // 1024).bit_length() - 1
+        words = (*blake3_tree(data[:left], counter, key, mode, 0),
+                 *blake3_tree(data[left:], counter + left // 1024, key, mode, 0))
+        return blake3_block(key, words, 0, 64, mode | PARENT | root)
     blocks = [data[i:i + 64] for i in range(0, len(data), 64)] or [b""]
     chaining = key
     for i, block in enumerate(blocks):
-        flags = mode | (CHUNK_START if i == 0 else 0) | (CHUNK_END | ROOT if i == len(blocks) - 1 else 0)
+        flags = mode | (CHUNK_START if i == 0 else 0) | (CHUNK_END | root if i == len(blocks) - 1 else 0)
         words = struct.unpack("<16I", block.ljust(64, b"\0"))
-        chaining = blake3_block(chaining, words, len(block), flags)
-    return struct.pack("<8I", *chaining)
+        chaining = blake3_block(chaining, words, counter, len(block), flags)
+    return chaining
 
 
 def keyed_hash(key, data):
@@ -226,6 +244,12 @@ def open_master(entry, line, role):
 
 # --- The checks
 
+BLAKE3_LONG = (
+    (1025, "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444"),
+    (2048, "e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a"),
+    (31744, "62b6960e1a44bcc1eb1a611a8d6235b6b4b78f32e7abc4fb4c6cdcce94895c47"),
+)
+
 def content(length):
     return bytes((i ^ i >> 8 ^ i >> 16) & 255 for i in range(length))
 
@@ -244,8 +268,8 @@ def refused(what, call, *args):
 
 
 def check_primitives():
-    # BLAKE3's test_vectors.json, input lengths 0, 1 and 1024, input byte i = i % 251.
-    pattern = bytes(i % 251 for i in range(1024))
+    # BLAKE3's test_vectors.json, input byte i = i % 251.
+    pattern = bytes(i % 251 for i in range(31744))
     word, context = b"whats the Elvish word for friend", "BLAKE3 2019-12-27 16:29:52 test vectors context"
     for length, plain, keyed, derived in (
         (0, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
@@ -261,6 +285,8 @@ def check_primitives():
         same(blake3(pattern[:length]).hex(), plain, "BLAKE3")
         same(keyed_hash(word, pattern[:length]).hex(), keyed, "BLAKE3, keyed")
         same(derive_key(context, pattern[:length]).hex(), derived, "BLAKE3, derive_key")
+    for length, plain in BLAKE3_LONG:
+        same(blake3(pattern[:length]).hex(), plain, f"BLAKE3 of {length} bytes")
     # draft-irtf-cfrg-xchacha-03, sections 2.2.1 and A.3.1.
     same(hchacha20(bytes(range(32)), bytes.fromhex("000000090000004a0000000031415927")).hex(),
          "82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc", "HChaCha20")
@@ -270,8 +296,95 @@ def check_primitives():
     same(sealed[-TAG:].hex(), "c0875924c1c7987947deafd8780acf49", "XChaCha20-Poly1305")
 
 
+# --- A whole data directory
+
+PLAIN = {"instance.json", "config.toml"}
+KINDS = {"original": 1, "sidecar": 2, "derived": 3, "document": 4, "segment": 5, "upload": 6, "vectors": 7}
+
+
+def what_lies_at(path):
+    """The library (None for the system key), the kind and the name of the file at this path (A.1, A.7)."""
+    top, *rest = path.split("/")
+    if top == "originals" and len(rest) == 3:
+        return rest[0], "upload" if rest[1] == ".staging" else "original", rest[2]
+    if top == "meta" and rest[0] != "system":
+        library, name = path.split("/", 2)[1:]
+        if name.startswith("assets/"):
+            return library, "sidecar", rest[-1]
+        return (library, "segment", rest[-1]) if name.startswith("journal/") else (library, "document", name)
+    if top == "derived":
+        library, kind, *name = rest
+        return (library, "vectors", f"{kind}/{name[0]}") if kind.startswith("vectors-") else (library, "derived", f"{kind}/{name[-1]}")
+    return None, "document", path
+
+
+def open_library_folder(root, out, line, check):
+    ring = json.loads((root / "keys/keyring").read_text())
+    try:
+        master = open_master(ring["passphrase"], line, b"/passphrase")
+    except InvalidTag:
+        master = open_master(ring["recovery"], line, b"/recovery")
+    keys = {None: (open_entry(master, ring["system"], b"/system"), bytes(16))}
+    for entry in ring["libraries"]:
+        library = entry["library_id"]
+        keys[library] = open_entry(master, entry, b"/library/" + library.encode()), ulid_bytes(library)
+
+    counts, originals, journals, bad = {}, [], {}, []
+    for file in sorted(f for f in root.rglob("*") if f.is_file()):
+        path = file.relative_to(root).as_posix()
+        if path in PLAIN or path == "keys/keyring" or path.startswith(("db/index.db", "db/models/", ".fotela-lock/")) \
+                and path != "db/models/settings.json":
+            continue
+        data = file.read_bytes()
+        try:
+            library, kind, name = what_lies_at(path)
+            key, whose = keys[library]
+            place = key, whose, KINDS[kind], name
+            if data[24:25] == bytes([20]):
+                text = open_container(data, *place)
+            else:
+                found, end = open_records(data, *place)
+                if end != "end":
+                    print(f"{path}: it ends in a record that is {end}", file=sys.stderr)
+                joint = b"\n" if kind == "segment" else b""
+                text = b"".join(record + joint for record, _ in found)
+        except (InvalidTag, Damaged, KeyError, IndexError):
+            # What a crash or damage left. The rest is still worth having.
+            bad.append(path)
+            print(f"{path}: does not open", file=sys.stderr)
+            continue
+        counts[kind] = counts.get(kind, 0) + 1
+        if kind == "segment":
+            journals.setdefault(library, []).extend(json.loads(record) for record in text.splitlines()[1:])
+        if kind == "original" and check:
+            originals.append((library, name, blake3(text)))
+        if out:
+            to = out / path
+            to.parent.mkdir(parents=True, exist_ok=True)
+            to.write_bytes(text)
+
+    # An original's name says what it holds, and how often that was purged before.
+    for library, name, content in originals:
+        purges = [r for r in journals.get(library, []) if r.get("op") == "asset.purge" and content.hex() in json.dumps(r)]
+        naming = derive_key("fotela v1 blob name", keys[library][0])
+        if name not in (keyed_hash(naming, content + n.to_bytes(4, "big")).hex() for n in range(len(purges) + 1)):
+            bad.append(name)
+            print(f"{name}: is not the name of what it holds", file=sys.stderr)
+    print("opened: " + ", ".join(f"{n} {kind}" for kind, n in sorted(counts.items())))
+    if bad:
+        sys.exit(f"{len(bad)} files are not right")
+
+
 def main():
     check_primitives()
+    if len(sys.argv) > 1:
+        args = [a for a in sys.argv[1:] if a != "--check-names"]
+        root, *out = map(pathlib.Path, args)
+        if out:
+            out[0].mkdir()
+        open_library_folder(root, out[0] if out else None, sys.stdin.readline().rstrip("\r\n"),
+                            "--check-names" in sys.argv)
+        return
     v = json.loads(pathlib.Path(__file__).with_name("vectors.json").read_text())
     same(v["version"], 0, "the version")
     library = ulid_bytes(v["library_id"])

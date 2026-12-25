@@ -1,12 +1,14 @@
 //! Black-box tests every `BlobStore` + `MetaStore` implementation must pass
-//! (design doc §12). The plaintext store runs them in P0; the encrypted store
-//! runs the very same functions in P5.
+//! (design doc §12): the plaintext store and the encrypted one run the very
+//! same functions.
 //!
 //! Nothing here looks at paths or at the inside of a locator.
 
-use crate::{BlobStore, DerivedStore, DocScope, MetaStore, NameHint};
-use fotela_protocol::{AssetId, LibraryId, LocalDateTime};
-use std::io::Read;
+use crate::{
+    BlobStore, DerivedStore, DocScope, MetaStore, NameHint, StoreError, Stores, UploadId, UploadState, VectorSpace, VectorStore,
+};
+use fotela_protocol::{AssetId, ContentHash, LibraryId, LocalDateTime};
+use std::io::{Read, Write};
 
 pub trait Store: BlobStore + MetaStore {}
 impl<T: BlobStore + MetaStore> Store for T {}
@@ -43,6 +45,7 @@ pub fn run_all(store: &dyn Store, lib: &LibraryId) {
     staging_is_cleaned(store, lib);
     sidecars(store, lib);
     journal(store, lib);
+    journal_segments(store, lib);
     docs(store, lib);
 }
 
@@ -220,6 +223,41 @@ fn journal(store: &dyn Store, lib: &LibraryId) {
     assert_eq!(store.journal_info(lib).unwrap().last_seq, 5);
 }
 
+/// The chain a check follows: each header names the segment before it by the hash of its file.
+fn journal_segments(store: &dyn Store, lib: &LibraryId) {
+    store.journal_seal_segment(lib).unwrap();
+    store.journal_append(lib, &[b"{\"last\":1}".to_vec()]).unwrap();
+    let names: Vec<String> = store
+        .journal_info(lib)
+        .unwrap()
+        .segments
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert!(names.len() >= 3);
+    let mut previous: Option<(String, String)> = None;
+    let mut seq = 1;
+    for name in names {
+        let read = store.journal_segment(lib, &name).unwrap().unwrap();
+        assert!(!read.torn);
+        let text = String::from_utf8(read.text).unwrap();
+        let mut lines = text.strip_suffix('\n').expect("whole lines").split('\n');
+        let header = fotela_protocol::SegmentHeader::parse(lines.next().unwrap().as_bytes()).unwrap();
+        assert_eq!(header.first_seq, seq);
+        let records = lines.count() as u64;
+        seq += records;
+        assert_eq!(header.prev.map(|p| (p.name, p.blake3)), previous);
+        previous = Some((name, read.digest.to_string()));
+    }
+    assert!(store.journal_segment(lib, "../library.json").is_err());
+}
+
+/// The encrypted store's locators begin with `e:`.
+fn is_sealed(store: &dyn Store, lib: &LibraryId) -> bool {
+    let first = store.list(lib).unwrap().next().expect("a blob is there by now");
+    first.unwrap().as_str().starts_with("e:")
+}
+
 fn docs(store: &dyn Store, lib: &LibraryId) {
     let scope = DocScope::Library(lib.clone());
     assert_eq!(store.get_doc(&scope, ".importing").unwrap(), None);
@@ -244,7 +282,11 @@ fn docs(store: &dyn Store, lib: &LibraryId) {
     store.put_doc(&DocScope::System, "accounts.json", b"1").unwrap();
     store.put_doc(&DocScope::System, "accounts.json", b"2").unwrap();
     assert_eq!(store.get_doc(&DocScope::System, "accounts.json").unwrap().unwrap(), b"2");
-    assert_eq!(store.get_doc(&DocScope::Instance, "accounts.json").unwrap(), None);
+    match store.get_doc(&DocScope::Instance, "accounts.json") {
+        // The encrypted store refuses a document of the instance it does not know.
+        Err(StoreError::Unsupported(_)) if is_sealed(store, lib) => {}
+        other => assert_eq!(other.unwrap(), None),
+    }
     assert_eq!(store.get_doc(&scope, "accounts.json").unwrap(), None);
     store.delete_doc(&DocScope::System, "accounts.json").unwrap();
     store.delete_doc(&DocScope::System, "accounts.json").unwrap();
@@ -370,4 +412,144 @@ pub fn derived(store: &dyn DerivedStore, lib: &LibraryId) {
         "another hash keeps its entry"
     );
     assert_eq!(store.remove_derived(lib, &c).unwrap(), 0, "removing again removes nothing");
+}
+
+/// Uploads and staged files, in a library that can be written to.
+pub fn uploads(stores: &Stores, lib: &LibraryId) {
+    let area = stores.upload_area();
+    let id = |n: u8| UploadId::from_bytes(&[n; 16]);
+    let state = |offset: u64| UploadState {
+        owner: Some("owner".into()),
+        name: "IMG 1.HEIC".into(),
+        length: None,
+        stated_hash: None,
+        group: None,
+        parts: 1,
+        created_ms: 1,
+        updated_ms: 2,
+        offset,
+        complete: false,
+        hash: None,
+        guest: None,
+    };
+    let write = |n: u8, at: u64, bytes: &[u8]| {
+        let mut w = area.open_append(lib, &id(n), at).unwrap();
+        w.write_all(bytes).unwrap();
+        w.sync().unwrap()
+    };
+    let data: Vec<u8> = (0..900_000u32).flat_map(|i| i.to_le_bytes()).collect();
+    let content = |n: u8| {
+        let staged = stores.stage_upload(lib, &id(n)).unwrap();
+        let mut back = Vec::new();
+        stores.open_staged(&staged).unwrap().read_to_end(&mut back).unwrap();
+        assert_eq!(staged.len(), back.len() as u64);
+        assert_eq!(staged.content_hash().as_str(), blake3::hash(&back).to_hex().as_str());
+        // Dropped, it would take the upload with it.
+        std::mem::forget(staged);
+        back
+    };
+
+    area.create(lib, &id(1), &state(0)).unwrap();
+    assert!(area.create(lib, &id(1), &state(0)).is_err(), "an id is used once");
+    assert_eq!(area.state(lib, &id(1)).unwrap(), Some(state(0)));
+    assert_eq!(content(1), b"");
+    // In pieces, each going on where the one before was flushed.
+    assert_eq!(write(1, 0, &data[..10]), 10);
+    assert_eq!(write(1, 10, &data[10..2_500_000]), 2_500_000);
+    // What came after the last known offset is written over.
+    assert_eq!(write(1, 10, &data[10..1_500_000]), 1_500_000);
+    // Also from the middle of what was written in one go.
+    assert_eq!(write(1, 1_200_003, &data[1_200_003..]), data.len() as u64);
+    assert!(content(1) == data);
+    assert!(
+        area.open_append(lib, &id(1), data.len() as u64 + 1).is_err(),
+        "bytes are missing"
+    );
+
+    // Written and never flushed counts for nothing, and what was flushed stays.
+    area.open_append(lib, &id(1), data.len() as u64)
+        .unwrap()
+        .write_all(b"lost")
+        .unwrap();
+    area.cut_back(lib, &id(1), data.len() as u64).unwrap();
+    assert!(content(1) == data);
+    area.cut_back(lib, &id(1), 1_048_577).unwrap();
+    assert!(content(1) == data[..1_048_577]);
+    area.cut_back(lib, &id(1), u64::MAX).unwrap();
+    area.cut_back(lib, &id(9), 0).unwrap();
+
+    area.create(lib, &id(2), &state(0)).unwrap();
+    write(2, 0, &data[..1_048_577]);
+    assert!(area.same_bytes(lib, &id(1), &id(2)).unwrap());
+    write(2, 5, &data[..1_048_572]);
+    assert!(!area.same_bytes(lib, &id(1), &id(2)).unwrap(), "the same length, other bytes");
+    assert_eq!(area.find(&id(2)).unwrap(), Some((lib.clone(), state(0))));
+
+    // An upload survives what clears the staging folder, and becomes an original.
+    stores.clear_staging(lib).unwrap();
+    let staged = stores.stage_upload(lib, &id(1)).unwrap();
+    let hash = staged.content_hash().clone();
+    assert_eq!(stores.find_original(lib, &hash, 0, None).unwrap(), None);
+    let done = stores
+        .commit(lib, staged, &hint(Some("2024-04-04T04:04:04"), "heic"))
+        .unwrap();
+    stores.sync_dirs(lib).unwrap();
+    assert!(read_all(stores, lib, &done.locator) == data[..1_048_577]);
+    assert_eq!(stores.find_original(lib, &hash, 0, None).unwrap(), Some(done.locator));
+    let left = area.list(lib).unwrap();
+    assert_eq!(
+        left.iter().map(|e| (e.has_bytes, e.has_state)).collect::<Vec<_>>(),
+        [(false, true), (true, true)]
+    );
+    area.remove(lib, &id(1)).unwrap();
+    area.remove(lib, &id(2)).unwrap();
+    assert!(area.list(lib).unwrap().is_empty());
+
+    // Staged beside the writer, for the importer from another photo service.
+    let staged = area.stage(lib, &mut &data[..]).unwrap();
+    assert_eq!(staged.content_hash().as_str(), blake3::hash(&data).to_hex().as_str());
+    let done = stores.commit(lib, staged, &hint(None, "mov")).unwrap();
+    assert!(read_all(stores, lib, &done.locator) == data);
+}
+
+/// The search vectors. `lib` must exist, without any.
+pub fn vectors(store: &(impl VectorStore + DerivedStore), lib: &LibraryId) {
+    const DIM: usize = 300;
+    let hash = |n: u32| ContentHash::from_bytes(blake3::hash(&n.to_le_bytes()).as_bytes());
+    let unit = |n: u32| {
+        let mut v = vec![0f32; DIM];
+        v[n as usize % DIM] = 0.8;
+        v[(n as usize + 1) % DIM] = 0.6;
+        v
+    };
+    let space = VectorSpace::new("model-1", DIM as u16).unwrap();
+    let table = store.vectors(lib, &space).unwrap();
+    for n in 0..20 {
+        let slot = table.append(&hash(n), 6, 2, &unit(n)).unwrap();
+        assert_eq!((slot.index, slot.orientation, slot.pixels), (n, 6, 2));
+    }
+    // Again: the old vector is dead, the new one has a slot of its own.
+    assert_eq!(table.append(&hash(3), 1, 2, &unit(33)).unwrap().index, 20);
+    assert!(table.kill(&hash(4)).unwrap());
+    assert!(!table.kill(&hash(4)).unwrap());
+    assert_eq!(
+        store.remove_derived(lib, &hash(5)).unwrap(),
+        1,
+        "a purge takes the vector too"
+    );
+    assert_eq!(table.len(), 18);
+
+    let mut seen = Vec::new();
+    table
+        .scan(&(0..30).rev().collect::<Vec<u32>>(), |slot, v| seen.push((slot, v.to_vec())))
+        .unwrap();
+    let expected: Vec<(u32, Vec<f32>)> = (0..21u32)
+        .filter(|n| ![3, 4, 5].contains(n))
+        .map(|n| (n, unit(if n == 20 { 33 } else { n })))
+        .collect();
+    assert_eq!(seen, expected);
+    assert_eq!(store.vector_spaces(lib).unwrap(), ["model-1"]);
+    assert!(store.remove_vector_space(lib, "model-1").unwrap());
+    assert!(store.vectors(lib, &space).unwrap().is_empty());
+    assert!(store.remove_vector_space(lib, "model-1").unwrap());
 }

@@ -2,7 +2,7 @@
 
 use std::io::{self, Read};
 
-use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::aead::{Aead, AeadInOut, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305};
 use zeroize::Zeroizing;
 
@@ -10,6 +10,10 @@ use crate::header::{Form, HEADER_LEN, Header, Kind};
 use crate::keys::{Scope, Secret};
 use crate::{Dice, Result, SealError, roll, system_dice};
 
+/// A record's length and its check, which come before it.
+pub const RECORD_HEAD: usize = HEAD;
+/// How much longer a record is than its text.
+pub const RECORD_OVERHEAD: usize = HEAD + NONCE + TAG;
 const HEAD: usize = 8;
 const NONCE: usize = 24;
 const TAG: usize = 16;
@@ -124,6 +128,30 @@ impl Records {
             Err(_) if fill(file, &mut [0])? == 0 => Ok(Next::Torn),
             Err(_) => Err(SealError::Damaged.into()),
         }
+    }
+
+    /// How long the text of a record is that begins with `head`, by its own account: enough to
+    /// find the next one. `None` for a length that cannot be.
+    pub fn text_len(head: &[u8; RECORD_HEAD]) -> Option<usize> {
+        let len: [u8; 4] = head[..4].try_into().expect("4 bytes");
+        let text = (u32::from_be_bytes(len) as usize).checked_sub(TAG)?;
+        (head[4..] == check(len) && text <= MAX_TEXT).then_some(text)
+    }
+
+    /// Opens the whole record `number` where it lies, and gives its text. For records of a known
+    /// length: `None` for one that does not open, and what it held is then lost.
+    pub fn open_in_place<'a>(&self, number: u64, record: &'a mut [u8]) -> Option<&'a [u8]> {
+        let (head, body) = record.split_first_chunk_mut::<HEAD>()?;
+        let (nonce, body) = body.split_first_chunk_mut::<NONCE>()?;
+        let (text, tag) = body.split_last_chunk_mut::<TAG>()?;
+        if Self::text_len(head) != Some(text.len()) {
+            return None;
+        }
+        let (nonce, tag) = ((*nonce).into(), (*tag).into());
+        self.aead
+            .decrypt_inout_detached(&nonce, &self.aad(number), (&mut *text).into(), &tag)
+            .ok()?;
+        Some(text)
     }
 
     fn aad(&self, number: u64) -> [u8; HEADER_LEN + 8] {
@@ -250,6 +278,24 @@ mod tests {
         assert_eq!(read(&r, &moved), (vec![], None));
         let (other, _) = file();
         assert_eq!(read(&other, &sealed.concat()), (vec![], None));
+    }
+
+    #[test]
+    fn a_record_opens_where_it_lies_and_only_as_itself() {
+        let (r, sealed) = file();
+        for (n, (text, sealed)) in TEXTS.iter().zip(&sealed).enumerate() {
+            assert_eq!(sealed.len(), text.len() + RECORD_OVERHEAD);
+            assert_eq!(Records::text_len(sealed.first_chunk().unwrap()), Some(text.len()));
+            assert_eq!(r.open_in_place(n as u64, &mut sealed.clone()), Some(*text));
+            assert_eq!(r.open_in_place(n as u64 + 1, &mut sealed.clone()), None);
+            assert_eq!(r.open_in_place(n as u64, &mut sealed.clone()[1..]), None);
+            for at in 0..sealed.len() {
+                let mut changed = sealed.clone();
+                changed[at] ^= 1;
+                assert_eq!(r.open_in_place(n as u64, &mut changed), None, "byte {at}");
+            }
+        }
+        assert_eq!(r.open_in_place(0, &mut [0; RECORD_OVERHEAD]), None);
     }
 
     /// With one record in the file, not opening it would look like a torn end, and be cut off.
