@@ -1988,13 +1988,27 @@ fn route_paths(cli: &Cli, asset: &str, account_id: &str) -> Vec<(String, String,
 
 /// The body of an answer as JSON when it is, without the time a device was last used (asking
 /// with the token is what sets it) and without the operation id and sequence number of a recorded
-/// operation (each of the two requests records its own), and without the free space of the disk a
-/// folder is on, which anything running beside changes: the two ways of asking differ by those alone.
+/// operation (each of the two requests records its own), and without what anything running beside
+/// changes or is measured anew now and then (the disk's free space, the computer's load and memory,
+/// the size of the caches): the two ways of asking differ by those alone.
 fn comparable(reply: &Reply) -> Value {
     fn drop_what_changes(value: &mut Value) {
         match value {
             Value::Object(map) => {
-                for key in ["last_used", "op_id", "seq", "free"] {
+                for key in [
+                    "last_used",
+                    "op_id",
+                    "seq",
+                    "free",
+                    "disk_available",
+                    "load_average",
+                    "memory_available",
+                    "process_cpu_percent",
+                    "process_memory",
+                    "index_bytes",
+                    "thumbnails_bytes",
+                    "uptime_seconds",
+                ] {
                     map.remove(key);
                 }
                 map.values_mut().for_each(drop_what_changes);
