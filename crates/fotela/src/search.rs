@@ -3046,14 +3046,16 @@ while (my $line = <STDIN>) {
             w.speed("paused");
             let (status, body) = w.choose("b");
             assert_eq!(status, 200, "{body}");
-            let model = w.until("the switch begun", |m| m["switch"]["model"] == "b");
+            // Its photos are counted a moment after it begins.
+            let model = w.until("the switch begun", |m| {
+                m["switch"]["model"] == "b" && m["switch"]["progress"]["total"] == 2
+            });
             assert_eq!(model["model"], "b", "the chosen pack");
             assert_eq!(
                 (model["serving"].clone(), model["identity"].clone()),
                 ("eg2".into(), "eg2-1".into())
             );
             assert_eq!(model["switch"]["progress"]["done"], 0, "{model}");
-            assert_eq!(model["switch"]["progress"]["total"], 2, "{model}");
             let settings = w.settings();
             assert_eq!(settings["model"], "b");
             assert_eq!(settings["serving"], serde_json::json!({ "pack": "eg2", "identity": "eg2-1" }));

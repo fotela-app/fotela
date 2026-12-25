@@ -997,7 +997,13 @@ fn a_library_indexed_by_a_worker_equals_one_indexed_here() {
     let ours = of_photos(&cli.data());
     let names = |of: &[(String, Vec<u8>)]| of.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
     assert!(ours.len() >= 12 && shown >= ours.len(), "{shown} shown: {:?}", names(&ours));
-    until("the worker's thumbnails", || of_photos(&there).len() >= ours.len());
+    // By their names alone: a file still being written is renamed before it can be read.
+    until("the worker's thumbnails", || {
+        let mut made = list(&there.join("derived"));
+        made.retain(|f| thumbnail(f));
+        made.sort();
+        made == names(&ours)
+    });
     finished(&server);
     drop(server);
     assert!(!worker.address.is_empty());
