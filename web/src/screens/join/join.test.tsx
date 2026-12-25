@@ -195,4 +195,21 @@ describe("the reset page", () => {
     await screen.findByText("This link doesn't work");
     expect(screen.queryByLabelText("New password")).toBeNull();
   });
+
+  it("says that the account signs in elsewhere, when it was tied to the sign-in service since", async () => {
+    stub((call) => {
+      if (call.url === "/api/v1/session") return json(200, { setup: false, no_login: false, sign_in: { name: "Example sign-in" } });
+      if (call.url === "/api/reset/look") return new Response(null, { status: 204 });
+      return json(409, { error: "words of the server", code: "outside_account" });
+    });
+    open("/reset", RESET);
+    show(<Reset />);
+    await screen.findByText("A new password");
+    fill("New password", "a new password");
+    fill("New password again", "a new password");
+    fireEvent.click(screen.getByRole("button", { name: "Set the password" }));
+    await screen.findByText(/signs in with Example sign-in, and gets no password here/);
+    expect(screen.queryByLabelText("New password")).toBeNull();
+    expect(screen.getByRole("link", { name: "Go to the login page" }).getAttribute("href")).toBe("/login");
+  });
 });

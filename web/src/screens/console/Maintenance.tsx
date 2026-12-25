@@ -6,7 +6,7 @@ import { formatBytes, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { AlertIcon, Button, Dialog, Group, RefreshIcon, Row, Rows, ShieldIcon, StatusCard, Switch, type Tone, TrashIcon } from "../../ui";
-import { Busy, ConsolePage, JobEnded, JobRunning, Moment, NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
+import { Busy, ConsolePage, JobEnded, JobRunning, Moment, NeedsLogin, OwnPassword, Said, useLack, useLoginOff, wrongPassword } from "./parts";
 
 const DAY_S = 86_400;
 
@@ -109,6 +109,7 @@ function Verify({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
 
 function EmptyDialog({ plan, onClose }: { plan: TrashPlan; onClose: () => void }) {
   const empty = useEmptyTrash();
+  const lack = useLack();
   const [own, setOwn] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const ownField = useRef<HTMLInputElement>(null);
@@ -116,7 +117,7 @@ function EmptyDialog({ plan, onClose }: { plan: TrashPlan; onClose: () => void }
   const leftovers = plan.libraries.reduce((sum, one) => sum + one.leftovers, 0);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const found = own === "" ? t("jobs.yourPasswordEmpty") : null;
+    const found = lack(own);
     setProblem(found);
     if (found !== null) return;
     empty.mutate(own, {

@@ -1,4 +1,4 @@
-export { Button, IconButton } from "./Button";
+export { Button, ButtonLink, IconButton } from "./Button";
 export { Dialog } from "./Dialog";
 export { Field, inputClass } from "./Field";
 export {

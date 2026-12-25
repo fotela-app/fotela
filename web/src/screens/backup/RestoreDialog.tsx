@@ -6,7 +6,7 @@ import { formatBytes, formatInstant, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
 import { Button, Dialog, Field, inputClass } from "../../ui";
-import { NeedsLogin, OwnPassword, useFixed, wrongPassword } from "../console/parts";
+import { NeedsLogin, OwnPassword, useFixed, useLack, wrongPassword } from "../console/parts";
 
 type Way = "back" | "copy";
 type Problem = { field: "dir" | "own"; text: string };
@@ -96,6 +96,7 @@ function LookForm({ onClose }: { onClose: () => void }) {
 
 function CopyForm({ backups, onClose }: { backups: OneBackup[]; onClose: () => void }) {
   const copy = useCopyBackup();
+  const lack = useLack();
   const libraries = useLibraries().data ?? [];
   const [id, setId] = useState(() => (backups.find((one) => one.complete) ?? backups[0])?.backup_id ?? "");
   const [dir, setDir] = useState("");
@@ -116,7 +117,8 @@ function CopyForm({ backups, onClose }: { backups: OneBackup[]; onClose: () => v
   const check = (): Problem | null => {
     if (dir.trim() === "") return { field: "dir", text: t("restore.dirEmpty") };
     if (needed !== undefined && free !== undefined && free < needed * SPARE) return { field: "dir", text: t("restore.noRoom") };
-    if (own === "") return { field: "own", text: t("jobs.yourPasswordEmpty") };
+    const lacking = lack(own);
+    if (lacking !== null) return { field: "own", text: lacking };
     return null;
   };
   const submit = (event: FormEvent) => {

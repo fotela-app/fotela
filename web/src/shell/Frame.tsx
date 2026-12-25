@@ -9,6 +9,7 @@ import { useSelectionCount } from "../organise/selection";
 import { PhoneTabs } from "./PhoneTabs";
 import { TopBar } from "./TopBar";
 import { useWide } from "./useWide";
+import { OutcomeBar } from "./outside";
 import { DropArea } from "../upload/DropArea";
 import { UploadPanel } from "../upload/UploadPanel";
 
@@ -40,6 +41,7 @@ export function Frame({ nav, children }: { nav: ReactNode; children: ReactNode }
       {selected && !wide ? <SelectionBar /> : <TopBar />}
       <BatchResult />
       {lookOnly ? <p className="bg-hover px-4 py-2 break-words text-ink">{t("shell.lookOnly")}</p> : null}
+      <OutcomeBar />
       {reachable ? null : (
         <output className="sticky top-14 z-30 flex flex-wrap items-center gap-x-4 gap-y-2 bg-warn px-4 py-2 text-warn-ink">
           <span className="min-w-0 flex-1 break-words">

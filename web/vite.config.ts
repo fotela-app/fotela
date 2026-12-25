@@ -33,7 +33,7 @@ export default defineConfig(({ mode }) => ({
     sourcemap: false,
     target: "es2022",
   },
-  server: { port: 5173, strictPort: true, proxy: { "/api": passOn, "/t": passOn, "/o": passOn } },
+  server: { port: 5173, strictPort: true, proxy: { "/api": passOn, "/t": passOn, "/o": passOn, "/sign-in": passOn } },
   test: {
     environment: "happy-dom",
     include: ["src/**/*.test.{ts,tsx}", "walk/**/*.test.ts", "scripts/**/*.test.mjs"],
