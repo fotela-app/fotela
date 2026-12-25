@@ -1276,6 +1276,9 @@ fn a_service_that_cannot_be_used_as_written_stops_serve_and_says_why_without_the
     for_encryption["use"] = "enc".into();
     let mut p384 = jwk.clone();
     p384["crv"] = "P-384".into();
+    // A port in use: were one of these taken, `serve` would stop there and say so, not run on.
+    let in_use = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = in_use.local_addr().unwrap().port().to_string();
     let insecure = |key: &str| good.replace(&format!("{key} = \"https://"), &format!("{key} = \"http://"));
     for (text, why) in [
         (
@@ -1316,7 +1319,7 @@ fn a_service_that_cannot_be_used_as_written_stops_serve_and_says_why_without_the
         (set(json!([{ "kid": "k1" }])), "key 1 has no kty"),
     ] {
         configure(&cli, &text);
-        let run = cli.run(&["serve", "--port", "0"]);
+        let run = cli.run(&["serve", "--port", &port]);
         assert_ne!(run.code, 0, "{why}");
         assert!(run.stderr.contains(why), "{why}: {}", run.stderr);
         assert!(
