@@ -294,6 +294,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             fotela(ctx, data, ["operator", "reload"]);
             await favourite.click();
             await page.getByRole("button", { name: viewerWords.favouriteOff, exact: true }).waitFor();
+            await quiet(page);
             await page.goto(`${server.url}/`);
             await page.locator("[data-asset]").first().waitFor();
             await quiet(page);
