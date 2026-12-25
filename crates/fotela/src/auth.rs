@@ -189,6 +189,8 @@ pub struct Route {
     pub needs: Needs,
     pub from: From,
     pub body: Body,
+    /// The setting it changes that whoever runs the server can fix; it is then refused to everybody.
+    pub fixed_by: Option<fotela_core::Fixable>,
 }
 
 /// What a request carries besides a cookie.

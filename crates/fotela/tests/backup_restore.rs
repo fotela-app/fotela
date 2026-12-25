@@ -622,6 +622,27 @@ fn a_restored_copy_has_no_photo_workers_and_says_where_their_settings_are() {
 }
 
 #[test]
+fn a_restored_copy_has_nothing_fixed() {
+    let Some(s) = Set::new(None) else { return };
+    let fixed = "[fixed]\nsettings = [\"all\"]\n";
+    fs::write(s.cli.data().join("config.toml"), format!("# Mine.\n\n{fixed}")).unwrap();
+    s.push();
+    let target = s.copy("copy");
+    let report = s.restore(&target, &["--json"]).ok().json();
+    assert_eq!(
+        (&report["listening_set_aside"], &report["fixed_set_aside"]),
+        (&false.into(), &true.into())
+    );
+    assert_eq!(fs::read_to_string(target.join("config.toml")).unwrap(), "# Mine.\n");
+    assert_eq!(
+        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
+        format!("# Mine.\n\n{fixed}")
+    );
+    let human = s.restore(&s.copy("copy2"), &[]).ok();
+    assert!(human.stdout.contains("had fixed"), "{}", human.stdout);
+}
+
+#[test]
 fn the_right_password_restores_and_a_missing_or_wrong_one_creates_nothing_and_is_never_shown() {
     let Some(s) = Set::new(Some(PASSWORD)) else { return };
     s.push();

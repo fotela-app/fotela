@@ -80,6 +80,9 @@ pub struct RestoreReport {
     /// Whether its photo workers (the `[[workers]]` tables) were: the copy
     /// sends its photos nowhere.
     pub workers_set_aside: bool,
+    /// Whether what whoever ran the original had fixed (the `[fixed]` table)
+    /// was: an administrator of the copy can change every setting.
+    pub fixed_set_aside: bool,
     /// Slugs of the external libraries whose files were restored.
     pub external: Vec<String>,
     /// Slugs of external libraries whose files are in the backup and were not asked for.
@@ -358,7 +361,8 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         fs::rename(&watch_doc, &watch_aside).map_err(io_err(&watch_doc))?;
     }
     let config_doc = restoring.join(CONFIG);
-    let (mut listening_set_aside, mut search_helper_set_aside, mut workers_set_aside) = (false, false, false);
+    let (mut listening_set_aside, mut search_helper_set_aside) = (false, false);
+    let (mut workers_set_aside, mut fixed_set_aside) = (false, false);
     if config_doc.is_file() {
         let bytes = fs::read(&config_doc).map_err(io_err(&config_doc))?;
         if let Some(set) = crate::config::set_aside(&bytes) {
@@ -366,7 +370,8 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
             let config_aside = restoring.join(CONFIG_ASIDE);
             fs::write(&config_aside, set.aside).map_err(io_err(&config_aside))?;
             fs::write(&config_doc, set.kept).map_err(io_err(&config_doc))?;
-            (listening_set_aside, search_helper_set_aside, workers_set_aside) = (set.serve, set.search_helper, set.workers);
+            (listening_set_aside, search_helper_set_aside) = (set.serve, set.search_helper);
+            (workers_set_aside, fixed_set_aside) = (set.workers, set.fixed);
         }
     }
     failpoint::hit("backup.restored_cut");
@@ -417,6 +422,7 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         listening_set_aside,
         search_helper_set_aside,
         workers_set_aside,
+        fixed_set_aside,
         external,
         external_not_restored,
         not_checked,

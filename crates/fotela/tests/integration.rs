@@ -28,6 +28,7 @@ mod devices;
 mod external;
 mod faces;
 mod family;
+mod fixed;
 mod fixture;
 mod folder_dialog;
 mod folders;
