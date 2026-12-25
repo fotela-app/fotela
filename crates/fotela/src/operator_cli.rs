@@ -34,6 +34,10 @@ pub(crate) fn ask(socket: &Path, question: &str) -> Result<Value, String> {
             "no link was made: it is only for a server with one account that never had a password. A forgotten password is reset by an administrator on the page, or with fotela account password while the server is stopped"
                 .into(),
         ),
+        Some("outside_account") => Err(
+            "no link was made: the account signs in with the sign-in service it is tied to and needs no password. fotela account password gives it one while the server is stopped, and unties it"
+                .into(),
+        ),
         Some("no_account") => Err(
             "no link was made: there is no administrator to make it for. Stop the server and make one with fotela account create <login> --admin --no-password"
                 .into(),

@@ -46,8 +46,8 @@ pub mod writer;
 
 pub use changes::{AlbumEntry, ChangeEntry, Changes, ChangesPage, feed_view};
 pub use config::{
-    Fixable, FixedSettings, OperatorSettings, PORT_ZERO, SearchHelperSettings, ServeSettings, SetAside, WorkerSettings,
-    operator_settings_at, set_aside,
+    Fixable, FixedSettings, OperatorSettings, PORT_ZERO, SearchHelperSettings, ServeSettings, SetAside, SignInSettings,
+    WorkerSettings, operator_settings_at, set_aside,
 };
 pub use detail::{AlbumFile, AssetDetail};
 pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};

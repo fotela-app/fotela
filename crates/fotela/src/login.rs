@@ -19,7 +19,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use fotela_core::accounts::{self, AccountChange, NewAccount, PasswordCost, Refusal, check_login, check_name, check_password};
 use fotela_core::{Error, Tuning};
-use fotela_protocol::accounts::PASSWORD_UNSET;
+use fotela_protocol::accounts::Proof;
 use fotela_protocol::{Account, AccountId, Role};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -147,6 +147,7 @@ pub(crate) fn refusal(r: &Refusal) -> Failure {
         | Refusal::BadPassword
         | Refusal::NoSuchLibrary(_)
         | Refusal::BadDeviceName
+        | Refusal::BadOutsideId
         | Refusal::BadNewOwner => StatusCode::BAD_REQUEST,
         Refusal::NoSuchAccount | Refusal::NoSuchDevice => StatusCode::NOT_FOUND,
         Refusal::LoginTaken
@@ -155,6 +156,8 @@ pub(crate) fn refusal(r: &Refusal) -> Failure {
         | Refusal::AccountsExist
         | Refusal::TooManyDevices
         | Refusal::Removed
+        | Refusal::Outside
+        | Refusal::OutsideIdTaken
         | Refusal::RemoveSelf
         | Refusal::NeedsNewOwner(_) => StatusCode::CONFLICT,
         Refusal::NotVerified => StatusCode::UNAUTHORIZED,
@@ -163,6 +166,7 @@ pub(crate) fn refusal(r: &Refusal) -> Failure {
     let code = match r {
         Refusal::TooManyDevices => Some(code::TOO_MANY_DEVICES),
         Refusal::LoginTaken => Some(code::LOGIN_TAKEN),
+        Refusal::Outside => Some(code::OUTSIDE_ACCOUNT),
         // The same answer as a wrong password (`wrong_login`), on purpose.
         Refusal::NotVerified => Some(code::WRONG_LOGIN),
         _ => None,
@@ -173,18 +177,23 @@ pub(crate) fn refusal(r: &Refusal) -> Failure {
     }
 }
 
-/// An account as the page sees it: never its hash.
+/// An account as the page sees it: never its hash, nor its id at the sign-in service, only that it
+/// has one.
 pub(crate) fn shown(account: &Account) -> serde_json::Value {
     let role = match account.role {
         Role::Administrator => "administrator",
         Role::Member => "member",
     };
-    serde_json::json!({
+    let mut shown = serde_json::json!({
         "account_id": account.account_id.to_string(),
         "login": account.login,
         "name": account.name,
         "role": role,
-    })
+    });
+    if account.is_outside() {
+        shown["outside"] = true.into();
+    }
+    shown
 }
 
 /// Read a JSON object with exactly the string fields `keys`, saying what is
@@ -272,7 +281,11 @@ pub(crate) async fn attempt(
                 doc.accounts.iter().find(|a| a.login.to_ascii_lowercase() == lower)
             }
         };
-        let set = account.map(|a| a.password.as_str()).filter(|phc| *phc != PASSWORD_UNSET);
+        let set = account.and_then(|a| match a.proof() {
+            Proof::Password(phc) => Some(phc),
+            // Nobody has a password to it: the same work as for a login nobody has.
+            Proof::Unset | Proof::Outside(_) | Proof::Nothing => None,
+        });
         let right = accounts::verify_password(&password, set.unwrap_or(&shared.login.dummy)) && set.is_some();
         let found = account.filter(|a| right && accounts::usable(a, crate::auth::now())).cloned();
         if found.is_none() {
@@ -292,10 +305,14 @@ pub(crate) async fn attempt(
 /// 403 saying `refused` when there is no account to ask (no account exists,
 /// or `--no-login`, where there is no password), 403 for a wrong password,
 /// 429 or 503 as for a login.
+///
+/// A person who signs in with the sign-in service has no password: they sign in there again
+/// (`/sign-in/start?again=1`), and for some minutes the session that asked then does instead. What
+/// `password` says is not looked at; without that the answer is 403 `sign_in_again`.
 pub(crate) async fn password_again(
     app: &Arc<App>,
     identity: &Identity,
-    peer: SocketAddr,
+    peer: &Peer,
     headers: &HeaderMap,
     password: String,
     refused: &str,
@@ -306,7 +323,19 @@ pub(crate) async fn password_again(
     if app.auth.no_login() {
         return Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response());
     }
-    let addr = client_addr(app, peer, headers);
+    if account.is_outside() {
+        return match confirmed_for(app, headers, peer.local.port()) {
+            Some(_) => None,
+            None => Some(
+                Failure(
+                    StatusCode::FORBIDDEN,
+                    Message::coded(code::SIGN_IN_AGAIN, "sign in again with the sign-in service first"),
+                )
+                .into_response(),
+            ),
+        };
+    }
+    let addr = client_addr(app, peer.addr, headers);
     let login = account.login.clone();
     match attempt(app, addr, login, password, Some(account.account_id.clone())).await {
         Ok(Attempt::Right(_)) => {
@@ -337,18 +366,32 @@ pub(crate) fn from_https(headers: &HeaderMap) -> bool {
     }
 }
 
-/// The answer to a successful login whose session is `token`, asked of `port`.
-pub(crate) fn session_opened(app: &App, account: &Account, token: &str, secure: bool, port: u16) -> Response {
+/// For how many milliseconds yet the session of a request that came to `port` counts as confirmed at
+/// the sign-in service.
+pub(crate) fn confirmed_for(app: &App, headers: &HeaderMap, port: u16) -> Option<u64> {
+    let lasts_ms = app.outside.as_ref()?.confirm_ms;
+    app.auth
+        .sessions()
+        .confirmed_for(Auth::token(headers, port)?, lasts_ms, app.auth.now_ms())
+}
+
+/// The cookie of the session `token`, opened at `port`.
+pub(crate) fn session_cookie(app: &App, token: &str, secure: bool, port: u16) -> HeaderValue {
     let cookie = format!(
         "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
         crate::auth::cookie_name(port),
         app.login.max_age_s,
         if secure { "; Secure" } else { "" }
     );
+    HeaderValue::from_str(&cookie).expect("a cookie is ASCII")
+}
+
+/// The answer to a successful login whose session is `token`, asked of `port`.
+pub(crate) fn session_opened(app: &App, account: &Account, token: &str, secure: bool, port: u16) -> Response {
     (
         [
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
-            (header::SET_COOKIE, HeaderValue::from_str(&cookie).expect("a cookie is ASCII")),
+            (header::SET_COOKIE, session_cookie(app, token, secure, port)),
         ],
         Json(serde_json::json!({ "account": shown(account) })),
     )
@@ -394,7 +437,8 @@ pub(crate) async fn log_in(
             // after: end it too.
             let doc = app.auth.accounts();
             let current = doc.accounts.iter().find(|a| a.account_id == account.account_id);
-            if !current.is_some_and(|a| accounts::usable(a, crate::auth::now()) && a.password == account.password) {
+            let same = |a: &Account| accounts::proof_key(a) == accounts::proof_key(&account);
+            if !current.is_some_and(|a| accounts::usable(a, crate::auth::now()) && same(a)) {
                 app.auth.sessions().end(&token);
                 return wrong_login();
             }
@@ -515,6 +559,10 @@ pub(crate) async fn change_password(
     let Identity::Account(account) = identity else {
         return bad_request("log in to change a password".into());
     };
+    // Before the current password is looked at: there is none it could be, from a browser or a phone.
+    if account.is_outside() {
+        return refusal(&Refusal::Outside).into_response();
+    }
     let id = account.account_id.clone();
     // The device the request came with, when it came with a device token of this account.
     let device = match app.auth.carried(&headers) {

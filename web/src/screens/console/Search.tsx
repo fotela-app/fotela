@@ -15,7 +15,7 @@ import { formatBytes, formatMemory, formatNumber, formatPercent, t } from "../..
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { Button, Dialog, Disclosure, DownloadIcon, Field, Group, inputClass, PackageIcon, PhotosIcon, Pill, ProcessorIcon, progressBar, Row, Rows, Segmented, SearchIcon, ServerIcon, StatusCard, type Tone } from "../../ui";
-import { ConsolePage, FixedNote, NeedsLogin, OwnPassword, PhotosWait, Said, useFixed, useLoginOff, wrongPassword } from "./parts";
+import { ConsolePage, FixedNote, NeedsLogin, OwnPassword, PhotosWait, Said, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
 
 type Asking = { what: "use" | "delete" | "download"; pack: SearchPack };
 
@@ -447,6 +447,7 @@ function Speed({ model }: { model: SearchModel }) {
 /** Where the helper runs: here, or on another computer paired by its address and code; the password asked again. */
 function Where({ model }: { model: SearchModel }) {
   const place = usePlaceSearchHelper();
+  const lack = useLack();
   const loginOff = useLoginOff();
   const remote = model.helper.where === "remote";
   const [where, setWhere] = useState<"this" | "remote">(remote ? "remote" : "this");
@@ -464,10 +465,11 @@ function Where({ model }: { model: SearchModel }) {
   const unchanged = where === "this" ? !remote : remote && code === "" && address === (model.helper.address ?? "");
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    const lacking = lack(own);
     const found = {
       ...(where === "remote" && address.trim() === "" ? { address: t("search.addressEmpty") } : {}),
       ...(where === "remote" && code.trim() === "" ? { code: t("search.codeEmpty") } : {}),
-      ...(own === "" ? { own: t("jobs.yourPasswordEmpty") } : {}),
+      ...(lacking !== null ? { own: lacking } : {}),
     };
     setProblems(found);
     setSaved(false);

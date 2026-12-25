@@ -48,7 +48,7 @@ async function sendFolder(page: RecordingPage, folder: string, own: string): Pro
   await page.getByRole("button", { name: words.setFolder, exact: true }).click();
   const dialog = page.getByRole("dialog", { name: words.dialogTitle, exact: true });
   await dialog.getByLabel(words.dir, { exact: true }).fill(folder);
-  await dialog.getByLabel(words.yourPassword, { exact: true }).fill(own);
+  await dialog.getByLabel(jobWords.yourPassword, { exact: true }).fill(own);
   await dialog.getByRole("button", { name: words.save, exact: true }).click();
 }
 
@@ -190,7 +190,7 @@ export async function backup(report: Report, ctx: Ctx): Promise<void> {
             await sendFolder(page, folder, "not the password");
             const dialog = page.getByRole("dialog", { name: words.dialogTitle, exact: true });
             await dialog.getByText("the password is wrong", { exact: true }).waitFor();
-            if ((await dialog.getByLabel(words.yourPassword, { exact: true }).inputValue()) !== "") {
+            if ((await dialog.getByLabel(jobWords.yourPassword, { exact: true }).inputValue()) !== "") {
               throw new Error("the wrong password is still in its field");
             }
             if (refusals !== 1) throw new Error(`the folder was refused ${refusals} times, not once`);

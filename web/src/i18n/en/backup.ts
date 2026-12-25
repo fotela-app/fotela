@@ -48,10 +48,8 @@ export const backup = {
   backupPasswordHint: "If you lose it, the backup cannot be opened.",
   keepPasswordHint: "Leave empty to keep the current one.",
   backupPasswordAgain: "Backup password again",
-  yourPassword: "Your password",
   save: "Save",
   dirEmpty: "Type the folder.",
   passwordsDiffer: "The two backup passwords are not the same.",
   passwordShort: "A backup password needs at least 8 characters.",
-  yourPasswordEmpty: "Type your own password.",
 } as const;

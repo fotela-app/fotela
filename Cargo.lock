@@ -1065,6 +1065,7 @@ name = "fotela"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64ct",
  "blake3",
  "clap",
  "fotela-core",
@@ -1075,6 +1076,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "rcgen",
+ "ring",
  "rustix",
  "rustls",
  "serde",

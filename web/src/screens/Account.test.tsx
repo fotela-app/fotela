@@ -70,6 +70,13 @@ describe("the account screen", () => {
     expect(screen.getByText("Member")).toBeTruthy();
   });
 
+  it("offers no password to a person who signs in with the sign-in service, and says where it is", async () => {
+    open({ setup: false, no_login: false, sign_in: { name: "Example sign-in" }, account: { ...anna, outside: true } }, () => new Response(null, { status: 204 }));
+    expect(await screen.findByText("Your password is with Example sign-in. Change it there.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change…" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Log out" })).toBeTruthy();
+  });
+
   it("changes your own name and shows it without reloading", async () => {
     const session = { setup: false, no_login: false, account: { ...anna } };
     const calls = open(session, () => new Response(null, { status: 204 }), () => {

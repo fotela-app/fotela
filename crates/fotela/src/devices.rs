@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::Error;
-use fotela_core::accounts::{NewDevice, Refusal, check_device_name, device_token_hash, new_device_token};
+use fotela_core::accounts::{NewDevice, Refusal, check_device_name, device_token_hash, new_device_token, proof_key};
 use fotela_protocol::{AccountId, DeviceId};
 use serde_json::Value;
 use std::sync::Arc;
@@ -74,7 +74,7 @@ pub(crate) async fn issue(
         account_id: account.account_id.clone(),
         name,
         token_hash: device_token_hash(&token),
-        verified: account.password.clone(),
+        verified: proof_key(&account),
     };
     let writer = app.writer.clone();
     let shared = app.clone();

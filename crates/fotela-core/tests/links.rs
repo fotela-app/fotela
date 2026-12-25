@@ -381,12 +381,12 @@ fn a_reset_link_for_a_disabled_ended_or_removed_account_is_refused() {
 
 #[test]
 fn using_a_reset_link_sets_the_password_and_drops_the_devices_and_works_only_once() {
-    use fotela_core::accounts::{NewDevice, device_token_hash};
+    use fotela_core::accounts::{NewDevice, device_token_hash, proof_key};
     let sb = Sandbox::new();
     let inst = sb.open();
     anna(&inst);
     let ben = member(&inst, "ben");
-    let old = inst.accounts().unwrap().accounts[1].password.clone();
+    let old = proof_key(&inst.accounts().unwrap().accounts[1]);
     inst.device_add(NewDevice {
         account_id: ben.clone(),
         name: "Phone".into(),
@@ -414,6 +414,44 @@ fn using_a_reset_link_sets_the_password_and_drops_the_devices_and_works_only_onc
         inst.reset_use("fr1_unknown", fresh).unwrap().unwrap_err(),
         LinkRefusal::DeadLink
     );
+}
+
+#[test]
+fn no_link_sets_the_password_of_an_account_tied_to_an_outside_id() {
+    use fotela_core::accounts::Refusal;
+    let outside = || LinkRefusal::Account(Refusal::Outside);
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    anna(&inst);
+    let ben = member(&inst, "ben");
+    // Made while Ben had a password, and tried after he was tied: refused each time, and not used up.
+    inst.reset_create(&ben, None, link_token_hash("fr1_a")).unwrap().unwrap();
+    inst.account_tie(&ben, "user-0001").unwrap().unwrap();
+    let before = (on_disk(&sb), inst.accounts().unwrap());
+    for _ in 0..2 {
+        let hash = hash_password("a new password", CHEAP).unwrap();
+        assert_eq!(inst.reset_use("fr1_a", hash).unwrap().unwrap_err(), outside());
+    }
+    assert_eq!(
+        inst.reset_create(&ben, None, link_token_hash("fr1_b")).unwrap().unwrap_err(),
+        outside()
+    );
+    assert_eq!((on_disk(&sb), inst.accounts().unwrap()), before);
+}
+
+#[test]
+fn no_first_link_is_made_for_an_administrator_tied_to_an_outside_id() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = without_password(&inst);
+    inst.first_link(link_token_hash("fr1_a")).unwrap().unwrap();
+    inst.account_tie(&anna, "user-0001").unwrap().unwrap();
+    let before = on_disk(&sb);
+    assert_eq!(
+        inst.first_link(link_token_hash("fr1_b")).unwrap().unwrap_err(),
+        NoFirstLink::Outside
+    );
+    assert_eq!(on_disk(&sb), before);
 }
 
 /// The administrator `account create --no-password` makes.

@@ -8,7 +8,7 @@ import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { AddIcon, AlertIcon, Button, Dialog, Disclosure, EyeIcon, Field, FolderIcon, inputClass, Pill, Row, Rows, Segmented, StatusCard } from "../../ui";
-import { ConsolePage, FixedNote, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useFixed, useLoginOff, wrongPassword } from "./parts";
+import { ConsolePage, FixedNote, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
 
 /**
  * A change the server has made and the list does not show yet: the watcher reads watch.json again after
@@ -27,6 +27,7 @@ function shows(state: WatchState, pending: Pending): boolean {
 
 function AddDialog({ libraries, onClose, onSaved }: { libraries: Library[]; onClose: () => void; onSaved: (pending: Pending) => void }) {
   const change = useChangeWatch();
+  const lack = useLack();
   const [dir, setDir] = useState("");
   const [library, setLibrary] = useState(libraries[0]?.slug ?? "");
   const [deletes, setDeletes] = useState(false);
@@ -35,7 +36,8 @@ function AddDialog({ libraries, onClose, onSaved }: { libraries: Library[]; onCl
   const ownField = useRef<HTMLInputElement>(null);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const found = dir.trim() === "" ? { field: "dir" as const, text: t("watched.dirEmpty") } : own === "" ? { field: "own" as const, text: t("jobs.yourPasswordEmpty") } : null;
+    const lacking = lack(own);
+    const found = dir.trim() === "" ? { field: "dir" as const, text: t("watched.dirEmpty") } : lacking !== null ? { field: "own" as const, text: lacking } : null;
     setProblem(found);
     if (found !== null) return;
     change.mutate(
@@ -95,12 +97,13 @@ function AddDialog({ libraries, onClose, onSaved }: { libraries: Library[]; onCl
 
 function DeleteDialog({ folder, onClose, onSaved }: { folder: WatchedFolder; onClose: () => void; onSaved: (pending: Pending) => void }) {
   const change = useChangeWatch();
+  const lack = useLack();
   const [own, setOwn] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const ownField = useRef<HTMLInputElement>(null);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const found = own === "" ? t("jobs.yourPasswordEmpty") : null;
+    const found = lack(own);
     setProblem(found);
     if (found !== null) return;
     change.mutate(

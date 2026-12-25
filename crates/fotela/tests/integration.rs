@@ -54,6 +54,7 @@ mod operator;
 mod originals;
 mod originals_bounds;
 mod originals_role;
+mod outside;
 mod pair;
 mod proxy;
 mod reextract;

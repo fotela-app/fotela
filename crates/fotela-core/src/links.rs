@@ -6,9 +6,9 @@
 //! print, an error message or the journal; an invitation's is stored so that it can be shown
 //! again while the link is live, a reset link's only as a hash.
 
-use crate::accounts::{self, AccountChange, NewAccount, check_login, check_name, device_token_hash, usable};
+use crate::accounts::{self, AccountChange, NewAccount, Refusal, check_login, check_name, device_token_hash, usable};
 use crate::{Error, Instance, Result, failpoint};
-use fotela_protocol::accounts::PASSWORD_UNSET;
+use fotela_protocol::accounts::Proof;
 use fotela_protocol::family::KINDS;
 use fotela_protocol::links::{COLLECT, INVITATION, Link, LinkRelation, LinksDoc, RESET};
 use fotela_protocol::{
@@ -92,6 +92,8 @@ pub enum NoFirstLink {
     NoAccount,
     /// An account has, or had, a password, or there is more than one account.
     InUse,
+    /// The one account is tied to an outside id, and signs in with that.
+    Outside,
 }
 
 /// What is shown of an invitation: never the token.
@@ -475,7 +477,7 @@ impl Instance {
     }
 
     /// Make a reset link for an account; only the hash of its token is stored.
-    /// Refused: NoSuchAccount, AccountNotUsable.
+    /// Refused: NoSuchAccount, AccountNotUsable, Account(Outside).
     pub fn reset_create(
         &self,
         account: &AccountId,
@@ -491,6 +493,9 @@ impl Instance {
         };
         if !usable(found, now) {
             return Ok(Err(LinkRefusal::AccountNotUsable));
+        }
+        if found.is_outside() {
+            return Ok(Err(LinkRefusal::Account(Refusal::Outside)));
         }
         let link = self.reset_link(account, by, token_hash, now);
         let link_id = link.link_id.clone();
@@ -509,7 +514,8 @@ impl Instance {
         let accounts = self.accounts()?.accounts;
         let account = match accounts.as_slice() {
             [] => return Ok(Err(NoFirstLink::NoAccount)),
-            [only] if only.password == PASSWORD_UNSET => only,
+            [only] if only.proof() == Proof::Unset => only,
+            [only] if only.is_outside() => return Ok(Err(NoFirstLink::Outside)),
             _ => return Ok(Err(NoFirstLink::InUse)),
         };
         let now = self.env.clock.now();
@@ -553,8 +559,16 @@ impl Instance {
         let Some(account_id) = link.account_id.clone() else {
             return Ok(Err(LinkRefusal::DeadLink));
         };
-        if !accounts.accounts.iter().any(|a| a.account_id == account_id && usable(a, now)) {
+        let Some(account) = accounts
+            .accounts
+            .iter()
+            .find(|a| a.account_id == account_id && usable(a, now))
+        else {
             return Ok(Err(LinkRefusal::DeadLink));
+        };
+        // Tied since the link was made. Asked before the link is marked used, so that it is refused each time.
+        if account.is_outside() {
+            return Ok(Err(LinkRefusal::Account(Refusal::Outside)));
         }
         if let Some(link) = links.links.iter_mut().find(|l| l.link_id == link_id) {
             link.used = Some(now);

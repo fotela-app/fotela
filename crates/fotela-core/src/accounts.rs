@@ -8,10 +8,13 @@
 //! A device is how a phone app stays logged in: the document keeps the hash of
 //! a token the app holds, and drops an account's devices when its password is
 //! set or it is disabled.
+//!
+//! An account tied to an id at a sign-in service has no password, and only the
+//! command line ties it or gives it one ([`Refusal::Outside`]).
 
 use crate::{Error, Instance, Result, Tuning};
 use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
-use fotela_protocol::accounts::PASSWORD_UNSET;
+use fotela_protocol::accounts::{PASSWORD_OUTSIDE, PASSWORD_UNSET, Proof};
 use fotela_protocol::{
     Account, AccountId, AccountsDoc, Device, DeviceId, Grant, GroupId, Level, LibraryDoc, LibraryId, LinkId, Role, Timestamp,
 };
@@ -55,6 +58,11 @@ pub enum Refusal {
     NeedsNewOwner(String),
     /// A named new owner is the removed account itself, does not exist, or cannot be used now.
     BadNewOwner,
+    /// The account signs in with the service it is tied to; nothing but the command line gives it a password.
+    Outside,
+    /// Said without the id, which goes into no message.
+    BadOutsideId,
+    OutsideIdTaken,
 }
 
 impl std::fmt::Display for Refusal {
@@ -85,6 +93,11 @@ impl std::fmt::Display for Refusal {
                 write!(f, "name a new owner for library \"{slug}\": this account is its only owner")
             }
             Refusal::BadNewOwner => f.write_str("the new owner must be another account that is enabled"),
+            Refusal::Outside => f.write_str(
+                "this account signs in with the sign-in service it is tied to: it has no password, and is given none here",
+            ),
+            Refusal::BadOutsideId => f.write_str("an outside id is 1 to 255 visible ASCII characters, without spaces"),
+            Refusal::OutsideIdTaken => f.write_str("another account is tied to that outside id"),
         }
     }
 }
@@ -130,6 +143,26 @@ pub fn check_password(password: &str) -> std::result::Result<(), Refusal> {
         Ok(())
     } else {
         Err(Refusal::BadPassword)
+    }
+}
+
+/// 1 to 255 visible ASCII characters: what OpenID Connect lets a service name a person with, less the
+/// space, which nobody sees at an end.
+pub fn check_outside_id(id: &str) -> std::result::Result<(), Refusal> {
+    if (1..=255).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic()) {
+        Ok(())
+    } else {
+        Err(Refusal::BadOutsideId)
+    }
+}
+
+/// What a session, an approval or a new device remembers of how its account proved itself, so that
+/// it ends when that changes: another password, another outside id, tying and untying. For a
+/// password it is the hash of the stored one, as sessions kept by older builds have it.
+pub fn proof_key(account: &Account) -> [u8; 32] {
+    match account.proof() {
+        Proof::Outside(id) => blake3::derive_key("fotela accounts outside_id v1", id.as_bytes()),
+        Proof::Password(_) | Proof::Unset | Proof::Nothing => *blake3::hash(account.password.as_bytes()).as_bytes(),
     }
 }
 
@@ -209,6 +242,9 @@ pub struct AccountChange {
     pub ends: Option<Option<Timestamp>>,
     /// When the change drops the account's devices, the one device that stays: the one asking.
     pub keep_device: Option<fotela_protocol::DeviceId>,
+    /// Let `password_hash` untie the account from its outside id; without it such an account takes
+    /// no password. The command line alone sets it.
+    pub untie: bool,
 }
 
 /// Never shows the hash, only whether there is one.
@@ -222,6 +258,7 @@ impl std::fmt::Debug for AccountChange {
             .field("grants", &self.grants)
             .field("ends", &self.ends)
             .field("keep_device", &self.keep_device)
+            .field("untie", &self.untie)
             .finish()
     }
 }
@@ -238,6 +275,9 @@ pub struct AccountView {
     /// Nobody can log in to it until a first password is set.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub no_password: bool,
+    /// Tied to an id at the sign-in service, which is never shown.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends: Option<Timestamp>,
     pub created: Timestamp,
@@ -263,7 +303,8 @@ pub fn views(doc: &AccountsDoc, libraries: &[LibraryDoc]) -> Vec<AccountView> {
             role: account.role,
             disabled: account.disabled,
             removed: account.removed,
-            no_password: account.password == PASSWORD_UNSET,
+            no_password: account.proof() == Proof::Unset,
+            outside: account.is_outside(),
             ends: account.ends,
             created: account.created,
             grants: account
@@ -319,8 +360,8 @@ pub struct NewDevice {
     pub name: String,
     /// From `device_token_hash`.
     pub token_hash: String,
-    /// The account's stored password hash (the PHC string) the person's password was just checked against.
-    pub verified: String,
+    /// The [`proof_key`] of the account whose password was just checked.
+    pub verified: [u8; 32],
 }
 
 /// Never shows either hash.
@@ -378,6 +419,21 @@ pub fn usable(account: &Account, now: Timestamp) -> bool {
     !account.disabled && !account.removed && account.ends.is_none_or(|end| end > now)
 }
 
+/// Whether an account is tied to this id: a disabled one too, for it may be enabled again.
+fn outside_id_taken(doc: &AccountsDoc, id: &str) -> bool {
+    doc.accounts.iter().any(|a| a.proof() == Proof::Outside(id))
+}
+
+/// The one account an outside id signs in to; none when no account is tied to it, and none when a
+/// document edited by hand ties two.
+pub fn by_outside_id<'a>(doc: &'a AccountsDoc, id: &str) -> Option<&'a Account> {
+    let mut found = doc.accounts.iter().filter(|a| a.proof() == Proof::Outside(id));
+    match (found.next(), found.next()) {
+        (Some(account), None) => Some(account),
+        _ => None,
+    }
+}
+
 /// Whether at least one account can still administer, when there are accounts. Only an
 /// administrator that is usable and has no end counts, so that time alone never leaves
 /// the server without one.
@@ -430,7 +486,54 @@ impl Instance {
         })
     }
 
-    /// Change one account. Refused: NoSuchAccount, Removed, BadName, NoSuchLibrary(slug), LastAdministrator.
+    /// Add an account tied to an id at the sign-in service. Refused: BadOutsideId, OutsideIdTaken, and as
+    /// `account_create` is.
+    pub fn account_outside(
+        &self,
+        login: String,
+        name: String,
+        role: Role,
+        outside_id: &str,
+    ) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
+        let new = NewAccount {
+            login,
+            name,
+            role,
+            password_hash: PASSWORD_OUTSIDE.to_owned(),
+        };
+        self.insert_account(new, false, None, Some(outside_id))
+    }
+
+    /// Tie an account to an id at the sign-in service: its password is gone, and its devices with it,
+    /// as when a password is set. The id it already has changes nothing. Refused: BadOutsideId,
+    /// NoSuchAccount, Removed, OutsideIdTaken.
+    pub fn account_tie(&self, id: &AccountId, outside_id: &str) -> Result<std::result::Result<AccountsDoc, Refusal>> {
+        self.writable()?;
+        if let Err(refusal) = check_outside_id(outside_id) {
+            return Ok(Err(refusal));
+        }
+        let mut doc = self.accounts()?;
+        let Some(at) = doc.accounts.iter().position(|a| &a.account_id == id) else {
+            return Ok(Err(Refusal::NoSuchAccount));
+        };
+        if doc.accounts[at].removed {
+            return Ok(Err(Refusal::Removed));
+        }
+        if doc.accounts[at].proof() == Proof::Outside(outside_id) {
+            return Ok(Ok(doc));
+        }
+        if outside_id_taken(&doc, outside_id) {
+            return Ok(Err(Refusal::OutsideIdTaken));
+        }
+        doc.accounts[at].password = PASSWORD_OUTSIDE.to_owned();
+        doc.accounts[at].outside_id = Some(outside_id.to_owned());
+        doc.devices.retain(|d| &d.account_id != id);
+        self.write_accounts(&doc)?;
+        Ok(Ok(doc))
+    }
+
+    /// Change one account. Refused: NoSuchAccount, Removed, BadName, Outside (a password for an account
+    /// tied to an outside id, without `untie`), NoSuchLibrary(slug), LastAdministrator.
     pub fn account_change(&self, id: &AccountId, change: AccountChange) -> Result<std::result::Result<AccountsDoc, Refusal>> {
         self.writable()?;
         let mut doc = self.accounts()?;
@@ -465,7 +568,12 @@ impl Instance {
             if let Err(refusal) = check_hash(&hash) {
                 return Ok(Err(refusal));
             }
+            if account.is_outside() && !change.untie {
+                return Ok(Err(Refusal::Outside));
+            }
             account.password = hash;
+            // With a password it means nothing, whether this unties the account or an older build did.
+            account.outside_id = None;
         }
         if let Some(role) = change.role {
             account.role = role;
@@ -567,6 +675,7 @@ impl Instance {
             account.login = format!("gone-{}", id.as_str().to_ascii_lowercase());
             account.grants = Vec::new();
             account.left = Vec::new();
+            account.outside_id = None;
             account.ends = None;
             account.seen_shared = None;
         }
@@ -601,7 +710,7 @@ impl Instance {
     }
 
     /// Add a device. Refused, in this order:
-    /// NotVerified (no account with that id, or it is disabled, or its stored password is not `new.verified`),
+    /// NotVerified (no account with that id, or it is disabled, or its proof is no longer `new.verified`),
     /// BadDeviceName, TooManyDevices (the account already has MAX_DEVICES).
     pub fn device_add(&self, new: NewDevice) -> Result<std::result::Result<(AccountsDoc, DeviceId), Refusal>> {
         self.writable()?;
@@ -610,7 +719,7 @@ impl Instance {
         let verified = doc
             .accounts
             .iter()
-            .any(|a| a.account_id == new.account_id && usable(a, now) && a.password == new.verified);
+            .any(|a| a.account_id == new.account_id && usable(a, now) && proof_key(a) == new.verified);
         if !verified {
             return Ok(Err(Refusal::NotVerified));
         }
@@ -667,11 +776,11 @@ impl Instance {
         ends: Option<Timestamp>,
         invitation: LinkId,
     ) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
-        self.insert_account(new, false, Some((grants, groups, ends, invitation)))
+        self.insert_account(new, false, Some((grants, groups, ends, invitation)), None)
     }
 
     fn add_account(&self, new: NewAccount, setup: bool) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
-        self.insert_account(new, setup, None)
+        self.insert_account(new, setup, None, None)
     }
 
     fn insert_account(
@@ -679,6 +788,7 @@ impl Instance {
         new: NewAccount,
         setup: bool,
         invited: Option<Invited>,
+        outside_id: Option<&str>,
     ) -> Result<std::result::Result<(AccountsDoc, AccountId), Refusal>> {
         self.changeable()?;
         let mut doc = self.accounts()?;
@@ -689,10 +799,13 @@ impl Instance {
         if let Err(refusal) = check_name(&new.name) {
             return Ok(Err(refusal));
         }
-        // Only the first account may be without one.
-        if !(setup && new.password_hash == PASSWORD_UNSET)
-            && let Err(refusal) = check_hash(&new.password_hash)
-        {
+        let password = match outside_id {
+            Some(id) => check_outside_id(id),
+            // Only the first account may be without one.
+            None if setup && new.password_hash == PASSWORD_UNSET => Ok(()),
+            None => check_hash(&new.password_hash),
+        };
+        if let Err(refusal) = password {
             return Ok(Err(refusal));
         }
         if setup && !doc.accounts.is_empty() {
@@ -700,6 +813,9 @@ impl Instance {
         }
         if doc.accounts.iter().any(|a| a.login.to_ascii_lowercase() == login) {
             return Ok(Err(Refusal::LoginTaken));
+        }
+        if outside_id.is_some_and(|id| outside_id_taken(&doc, id)) {
+            return Ok(Err(Refusal::OutsideIdTaken));
         }
         if doc.accounts.is_empty() && new.role == Role::Member {
             return Ok(Err(Refusal::FirstMustBeAdministrator));
@@ -727,6 +843,7 @@ impl Instance {
             ends,
             invitation,
             left: Vec::new(),
+            outside_id: outside_id.map(str::to_owned),
             removed: false,
             seen_shared: None,
             extra: BTreeMap::new(),

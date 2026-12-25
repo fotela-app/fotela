@@ -156,10 +156,13 @@ export type Running = {
   stderr(): string;
 };
 
-/** Starts `serve --json` on `data`, with `args` after it, on a free port unless one is given; with `null`, where `config.toml` says. */
-export async function start(data: string, bin: string, args: string[] = [], port: number | null = 0): Promise<Running> {
+/**
+ * Starts `serve --json` on `data`, with `args` after it, on a free port unless one is given; with `null`, where
+ * `config.toml` says. `tuning`: more of it, as `name=number`.
+ */
+export async function start(data: string, bin: string, args: string[] = [], port: number | null = 0, tuning?: string): Promise<Running> {
   const child: ChildProcess = spawn(bin, ["serve", ...(port === null ? [] : ["--port", String(port)]), "--json", ...args], {
-    env: environment({ FOTELA_DATA: data, FOTELA_DEBUG_TUNING: TUNING }),
+    env: environment({ FOTELA_DATA: data, FOTELA_DEBUG_TUNING: tuning === undefined ? TUNING : `${TUNING},${tuning}` }),
     stdio: ["ignore", "pipe", "pipe"],
   });
   let errors = "";

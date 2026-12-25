@@ -46,7 +46,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 /** A line with what it is and what it does on the left, and its control on the right (below it when narrow). */
-function Row({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+function Row({ title, hint, children }: { title: string; hint?: string; children?: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
       <div className="min-w-0 flex-1 basis-56">
@@ -348,6 +348,7 @@ export function FamilyPerson({ accountId }: { accountId: string }) {
   const list = accounts.data;
   if (list === undefined) return accounts.isError ? <ErrorPage error={accounts.error} onRetry={() => void accounts.refetch()} /> : <LoadingPage />;
   const account = list.find((one) => one.account_id === accountId);
+  const service = session.data.sign_in?.name;
   if (account === undefined) return <NotFound />;
 
   const known = libraries.data ?? [];
@@ -405,11 +406,15 @@ export function FamilyPerson({ accountId }: { accountId: string }) {
       <Section title={t("person.account")}>
         <NameRow key={account.name} account={account} />
         <RoleRow account={account} locked={only || own} />
-        <Row title={t("person.resetTitle")} hint={t("person.resetHint")}>
-          <Button disabled={account.disabled || ended} onClick={() => setResetting(true)}>
-            {t("person.resetMake")}
-          </Button>
-        </Row>
+        {account.outside === true ? (
+          <Row title={t("account.password")} hint={t("outside.noReset", { name: service ?? t("outside.someService") })} />
+        ) : (
+          <Row title={t("person.resetTitle")} hint={t("person.resetHint")}>
+            <Button disabled={account.disabled || ended} onClick={() => setResetting(true)}>
+              {t("person.resetMake")}
+            </Button>
+          </Row>
+        )}
         <EndsRow account={account} locked={only || own} />
       </Section>
 
