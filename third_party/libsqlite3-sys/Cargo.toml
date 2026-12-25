@@ -23,3 +23,7 @@ min_sqlite_version_3_45_3 = []
 cc = "1.2.27"
 # The exact release: its SQLite has to be the one src/bindings.rs was made from.
 sqlite3mc-src = "=208.0.0"
+
+[lints.rust]
+# src/bindings.rs asks for features of the crate it comes from.
+unexpected_cfgs = { level = "allow", check-cfg = [] }
