@@ -258,7 +258,7 @@ fn an_asset_without_a_primary_file_is_not_found() {
     let id = sb.asset_ids().remove(0);
     assert!(viewer(&sb).asset(&id).unwrap().is_some());
     {
-        let ix = fotela_index::Index::open(&sb.data().join("db/index.db"), false)
+        let ix = fotela_index::Index::open(&fotela_index::IndexFile::plain(sb.data().join("db/index.db")), false)
             .unwrap()
             .unwrap();
         let n = ix
@@ -368,7 +368,7 @@ fn the_query_reads_exactly_the_id_given_and_only_in_the_library_given() {
         absorbed: absorbed.clone(),
     };
     inst.merge("family", &[pair], true).unwrap();
-    let ix = fotela_index::Index::open_read_only(&sb.data().join("db/index.db"))
+    let ix = fotela_index::Index::open_read_only(&fotela_index::IndexFile::plain(sb.data().join("db/index.db")))
         .unwrap()
         .unwrap();
     let family = fotela_index::asset_library(ix.conn(), &kept).unwrap().unwrap();

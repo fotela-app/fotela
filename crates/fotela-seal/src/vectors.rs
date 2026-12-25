@@ -178,7 +178,7 @@ fn all() -> Value {
         "about": "Made by `cargo test -p fotela-seal` (src/vectors.rs). Byte i of a content is (i ^ i >> 8 ^ i >> 16) & 255.",
         "version": crate::VERSION,
         "library_id": library_id(), "library_key": hex(&DEK), "system_key": hex(&SK),
-        "database_key": hex(&SystemKey(Secret(SK)).database_key()),
+        "database_key": hex(&*SystemKey(Secret(SK)).database_key()),
         "names": names, "derived_names": derived, "containers": containers, "records": records, "ends": ends, "keyring": keyring,
     })
 }

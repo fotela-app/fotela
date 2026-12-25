@@ -116,7 +116,9 @@ impl Client {
 
 /// The whole library, without the feed.
 fn everything(sb: &Sandbox, viewer: &Viewer) -> State {
-    let ix = Index::open_read_only(&sb.data().join("db/index.db")).unwrap().unwrap();
+    let ix = Index::open_read_only(&fotela_index::IndexFile::plain(sb.data().join("db/index.db")))
+        .unwrap()
+        .unwrap();
     let rows = |sql: &str| -> Vec<(String, String)> {
         ix.conn()
             .prepare(sql)

@@ -5,7 +5,7 @@ use crate::dirlock::{DirLock, LockMode};
 use crate::lease::PreviousIndex;
 use crate::rebuild::{self, PurgeFiles};
 use crate::{Env, Error, Result, io_err};
-use fotela_index::{self as index, Index};
+use fotela_index::{self as index, Index, IndexFile};
 use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, LibraryId, Mode, Slug};
 use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_path, read_epoch, record_epoch};
 use fotela_store::{BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, MetaStore, RealOps, Stores, fs_kind};
@@ -47,6 +47,7 @@ pub struct Instance {
     pub(crate) store: Stores,
     /// `None` only in a read-only instance whose index is missing or stale.
     pub(crate) index: Option<Index>,
+    index_file: IndexFile,
     pub(crate) env: Env,
     pub(crate) libraries: Vec<LibraryDoc>,
     pub(crate) journal: RefCell<HashMap<LibraryId, JournalPos>>,
@@ -265,6 +266,15 @@ fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence) -> Result<
     Ok(Stores::open_fenced(root, cache_dir, durability, fence)?)
 }
 
+/// The index in `cache_dir`, encrypted when the data directory is.
+fn index_file(store: &Stores, cache_dir: &Path) -> IndexFile {
+    let path = cache_dir.join("db").join("index.db");
+    match store.database_key() {
+        Some(key) => IndexFile::encrypted(path, key),
+        None => IndexFile::plain(path),
+    }
+}
+
 /// In lease mode, why the index in `cache_dir` is not the one the previous
 /// holder of the lease kept up to date, if it is not: the previous record's
 /// `index_epoch` must equal `db/lease_epoch`. No previous record, one that
@@ -388,7 +398,7 @@ impl Instance {
             fs::create_dir_all(&p).map_err(io_err(&p))?;
         }
         store.put_doc(&DocScope::Instance, CONFIG, DEFAULT_CONFIG.as_bytes())?;
-        Index::create(&cache_dir.join("db").join("index.db"), false)?.close()?;
+        Index::create(&index_file(&store, &cache_dir), false)?.close()?;
         // Written last: its presence is what makes the directory an instance.
         store.put_doc(&DocScope::Instance, INSTANCE_DOC, &doc.to_bytes())?;
         Ok(doc)
@@ -404,6 +414,7 @@ impl Instance {
         let libraries = store.libraries()?;
         let lease = lock.mode() == LockMode::Lease;
         let data_dir = Located::at(fs::canonicalize(root).map_err(io_err(root))?);
+        let index_file = index_file(&store, &placement.cache_dir);
         let mut this = Self {
             root: root.to_owned(),
             data_dir,
@@ -412,6 +423,7 @@ impl Instance {
             doc,
             store,
             index: None,
+            index_file,
             env,
             libraries,
             journal: RefCell::new(HashMap::new()),
@@ -471,7 +483,8 @@ impl Instance {
         }
         let store = open_store(root, &placement.cache_dir, &env, lock.fence())?;
         let libraries = store.libraries()?;
-        let index = Index::open_read_only(&placement.cache_dir.join("db").join("index.db"))?;
+        let index_file = index_file(&store, &placement.cache_dir);
+        let index = Index::open_read_only(&index_file)?;
         let epoch_stale = epoch_differs(root, &placement.cache_dir)?;
         if epoch_stale && index.is_some() {
             env.warning(&format!(
@@ -486,6 +499,7 @@ impl Instance {
             data_kind: placement.data_kind,
             doc,
             store,
+            index_file,
             index,
             env,
             libraries,
@@ -583,8 +597,8 @@ impl Instance {
     pub(crate) fn index(&self) -> &Index {
         self.index.as_ref().expect("a writable instance always has an index")
     }
-    pub(crate) fn index_path(&self) -> PathBuf {
-        self.cache_dir.join("db").join("index.db")
+    pub(crate) fn index_file(&self) -> &IndexFile {
+        &self.index_file
     }
 
     /// How an index issue names the index: relative to the data directory
@@ -593,7 +607,7 @@ impl Instance {
         if self.env.storage.cache_root.is_none() {
             "db/index.db".to_owned()
         } else {
-            self.index_path().display().to_string()
+            self.index_file.path().display().to_string()
         }
     }
 
@@ -784,7 +798,7 @@ impl Instance {
 
         let db_dir = self.cache_dir.join("db");
         fs::create_dir_all(&db_dir).map_err(io_err(&db_dir))?;
-        self.index = Index::open(&self.index_path(), self.env.tuning.durable)?;
+        self.index = Index::open(&self.index_file, self.env.tuning.durable)?;
         let stale = match &self.index {
             None => Some("the index is missing or from another version".to_owned()),
             Some(ix) => epoch_stale.map_or_else(|| self.index_is_stale(ix), |why| Ok(Some(why)))?,

@@ -13,6 +13,7 @@ use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, Side
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 
 /// A store of the data directory's own files, plain or encrypted. The whole directory is one or
 /// the other.
@@ -154,6 +155,14 @@ impl Stores {
         match &mut self.mode {
             Mode::Plain(store) => store.share_vector_tables(tables),
             Mode::Sealed(store) => store.share_vector_tables(tables),
+        }
+    }
+
+    /// The key of `index.db`, which is encrypted when the data directory is.
+    pub fn database_key(&self) -> Option<Zeroizing<[u8; 32]>> {
+        match &self.mode {
+            Mode::Plain(_) => None,
+            Mode::Sealed(store) => Some(store.keys().database_key()),
         }
     }
 

@@ -213,8 +213,9 @@ impl Instance {
         if let Some(old) = self.index.take() {
             old.close()?;
         }
-        let path = self.index_path();
-        let tmp = path.with_extension("db.rebuild");
+        let file = self.index_file().clone();
+        let fresh_file = file.with_extension("db.rebuild");
+        let (path, tmp) = (file.path(), fresh_file.path());
         let side_files = |p: &std::path::Path| {
             ["-wal", "-shm", "-journal"].map(|suffix| {
                 let mut name = p.as_os_str().to_owned();
@@ -224,28 +225,28 @@ impl Instance {
         };
         // What a kill left of a refresh goes too.
         let refresh = path.with_extension("db.refresh");
-        for stale in [tmp.clone(), refresh].into_iter().chain(side_files(&tmp)) {
+        for stale in [tmp.to_owned(), refresh].into_iter().chain(side_files(tmp)) {
             match fs::remove_file(&stale) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(io_err(&stale)(e)),
             }
         }
-        let fresh = Index::create(&tmp, true)?;
+        let fresh = Index::create(&fresh_file, true)?;
         let report = build(self, &fresh, PurgeFiles::Delete)?;
         fresh.close()?;
         // Opened for writing: Windows refuses to flush a read-only handle.
         fs::File::options()
             .write(true)
-            .open(&tmp)
+            .open(tmp)
             .and_then(|f| f.sync_all())
-            .map_err(io_err(&tmp))?;
+            .map_err(io_err(tmp))?;
 
-        for stale in side_files(&path) {
+        for stale in side_files(path) {
             let _ = fs::remove_file(stale);
         }
-        fs::rename(&tmp, &path).map_err(io_err(&path))?;
-        self.index = Index::open(&path, self.env.tuning.durable)?;
+        fs::rename(tmp, path).map_err(io_err(path))?;
+        self.index = Index::open(&file, self.env.tuning.durable)?;
         if self.index.is_none() {
             return Err(Error::Environment(format!(
                 "the freshly built index at {} cannot be opened",
@@ -268,16 +269,17 @@ impl Instance {
     /// once, so that what reads beside the writer goes on. Deletes no file.
     pub fn refresh_index(&self) -> Result<()> {
         self.writable()?;
-        let tmp = self.index_path().with_extension("db.refresh");
-        let clear = || match fs::remove_file(&tmp) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err(&tmp)(e)),
+        let file = self.index_file().with_extension("db.refresh");
+        let tmp = file.path();
+        let clear = || match fs::remove_file(tmp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err(tmp)(e)),
             _ => Ok(()),
         };
         clear()?;
-        let fresh = Index::create(&tmp, true)?;
+        let fresh = Index::create(&file, true)?;
         build(self, &fresh, PurgeFiles::Leave)?;
         fresh.close()?;
-        let replaced = self.index().replace_from(&tmp, &self.new_opens());
+        let replaced = self.index().replace_from(tmp, &self.new_opens());
         clear()?;
         Ok(replaced?)
     }

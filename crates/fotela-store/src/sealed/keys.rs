@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use fotela_protocol::LibraryId;
 use fotela_seal::{Keyring, MasterKey, Passphrase, RecoveryCode, Scope, Typed};
 
+use zeroize::Zeroizing;
+
 use super::seal_err;
 use crate::fsutil::{atomic_write_private, read_optional};
 use crate::{Result, StoreError};
@@ -24,6 +26,7 @@ struct Inner {
     master: MasterKey,
     ring: Mutex<Keyring>,
     system: Scope,
+    database: Zeroizing<[u8; 32]>,
     libraries: RwLock<HashMap<LibraryId, Scope>>,
 }
 
@@ -55,12 +58,13 @@ impl Keys {
     }
 
     fn opened(path: PathBuf, ring: Keyring, master: MasterKey) -> Result<Self> {
-        let system = Scope::system(&ring.system_key(&master).map_err(seal_err(&path))?);
+        let system = ring.system_key(&master).map_err(seal_err(&path))?;
         Ok(Self(Arc::new(Inner {
             path,
             master,
             ring: Mutex::new(ring),
-            system,
+            database: system.database_key(),
+            system: Scope::system(&system),
             libraries: RwLock::default(),
         })))
     }
@@ -68,6 +72,11 @@ impl Keys {
     /// For the files that belong to no library.
     pub fn system(&self) -> &Scope {
         &self.0.system
+    }
+
+    /// The key of `index.db`.
+    pub fn database_key(&self) -> Zeroizing<[u8; 32]> {
+        self.0.database.clone()
     }
 
     pub(super) fn library(&self, id: &LibraryId) -> Result<Scope> {

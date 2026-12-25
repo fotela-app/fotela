@@ -22,6 +22,8 @@ A data directory is plaintext or encrypted as a whole. `Stores::sealed` holds a 
 | `waiting.rs` | Staged files and uploads, plain or sealed |
 | `vectors.rs` | The search tables, plain or sealed (one `Side` for each of a table's two files) |
 
+The index, `db/index.db`, is not a sealed file but an encrypted database under the keyring's database key (`Keys::database_key`, `Stores::database_key`), see [the index](index.md#71-one-database-file).
+
 `SessionsFile::sealed` and `SearchFolder::sealed` seal `db/sessions.json` and `db/models/settings.json` under the system key. Whoever opens the instance has to call them.
 
 ## What differs from the plaintext store
@@ -55,4 +57,4 @@ A data directory is plaintext or encrypted as a whole. `Stores::sealed` holds a 
 
 ## Not built
 
-Making and unlocking such a directory (`fotela init`), the key of the index database, the decoders' temporary files, which are still plaintext ([heic](heic.md)), the backup, and originals kept in another storage than the local disk.
+Making and unlocking such a directory (`fotela init`), the decoders' temporary files, which are still plaintext ([heic](heic.md)), the backup, and originals kept in another storage than the local disk.
