@@ -24,7 +24,7 @@ use std::sync::{Mutex, RwLock};
 
 pub(crate) const STAGING: &str = ".staging";
 const LOCATOR_PREFIX: &str = "p:";
-const EXTERNAL_LOCATOR_PREFIX: &str = "x:";
+pub(crate) const EXTERNAL_LOCATOR_PREFIX: &str = "x:";
 pub(crate) const LIBRARY_DOC: &str = "library.json";
 
 /// The journal of one library, as files.
@@ -724,14 +724,14 @@ impl BlobStore for PlainStore {
 }
 
 impl MetaStore for PlainStore {
-    fn sidecar_key(&self, primary: &Locator, asset: &AssetId) -> SidecarKey {
+    fn sidecar_key(&self, _lib: &LibraryId, primary: &Locator, asset: &AssetId) -> Result<SidecarKey> {
         if primary.as_str().starts_with(EXTERNAL_LOCATOR_PREFIX) {
-            return SidecarKey::from_raw(format!("by-id/{asset}.json"));
+            return Ok(SidecarKey::from_raw(format!("by-id/{asset}.json")));
         }
         // Mirror of the primary blob's path, full file name included: two
         // blobs that differ only in extension must not share a sidecar.
         let rel = primary.as_str().strip_prefix(LOCATOR_PREFIX).unwrap_or(primary.as_str());
-        SidecarKey::from_raw(format!("{rel}.json"))
+        Ok(SidecarKey::from_raw(format!("{rel}.json")))
     }
 
     fn put_sidecar(&self, lib: &LibraryId, key: &SidecarKey, bytes: &[u8]) -> Result<()> {
@@ -1214,7 +1214,7 @@ mod tests {
         };
         let loc = store.commit(&lib, staged, &hint).unwrap().locator;
         let asset = AssetId::from_u128(7);
-        let key = store.sidecar_key(&loc, &asset);
+        let key = store.sidecar_key(&lib, &loc, &asset).unwrap();
         store.put_sidecar(&lib, &key, b"{}").unwrap();
         store.journal_append(&lib, &[b"{\"seq\":1}".to_vec()]).unwrap();
         store.put_doc(&DocScope::Instance, "config.toml", b"# x").unwrap();

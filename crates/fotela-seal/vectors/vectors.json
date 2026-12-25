@@ -193,6 +193,16 @@
       "what": "zeros, and then something"
     }
   ],
+  "external_sidecar_names": [
+    {
+      "asset_id": "00000000000000000000000001",
+      "name": "ee26f7a59952c6d23d5dc4f990d557ba4608aab3f1184bee26d11e6b8d8f5fc4"
+    },
+    {
+      "asset_id": "7ZZZZZZZZZZZZZZZZZZZZZZZZZ",
+      "name": "2fe5cf7e30561fc3ee02f7afbeccdebe4511619e006170737dba9b112d5e2256"
+    }
+  ],
   "keyring": {
     "file": {
       "libraries": [

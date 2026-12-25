@@ -574,7 +574,7 @@ impl ScanRun {
                         mark(inst, id, &mut self.marked)?;
                         let now = inst.env.clock.now();
                         let asset_id = AssetId::from_u128(inst.env.new_id());
-                        let key = inst.meta().sidecar_key(&entry.locator, &asset_id);
+                        let key = inst.meta().sidecar_key(id, &entry.locator, &asset_id)?;
                         let sidecar = Sidecar {
                             v: SIDECAR_VERSION,
                             asset_id,

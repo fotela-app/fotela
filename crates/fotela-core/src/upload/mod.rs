@@ -511,7 +511,7 @@ impl Instance {
         let exif = read[0].3.clone();
         let now = self.env.clock.now();
         let asset_id = AssetId::from_u128(self.env.new_id());
-        let key = self.meta().sidecar_key(&primary_loc, &asset_id);
+        let key = self.meta().sidecar_key(lib, &primary_loc, &asset_id)?;
         let settled: Vec<UploadId> = std::iter::once(id.clone())
             .chain(other.as_ref().map(|(o, _)| o.clone()))
             .collect();

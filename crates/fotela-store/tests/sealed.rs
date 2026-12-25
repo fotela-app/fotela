@@ -377,7 +377,9 @@ fn what_a_crash_before_the_sidecar_leaves_is_found_again_and_the_staging_folder_
 fn a_closed_fence_stops_everything_that_writes_the_truth() {
     let (disk, stores) = Disk::new();
     let locator = put(&stores, &disk.lib, b"a photo", 0).locator;
-    let key = stores.sidecar_key(&locator, &fotela_protocol::AssetId::from_u128(1));
+    let key = stores
+        .sidecar_key(&disk.lib, &locator, &fotela_protocol::AssetId::from_u128(1))
+        .unwrap();
     let staged = stores.stage(&disk.lib, &mut &b"another"[..]).unwrap();
     let scope = DocScope::System;
     drop(stores);
@@ -407,10 +409,42 @@ fn a_closed_fence_stops_everything_that_writes_the_truth() {
 }
 
 #[test]
-fn watched_folders_external_libraries_and_the_backup_are_refused() {
+fn what_is_watched_is_sealed_under_the_name_of_its_document() {
+    let (disk, stores) = Disk::new();
+    let names = ["watch.json", "watch.json.restored"];
+    for name in names {
+        stores.put_doc(&DocScope::Instance, name, WORD).unwrap();
+        assert_eq!(stores.get_doc(&DocScope::Instance, name).unwrap().unwrap(), WORD);
+        let file = fs::read(disk.root().join(name)).unwrap();
+        assert!(!file.windows(WORD.len()).any(|w| w == WORD));
+    }
+    fs::rename(disk.root().join(names[0]), disk.root().join(names[1])).unwrap();
+    assert!(stores.get_doc(&DocScope::Instance, names[1]).is_err());
+    let new = stores.put_doc(&DocScope::Instance, "new.json", b"{}");
+    assert!(matches!(new, Err(StoreError::Unsupported(_))), "{new:?}");
+}
+
+#[test]
+fn the_sidecar_of_an_external_asset_has_a_name_that_says_nothing() {
+    let (disk, stores) = Disk::new();
+    let id = fotela_protocol::AssetId::from_u128(7);
+    let key = |file: &str| {
+        let locator = Locator::from_raw(format!("x:1:{file}"));
+        stores.sidecar_key(&disk.lib, &locator, &id).unwrap()
+    };
+    assert_eq!(key("Trips/a.jpg"), key("b.jpg"), "a file that moved keeps its sidecar");
+    stores.put_sidecar(&disk.lib, &key("b.jpg"), WORD).unwrap();
+    assert_eq!(stores.get_sidecar(&disk.lib, &key("b.jpg")).unwrap().unwrap(), WORD);
+    let listed: Vec<_> = stores.list_sidecars(&disk.lib).unwrap().map(|k| k.unwrap()).collect();
+    assert_eq!(listed, [key("b.jpg")]);
+    let named = |p: &PathBuf| p.to_string_lossy().contains(id.as_str());
+    assert!(!disk.files().iter().any(named));
+}
+
+#[test]
+fn external_libraries_and_the_backup_are_refused() {
     let (_disk, mut stores) = Disk::new();
     let refused = |r: fotela_store::Result<()>| assert!(matches!(r, Err(StoreError::Unsupported(_))), "{r:?}");
-    refused(stores.put_doc(&DocScope::Instance, "watch.json", b"{}"));
     refused(stores.create_library(&LibraryDoc {
         external_root: Some("/photos".into()),
         ..doc(3, "trips")
@@ -436,10 +470,18 @@ fn the_second_implementation_opens_a_whole_data_directory() {
     put(&stores, &disk.lib, b"a photo", 1);
     stores.journal_seal_segment(&disk.lib).unwrap();
     append(&stores, &disk.lib, "{\"op\":\"tag.add\"}");
-    let key = stores.sidecar_key(&locator, &fotela_protocol::AssetId::from_u128(1));
+    let key = stores
+        .sidecar_key(&disk.lib, &locator, &fotela_protocol::AssetId::from_u128(1))
+        .unwrap();
     stores.put_sidecar(&disk.lib, &key, b"{\"v\":1}").unwrap();
     stores.put_doc(&DocScope::System, "accounts.json", b"{\"people\":1}").unwrap();
     stores.put_doc(&DocScope::Instance, "config.toml", b"# plain").unwrap();
+    stores.put_doc(&DocScope::Instance, "watch.json", b"{}").unwrap();
+    let external = Locator::from_raw("x:1:a.jpg");
+    let key = stores
+        .sidecar_key(&disk.lib, &external, &fotela_protocol::AssetId::from_u128(2))
+        .unwrap();
+    stores.put_sidecar(&disk.lib, &key, b"{\"v\":1}").unwrap();
     stores
         .put_doc(&DocScope::Library(disk.lib.clone()), "trash/a.json", b"[]")
         .unwrap();
@@ -465,7 +507,7 @@ fn the_second_implementation_opens_a_whole_data_directory() {
     };
     let (fine, said) = open(&format!("{PASSPHRASE}\n"), &[disk.root(), &clear]);
     assert!(fine, "{said}");
-    let expected = "opened: 1 derived, 3 document, 2 original, 2 segment, 1 sidecar, 1 upload, 2 vectors";
+    let expected = "opened: 1 derived, 4 document, 2 original, 2 segment, 2 sidecar, 1 upload, 2 vectors";
     assert_eq!(said.trim(), expected);
     let original = disk.original(&locator);
     assert!(fs::read(clear.join(original.strip_prefix(disk.root()).unwrap())).unwrap() == photo);
@@ -497,7 +539,14 @@ fn write_everything(stores: &Stores, lib: &LibraryId, sessions: &SessionsFile, s
     let again = stores.stage(lib, &mut &photo[..]).unwrap();
     stores.sync_staged(&[&again]).unwrap();
     stores.restore(lib, again, &locator).unwrap();
-    let key = stores.sidecar_key(&locator, &fotela_protocol::AssetId::from_u128(1));
+    let key = stores
+        .sidecar_key(lib, &locator, &fotela_protocol::AssetId::from_u128(1))
+        .unwrap();
+    stores.put_sidecar(lib, &key, TEXT).unwrap();
+    let external = Locator::from_raw("x:1:Marmalade/a.jpg");
+    let key = stores
+        .sidecar_key(lib, &external, &fotela_protocol::AssetId::from_u128(2))
+        .unwrap();
     stores.put_sidecar(lib, &key, TEXT).unwrap();
     let record = std::str::from_utf8(TEXT).unwrap();
     append(stores, lib, record);
@@ -510,6 +559,8 @@ fn write_everything(stores: &Stores, lib: &LibraryId, sessions: &SessionsFile, s
         (DocScope::System, "links.json"),
         (DocScope::System, "family.json"),
         (DocScope::Instance, "backup.json"),
+        (DocScope::Instance, "watch.json"),
+        (DocScope::Instance, "watch.json.restored"),
     ] {
         stores.put_doc(&scope, name, TEXT).unwrap();
     }

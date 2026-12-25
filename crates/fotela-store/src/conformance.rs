@@ -156,9 +156,9 @@ fn sidecars(store: &dyn Store, lib: &LibraryId) {
     let asset = AssetId::from_u128(1);
     let jpg = put(store, lib, b"one", &hint(Some("2023-03-03T03:03:03"), "jpg"));
     let other = put(store, lib, b"two", &hint(Some("2023-03-03T03:03:04"), "jpg"));
-    let k1 = store.sidecar_key(&jpg.locator, &asset);
-    let k2 = store.sidecar_key(&other.locator, &AssetId::from_u128(2));
-    assert_eq!(k1, store.sidecar_key(&jpg.locator, &asset), "keys are stable");
+    let k1 = store.sidecar_key(lib, &jpg.locator, &asset).unwrap();
+    let k2 = store.sidecar_key(lib, &other.locator, &AssetId::from_u128(2)).unwrap();
+    assert_eq!(k1, store.sidecar_key(lib, &jpg.locator, &asset).unwrap(), "keys are stable");
     assert_ne!(k1, k2);
 
     assert_eq!(store.get_sidecar(lib, &k1).unwrap(), None);

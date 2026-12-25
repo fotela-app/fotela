@@ -248,7 +248,7 @@ pub struct SegmentText {
 
 pub trait MetaStore: Send + Sync {
     // --- sidecars: the key is fixed at asset creation; writes are atomic.
-    fn sidecar_key(&self, primary: &Locator, asset: &AssetId) -> SidecarKey;
+    fn sidecar_key(&self, lib: &LibraryId, primary: &Locator, asset: &AssetId) -> Result<SidecarKey>;
     fn put_sidecar(&self, lib: &LibraryId, key: &SidecarKey, bytes: &[u8]) -> Result<()>;
     fn get_sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<Option<Vec<u8>>>;
     fn delete_sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<()>;

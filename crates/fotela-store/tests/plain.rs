@@ -123,7 +123,7 @@ fn layout_is_the_documented_date_tree() {
     let h2 = blake3::hash(b"no exif").to_hex().to_string();
     assert_eq!(undated.locator.as_str(), format!("p:undated/{}.png", &h2[..12]));
 
-    let key = store.sidecar_key(&dated.locator, &AssetId::from_u128(1));
+    let key = store.sidecar_key(&lib, &dated.locator, &AssetId::from_u128(1)).unwrap();
     store.put_sidecar(&lib, &key, b"{}\n").unwrap();
     let sidecar = dir
         .path()
@@ -131,10 +131,13 @@ fn layout_is_the_documented_date_tree() {
     assert_eq!(fs::read(sidecar).unwrap(), b"{}\n");
 
     // Same stem, different extension: two blobs, two sidecars.
-    let jpg_key = store.sidecar_key(
-        &fotela_protocol::Locator::from_raw(dated.locator.as_str().replace(".heic", ".jpg")),
-        &AssetId::from_u128(2),
-    );
+    let jpg_key = store
+        .sidecar_key(
+            &lib,
+            &fotela_protocol::Locator::from_raw(dated.locator.as_str().replace(".heic", ".jpg")),
+            &AssetId::from_u128(2),
+        )
+        .unwrap();
     assert_ne!(key, jpg_key);
 
     assert!(
