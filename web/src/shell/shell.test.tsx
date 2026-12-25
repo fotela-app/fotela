@@ -303,6 +303,18 @@ describe("the states", () => {
     expect(screen.queryByText(/Something went wrong!/)).toBeNull();
   });
 
+  it("says that nothing can be changed for now while the server is look only, and not otherwise", async () => {
+    const line = "This library can be looked at and downloaded. Nothing can be changed for now.";
+    const now = world();
+    const { client } = open("/photos/family", now);
+    await screen.findByText(/timeline family/);
+    expect(screen.queryByText(line)).toBeNull();
+    now.session = { setup: false, no_login: false, look_only: true, account: member };
+    await act(async () => client.refetchQueries({ queryKey: ["session"] }));
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.getByText(/timeline family/)).toBeTruthy();
+  });
+
   it("shows the unreachable bar when the server cannot be reached, and reads again from its button", async () => {
     const { client } = open("/photos/family", world());
     await screen.findByText(/timeline family/);
