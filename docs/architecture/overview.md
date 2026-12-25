@@ -43,7 +43,7 @@ All eight of the following were confirmed on 2026-11-25. Sections that depend on
 | A1 | The plaintext mode's on-disk layout is a folder tree by year and month, with file names made by the program | D12 | 3, 5 |
 | A2 | The mode belongs to the instance, is chosen at `init`, and cannot be switched in place | D1 | 2, 4 |
 | A3 | Plaintext mode supports read-only external libraries | D14 | 4 |
-| A4 | Encrypted mode uses SQLCipher, behind a cargo feature | D13 | 7, Appendix A |
+| A4 | Encrypted mode uses SQLite3 Multiple Ciphers, which is in every build (until 2026-12-24 the choice was SQLCipher, behind a cargo feature) | D13 | 7, Appendix A |
 | A5 | Encrypted mode is unlocked by hand at every start, and the passphrase is never written to disk | D8 | Appendix A |
 | A6 | Backups pushed to a remote are encrypted by default | D11 | 10 |
 | A7 | Deduplication is within a library | plan §3.3 | 3, 6 |

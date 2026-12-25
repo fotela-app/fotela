@@ -61,7 +61,7 @@ def texts(folder):
 
 
 def linked(meta, roots):
-    """The packages from a registry or git that the programs link, not what only builds or tests them."""
+    """The packages of others that the programs link, not what only builds or tests them."""
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     packages = {p["id"]: p for p in meta["packages"]}
     ours = {packages[i]["name"]: i for i in meta["workspace_members"]}
@@ -72,7 +72,7 @@ def linked(meta, roots):
             continue
         seen.add(one)
         todo += [d["pkg"] for d in nodes[one]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
-    found = [packages[i] for i in seen if packages[i]["source"]]
+    found = [packages[i] for i in seen if i not in meta["workspace_members"]]
     return sorted(found, key=lambda p: (p["name"], p["version"]))
 
 
@@ -124,9 +124,11 @@ def main():
 
     line = "-" * 72
     print(f"The Rust crates compiled into {', '.join(roots)} ({target}),\n"
-          "each used unchanged, with its source at https://crates.io/crates/<name>/<version>:\n")
+          "each used unchanged, with its source at https://crates.io/crates/<name>/<version>,\n"
+          "unless its line says otherwise:\n")
     for p in packages:
-        print(f"  {p['name']} {p['version']}  ({p['license'] or 'see its text below'})")
+        changed = "" if p["source"] else f"  changed; its source is third_party/{p['name']} in fotela's own"
+        print(f"  {p['name']} {p['version']}  ({p['license'] or 'see its text below'}){changed}")
     for text, names in by_text.items():
         print(f"\n{line}\n{', '.join(names)}\n{line}\n\n{text}")
     print(f"\n{line}\nThe Rust standard library\n{line}\n\n{standard_library()}")
