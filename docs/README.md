@@ -56,7 +56,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [what-must-never-change.md](reference/what-must-never-change.md): what no change may alter after P0 (§11).
 - [on-disk-format.md](reference/on-disk-format.md): the plaintext on-disk format: paths, sidecars, the journal, the account and links documents (§5).
 - [identifiers.md](reference/identifiers.md): asset, library and instance identifiers (§3).
-- [encrypted-format.md](reference/encrypted-format.md): the encrypted mode's format, not built yet (Appendix A).
+- [encrypted-format.md](reference/encrypted-format.md): the encrypted mode's format (Appendix A): a draft, in code but used by nothing yet.
 - [commands.md](reference/commands.md): the P0 commands and what each does (§8).
 - [dependencies.md](reference/dependencies.md): the crates and programs fotela depends on, and why (§9).
 - [app-contract.md](reference/app-contract.md): what a phone app or other outside client may rely on: discovery, device login, uploads, reading, the changes feed, operations, errors, and what is not settled before the first app release.
