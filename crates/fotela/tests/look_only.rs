@@ -384,6 +384,8 @@ fn a_watched_folder_and_the_days_emptying_wait_until_look_only_ends() {
     assert!(phone.join("new.jpg").exists());
     let jobs = || server.get("/api/admin/jobs").json()["last"].clone();
     assert_eq!(jobs().get("trash"), None, "an emptying was tried");
+    let why = server.get("/api/admin/trash").json()["refused"].to_string();
+    assert!(why.contains("looked at"), "{why}");
 
     reload(&cli, false);
     until("the trash was not emptied", || jobs()["trash"]["ok"] == true);
