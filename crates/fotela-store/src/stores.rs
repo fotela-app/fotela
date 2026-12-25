@@ -123,9 +123,15 @@ impl Stores {
     /// The locator of an original with this content, found by name: final
     /// names contain `-` and the first 8 characters of the hash. With `near`
     /// (a primary's locator), also the files in its folder named after its
-    /// stem (a Live Photo's video). `None` when nothing matches. Refused for
-    /// an external library.
-    pub fn find_original(&self, lib: &LibraryId, hash: &ContentHash, near: Option<&Locator>) -> Result<Option<Locator>> {
+    /// stem (a Live Photo's video). `None` when nothing matches. `purged` is as
+    /// in [`NameHint`]. Refused for an external library.
+    pub fn find_original(
+        &self,
+        lib: &LibraryId,
+        hash: &ContentHash,
+        _purged: u32,
+        near: Option<&Locator>,
+    ) -> Result<Option<Locator>> {
         self.refuse_external(lib)?;
         self.plain.find_original(lib, hash, near)
     }

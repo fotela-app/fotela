@@ -1375,6 +1375,7 @@ mod tests {
             captured: None,
             ext: "jpg",
             stem_of: None,
+            purged: 0,
         };
         let loc = store.commit(&lib, staged, &hint).unwrap().locator;
         let asset = AssetId::from_u128(7);

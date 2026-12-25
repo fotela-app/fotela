@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 /// Bump on any schema change, and on any change to what a journal record does to the index:
 /// a build that skips a record must not keep an index made by one that applied it. A mismatch
 /// means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 18;
+pub const SCHEMA_VERSION: i32 = 19;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {
@@ -571,9 +571,16 @@ pub fn find_blob(conn: &Connection, lib: &LibraryId, hash: &ContentHash) -> Resu
 }
 
 pub fn is_purged(conn: &Connection, lib: &LibraryId, hash: &ContentHash) -> Result<bool> {
+    Ok(times_purged(conn, lib, hash)? > 0)
+}
+
+/// How many times the journal of `lib` purged this content.
+pub fn times_purged(conn: &Connection, lib: &LibraryId, hash: &ContentHash) -> Result<u32> {
     Ok(conn
-        .prepare_cached("SELECT 1 FROM purged WHERE library_id = ?1 AND content_hash = ?2")?
-        .exists(params![lib.as_str(), hash.as_str()])?)
+        .prepare_cached("SELECT times FROM purged WHERE library_id = ?1 AND content_hash = ?2")?
+        .query_row(params![lib.as_str(), hash.as_str()], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0))
 }
 
 /// Follow a merge alias, if `id` is one.
