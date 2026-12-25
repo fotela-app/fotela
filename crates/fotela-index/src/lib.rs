@@ -110,6 +110,9 @@ const REBUILT: &[&str] = &[
 const FED: &[&str] = &["feed_open", "feed_change", "feed_head"];
 
 #[cfg(test)]
+mod cipher_tests;
+
+#[cfg(test)]
 mod replace_tests {
     use super::*;
 
