@@ -1,7 +1,7 @@
 ---
 title: Backup
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela-core/src/backup/, crates/fotela-store/src/backup/, crates/fotela/src/backup.rs, crates/fotela/src/restore.rs]
 ---
 
@@ -51,7 +51,7 @@ So `serve` writes two more things: the backup folder (outside the data directory
 - Restore drill on a released package (2026-12-19, the `0.1.0-rc.1` macOS archive as downloaded, macOS arm64, 4,004 synthetic files, 15.7 GiB, a backup with a password on the same internal disk): the first backup 49 seconds, the second 6 seconds, `backup verify --full` 12 seconds, `restore --full` 27 seconds with 0 errors and 0 warnings; the 8,012 originals, metadata and journal files are the same byte for byte; the restored account logs in and sees the same album and favourites; a wrong password restores nothing. Not done: 100 GB, and a backup on another disk or over a network.
 - 100,000 synthetic assets (about 280 bytes each, release build, this machine's disk): the first backup 55 seconds, one with nothing new 38 seconds, one with 100 more 39 seconds, restore 48 seconds, the index the same. The 2431 writes in `serve` during a 40-second backup: median 4.2 milliseconds, slowest 10 milliseconds (without a backup, 4.0 and 31).
 - A first backup of 12 GB killed at 15 seconds (5.3 GB written): running it again starts everything over, the repository 17.0 GB; `backup prune --apply` collects the data nobody uses (whether or not a backup is to be deleted). A long backup does not behave this way: restic saves an index about every 10 minutes (measured with the rate limited to 8 MB/s: the first index file at 10.1 minutes); killed at 11.1 minutes with 5.3 GB written, running again added only 7.1 GB (12.0 GB in all), that is, at most about ten minutes are done again.
-- Not done: automatic backup and alerts (`export-restore-and-scrub`), S3 and ssh (`backup-remote-backends`), encrypted instances, changing the password afterwards, stopping a job from the page.
+- Not done: automatic backup and alerts (`export-restore-and-scrub`), S3 and ssh (`backup-remote-backends`), changing the password afterwards, stopping a job from the page.
 - Linux (arm64 container, 2026-12-01, run as root): all the test programs of backup (protocol, store, core, and `fotela`'s) and clippy of the whole workspace pass; `fetch-restic.sh` was run there too. Run as root, the test for "an original that cannot be read" prints `NOT TESTED`.
 - CI (PR #38): on macOS, Linux x86_64 and Windows all the backup tests really ran restic, and all passed; the page walk-through ran on Linux.
 - Not verified: NFS (not even loopback), SMB, a backup folder on exFAT (restic itself advises against a repository on SMB); a real power loss; 1 TB; a real backup target (the user looked at the page only on a clone of the acceptance library). On Windows, after the server is killed restic may finish writing the part it had in hand, leaving a part with no cut (not a backup; `prune` collects it). Stopping restic first (waiting at most 3 seconds) when the lease is lost or a signal arrives has no test of its own.
@@ -87,3 +87,18 @@ The user decided (2026-12-18) that a loss of metadata followed by a rebuild must
 **Measured with metadata lost before a rebuild** (the same day and machine): on such a clone with one backup, 25 sidecars and 5 of their originals removed and the index rebuilt: a look 3.6 s (7.2 s with every original read), putting the 30 back 1.5 s, the canonical dump as before the loss and `verify --full` clean. With 100,000 made-up photos and the same loss: a look 7.0 s, putting back 10.7 s, most of it the index built again, during which changes wait. A look now always reads the newest complete backup's list, so one that finds nothing takes seconds too (2.2 s and 5.5 s).
 
 With *every* sidecar lost, and the index rebuilt from nothing: on the clone (918, and 5 originals) a look 5.7 s, putting back 8.9 s; with 100,000 a look 23 s, putting back 15 min, nearly all of it flushing each sidecar to the disk, with its progress shown and the other requests answered meanwhile (the slowest took 0.01 s). Both times the canonical dump was as before. Above 1000 sidecars restic is given the libraries' whole `assets` folders once, not names.
+
+### 34.7 An encrypted data directory (2026-12-25)
+
+OpenSpec change `encrypted-parity`. Every command, route and button above works on [an encrypted data directory](encrypted-mode.md) too. The backup holds the encrypted files as they lie on the disk, so it can be made without a backup password and still shows no picture, name or date; what it does show is in [the format](../reference/encrypted-format.md#a7-where-the-files-lie). `fotela-store/src/backup/places.rs` is the difference between the two kinds: the trait `Places` says where an original, a sidecar and the journal's files lie, and opens a copy of one that came out of a backup.
+
+- **The keyring is in the cut**, written from the keys the process has in memory. When `keys/keyring` on the disk is missing, damaged or another one, the backup names it as a problem and is incomplete, and the copy in it still opens.
+- **Restoring asks for the passphrase of the day of the backup**, or with `--recovery-code` for the recovery code. `instance.json` and the keyring are read out of the backup first and the passphrase is tried on them, so with a wrong one nothing is copied and no folder is made. With `--password-stdin` the backup's password is the first line of standard input and the passphrase the second, since the backup has to be opened before anything is known of the library. Every other command reads the passphrase first.
+- **A copy from the page opens with today's passphrase.** The server has the keys and asks for none. It writes the keyring it has now into the copy, so a backup from before a change of passphrase, or one that lacks the key of a library made since, does as well. The two keyrings go separate ways from there.
+- **What is checked is the content.** An original restic read is opened and hashed against its sidecar. One that does not open, or is of a length no encrypted file has, is `damaged`; it goes into the backup as it is.
+- **What was purged** leaves no name behind that says which photo it was, since a file's name comes from a key. The index's record of purges is turned into the names those photos had (`was_purged`) and compared with what the last complete backup held.
+- **Putting back** encrypts a file anew under its own name; what came out of the backup is never on the disk in the clear. A copy that does not open is passed over for the next older backup, like one with the wrong hash.
+- **The photos of external libraries** lie readable in their folder, so they go into the backup only when it has a password. Without one, choosing them is refused before a repository is made. Such a data directory cannot have an external library yet; the rule is there for when it can.
+- **The log says only that a backup failed** or that its folder could not be looked at. The page says why, with the folder's name.
+
+A backup made before the passphrase was changed keeps opening with the old one, and pruning is what ends that.

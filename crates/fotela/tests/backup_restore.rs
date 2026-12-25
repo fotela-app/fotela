@@ -5,6 +5,7 @@
 
 use crate::common;
 use common::*;
+use fotela_store::DocScope;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -672,7 +673,7 @@ fn a_restored_copy_names_no_sign_in_service_and_a_tied_account_there_can_be_give
     let human = s.restore(&s.copy("copy2"), &[]).ok();
     assert!(human.stdout.contains("fotela account password"), "{}", human.stdout);
 
-    let accounts = || fs::read_to_string(target.join("meta/system/accounts.json")).unwrap();
+    let accounts = || s.cli.document(&target, DocScope::System, "accounts.json");
     assert!(accounts().contains("\"password\": \"outside\""));
     let data = target.to_str().unwrap();
     let given = s
@@ -798,9 +799,12 @@ fn a_restore_killed_at_either_point_leaves_a_folder_no_command_takes_for_a_data_
         let Some(s) = Set::new(None) else { return };
         let watched = s.cli.dir.path().join("phone");
         fs::create_dir(&watched).unwrap();
-        s.cli
-            .run(&["watch", "add", watched.to_str().unwrap(), "--library", "family"])
-            .ok();
+        // An encrypted data directory has no watched folder yet.
+        if s.cli.family_folder() == "family" {
+            s.cli
+                .run(&["watch", "add", watched.to_str().unwrap(), "--library", "family"])
+                .ok();
+        }
         s.push();
         let target = s.copy("copy");
         let crashed = s.cli.crash(
@@ -879,13 +883,7 @@ fn a_cache_folder_shared_with_the_source_refuses_the_restore_before_anything_is_
 fn restoring_an_incomplete_backup_names_the_newest_complete_one() {
     let Some(s) = Set::new(None) else { return };
     let first = s.push();
-    let original = s
-        .cli
-        .files("originals/family")
-        .into_iter()
-        .find(|f| !f.starts_with('.'))
-        .unwrap();
-    std::fs::remove_file(s.cli.data().join("originals/family").join(original)).unwrap();
+    std::fs::remove_file(&s.cli.original_paths()[0]).unwrap();
     let second = s.cli.run(&["backup", "push", "--json"]);
     assert_eq!(second.code, 1, "{}", second.stdout);
     let target = s.cli.dir.path().join("copy");

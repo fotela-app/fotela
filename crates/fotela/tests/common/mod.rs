@@ -3,7 +3,7 @@
 
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
 use fotela_protocol::LibraryId;
-use fotela_store::{BlobStore, Durability, Fence, Keys, MetaStore, SealedStore, Stores, Typed};
+use fotela_store::{BlobStore, DocScope, Durability, Fence, Keys, MetaStore, SealedStore, Stores, Typed};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -159,12 +159,15 @@ impl Cli {
             .spawn()
             .unwrap();
         // A child that refuses before reading closes the pipe; its reply is what counts.
-        let first = if self.encrypted {
-            format!("{PASSPHRASE}\n")
-        } else {
-            String::new()
+        let passphrase = format!("{PASSPHRASE}\n");
+        let typed = match args {
+            _ if !self.encrypted => input.to_owned(),
+            // These open no library, and a restore asks for the backup's password first.
+            ["backup", "list" | "verify" | "prune", ..] => input.to_owned(),
+            ["backup", "restore", ..] => input.to_owned() + &passphrase,
+            _ => passphrase + input,
         };
-        let _ = child.stdin.take().unwrap().write_all((first + input).as_bytes());
+        let _ = child.stdin.take().unwrap().write_all(typed.as_bytes());
         Self::finish(child.wait_with_output().unwrap())
     }
     /// Run with a failpoint armed; the process is expected to die there.
@@ -227,17 +230,49 @@ impl Cli {
         keys.map(|k| (k.to_string(), stores.get_sidecar(&lib, &k).unwrap().unwrap()))
             .collect()
     }
+    /// What the folders of `family` are called.
+    pub fn family_folder(&self) -> String {
+        self.sealed().map_or("family".to_owned(), |(_, id)| id.to_string())
+    }
+    /// Where the originals of `family` lie; not what waits in staging.
+    pub fn original_paths(&self) -> Vec<PathBuf> {
+        let root = self.data().join("originals").join(self.family_folder());
+        let names = list(&root).into_iter().filter(|f| !f.starts_with('.'));
+        names.map(|f| root.join(f)).collect()
+    }
+    /// Where the sidecars of `family` lie.
+    pub fn sidecar_paths(&self) -> Vec<PathBuf> {
+        let root = self.data().join("meta").join(self.family_folder()).join("assets");
+        list(&root).into_iter().map(|f| root.join(f)).collect()
+    }
+    /// What the original or sidecar of `family` at `path` holds: put back into an encrypted
+    /// library, its file has other bytes.
+    pub fn opened(&self, path: &Path) -> Vec<u8> {
+        if !self.encrypted {
+            return std::fs::read(path).unwrap();
+        }
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let mut held = self.originals().into_iter().chain(self.sidecar_files());
+        held.find(|(at, _)| at.trim_start_matches("e:") == name).unwrap().1
+    }
     /// For looking into an encrypted data directory beside whoever has it open.
     fn sealed(&self) -> Option<(Stores, LibraryId)> {
         if !self.encrypted {
             return None;
         }
-        let (data, skip) = (self.data(), Durability::Skip);
-        let keys = Keys::unlock(&data, &Typed::new(PASSPHRASE)).unwrap();
-        let stores = Stores::sealed(SealedStore::open(&data, &data, skip, Fence::new(), keys).unwrap());
+        let stores = Stores::sealed(sealed_store(&self.data()));
         let libraries = stores.libraries().unwrap();
         let family = libraries.iter().find(|l| l.slug.as_str() == "family").unwrap();
         Some((stores, family.library_id.clone()))
+    }
+    /// What a document of the data directory at `data` says.
+    pub fn document(&self, data: &Path, scope: DocScope, name: &str) -> String {
+        let bytes = match (self.encrypted, &scope) {
+            (true, _) => sealed_store(data).get_doc(&scope, name).unwrap().unwrap(),
+            (false, DocScope::System) => std::fs::read(data.join("meta/system").join(name)).unwrap(),
+            (false, _) => std::fs::read(data.join(name)).unwrap(),
+        };
+        String::from_utf8(bytes).unwrap()
     }
     /// `(asset_id, number of blobs)` of every sidecar.
     pub fn assets(&self) -> Vec<(String, usize)> {
@@ -251,6 +286,11 @@ impl Cli {
             })
             .collect()
     }
+}
+
+fn sealed_store(data: &Path) -> SealedStore {
+    let keys = Keys::unlock(data, &Typed::new(PASSPHRASE)).unwrap();
+    SealedStore::open(data, data, Durability::Skip, Fence::new(), keys).unwrap()
 }
 
 /// Relative paths of all regular files below `root` (hidden ones too), sorted.

@@ -18,8 +18,9 @@
 
 use super::{Progress, overlaps, tool_error};
 use crate::{Error, Instance, Result, VerifyOptions, VerifyReport, failpoint, io_err};
-use fotela_protocol::{InstanceId, Slug};
-use fotela_store::backup::{BackupTool, Repo, Restoring, ToolError, complete_restored};
+use fotela_protocol::{InstanceDoc, InstanceId, Mode, Slug};
+use fotela_store::backup::{BackupTool, Repo, Restoring, ToolError, complete_restored, set_aside};
+use fotela_store::{KEYRING, Keys, StoreError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
@@ -45,6 +46,12 @@ pub struct RestoreOptions {
     /// Where the files of external libraries go, each into a folder named for its library.
     pub external_to: Option<PathBuf>,
     pub password: Option<String>,
+    /// The keys of the data directory that is served, for a copy of one that is encrypted: the
+    /// copy opens with its passphrase. Without them the passphrase of the day of the backup is
+    /// asked for, by [`crate::Env::passphrase`].
+    pub keys: Option<Keys>,
+    /// What is asked for is the recovery code.
+    pub recovery_code: bool,
     /// Hash every original when verifying.
     pub full: bool,
 }
@@ -194,6 +201,39 @@ fn move_into(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// The keys of an encrypted backup, from what the person types; `None` for a plain one. Read
+/// before anything is written, so that a wrong passphrase costs nothing.
+fn ask_for_keys(
+    repo: &Repo,
+    dir: &str,
+    cut: &str,
+    target: &Path,
+    recovery_code: bool,
+    env: &crate::Env,
+    stop: &AtomicBool,
+) -> Result<Option<Keys>> {
+    let read = |name| repo.read(cut, name, stop).map_err(|e| tool_error(dir, e));
+    if InstanceDoc::parse(&read(INSTANCE)?)?.mode == Mode::Plain {
+        return match recovery_code {
+            true => Err(Error::Rejected(
+                "this backup is not encrypted and has no recovery code".into(),
+            )),
+            false => Ok(None),
+        };
+    }
+    let keyring = read(KEYRING)?;
+    let ask = env
+        .passphrase
+        .as_ref()
+        .ok_or_else(|| Error::Environment("this backup is encrypted, and nothing here can ask for its passphrase".into()))?;
+    match Keys::restored(target, &keyring, &ask()?, recovery_code) {
+        Err(StoreError::WrongPassphrase) if !recovery_code => Err(Error::Environment(
+            "that passphrase does not open this backup, which needs the one from the day it was made; the recovery code opens it too, with --recovery-code".into(),
+        )),
+        keys => Ok(Some(keys?)),
+    }
+}
+
 /// Restore a backup into a new data directory, open it (which builds the
 /// index) and verify it. Every refusal comes before anything is created.
 pub fn restore(env: crate::Env, options: RestoreOptions) -> Result<RestoreReport> {
@@ -216,6 +256,8 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         at,
         external_to,
         password,
+        keys,
+        recovery_code,
         full,
     } = options;
     let tool_dir = env.storage.backup_tool.clone();
@@ -333,6 +375,11 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
     };
     let half = |e| half_way(&target, &shown, e);
 
+    let keys = match keys {
+        Some(keys) => Some(keys.for_copy(&target)?),
+        None => ask_for_keys(&repo, &shown, &cut, &target, recovery_code, &env, stop)?,
+    };
+
     // Files first: nothing there looks like a data directory.
     if let Some(files) = &files {
         bring(files, &target).map_err(half)?;
@@ -356,16 +403,11 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
     let restoring = target.join(RESTORING);
     fs::create_dir_all(&restoring).map_err(io_err(&restoring))?;
     repo.restore(&cut, &restoring, stop).map_err(half)?;
-    let watch_doc = restoring.join(WATCH);
-    let watch_aside = restoring.join(WATCH_ASIDE);
-    let mut folders = Vec::new();
-    if watch_doc.is_file() {
-        let bytes = fs::read(&watch_doc).map_err(io_err(&watch_doc))?;
-        if let Ok(doc) = serde_json::from_slice::<WatchDocShape>(&bytes) {
-            folders = doc.folders;
-        }
-        fs::rename(&watch_doc, &watch_aside).map_err(io_err(&watch_doc))?;
-    }
+    let watched = set_aside(&restoring, keys.as_ref(), WATCH, WATCH_ASIDE)?;
+    let folders = watched
+        .and_then(|bytes| serde_json::from_slice::<WatchDocShape>(&bytes).ok())
+        .map(|doc| doc.folders)
+        .unwrap_or_default();
     let config_doc = restoring.join(CONFIG);
     let (mut listening_set_aside, mut search_helper_set_aside) = (false, false);
     let (mut workers_set_aside, mut fixed_set_aside, mut operator_set_aside) = (false, false, false);
@@ -386,12 +428,15 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
 
     // `instance.json` last: it is what makes the folder a data directory.
     move_into(&restoring, &target, &[INSTANCE])?;
+    if let Some(keys) = &keys {
+        keys.save()?;
+    }
     let instance_doc = restoring.join(INSTANCE);
     if instance_doc.is_file() {
         fs::rename(&instance_doc, target.join(INSTANCE)).map_err(io_err(&instance_doc))?;
     }
     fs::remove_dir(&restoring).map_err(io_err(&restoring))?;
-    complete_restored(&target)?;
+    complete_restored(&target, keys.as_ref())?;
 
     // Opening builds the index; `FOTELA_CACHE` applies.
     let kind = fotela_store::fs_kind(&target).map_err(io_err(&target))?;
@@ -400,7 +445,7 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         let why = format!("{} is not on a local disk", target.display());
         (None, Some(why))
     } else {
-        (Some(Instance::open(&target, env)?), None)
+        (Some(Instance::open_restored(&target, env, keys)?), None)
     };
     let verify = match &inst {
         Some(inst) => check(inst, full, how)?,

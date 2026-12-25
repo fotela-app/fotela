@@ -2,12 +2,14 @@
 //! data directory has lost. Where a file lies in a snapshot is known here
 //! only: the layers above name it by its locator or its sidecar's key.
 
+use super::places::Copied;
 use super::restic::{Repo, Restoring, ToolError};
-use super::set::{hash_file, new_scratch, relative};
+use super::set::{hash_original, is_missing, new_scratch, relative};
 use crate::fsutil::io_err;
 use crate::{BlobStat, BlobStore, MetaStore, Result, Staged, Stores};
 use fotela_protocol::{AssetId, ContentHash, LibraryId, Locator, SidecarKey};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -62,23 +64,21 @@ pub struct PutBackSource {
 
 impl Stores {
     pub fn put_back_source(&self) -> Result<PutBackSource> {
-        let plain = self.plain()?;
-        let (durability, fence) = plain.writing();
-        Ok(PutBackSource {
-            stores: Stores::open_fenced(plain.root(), plain.root(), durability, fence)?,
-        })
+        Ok(PutBackSource { stores: self.again()? })
     }
 }
 
 impl PutBackSource {
     pub fn original(&self, lib: &LibraryId, locator: &Locator) -> Result<Candidate> {
-        let plain = self.stores.plain()?;
-        relative(plain.root(), &plain.blob_path(lib, locator)?).map(Candidate)
+        self.candidate(&self.stores.places().original_path(lib, locator)?)
     }
 
     pub fn sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<Candidate> {
-        let plain = self.stores.plain()?;
-        relative(plain.root(), &plain.sidecar_path(lib, key)?).map(Candidate)
+        self.candidate(&self.stores.places().sidecar_path(lib, key)?)
+    }
+
+    fn candidate(&self, path: &Path) -> Result<Candidate> {
+        relative(self.stores.places().root(), path).map(Candidate)
     }
 
     /// Where the sidecar of a new asset with this original would be.
@@ -91,17 +91,22 @@ impl PutBackSource {
         &self.stores
     }
 
-    /// The sidecars a snapshot has of the libraries given by id and slug.
+    /// The sidecars a snapshot has of these libraries.
     pub fn sidecars_in(
         &self,
         repo: &Repo,
         snapshot: &str,
-        libraries: &[(LibraryId, String)],
+        libraries: &[LibraryId],
         stop: &AtomicBool,
     ) -> std::result::Result<Vec<(LibraryId, SidecarKey, Candidate)>, ToolError> {
-        let folders: Vec<(String, &LibraryId)> = (libraries.iter())
-            .map(|(id, slug)| (format!("meta/{slug}/assets/"), id))
-            .collect();
+        let mut folders = Vec::new();
+        for id in libraries {
+            let Candidate(folder) = self.all_sidecars(id).map_err(|e| ToolError::Failed {
+                what: "ls",
+                message: e.to_string(),
+            })?;
+            folders.push((format!("{folder}/"), id));
+        }
         let below: Vec<String> = (folders.iter())
             .map(|(folder, _)| format!("/{}", folder.trim_end_matches('/')))
             .collect();
@@ -113,15 +118,15 @@ impl PutBackSource {
             .into_iter()
             .filter_map(|(name, _)| {
                 let (folder, id) = folders.iter().find(|(folder, _)| name.starts_with(folder))?;
-                let key = SidecarKey::from_raw(&name[folder.len()..]);
+                let key = self.stores.places().sidecar_at(&name[folder.len()..])?;
                 Some(((*id).clone(), key, Candidate(name)))
             })
             .collect())
     }
 
     /// The folder of all sidecars of a library, for [`PutBackSource::fetch`].
-    pub fn all_sidecars(&self, slug: &str) -> Candidate {
-        Candidate(format!("meta/{slug}/assets"))
+    pub fn all_sidecars(&self, lib: &LibraryId) -> Result<Candidate> {
+        self.candidate(&self.stores.places().meta_dir(lib)?.join("assets"))
     }
 
     /// The hashes of the uploads that are not settled yet. An original without
@@ -142,11 +147,10 @@ impl PutBackSource {
 
     /// The hash of an original as it is now; `None` when stopped.
     pub fn hash(&self, lib: &LibraryId, locator: &Locator, stop: &AtomicBool) -> Result<Option<ContentHash>> {
-        let path = self.stores.plain()?.blob_path(lib, locator)?;
-        hash_file(&path, stop).map_err(io_err(&path))
+        hash_original(&self.stores, lib, locator, stop)
     }
 
-    /// Which of `wanted` the snapshot has, each with its size there.
+    /// Which of `wanted` the snapshot has, each with the length of its content there.
     pub fn held(
         &self,
         repo: &Repo,
@@ -166,6 +170,7 @@ impl PutBackSource {
             .into_iter()
             .map(|(name, size)| (Candidate(name), size))
             .filter(|(candidate, _)| wanted.contains(candidate))
+            .filter_map(|(candidate, size)| Some((candidate, self.stores.places().content_len(size)?)))
             .collect())
     }
 
@@ -192,31 +197,47 @@ impl PutBackSource {
     }
 
     /// An original that was fetched, staged in its library and flushed; `None`
-    /// when it did not come out. The caller compares its hash.
+    /// when it did not come out, or does not open. The caller compares its hash.
     pub fn staged(&self, lib: &LibraryId, file: &Candidate, scratch: &Scratch) -> Result<Option<Staged>> {
-        let path = scratch.dir.join(&file.0);
-        let mut from = match fs::File::open(&path) {
-            Ok(from) => from,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_err(&path)(e)),
-        };
-        let staged = self.stores.stage(lib, &mut from)?;
-        drop(from);
-        let _ = fs::remove_file(&path);
-        self.stores.sync_staged(&[&staged])?;
-        Ok(Some(staged))
+        let staged = self.with_copy(lib, Copied::Original, file, scratch, |from| self.stores.stage(lib, from))?;
+        if let Some(staged) = &staged {
+            self.stores.sync_staged(&[staged])?;
+        }
+        Ok(staged)
     }
 
-    /// A sidecar that was fetched; `None` when it did not come out.
-    pub fn read(&self, file: &Candidate, scratch: &Scratch) -> Result<Option<Vec<u8>>> {
+    /// A sidecar that was fetched; `None` when it did not come out, or does not open.
+    pub fn read(&self, lib: &LibraryId, file: &Candidate, scratch: &Scratch) -> Result<Option<Vec<u8>>> {
+        self.with_copy(lib, Copied::Sidecar, file, scratch, |from| {
+            let mut bytes = Vec::new();
+            from.read_to_end(&mut bytes).map_err(io_err(Path::new(&file.0)))?;
+            Ok(bytes)
+        })
+    }
+
+    /// What `take` makes of the content of a file that was fetched, which is then removed. One
+    /// that does not open is as good as not there: an older backup may have it whole.
+    fn with_copy<T>(
+        &self,
+        lib: &LibraryId,
+        what: Copied,
+        file: &Candidate,
+        scratch: &Scratch,
+        take: impl FnOnce(&mut dyn Read) -> Result<T>,
+    ) -> Result<Option<T>> {
         let path = scratch.dir.join(&file.0);
-        match fs::read(&path) {
-            Ok(bytes) => {
+        let opened = self.stores.places().open_copy(lib, what, &path);
+        let taken = match opened.map_err(io_err(&path)) {
+            Ok(mut from) => take(&mut *from),
+            Err(e) if is_missing(&e) => return Ok(None),
+            Err(e) => Err(e),
+        };
+        match taken {
+            Err(e) if !e.is_damage() => Err(e),
+            taken => {
                 let _ = fs::remove_file(&path);
-                Ok(Some(bytes))
+                Ok(taken.ok())
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(io_err(&path)(e)),
         }
     }
 }

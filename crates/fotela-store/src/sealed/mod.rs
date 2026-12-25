@@ -1,6 +1,7 @@
 //! Encrypted store: every file sealed as `docs/reference/encrypted-format.md` says, under names
 //! that say nothing (A.7 there). Everything lies in the local data directory.
 
+mod backup;
 mod folder;
 mod journal;
 mod keys;
@@ -27,7 +28,7 @@ use crate::{
     MetaStore, NameHint, Result, SegmentText, Staged, StoreError,
 };
 use folder::Folder;
-pub use keys::Keys;
+pub use keys::{KEYRING, Keys};
 
 const LOCATOR_PREFIX: &str = "e:";
 

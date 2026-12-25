@@ -10,9 +10,9 @@
 //! Nothing may be purged until the push has ended.
 
 use super::restic::{Progress, Push, Pushed, Repo, ToolError};
-use crate::fsutil::{io_err, unique_name};
-use crate::{BlobStat, BlobStore, Durability, MetaStore, Result, StoreError, Stores};
-use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, SidecarFile, SidecarKey};
+use crate::fsutil::{atomic_write_private, io_err, unique_name};
+use crate::{BlobStat, BlobStore, DocScope, Durability, Fence, Keys, MetaStore, Result, SealedStore, StoreError, Stores};
+use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, SidecarFile};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -35,6 +35,8 @@ pub struct Cut {
     libraries: Vec<LibraryDoc>,
     /// Sealed journal segments, relative to the data directory.
     sealed: Vec<String>,
+    /// The keyring on the disk is not the one in memory, which the cut has.
+    keyring: Option<Problem>,
 }
 
 impl Drop for Cut {
@@ -72,23 +74,20 @@ pub struct Problem {
 }
 
 /// A sidecar or a sealed journal segment an earlier backup has and the data
-/// directory has not.
+/// directory has not, and no purge explains.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gone {
     /// `None` when the whole library is gone.
     pub library: Option<LibraryId>,
     /// For a person: its name below `meta/`.
     pub file: String,
-    /// For a sidecar: the start of its primary file's content hash, taken from
-    /// its name. A purge of such content explains why it is gone.
-    pub hash_prefix: Option<String>,
 }
 
 /// An original, as its sidecar describes it.
 struct Expected {
     library: LibraryId,
     asset_id: String,
-    locator: String,
+    locator: Locator,
     hash: ContentHash,
     path: PathBuf,
 }
@@ -190,29 +189,24 @@ pub(super) fn relative(root: &Path, path: &Path) -> Result<String> {
         .ok_or_else(|| StoreError::Other(format!("non-UTF-8 file name: {}", path.display())))
 }
 
-/// `None` when stopped.
-pub(super) fn hash_file(path: &Path, stop: &AtomicBool) -> std::io::Result<Option<ContentHash>> {
-    let mut file = fs::File::open(path)?;
+/// The hash of an original's content; `None` when stopped.
+pub(super) fn hash_original(stores: &Stores, lib: &LibraryId, loc: &Locator, stop: &AtomicBool) -> Result<Option<ContentHash>> {
+    let mut content = stores.open(lib, loc)?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 1 << 18];
     loop {
         if stop.load(Ordering::SeqCst) {
             return Ok(None);
         }
-        match file.read(&mut buf)? {
+        match content.read(&mut buf).map_err(io_err(Path::new(loc.as_str())))? {
             0 => return Ok(Some(ContentHash::from_bytes(hasher.finalize().as_bytes()))),
             n => hasher.update(&buf[..n]),
         };
     }
 }
 
-/// The hash in a file name fotela chose: `20190612-083100-ab12cd34.heic.json`
-/// or `7f3a9c0e11d2.png.json`.
-fn hash_prefix(key: &SidecarKey) -> Option<String> {
-    let name = key.as_str().rsplit('/').next()?;
-    let stem = name.split('.').next()?;
-    let hash = stem.rsplit('-').next()?;
-    (hash.len() >= 8 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hash.to_owned())
+pub(super) fn is_missing(e: &StoreError) -> bool {
+    matches!(e, StoreError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
 }
 
 impl Stores {
@@ -234,8 +228,10 @@ impl Stores {
             files: Vec::new(),
             libraries: self.libraries()?,
             sealed: Vec::new(),
+            keyring: None,
         };
-        let root = self.plain()?.root();
+        let places = self.places();
+        let root = places.root();
         let mut copied: Vec<String> = Vec::new();
         for name in ROOT_DOCS {
             if root.join(name).is_file() {
@@ -243,9 +239,8 @@ impl Stores {
             }
         }
         copied.extend(walk(root, &root.join("meta").join("system"), &[])?);
-        for lib in cut.libraries.clone() {
-            let meta = root.join("meta").join(lib.slug.as_str());
-            copied.extend(walk(root, &meta, &["assets", "journal"])?);
+        for lib in &cut.libraries {
+            copied.extend(walk(root, &places.meta_dir(&lib.library_id)?, &["assets", "journal"])?);
         }
         for name in copied {
             let (from, to) = (root.join(&name), cut.dir.join(&name));
@@ -254,8 +249,8 @@ impl Stores {
             cut.files.push(name);
         }
         for lib in cut.libraries.clone() {
-            let files = self.plain()?.journal_files(&lib.library_id)?;
-            let journal = format!("meta/{}/journal", lib.slug.as_str());
+            let files = places.journal_files(&lib.library_id)?;
+            let journal = relative(root, &places.meta_dir(&lib.library_id)?.join("journal"))?;
             cut.sealed.extend(files.sealed.into_iter().map(|s| format!("{journal}/{s}")));
             if let Some((name, bytes)) = files.current {
                 let name = format!("{journal}/{name}");
@@ -265,38 +260,77 @@ impl Stores {
                 cut.files.push(name);
             }
         }
+        if let Some((name, keyring)) = places.keyring() {
+            atomic_write_private(&cut.dir.join(name), &keyring, false)?;
+            cut.files.push(name.to_owned());
+            let wrong = match fs::read(root.join(name)) {
+                Ok(there) if there == keyring => None,
+                Ok(_) => Some(Wrong::Damaged),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Wrong::Missing),
+                Err(_) => Some(Wrong::Unreadable),
+            };
+            cut.keyring = wrong.map(|wrong| Problem {
+                library: None,
+                asset_id: None,
+                file: name.to_owned(),
+                wrong,
+            });
+        }
         Ok(cut)
     }
 
     /// A reader of the same data directory that can go to another thread.
     pub fn backup_source(&self) -> Result<BackupSource> {
-        let root = self.plain()?.root().to_owned();
         Ok(BackupSource {
-            stores: Stores::open_with(root.clone(), Durability::Flush)?,
-            root,
+            stores: self.again()?,
+            root: self.places().root().to_owned(),
         })
+    }
+}
+
+/// The stores of a data directory that is being restored, with the `keys` of an encrypted one.
+fn restored(root: &Path, keys: Option<&Keys>) -> Result<Stores> {
+    match keys {
+        None => Stores::open_with(root, Durability::Flush),
+        Some(keys) => SealedStore::open(root, root, Durability::Flush, Fence::new(), keys.clone()).map(Stores::sealed),
     }
 }
 
 /// Make the folders a data directory has even when nothing is in them, which a
 /// backup does not hold: call on one that was just restored.
-pub fn complete_restored(root: &Path) -> Result<()> {
+pub fn complete_restored(root: &Path, keys: Option<&Keys>) -> Result<()> {
     for name in ["meta", "originals"] {
         let dir = root.join(name);
         fs::create_dir_all(&dir).map_err(io_err(&dir))?;
     }
-    let stores = Stores::open_with(root, Durability::Flush)?;
+    let stores = restored(root, keys)?;
     for lib in stores.libraries()? {
-        let meta = root.join("meta").join(lib.slug.as_str());
+        let meta = stores.places().meta_dir(&lib.library_id)?;
         let mut dirs = vec![meta.join("assets"), meta.join("journal")];
         if lib.external_root.is_none() {
-            dirs.push(root.join("originals").join(lib.slug.as_str()).join(".staging"));
+            dirs.push(stores.places().staging_dir(&lib.library_id)?);
         }
         for dir in dirs {
             fs::create_dir_all(&dir).map_err(io_err(&dir))?;
         }
     }
     Ok(())
+}
+
+/// Puts the document `name` of a data directory that is being restored aside as `aside`, and
+/// gives what it holds; `None` when there is none. A sealed one opens under its own name only,
+/// so it is sealed again.
+pub fn set_aside(root: &Path, keys: Option<&Keys>, name: &str, aside: &str) -> Result<Option<Vec<u8>>> {
+    if !root.join(name).is_file() {
+        return Ok(None);
+    }
+    let stores = restored(root, keys)?;
+    let text = stores.get_doc(&DocScope::Instance, name)?;
+    if let Some(text) = &text {
+        stores.put_doc(&DocScope::Instance, aside, text)?;
+        stores.delete_doc(&DocScope::Instance, name)?;
+    }
+    Ok(text)
 }
 
 impl BackupSource {
@@ -309,6 +343,7 @@ impl BackupSource {
             external: BTreeMap::new(),
             libraries: cut.libraries.clone(),
         };
+        set.own.problems.extend(cut.keyring.clone());
         for lib in &cut.libraries {
             let id = &lib.library_id;
             let external = lib.external_root.is_some();
@@ -317,7 +352,7 @@ impl BackupSource {
             }
             for key in self.stores.list_sidecars(id)? {
                 let key = key?;
-                let name = relative(&self.root, &self.stores.plain()?.sidecar_path(id, &key)?)?;
+                let name = relative(&self.root, &self.stores.places().sidecar_path(id, &key)?)?;
                 let bytes = self.stores.get_sidecar(id, &key);
                 if matches!(bytes, Ok(None)) {
                     // Gone since it was listed; `gone` says so when it matters.
@@ -360,10 +395,7 @@ impl BackupSource {
         };
         let (path, root) = match self.stores.external(id) {
             Some(external) => (external.blob_path(id, &blob.locator), external.root().to_owned()),
-            None => (
-                self.stores.plain().and_then(|p| p.blob_path(id, &blob.locator)),
-                self.root.clone(),
-            ),
+            None => (self.stores.places().original_path(id, &blob.locator), self.root.clone()),
         };
         let named = path.and_then(|path| Ok((relative(&root, &path)?, path)));
         let Ok((name, path)) = named else {
@@ -373,6 +405,8 @@ impl BackupSource {
             Ok(None) => return wrong(Wrong::Missing),
             Ok(Some(BlobStat { len })) if len != blob.size => wrong(Wrong::Damaged),
             Ok(Some(_)) => {}
+            // Into the backup as it is: part of a photo may still be worth something.
+            Err(e) if e.is_damage() => wrong(Wrong::Damaged),
             Err(_) => return wrong(Wrong::Unreadable),
         }
         into.files.insert(
@@ -380,7 +414,7 @@ impl BackupSource {
             Expected {
                 library: id.clone(),
                 asset_id: asset_id.to_owned(),
-                locator: blob.locator.to_string(),
+                locator: blob.locator.clone(),
                 hash: blob.content_hash.clone(),
                 path,
             },
@@ -434,11 +468,11 @@ impl BackupSource {
         })?;
         let known: HashSet<(Option<LibraryId>, String)> = problems.iter().map(|p| (p.library.clone(), p.file.clone())).collect();
         let mut add = |of: &Expected, wrong| {
-            if !known.contains(&(Some(of.library.clone()), of.locator.clone())) {
+            if !known.contains(&(Some(of.library.clone()), of.locator.to_string())) {
                 problems.push(Problem {
                     library: Some(of.library.clone()),
                     asset_id: Some(of.asset_id.clone()),
-                    file: of.locator.clone(),
+                    file: of.locator.to_string(),
                     wrong,
                 });
             }
@@ -448,11 +482,12 @@ impl BackupSource {
             let Some((name, of)) = name.to_str().and_then(|n| originals.files.get_key_value(n)) else {
                 continue;
             };
-            let wrong = match hash_file(&of.path, run.stop) {
+            let wrong = match hash_original(&self.stores, &of.library, &of.locator, run.stop) {
                 Ok(None) => return Err(ToolError::Stopped),
                 Ok(Some(hash)) if hash == of.hash => continue,
                 Ok(Some(_)) => Wrong::Damaged,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Wrong::Missing,
+                Err(e) if e.is_damage() => Wrong::Damaged,
+                Err(e) if is_missing(&e) => Wrong::Missing,
                 Err(_) => Wrong::Unreadable,
             };
             reported.insert(name);
@@ -521,46 +556,42 @@ impl BackupSource {
     }
 
     /// What the snapshot `earlier` (a *files* part) has of the metadata and
-    /// `set` has not: purged, or lost. Not the sidecars of external libraries,
-    /// whose files are the person's to remove.
-    pub fn gone(&self, repo: &Repo, earlier: &str, set: &FileSet) -> std::result::Result<Vec<Gone>, ToolError> {
+    /// `set` has not: lost, unless `purged` (how often each content was, by
+    /// library) explains it. Not the sidecars of external libraries, whose
+    /// files are the person's to remove.
+    pub fn gone(
+        &self,
+        repo: &Repo,
+        earlier: &str,
+        set: &FileSet,
+        purged: &BTreeMap<LibraryId, Vec<(ContentHash, u32)>>,
+    ) -> std::result::Result<Vec<Gone>, ToolError> {
         let here: HashSet<&str> = set.plain.iter().map(String::as_str).collect();
+        let places = self.stores.places();
+        let folder = |lib: &LibraryDoc| places.meta_dir(&lib.library_id).and_then(|dir| relative(&self.root, &dir));
+        let folders: Vec<(String, &LibraryDoc)> = (set.libraries.iter())
+            .filter_map(|lib| Some((folder(lib).ok()?, lib)))
+            .collect();
+        let explained: BTreeMap<&LibraryId, _> = (purged.iter())
+            .map(|(id, purged)| (id, places.was_purged(id, purged)))
+            .collect();
         let mut out = Vec::new();
         for name in repo.list_files(earlier, "/meta")? {
             if here.contains(name.as_str()) {
                 continue;
             }
-            let Some((slug, file)) = name.strip_prefix("meta/").and_then(|rest| rest.split_once('/')) else {
-                continue;
-            };
-            let library = set.libraries.iter().find(|l| l.slug.as_str() == slug);
-            let sidecar = file.strip_prefix("assets/");
-            if sidecar.is_some() && library.is_some_and(|l| l.external_root.is_some()) {
-                continue;
+            let found = (folders.iter()).find_map(|(folder, lib)| Some((*lib, name.strip_prefix(folder)?.strip_prefix('/')?)));
+            if let Some((lib, sidecar)) = found.and_then(|(lib, file)| Some((lib, file.strip_prefix("assets/")?))) {
+                let id = &lib.library_id;
+                if lib.external_root.is_some() || explained.get(id).is_some_and(|purged| purged(sidecar)) {
+                    continue;
+                }
             }
             out.push(Gone {
-                library: library.map(|l| l.library_id.clone()),
-                hash_prefix: sidecar.and_then(|key| hash_prefix(&SidecarKey::from_raw(key))),
+                library: found.map(|(lib, _)| lib.library_id.clone()),
                 file: name.trim_start_matches("meta/").to_owned(),
             });
         }
         Ok(out)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_start_of_the_hash_is_read_from_a_sidecars_name() {
-        for (key, want) in [
-            ("2019/06/20190612-083100-ab12cd34.heic.json", Some("ab12cd34")),
-            ("undated/7f3a9c0e11d2.png.json", Some("7f3a9c0e11d2")),
-            ("2019/06/short.jpg.json", None),
-            ("x.json", None),
-        ] {
-            assert_eq!(hash_prefix(&SidecarKey::from_raw(key)).as_deref(), want, "{key}");
-        }
     }
 }

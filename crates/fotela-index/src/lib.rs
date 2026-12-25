@@ -31,9 +31,9 @@ pub use query::{
     asset_has_tag, asset_library, asset_shown, asset_shown_to, asset_values, asset_waiting, assets_tagged, blob_at, blobs_named,
     collect_file_count, collect_link, collect_usage, collection, collection_ids, expired, face_candidates, face_decisions,
     face_decisions_on, face_settings, guest_assets, has_album, has_person, in_album, members_of_library, month, months,
-    person_covers, persons, persons_of_member, photos_by_arrival, primary_blob, primary_blobs_named, purged_hashes, rows_of,
-    search_candidates, shown_albums, shown_albums_to, tags, timeline, timeline_counts, trash, trash_count, trashed_among,
-    trashed_with, waiting_in_album,
+    person_covers, persons, persons_of_member, photos_by_arrival, primary_blob, primary_blobs_named, purged_hashes, purges,
+    rows_of, search_candidates, shown_albums, shown_albums_to, tags, timeline, timeline_counts, trash, trash_count,
+    trashed_among, trashed_with, waiting_in_album,
 };
 
 use fotela_protocol::{ContentHash, Exif, Exposure, Gps, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};

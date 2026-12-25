@@ -442,14 +442,13 @@ fn the_sidecar_of_an_external_asset_has_a_name_that_says_nothing() {
 }
 
 #[test]
-fn external_libraries_and_the_backup_are_refused() {
+fn an_external_library_is_refused() {
     let (_disk, mut stores) = Disk::new();
     let refused = |r: fotela_store::Result<()>| assert!(matches!(r, Err(StoreError::Unsupported(_))), "{r:?}");
     refused(stores.create_library(&LibraryDoc {
         external_root: Some("/photos".into()),
         ..doc(3, "trips")
     }));
-    refused(stores.backup_source().map(|_| ()));
 }
 
 /// Runs only where `FOTELA_PYTHON` names a Python with the package `cryptography`; with

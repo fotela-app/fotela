@@ -9,6 +9,7 @@ use fotela_protocol::{ContentHash, LibraryId, PrevSegment, SegmentHeader};
 use fotela_seal::{HEADER_LEN, Kind, Next, Records, SealError, is_container};
 
 use super::{Library, SealedStore, seal, seal_err, unseal};
+use crate::backup::places::JournalFiles;
 use crate::fsutil::{atomic_write, io_err, read_optional, remove_unfinished};
 use crate::{JournalEntry, JournalInfo, Result, SegmentInfo, SegmentText, StoreError};
 
@@ -320,6 +321,21 @@ impl SealedStore {
         }
         tails.insert(lib.clone(), self.begin_after(&library, &last)?);
         Ok(())
+    }
+
+    /// For a backup: the closed segments by name, and the other as it lies there without a torn end.
+    pub(super) fn files_of_journal(&self, lib: &LibraryId) -> Result<JournalFiles> {
+        let library = self.library(lib)?;
+        let mut names = self.segments(&library)?;
+        let (Some(last), Some(_)) = (self.last_segment(lib, &library)?, names.pop()) else {
+            return Ok(JournalFiles::default());
+        };
+        let mut file = fs::read(&last.path).map_err(io_err(&last.path))?;
+        file.truncate((last.size - last.torn) as usize);
+        Ok(JournalFiles {
+            sealed: names.into_iter().map(|s| s.name).collect(),
+            current: Some((file_name(last.header.first_seq), file)),
+        })
     }
 
     pub(super) fn segment_text(&self, lib: &LibraryId, name: &str) -> Result<Option<SegmentText>> {

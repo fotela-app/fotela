@@ -416,22 +416,19 @@ pub fn look(
 ) -> Result<Look> {
     let (source, ids, scratch) = on_writer(writer, |inst| {
         inst.writable()?;
-        let ids: Vec<(LibraryId, String)> = inst
-            .own_libraries()
-            .map(|l| (l.library_id.clone(), l.slug.to_string()))
-            .collect();
+        let ids: Vec<LibraryId> = inst.own_libraries().map(|l| l.library_id.clone()).collect();
         Ok((inst.stores().put_back_source()?, ids, inst.cache_dir.join("db")))
     })?;
     // The originals first, the rows after: an import in between is then in
     // the rows and is not taken for a photo without metadata.
     let mut there: HashMap<LibraryId, Vec<Locator>> = HashMap::new();
-    for (id, _) in &ids {
+    for id in &ids {
         let listed = source.blobs().list(id)?.collect::<std::result::Result<_, _>>()?;
         there.insert(id.clone(), listed);
     }
     // After the list: an upload settled since then is in the rows.
     let mut uploading: HashMap<LibraryId, HashSet<ContentHash>> = HashMap::new();
-    for (id, _) in &ids {
+    for id in &ids {
         uploading.insert(id.clone(), source.uploading(id)?);
     }
     let libraries = on_writer(writer, |inst| {
@@ -509,7 +506,10 @@ pub fn look(
         let new = seeker.unknown(listed, only_loose)?;
         let whole = new.len() > READ_WHOLE;
         if whole {
-            let folders: Vec<Candidate> = ids.iter().map(|(_, slug)| source.all_sidecars(slug)).collect();
+            let folders: Vec<Candidate> = ids
+                .iter()
+                .map(|id| source.all_sidecars(id))
+                .collect::<std::result::Result<_, _>>()?;
             let names: Vec<&Candidate> = folders.iter().collect();
             bring(&source, &repo, snapshot, &names, &room, stop).map_err(trouble)?;
         }
@@ -522,7 +522,7 @@ pub fn look(
                 bring(&source, &repo, snapshot, &names, &room, stop).map_err(trouble)?;
             }
             for (id, key, at) in part {
-                seeker.read(id, key, at, source.read(at, &room)?, n);
+                seeker.read(id, key, at, source.read(id, at, &room)?, n);
             }
         }
     }
@@ -656,7 +656,12 @@ fn wrong(
     full: bool,
     stop: &AtomicBool,
 ) -> Result<Option<&'static str>> {
-    Ok(match source.stat(lib, locator)? {
+    let stat = match source.stat(lib, locator) {
+        // Of a length no encrypted file has.
+        Err(e) if e.is_damage() => return Ok(Some("damaged")),
+        stat => stat?,
+    };
+    Ok(match stat {
         None => Some("missing"),
         Some(stat) if stat.len != size => Some("damaged"),
         Some(_) if full => match source.hash(lib, locator, stop) {
@@ -917,15 +922,16 @@ impl Look {
                 let (repo, scratch) = tools.as_ref().expect("made above");
                 let (now, later): (Vec<Wanted>, Vec<Wanted>) = open.into_iter().partition(|w| w.first.is_some_and(|f| f <= n));
                 open = later;
-                let slugs: BTreeSet<String> = match now.first() {
+                let whole: BTreeSet<LibraryId> = match now.first() {
                     Some(Wanted {
                         what: What::Sidecar { .. },
                         ..
-                    }) if now.len() > READ_WHOLE => now.iter().map(|w| w.slug.clone()).collect(),
+                    }) if now.len() > READ_WHOLE => now.iter().map(|w| w.library.clone()).collect(),
                     _ => BTreeSet::new(),
                 };
-                if !slugs.is_empty() {
-                    let folders: Vec<Candidate> = slugs.iter().map(|slug| self.source.all_sidecars(slug)).collect();
+                if !whole.is_empty() {
+                    let folders = whole.iter().map(|id| self.source.all_sidecars(id));
+                    let folders: Vec<Candidate> = folders.collect::<std::result::Result<_, _>>()?;
                     let names: Vec<&Candidate> = folders.iter().collect();
                     bring(&self.source, repo, snapshot, &names, scratch, stop).map_err(|e| tool_error(&dir, e))?;
                 }
@@ -933,7 +939,7 @@ impl Look {
                     if stop.load(Ordering::SeqCst) {
                         return Err(stopped());
                     }
-                    let came = fetch(&self.source, repo, snapshot, batch, scratch, !slugs.is_empty(), stop)
+                    let came = fetch(&self.source, repo, snapshot, batch, scratch, !whole.is_empty(), stop)
                         .map_err(|e| tool_error(&dir, e))?;
                     let mut right = Vec::new();
                     for (w, found) in came {
@@ -1098,7 +1104,7 @@ fn fetch(
                     .filter(|staged| staged.content_hash() == hash)
                     .map(Found::Original),
                 What::Sidecar { asset_id, .. } => source
-                    .read(&w.at, scratch)
+                    .read(&w.library, &w.at, scratch)
                     .map_err(trouble)?
                     .filter(|bytes| SidecarFile::parse(bytes).is_ok_and(|f| f.asset_id().as_str() == asset_id))
                     .map(Found::Sidecar),

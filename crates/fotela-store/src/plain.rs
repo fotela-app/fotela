@@ -1,6 +1,7 @@
 //! Plaintext store (design doc §5): originals in a readable date tree, JSON
 //! sidecars mirroring it, JSON Lines journal.
 
+use crate::backup::places::JournalFiles;
 use crate::fsutil::{
     atomic_write, atomic_write_private, clear_staging, io_err, link_no_replace, list_folder, read_optional, remove_optional,
     remove_unfinished, safe_join, sync_dir, valid_kind,
@@ -26,14 +27,6 @@ pub(crate) const STAGING: &str = ".staging";
 const LOCATOR_PREFIX: &str = "p:";
 pub(crate) const EXTERNAL_LOCATOR_PREFIX: &str = "x:";
 pub(crate) const LIBRARY_DOC: &str = "library.json";
-
-/// The journal of one library, as files.
-#[derive(Default)]
-pub(crate) struct JournalFiles {
-    pub sealed: Vec<String>,
-    /// The name and the whole records of the segment still written to.
-    pub current: Option<(String, Vec<u8>)>,
-}
 
 /// Whether writes are flushed to stable storage before they are relied on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,10 +218,10 @@ impl PlainStore {
             .cloned()
             .ok_or_else(|| StoreError::UnknownLibrary(lib.to_string()))
     }
-    fn originals(&self, lib: &LibraryId) -> Result<PathBuf> {
+    pub(crate) fn originals(&self, lib: &LibraryId) -> Result<PathBuf> {
         Ok(self.root.join("originals").join(self.slug(lib)?.as_str()))
     }
-    fn meta(&self, lib: &LibraryId) -> Result<PathBuf> {
+    pub(crate) fn meta(&self, lib: &LibraryId) -> Result<PathBuf> {
         Ok(self.root.join("meta").join(self.slug(lib)?.as_str()))
     }
 
@@ -333,8 +326,8 @@ impl PlainStore {
 
     /// How this store flushes, and the fence it writes behind: for a second
     /// store on the same data directory.
-    pub(crate) fn writing(&self) -> (Durability, Fence) {
-        (self.durability, self.fence.clone())
+    pub(crate) fn fence(&self) -> Fence {
+        self.fence.clone()
     }
 
     pub(crate) fn root(&self) -> &Path {

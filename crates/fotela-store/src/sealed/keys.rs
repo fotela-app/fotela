@@ -14,7 +14,7 @@ use crate::fsutil::{atomic_write_private, read_optional};
 use crate::{Result, StoreError};
 
 /// The keyring's place in the data directory.
-pub(super) const KEYRING: &str = "keys/keyring";
+pub const KEYRING: &str = "keys/keyring";
 
 /// An unlocked keyring. A clone is the same one: every store on a data directory has to have it,
 /// so that a library one of them made can be read by the others.
@@ -58,10 +58,39 @@ impl Keys {
         Self::open_with(root, |ring| ring.recover(code))
     }
 
+    /// Opens `keyring`, which a backup holds, for the data directory that is to be restored into
+    /// `root`. Nothing is written until [`Keys::save`].
+    pub fn restored(root: &Path, keyring: &[u8], typed: &Typed, recovery: bool) -> Result<Self> {
+        Self::open_bytes(root.join(KEYRING), keyring, |ring| match recovery {
+            true => ring.recover(typed),
+            false => ring.unlock(typed),
+        })
+    }
+
+    /// The same keys for a copy of the data directory at `root`: it opens with the passphrase of
+    /// this one. Nothing is written until [`Keys::save`].
+    pub fn for_copy(&self, root: &Path) -> Result<Self> {
+        let ring = self.0.ring.lock().unwrap().clone();
+        Self::opened(root.join(KEYRING), ring, self.0.master.clone())
+    }
+
+    /// Writes the keyring to its place.
+    pub fn save(&self) -> Result<()> {
+        atomic_write_private(&self.0.path, &self.to_bytes(), true)
+    }
+
+    pub(super) fn to_bytes(&self) -> Vec<u8> {
+        self.0.ring.lock().unwrap().to_bytes()
+    }
+
     fn open_with(root: &Path, open: impl FnOnce(&Keyring) -> fotela_seal::Result<MasterKey>) -> Result<Self> {
         let path = root.join(KEYRING);
         let bytes = read_optional(&path)?.ok_or_else(|| StoreError::Other(format!("{} is missing", path.display())))?;
-        let ring = Keyring::parse(&bytes).map_err(seal_err(&path))?;
+        Self::open_bytes(path, &bytes, open)
+    }
+
+    fn open_bytes(path: PathBuf, bytes: &[u8], open: impl FnOnce(&Keyring) -> fotela_seal::Result<MasterKey>) -> Result<Self> {
+        let ring = Keyring::parse(bytes).map_err(seal_err(&path))?;
         let master = open(&ring).map_err(|e| match e {
             SealError::WrongPassphrase => StoreError::WrongPassphrase,
             e => seal_err(&path)(e),

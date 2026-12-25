@@ -16,9 +16,9 @@ mod restore;
 use crate::{Error, Instance, Result, io_err};
 use fotela_protocol::backup::{BACKUP_DOC, BACKUP_VERSION, BackupTags, Part};
 use fotela_protocol::{BackupDoc, InstanceId};
-use fotela_store::DocScope;
 pub use fotela_store::backup::Progress;
 use fotela_store::backup::{BackupTool, Repo, ToolError};
+use fotela_store::{DocScope, Keys};
 pub use keep::{Backup, Figures, Kept, Listed, ListedPart, Listing, Plan, Pruned, Reason, Verified, list, plan, prune, verify};
 pub use push::{Begun, Problem, Report, Step};
 pub use put_back::{Look, Lost, PutBack, look};
@@ -134,6 +134,16 @@ pub struct Recorded {
     password: Option<String>,
 }
 
+/// What a backup is to be, for [`prepare_known`].
+#[derive(Clone, Copy, Default)]
+pub struct Setup<'a> {
+    pub password: Option<&'a str>,
+    /// The files of external libraries too.
+    pub external: bool,
+    /// Of an encrypted data directory.
+    pub encrypted: bool,
+}
+
 /// The newest backup that has its cut.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Newest {
@@ -173,6 +183,18 @@ pub(crate) fn tool_error(dir: &str, e: ToolError) -> Error {
 
 fn rejected(e: impl std::fmt::Display) -> Error {
     Error::Rejected(e.to_string())
+}
+
+/// The photos of external libraries are not encrypted, and all else in the backup of an encrypted
+/// data directory is: they go into it only under a password.
+fn covered(external: bool, password: Option<&str>) -> Result<()> {
+    if external && password.is_none() {
+        return Err(Error::Rejected(
+            "the photos of external libraries are not encrypted: they can go into this backup only when it has a password, which is set with a new backup folder"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Whether one path equals, contains or lies inside the other.
@@ -250,11 +272,6 @@ impl Instance {
     /// What a backup folder must keep clear of, to be checked elsewhere: looking
     /// at a folder on a share that hangs must not hold the writer up.
     pub fn backup_folder_rules(&self) -> Result<FolderRules> {
-        self.needs_plain("a backup yet")?;
-        self.folders_in_use()
-    }
-
-    fn folders_in_use(&self) -> Result<FolderRules> {
         let mut clear = vec![
             (Near::Own("the data directory"), self.root.clone()),
             (Near::Own("the cache folder"), self.cache_dir.clone()),
@@ -276,7 +293,7 @@ impl Instance {
     /// What a copy of a backup, or the operator's socket, must keep clear of: the same, and the
     /// backup folder.
     pub fn copy_folder_rules(&self) -> Result<FolderRules> {
-        let mut rules = self.folders_in_use()?;
+        let mut rules = self.backup_folder_rules()?;
         if let Some(doc) = self.backup_doc().map_err(rejected)? {
             rules.clear.push((Near::Own("the backup folder"), doc.dir.into()));
         }
@@ -286,7 +303,9 @@ impl Instance {
     /// Write `backup.json`; on Unix only its owner can read it.
     pub fn backup_record(&self, doc: &BackupDoc) -> Result<()> {
         self.writable().map_err(rejected)?;
-        self.needs_plain("a backup yet")?;
+        if self.keys().is_some() {
+            covered(doc.external, doc.password.as_deref())?;
+        }
         if doc.v != BACKUP_VERSION {
             return Err(Error::Rejected(format!("{BACKUP_DOC}: version {} is not known", doc.v)));
         }
@@ -311,7 +330,9 @@ impl Instance {
     pub fn backup_target(&self) -> Result<Option<Target>> {
         Ok(self.backup_doc()?.map(|doc| Target {
             tool_dir: self.env.storage.backup_tool.clone(),
+            memory_dir: self.env.storage.memory_dir.clone(),
             instance: self.doc.instance_id.clone(),
+            keys: self.keys(),
             doc,
         }))
     }
@@ -370,7 +391,10 @@ pub fn included(tool_dir: Option<&Path>) -> Option<String> {
 #[derive(Clone)]
 pub struct Target {
     tool_dir: Option<PathBuf>,
+    memory_dir: Option<PathBuf>,
     instance: InstanceId,
+    /// What a copy of an encrypted data directory is opened with: nobody is there to be asked.
+    keys: Option<Keys>,
     doc: BackupDoc,
 }
 
@@ -427,6 +451,7 @@ impl Target {
         let env = crate::Env {
             storage: crate::StorageOptions {
                 backup_tool: self.tool_dir.clone(),
+                memory_dir: self.memory_dir.clone(),
                 command: Some("backup restore".into()),
                 ..Default::default()
             },
@@ -442,6 +467,8 @@ impl Target {
                 at: Some(at.to_owned()),
                 external_to: external_to.map(Path::to_path_buf),
                 password: self.doc.password.clone(),
+                keys: self.keys.clone(),
+                recovery_code: false,
                 full: true,
             },
             how,
@@ -487,10 +514,14 @@ pub fn prepare_known(
     env_tool: Option<&Path>,
     instance: &InstanceId,
     dir: &Path,
-    password: Option<&str>,
-    external: bool,
+    setup: Setup<'_>,
     recorded: Option<&Recorded>,
 ) -> Result<BackupDoc> {
+    let Setup {
+        password,
+        external,
+        encrypted,
+    } = setup;
     let tool = BackupTool::find(env_tool).ok_or_else(no_restic)?;
     let (canonical, text) = canonical_folder(dir)?;
     let empty = visible(&canonical)?.is_empty();
@@ -498,6 +529,9 @@ pub fn prepare_known(
         .filter(|r| !empty && r.dir == text)
         .and_then(|r| r.password.as_deref());
     let password = password.filter(|p| !p.is_empty()).or(kept);
+    if encrypted {
+        covered(external, password)?;
+    }
     let repo = Repo::new(tool, &canonical, password);
     let repo_id = if empty {
         repo.init().map_err(|e| tool_error(&text, e))?
@@ -543,5 +577,10 @@ pub fn prepare(
     password: Option<&str>,
     external: bool,
 ) -> Result<BackupDoc> {
-    prepare_known(env_tool, instance, dir, password, external, None)
+    let setup = Setup {
+        password,
+        external,
+        encrypted: false,
+    };
+    prepare_known(env_tool, instance, dir, setup, None)
 }

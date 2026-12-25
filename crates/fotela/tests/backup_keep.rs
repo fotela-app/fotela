@@ -234,12 +234,7 @@ impl Set {
 
     /// The files below `originals/family` of the data directory, as bytes by name.
     fn originals(&self) -> Vec<PathBuf> {
-        self.cli
-            .files("originals/family")
-            .into_iter()
-            .filter(|f| !f.starts_with('.'))
-            .map(|f| self.cli.data().join("originals/family").join(f))
-            .collect()
+        self.cli.original_paths()
     }
 
     /// The bytes of `original` (a path in the data directory) as the files snapshot of `backup` holds them.

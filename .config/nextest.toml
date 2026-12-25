@@ -35,16 +35,32 @@ failure-output = "immediate-final"
 
 # With FOTELA_TEST_ENCRYPTED=1: the test files of which every test holds on an
 # encrypted data directory. The others read plain files, or need an external
-# library, a watched folder or a backup, which such a directory refuses. A new
-# test of these files that cannot hold there is named among the exceptions.
+# library or a watched folder, which such a directory refuses. A new test of
+# these files that cannot hold there is named among the exceptions. The tests
+# of the backup need restic, as everywhere (FOTELA_TEST_BACKUP=works).
 [profile.encrypted]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 4 }
 default-filter = """
 ( (binary_id(fotela::integration)
-    & test(/^(batch|crash|device_cli|encrypted|family|guest_door|lease|listen_setting|locking|look_only|operator|originals|originals_bounds|originals_role|sign_in|trash_routes)::/))
+    & test(/^(backup_cli|backup_keep|backup_restore|backup_restore_routes|backup_routes|backup_serve|batch|crash|device_cli|encrypted|family|guest_door|lease|listen_setting|locking|look_only|operator|originals|originals_bounds|originals_role|sign_in|trash_routes)::/))
 | (binary_id(fotela-core::integration)
-    & test(/^(cache|changes|config|detail|encrypted|faces|follow|index_epoch|lease|made_elsewhere|pair|search|sharing|writer)::/)) )
+    & test(/^(backup|backup_put_back|backup_restore|cache|changes|config|detail|encrypted|faces|follow|index_epoch|lease|made_elsewhere|pair|search|sharing|writer)::/)) )
+- test(=backup::a_folder_that_overlaps_an_external_library_or_a_watched_folder_is_refused)
+- test(=backup::a_symbolic_link_does_not_get_a_folder_past_the_rules)
+- test(=backup_cli::every_rule_for_the_folder_is_refused_with_its_reason_and_nothing_is_made)
+- test(=backup_cli::libraries_whose_files_are_not_backed_up_are_listed)
+- test(=backup_cli::the_password_is_in_no_output_no_error_and_no_process_argument)
+- test(=backup_put_back::a_backup_says_what_it_holds_and_what_it_added)
+- test(=backup_put_back::a_copy_goes_only_into_an_empty_folder_clear_of_what_fotela_reads_and_writes)
+- test(=backup_put_back::a_copy_is_a_library_of_its_own_with_its_index_in_it)
+- test(=backup_put_back::a_photo_that_is_in_the_library_again_is_not_put_back_twice)
+- test(=backup_put_back::an_external_librarys_lost_file_is_not_looked_for_and_its_folder_stays_as_it_is)
+- test(=backup_restore::a_restored_copy_has_its_watched_folders_set_aside_and_serving_it_imports_and_removes_nothing)
+- test(=backup_restore::external_files_land_in_a_folder_per_library_under_external_to_and_the_originals_folders_are_untouched)
+- test(=backup_restore_routes::a_copy_is_made_beside_the_running_library_also_with_a_cache_folder_of_its_own)
+- test(=backup_restore_routes::the_list_has_each_backup_with_what_it_added_and_the_room_they_take)
+- test(=backup_serve::while_a_backup_runs_writes_and_reads_are_answered_and_imports_go_on_and_the_copy_is_whole)
 - test(=crash::a_scan_killed_while_recording_a_move_or_a_loss_heals)
 - test(=crash::a_server_that_cannot_write_the_journal_answers_with_an_error_and_stops)
 - test(=crash::an_interrupted_emptying_of_the_trash_heals)

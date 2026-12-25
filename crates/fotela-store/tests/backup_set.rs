@@ -225,7 +225,7 @@ fn a_restored_pair_is_the_data_directory_without_caches_staging_markers_and_the_
     got.insert("backup.json".into(), b"{\"secret\":1}".to_vec());
     assert_eq!(got.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>());
     assert_eq!(got, expected);
-    complete_restored(&out).unwrap();
+    complete_restored(&out, None).unwrap();
     assert!(out.join("originals/family/.staging").is_dir());
     let again = Stores::open_with(&out, Durability::Skip).unwrap();
     assert_eq!(again.journal_info(&w.lib).unwrap().last_seq, 2);
@@ -238,7 +238,7 @@ fn an_empty_library_can_be_backed_up_and_restored() {
     let (files, cut) = w.push(None);
     assert!(files.pushed.is_none());
     let out = w.restore(&[&cut]);
-    complete_restored(&out).unwrap();
+    complete_restored(&out, None).unwrap();
     let again = Stores::open_with(&out, Durability::Skip).unwrap();
     assert_eq!(again.list(&w.lib).unwrap().count(), 0);
 }
@@ -380,7 +380,7 @@ fn a_sidecar_that_an_earlier_backup_has_and_the_data_directory_has_not_is_gone()
     let check = |w: &World| {
         let (source, cut) = (w.source(), w.cut());
         let set: FileSet = source.files(&cut).unwrap();
-        source.gone(&w.repo, id(&first), &set).unwrap()
+        source.gone(&w.repo, id(&first), &set, &BTreeMap::new()).unwrap()
     };
     assert!(check(&w).is_empty());
     let name = lost.file_name().unwrap().to_str().unwrap();
@@ -389,7 +389,11 @@ fn a_sidecar_that_an_earlier_backup_has_and_the_data_directory_has_not_is_gone()
     assert_eq!(gone.len(), 1);
     assert_eq!(gone[0].library.as_ref(), Some(&w.lib));
     assert_eq!(gone[0].file, format!("family/assets/2019/06/{name}.json"));
-    assert_eq!(gone[0].hash_prefix.as_deref(), Some(&hash(b"lost").as_str()[..8]));
+    // Purged is not lost.
+    let (source, cut) = (w.source(), w.cut());
+    let set = source.files(&cut).unwrap();
+    let purged = BTreeMap::from([(w.lib.clone(), vec![(hash(b"lost"), 1)])]);
+    assert_eq!(source.gone(&w.repo, id(&first), &set, &purged).unwrap(), []);
 }
 
 #[test]
@@ -407,17 +411,14 @@ fn a_sealed_segment_and_a_whole_library_that_are_not_there_any_more_are_gone() {
             .take_cut(&w.tmp.path().join("scratch"))
             .unwrap();
         let set = source.files(&cut).unwrap();
-        source.gone(&w.repo, id(&first), &set).unwrap()
+        source.gone(&w.repo, id(&first), &set, &BTreeMap::new()).unwrap()
     };
     assert!(check(&w).is_empty());
     let segment = w.data().join("meta/family/journal/seg-000000000001.jsonl");
     fs::rename(&segment, w.tmp.path().join("segment")).unwrap();
     let gone = check(&w);
     assert_eq!(gone.len(), 1);
-    assert_eq!(
-        (gone[0].file.as_str(), &gone[0].hash_prefix),
-        ("family/journal/seg-000000000001.jsonl", &None)
-    );
+    assert_eq!(gone[0].file, "family/journal/seg-000000000001.jsonl");
     fs::remove_dir_all(w.data().join("meta/family")).unwrap();
     let gone = check(&w);
     assert_eq!(gone.len(), 2);

@@ -3,7 +3,7 @@
 
 use super::{Progress, no_restic, own_snapshots, tool_error};
 use crate::{Error, Instance, Result, failpoint};
-use fotela_protocol::{BackupDoc, BackupTags, InstanceId, LibraryId, Part, Slug};
+use fotela_protocol::{BackupDoc, BackupTags, ContentHash, InstanceId, LibraryId, Part, Slug};
 use fotela_store::backup::{BackupSource, BackupTool, Cut, Repo, Run, ToolError, Wrong};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -64,8 +64,8 @@ pub struct Begun {
     doc: BackupDoc,
     instance: InstanceId,
     backup_id: String,
-    /// Purged content hashes by library.
-    purged: BTreeMap<LibraryId, Vec<String>>,
+    /// Purged content by library, and how often each was.
+    purged: BTreeMap<LibraryId, Vec<(ContentHash, u32)>>,
     slugs: BTreeMap<LibraryId, String>,
     external: Vec<(LibraryId, Slug)>,
     accept_gone: bool,
@@ -96,10 +96,11 @@ impl Instance {
         let mut external = Vec::new();
         for lib in self.libraries() {
             let id = &lib.library_id;
-            purged.insert(
-                id.clone(),
-                fotela_index::purged_hashes(self.index().conn(), id).map_err(|e| rejected(&e))?,
-            );
+            let of = fotela_index::purges(self.index().conn(), id).map_err(|e| rejected(&e))?;
+            let of = of
+                .into_iter()
+                .filter_map(|(hash, times)| Some((ContentHash::parse(&hash).ok()?, times)));
+            purged.insert(id.clone(), of.collect());
             slugs.insert(id.clone(), lib.slug.as_str().to_owned());
             if lib.external_root.is_some() {
                 external.push((id.clone(), lib.slug.clone()));
@@ -204,21 +205,13 @@ impl Begun {
                 .map(|(s, _)| s.id.clone())
         });
         if let (false, Some(snapshot)) = (accept_gone, last_files) {
-            for gone in source.gone(&repo, &snapshot, &set).map_err(failed)? {
-                let explained = gone.hash_prefix.as_deref().is_some_and(|prefix| {
-                    gone.library
-                        .as_ref()
-                        .and_then(|lib| purged.get(lib))
-                        .is_some_and(|hashes| hashes.iter().any(|h| h.starts_with(prefix)))
+            for gone in source.gone(&repo, &snapshot, &set, &purged).map_err(failed)? {
+                problems.push(Problem {
+                    library: show(&gone.library),
+                    asset_id: None,
+                    file: gone.file,
+                    wrong: Wrong::Missing.name().to_owned(),
                 });
-                if !explained {
-                    problems.push(Problem {
-                        library: show(&gone.library),
-                        asset_id: None,
-                        file: gone.file,
-                        wrong: Wrong::Missing.name().to_owned(),
-                    });
-                }
             }
         }
 

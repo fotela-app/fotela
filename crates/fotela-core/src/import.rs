@@ -495,7 +495,11 @@ impl Instance {
                             Some(row) => {
                                 known.push(row.asset_id.clone());
                                 tell(&path, FileOutcome::Duplicate, Some(hash.clone()), Some(row.asset_id.clone()));
-                                let intact = self.blobs().stat(id, &row.locator)?.is_some_and(|s| s.len == row.size);
+                                let intact = match self.blobs().stat(id, &row.locator) {
+                                    // Of a length no encrypted file has.
+                                    Err(e) if e.is_damage() => false,
+                                    stat => stat?.is_some_and(|s| s.len == row.size),
+                                };
                                 if intact {
                                     report.duplicates += 1;
                                 } else {

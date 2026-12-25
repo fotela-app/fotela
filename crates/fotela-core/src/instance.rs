@@ -271,11 +271,15 @@ fn ask_passphrase(doc: &InstanceDoc, env: &Env) -> Result<Option<Typed>> {
 
 fn unlock(root: &Path, passphrase: Option<Typed>, env: &Env) -> Result<Option<Keys>> {
     let Some(passphrase) = passphrase else { return Ok(None) };
-    let keys = Keys::unlock(root, &passphrase)?;
+    ready(Keys::unlock(root, &passphrase)?, env).map(Some)
+}
+
+/// What an encrypted data directory needs besides its keys, before it is opened with them.
+fn ready(keys: Keys, env: &Env) -> Result<Keys> {
     #[cfg(target_os = "linux")]
     decode_in_memory(env)?;
     env.say(DRAFT);
-    Ok(Some(keys))
+    Ok(keys)
 }
 
 /// Keeps the files the decoders are given off the disk.
@@ -473,15 +477,19 @@ impl Instance {
     pub fn open(root: &Path, env: Env) -> Result<Self> {
         let doc = read_instance_doc(root)?;
         let passphrase = ask_passphrase(&doc, &env)?;
+        Self::open_as(root, env, doc, |env| unlock(root, passphrase, env))
+    }
+
+    /// The same for a data directory that was just restored, with the keys it was restored with.
+    pub(crate) fn open_restored(root: &Path, env: Env, keys: Option<Keys>) -> Result<Self> {
+        let doc = read_instance_doc(root)?;
+        Self::open_as(root, env, doc, |env| keys.map(|keys| ready(keys, env)).transpose())
+    }
+
+    fn open_as(root: &Path, env: Env, doc: InstanceDoc, keys: impl FnOnce(&Env) -> Result<Option<Keys>>) -> Result<Self> {
         let placement = place(root, &doc.instance_id, &env, true)?;
         let lock = DirLock::acquire(root, &placement.data_kind, &env, true)?;
-        let store = open_store(
-            root,
-            &placement.cache_dir,
-            &env,
-            lock.fence(),
-            unlock(root, passphrase, &env)?,
-        )?;
+        let store = open_store(root, &placement.cache_dir, &env, lock.fence(), keys(&env)?)?;
         let libraries = store.libraries()?;
         let lease = lock.mode() == LockMode::Lease;
         let data_dir = Located::at(fs::canonicalize(root).map_err(io_err(root))?);
@@ -712,6 +720,11 @@ impl Instance {
             Mode::Plain => lib.slug.to_string(),
             Mode::Encrypted => lib.library_id.to_string(),
         }
+    }
+
+    /// The keys of an encrypted data directory.
+    pub(crate) fn keys(&self) -> Option<Keys> {
+        self.store.keys().cloned()
     }
 
     /// Refuses what an encrypted data directory has no room for.

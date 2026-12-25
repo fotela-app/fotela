@@ -30,7 +30,7 @@ pub use fotela_seal::{Passphrase, RecoveryCode, SealError, Typed, WeakPassphrase
 pub use fskind::{FsFamily, FsKind, fs_kind};
 pub use plain::{Durability, PlainStore};
 pub use probe::{FsChecks, PROBE_PREFIX, ProbeCheck, ProbeOps, RealOps, probe_dir};
-pub use sealed::{Keys, SealedStore};
+pub use sealed::{KEYRING, Keys, SealedStore};
 pub use search_folder::SearchFolder;
 pub use session_file::SessionsFile;
 pub use stores::Stores;

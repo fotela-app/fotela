@@ -1,12 +1,13 @@
 //! One store for a whole data directory: blobs of an external library come
 //! from the user's folder, everything else from the plain store.
 
+use crate::backup::places::Places;
 use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
-    JournalEntry, JournalInfo, MetaStore, NameHint, PlainStore, Result, SealedStore, SearchFolder, SegmentText, SessionsFile,
-    Staged, StoreError, UploadArea, UploadId,
+    JournalEntry, JournalInfo, Keys, MetaStore, NameHint, PlainStore, Result, SealedStore, SearchFolder, SegmentText,
+    SessionsFile, Staged, StoreError, UploadArea, UploadId,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
@@ -196,12 +197,34 @@ impl Stores {
         }
     }
 
-    /// For what works on the plain files themselves. The backup of an encrypted data directory is
-    /// not built yet.
-    pub(crate) fn plain(&self) -> Result<&PlainStore> {
+    /// The keys of an encrypted data directory.
+    pub fn keys(&self) -> Option<&Keys> {
         match &self.mode {
-            Mode::Plain(store) => Ok(store),
-            Mode::Sealed(_) => Err(StoreError::Unsupported("the backup of an encrypted data directory")),
+            Mode::Plain(_) => None,
+            Mode::Sealed(store) => Some(store.keys()),
+        }
+    }
+
+    /// Where its own files lie, for the backup.
+    pub(crate) fn places(&self) -> &dyn Places {
+        match &self.mode {
+            Mode::Plain(store) => store,
+            Mode::Sealed(store) => store,
+        }
+    }
+
+    /// Another store on the same data directory, keeping nothing in the cache folder, that writes
+    /// the truth only while this one may.
+    pub(crate) fn again(&self) -> Result<Self> {
+        let (root, fence) = (self.places().root(), self.places().fence());
+        let durability = if self.own().flushes() {
+            Durability::Flush
+        } else {
+            Durability::Skip
+        };
+        match &self.mode {
+            Mode::Plain(_) => Self::open_fenced(root, root, durability, fence),
+            Mode::Sealed(store) => SealedStore::open(root, root, durability, fence, store.keys().clone()).map(Self::sealed),
         }
     }
 

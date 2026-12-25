@@ -16,6 +16,7 @@ mod common;
 mod config;
 mod detail;
 mod encrypted;
+mod encrypted_backup;
 mod external;
 mod external_purge;
 mod external_verify;
