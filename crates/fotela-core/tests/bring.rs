@@ -5,7 +5,9 @@ use crate::common;
 use common::*;
 use fotela_core::bring::{BringReport, Files, Progress, Step, bring};
 use fotela_core::watch::config::Named;
-use fotela_core::{Env, Error, Instance, Resolved, Tuning, Writer};
+#[cfg(unix)]
+use fotela_core::{Env, Tuning};
+use fotela_core::{Error, Instance, Resolved, Writer};
 use fotela_protocol::Op;
 use fotela_sources::example::Shoebox;
 use fotela_sources::{About, AlbumRef, FileRef, Found, Given, Item, Overview, Source, Stop, Trouble};
@@ -414,6 +416,7 @@ fn a_person_may_stop_it_and_go_on_later() {
 }
 
 /// An instance that keeps more room free than any disk has.
+#[cfg(unix)]
 fn full(sb: &Sandbox) -> Instance {
     let mut env: Env = env(77);
     env.tuning = Tuning {
