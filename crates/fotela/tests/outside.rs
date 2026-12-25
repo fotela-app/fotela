@@ -1028,7 +1028,10 @@ fn where_the_password_is_asked_again_a_tied_person_signs_in_again_and_for_five_m
     // Where it listens can be changed on the page only when no flag of `serve` says it.
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let config = std::fs::read_to_string(cli.data().join("config.toml")).unwrap();
-    configure(&cli, &format!("{config}\n[serve]\nlisten = \"{free}\"\n"));
+    configure(
+        &cli,
+        &format!("{config}\n[serve]\nlisten = \"{free}\"\norigins = [\"{HOME}\"]\n"),
+    );
     let in_use = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let routes = asked_again(&cli, in_use.local_addr().unwrap());
     let source = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap();
@@ -1097,6 +1100,16 @@ fn where_the_password_is_asked_again_a_tied_person_signs_in_again_and_for_five_m
     assert_eq!(landed(&reply), "/settings/maintenance");
     assert!(!opens_a_session(&reply), "it is the session there was");
     all_refused(&elsewhere, "confirmed in another session");
+    // Nor is a phone she adds from the session that is confirmed.
+    let phone = adds_a_phone(&anna, &server);
+    for (path, body, _) in &routes {
+        let reply = phone_asks(&server, &phone, "POST", path, Some(body));
+        refused(&reply, 403, "sign_in_again", &format!("a phone: {path}"));
+    }
+    assert!(
+        anna.session(&server)["confirmed_s"].is_u64(),
+        "the session was confirmed all along"
+    );
     for (path, body, status) in &routes {
         // Whatever the route says now, it is not about the password; three depend on the tools beside it.
         anna.confirms(&server, &signer, ID, "maintenance");
@@ -1230,7 +1243,7 @@ fn phone_asks(server: &Server, token: &str, method: &str, path: &str, body: Opti
 }
 
 #[test]
-fn a_tied_person_adds_a_phone_with_a_code_and_it_can_do_no_more_than_their_browser() {
+fn a_tied_person_adds_a_phone_with_a_code_and_it_stays_until_the_tie_changes() {
     let signer = Signer::p256();
     let cli = tied(&signer);
     let phone = {
@@ -1246,12 +1259,6 @@ fn a_tied_person_adds_a_phone_with_a_code_and_it_can_do_no_more_than_their_brows
         let password = json!({ "new": "one from the phone" });
         let given = phone_asks(&server, &phone, "POST", "/api/v1/account/password", Some(&password));
         refused(&given, 409, "outside_account", "a password from the phone");
-        // Signing in again counts for the browser that did it, and never for the phone.
-        assert_eq!(landed(&anna.confirms(&server, &signer, ID, "backup")), "/settings/backup");
-        let empty = json!({ "password": "" });
-        let asked = phone_asks(&server, &phone, "POST", "/api/admin/trash/empty", Some(&empty));
-        refused(&asked, 403, "sign_in_again", "the phone empties the trash");
-        assert_eq!(anna.posts(&server, "/api/admin/trash/empty", &empty).status, 202);
         phone
     };
     let shown = |server: &Server| phone_asks(server, &phone, "GET", "/api/v1/libraries", None).status;

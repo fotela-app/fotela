@@ -178,11 +178,12 @@ views say `outside: true` and not which id. The id is only in `accounts.json`, a
 ## Not done, not verified
 
 - One real service was tried (RS256, 3072 bits, `client_id` left out), with requests and not in a browser. In a
-  browser only stand-ins made for the tests were tried, and no phone.
+  browser only stand-ins made for the tests were tried. The phone that logs in with a code was a stand-in too,
+  in the tests and in the walk's `outside`.
 - Tried in Chrome alone, over https on two registrable names. Safari and Firefox were not tried. The one
   thing asked of a browser that others have been stricter about is a `SameSite=None` cookie on a form sent
   from another site.
 - Signing out here does not sign out at the service, and the service has no way to end a session here.
   Turning the account off here does.
 - Only one service; no accounts made by signing in; no groups or roles from a token.
-- A real phone. The scanners in the phone apps are not released yet.
+- A real phone. The phone apps cannot read the code yet.
