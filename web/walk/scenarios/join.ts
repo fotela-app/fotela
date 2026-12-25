@@ -1,4 +1,6 @@
 // Joining and resetting through a link: a dead link, a new password, and a token that is never in an address.
+import { appendFileSync } from "node:fs";
+import path from "node:path";
 import { join as words } from "../../src/i18n/en/join.ts";
 import { LOGGED_OUT, type RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
@@ -8,6 +10,7 @@ import {
   byDesign,
   client,
   type Ctx,
+  fotela,
   freshData,
   logIn,
   PASSWORD,
@@ -85,6 +88,33 @@ export async function join(report: Report, ctx: Ctx): Promise<void> {
             const old = await client(server.url).post("/api/v1/session", { login: "dan", password: PASSWORD });
             if (old.status !== 401) throw new Error(`the old password was answered ${old.status}, not 401`);
             page.expectClean([...designed, ...LOGGED_OUT, { path: /^\/api\/v1\/session$/, status: 401 }]);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "The first administrator sets a password with the link made on the operator's socket",
+        async () => {
+          if (process.platform === "win32") return report.note("NOT TESTED: the operator's socket is for Linux and macOS");
+          const data = freshData(ctx);
+          appendFileSync(path.join(data, "config.toml"), `\n[operator]\nsocket = ${JSON.stringify(path.join(ctx.dir, "op.sock"))}\n`);
+          fotela(ctx, data, ["account", "create", "anna", "--name", "Anna", "--admin", "--no-password"]);
+          const server = await serve(ctx, data);
+          try {
+            const link = JSON.parse(fotela(ctx, data, ["operator", "first-link", "--json"])) as { path: string };
+            const page = await pageOf(browser, server.url, "no session");
+            listen(page, asked);
+            await page.goto(`${server.url}${link.path}`);
+            await page.getByLabel(words.newPassword, { exact: true }).fill(NEW_PASSWORD);
+            await page.getByLabel(words.newPasswordAgain, { exact: true }).fill(NEW_PASSWORD);
+            await page.getByRole("button", { name: words.setPassword }).click();
+            await page.getByRole("heading", { name: words.doneTitle }).waitFor();
+            await page.getByRole("link", { name: words.logIn }).click();
+            await logIn(page, "anna", NEW_PASSWORD);
+            await waitForAccount(page, "Anna");
+            await page.locator("[data-asset]").first().waitFor();
+            page.expectClean([...(await byDesign(ctx)), ...LOGGED_OUT]);
           } finally {
             await server.stop();
           }

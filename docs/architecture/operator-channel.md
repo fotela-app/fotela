@@ -20,8 +20,8 @@ use, and because the page's answers name libraries, folders and people.
 
 ## Asking
 
-One line of JSON is answered for each line that comes. `fotela operator state [--json]` asks for you:
-it reads only `config.toml` and does not open the data directory.
+One line of JSON is answered for each line that comes. `fotela operator state|first-link [--json]` asks
+for you: it reads only `config.toml` and does not open the data directory.
 
 ```
 {"v":1,"ask":"state"}
@@ -41,9 +41,32 @@ it reads only `config.toml` and does not open the data directory.
 A key with `?` is left out while it is not known. `bytes` and `last_good` are what `serve` last read of the
 backup folder: when it started, and after each backup.
 
-The errors are `bad_request` (no question, or one this version does not know) and `failed` (the log says
-why). A line has at most 4 KiB, and a connection that says nothing for 10 seconds is closed. Four are
+The errors are `bad_request` (no question, or one this version does not know), `in_use` and `no_account`
+(below) and `failed` (the log says why). A line has at most 4 KiB, and a connection that says nothing for 10 seconds is closed. Four are
 answered at once, and a fifth waits.
+
+## The first administrator's link
+
+Whoever runs the server makes the administrator's account without choosing its password, and the
+administrator sets it themselves:
+
+```sh
+fotela account create anna --admin --no-password   # before the first start: serve needs an account to be reached
+fotela operator first-link                         # while it runs
+```
+
+`first_link` answers `{"path": "/reset#fr1_…", "ends"}`. The path goes after the server's address, and the
+link is sent to the administrator with their login name, which the page asks for afterwards. It is a reset
+link like any other ([accounts](accounts.md) §27.9): it works once, for 24 hours, and the document keeps
+only its hash.
+
+- **It is made only while nobody can ever have logged in**, and `accounts.json` says so: there is one
+  account, and its password is still the word `unset`. Any password replaces that word for good, however it
+  is set and by whatever version, so neither a restart nor losing the cache or the sessions opens the way
+  again. Otherwise the answer is `in_use`; without an administrator it is `no_account`.
+- **Only the newest one works.** Making one drops the one before, so that a link that was sent twice cannot
+  set the password again later. Links an administrator makes on the page are not dropped this way.
+- The log says that a link was made, never its token.
 
 ## Who may ask
 
@@ -59,7 +82,8 @@ users, root outside is reported as nobody and would be refused.
 
 **No answer holds a word from a library**: no name, login, path, tag or search text, and not why a job
 failed, since that sentence names folders and libraries. The types keep it so. `State` and `Refused` hold
-numbers, times, switches and words of the program, and no `String`. A new field keeps to that, and
+numbers, times, switches and words of the program, and no `String` but the first link's path, which is made
+from a token. A new field keeps to that, and
 `no_answer_of_the_channel_holds_a_word_from_a_library` asks every question of a server full of a marked
 word. What is sent to the channel is not written to the log.
 
@@ -79,5 +103,5 @@ word. What is sent to the channel is not written to the log.
 
 ## Not done, not verified
 
-- Making a library look only, and the first administrator's link, are the next parts of the same change.
+- Making a library look only is the next part of the same change.
 - Reading the size of a backup in a remote folder may be slow. It was tried with a folder on the same disk.

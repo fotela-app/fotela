@@ -386,6 +386,7 @@ All three are in `meta/system/`, rewritten whole on every change, never in the i
 **`accounts.json`** (`{"v", "accounts", "devices"?, "groups"?}`). Each key added by `family-and-friends` is written after the keys that were there, and left out while empty, absent or false, so that a document that uses none is byte for byte what an older build wrote, and an older build keeps the keys it does not know when it writes the document back:
 
 - An account's new keys come after `grants`, in alphabetical order: `ends` (a time in UTC: from then the account is as disabled), `invitation` (the id of the link it was made with), `left` (ids of libraries the account left while a group still grants them), `removed` (true: only `account_id`, `name` and `created` still mean anything; `disabled` is true with it, the password is the text `removed` and the login is `gone-` and the id in lower case) and `seen_shared` (when the account last looked at what is shared with it).
+- An account's `password` is the PHC string of its Argon2id hash, or a word that is no hash, so that every build refuses every password: `removed`, or `unset` for the first administrator until their first password is set.
 - A grant `{library_id, level}` may carry `since`, the time it was first given.
 - `groups` comes after `devices`: `[{"group_id", "name", "members": [account_id…], "grants": [grant…]}]`. A group's grants are its own; no account's `grants` holds what a group gives.
 

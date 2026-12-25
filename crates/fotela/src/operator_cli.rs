@@ -30,6 +30,14 @@ pub(crate) fn ask(socket: &Path, question: &str) -> Result<Value, String> {
     match answer["error"].as_str() {
         None => Ok(answer[question].take()),
         Some("bad_request") => Err("the server does not know this question: it may be another version of fotela".into()),
+        Some("in_use") => Err(
+            "no link was made: it is only for a server with one account that never had a password. A forgotten password is reset by an administrator on the page, or with fotela account password while the server is stopped"
+                .into(),
+        ),
+        Some("no_account") => Err(
+            "no link was made: there is no administrator to make it for. Stop the server and make one with fotela account create <login> --admin --no-password"
+                .into(),
+        ),
         Some(_) => Err("the server could not find it out; its log says why".into()),
     }
 }
@@ -37,6 +45,15 @@ pub(crate) fn ask(socket: &Path, question: &str) -> Result<Value, String> {
 #[cfg(not(unix))]
 pub(crate) fn ask(_: &Path, _: &str) -> Result<Value, String> {
     Err("[operator] is for Linux and macOS only".into())
+}
+
+pub(crate) fn say_first_link(link: &Value) {
+    println!("{}", link["path"].as_str().unwrap_or("?"));
+    println!("Put the server's address before it and send it to the administrator with the login name of their account.");
+    println!(
+        "It sets their password, once, until {}. A link made before it no longer works.",
+        link["ends"].as_str().unwrap_or("?")
+    );
 }
 
 pub(crate) fn say_state(state: &Value) {

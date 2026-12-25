@@ -9,14 +9,16 @@
 //! `{"v":1,"ok":false,"error":"bad_request"}`.
 //!
 //! **Nothing here tells what is in a library.** What is answered is made of
-//! [`State`] and [`Refused`], whose fields are numbers, times, switches and
+//! [`Answer`] and [`Refused`], whose fields are numbers, times, switches and
 //! words of the program itself. There is no `String` among them, so a name, a
 //! path or a failure's sentence has no field to go into. A new field keeps to
-//! that. What comes in is never written to the log.
+//! that; the one text is a [`ResetPath`], made here from a token. What comes
+//! in is never written to the log, and neither is a token.
 
 use crate::console::Kind;
 use crate::resources::originals_bytes;
 use crate::serve::{App, blocking};
+use fotela_core::links::NoFirstLink;
 use fotela_protocol::Timestamp;
 use serde::{Deserialize, Serialize, Serializer};
 use std::io;
@@ -48,7 +50,28 @@ struct Line {
 #[serde(rename_all = "snake_case")]
 enum Ask {
     State,
+    FirstLink,
 }
+
+/// What a question is answered with, under the question's name.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Answer {
+    State(State),
+    FirstLink(FirstLink),
+}
+
+/// The link with which the first administrator sets their first password.
+#[derive(Serialize)]
+struct FirstLink {
+    path: ResetPath,
+    ends: Timestamp,
+}
+
+/// `/reset#<token>`, to be put after the address the server is reached at.
+#[derive(Serialize)]
+#[serde(transparent)]
+struct ResetPath(String);
 
 #[derive(Serialize)]
 struct State {
@@ -117,17 +140,38 @@ fn kind_name<S: Serializer>(kind: &Kind, s: S) -> Result<S::Ok, S::Error> {
 enum Refused {
     /// No question, or one this version does not know.
     BadRequest,
+    /// No first link: an account has, or had, a password, or there is more than one account.
+    InUse,
+    /// No first link: there is no administrator to make it for.
+    NoAccount,
     /// The server could not find it out; its log says why.
     Failed,
 }
 
 /// The line that answers.
-fn written(answer: Result<State, Refused>) -> Vec<u8> {
-    let answer = match answer {
-        Ok(state) => serde_json::json!({ "v": 1, "ok": true, "state": state }),
-        Err(refused) => serde_json::json!({ "v": 1, "ok": false, "error": refused }),
+fn written(answer: Result<Answer, Refused>) -> Vec<u8> {
+    #[derive(Serialize)]
+    struct Line {
+        v: u32,
+        ok: bool,
+        #[serde(flatten, skip_serializing_if = "Option::is_none")]
+        answer: Option<Answer>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<Refused>,
+    }
+    let (answer, error) = match answer {
+        Ok(answer) => (Some(answer), None),
+        Err(refused) => (None, Some(refused)),
     };
-    format!("{answer}\n").into_bytes()
+    let line = Line {
+        v: 1,
+        ok: error.is_none(),
+        answer,
+        error,
+    };
+    let mut line = serde_json::to_vec(&line).expect("an answer serialises");
+    line.push(b'\n');
+    line
 }
 
 /// Make the socket at `path`, to be called within the server's runtime. One that nobody answers on was
@@ -205,10 +249,26 @@ async fn converse(app: &Arc<App>, stream: UnixStream) {
     }
 }
 
-async fn answer(app: &Arc<App>, line: &[u8]) -> Result<State, Refused> {
-    match serde_json::from_slice(line) {
-        Ok(Line { v: 1, ask: Ask::State }) => state(app).await,
-        _ => Err(Refused::BadRequest),
+async fn answer(app: &Arc<App>, line: &[u8]) -> Result<Answer, Refused> {
+    let Ok(Line { v: 1, ask }) = serde_json::from_slice(line) else {
+        return Err(Refused::BadRequest);
+    };
+    match ask {
+        Ask::State => state(app).await.map(Answer::State),
+        Ask::FirstLink => first_link(app).await.map(Answer::FirstLink),
+    }
+}
+
+async fn first_link(app: &Arc<App>) -> Result<FirstLink, Refused> {
+    match crate::invitations::first_link(app).await {
+        Ok(Ok((token, ends))) => {
+            eprintln!("operator: a link for the first administrator's password was made");
+            let path = ResetPath(format!("/reset#{token}"));
+            Ok(FirstLink { path, ends })
+        }
+        Ok(Err(NoFirstLink::InUse)) => Err(Refused::InUse),
+        Ok(Err(NoFirstLink::NoAccount)) => Err(Refused::NoAccount),
+        Err(_) => Err(Refused::Failed),
     }
 }
 

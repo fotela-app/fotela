@@ -88,6 +88,24 @@ fn no_password_on_standard_input_is_refused_exit_code_2() {
 }
 
 #[test]
+fn only_the_first_administrator_is_made_without_a_password_exit_code_2() {
+    let cli = Cli::new();
+    assert_eq!(cli.run(&["account", "create", "anna", "--no-password"]).code, 2);
+    cli.run(&["account", "create", "anna", "--admin", "--no-password"]).ok();
+    assert_eq!(accounts_file(&cli)["accounts"][0]["password"], "unset");
+    let second = cli.run(&["account", "create", "ben", "--admin", "--no-password"]);
+    assert_eq!(second.code, 2, "{}", second.stdout);
+    let listed = cli.run(&["account", "list", "--json"]).ok().json();
+    assert_eq!(listed["accounts"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["accounts"][0]["no_password"], true, "{listed}");
+
+    // A password set on the command line does as well as a link.
+    cli.run_with_input(&["account", "password", "anna"], "correct horse\n").ok();
+    let listed = cli.run(&["account", "list", "--json"]).ok().json();
+    assert_eq!(listed["accounts"][0].get("no_password"), None, "{listed}");
+}
+
+#[test]
 fn the_password_keeps_its_spaces_and_loses_only_the_line_end() {
     let cli = Cli::new();
     cli.run_with_input(&["account", "create", "anna", "--admin"], "  two spaces  \r\n")

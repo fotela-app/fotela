@@ -7,7 +7,9 @@
 //! * UTF-8, two-space pretty printing, one trailing newline.
 //! * Keys in the order of the struct fields below; keys this build does not
 //!   know are kept and written after the known ones, sorted.
-//! * A password is stored only as a PHC string of its Argon2id hash.
+//! * A password is stored only as a PHC string of its Argon2id hash. In its
+//!   place an account that never had one has the word `unset`, and a removed
+//!   one `removed`: neither is a hash, so no build lets anybody in with it.
 //! * A device token is stored only as its BLAKE3 hash. `devices` is not
 //!   written while there is none, so a document without devices is byte for
 //!   byte what it was before devices existed.
@@ -24,6 +26,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub const ACCOUNTS_VERSION: u32 = 1;
+
+/// What stands in `password` until the account's first password is set. Setting one replaces it for
+/// good, whatever build does it, so it says that the account never had a password.
+pub const PASSWORD_UNSET: &str = "unset";
 
 /// What an account may do to the server as a whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +72,8 @@ pub struct Account {
     /// What is shown for the person.
     pub name: String,
     pub role: Role,
-    /// A PHC string (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`).
+    /// A PHC string (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`), or a word that is none:
+    /// [`PASSWORD_UNSET`], or `removed`.
     pub password: String,
     /// A disabled account cannot log in. Accounts are never deleted: journal
     /// records name them. A removed one (`removed`) is disabled too.
@@ -463,6 +470,34 @@ mod tests {
         let text = format!("{:?}", doc_with_devices());
         assert!(!text.contains("blake3") && !text.contains("af1349b9"), "{text}");
         assert!(text.contains("Anna's iPhone"), "{text}");
+    }
+
+    /// An account without a password yet, as `account create --no-password` writes it.
+    const GOLDEN_UNSET: &str = r#"{
+  "v": 1,
+  "accounts": [
+    {
+      "account_id": "00000000000000000000000001",
+      "login": "anna",
+      "name": "Anna",
+      "role": "administrator",
+      "password": "unset",
+      "disabled": false,
+      "created": "1970-01-01T00:00:00Z",
+      "grants": []
+    }
+  ]
+}
+"#;
+
+    #[test]
+    fn an_account_without_a_password_yet_is_written_byte_for_byte_as_pinned_and_reads_back() {
+        let mut doc = AccountsDoc::empty();
+        let mut anna = account(1, "anna", "Anna", Role::Administrator, vec![]);
+        anna.password = PASSWORD_UNSET.into();
+        doc.accounts.push(anna);
+        assert_eq!(String::from_utf8(doc.to_bytes()).unwrap(), GOLDEN_UNSET);
+        assert!(AccountsDoc::parse(GOLDEN_UNSET.as_bytes()).unwrap() == doc);
     }
 
     fn doc_with_family() -> AccountsDoc {

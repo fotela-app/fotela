@@ -244,7 +244,7 @@ fn four_are_answered_at_once_and_one_that_says_nothing_or_too_much_is_closed() {
         assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
     }
 
-    let bad = "{\"error\":\"bad_request\",\"ok\":false,\"v\":1}\n";
+    let bad = "{\"v\":1,\"ok\":false,\"error\":\"bad_request\"}\n";
     // Two lines that come together are answered each.
     let mut two = connect(&socket);
     two.write_all(b"hello\n{\"v\":1,\"ask\":\"state\"}\n").unwrap();
@@ -256,6 +256,91 @@ fn four_are_answered_at_once_and_one_that_says_nothing_or_too_much_is_closed() {
     let line = |length: usize| format!("{{\"v\":1,\"ask\":\"state\"{}}}", " ".repeat(length - 21));
     assert!(said(&socket, &line(4095)).contains("\"ok\":true"));
     assert_eq!(said(&socket, &line(4096)), bad);
+}
+
+fn login(server: &Server, name: &str, password: &str) -> Reply {
+    let body = json!({ "login": name, "password": password }).to_string();
+    server.post("/api/v1/session", &body, &[])
+}
+
+fn reset(server: &Server, token: &str) -> u16 {
+    let body = json!({ "token": token, "password": PASSWORD }).to_string();
+    server.post("/api/reset", &body, &[]).status
+}
+
+/// The token of a first link that was made.
+fn first_link(cli: &Cli) -> String {
+    let link = cli.run(&["operator", "first-link", "--json"]).ok().json();
+    assert!(link["ends"].is_string(), "{link}");
+    let path = link["path"].as_str().unwrap();
+    let token = path.strip_prefix("/reset#").unwrap();
+    assert!(token.starts_with("fr1_"), "{path}");
+    token.to_owned()
+}
+
+#[test]
+fn a_first_link_sets_the_password_of_an_account_made_without_one_and_then_none_is_made_again() {
+    let (cli, socket) = operated();
+    let made = cli.run(&["account", "create", "anna", "--admin", "--no-password"]).ok();
+    assert!(made.stdout.contains("nobody can log in"), "{}", made.stdout);
+    assert!(cli.run(&["account", "list"]).ok().stdout.contains("no password yet"));
+    let (server, log) = start(&cli);
+
+    // Nobody is let in without logging in, nor with anything that could stand for no password.
+    assert_eq!(server.request("/api/v1/libraries", &[]).status, 401);
+    let wrong = login(&server, "nobody", PASSWORD);
+    for password in ["", "unset", PASSWORD] {
+        let refused = login(&server, "anna", password);
+        assert_eq!(
+            (refused.status, refused.body),
+            (wrong.status, wrong.body.clone()),
+            "{password:?}"
+        );
+    }
+
+    let first = first_link(&cli);
+    let second = first_link(&cli);
+    assert_eq!(reset(&server, &first), 404);
+    assert_eq!(reset(&server, &second), 204);
+    assert_eq!(reset(&server, &second), 404);
+    assert_eq!(login(&server, "anna", PASSWORD).status, 200);
+
+    // Refused for good: what decides it is no cache.
+    let in_use = || {
+        let answer = said(&socket, r#"{"v":1,"ask":"first_link"}"#);
+        assert_eq!(answer, "{\"v\":1,\"ok\":false,\"error\":\"in_use\"}\n");
+    };
+    in_use();
+    drop(server);
+    let log = String::from_utf8(log.finish()).unwrap();
+    assert!(
+        log.contains("a link for the first administrator's password was made"),
+        "{log}"
+    );
+    assert!(!log.contains(&first) && !log.contains(&second), "{log}");
+    for cache in ["db", "derived"] {
+        let _ = std::fs::remove_dir_all(cli.data().join(cache));
+    }
+    let (_server, _) = start(&cli);
+    in_use();
+    let refused = cli.run(&["operator", "first-link"]);
+    assert_eq!(refused.code, 2, "{}", refused.stdout);
+    assert!(refused.stderr.contains("never had a password"), "{}", refused.stderr);
+}
+
+#[test]
+fn a_server_others_can_reach_starts_with_an_account_that_has_no_password_and_makes_none_without_one() {
+    let (cli, socket) = operated();
+    let (server, _) = start(&cli);
+    let answer = said(&socket, r#"{"v":1,"ask":"first_link"}"#);
+    assert!(answer.contains("no_account"), "{answer}");
+    drop(server);
+    cli.run(&["account", "create", "anna", "--admin", "--no-password"]).ok();
+    let args = ["--listen", "0.0.0.0:0", "--origin", "https://photos.example"];
+    let server = Server::start_listening(&cli, &args, &ENV.map(|(name, value)| (name, OsStr::new(value))));
+    assert_eq!(server.request("/api/v1/libraries", &[]).status, 401);
+    let setup = json!({ "login": "eve", "name": "Eve", "password": PASSWORD }).to_string();
+    assert_eq!(server.post("/api/setup", &setup, &[]).status, 409);
 }
 
 /// Every question there is: a command of `fotela operator` each.
