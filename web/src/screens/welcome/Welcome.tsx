@@ -7,10 +7,11 @@ import type { Library } from "../../api/shapes";
 import { formatNumber, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
+import { OutcomeBar } from "../../shell/outside";
 import { ErrorPage, LoadingPage } from "../../shell/states";
 import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
 import { Button, Field, FolderIcon, inputClass, LaterIcon, Mark } from "../../ui";
-import { OwnPassword, Said, useFixed, wrongPassword } from "../console/parts";
+import { OwnPassword, Said, useFixed, useLack, wrongPassword } from "../console/parts";
 import { folderNameOf, isFolderName, planOf, positionOf, resolve, type Server, type Step } from "./steps";
 
 /** What is wrong with a field before anything is sent, said under it. */
@@ -44,6 +45,7 @@ export function Welcome({ asked, of }: { asked: Step | undefined; of: number | u
   return (
     <main className="flex min-h-dvh w-full justify-center px-4 py-10">
       <div className="flex w-full max-w-120 min-w-0 flex-col gap-6">
+        <OutcomeBar />
         <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span className="flex items-center gap-2.25">
             <Mark />
@@ -243,6 +245,7 @@ function Choice({ value, chosen, onChoose, icon, title, hint }: { value: Source;
 
 function PhotosStep({ library, onDone }: { library: Library; onDone: (dir: string | null) => void }) {
   const change = useChangeWatch();
+  const lack = useLack();
   const fixed = useFixed("folders");
   const [chosen, setSource] = useState<Source>("watch");
   const source = fixed ? "later" : chosen;
@@ -252,8 +255,9 @@ function PhotosStep({ library, onDone }: { library: Library; onDone: (dir: strin
   const ownField = useRef<HTMLInputElement>(null);
   const submit = async () => {
     if (source === "later") return onDone(null);
+    const lacking = lack(own);
     const found: Problem<"dir" | "own"> =
-      dir.trim() === "" ? { field: "dir", text: t("watched.dirEmpty") } : own === "" ? { field: "own", text: t("jobs.yourPasswordEmpty") } : null;
+      dir.trim() === "" ? { field: "dir", text: t("watched.dirEmpty") } : lacking !== null ? { field: "own", text: lacking } : null;
     setProblem(found);
     if (found !== null) return;
     try {

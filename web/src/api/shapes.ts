@@ -87,10 +87,22 @@ export function mismatch(shape: Shape, value: unknown, at = ""): string | null {
   return null;
 }
 
-export const account = object({ account_id: str, login: str, name: str, role: str });
+/** `outside`: signs in with the sign-in service, and has no password here. */
+export const account = object({ account_id: str, login: str, name: str, role: str, "outside?": bool });
 export type Account = Infer<typeof account>;
 
-export const session = object({ setup: bool, no_login: bool, "look_only?": bool, "account?": account });
+/**
+ * `sign_in`: the sign-in service this server names. `confirmed_s`: for so many seconds yet, having signed in there
+ * again stands in for the password.
+ */
+export const session = object({
+  setup: bool,
+  no_login: bool,
+  "look_only?": bool,
+  "sign_in?": object({ name: str }),
+  "account?": account,
+  "confirmed_s?": num,
+});
 export type Session = Infer<typeof session>;
 
 export const library = object({
@@ -300,6 +312,7 @@ export const managedAccount = object({
   disabled: bool,
   removed: bool,
   "no_password?": bool,
+  "outside?": bool,
   "ends?": str,
   grants: list(object({ library: str, level: str })),
 });
@@ -580,6 +593,7 @@ const copyFindings = object({
   "listening_set_aside?": bool,
   "search_helper_set_aside?": bool,
   "workers_set_aside?": bool,
+  "sign_in_set_aside?": bool,
   "external_not_restored?": list(str),
 });
 

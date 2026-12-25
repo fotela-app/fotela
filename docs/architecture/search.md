@@ -127,7 +127,7 @@ remote helper installs no pack from here (`fotela search install` says to instal
 download is made there, over a connection of its own, the front passing its progress lines on as
 they come) and its CPU priority is asked per connection.
 
-- `POST /api/admin/search/helper`, with the password again, takes `{"where": "this"}` or an
+- `POST /api/admin/search/helper`, with the password again (or [signing in again](outside-sign-in.md)), takes `{"where": "this"}` or an
   `address` and the `code` the helper printed. The pairing is tried first (reached, certificate,
   token, its packs) and refused with why; then it is kept in `settings.json`
   (`helper: {address, token, fingerprint}`) and the worker checks search again with it. The same

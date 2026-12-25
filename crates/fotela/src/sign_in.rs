@@ -12,7 +12,7 @@ use axum::http::header;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::accounts::usable;
+use fotela_core::accounts::{proof_key, usable};
 use fotela_protocol::{AccountId, Timestamp};
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -34,7 +34,7 @@ const HEX_LEN: usize = 64;
 
 enum State {
     Waiting,
-    /// The account that approved, and the hash of its password hash then.
+    /// The account that approved, and its [`proof_key`] then.
     Approved(AccountId, [u8; 32]),
     Refused,
     Taken,
@@ -118,7 +118,7 @@ pub enum Approval {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Waited {
-    /// The account that approved, and the hash of its password hash then.
+    /// The account that approved, and its [`proof_key`] then.
     Approved(AccountId, [u8; 32]),
     Refused,
     Waiting,
@@ -205,9 +205,9 @@ impl SignIns {
     }
 
     /// The right number approves for `account`, a wrong one refuses.
-    /// `password` is the approving account's stored password hash: a session is given only while
-    /// it is still the account's when the browser collects the approval.
-    pub fn approve(&self, code: &str, account: &AccountId, password: &str, number: u8, now_ms: u64) -> Approval {
+    /// `proof` is the approving account's [`proof_key`]: a session is given only while it is still
+    /// the account's when the browser collects the approval.
+    pub fn approve(&self, code: &str, account: &AccountId, proof: [u8; 32], number: u8, now_ms: u64) -> Approval {
         if !well_formed_code(code) {
             return Approval::Unknown;
         }
@@ -220,7 +220,7 @@ impl SignIns {
             return Approval::Unknown;
         }
         let answer = if request.number == number {
-            request.state = State::Approved(account.clone(), key_of(password));
+            request.state = State::Approved(account.clone(), proof);
             Approval::Approved
         } else {
             request.state = State::Refused;
@@ -359,7 +359,7 @@ fn hex_of_len(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn random_bytes() -> [u8; 32] {
+pub(crate) fn random_bytes() -> [u8; 32] {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("the system has a source of randomness");
     bytes
@@ -390,7 +390,7 @@ fn key_of(text: &str) -> [u8; 32] {
     *blake3::hash(text.as_bytes()).as_bytes()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -507,7 +507,7 @@ pub(crate) async fn wait(
                 .find(|a| a.account_id == id)
                 .filter(|a| usable(a, crate::auth::now()))
                 // A password set since the approval (a reset to shut someone out) ends it too.
-                .filter(|a| key_of(&a.password) == approved_with);
+                .filter(|a| proof_key(a) == approved_with);
             let Some(account) = account else {
                 return dead(&app, addr);
             };
@@ -517,7 +517,7 @@ pub(crate) async fn wait(
             // one, made after: end it too.
             let current = app.auth.accounts();
             let still = current.accounts.iter().find(|a| a.account_id == id);
-            if !still.is_some_and(|a| usable(a, crate::auth::now()) && a.password == account.password) {
+            if !still.is_some_and(|a| usable(a, crate::auth::now()) && proof_key(a) == approved_with) {
                 app.auth.sessions().end(&token);
                 return dead(&app, addr);
             }
@@ -617,7 +617,7 @@ pub(crate) async fn approve(
     match number {
         Some(number) => match app
             .sign_ins
-            .approve(&code, &account.account_id, &account.password, number, now)
+            .approve(&code, &account.account_id, proof_key(&account), number, now)
         {
             Approval::Approved => crate::login::no_content(None),
             Approval::WrongNumber => Failure(
@@ -693,7 +693,7 @@ mod tests {
         let table = SignIns::new(LIFE);
         let started = table.start("Firefox", address(1), 0);
         assert_eq!(table.poll(&started.secret, 1), Waited::Waiting);
-        let approval = table.approve(&started.code, &account(7), "p", started.number, 2);
+        let approval = table.approve(&started.code, &account(7), key_of("p"), started.number, 2);
         assert_eq!(approval, Approval::Approved);
         assert_eq!(table.poll(&started.secret, 3), Waited::Approved(account(7), key_of("p")));
         assert_eq!(table.poll(&started.secret, 4), Waited::Unknown);
@@ -705,11 +705,11 @@ mod tests {
         let started = table.start("Firefox", address(1), 0);
         let wrong = if started.number == 10 { 11 } else { 10 };
         assert_eq!(
-            table.approve(&started.code, &account(7), "p", wrong, 1),
+            table.approve(&started.code, &account(7), key_of("p"), wrong, 1),
             Approval::WrongNumber
         );
         assert_eq!(
-            table.approve(&started.code, &account(7), "p", started.number, 2),
+            table.approve(&started.code, &account(7), key_of("p"), started.number, 2),
             Approval::Unknown
         );
         assert_eq!(table.poll(&started.secret, 3), Waited::Refused);
@@ -755,7 +755,7 @@ mod tests {
         assert_eq!(table.poll(&started.secret, 100 + LIFE), Waited::Unknown);
         let second = table.start("Firefox", address(1), 100);
         assert_eq!(
-            table.approve(&second.code, &account(1), "p", second.number, 100 + LIFE),
+            table.approve(&second.code, &account(1), key_of("p"), second.number, 100 + LIFE),
             Approval::Unknown
         );
         assert!(!table.refuse(&second.code, 100 + LIFE));
@@ -796,7 +796,7 @@ mod tests {
         let table = SignIns::new(LIFE);
         let started = table.start("Firefox", address(1), 0);
         assert_eq!(
-            table.approve(&started.code, &account(7), "p", started.number, 1),
+            table.approve(&started.code, &account(7), key_of("p"), started.number, 1),
             Approval::Approved
         );
         assert_eq!(table.poll(&started.code, 2), Waited::Unknown);
@@ -822,7 +822,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let now = u64::try_from(clock.elapsed().as_millis()).unwrap();
             assert_eq!(
-                table.approve(&started.code, &account(3), "p", started.number, now),
+                table.approve(&started.code, &account(3), key_of("p"), started.number, now),
                 Approval::Approved
             );
             let answer = waiter.await.unwrap();
@@ -854,7 +854,7 @@ mod tests {
         assert_eq!(table.poll(&started.secret, 1), Waited::Unknown);
         assert!(table.look(&started.code, 1).is_none());
         assert_eq!(
-            table.approve(&started.code, &account(1), "p", started.number, 1),
+            table.approve(&started.code, &account(1), key_of("p"), started.number, 1),
             Approval::Unknown
         );
         table.cancel("not a secret");

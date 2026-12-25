@@ -93,6 +93,10 @@ pub struct Tuning {
     pub sign_in_life_ms: u64,
     /// One long poll of such a browser is held open this long, then answers "still waiting".
     pub sign_in_wait_ms: u64,
+    /// A browser sent to the sign-in service has this long to come back with its answer.
+    pub outside_life_ms: u64,
+    /// Signing in there again stands in for the password this long, for a person who has none here.
+    pub outside_confirm_ms: u64,
     /// At most this many logins wait for a hashing permit; one more is refused.
     pub login_queue: usize,
     /// A complete upload whose Live Photo partner has not come waits this long, then is imported alone.
@@ -161,6 +165,8 @@ impl Default for Tuning {
             listen_keep_ms: 120_000,
             sign_in_life_ms: 300_000,
             sign_in_wait_ms: 25_000,
+            outside_life_ms: 600_000,
+            outside_confirm_ms: 300_000,
             login_queue: 32,
             upload_pair_wait_ms: 24 * 3600 * 1000,
             upload_abandon_ms: 7 * 24 * 3600 * 1000,

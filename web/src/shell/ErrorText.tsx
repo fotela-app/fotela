@@ -12,6 +12,7 @@ export function errorMessage(error: unknown): string {
       return error.retryAfter !== null ? t("common.waitSeconds", { count: error.retryAfter }) : t("common.wait");
     }
     if (failed(error.status)) return t("common.serverFailed");
+    if (error.code === "sign_in_again") return t("outside.againEnded");
     return error.message;
   }
   return t("common.unexpected");
@@ -21,7 +22,7 @@ export function ErrorText({ error }: { error: unknown }) {
   if (error === null || error === undefined) return null;
   if (error instanceof ApiError && error.loggedOut) return null;
   const answer =
-    error instanceof ApiError && error.kind === "answer" && error.status !== 429 && !failed(error.status) ? error : null;
+    error instanceof ApiError && error.kind === "answer" && error.status !== 429 && !failed(error.status) && error.code !== "sign_in_again" ? error : null;
   return (
     <p role="alert" className="text-danger">
       {answer ? (

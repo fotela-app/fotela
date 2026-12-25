@@ -114,9 +114,10 @@ fn the_addresses_of_the_page_and_the_route_table_are_the_same() {
         .iter()
         .map(|r| (r["method"].as_str().unwrap(), r["path"].as_str().unwrap()))
         .filter(|(_, path)| {
-            // `/c` is the guests' page and `/c/` its files and routes, not the page's.
+            // `/c` is the guests' page and `/c/` its files and routes, not the page's; `/sign-in/`
+            // is where a browser goes to and comes back from the sign-in service.
             *path != "/c"
-                && !["/api/", "/t/", "/o/", "/c/", "/assets/", "/favicon.ico"]
+                && !["/api/", "/t/", "/o/", "/c/", "/sign-in/", "/assets/", "/favicon.ico"]
                     .iter()
                     .any(|p| path.starts_with(p))
         })

@@ -61,6 +61,8 @@ pub enum Body {
     Json,
     /// A file's bytes, any `Content-Type`.
     File,
+    /// `application/x-www-form-urlencoded`, as a page's form is sent; any other is refused with 415.
+    Form,
     /// Nothing is read.
     Empty,
 }
@@ -70,6 +72,7 @@ impl Body {
         match self {
             Body::Json => "json",
             Body::File => "file",
+            Body::Form => "form",
             Body::Empty => "empty",
         }
     }
@@ -128,6 +131,10 @@ pub enum From {
     /// As `Page`, and only from the computer the server runs on, through no proxy
     /// ([`on_this_computer`]): how a folder dialog is opened on that computer's screen.
     ThisComputer,
+    /// Any page at all: how the sign-in service of `[sign_in]` sends its answer, a form its page has the
+    /// browser send. For that one route alone, which judges what the form holds and does nothing
+    /// without a question this browser asked (`outside.rs`).
+    SignInService,
 }
 
 impl From {
@@ -136,6 +143,7 @@ impl From {
             From::Page => "page",
             From::PageOrDevice => "page or device",
             From::ThisComputer => "this computer",
+            From::SignInService => "sign-in service",
         }
     }
 }
@@ -692,6 +700,7 @@ mod tests {
             ends: None,
             invitation: None,
             left: Vec::new(),
+            outside_id: None,
             removed: false,
             seen_shared: None,
             extra: BTreeMap::new(),

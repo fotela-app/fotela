@@ -10,12 +10,13 @@ import { useAdministrator } from "../../shell/SettingsFrame";
 import { AddIcon, Button, Dialog, DriveIcon, Field, FolderIcon, inputClass, PhotosIcon, Pill, RefreshIcon, Row, Rows, SharedIcon, StatusCard, Switch } from "../../ui";
 import { LibraryShareDialog } from "../../sharing/LibraryShareDialog";
 import { FacesSetting } from "./Faces";
-import { Busy, ConsolePage, FixedNote, JobEnded, JobRunning, LibraryName, NeedsLogin, OwnPassword, PathAndReason, useFixed, useLoginOff, wrongPassword } from "./parts";
+import { Busy, ConsolePage, FixedNote, JobEnded, JobRunning, LibraryName, NeedsLogin, OwnPassword, PathAndReason, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
 
 type Problem = { field: "slug" | "own"; text: string };
 
 function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (text: string) => void }) {
   const create = useCreateLibrary();
+  const lack = useLack();
   const loginOff = useLoginOff();
   const foldersFixed = useFixed("folders");
   const [slug, setSlug] = useState("");
@@ -27,8 +28,9 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
   const external = folder.trim() !== "";
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    const lacking = external ? lack(own) : null;
     const found: Problem | null =
-      slug.trim() === "" ? { field: "slug", text: t("libraries.slugEmpty") } : external && own === "" ? { field: "own", text: t("jobs.yourPasswordEmpty") } : null;
+      slug.trim() === "" ? { field: "slug", text: t("libraries.slugEmpty") } : lacking !== null ? { field: "own", text: lacking } : null;
     setProblem(found);
     if (found !== null) return;
     const body = {

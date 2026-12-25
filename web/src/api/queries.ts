@@ -3,6 +3,7 @@ import {
   focusManager,
   type InfiniteData,
   keepPreviousData,
+  MutationCache,
   QueryClient,
   useInfiniteQuery,
   useMutation,
@@ -75,7 +76,13 @@ import {
 import type { SignInStart, SignInWaited, Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
 
 export function createQueryClient(): QueryClient {
-  return new QueryClient({
+  const client: QueryClient = new QueryClient({
+    mutationCache: new MutationCache({
+      // Signing in again has run out, or never was: what the page shows of it is old.
+      onError: (error) => {
+        if (error instanceof ApiError && error.code === "sign_in_again") void client.invalidateQueries({ queryKey: ["session"] });
+      },
+    }),
     defaultOptions: {
       queries: {
         networkMode: "always",
@@ -86,6 +93,7 @@ export function createQueryClient(): QueryClient {
       mutations: { networkMode: "always", retry: false },
     },
   });
+  return client;
 }
 
 /** Both a page becoming visible and the window's focus count. */
@@ -124,7 +132,9 @@ function dropAllButSession(client: QueryClient) {
 export async function forgetEverything(client: QueryClient): Promise<void> {
   // The session first: whoever shows the rest is told there is nobody to show it to.
   await client.cancelQueries({ queryKey: ["session"] });
-  client.setQueryData(["session"], nobody);
+  // The sign-in service is the server's and not the person's: the login form offers it to whoever comes next.
+  const service = client.getQueryData<Session>(["session"])?.sign_in;
+  client.setQueryData<Session>(["session"], service === undefined ? nobody : { ...nobody, sign_in: service });
   dropAllButSession(client);
   client.getMutationCache().clear();
 }

@@ -3,7 +3,8 @@ import { useLogIn } from "../api/queries";
 import { ApiError } from "../api/client";
 import { t } from "../i18n";
 import { errorMessage } from "../shell/ErrorText";
-import { Button, Field, inputClass, Mark, Notice } from "../ui";
+import { outcomeText, START, useOutcome } from "../shell/outside";
+import { Button, ButtonLink, Field, inputClass, Mark, Notice } from "../ui";
 import { PhoneSignIn } from "./login/PhoneSignIn";
 
 /** Whether a password sent from a page at this address crosses the network unencrypted. */
@@ -12,12 +13,14 @@ export function crossesInTheClear(protocol: string, hostname: string): boolean {
   return !["localhost", "127.0.0.1", "[::1]"].includes(hostname);
 }
 
-export function Login() {
+/** `service`: what the sign-in service this server names is called, when it names one. */
+export function Login({ service }: { service?: string | undefined }) {
   const logIn = useLogIn();
   const [login, setLogin] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [panel, setPanel] = useState<"phone" | "forgot" | null>(null);
+  const [outcome] = useOutcome();
   const loginRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
 
@@ -47,6 +50,11 @@ export function Login() {
           <Mark size={32} />
           {t("common.product")}
         </h1>
+        {outcome !== null && service !== undefined ? (
+          <Notice tone="warn" role="alert">
+            {outcomeText(outcome, service)}
+          </Notice>
+        ) : null}
         <form onSubmit={submit} className="flex flex-col gap-4">
           <Field label={t("login.login")}>
             {(props) => (
@@ -89,6 +97,7 @@ export function Login() {
             {t("login.logIn")}
           </Button>
         </form>
+        {service === undefined ? null : <ButtonLink href={START}>{t("outside.signIn", { name: service })}</ButtonLink>}
         <div className="flex flex-wrap justify-between gap-x-3">
           <Button variant="bare" aria-expanded={panel === "phone"} onClick={() => setPanel(panel === "phone" ? null : "phone")}>
             {t("login.phone")}
@@ -110,6 +119,7 @@ export function Login() {
           <div className="flex flex-col gap-2 rounded border border-edge p-4">
             <p>{t("login.forgotPhone")}</p>
             <p>{t("login.forgotAsk")}</p>
+            {service === undefined ? null : <p>{t("outside.forgot", { name: service })}</p>}
           </div>
         ) : null}
         {crossesInTheClear(window.location.protocol, window.location.hostname) ? (

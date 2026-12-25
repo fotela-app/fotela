@@ -8,7 +8,7 @@ import type { PendingListening, ServerState } from "../../api/shapes";
 import { t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, Field, GlobeIcon, Group, inputClass, KeyIcon, PeopleIcon, Pill, Row, Rows, SearchIcon, ServerIcon } from "../../ui";
-import { NeedsLogin, OwnPassword, Said, useLoginOff, wrongPassword } from "./parts";
+import { NeedsLogin, OwnPassword, Said, useLack, useLoginOff, wrongPassword } from "./parts";
 
 type Setting = { from: string; flag?: string };
 
@@ -94,18 +94,20 @@ function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => v
   const [own, setOwn] = useState("");
   const [problem, setProblem] = useState<{ field: "listen" | "share" | "own"; text: string } | null>(null);
   const ownField = useRef<HTMLInputElement>(null);
+  const lack = useLack();
   const portMoves = portOf(listen) !== portOf(state.listen.value);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const shareNames = lines(shareOrigins);
     const shareChanged = shareListen.trim() !== (state.share_listen.value ?? "") || shareNames.join("\n") !== state.share_origins.value.join("\n");
+    const lacking = lack(own);
     const found =
       listen.trim() === ""
         ? { field: "listen" as const, text: t("server.listenEmpty") }
         : shareNames.length > 0 && shareListen.trim() === "" && state.share_listen.value === null
           ? { field: "share" as const, text: t("server.shareNamesFirst") }
-          : own === ""
-            ? { field: "own" as const, text: t("jobs.yourPasswordEmpty") }
+          : lacking !== null
+            ? { field: "own" as const, text: lacking }
             : null;
     setProblem(found);
     if (found !== null) return;

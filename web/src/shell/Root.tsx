@@ -53,7 +53,7 @@ export function Root() {
     if (empty) return <Navigate to="/welcome" replace />;
   }
   // The address stays, so that after logging in the person is where they wanted to be.
-  if (!account && !setup && !noLogin) return <Login />;
+  if (!account && !setup && !noLogin) return <Login service={session.data.sign_in?.name} />;
   if (pathname === "/login") return <Navigate to="/" replace />;
   // The wizard is a page of its own, for whoever may set the server up, and stays one element while the account it
   // makes changes who that is. Anyone else is sent to the start.
