@@ -186,7 +186,7 @@ fn answer(status: StatusCode, folder: &Folder) -> Response {
 pub(crate) async fn add(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -200,7 +200,7 @@ pub(crate) async fn add(
         Err(message) => return bad_request(message),
     };
     let refused = "log in to add a watched folder";
-    if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
+    if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
         return refusal;
     }
     // Looked at off the writer: a folder on a share that hangs holds up this
@@ -229,7 +229,7 @@ pub(crate) async fn add(
 pub(crate) async fn change(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -245,7 +245,7 @@ pub(crate) async fn change(
             Err(message) => return bad_request(message),
         };
         let refused = "log in to have files deleted after import";
-        if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
+        if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
             return refusal;
         }
     }

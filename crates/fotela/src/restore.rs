@@ -443,7 +443,7 @@ fn parse_copy(body: &[u8]) -> Result<Asked, String> {
 pub(crate) async fn copy(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -453,7 +453,7 @@ pub(crate) async fn copy(
     };
     // Only a person who proved who they are just now may have the server write to a folder.
     let refusal = "log in to copy a backup";
-    if let Some(refusal) = password_again(&app, &identity, peer, &headers, asked.password.clone(), refusal).await {
+    if let Some(refusal) = password_again(&app, &identity, &peer, &headers, asked.password.clone(), refusal).await {
         return refusal;
     }
     let job = match Job::begin(&app, Kind::Copy, "a backup is being copied") {

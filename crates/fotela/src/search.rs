@@ -2466,7 +2466,7 @@ pub(crate) async fn remove_pack(State(app): State<Arc<App>>, body: Bytes) -> Res
 pub(crate) async fn pair(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -2500,7 +2500,7 @@ pub(crate) async fn pair(
         _ => return bad_request(shape.into()),
     };
     let refused = "log in to choose where search runs";
-    if let Some(refusal) = password_again(&app, &identity, peer, &headers, asked.password, refused).await {
+    if let Some(refusal) = password_again(&app, &identity, &peer, &headers, asked.password, refused).await {
         return refusal;
     }
     if let Some(pairing) = &pairing {

@@ -543,7 +543,7 @@ pub(crate) fn refused(app: &App, e: &Error) -> Response {
 pub(crate) async fn folder_route(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -553,7 +553,7 @@ pub(crate) async fn folder_route(
     };
     // Only a person who proved who they are just now may point the server at a folder.
     let refused = "log in to set the backup folder";
-    if let Some(refusal) = password_again(&app, &identity, peer, &headers, asked.password.clone(), refused).await {
+    if let Some(refusal) = password_again(&app, &identity, &peer, &headers, asked.password.clone(), refused).await {
         return refusal;
     }
     if app.backup.tool.is_none() {

@@ -368,7 +368,7 @@ fn parse(body: &[u8]) -> Result<Asked, String> {
 pub(crate) async fn start(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -386,7 +386,7 @@ pub(crate) async fn start(
             return bad_request("\"password\" is missing".into());
         };
         let refused = "log in to move photos in";
-        if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
+        if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
             return refusal;
         }
     }

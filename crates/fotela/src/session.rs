@@ -49,6 +49,9 @@ struct Session {
     last_seq: u64,
     /// The fingerprint of how the account proved itself when the session was made.
     password: String,
+    /// The `now_ms` at which the person proved again who they are, at the sign-in service. In memory
+    /// only: a restart asks them once more.
+    confirmed_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -164,6 +167,7 @@ impl Sessions {
                                 last_ms: entry.last,
                                 last_seq,
                                 password: entry.password,
+                                confirmed_ms: None,
                             },
                         );
                     }
@@ -257,10 +261,39 @@ impl Sessions {
                 last_ms: now_ms,
                 last_seq,
                 password: fingerprint(account),
+                confirmed_ms: None,
             },
         );
         self.save(&mut table, Some(now_ms));
         token
+    }
+
+    /// The person behind the session that `key` ([`key_of`] its token) names has just proved again
+    /// who they are. False, and nothing noted, when that session is gone, or not `account`'s as the
+    /// account is now.
+    pub fn confirm(&self, key: &[u8; 32], account: &Account, now_ms: u64) -> bool {
+        let mut table = self.lock();
+        let Some(session) = table.by_hash.get_mut(key) else {
+            return false;
+        };
+        let its_own = session.account == account.account_id && session.password == fingerprint(account);
+        if !its_own || expired(session, now_ms, self.idle_ms) {
+            return false;
+        }
+        session.confirmed_ms = Some(now_ms);
+        true
+    }
+
+    /// For how many milliseconds yet the session `token` names counts as confirmed, when a
+    /// confirmation lasts `lasts_ms`; `None` when it does not.
+    pub fn confirmed_for(&self, token: &str, lasts_ms: u64, now_ms: u64) -> Option<u64> {
+        if !well_formed(token) {
+            return None;
+        }
+        let at = self.lock().by_hash.get(&key_of(token))?.confirmed_ms?;
+        // A clock set back since would make it last longer: it does not count then.
+        let gone = now_ms.checked_sub(at)?;
+        lasts_ms.checked_sub(gone).filter(|left| *left > 0)
     }
 
     /// The account of the session `token` names, if it is still valid; counts as a use of it.
@@ -381,7 +414,7 @@ fn well_formed(token: &str) -> bool {
     token.len() == TOKEN_LEN && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn key_of(token: &str) -> [u8; 32] {
+pub(crate) fn key_of(token: &str) -> [u8; 32] {
     *blake3::hash(token.as_bytes()).as_bytes()
 }
 
@@ -434,6 +467,39 @@ mod tests {
             groups: Vec::new(),
             extra: Default::default(),
         }
+    }
+
+    /// The sessions file holds it: another one would sign everybody out at an update.
+    #[test]
+    fn what_a_session_remembers_of_a_password_is_what_it_has_always_been() {
+        let person = person(&account(1));
+        let hash = blake3::hash(person.password.as_bytes());
+        assert_eq!(fingerprint(&person), hash.to_hex()[..16]);
+    }
+
+    #[test]
+    fn a_confirmation_is_of_one_session_and_of_the_account_as_it_is_and_ends() {
+        let sessions = Sessions::new(IDLE);
+        let mut anna = person(&account(1));
+        anna.password = "outside".into();
+        anna.outside_id = Some("user-0001".into());
+        let (token, other) = (sessions.create(&anna, 0), sessions.create(&anna, 0));
+        assert_eq!(sessions.confirmed_for(&token, 100, 0), None);
+        assert!(sessions.confirm(&key_of(&token), &anna, 10));
+        assert_eq!(sessions.confirmed_for(&token, 100, 10), Some(100));
+        assert_eq!(sessions.confirmed_for(&token, 100, 109), Some(1));
+        assert_eq!(sessions.confirmed_for(&token, 100, 110), None);
+        assert_eq!(sessions.confirmed_for(&token, 100, 9), None, "the clock was set back");
+        assert_eq!(sessions.confirmed_for(&other, 100, 10), None);
+
+        let ben = person(&account(2));
+        assert!(!sessions.confirm(&key_of(&other), &ben, 10), "not his session");
+        let mut moved = anna.clone();
+        moved.outside_id = Some("user-0002".into());
+        assert!(!sessions.confirm(&key_of(&other), &moved, 10), "tied to another id since");
+        assert!(!sessions.confirm(&key_of(&other), &anna, IDLE + 1), "not used for too long");
+        sessions.end(&other);
+        assert!(!sessions.confirm(&key_of(&other), &anna, 10), "ended");
     }
 
     /// A kept file in memory: what was last written, and what `read` answers.

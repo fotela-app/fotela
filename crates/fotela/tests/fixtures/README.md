@@ -23,3 +23,9 @@ fixture. A new format feature gets a new folder beside this one.
 
 `.gitattributes` at the repository root marks everything here `-text`, so no checkout converts line
 endings. The pictures are synthetic; nothing here comes from a real photo.
+
+## `sign-in/`
+
+`test-only-rsa-2048.pk8` is an RSA key (PKCS#8, DER) for the sign-in service that `../outside.rs`
+plays. It was made for these tests with `openssl genpkey` and signs nothing else anywhere: ring signs
+with an RSA key and makes none. The other keys of those tests are made in each run.

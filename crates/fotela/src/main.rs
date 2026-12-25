@@ -31,6 +31,7 @@ mod moving;
 mod operator;
 mod operator_cli;
 mod origin;
+mod outside;
 mod quiet;
 mod range;
 mod resources;
@@ -608,6 +609,8 @@ fn env() -> Result<Env, Failure> {
                 "listen_keep_ms" => t.listen_keep_ms = number,
                 "sign_in_life_ms" => t.sign_in_life_ms = number,
                 "sign_in_wait_ms" => t.sign_in_wait_ms = number,
+                "outside_life_ms" => t.outside_life_ms = number,
+                "outside_confirm_ms" => t.outside_confirm_ms = number,
                 "login_queue" => t.login_queue = number as usize,
                 "lease_ttl_ms" => t.lease_ttl_ms = number,
                 "worker_again_ms" => t.worker_again_ms = number,

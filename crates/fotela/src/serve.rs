@@ -30,7 +30,7 @@ use crate::sharing;
 use crate::sign_in;
 use crate::upload;
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, MatchedPath, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, Request, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -50,7 +50,7 @@ use tokio::sync::Semaphore;
 
 /// The page's own addresses: its router decides in the browser what each of
 /// them shows, so all are answered with the one document.
-const PAGE_PATHS: [&str; 30] = [
+pub(crate) const PAGE_PATHS: [&str; 30] = [
     "/",
     "/welcome",
     "/login",
@@ -155,6 +155,8 @@ pub(crate) struct App {
     pub(crate) login: Login,
     /// Browsers waiting for a phone to sign them in; in memory only.
     pub(crate) sign_ins: crate::sign_in::SignIns,
+    /// The sign-in service of `config.toml`, when it names one, and the browsers sent to it.
+    pub(crate) outside: Option<crate::outside::Outside>,
     /// How long one `wait` is held, in milliseconds.
     pub(crate) sign_in_wait_ms: u64,
     /// Uploads in progress: the guard finds who created one. Replaced whole
@@ -382,6 +384,9 @@ pub(crate) mod code {
     /// 409 where an account would get a password, or say its own, that signs in with the sign-in
     /// service (`[sign_in]`): it has none, and is given none while the server runs.
     pub(crate) const OUTSIDE_ACCOUNT: &str = "outside_account";
+    /// 403 where the password is asked for again, to a person who signs in with the sign-in service
+    /// and has not signed in there again in the last minutes (`/sign-in/start?again=1`).
+    pub(crate) const SIGN_IN_AGAIN: &str = "sign_in_again";
     /// 409 when another request is receiving this upload right now.
     pub(crate) const UPLOAD_IN_USE: &str = "upload_in_use";
     /// 409 on a `PATCH` to an upload that is complete.
@@ -1160,12 +1165,25 @@ fn refuse_not_json(headers: &HeaderMap) -> Option<Failure> {
     None
 }
 
+/// Why a request that would change something is refused as not a form, if it is.
+fn refuse_not_form(headers: &HeaderMap) -> Option<Failure> {
+    let media = single(headers, "content-type").and_then(|t| t.split(';').next());
+    let form = media.is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"));
+    (!form).then(|| {
+        Failure(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "send application/x-www-form-urlencoded".into(),
+        )
+    })
+}
+
 /// Why a request that would change something is refused for its body, if it
 /// is: only a route that takes JSON looks at the `Content-Type`. A request
 /// that matches no route is checked as JSON.
 fn refuse_body(app: &App, request: &Request) -> Option<Failure> {
     match route_of(app, request).map_or(BodyKind::Json, |r| r.body) {
         BodyKind::Json => refuse_not_json(request.headers()),
+        BodyKind::Form => refuse_not_form(request.headers()),
         BodyKind::File | BodyKind::Empty => None,
     }
 }
@@ -1361,7 +1379,8 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
 /// to a request to another site without a CORS preflight this server never
 /// grants. A token beside the session cookie, or two tokens, are refused.
 /// Without a token a change must come from this server's own page, except on
-/// a route for devices when the request has no `Origin` at all. Then the
+/// a route for devices when the request has no `Origin` at all, and on the one
+/// route that takes the sign-in service's form ([`auth::From::SignInService`]). Then the
 /// route's needs are checked against who asks ([`admit`]).
 async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     // Faces and search work while no request is being answered. A file being
@@ -1442,13 +1461,14 @@ fn way_in(app: &Arc<App>, request: &Request, reach: &Reach, port: u16, changes: 
         },
         auth::Carried::NoToken if !changes => Ok(None),
         auth::Carried::NoToken => {
-            let for_devices = route_of(app, request).is_some_and(|r| r.from == auth::From::PageOrDevice);
-            let refusal = if for_devices && !headers.contains_key(header::ORIGIN) {
-                refuse_body(app, request)
-            } else {
-                refuse_foreign_page(reach, headers)
+            let refusal = match route_of(app, request).map(|r| r.from) {
+                Some(auth::From::PageOrDevice) if !headers.contains_key(header::ORIGIN) => refuse_body(app, request),
+                // The one route another site's page sends a form to: see `outside.rs` for what it
+                // is judged by instead.
+                Some(auth::From::SignInService) => refuse_body(app, request),
+                _ => refuse_foreign_page(reach, headers)
                     .or_else(|| refuse_elsewhere(app, request))
-                    .or_else(|| refuse_body(app, request))
+                    .or_else(|| refuse_body(app, request)),
             };
             refusal.map_or(Ok(None), Err)
         }
@@ -1709,6 +1729,15 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         entry("POST", "/api/join", Nothing, post(invitations::join)),
         goes_on(entry("POST", "/api/reset/look", Nothing, post(invitations::reset_look))),
         goes_on(entry("POST", "/api/reset", Nothing, post(invitations::reset))),
+        // Outside sign-in (`[sign_in]` in `config.toml`): there when a service is set.
+        entry("GET", "/sign-in/start", Nothing, get(crate::outside::start)),
+        {
+            let handler = post(crate::outside::back).layer(DefaultBodyLimit::max(crate::outside::FORM_MAX));
+            let mut route = goes_on(entry("POST", "/sign-in/back", Nothing, handler));
+            route.0.from = auth::From::SignInService;
+            route.0.body = BodyKind::Form;
+            route
+        },
         goes_on(entry("POST", "/api/v1/sign-in", Nothing, post(sign_in::start))),
         goes_on(entry("POST", "/api/v1/sign-in/wait", Nothing, post(sign_in::wait))),
         goes_on(entry("POST", "/api/v1/sign-in/cancel", Nothing, post(sign_in::cancel))),
@@ -2119,6 +2148,21 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     let login = Login::new(instance.tuning()).map_err(std::io::Error::other)?;
     let sign_ins = crate::sign_in::SignIns::new(instance.tuning().sign_in_life_ms);
     let sign_in_wait_ms = instance.tuning().sign_in_wait_ms;
+    let outside = match instance.sign_in_settings().map_err(std::io::Error::other)? {
+        Some(settings) => {
+            let service = crate::outside::service::Service::new(settings);
+            let service = service.map_err(|why| std::io::Error::other(format!("config.toml: [sign_in] {why}")))?;
+            Some(crate::outside::Outside::new(service, instance.tuning()))
+        }
+        None => {
+            if accounts.accounts.iter().any(fotela_protocol::Account::is_outside) {
+                eprintln!(
+                    "warning: an account is tied to an id at a sign-in service, and config.toml names none ([sign_in]): nobody can sign in to it. Stop the server and give it a password with `fotela account password <login>`"
+                );
+            }
+            None
+        }
+    };
     let receiving = upload::Receiving::new(instance.tuning());
     let share_throttle = crate::throttle::Throttle::new(crate::throttle::Limits::from(instance.tuning()));
     let viewer = Viewer::beside(&instance).map_err(std::io::Error::other)?;
@@ -2240,6 +2284,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             auth: Auth::with_sessions(accounts, libraries.clone(), no_login, sessions.clone()),
             login,
             sign_ins,
+            outside,
             sign_in_wait_ms,
             uploads: RwLock::new(uploads),
             fixed,
@@ -2412,6 +2457,7 @@ pub(crate) mod tests {
             code::WRONG_NUMBER,
             code::NOT_FROM_PAGE,
             code::OUTSIDE_ACCOUNT,
+            code::SIGN_IN_AGAIN,
             code::WRONG_HOST,
             code::NO_ACCOUNT,
             code::TOO_MANY_DEVICES,
@@ -2652,6 +2698,7 @@ pub(crate) mod tests {
                 ),
                 login: Login::new(&quick_env().tuning).unwrap(),
                 sign_ins: crate::sign_in::SignIns::new(quick_env().tuning.sign_in_life_ms),
+                outside: None,
                 sign_in_wait_ms: quick_env().tuning.sign_in_wait_ms,
                 uploads: RwLock::new(uploads),
                 fixed: FixedSettings::default(),
@@ -3347,7 +3394,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 166 * 4 + 166 * 3);
+        assert_eq!(cases, 168 * 4 + 168 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3404,12 +3451,19 @@ pub(crate) mod tests {
         for route in &lib.app.routes {
             let device_route = route.from == auth::From::PageOrDevice;
             if !device_route && route.from != auth::From::Page {
-                assert_eq!(
-                    (route.from, route.path),
-                    (auth::From::ThisComputer, "/api/admin/folder-dialog")
-                );
+                let others = [
+                    (auth::From::ThisComputer, "/api/admin/folder-dialog"),
+                    (auth::From::SignInService, "/sign-in/back"),
+                ];
+                assert!(others.contains(&(route.from, route.path)), "{route:?}");
             }
             if route.method == "GET" {
+                continue;
+            }
+            if route.from == auth::From::SignInService {
+                // The one that takes a form of any page's; nothing else does, JSON included.
+                let reply = lib.json_lines(route.method, route.path, &[JSON], Some("{}"));
+                assert_eq!(reply.0, 415, "{}", reply.1);
                 continue;
             }
             let path = lib.concrete(route.path);
@@ -3564,7 +3618,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 166);
+        assert_eq!(listed.len(), 168);
     }
 
     #[test]
