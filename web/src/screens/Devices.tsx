@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useDevices, useRevokeDevice } from "../api/queries";
+import { useDevices, useRevokeDevice, useSession } from "../api/queries";
 import { formatInstant, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { AddIcon, Button, Group, PhoneIcon, Row, Rows, SettingsPage } from "../ui";
@@ -12,6 +12,7 @@ type Adding = { kind: "no" } | { kind: "code" } | { kind: "in"; deviceId: string
 export function Devices() {
   const devices = useDevices();
   const revoke = useRevokeDevice();
+  const session = useSession().data;
   const heading = useRef<HTMLHeadingElement>(null);
   const focused = useRef<string | null>(null);
   const [adding, setAdding] = useState<Adding>({ kind: "no" });
@@ -38,6 +39,9 @@ export function Devices() {
   // Only while it is listed: the phone may be revoked right below the words that name it.
   const phone = adding.kind === "in" ? list?.find((device) => device.device_id === adding.deviceId) : undefined;
   const add = () => setAdding({ kind: "code" });
+  // A password changed at the sign-in service ends nothing here.
+  const intro =
+    session?.account?.outside === true ? t("outside.devicesIntro", { name: session.sign_in?.name ?? t("outside.someService") }) : t("devices.intro");
 
   return (
     <SettingsPage title={t("devices.title")} headingRef={heading}>
@@ -59,7 +63,7 @@ export function Devices() {
       ) : (
         <Group
           title={t("devices.loggedIn")}
-          foot={t("devices.intro")}
+          foot={intro}
           action={
             adding.kind === "code" || phone !== undefined ? undefined : (
               <Button ref={addButton} className="min-h-11 px-3 rail:min-h-9" onClick={add}>

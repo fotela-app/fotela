@@ -17,7 +17,7 @@ type Device = { device_id: string; name: string; created: string; by?: string };
 const ipad: Device = { device_id: "D1", name: "Anna's iPad", created: "2026-11-21T10:00:00Z", by: "code" };
 
 /** A server with one account: its devices, and its one live code, which a new one replaces and a cancel ends. */
-function serverWith(devices: Device[], { role = "administrator", life = 300_000 } = {}) {
+function serverWith(devices: Device[], { role = "administrator", life = 300_000, outside = false } = {}) {
   const calls: { method: string; url: string; keepalive: boolean }[] = [];
   const server = {
     calls,
@@ -59,7 +59,13 @@ function serverWith(devices: Device[], { role = "administrator", life = 300_000 
       server.devices = server.devices.filter((device) => !url.endsWith(`/${device.device_id}`));
       return new Response(null, { status: 204 });
     }
-    if (url === "/api/v1/session") return json({ setup: false, no_login: false, account: { account_id: "A1", login: "anna", name: "Anna", role } });
+    if (url === "/api/v1/session")
+      return json({
+        setup: false,
+        no_login: false,
+        account: { account_id: "A1", login: "anna", name: "Anna", role, ...(outside ? { outside } : {}) },
+        ...(outside ? { sign_in: { name: "Example sign-in" } } : {}),
+      });
     if (url === "/api/v1/libraries") return json({ libraries: [] });
     return json({ error: "unknown" }, 404);
   };
@@ -435,4 +441,17 @@ it("the code is in no cache, storage or address of the page", async () => {
   expect(places.length).toBeGreaterThan(4);
   for (const place of places) expect(place).not.toContain("pc1_");
   expect(window.location.href).toBe(before);
+});
+
+it("says that a password changed at the sign-in service logs no phone out", async () => {
+  serverWith([ipad], { outside: true });
+  await open();
+  screen.getByText(/stay logged in, also after you change your password with Example sign-in/);
+  expect(screen.queryByText(/changing your password logs all of them out/)).toBeNull();
+  await press("Add a phone");
+  expect(link()).toContain(codeOf(1));
+  cleanup();
+  serverWith([ipad]);
+  await open();
+  screen.getByText(/changing your password logs all of them out/);
 });
