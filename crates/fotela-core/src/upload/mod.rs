@@ -448,7 +448,10 @@ impl Instance {
             None
         };
 
-        let search = |hash: &ContentHash, near: Option<&Locator>| self.stores().find_original(lib, hash, near);
+        let search = |hash: &ContentHash, near: Option<&Locator>| -> Result<Option<Locator>> {
+            let purged = index::times_purged(conn, lib, hash)?;
+            Ok(self.stores().find_original(lib, hash, purged, near)?)
+        };
         let other_hash = other
             .as_ref()
             .and_then(|(_, o)| o.hash.clone())

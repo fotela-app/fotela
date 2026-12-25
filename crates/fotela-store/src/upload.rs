@@ -714,6 +714,7 @@ mod tests {
             captured: captured.map(|s| LocalDateTime::parse(s).unwrap()),
             ext,
             stem_of,
+            purged: 0,
         }
     }
 
@@ -754,18 +755,21 @@ mod tests {
         let video = commit(b"video bytes", hint(None, "mov", Some(picture.clone())));
         let h = |d: &[u8]| ContentHash::from_bytes(blake3::hash(d).as_bytes());
         assert_eq!(
-            stores.find_original(&lib, &h(b"picture bytes"), None).unwrap(),
+            stores.find_original(&lib, &h(b"picture bytes"), 0, None).unwrap(),
             Some(picture.clone())
         );
-        assert_eq!(stores.find_original(&lib, &h(b"another picture"), None).unwrap(), Some(other));
-        // A video is named after its primary, without a hash.
-        assert_eq!(stores.find_original(&lib, &h(b"video bytes"), None).unwrap(), None);
         assert_eq!(
-            stores.find_original(&lib, &h(b"video bytes"), Some(&picture)).unwrap(),
+            stores.find_original(&lib, &h(b"another picture"), 0, None).unwrap(),
+            Some(other)
+        );
+        // A video is named after its primary, without a hash.
+        assert_eq!(stores.find_original(&lib, &h(b"video bytes"), 0, None).unwrap(), None);
+        assert_eq!(
+            stores.find_original(&lib, &h(b"video bytes"), 0, Some(&picture)).unwrap(),
             Some(video)
         );
         assert_eq!(
-            stores.find_original(&lib, &h(b"never imported"), Some(&picture)).unwrap(),
+            stores.find_original(&lib, &h(b"never imported"), 0, Some(&picture)).unwrap(),
             None
         );
     }

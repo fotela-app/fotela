@@ -16,6 +16,7 @@ fn hint(captured: Option<&str>, ext: &'static str) -> NameHint {
         captured: captured.map(|s| LocalDateTime::parse(s).unwrap()),
         ext,
         stem_of: None,
+        purged: 0,
     }
 }
 
@@ -106,6 +107,7 @@ fn paired_blob_and_delete(store: &dyn Store, lib: &LibraryId) {
         captured: None,
         ext: "mov",
         stem_of: Some(primary.locator.clone()),
+        purged: 0,
     };
     let video = put(store, lib, b"moving image", &paired);
     assert_ne!(video.locator, primary.locator);

@@ -105,6 +105,9 @@ pub struct NameHint {
     /// For a non-primary blob paired within the same import: reuse the file
     /// stem of this (primary) blob.
     pub stem_of: Option<Locator>,
+    /// How many times this content was purged from the library before. A store that makes the
+    /// name from the content takes another one each time, so that a purged name never comes back.
+    pub purged: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

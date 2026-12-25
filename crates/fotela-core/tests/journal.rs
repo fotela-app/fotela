@@ -1,6 +1,6 @@
 use crate::common;
 use common::*;
-use fotela_core::{GroupItem, VerifyOptions};
+use fotela_core::{GroupItem, Instance, VerifyOptions};
 use fotela_media::testkit::{JpegSpec, photo_jpeg};
 use fotela_protocol::Op;
 use serde_json::json;
@@ -715,6 +715,37 @@ fn what_is_left_of_a_purge_imported_again_survives_a_rebuild() {
     assert_eq!((sb.originals().len(), sb.sidecars().len()), (2, 2));
     let report = inst.verify(None, FULL).unwrap();
     assert!(report.ok(), "{report:#?}");
+}
+
+#[test]
+fn the_index_counts_how_often_a_content_was_purged_also_when_it_is_built_again() {
+    let sb = Sandbox::new();
+    library_with(&sb, 2);
+    let mut inst = sb.open();
+    let (first, original) = first_asset(&sb);
+    let hash = blake3::hash(&fs::read(sb.data().join("originals/family").join(original)).unwrap()).to_hex();
+    let times = |inst: &Instance| -> Option<u32> {
+        let dump = inst.dump().unwrap();
+        let purged = dump.split("# purged").nth(1).unwrap().split("# ").next().unwrap();
+        let row = purged.lines().find(|l| l.contains(hash.as_str()))?;
+        serde_json::from_str::<(String, String, u32)>(row)
+            .ok()
+            .map(|(_, _, times)| times)
+    };
+    assert_eq!(times(&inst), None);
+    let mut asset = first;
+    for n in 1..=2 {
+        inst.submit("family", op("asset.purge", json!({"asset": asset})), None, ACTOR)
+            .unwrap();
+        assert_eq!(times(&inst), Some(n));
+        let before = sb.asset_ids();
+        inst.import("family", &sb.src()).unwrap();
+        asset = sb.asset_ids().into_iter().find(|id| !before.contains(id)).unwrap();
+        assert_eq!(times(&inst), Some(n), "an import does not count");
+    }
+    let dump = inst.dump().unwrap();
+    inst.rebuild_index().unwrap();
+    assert_eq!((times(&inst), inst.dump().unwrap()), (Some(2), dump));
 }
 
 #[test]

@@ -25,7 +25,7 @@ So it is a single `db/index.db` (under the cache folder when `FOTELA_CACHE` is s
 
 ### 7.2 Schema
 
-Below is the text of `crates/fotela-index/src/schema.sql` as it was at version 15 (what version 16 added for the family is described under "People linked to family members" below, and is not in the copy; what version 17 added for collect links is described under "Collect links and waiting files" below, and is not in the copy either; nor is what version 18 added, described under "What importers from other services recorded" below); `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 18, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
+Below is the text of `crates/fotela-index/src/schema.sql` as it was at version 15 (what version 16 added for the family is described under "People linked to family members" below, and is not in the copy; what version 17 added for collect links is described under "Collect links and waiting files" below, and is not in the copy either; nor is what version 18 added, described under "What importers from other services recorded" below); `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 19, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
 
 ```sql
 CREATE TABLE library (
@@ -191,6 +191,7 @@ CREATE TABLE face_skipped (
 
 CREATE TABLE purged (                          -- content hashes purged for good
   library_id TEXT NOT NULL, content_hash TEXT NOT NULL,
+  times INTEGER NOT NULL,                      -- version 19
   PRIMARY KEY (library_id, content_hash)
 ) STRICT;
 
@@ -302,6 +303,8 @@ For search (the semantic-search change, no schema change): `search_candidates(co
 **Ratings** (`apply.rs`, version 13, OpenSpec `web-icloud-look`): `asset.rating` is the effective `rating` field, set by `field.set` and emptied by `field.clear` through `resolve_asset`, as for a title. A value other than an integer from 1 to 5 is refused live and `invalid` on replay. `asset_detail` reads it, and the canonical dump compares it. The bump from 12 to 13 is also what keeps a build that does not know `rating` from sharing an index with one that does: each rebuilds an index the other made (see [the on-disk format](../reference/on-disk-format.md) §5.4). Going from 12 to 13 rebuilds an existing index the first time it is opened.
 
 **Lens and exposure** (version 14, 2026-12-10): the asset's `lens_model`, `focal_length_mm`, `focal_length_35mm`, `f_number`, `exposure_time`, `iso` and `exposure_bias_ev` are the sidecar's `exif` keys of the same names (extractor 5), written by `put_sidecar` alone; no journal operation changes them. They are in the canonical dump and answered in an asset's detail (`detail.rs`). Going from 13 to 14 rebuilds an existing index the first time it is opened.
+
+**How often a content was purged** (version 19, 2026-12-25): `purged.times` counts the `asset.purge` records that name the content, since it may be imported again after a purge. `times_purged` gives it to the store with every new original (`NameHint::purged`) and to `Stores::find_original`; the plaintext store does not use it. A store that names an original by its content needs it, so that a name is not used again after a purge.
 
 There is no full-text search table yet. The plan is an FTS5 table filled from the tables above; it would not be a new truth.
 

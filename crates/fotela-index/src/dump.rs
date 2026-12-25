@@ -91,7 +91,7 @@ const TABLES: &[(&str, &str)] = &[
     ),
     (
         "purged",
-        "SELECT library_id, content_hash FROM purged ORDER BY library_id, content_hash",
+        "SELECT library_id, content_hash, times FROM purged ORDER BY library_id, content_hash",
     ),
     (
         "applied_op",
