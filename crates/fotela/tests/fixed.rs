@@ -247,12 +247,38 @@ fn with_the_computer_hidden_no_answer_tells_its_path_memory_or_disk() {
         let anna = server.setup("anna", "Anna", PASSWORD);
         let ask = |path: &str| server.request(path, &[("Cookie", &anna)]);
         let (page, app) = (ask("/api/admin/server"), ask("/api/v1/server"));
+        // The free room of a disk, in the folder list and after a look through an export.
+        let export = cli.dir.path().join("export");
+        let photo = export.join("Takeout/Google Photos/Summer/a.jpg");
+        std::fs::create_dir_all(photo.parent().unwrap()).unwrap();
+        std::fs::write(&photo, fotela_media::testkit::photo_jpeg(&Default::default(), 32, 32)).unwrap();
+        std::fs::write(
+            photo.with_extension("jpg.json"),
+            json!({ "title": "a.jpg", "photoTakenTime": { "timestamp": "1562241600" } }).to_string(),
+        )
+        .unwrap();
+        let body = json!({ "source": "takeout", "folder": export, "library": "family", "apply": false, "password": PASSWORD });
+        let look = server.post("/api/admin/migrate", &body.to_string(), &[("Cookie", &anna)]);
+        assert_eq!(look.status, 202, "{}", String::from_utf8_lossy(&look.body));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let looked = loop {
+            let now = ask("/api/admin/migrate").json();
+            if now.get("running").is_none() {
+                break now["last"].clone();
+            }
+            assert!(std::time::Instant::now() < end, "still running: {now}");
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        };
+        assert_eq!(looked["report"]["files"]["total"], 1, "{looked}");
+        let folders = ask("/api/admin/folders");
+        assert_eq!(folders.status, 200);
+        let rooms = [looked["free"].as_u64(), folders.json()["free"].as_u64()];
         // The folder's own name, as a path is written in more than one way.
         let folder = cli.dir.path().file_name().unwrap().to_str().unwrap().to_owned();
         let shows_path = [&page, &app]
             .iter()
             .any(|r| String::from_utf8_lossy(&r.body).contains(&folder));
-        (page.json(), app.json(), shows_path)
+        (page.json(), app.json(), shows_path, rooms)
     };
     let computers = [
         "cpu_cores",
@@ -265,7 +291,8 @@ fn with_the_computer_hidden_no_answer_tells_its_path_memory_or_disk() {
         "disk_available",
     ];
 
-    let (page, app, shows_path) = figures(&["computer"]);
+    let (page, app, shows_path, rooms) = figures(&["computer"]);
+    assert_eq!(rooms, [None, None], "the free room of a disk is not told");
     assert!(!shows_path && page["data_dir"].is_null(), "{page}");
     for answer in [&page, &app] {
         let resources = answer["resources"].as_object().unwrap();
@@ -289,8 +316,8 @@ fn with_the_computer_hidden_no_answer_tells_its_path_memory_or_disk() {
         assert_eq!(app["resources"][key], 0, "{key}");
     }
 
-    let (page, app, shows_path) = figures(&["folders"]);
-    assert!(shows_path, "{page}");
+    let (page, app, shows_path, rooms) = figures(&["listen"]);
+    assert!(shows_path && rooms.iter().all(Option::is_some), "{page} {rooms:?}");
     assert!(app["resources"]["cpu_cores"].as_u64().unwrap() > 0 && app["resources"]["memory_total"].as_u64().unwrap() > 0);
 }
 
