@@ -217,11 +217,14 @@ impl Resources {
     }
 
     /// Answers what was sampled and measured last, and starts a measurement of the caches if theirs is old.
+    /// Where the computer is hidden (`[fixed]`), its figures are 0 or null: every key is always there, and
+    /// a client knows by `cpu_cores`, which is never 0 otherwise.
     pub(crate) fn answer(app: &Arc<App>, libraries: &[LibraryCounts]) -> serde_json::Value {
         Self::measure(app);
         let m = *locked(&app.resources.machine);
         let caches = locked(&app.resources.sizes).known;
         let docs = app.libraries.now();
+        let hidden = app.fixed.holds(fotela_core::Fixable::Computer);
         // The originals the data directory holds: an external library's stay in its own folder.
         let originals: u64 = libraries
             .iter()
@@ -231,9 +234,13 @@ impl Resources {
             })
             .map(|counts| counts.bytes)
             .sum();
+        let (cores, m) = match hidden {
+            true => (0, Machine::default()),
+            false => (app.resources.cores, m),
+        };
         serde_json::json!({
-            "cpu_cores": app.resources.cores,
-            "load_average": load_average(),
+            "cpu_cores": cores,
+            "load_average": load_average().filter(|_| !hidden),
             "process_cpu_percent": m.process_cpu_percent,
             "memory_total": m.memory_total,
             "memory_available": m.memory_available,

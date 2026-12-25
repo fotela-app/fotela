@@ -39,7 +39,7 @@ import {
   TextIcon,
   TrashIcon,
 } from "../../ui";
-import { ConsolePage, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useLoginOff, wrongPassword } from "./parts";
+import { ConsolePage, FixedNote, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useFixed, useLoginOff, wrongPassword } from "./parts";
 
 /** The one source there is a text of its own for. */
 const TAKEOUT = "takeout";
@@ -611,6 +611,7 @@ function Ended({
 export function Moving() {
   const administrator = useAdministrator();
   const loginOff = useLoginOff();
+  const fixed = useFixed("folders");
   const moving = useMoving({ enabled: administrator });
   const libraries = useLibraries({ enabled: administrator }).data ?? [];
   const external = useBackup({ enabled: administrator }).data?.external_libraries;
@@ -664,6 +665,11 @@ export function Moving() {
                 onChoose={() => choose(ended.source)}
                 onAside={() => setAside(endOf(ended))}
               />
+            ) : fixed ? (
+              // Fixed since the server started, so nothing was moved in either.
+              <StatusCard tone="neutral" icon={<DownloadIcon size={24} />} title={t("moving.lead")} detail={t("moving.leadDetail")}>
+                <FixedNote />
+              </StatusCard>
             ) : (
               <Start sources={state.sources} loginOff={loginOff} onChoose={choose} />
             )}

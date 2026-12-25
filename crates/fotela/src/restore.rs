@@ -147,7 +147,10 @@ pub(crate) async fn backups(State(app): State<Arc<App>>) -> Response {
         if let Some(bytes) = list.bytes {
             out["bytes"] = bytes.into();
         }
-        if let Some((total, free)) = list.disk {
+        // The disk is the computer's, which may not be the administrator's to see (`[fixed]`).
+        if let Some((total, free)) = list.disk
+            && !app.fixed.holds(fotela_core::Fixable::Computer)
+        {
             out["disk"] = json!({ "total": total, "free": free });
         }
         if let Some(problem) = &list.problem {
@@ -594,6 +597,7 @@ fn copied(report: &RestoreReport, asked: &Asked) -> Value {
         "listening_set_aside": report.listening_set_aside,
         "search_helper_set_aside": report.search_helper_set_aside,
         "workers_set_aside": report.workers_set_aside,
+        "fixed_set_aside": report.fixed_set_aside,
         "external_not_restored": report.external_not_restored,
     })
 }

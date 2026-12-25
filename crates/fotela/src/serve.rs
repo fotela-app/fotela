@@ -38,7 +38,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, options, patch, post};
 use axum::{Extension, Json, RequestExt, Router};
 use fotela_core::upload::UploadId;
-use fotela_core::{Error, Instance, Shown, ThumbSize, Viewer, Writer, time_zone};
+use fotela_core::{Error, Fixable, FixedSettings, Instance, Shown, ThumbSize, Viewer, Writer, time_zone};
 use fotela_protocol::family::FamilyDoc;
 use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, LinksDoc, Op};
 use serde::Deserialize;
@@ -160,6 +160,8 @@ pub(crate) struct App {
     /// Uploads in progress: the guard finds who created one. Replaced whole
     /// when a library is added; read through [`App::uploads`].
     uploads: RwLock<fotela_core::upload::Desk>,
+    /// What whoever runs the server has fixed, read once at start.
+    pub(crate) fixed: FixedSettings,
     /// The libraries, for everything that reads the list.
     pub(crate) libraries: Libraries,
     /// The backup that is running, and the last one.
@@ -205,6 +207,18 @@ pub(crate) struct App {
 }
 
 impl App {
+    /// `Err` when whoever runs the server has fixed `setting`: for the guard, by the route table,
+    /// and for the handlers where only part of what a request asks is fixed.
+    pub(crate) fn refuse_fixed(&self, setting: Fixable) -> Result<(), Failure> {
+        match self.fixed.holds(setting) {
+            true => Err(Failure(
+                StatusCode::FORBIDDEN,
+                Message::coded(code::FIXED, "this is set by whoever runs this server"),
+            )),
+            false => Ok(()),
+        }
+    }
+
     /// What the server answers to now.
     pub(crate) fn reach(&self) -> Arc<Reach> {
         self.reach.now()
@@ -380,6 +394,8 @@ pub(crate) mod code {
     /// 503 when search cannot be used now (no helper, no model, a model that failed its check);
     /// the message says why, and whether waiting helps.
     pub(crate) const SEARCH_OFF: &str = "search_off";
+    /// 403 for a change to what whoever runs the server has fixed; asking again does not help.
+    pub(crate) const FIXED: &str = "fixed";
     /// 403 to a guest whose collect link is switched off.
     pub(crate) const LINK_OFF: &str = "link_off";
     /// 403 to a guest whose collect link has ended.
@@ -1157,7 +1173,7 @@ fn route_of<'a>(app: &'a App, request: &Request) -> Option<&'a Route> {
 /// A request no route matches, or with a method its route does not have, is
 /// let through untouched: the router answers it as it always has.
 async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, port: u16) -> Result<Request, Failure> {
-    let Some(needs) = route_of(app, &request).map(|r| r.needs) else {
+    let Some(Route { needs, fixed_by, .. }) = route_of(app, &request).copied() else {
         return Ok(request);
     };
     // On a guest route only the guest cookie counts: a session or a device token is not looked at.
@@ -1260,6 +1276,10 @@ async fn admit(app: &Arc<App>, mut request: Request, device: Option<Identity>, p
     );
     match decision {
         decision @ (Decision::Allow | Decision::AllowShown) => {
+            // Asked last: whoever may not use the route is told that, fixed or not.
+            if let Some(setting) = fixed_by {
+                app.refuse_fixed(setting)?;
+            }
             let access = if decision == Decision::AllowShown {
                 Access::Shown
             } else {
@@ -1419,6 +1439,7 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
                 needs,
                 from: auth::From::Page,
                 body: if method == "GET" { BodyKind::Empty } else { BodyKind::Json },
+                fixed_by: None,
             },
             handler,
         )
@@ -1433,6 +1454,11 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
     let here_only = |method, path, needs, handler| {
         let mut route = entry(method, path, needs, handler);
         route.0.from = auth::From::ThisComputer;
+        route
+    };
+    // A route that changes what whoever runs the server can fix (`[fixed]` in `config.toml`).
+    let fixed_by = |setting, mut route: (Route, MethodRouter<Arc<App>>)| {
+        route.0.fixed_by = Some(setting);
         route
     };
     let mut table: Vec<_> = PAGE_PATHS
@@ -1458,21 +1484,42 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         ),
         entry("GET", "/api/backup", Administrator, get(crate::backup::status)),
         entry("POST", "/api/backup/start", Administrator, post(crate::backup::start_route)),
-        entry("POST", "/api/backup/folder", Administrator, post(crate::backup::folder_route)),
+        fixed_by(
+            Fixable::Backup,
+            entry("POST", "/api/backup/folder", Administrator, post(crate::backup::folder_route)),
+        ),
         entry("GET", "/api/backup/backups", Administrator, get(crate::restore::backups)),
-        entry("POST", "/api/backup/copy", Administrator, post(crate::restore::copy)),
+        fixed_by(
+            Fixable::Folders,
+            entry("POST", "/api/backup/copy", Administrator, post(crate::restore::copy)),
+        ),
         entry("GET", "/api/backup/look", Administrator, get(crate::restore::found)),
         entry("POST", "/api/backup/look", Administrator, post(crate::restore::look)),
         entry("POST", "/api/backup/put-back", Administrator, post(crate::restore::put_back)),
         entry("GET", "/api/admin/server", Administrator, get(crate::console::server)),
         entry("GET", "/api/admin/jobs", Administrator, get(crate::console::jobs)),
         entry("GET", "/api/admin/migrate", Administrator, get(crate::moving::status)),
-        entry("POST", "/api/admin/migrate", Administrator, post(crate::moving::start)),
+        fixed_by(
+            Fixable::Folders,
+            entry("POST", "/api/admin/migrate", Administrator, post(crate::moving::start)),
+        ),
         entry("POST", "/api/admin/migrate/stop", Administrator, post(crate::moving::stop)),
-        entry("POST", "/api/admin/watch", Administrator, post(crate::watched::add)),
-        entry("POST", "/api/admin/watch/change", Administrator, post(crate::watched::change)),
-        entry("POST", "/api/admin/watch/remove", Administrator, post(crate::watched::remove)),
-        entry("POST", "/api/admin/libraries", Administrator, post(crate::libraries::create)),
+        fixed_by(
+            Fixable::Folders,
+            entry("POST", "/api/admin/watch", Administrator, post(crate::watched::add)),
+        ),
+        fixed_by(
+            Fixable::Folders,
+            entry("POST", "/api/admin/watch/change", Administrator, post(crate::watched::change)),
+        ),
+        fixed_by(
+            Fixable::Folders,
+            entry("POST", "/api/admin/watch/remove", Administrator, post(crate::watched::remove)),
+        ),
+        fixed_by(
+            Fixable::Libraries,
+            entry("POST", "/api/admin/libraries", Administrator, post(crate::libraries::create)),
+        ),
         entry(
             "POST",
             "/api/admin/libraries/{slug}/scan",
@@ -1485,41 +1532,65 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Administrator,
             post(crate::faces::set),
         ),
-        entry("GET", "/api/admin/folders", Administrator, get(crate::folders::list)),
-        here_only(
-            "POST",
-            "/api/admin/folder-dialog",
-            Administrator,
-            post(crate::folder_dialog::choose),
+        fixed_by(
+            Fixable::Folders,
+            entry("GET", "/api/admin/folders", Administrator, get(crate::folders::list)),
+        ),
+        fixed_by(
+            Fixable::Folders,
+            here_only(
+                "POST",
+                "/api/admin/folder-dialog",
+                Administrator,
+                post(crate::folder_dialog::choose),
+            ),
         ),
         entry("POST", "/api/admin/verify", Administrator, post(crate::maintenance::verify)),
         entry("GET", "/api/admin/search/model", Administrator, get(crate::search::model)),
-        entry("POST", "/api/admin/search/model", Administrator, post(crate::search::choose)),
-        entry(
-            "POST",
-            "/api/admin/search/packs/remove",
-            Administrator,
-            post(crate::search::remove_pack),
+        fixed_by(
+            Fixable::Search,
+            entry("POST", "/api/admin/search/model", Administrator, post(crate::search::choose)),
         ),
-        entry(
-            "POST",
-            "/api/admin/search/download/cancel",
-            Administrator,
-            post(crate::search::cancel_download),
+        fixed_by(
+            Fixable::Search,
+            entry(
+                "POST",
+                "/api/admin/search/packs/remove",
+                Administrator,
+                post(crate::search::remove_pack),
+            ),
         ),
-        entry("POST", "/api/admin/search/helper", Administrator, post(crate::search::pair)),
+        fixed_by(
+            Fixable::Search,
+            entry(
+                "POST",
+                "/api/admin/search/download/cancel",
+                Administrator,
+                post(crate::search::cancel_download),
+            ),
+        ),
+        fixed_by(
+            Fixable::Search,
+            entry("POST", "/api/admin/search/helper", Administrator, post(crate::search::pair)),
+        ),
         entry(
             "POST",
             "/api/admin/search/indexing",
             Administrator,
             post(crate::search::indexing),
         ),
-        entry("POST", "/api/admin/listen", Administrator, post(crate::listening::change)),
-        entry(
-            "POST",
-            "/api/admin/listen/confirm",
-            Administrator,
-            post(crate::listening::keep),
+        fixed_by(
+            Fixable::Listen,
+            entry("POST", "/api/admin/listen", Administrator, post(crate::listening::change)),
+        ),
+        fixed_by(
+            Fixable::Listen,
+            entry(
+                "POST",
+                "/api/admin/listen/confirm",
+                Administrator,
+                post(crate::listening::keep),
+            ),
         ),
         entry("GET", "/api/admin/trash", Administrator, get(crate::maintenance::trash_plan)),
         entry(
@@ -1943,6 +2014,8 @@ pub struct Announcement {
     pub origins: Vec<String>,
     /// The share address actually bound and the origins it is reached by, when there is one.
     pub share: Option<(String, Vec<String>)>,
+    /// The names of what `config.toml` fixes for administrators.
+    pub fixed: Vec<&'static str>,
 }
 
 /// Serve `instance` (opened with `Instance::open`) on `options.listen` until
@@ -2008,6 +2081,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     let search_folder = instance.search_folder();
     let search_helper = instance.search_helper_settings().map_err(std::io::Error::other)?;
     let workers = crate::workers::Workers::new(instance.worker_settings().map_err(std::io::Error::other)?, instance.tuning());
+    let fixed = instance.fixed_settings().map_err(std::io::Error::other)?;
     let writer = Writer::start(instance);
     if lease.is_some() {
         // A signal stops the writer, which releases the lease after its last write.
@@ -2045,6 +2119,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             url: crate::listening::local_url(bound),
             listen: bound.to_string(),
             origins: reach.now().setting.origin_texts(),
+            fixed: fixed.names(),
             share: share_bound
                 .as_ref()
                 .map(|(_, r)| (r.setting.listen.to_string(), r.setting.origin_texts())),
@@ -2073,6 +2148,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             sign_ins,
             sign_in_wait_ms,
             uploads: RwLock::new(uploads),
+            fixed,
             libraries,
             backup,
             jobs,
@@ -2477,6 +2553,7 @@ pub(crate) mod tests {
                 sign_ins: crate::sign_in::SignIns::new(quick_env().tuning.sign_in_life_ms),
                 sign_in_wait_ms: quick_env().tuning.sign_in_wait_ms,
                 uploads: RwLock::new(uploads),
+                fixed: FixedSettings::default(),
                 libraries,
                 backup,
                 jobs,

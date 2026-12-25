@@ -418,7 +418,8 @@ pub(crate) async fn start(
         }
     };
     let data_dir = PathBuf::from(&app.started.data_dir);
-    let free = move || crate::resources::disk(&data_dir).map(|(_, free)| free);
+    let hidden = app.fixed.holds(fotela_core::Fixable::Computer);
+    let free = move || crate::resources::disk(&data_dir).filter(|_| !hidden).map(|(_, free)| free);
     match app.moves.start(app.writer.clone(), (entry.open)(&folder), what, apply, free) {
         Ok(()) => answered(StatusCode::ACCEPTED, json!({})),
         Err(running) => Failure(StatusCode::CONFLICT, running.into()).into_response(),

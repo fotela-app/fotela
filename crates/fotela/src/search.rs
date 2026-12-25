@@ -2123,7 +2123,9 @@ fn admin_state(app: &App) -> serde_json::Value {
         body["helper"]["version"] = about.version.into();
         if about.shared {
             body["helper"]["shared"] = true.into();
-        } else if let Some(memory) = about.memory {
+        } else if let Some(memory) = about.memory
+            && !app.fixed.holds(fotela_core::Fixable::Computer)
+        {
             // The memory of the computer it runs on, as it said.
             body["helper"]["memory"] = memory.into();
         }
@@ -2355,13 +2357,16 @@ pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<R
         if let (Some(memory), Some(minimum)) = (memory, minimum_memory(&pack.family))
             && memory < minimum
         {
+            let has = match app.fixed.holds(fotela_core::Fixable::Computer) {
+                true => "less".to_owned(),
+                false => format!("{:.1} GB", memory as f64 / f64::from(1u32 << 30)),
+            };
             return Err(Failure(
                 StatusCode::CONFLICT,
                 format!(
-                    "{} needs at least {} GB of memory, and the computer search runs on has {:.1} GB",
+                    "{} needs at least {} GB of memory, and the computer search runs on has {has}",
                     pack.name,
                     minimum >> 30,
-                    memory as f64 / f64::from(1u32 << 30)
                 )
                 .into(),
             ));

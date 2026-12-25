@@ -1568,12 +1568,19 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     "no_login": no_login,
                     "listen": said.listen,
                     "origins": said.origins,
+                    "fixed": said.fixed,
                 });
                 let mut value = value;
                 if let Some((at, names)) = &said.share {
                     value["share"] = serde_json::json!({ "listen": at, "origins": names });
                 }
                 print(json, &value, || {
+                    if !said.fixed.is_empty() {
+                        println!(
+                            "an administrator cannot change what config.toml fixes: {}",
+                            said.fixed.join(", ")
+                        );
+                    }
                     if let Some((at, names)) = &said.share {
                         match names.is_empty() {
                             true => println!("guests come in at {at}"),
@@ -1642,7 +1649,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let routes: Vec<serde_json::Value> = serve::routes()
                 .iter()
                 .map(
-                    |r| serde_json::json!({ "method": r.method, "path": r.path, "needs": r.needs.name(), "from": r.from.name(), "body": r.body.name() }),
+                    |r| serde_json::json!({ "method": r.method, "path": r.path, "needs": r.needs.name(), "from": r.from.name(), "body": r.body.name(), "fixed_by": r.fixed_by.map(|s| s.name()) }),
                 )
                 .collect();
             println!("{}", serde_json::to_string_pretty(&routes).expect("routes serialise"));

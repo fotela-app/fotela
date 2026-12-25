@@ -29,7 +29,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::{Error, ExternalFolder, ScanOptions, ScanReport, Writer};
+use fotela_core::{Error, ExternalFolder, Fixable, ScanOptions, ScanReport, Writer};
 use std::sync::Arc;
 
 fn abandoned() -> Response {
@@ -89,6 +89,9 @@ pub(crate) async fn create(
     let folder = match external_root {
         None => None,
         Some(dir) => {
+            if let Err(fixed) = app.refuse_fixed(Fixable::Folders) {
+                return fixed.into_response();
+            }
             let Some(password) = password else {
                 return bad_request("\"password\" is missing".into());
             };

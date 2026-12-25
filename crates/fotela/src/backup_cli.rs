@@ -378,6 +378,11 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
             "the photo workers of the original are not used by the copy, which sends its photos nowhere; their settings are in config.toml.restored"
         );
     }
+    if restored.fixed_set_aside {
+        println!(
+            "what whoever ran the original had fixed is not fixed in the copy, where an administrator can change every setting; the list is in config.toml.restored"
+        );
+    }
     for slug in &restored.external {
         println!(
             "the files of the external library {slug} are in its own folder below --external-to; library.json still names the original folder"

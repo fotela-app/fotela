@@ -1,7 +1,7 @@
 ---
 title: Importing from another photo service
 status: current
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-24
 applies_to: [crates/fotela-sources/src/, crates/fotela-core/src/bring/, crates/fotela-index/src/brought.rs, crates/fotela/src/migrate_cli.rs, crates/fotela/src/moving.rs]
 ---
 
@@ -114,7 +114,7 @@ The title and the date of the album file identify an album, so two folders that 
 - **Starting.** `folder` is an absolute path; unknown keys are refused. The folder is checked as the command checks it. A folder that is refused, an unknown library and an external one are 400 with a sentence.
 - **The password** is asked again, as for a watched folder, because the server reads files outside the data directory (`login::password_again`). It is not asked for the source, folder and library of the last run since the server started: the import after its check, or going on after a stop. With login off, only that last run can be started again, and there is none, so nothing can be moved in.
 - **`running`** has `run` (a number counted since the server started, by which one run is told from the next), the `source`, `folder`, `library`, `apply`, `started`, `stopping`, `bytes_read` and `progress` (`step`, `done`, `total`; 0 while the total is not known).
-- **`last`** has the same up to `started`, `finished`, `stop_asked`, `free` (bytes free on the disk of the data directory when it ended), and one of `report`, `refused` (the folder is not the service's export) and `failed`. In the report the lists of names (`notes`, `albums.new`, `files.not_a_photo`, `files.unreadable`) are `{"count", "first"}`, with at most 100 names. `last` is kept in memory only.
+- **`last`** has the same up to `started`, `finished`, `stop_asked`, `free` (bytes free on the disk of the data directory when it ended, left out where the computer is hidden: [fixed settings](fixed-settings.md)), and one of `report`, `refused` (the folder is not the service's export) and `failed`. In the report the lists of names (`notes`, `albums.new`, `files.not_a_photo`, `files.unreadable`) are `{"count", "first"}`, with at most 100 names. `last` is kept in memory only.
 - **Stopping** reaches into a file. The importer gets the source in a wrapper: its reader counts the bytes, and once Stop was asked it breaks off and the source says it is gone. So the file it was at counts as not reached, and one long video does not hold up the stop.
 - **When `serve` ends**, the run ends with it. Running it again brings what is missing.
 - **Trouble** with a source, a panic in it included, ends the run and never the writer.

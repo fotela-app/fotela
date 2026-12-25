@@ -15,7 +15,7 @@ import { formatBytes, formatMemory, formatNumber, formatPercent, t } from "../..
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { Button, Dialog, Disclosure, DownloadIcon, Field, Group, inputClass, PackageIcon, PhotosIcon, Pill, ProcessorIcon, progressBar, Row, Rows, Segmented, SearchIcon, ServerIcon, StatusCard, type Tone } from "../../ui";
-import { ConsolePage, NeedsLogin, OwnPassword, PhotosWait, Said, useLoginOff, wrongPassword } from "./parts";
+import { ConsolePage, FixedNote, NeedsLogin, OwnPassword, PhotosWait, Said, useFixed, useLoginOff, wrongPassword } from "./parts";
 
 type Asking = { what: "use" | "delete" | "download"; pack: SearchPack };
 
@@ -69,7 +69,7 @@ function Change({ model }: { model: SearchModel }) {
 }
 
 /** Whether search can be used, first; on a server where it never was, the download that sets it up. */
-function Standing({ model, onDownload }: { model: SearchModel; onDownload: (pack: SearchPack) => void }) {
+function Standing({ model, fixed, onDownload }: { model: SearchModel; fixed: boolean; onDownload: (pack: SearchPack) => void }) {
   const chosen = model.packs.find((pack) => pack.id === model.model);
   const first = !model.ready && model.serving === undefined;
   // A shared helper's models are installed by whoever runs it.
@@ -99,7 +99,7 @@ function Standing({ model, onDownload }: { model: SearchModel; onDownload: (pack
         )
       }
       action={
-        offer === undefined ? undefined : (
+        offer === undefined || fixed ? undefined : (
           <Button
             variant="go"
             aria-label={t("search.downloadNamed", { model: offer.name, size: formatBytes(offer.size) })}
@@ -199,7 +199,7 @@ function Indexing({ model }: { model: SearchModel }) {
 }
 
 /** A download under way: how far it has come, and Cancel. */
-function Downloading({ download, name }: { download: NonNullable<SearchModel["download"]>; name: string }) {
+function Downloading({ download, name, fixed }: { download: NonNullable<SearchModel["download"]>; name: string; fixed: boolean }) {
   const cancel = useCancelSearchDownload();
   const percent = share(download);
   return (
@@ -216,15 +216,17 @@ function Downloading({ download, name }: { download: NonNullable<SearchModel["do
         </p>
         <ErrorText error={cancel.error} />
       </div>
-      <Button className="min-h-11 px-3 text-sm rail:min-h-9" disabled={cancel.isPending} onClick={() => cancel.mutate({})}>
-        {t("search.downloadCancel")}
-      </Button>
+      {fixed ? null : (
+        <Button className="min-h-11 px-3 text-sm rail:min-h-9" disabled={cancel.isPending} onClick={() => cancel.mutate({})}>
+          {t("search.downloadCancel")}
+        </Button>
+      )}
     </Row>
   );
 }
 
 /** One model: its name and state, its licence, what it needs, and what may be done with it. */
-function Pack({ pack, model, ask }: { pack: SearchPack; model: SearchModel; ask: (asking: Asking) => void }) {
+function Pack({ pack, model, fixed, ask }: { pack: SearchPack; model: SearchModel; fixed: boolean; ask: (asking: Asking) => void }) {
   const inUse = pack.id === (model.serving ?? model.model);
   const chosen = pack.id === model.model;
   const memory = model.helper.memory;
@@ -282,17 +284,17 @@ function Pack({ pack, model, ask }: { pack: SearchPack; model: SearchModel; ask:
           </span>
         }
       >
-        {pack.installed && !chosen ? (
+        {pack.installed && !chosen && !fixed ? (
           <Button className="min-h-11 px-3 text-sm rail:min-h-9" aria-label={t("search.useNamed", { model: pack.name })} onClick={() => ask({ what: "use", pack })}>
             {t("search.use")}
           </Button>
         ) : null}
-        {pack.removable ? (
+        {pack.removable && !fixed ? (
           <Button variant="bare" className="min-h-11 px-3 text-sm rail:min-h-9 text-danger" aria-label={t("search.deleteNamed", { model: pack.name })} onClick={() => ask({ what: "delete", pack })}>
             {t("search.delete")}
           </Button>
         ) : null}
-        {pack.installed || downloading !== undefined || first || model.helper.shared === true ? null : (
+        {fixed || pack.installed || downloading !== undefined || first || model.helper.shared === true ? null : (
           <Button
             variant="go"
             className="min-h-11 px-3 text-sm rail:min-h-9"
@@ -304,7 +306,7 @@ function Pack({ pack, model, ask }: { pack: SearchPack; model: SearchModel; ask:
           </Button>
         )}
       </Row>
-      {downloading !== undefined ? <Downloading download={downloading} name={pack.name} /> : null}
+      {downloading !== undefined ? <Downloading download={downloading} name={pack.name} fixed={fixed} /> : null}
       {failed !== undefined && downloading === undefined ? (
         <Row tone="attention">
           <p className="text-sm">
@@ -325,7 +327,7 @@ function Pack({ pack, model, ask }: { pack: SearchPack; model: SearchModel; ask:
 }
 
 /** The models the helper knows; how one is installed without a connection, folded away. */
-function Models({ model, ask, error }: { model: SearchModel; ask: (asking: Asking) => void; error: unknown }) {
+function Models({ model, fixed, ask, error }: { model: SearchModel; fixed: boolean; ask: (asking: Asking) => void; error: unknown }) {
   const memory = model.helper.memory;
   const remote = model.helper.where === "remote" ? model.helper.address : undefined;
   return (
@@ -333,7 +335,7 @@ function Models({ model, ask, error }: { model: SearchModel; ask: (asking: Askin
       title={t("search.models")}
       foot={
         <>
-          {model.helper.shared === true ? t("search.modelsShared") : t("search.modelsLead")}
+          {fixed ? t("jobs.fixed") : model.helper.shared === true ? t("search.modelsShared") : t("search.modelsLead")}
           {memory !== undefined ? (
             <>
               {" "}
@@ -345,11 +347,11 @@ function Models({ model, ask, error }: { model: SearchModel; ask: (asking: Askin
     >
       <Rows list>
         {model.packs.map((pack) => (
-          <Pack key={pack.id} pack={pack} model={model} ask={ask} />
+          <Pack key={pack.id} pack={pack} model={model} fixed={fixed} ask={ask} />
         ))}
       </Rows>
       <ErrorText error={error} />
-      {model.helper.shared !== true && model.packs.some((pack) => !pack.installed) ? (
+      {!fixed && model.helper.shared !== true && model.packs.some((pack) => !pack.installed) ? (
         <Disclosure summary={t("search.installOffline")}>
           <p className="text-sm">{remote !== undefined ? t("search.installHowRemote", { address: remote }) : t("search.installHow")}</p>
         </Disclosure>
@@ -547,8 +549,19 @@ function Told({ address }: { address: string }) {
   return <Row icon={<ServerIcon />} label={t("search.runsOn")} hint={t("search.operatorLead", { address })} />;
 }
 
+/** Where the helper runs, when that is fixed. */
+function Runs({ model }: { model: SearchModel }) {
+  const address = model.helper.where === "remote" ? model.helper.address : undefined;
+  return (
+    <Row icon={<ServerIcon />} label={t("search.runsOn")} hint={<FixedNote />}>
+      {address === undefined ? t("search.thisComputer") : <Said className="break-all">{address}</Said>}
+    </Row>
+  );
+}
+
 export function Search() {
   const model = useSearchModel({ enabled: useAdministrator() });
+  const fixed = useFixed("search");
   const [asking, setAsking] = useState<Asking | null>(null);
   const choose = useChooseSearchModel();
   const remove = useRemoveSearchPack();
@@ -556,13 +569,13 @@ export function Search() {
     <ConsolePage title={t("search.title")} query={model}>
       {(data) => (
         <>
-          <Standing model={data} onDownload={(pack) => setAsking({ what: "download", pack })} />
+          <Standing model={data} fixed={fixed} onDownload={(pack) => setAsking({ what: "download", pack })} />
           <Indexing model={data} />
-          <Models model={data} ask={setAsking} error={choose.error ?? remove.error} />
+          <Models model={data} fixed={fixed} ask={setAsking} error={choose.error ?? remove.error} />
           <Group title={t("search.howRuns")} foot={nobodyLooks(data) ? undefined : t(data.workers === true ? "search.speedWorkers" : "search.speedLead")}>
             <Rows>
               {nobodyLooks(data) ? null : <Speed model={data} />}
-              {data.helper.operator === true ? <Told address={data.helper.address ?? ""} /> : <Where model={data} />}
+              {data.helper.operator === true ? <Told address={data.helper.address ?? ""} /> : fixed ? <Runs model={data} /> : <Where model={data} />}
             </Rows>
           </Group>
           {asking !== null ? <AskDialog asking={asking} model={data} choose={choose} remove={remove} onClose={() => setAsking(null)} /> : null}

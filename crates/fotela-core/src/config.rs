@@ -6,7 +6,9 @@
 //! `[search_helper]`: a search helper shared by the households of a server
 //! (OpenSpec `derived-workers`, decision 12), written by whoever runs the
 //! server and never by fotela. `[[workers]]`: the photo workers `serve` may
-//! send photos to (the same change, decision 8), written likewise.
+//! send photos to (the same change, decision 8), written likewise. `[fixed]`:
+//! the settings an administrator cannot change on this server (OpenSpec
+//! `fixed-settings`), written likewise.
 //!
 //! The file is written whole and atomically ([`MetaStore::put_doc`]). The
 //! comment at its head and every key this version does not know are kept;
@@ -18,6 +20,7 @@
 
 use crate::{Error, Instance, Result};
 use fotela_store::DocScope;
+use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
@@ -47,6 +50,9 @@ const FIRST_CONFIG: &str = "\
 const SERVE: &str = "serve";
 const SEARCH_HELPER: &str = "search_helper";
 const WORKERS: &str = "workers";
+const FIXED: &str = "fixed";
+/// In `[fixed] settings`: every name, also those a later version adds.
+const ALL: &str = "all";
 /// The most connections to one worker.
 const MAX_CONNECTIONS: i64 = 64;
 
@@ -93,6 +99,64 @@ pub struct WorkerSettings {
     pub token_file: PathBuf,
     /// The photos it may be sent at once, each on a connection of its own.
     pub connections: usize,
+}
+
+/// A setting whoever runs the server can fix: an administrator then cannot
+/// change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fixable {
+    /// Where `serve` listens.
+    Listen,
+    /// The backup folder.
+    Backup,
+    /// The search model, its packs and a paired helper.
+    Search,
+    /// Everything that names a folder of the server: watched folders,
+    /// external libraries, moving in, a copy of a backup, the folder list.
+    Folders,
+    /// New libraries.
+    Libraries,
+    /// Nothing to change: the computer's path, processor, memory and disk
+    /// are not told.
+    Computer,
+}
+
+impl Fixable {
+    pub const ALL: [Fixable; 6] = [
+        Fixable::Listen,
+        Fixable::Backup,
+        Fixable::Search,
+        Fixable::Folders,
+        Fixable::Libraries,
+        Fixable::Computer,
+    ];
+
+    /// As `config.toml` and the page's interface write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Fixable::Listen => "listen",
+            Fixable::Backup => "backup",
+            Fixable::Search => "search",
+            Fixable::Folders => "folders",
+            Fixable::Libraries => "libraries",
+            Fixable::Computer => "computer",
+        }
+    }
+}
+
+/// The `[fixed]` table: what is fixed on this server. Nothing without one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FixedSettings(BTreeSet<Fixable>);
+
+impl FixedSettings {
+    pub fn holds(&self, setting: Fixable) -> bool {
+        self.0.contains(&setting)
+    }
+
+    /// The names of what is fixed, in the order of [`Fixable::ALL`].
+    pub fn names(&self) -> Vec<&'static str> {
+        self.0.iter().map(|setting| setting.name()).collect()
+    }
 }
 
 fn damaged(why: impl std::fmt::Display) -> Error {
@@ -253,6 +317,31 @@ fn workers_of(table: &toml::Table) -> Result<Vec<WorkerSettings>> {
     Ok(workers)
 }
 
+/// The `[fixed]` table of `table`: nothing is fixed without one.
+fn fixed_of(table: &toml::Table) -> Result<FixedSettings> {
+    let Some(value) = table.get(FIXED) else {
+        return Ok(FixedSettings::default());
+    };
+    let not_a_list = || damaged("[fixed] settings is not a list of names");
+    let fixed = value.as_table().ok_or_else(|| damaged("[fixed] is not a table"))?;
+    let settings = fixed.get("settings").ok_or_else(|| damaged("[fixed] has no settings"))?;
+    let mut found = BTreeSet::new();
+    for item in settings.as_array().ok_or_else(not_a_list)? {
+        let name = item.as_str().ok_or_else(not_a_list)?;
+        if name == ALL {
+            found.extend(Fixable::ALL);
+        } else if let Some(setting) = Fixable::ALL.into_iter().find(|s| s.name() == name) {
+            found.insert(setting);
+        } else {
+            let known = Fixable::ALL.map(Fixable::name).join(", ");
+            return Err(damaged(format!(
+                "[fixed] settings holds {name:?}, which is not one of {known} or {ALL}"
+            )));
+        }
+    }
+    Ok(FixedSettings(found))
+}
+
 /// What `read` finds under `key` in the file's bytes. One that is no TOML at all is an error when it
 /// names the key anywhere; else it has nothing under it.
 fn found_in<T: Default>(bytes: &[u8], key: &str, read: impl FnOnce(&toml::Table) -> Result<T>) -> Result<T> {
@@ -286,10 +375,11 @@ pub struct SetAside {
     pub kept: Vec<u8>,
     /// What is set aside: the tables alone, under the head comment.
     pub aside: Vec<u8>,
-    /// Whether `[serve]` is among it, `[search_helper]`, and `[[workers]]`.
+    /// Whether `[serve]` is among it, `[search_helper]`, `[[workers]]` and `[fixed]`.
     pub serve: bool,
     pub search_helper: bool,
     pub workers: bool,
+    pub fixed: bool,
 }
 
 /// A `config.toml` restored from a backup, with the tables that belong to
@@ -297,7 +387,8 @@ pub struct SetAside {
 /// elsewhere does not listen where the original did (OpenSpec
 /// `admin-console`, U4), and `[search_helper]` and `[[workers]]`, so that a
 /// copy looked at on the same computer does not find the token files, search
-/// as the original's household and send its photos to a worker. A file that
+/// as the original's household and send its photos to a worker; and `[fixed]`,
+/// so that a library taken home is its administrator's to set up. A file that
 /// cannot be read is set aside whole and the copy starts from the default.
 /// `None` when it has none of them.
 pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
@@ -308,10 +399,11 @@ pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
             serve: true,
             search_helper: false,
             workers: false,
+            fixed: false,
         });
     };
     let mut aside = toml::Table::new();
-    for key in [SERVE, SEARCH_HELPER, WORKERS] {
+    for key in [SERVE, SEARCH_HELPER, WORKERS, FIXED] {
         if let Some(value) = table.remove(key) {
             aside.insert(key.to_owned(), value);
         }
@@ -325,6 +417,7 @@ pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
         serve: aside.contains_key(SERVE),
         search_helper: aside.contains_key(SEARCH_HELPER),
         workers: aside.contains_key(WORKERS),
+        fixed: aside.contains_key(FIXED),
         aside: render(&head, &aside).ok()?,
     })
 }
@@ -359,6 +452,17 @@ impl Instance {
         match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
             Some(bytes) => found_in(&bytes, WORKERS, workers_of),
             None => Ok(Vec::new()),
+        }
+    }
+
+    /// What the `[fixed]` table of `config.toml` fixes. A table that cannot be
+    /// read, or that names a setting this version does not know, is an error,
+    /// so that a misspelt name leaves nothing open unnoticed; a file that is
+    /// no TOML at all is one as for [`Instance::search_helper_settings`].
+    pub fn fixed_settings(&self) -> Result<FixedSettings> {
+        match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
+            Some(bytes) => found_in(&bytes, FIXED, fixed_of),
+            None => Ok(FixedSettings::default()),
         }
     }
 
@@ -613,6 +717,47 @@ mod tests {
                 other => panic!("{text:?}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn what_is_fixed_reads_back_and_a_name_nobody_knows_is_damaged() {
+        let read = |text: &str| found_in(text.as_bytes(), FIXED, fixed_of);
+        assert_eq!(read(DEFAULT_CONFIG).unwrap(), FixedSettings::default());
+        assert_eq!(read("[fixed]\nsettings = []\n").unwrap(), FixedSettings::default());
+        let two = read("[fixed]\nsettings = [\"folders\", \"listen\", \"folders\"]\n").unwrap();
+        assert_eq!(two.names(), ["listen", "folders"]);
+        assert!(two.holds(Fixable::Folders) && !two.holds(Fixable::Backup));
+        let all = read("[fixed]\nsettings = [\"all\"]\n").unwrap();
+        assert_eq!(
+            all.names(),
+            ["listen", "backup", "search", "folders", "libraries", "computer"]
+        );
+        // A flag of `serve` is the way past a file that cannot be read, when it fixes nothing.
+        assert_eq!(read("[serve\n").unwrap(), FixedSettings::default());
+        for (text, said) in [
+            ("fixed = 1\n", "[fixed] is not a table"),
+            ("[fixed]\n", "[fixed] has no settings"),
+            ("[fixed]\nsettings = \"all\"\n", "settings is not a list of names"),
+            ("[fixed]\nsettings = [1]\n", "settings is not a list of names"),
+            (
+                "[fixed]\nsettings = [\"listen\", \"listn\"]\n",
+                "holds \"listn\", which is not one of listen,",
+            ),
+            ("[fixed\nsettings = [\"all\"]\n", "cannot be read"),
+        ] {
+            match read(text) {
+                Err(Error::Damaged(message)) => assert!(message.contains(said), "{text:?}: {message}"),
+                other => panic!("{text:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_restored_file_has_nothing_fixed() {
+        let set = set_aside(b"# mine\n\ntop = 1\n\n[fixed]\nsettings = [\"all\"]\n").unwrap();
+        assert_eq!((set.serve, set.fixed), (false, true));
+        assert_eq!(set.kept, b"# mine\n\ntop = 1\n");
+        assert_eq!(set.aside, b"# mine\n\n[fixed]\nsettings = [\"all\"]\n");
     }
 
     #[test]

@@ -514,7 +514,8 @@ export type Resources = Infer<typeof resources>;
 export const serverState = object({
   version: str,
   uptime_seconds: num,
-  data_dir: str,
+  /** Null where whoever runs the server hides the computer: `fixed` has `computer`, and its figures in `resources` are 0 or null. */
+  data_dir: orNull(str),
   mode: str,
   lock: str,
   listen: setting(str),
@@ -531,6 +532,8 @@ export const serverState = object({
   libraries: list(libraryCounts),
   "pending?": pendingListening,
   folder_dialog: bool,
+  /** What whoever runs the server has fixed, by name: a change to it is refused with the code `fixed`. */
+  fixed: list(str),
 });
 export type ServerState = Infer<typeof serverState>;
 

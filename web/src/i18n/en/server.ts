@@ -20,6 +20,7 @@ export const server = {
   diskBar: "Disk space in use",
   diskUnknown: "Its size cannot be read.",
   storage: "What fotela keeps",
+  used: "on disk",
   originalsSize: "Originals",
   thumbnailsSize: "Thumbnails and faces",
   indexSize: "Index",

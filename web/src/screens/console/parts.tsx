@@ -4,7 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type Ref, useEffect } from "react";
 import { ApiError } from "../../api/client";
-import { useSession } from "../../api/queries";
+import { type Fixable, useIsFixed, useSession } from "../../api/queries";
 import type { Ended, Jobs, JobKind } from "../../api/shapes";
 import { formatInstant, formatNumber, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
@@ -80,9 +80,19 @@ export function NeedsLogin() {
   return <p className="text-muted">{t("jobs.needsLogin")}</p>;
 }
 
+/** Whether whoever runs the server has fixed `setting`: then the page shows it and offers no change. */
+export function useFixed(setting: Fixable): boolean {
+  return useIsFixed(setting, { enabled: useAdministrator() });
+}
+
+/** Said instead of a change to what is fixed. */
+export function FixedNote() {
+  return <p className="text-sm text-muted">{t("jobs.fixed")}</p>;
+}
+
 /** A refusal of the password itself: the field is emptied and focused, and what else was typed stays. */
 export function wrongPassword(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 403;
+  return error instanceof ApiError && error.status === 403 && error.code !== "fixed";
 }
 
 /** The person's own password, asked again before a change that reaches outside the data directory or removes something. */

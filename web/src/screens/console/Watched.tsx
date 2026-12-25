@@ -8,7 +8,7 @@ import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { AddIcon, AlertIcon, Button, Dialog, Disclosure, EyeIcon, Field, FolderIcon, inputClass, Pill, Row, Rows, Segmented, StatusCard } from "../../ui";
-import { ConsolePage, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useLoginOff, wrongPassword } from "./parts";
+import { ConsolePage, FixedNote, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useFixed, useLoginOff, wrongPassword } from "./parts";
 
 /**
  * A change the server has made and the list does not show yet: the watcher reads watch.json again after
@@ -192,6 +192,7 @@ function Folder({
   folder,
   libraries,
   loginOff,
+  fixed,
   onDelete,
   onRemove,
   onSaved,
@@ -199,6 +200,7 @@ function Folder({
   folder: WatchedFolder;
   libraries: Library[];
   loginOff: boolean;
+  fixed: boolean;
   onDelete: () => void;
   onRemove: () => void;
   onSaved: (pending: Pending) => void;
@@ -235,9 +237,11 @@ function Folder({
             </span>
           }
         >
-          <Button className="min-h-11 px-3 text-sm rail:min-h-9" onClick={onRemove}>
-            {t("watched.remove")}
-          </Button>
+          {fixed ? null : (
+            <Button className="min-h-11 px-3 text-sm rail:min-h-9" onClick={onRemove}>
+              {t("watched.remove")}
+            </Button>
+          )}
         </Row>
         {!folder.reachable ? (
           <Row tone="attention" icon={<AlertIcon />}>
@@ -275,7 +279,7 @@ function Folder({
           <Segmented
             label={t("watched.afterImportOf", { dir: folder.dir })}
             value={folder.delete_after_import ? "delete" : "keep"}
-            disabled={keep.isPending}
+            disabled={fixed || keep.isPending}
             options={[
               { value: "keep", label: t("watched.keepShort") },
               // Turning deletion on asks for the password: not while login is off.
@@ -308,6 +312,7 @@ type Open = { kind: "add" } | { kind: "delete" | "remove"; folder: WatchedFolder
 export function Watched() {
   const administrator = useAdministrator();
   const loginOff = useLoginOff();
+  const fixed = useFixed("folders");
   const [pending, setPending] = useState<Pending | null>(null);
   const wait = (one: Pending) => {
     setPending(one);
@@ -331,7 +336,7 @@ export function Watched() {
               title={count === 0 ? t("watched.none") : needing > 0 ? t("watched.needLook", { count: needing }) : t("watched.watching", { count })}
               detail={t("watched.lead")}
               action={
-                loginOff ? undefined : (
+                fixed || loginOff ? undefined : (
                   <Button variant={count === 0 ? "go" : "plain"} onClick={() => setOpen({ kind: "add" })}>
                     <AddIcon />
                     {t("watched.add")}
@@ -344,16 +349,18 @@ export function Watched() {
                   <Said>{state.problem}</Said>
                 </p>
               ) : null}
-              {loginOff ? <NeedsLogin /> : null}
+              {fixed ? <FixedNote /> : loginOff ? <NeedsLogin /> : null}
               <output className="text-muted empty:sr-only">{awaited(state) ? t("watched.pending") : ""}</output>
             </StatusCard>
-            <p className="text-sm text-muted">
-              {t("watched.otherService")}{" "}
-              <Link to="/settings/$section" params={{ section: "from-another-service" }} search={(search) => search} className="underline">
-                {t("watched.otherServiceLink")}
-              </Link>
-              {t("watched.otherServiceEnd")}
-            </p>
+            {fixed ? null : (
+              <p className="text-sm text-muted">
+                {t("watched.otherService")}{" "}
+                <Link to="/settings/$section" params={{ section: "from-another-service" }} search={(search) => search} className="underline">
+                  {t("watched.otherServiceLink")}
+                </Link>
+                {t("watched.otherServiceEnd")}
+              </p>
+            )}
             {count === 0 ? null : (
               <ul className="flex flex-col gap-5">
                 {state.folders.map((folder) => (
@@ -362,6 +369,7 @@ export function Watched() {
                     folder={folder}
                     libraries={libraries}
                     loginOff={loginOff}
+                    fixed={fixed}
                     onDelete={() => setOpen({ kind: "delete", folder })}
                     onRemove={() => setOpen({ kind: "remove", folder })}
                     onSaved={wait}
