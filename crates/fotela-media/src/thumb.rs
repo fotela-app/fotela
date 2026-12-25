@@ -8,23 +8,34 @@
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits, RgbImage};
+use std::borrow::Cow;
 use std::io::{BufRead, Seek};
 
 /// Bumped whenever the same original would produce different thumbnail
 /// bytes. Callers put it into cache keys and URLs.
 pub const THUMB_VERSION: u32 = 3;
 
+/// The longer edge of the thumbnail for a grid of tiles.
+pub const TILE_EDGE: u32 = 256;
+/// The longer edge of the preview, for looking at one photo. Faces are found and search vectors
+/// made on pictures of this size too.
+pub const PREVIEW_EDGE: u32 = 1440;
+
 /// Refuse to decode anything that needs more memory than this. A 100
 /// megapixel scan is about 300 MiB of RGB.
 pub(crate) const MAX_DECODE_BYTES: u64 = 1 << 30;
 pub(crate) const MAX_DIMENSION: u32 = 40_000;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ThumbError {
     #[error("no thumbnail support for {0} yet")]
     Unsupported(String),
     #[error("cannot decode: {0}")]
     Decode(String),
+    /// The program that decodes HEIC or DNG was not there, was ended or took too long, or there was
+    /// no room for its files: the picture may be good. (A video's failures are all `Decode`.)
+    #[error("cannot decode: {0}")]
+    Decoder(String),
 }
 
 fn format_of(mime: &str) -> Option<ImageFormat> {
@@ -93,7 +104,7 @@ pub fn thumbnail<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_e
 /// white where it was transparent. For looking for faces.
 pub fn upright<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_edge: u32) -> Result<RgbImage, ThumbError> {
     let (picture, orientation, _) = decode_any(reader, mime, stored, max_edge)?;
-    Ok(shown(picture.image, orientation, max_edge))
+    Ok(shown(Cow::Owned(picture.image), orientation, max_edge))
 }
 
 /// Decode with the decoder for `mime`, and say which EXIF orientation is
@@ -109,7 +120,7 @@ pub fn developed_at_size(mime: &str) -> bool {
 /// `max_edge` is the size the picture is wanted at: a DNG is developed at it
 /// already (the same pixels as scaling it here), the other decoders give the
 /// full picture.
-fn decode_any<R: BufRead + Seek>(
+pub(crate) fn decode_any<R: BufRead + Seek>(
     reader: R,
     mime: &str,
     stored: Stored,
@@ -175,7 +186,11 @@ pub(crate) struct Picture {
 /// Scale, turn, flatten and encode: everything after decoding.
 pub(crate) fn finish(picture: Picture, orientation: Option<u32>, max_edge: u32) -> Result<Vec<u8>, ThumbError> {
     let Picture { image, profile } = picture;
-    let rgb = shown(image, orientation, max_edge);
+    encode(&shown(Cow::Owned(image), orientation, max_edge), profile, max_edge)
+}
+
+/// The JPEG of a picture [`shown`] at `max_edge`.
+pub(crate) fn encode(rgb: &RgbImage, profile: Option<Vec<u8>>, max_edge: u32) -> Result<Vec<u8>, ThumbError> {
     let mut out = Vec::new();
     let quality = if max_edge.max(1) <= 512 { 78 } else { 85 };
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
@@ -183,17 +198,17 @@ pub(crate) fn finish(picture: Picture, orientation: Option<u32>, max_edge: u32) 
         // A profile that cannot be attached is left out; the thumbnail is still made.
         let _ = encoder.set_icc_profile(profile);
     }
-    encoder.encode_image(&rgb).map_err(|e| ThumbError::Decode(e.to_string()))?;
+    encoder.encode_image(rgb).map_err(|e| ThumbError::Decode(e.to_string()))?;
     Ok(out)
 }
 
 /// Scale to `max_edge`, turn by `orientation`, flatten: the picture as shown.
-fn shown(image: DynamicImage, orientation: Option<u32>, max_edge: u32) -> RgbImage {
+pub(crate) fn shown(image: Cow<DynamicImage>, orientation: Option<u32>, max_edge: u32) -> RgbImage {
     let max_edge = max_edge.max(1);
     let mut small = if image.width().max(image.height()) > max_edge {
         image.thumbnail(max_edge, max_edge)
     } else {
-        image
+        image.into_owned()
     };
     if let Some(o) = orientation
         .and_then(|o| u8::try_from(o).ok())

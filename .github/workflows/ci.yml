@@ -199,6 +199,15 @@ jobs:
           dir=$(cd target/backup-tool/fotela-backup && (pwd -W 2>/dev/null || pwd))
           echo "FOTELA_BACKUP_TOOL_DIR=$dir" >> "$GITHUB_ENV"
           echo "FOTELA_TEST_BACKUP=works" >> "$GITHUB_ENV"
+      # The encrypted format's second implementation, on one leg: it reads the
+      # same vectors everywhere.
+      - if: matrix.doc
+        name: Python for the encrypted format's vectors
+        run: |
+          python3 -m venv target/vectors
+          target/vectors/bin/pip install --quiet cryptography==51.0.1
+          echo "FOTELA_PYTHON=$PWD/target/vectors/bin/python" >> "$GITHUB_ENV"
+          echo "FOTELA_TEST_VECTORS=works" >> "$GITHUB_ENV"
       # Every test runs even after one fails, so one run shows everything a
       # platform gets wrong (the `ci` profile; it also stops a test that hangs).
       # The RAW helper (fotela-raw) is built by the same cargo run, so the
@@ -206,6 +215,8 @@ jobs:
       - run: cargo nextest run --workspace --profile ci ${{ matrix.partition && format('--partition {0}', matrix.partition) || '' }}
         env:
           FOTELA_TEST_RAW: works
+          # The photo worker is built by the same cargo run as well.
+          FOTELA_TEST_WORKER: works
       # nextest does not run doc tests. There are none yet; this keeps the first
       # one from going unrun.
       - if: matrix.doc

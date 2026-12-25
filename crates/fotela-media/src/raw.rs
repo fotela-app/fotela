@@ -130,10 +130,12 @@ impl RawHelper {
     /// fotela scales a picture (`u32::MAX`: full size). A picture read whole
     /// only to be scaled down made fotela's memory grow on macOS.
     pub(crate) fn develop<R: Read + Seek>(&self, mut reader: R, max_edge: u32) -> Result<Picture, ThumbError> {
-        let fail = |what: String| ThumbError::Decode(what);
+        let fail: fn(String) -> ThumbError = ThumbError::Decode;
+        // What is not the picture's fault.
+        let ours = ThumbError::Decoder;
         let len = reader
             .seek(SeekFrom::End(0))
-            .map_err(|e| fail(format!("fotela-raw: cannot measure the file: {e}")))?;
+            .map_err(|e| ours(format!("fotela-raw: cannot measure the file: {e}")))?;
         if len > MAX_INPUT {
             return Err(fail(format!("fotela-raw: the file is larger than {} MiB", MAX_INPUT >> 20)));
         }
@@ -142,11 +144,11 @@ impl RawHelper {
         let _place = DEVELOPING.enter();
         reader
             .seek(SeekFrom::Start(0))
-            .map_err(|e| fail(format!("fotela-raw: cannot rewind the file: {e}")))?;
+            .map_err(|e| ours(format!("fotela-raw: cannot rewind the file: {e}")))?;
         let mut input = Vec::with_capacity(len as usize);
         reader
             .read_to_end(&mut input)
-            .map_err(|e| fail(format!("fotela-raw: cannot read the file: {e}")))?;
+            .map_err(|e| ours(format!("fotela-raw: cannot read the file: {e}")))?;
 
         let limit = crate::thumb::MAX_DECODE_BYTES + 64;
         let mut args = self.args.clone();
@@ -155,17 +157,23 @@ impl RawHelper {
         }
         let exited = match child::run(&self.program, &args, input, self.timeout, limit) {
             Ok(exited) => exited,
-            Err(Failure::NotStarted(e)) => return Err(fail(format!("fotela-raw cannot be started: {e}"))),
-            Err(Failure::Lost(e)) => return Err(fail(format!("fotela-raw cannot be waited for: {e}"))),
+            Err(Failure::NotStarted(e)) => return Err(ours(format!("fotela-raw cannot be started: {e}"))),
+            Err(Failure::Lost(e)) => return Err(ours(format!("fotela-raw cannot be waited for: {e}"))),
             Err(Failure::GaveUp) => {
-                return Err(fail(format!(
+                return Err(ours(format!(
                     "fotela-raw: gave up: no result after {} s",
                     self.timeout.as_secs()
                 )));
             }
         };
         if !exited.status.success() {
-            return Err(fail(format!(
+            // With no exit code it was ended from outside, as for want of memory.
+            let whose = if exited.status.code().is_none() {
+                ThumbError::Decoder
+            } else {
+                fail
+            };
+            return Err(whose(format!(
                 "fotela-raw failed ({}): {}",
                 exited.status,
                 exited.last_complaint()
@@ -361,7 +369,7 @@ mod tests {
         let helper = RawHelper::in_folder(empty.path());
         assert!(matches!(
             helper.develop(Cursor::new(KNOWN_DNG), u32::MAX),
-            Err(ThumbError::Decode(_))
+            Err(ThumbError::Decoder(_))
         ));
         let why = helper.works().unwrap_err();
         assert!(why.contains("cannot be started"), "{why}");
@@ -397,10 +405,14 @@ mod tests {
     fn a_helper_that_does_not_finish_is_killed() {
         let helper = stand_in("exec sleep 30", Duration::from_secs(1));
         let started = Instant::now();
-        let Err(ThumbError::Decode(why)) = helper.develop(Cursor::new(KNOWN_DNG), u32::MAX) else {
+        let Err(ThumbError::Decoder(why)) = helper.develop(Cursor::new(KNOWN_DNG), u32::MAX) else {
             panic!("a helper that sleeps must give an error");
         };
         assert!(why.contains("gave up"), "{why}");
+        let ended = stand_in("kill -9 $$", Duration::from_secs(30)).develop(Cursor::new(KNOWN_DNG), u32::MAX);
+        assert!(matches!(ended, Err(ThumbError::Decoder(_))));
+        let refused = stand_in("cat >/dev/null; exit 1", Duration::from_secs(30)).develop(Cursor::new(KNOWN_DNG), u32::MAX);
+        assert!(matches!(refused, Err(ThumbError::Decode(_))));
         assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
     }
 

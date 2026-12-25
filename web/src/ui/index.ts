@@ -1,4 +1,4 @@
-export { Button, IconButton } from "./Button";
+export { Button, ButtonLink, IconButton } from "./Button";
 export { Dialog } from "./Dialog";
 export { Field, inputClass } from "./Field";
 export {
@@ -53,6 +53,10 @@ export {
   ShieldIcon,
   LaptopIcon,
   ClockIcon,
+  PinIcon,
+  TextIcon,
+  CopyIcon,
+  StopIcon,
 } from "./icons";
 export { Disclosure, Dot, Group, Pill, progressBar, Row, Rows, Segmented, SettingsPage, StatusCard, Switch, type Tone } from "./Settings";
 export { Notice } from "./Notice";

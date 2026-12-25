@@ -104,9 +104,12 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             await page.getByRole("button", { name: welcomeWords.next }).click();
             await page.getByRole("heading", { name: welcomeWords.doneTitle }).waitFor();
             await page.getByText(folder, { exact: true }).waitFor();
-            const watched = (await (await page.request.get(`${server.url}/api/watch`)).json()) as { folders: { dir: string; library: string; delete_after_import: boolean }[] };
-            const added = watched.folders.find((one) => one.dir === folder);
-            if (added?.library !== SLUG || added.delete_after_import) throw new Error(`the watched folders are ${JSON.stringify(watched)}`);
+            // The watcher reads its folders again after the answer, so the new one may come a moment later.
+            const added = await until("the new watched folder", async () => {
+              const watched = (await (await page.request.get(`${server.url}/api/watch`)).json()) as { folders: { dir: string; library: string; delete_after_import: boolean }[] };
+              return watched.folders.find((one) => one.dir === folder);
+            });
+            if (added.library !== SLUG || added.delete_after_import) throw new Error(`the watched folder is ${JSON.stringify(added)}`);
             await page.getByRole("link", { name: welcomeWords.open }).click();
             await waitForAccount(page, "Anna");
             await tiles(page).first().waitFor();

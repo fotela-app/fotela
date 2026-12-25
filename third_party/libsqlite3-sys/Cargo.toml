@@ -1,0 +1,29 @@
+# Stands in for the crate of this name on crates.io (`[patch.crates-io]` in the
+# workspace's Cargo.toml). See README.md.
+[package]
+name = "libsqlite3-sys"
+version = "0.40.0"
+authors = ["The rusqlite developers"]
+edition = "2024"
+rust-version = "1.91"
+description = "Native bindings to SQLite, built from SQLite3 Multiple Ciphers"
+license = "MIT AND BSD-3-Clause"
+links = "sqlite3"
+publish = false
+
+[features]
+# rusqlite asks for these by name. There is one way to build this crate, so
+# they switch nothing.
+default = ["min_sqlite_version_3_45_3"]
+bundled = []
+bundled_bindings = []
+min_sqlite_version_3_45_3 = []
+
+[build-dependencies]
+cc = "1.2.27"
+# The exact release: its SQLite has to be the one src/bindings.rs was made from.
+sqlite3mc-src = "=208.0.0"
+
+[lints.rust]
+# src/bindings.rs asks for features of the crate it comes from.
+unexpected_cfgs = { level = "allow", check-cfg = [] }

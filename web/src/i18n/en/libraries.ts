@@ -27,4 +27,7 @@ export const libraries = {
   slugEmpty: "Type a short name.",
   created: "{name} was created.",
   createdExternal: "{name} was created. Scan it to show its photos.",
+  otherService: "An export from another photo service, such as a Google Takeout, belongs in",
+  otherServiceLink: "From another service",
+  otherServiceEnd: ": there its albums and details come along.",
 } as const;

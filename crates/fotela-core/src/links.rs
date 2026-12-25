@@ -6,8 +6,9 @@
 //! print, an error message or the journal; an invitation's is stored so that it can be shown
 //! again while the link is live, a reset link's only as a hash.
 
-use crate::accounts::{self, AccountChange, NewAccount, check_login, check_name, device_token_hash, usable};
+use crate::accounts::{self, AccountChange, NewAccount, Refusal, check_login, check_name, device_token_hash, usable};
 use crate::{Error, Instance, Result, failpoint};
+use fotela_protocol::accounts::Proof;
 use fotela_protocol::family::KINDS;
 use fotela_protocol::links::{COLLECT, INVITATION, Link, LinkRelation, LinksDoc, RESET};
 use fotela_protocol::{
@@ -82,6 +83,17 @@ pub fn live_reset<'a>(links: &'a LinksDoc, token: &str, now: Timestamp) -> Optio
     links.links.iter().find(|l| {
         l.kind == RESET && l.hash.as_deref() == Some(hash.as_str()) && l.used.is_none() && l.ends.is_some_and(|end| end > now)
     })
+}
+
+/// Why [`Instance::first_link`] made no link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoFirstLink {
+    /// There is no administrator to make it for.
+    NoAccount,
+    /// An account has, or had, a password, or there is more than one account.
+    InUse,
+    /// The one account is tied to an outside id, and signs in with that.
+    Outside,
 }
 
 /// What is shown of an invitation: never the token.
@@ -337,7 +349,7 @@ impl Instance {
 
     /// Make an invitation. Refused, in this order: BadName, NoSuchLibrary(slug), NoSuchGroup, BadKind, NoSuchMember, BadEnd.
     pub fn invitation_create(&self, new: NewInvitation) -> Result<std::result::Result<(LinksDoc, LinkId), LinkRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.links()?;
         let now = self.env.clock.now();
         if check_name(&new.name).is_err() {
@@ -408,7 +420,7 @@ impl Instance {
     /// Take an invitation back: its token is erased. Refused: NoSuchLink (no such invitation, or it
     /// was used or taken back already).
     pub fn invitation_withdraw(&self, id: &LinkId) -> Result<std::result::Result<LinksDoc, LinkRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.links()?;
         let now = self.env.clock.now();
         let Some(link) = doc
@@ -433,7 +445,7 @@ impl Instance {
     /// read it again. The journal's record of the link never holds it. Written before the record
     /// `album.collect`, so that a link the journal knows always has its token.
     pub fn collect_token_put(&self, link_id: &LinkId, album_id: &str, token: String) -> Result<LinksDoc> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.links()?;
         let now = self.env.clock.now();
         doc.links.retain(|l| &l.link_id != link_id);
@@ -448,7 +460,7 @@ impl Instance {
     /// Forget the token of a collect link that was removed (or never became one). Writes nothing
     /// when the document holds no token for it.
     pub fn collect_token_erase(&self, link_id: &LinkId) -> Result<LinksDoc> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.links()?;
         let now = self.env.clock.now();
         let Some(link) = doc
@@ -465,7 +477,7 @@ impl Instance {
     }
 
     /// Make a reset link for an account; only the hash of its token is stored.
-    /// Refused: NoSuchAccount, AccountNotUsable.
+    /// Refused: NoSuchAccount, AccountNotUsable, Account(Outside).
     pub fn reset_create(
         &self,
         account: &AccountId,
@@ -482,15 +494,49 @@ impl Instance {
         if !usable(found, now) {
             return Ok(Err(LinkRefusal::AccountNotUsable));
         }
-        let link_id = LinkId::from_u128(self.env.new_id());
-        let mut link = Link::new(link_id.clone(), RESET, now);
+        if found.is_outside() {
+            return Ok(Err(LinkRefusal::Account(Refusal::Outside)));
+        }
+        let link = self.reset_link(account, by, token_hash, now);
+        let link_id = link.link_id.clone();
+        doc.links.push(link);
+        self.write_links(&doc)?;
+        Ok(Ok((doc, link_id)))
+    }
+
+    /// Make the reset link with which the first administrator sets their first password. It is for a
+    /// server that nobody has ever logged in to, which the account document says: its one account has
+    /// never had a password. (Sessions are a cache, and say nothing once they are lost.) A link made
+    /// before this one stops working, so that one that was sent twice cannot set the password again.
+    /// Answers when the link ends too.
+    pub fn first_link(&self, token_hash: String) -> Result<std::result::Result<(LinksDoc, Timestamp), NoFirstLink>> {
+        self.writable()?;
+        let accounts = self.accounts()?.accounts;
+        let account = match accounts.as_slice() {
+            [] => return Ok(Err(NoFirstLink::NoAccount)),
+            [only] if only.proof() == Proof::Unset => only,
+            [only] if only.is_outside() => return Ok(Err(NoFirstLink::Outside)),
+            _ => return Ok(Err(NoFirstLink::InUse)),
+        };
+        let now = self.env.clock.now();
+        if account.role != Role::Administrator || !usable(account, now) {
+            return Ok(Err(NoFirstLink::NoAccount));
+        }
+        let mut doc = self.links()?;
+        doc.links
+            .retain(|l| l.kind != RESET || l.account_id.as_ref() != Some(&account.account_id));
+        doc.links.push(self.reset_link(&account.account_id, None, token_hash, now));
+        self.write_links(&doc)?;
+        Ok(Ok((doc, after(now, RESET_LIFE_S))))
+    }
+
+    fn reset_link(&self, account: &AccountId, by: Option<AccountId>, token_hash: String, now: Timestamp) -> Link {
+        let mut link = Link::new(LinkId::from_u128(self.env.new_id()), RESET, now);
         link.by = by;
         link.ends = Some(after(now, RESET_LIFE_S));
         link.hash = Some(token_hash);
         link.account_id = Some(account.clone());
-        doc.links.push(link);
-        self.write_links(&doc)?;
-        Ok(Ok((doc, link_id)))
+        link
     }
 
     /// Set the password of the account a reset link is for, once. Refused: DeadLink, Account(why).
@@ -513,8 +559,16 @@ impl Instance {
         let Some(account_id) = link.account_id.clone() else {
             return Ok(Err(LinkRefusal::DeadLink));
         };
-        if !accounts.accounts.iter().any(|a| a.account_id == account_id && usable(a, now)) {
+        let Some(account) = accounts
+            .accounts
+            .iter()
+            .find(|a| a.account_id == account_id && usable(a, now))
+        else {
             return Ok(Err(LinkRefusal::DeadLink));
+        };
+        // Tied since the link was made. Asked before the link is marked used, so that it is refused each time.
+        if account.is_outside() {
+            return Ok(Err(LinkRefusal::Account(Refusal::Outside)));
         }
         if let Some(link) = links.links.iter_mut().find(|l| l.link_id == link_id) {
             link.used = Some(now);
@@ -582,7 +636,7 @@ impl Instance {
     /// used, and the administrator adds the fact by hand. A fact the checks refuse (the member it
     /// names is gone) is skipped and the join goes on.
     pub fn join(&mut self, join: Join) -> Result<std::result::Result<Joined, LinkRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut links = self.links()?;
         let accounts = self.accounts()?;
         let now = self.env.clock.now();

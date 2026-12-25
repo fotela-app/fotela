@@ -25,6 +25,7 @@ import { language } from "./scenarios/language.ts";
 import { layout } from "./scenarios/layout.ts";
 import { login } from "./scenarios/login.ts";
 import { organise } from "./scenarios/organise.ts";
+import { outside } from "./scenarios/outside.ts";
 import { timeline } from "./scenarios/timeline.ts";
 import { trash } from "./scenarios/trash.ts";
 import { upload } from "./scenarios/upload.ts";
@@ -214,8 +215,8 @@ export async function expectBuiltPage(origin: string): Promise<void> {
 export const LOGIN_OFF = ["--no-login"];
 
 /** Starts the server on a data directory, after seeing that it carries the real page; `port` null: where `config.toml` says. */
-export async function serve(ctx: Ctx, data: string, args: string[] = [], port: number | null = 0): Promise<Running> {
-  const server = await start(data, ctx.options.bin, args, port);
+export async function serve(ctx: Ctx, data: string, args: string[] = [], port: number | null = 0, tuning?: string): Promise<Running> {
+  const server = await start(data, ctx.options.bin, args, port, tuning);
   try {
     await expectBuiltPage(server.url);
   } catch (error) {
@@ -355,6 +356,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["collect-share", collectShare],
   ["join", joinWalk],
   ["sign-in", signIn],
+  ["outside", outside],
   ["zones", zones],
   ["devices", devices],
   ["add-a-phone", addPhone],

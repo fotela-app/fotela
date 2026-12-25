@@ -9,7 +9,7 @@ use common::*;
 use fotela_media::testkit::{JpegSpec, jpeg};
 use serde_json::Value;
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const OPS: &str = "/api/v1/libraries/family/ops";
@@ -225,7 +225,11 @@ fn a_backup_that_fails_is_shown_until_one_is_made_and_the_server_goes_on_writing
     let repo = cli.dir.path().join("backup");
     let away = cli.dir.path().join("away");
     let server = Server::start(&cli);
-    std::fs::rename(&repo, &away).unwrap();
+    // The server looks into the folder as it starts, and Windows moves no folder with a file open in it.
+    let moved = |from: &Path, to: &Path| {
+        until("the folder could not be moved", || std::fs::rename(from, to).is_ok());
+    };
+    moved(&repo, &away);
     std::fs::create_dir(&repo).unwrap();
     start(&server);
     let now = finished(&server);
@@ -235,7 +239,7 @@ fn a_backup_that_fails_is_shown_until_one_is_made_and_the_server_goes_on_writing
     let asset = cli.assets()[0].0.clone();
     assert_eq!(favourite(&server, &asset, 1).status, 200);
     std::fs::remove_dir(&repo).unwrap();
-    std::fs::rename(&away, &repo).unwrap();
+    moved(&away, &repo);
     start(&server);
     let now = finished(&server);
     assert!(now.get("failed").is_none(), "{now:#}");

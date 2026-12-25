@@ -4,10 +4,11 @@
 use crate::common;
 use common::*;
 use fotela_core::accounts::{
-    ACCOUNTS_SHOWN, AccountChange, MAX_DEVICES, NewAccount, NewDevice, PasswordCost, Refusal, device_token_hash, device_views,
-    hash_password, new_device_token, usable, verify_password, views,
+    ACCOUNTS_SHOWN, AccountChange, MAX_DEVICES, NewAccount, NewDevice, PasswordCost, Refusal, by_outside_id, device_token_hash,
+    device_views, hash_password, new_device_token, proof_key, usable, verify_password, views,
 };
 use fotela_core::{Error, Instance, VerifyOptions};
+use fotela_protocol::accounts::{PASSWORD_OUTSIDE, Proof};
 use fotela_protocol::{AccountId, AccountsDoc, DEVICE_BY_CODE, DeviceId, Grant, Group, GroupId, Level, Role, Timestamp};
 use std::fs;
 use std::path::PathBuf;
@@ -557,15 +558,15 @@ fn removing_the_index_changes_no_account() {
 }
 
 /// The stored password hash of an account.
-fn password_of(inst: &Instance, id: &AccountId) -> String {
-    inst.accounts()
-        .unwrap()
-        .accounts
-        .iter()
-        .find(|a| &a.account_id == id)
-        .unwrap()
-        .password
-        .clone()
+fn proof_of(inst: &Instance, id: &AccountId) -> [u8; 32] {
+    proof_key(
+        inst.accounts()
+            .unwrap()
+            .accounts
+            .iter()
+            .find(|a| &a.account_id == id)
+            .unwrap(),
+    )
 }
 
 fn device_for(inst: &Instance, id: &AccountId, name: &str) -> NewDevice {
@@ -573,7 +574,7 @@ fn device_for(inst: &Instance, id: &AccountId, name: &str) -> NewDevice {
         account_id: id.clone(),
         name: name.into(),
         token_hash: device_token_hash(&new_device_token().unwrap()),
-        verified: password_of(inst, id),
+        verified: proof_of(inst, id),
         by: None,
     }
 }
@@ -973,7 +974,8 @@ fn printing_a_new_device_for_debugging_shows_neither_hash() {
     let inst = sb.open();
     let anna = create(&inst, "anna", Role::Administrator);
     let new = device_for(&inst, &anna, "phone");
-    let (token_hash, verified) = (new.token_hash.clone(), new.verified.clone());
+    // As the bytes would be written: `[1, 2, ...`.
+    let (token_hash, verified) = (new.token_hash.clone(), format!("{:?}", &new.verified[..4]).replace(']', ""));
     let shown = format!("{new:?}");
     assert!(
         !shown.contains(&token_hash) && !shown.contains("blake3") && !shown.contains(&verified),
@@ -1434,4 +1436,165 @@ fn moving_the_end_of_an_ended_account_drops_the_devices_it_had_before_its_end() 
     assert_eq!(inst.accounts().unwrap().devices.len(), 1);
     let doc = inst.account_change(&ben, ends(Some(4_000_000_000))).unwrap().unwrap();
     assert!(doc.devices.is_empty());
+}
+
+/// An administrator with a password, and a member tied to `user-0001`.
+fn anna_and_ben_outside(inst: &Instance) -> (AccountId, AccountId) {
+    let anna = create(inst, "anna", Role::Administrator);
+    let (_, ben) = inst
+        .account_outside("ben".into(), "Ben".into(), Role::Member, "user-0001")
+        .unwrap()
+        .unwrap();
+    (anna, ben)
+}
+
+fn password_change(untie: bool) -> AccountChange {
+    AccountChange {
+        password_hash: Some(hash_password("another good one", CHEAP).unwrap()),
+        untie,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn an_account_is_made_tied_to_an_outside_id_that_only_one_has() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let make = |login: &str, role, id: &str| inst.account_outside(login.into(), login.into(), role, id).unwrap();
+    assert_eq!(
+        make("anna", Role::Member, "user-0001").unwrap_err(),
+        Refusal::FirstMustBeAdministrator
+    );
+    let (doc, anna) = make("anna", Role::Administrator, "user-0001").unwrap();
+    assert_eq!(doc.accounts[0].password, PASSWORD_OUTSIDE);
+    assert!(doc.accounts[0].proof() == Proof::Outside("user-0001"));
+    let shown = views(&doc, inst.libraries());
+    assert!(shown[0].outside && !shown[0].no_password);
+    assert!(!serde_json::to_string(&shown).unwrap().contains("user-0001"));
+
+    assert_eq!(make("ben", Role::Member, "user-0001").unwrap_err(), Refusal::OutsideIdTaken);
+    assert_eq!(make("anna", Role::Member, "user-0002").unwrap_err(), Refusal::LoginTaken);
+    // Compared exactly: another case is another id.
+    let (doc, ben) = make("ben", Role::Member, "USER-0001").unwrap();
+    assert_eq!(by_outside_id(&doc, "user-0001").unwrap().account_id, anna);
+    assert_eq!(by_outside_id(&doc, "USER-0001").unwrap().account_id, ben);
+    assert!(by_outside_id(&doc, "user-0001 ").is_none() && by_outside_id(&doc, "").is_none());
+}
+
+#[test]
+fn an_outside_id_is_1_to_255_visible_ascii_characters_and_a_refusal_does_not_repeat_it() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let before = on_disk(&sb);
+    for id in ["", " ", "a b", "tab\t", "line\n", "\u{7f}", "bén", &"x".repeat(256)] {
+        assert_eq!(
+            inst.account_tie(&anna, id).unwrap().unwrap_err(),
+            Refusal::BadOutsideId,
+            "{id:?}"
+        );
+    }
+    assert!(!Refusal::BadOutsideId.to_string().contains("bén"));
+    assert_eq!(on_disk(&sb), before);
+    for id in ["1", "!~", "auth0|5f7c8ec7c33c6c004bbafe82", &"x".repeat(255)] {
+        let doc = inst.account_tie(&anna, id).unwrap().unwrap();
+        assert!(doc.accounts[0].proof() == Proof::Outside(id));
+    }
+}
+
+#[test]
+fn tying_takes_the_password_and_the_devices_away_and_the_same_id_again_changes_nothing() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    add_device(&inst, &anna, "Phone");
+    let kept = add_device(&inst, &ben, "Ben's phone");
+    let with_password = proof_of(&inst, &anna);
+    let doc = inst.account_tie(&anna, "user-0001").unwrap().unwrap();
+    assert_eq!(doc.accounts[0].password, PASSWORD_OUTSIDE);
+    assert_eq!(doc.devices.iter().map(|d| &d.device_id).collect::<Vec<_>>(), [&kept]);
+    let first_id = proof_of(&inst, &anna);
+    let before = on_disk(&sb);
+    inst.account_tie(&anna, "user-0001").unwrap().unwrap();
+    assert_eq!((on_disk(&sb), proof_of(&inst, &anna)), (before, first_id));
+    assert_eq!(
+        inst.account_tie(&ben, "user-0001").unwrap().unwrap_err(),
+        Refusal::OutsideIdTaken
+    );
+
+    // What a session remembers changes with the password, with tying, with another id and with untying.
+    inst.account_tie(&anna, "user-0002").unwrap().unwrap();
+    let second_id = proof_of(&inst, &anna);
+    change(&inst, &anna, password_change(true)).unwrap();
+    let all = [with_password, first_id, second_id, proof_of(&inst, &anna)];
+    for (i, one) in all.iter().enumerate() {
+        assert!(all[..i].iter().all(|before| before != one), "{i}");
+    }
+}
+
+#[test]
+fn a_tied_account_takes_a_password_only_from_who_unties_it() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let (_, ben) = anna_and_ben_outside(&inst);
+    let before = on_disk(&sb);
+    let refused = change(&inst, &ben, password_change(false)).unwrap_err();
+    assert_eq!(refused, Refusal::Outside);
+    assert_eq!(on_disk(&sb), before);
+
+    // Everything else of it changes as any account's does.
+    let renamed = AccountChange {
+        name: Some("Benjamin".into()),
+        ..Default::default()
+    };
+    let doc = change(&inst, &ben, renamed).unwrap();
+    assert!(doc.accounts[1].proof() == Proof::Outside("user-0001"));
+
+    let doc = change(&inst, &ben, password_change(true)).unwrap();
+    assert!(verify_password("another good one", &doc.accounts[1].password));
+    assert_eq!(doc.accounts[1].outside_id, None);
+    assert!(by_outside_id(&doc, "user-0001").is_none());
+}
+
+#[test]
+fn an_id_an_older_build_left_beside_a_password_counts_for_nothing_and_goes_with_the_next_password() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let (anna, ben) = anna_and_ben_outside(&inst);
+    // What a build that does not know the key leaves once it has set a password.
+    let mut doc = inst.accounts().unwrap();
+    doc.accounts[1].password = hash_password("set by an older one", CHEAP).unwrap();
+    fs::write(doc_path(&sb), doc.to_bytes()).unwrap();
+    let doc = inst.accounts().unwrap();
+    assert!(!doc.accounts[1].is_outside() && by_outside_id(&doc, "user-0001").is_none());
+    assert!(!views(&doc, inst.libraries())[1].outside);
+
+    let doc = change(&inst, &ben, password_change(false)).unwrap();
+    assert_eq!(doc.accounts[1].outside_id, None);
+    // The id is free for somebody else.
+    inst.account_tie(&anna, "user-0001").unwrap().unwrap();
+}
+
+#[test]
+fn an_id_two_accounts_have_in_a_document_edited_by_hand_signs_in_to_neither() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let (_, ben) = anna_and_ben_outside(&inst);
+    let mut doc = inst.accounts().unwrap();
+    assert_eq!(by_outside_id(&doc, "user-0001").unwrap().account_id, ben);
+    doc.accounts[0].password = PASSWORD_OUTSIDE.into();
+    doc.accounts[0].outside_id = Some("user-0001".into());
+    assert!(by_outside_id(&doc, "user-0001").is_none());
+}
+
+#[test]
+fn a_removed_account_is_tied_to_nothing() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let (anna, ben) = anna_and_ben_outside(&inst);
+    let doc = inst.account_remove(&ben, Some(&anna), Vec::new()).unwrap().unwrap();
+    assert_eq!(doc.accounts[1].outside_id, None);
+    assert_eq!(inst.account_tie(&ben, "user-0002").unwrap().unwrap_err(), Refusal::Removed);
+    inst.account_tie(&anna, "user-0001").unwrap().unwrap();
 }

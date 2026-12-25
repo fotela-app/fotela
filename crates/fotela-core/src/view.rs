@@ -91,8 +91,8 @@ impl ThumbSize {
     /// The longer edge, in pixels.
     pub fn edge(self) -> u32 {
         match self {
-            ThumbSize::Tile => 256,
-            ThumbSize::Preview => 1440,
+            ThumbSize::Tile => fotela_media::TILE_EDGE,
+            ThumbSize::Preview => fotela_media::PREVIEW_EDGE,
         }
     }
 
@@ -101,7 +101,7 @@ impl ThumbSize {
     }
 
     /// Where thumbnails of this size, turned this way, are cached.
-    fn kind(self, orientation: Option<u32>) -> String {
+    pub(crate) fn kind(self, orientation: Option<u32>) -> String {
         format!("thumb{}-v{THUMB_VERSION}-o{}", self.edge(), orientation.unwrap_or(0))
     }
 }
@@ -999,7 +999,7 @@ impl Viewer {
                     provisional: made.provisional,
                 }))
             }
-            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_)) => Ok(None),
+            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_) | ThumbError::Decoder(_)) => Ok(None),
         }
     }
 
@@ -1031,7 +1031,7 @@ impl Viewer {
         };
         match fotela_media::thumbnail(original, &blob.mime, stored, u32::MAX) {
             Ok(made) => Ok(Some((made.jpeg, copy_name(blob.original_name.as_deref(), &blob.asset_id)))),
-            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_)) => Ok(None),
+            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_) | ThumbError::Decoder(_)) => Ok(None),
         }
     }
 }

@@ -21,7 +21,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::Error;
-use fotela_core::accounts::{NewDevice, Refusal, check_device_name, device_token_hash, new_device_token};
+use fotela_core::accounts::{NewDevice, Refusal, check_device_name, device_token_hash, new_device_token, proof_key};
 use fotela_protocol::{AccountId, DEVICE_BY_CODE, DeviceId};
 use serde_json::Value;
 use std::sync::Arc;
@@ -82,12 +82,12 @@ pub(crate) async fn issue(
     };
     let addr = client_addr(&app, peer, &headers);
     let by_code = matches!(proof, Proof::Code(_));
-    // The account, the stored password hash it must still have when the device is added, and
-    // what the throttle counts this login under.
+    // The account, the proof key it must still have when the device is added, and what the
+    // throttle counts this login under.
     let (account, verified, key) = match proof {
         Proof::Password { login, password } => match attempt(&app, addr, login.clone(), password, None).await {
             Ok(Attempt::Right(account)) => {
-                let verified = account.password.clone();
+                let verified = proof_key(&account);
                 (*account, verified, login)
             }
             Ok(Attempt::Wrong) => return wrong_login(),
@@ -100,14 +100,14 @@ pub(crate) async fn issue(
             if let Verdict::Wait { ms } = app.login.throttle.check(addr, CODE_KEY, now) {
                 return too_many(ms);
             }
-            let Some((id, password)) = app.device_codes.take(&code, now) else {
+            let Some((id, proof)) = app.device_codes.take(&code, now) else {
                 return dead(&app, addr);
             };
             let doc = app.auth.accounts();
             let Some(account) = doc.accounts.iter().find(|a| a.account_id == id) else {
                 return dead(&app, addr);
             };
-            (account.clone(), password, CODE_KEY.to_owned())
+            (account.clone(), proof, CODE_KEY.to_owned())
         }
     };
     let token = match new_device_token() {

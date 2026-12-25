@@ -5,6 +5,7 @@ import { useState } from "react";
 import { createQueryClient } from "../../api/queries";
 import { startOfLocalDay } from "../../sharing/ends";
 import { InvitationPanel } from "./InvitationPanel";
+import { serverState } from "../console/world.test-helper";
 import { InviteDialog } from "./InviteDialog";
 import { LinkBox } from "./LinkBox";
 import { ResetLinkDialog } from "./ResetLinkDialog";
@@ -75,6 +76,19 @@ describe("inviting someone", () => {
     expect(sent).toEqual([{ url: "/api/v1/invitations", method: "POST", body: { name: "Maya", role: "member", own_library: true } }]);
     expect(screen.getByRole("img", { name: "QR code of the invitation" })).toBeTruthy();
     expect(screen.getByText("Maya's invitation is ready")).toBeTruthy();
+  });
+
+  it("promises no library of their own where libraries are fixed", async () => {
+    const sent = world({
+      "POST /api/v1/invitations": { status: 201, body: { invitation: invitation({ own_library: false }), token: TOKEN } },
+      "GET /api/admin/server": { body: serverState({ fixed: ["libraries"] }) },
+    });
+    open(<InviteDialog onClose={() => {}} />);
+    await waitFor(() => expect(screen.queryByLabelText(/library of their own|own library/i)).toBeNull());
+    type("Name", "Maya");
+    make();
+    await screen.findByLabelText("The link");
+    expect(sent[0]!.body).toEqual({ name: "Maya", role: "member", own_library: false });
   });
 
   it("puts the person in the groups ticked", async () => {

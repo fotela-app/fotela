@@ -12,6 +12,7 @@
 
 pub mod accounts;
 pub mod backup;
+pub mod bring;
 mod changes;
 mod config;
 mod detail;
@@ -27,6 +28,7 @@ pub mod links;
 mod merge;
 mod ops;
 mod pair;
+pub mod photo;
 mod rebuild;
 mod reextract;
 mod repair;
@@ -43,14 +45,18 @@ pub mod watch;
 pub mod writer;
 
 pub use changes::{AlbumEntry, ChangeEntry, Changes, ChangesPage, feed_view};
-pub use config::{PORT_ZERO, ServeSettings, set_serve_aside};
+pub use config::{
+    Fixable, FixedSettings, OperatorSettings, PORT_ZERO, SearchHelperSettings, ServeSettings, SetAside, SignInSettings,
+    WorkerSettings, operator_settings_at, set_aside,
+};
 pub use detail::{AlbumFile, AssetDetail};
 pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};
 pub use fotela_index::{CollectRow, GuestAsset};
+pub use fotela_media::{THUMB_VERSION, can_thumbnail, remote, worker};
 pub use fotela_store::BlobRead;
 pub use fotela_store::{FsChecks, FsFamily, FsKind};
-pub use import::{FileOutcome, ImportReport, Skipped, UnitFile};
-pub use instance::{ExternalFolder, Instance, LibraryStatus, Located, Resolved, Status};
+pub use import::{FileOutcome, ImportReport, Skipped, StagedFile, UnitFile};
+pub use instance::{ExternalFolder, Instance, LibraryStatus, Located, LookOnly, Resolved, Status};
 pub use lease::LeaseHandle;
 pub use merge::{MergePair, MergeReport, Merged};
 pub use ops::{Batched, GroupItem, ItemResult, MAX_BATCH, Submitted};
@@ -89,9 +95,20 @@ pub enum Error {
     /// The request itself is wrong (unknown library, invalid operation, ...).
     #[error("{0}")]
     Rejected(String),
+    /// Whoever runs the server has it look only: nothing in a library is added, changed or deleted.
+    /// Not [`Error::Rejected`], which is about what was asked.
+    #[error("nothing can be changed for now: this library can only be looked at and downloaded")]
+    LookOnly,
     /// Truth files are damaged in a way that needs a human.
     #[error("{0}")]
     Damaged(String),
+}
+
+impl Error {
+    /// What was asked is refused and nothing was done: no reason for a server's writer to stop.
+    pub fn is_refusal(&self) -> bool {
+        matches!(self, Error::Rejected(_) | Error::LookOnly)
+    }
 }
 
 impl From<rusqlite::Error> for Error {

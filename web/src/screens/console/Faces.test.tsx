@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { facesState, mismatch } from "../../api/shapes";
 import { facesOn } from "../../faces/world.test-helper";
 import { counts, openAt, refusal, serverState } from "./world.test-helper";
 
@@ -99,6 +100,25 @@ describe("faces in the libraries section", () => {
   it("shows how far finding faces has got", async () => {
     openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn({ progress: { done: 1200, total: 5300, running: true } }) } });
     expect(await within(await cardOnceRead("Name family")).findByText("Finding faces: 1,200 of 5,300 photos")).toBeTruthy();
+  });
+
+  it("says why photos wait while no photo worker can be used", async () => {
+    const waiting = { reason: "The photo worker is busy with another household's photos.", since: "2026-12-24T10:00:00Z" };
+    const state = facesOn({ progress: { done: 1, total: 3, running: true }, waiting });
+    openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: state } });
+    const card = await cardOnceRead("Name family");
+    expect(await within(card).findByText(waiting.reason)).toBeTruthy();
+    expect(within(card).getByText(/Photos wait since/)).toBeTruthy();
+  });
+
+  it("says that no photo worker has the model without a date", async () => {
+    const waiting = { reason: "No photo worker has this version of the face model." };
+    const state = facesOn({ progress: { done: 1, total: 3, running: true }, waiting });
+    expect(mismatch(facesState, state)).toBeNull();
+    openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: state } });
+    const card = await cardOnceRead("Name family");
+    expect(await within(card).findByText(waiting.reason)).toBeTruthy();
+    expect(within(card).queryByText(/Photos wait since/)).toBeNull();
   });
 
   it("shows nothing of faces for a library whose faces route answers 404", async () => {

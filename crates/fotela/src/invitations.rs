@@ -21,13 +21,15 @@ use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::Error;
 use fotela_core::Instance;
 use fotela_core::accounts::{check_login, check_name, check_password, usable};
+#[cfg(unix)]
+use fotela_core::links::NoFirstLink;
 use fotela_core::links::{
     Join, LinkRefusal, NewInvitation, invitation_token, invitation_views, link_token_hash, live_invitation, live_reset,
     new_link_token,
 };
+use fotela_core::{Error, Fixable};
 use fotela_protocol::family::KINDS;
 use fotela_protocol::{AccountId, GroupId, Level, LinkId, MemberId, Role, Timestamp};
 use std::net::IpAddr;
@@ -260,6 +262,11 @@ pub(crate) async fn create(State(app): State<Arc<App>>, Extension(identity): Ext
         Ok(asked) => asked,
         Err(message) => return bad_request(message),
     };
+    if asked.own_library
+        && let Err(fixed) = app.refuse_fixed(Fixable::Libraries)
+    {
+        return fixed.into_response();
+    }
     let token = match new_link_token(INVITATION_PREFIX) {
         Ok(token) => token,
         Err(e) => return Failure::from(e).into_response(),
@@ -380,6 +387,30 @@ pub(crate) async fn reset_create(
         Ok(Err(Error::Rejected(message))) => bad_request(message),
         Ok(Err(e)) => fail_stop(&app, &e).into_response(),
         Err(_) => abandoned(),
+    }
+}
+
+/// The reset link with which the first administrator sets their first password, for whoever runs the
+/// server (`operator.rs`): its token, answered this once, and when it ends. `Ok(Err)`: none was made.
+#[cfg(unix)]
+pub(crate) async fn first_link(app: &Arc<App>) -> Result<Result<(String, Timestamp), NoFirstLink>, Failure> {
+    let token = new_link_token(RESET_PREFIX)?;
+    let token_hash = link_token_hash(&token);
+    let shared = app.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        let writer = shared.writer.clone();
+        writer.run(move |inst| {
+            Ok(inst.first_link(token_hash)?.map(|(doc, ends)| {
+                shared.replace_links(doc);
+                ends
+            }))
+        })
+    })
+    .await;
+    match made {
+        Ok(Ok(made)) => Ok(made.map(|ends| (token, ends))),
+        Ok(Err(e)) => Err(fail_stop(app, &e)),
+        Err(e) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().into())),
     }
 }
 
@@ -524,6 +555,7 @@ pub(crate) async fn join(
         Ok(Ok(Ok(Err(LinkRefusal::DeadLink)))) => dead_link(&app, addr),
         Ok(Ok(Ok(Err(r)))) => link_refusal(&r),
         Ok(Ok(Err(Error::Rejected(message)))) => bad_request(message),
+        Ok(Ok(Err(e @ Error::LookOnly))) => Failure::from(e).into_response(),
         Ok(Ok(Err(e))) => {
             // Said to whoever runs the server; the person joining has no session and is told
             // nothing about it.

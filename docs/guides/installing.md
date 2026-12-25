@@ -1,8 +1,8 @@
 ---
 title: Installing fotela
 status: current
-last_reviewed: 2026-12-19
-applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml, scripts/build-mac-app.sh]
+last_reviewed: 2026-12-24
+applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml, docker/compose.worker.yaml, docker/compose.households.yaml, scripts/build-mac-app.sh]
 ---
 
 # Installing fotela
@@ -21,7 +21,8 @@ included, took photos, was installed again over itself, and was removed with the
 image was pulled from `ghcr.io` without a login and used on both platforms.
 
 **Not verified yet:** `--origin` and its account prompt on Linux, an x86_64 computer that is not
-emulated, a Linux host folder mounted as `/data`, and on macOS whether the launchd agent may read a
+emulated, a Linux host folder mounted as `/data`, a photo worker used from another computer (it was
+reached from the same one only), the search model downloaded by the Compose example, and on macOS whether the launchd agent may read a
 watched folder under `~/Documents` or a backup folder on an external drive, which macOS privacy
 settings can deny to a program running in the background. Taking over an install from before
 fotela kept where it listens in the data directory (2026-12-04) was run on macOS 27 (arm64) only,
@@ -148,16 +149,176 @@ An administrator who forgot their password stops the container and sets a new on
   computer is too small for the model ([search](../architecture/search.md)); the service is in
   `docker/compose.yaml`, commented out. Its key, certificate, token and models are in the volume
   `/models`; it prints its pairing code when it starts (`docker compose logs fotela-search`, or
-  `fotela-search pair --models /models`). An administrator gives fotela the helper's address
+  `fotela-search pair --models /models`). Keep a copy of `key.der` and `certificate.der` from
+  `/models/remote`: without them the helper does not start. An administrator gives fotela the helper's address
   (`host:8471`) and the code, with their password again (`POST /api/admin/search/helper`), then
   downloads the model there from Settings → Search. Without a connection, install it from its
   files in a mounted folder, naming each file of the pack:
   `docker compose run --rm -v "$PWD/pack:/pack" fotela-search install --models /models /pack/<file>...`. Only a fotela with that code is answered;
   publish the port only where fotela can reach it.
+- **One search helper for several households.** Where one server runs a fotela for each of several
+  households, one helper can answer the searches of all, with the model in memory once. Install the
+  model as above, then start the service with `--shared` after its `command`. For each household
+  run `docker compose exec fotela-search fotela-search household add <label> --models /models`; it
+  prints `fs1.<token>.<fingerprint>` once. Put the token alone in a file that household's container
+  can read, and in its `config.toml` the `[search_helper]` table
+  ([search](../architecture/search.md)), then start it again. `household remove <label>` ends its
+  access at once. A search is then at most 100 characters, and the shared helper takes no photos:
+  new ones are found by search once a [photo worker](#photo-workers) has given them their vectors.
+  [Several households on one server](#several-households-on-one-server) sets up both.
 
 A tag `v<version>` pushes `:<version>`, and `:latest` unless the version is a prerelease. This
 happens when the tag is pushed, before a person publishes the draft release. The package is public
 since 2026-12-19.
+
+## Photo workers
+
+Making thumbnails, finding faces and reading photos for search is most of fotela's work. A photo
+worker does it on another computer, for one fotela or several; the server keeps the photos, writes
+everything and answers searches ([photo workers](../architecture/workers.md)). Nobody needs one: without
+it fotela does the work itself.
+
+**Whoever runs the worker's computer can see the photos** while they are worked on. Run it on a computer
+of your own, or of somebody you would show them to. It keeps none
+([what it protects against, and what not](../../crates/fotela-worker/README.md#who-can-see-the-photos)).
+
+`fotela-worker` is in the Linux archives and the Docker image. `docker/compose.worker.yaml` runs it as it
+is meant to be run: one photo of one household at a time, nothing writable but its own volume, photos in
+memory only, and no answer from outside to anything it sends by itself. On the worker's computer:
+
+```sh
+docker compose -f compose.worker.yaml run --rm models    # the search model, 1.8 GB; leave it out for no search
+docker compose -f compose.worker.yaml up -d
+docker compose -f compose.worker.yaml exec worker fotela-worker household add home --data /worker
+```
+
+The last prints a pairing code once: `fw1.<token>.<fingerprint>`. On the server, put the token alone in a
+file outside the data directory that only fotela's user can read, add this to `config.toml` in the data
+directory, and start fotela again:
+
+```toml
+[[workers]]
+address = "worker.example:8472"
+fingerprint = "<the last part of the code>"
+token_file = "/run/secrets/fotela-worker"
+```
+
+fotela's log then says what the worker takes, and Settings → Search and each library's faces say so when
+photos wait for it.
+
+- **Memory.** 2 GB at least with the search model, 3 GB recommended: under a limit of 2 GB, JPEGs of 48
+  megapixels got their thumbnails, vectors and faces; under 1.5 GB the search helper was ended at its start
+  and the worker went on without search (2026-12-24, ARM, SFace, one photo at a time). An original of up to 1 GB is
+  held in memory too while it is worked on.
+- **More photos at once.** Run more containers, each with its volume, port and `[[workers]]` entry.
+  `--places` above 1 lets the photos of two households be decoded side by side in one container, and
+  `connections` above 1 is of use only with it.
+- **Where the port is open.** Publish it only where fotela reaches it. A connection without a household's
+  token is told nothing, and what is sent is encrypted.
+- **Connections out.** The worker makes none. The Compose file leaves out address translation, so that
+  nothing outside can answer the container; to stop it from sending anything at all, drop new
+  connections from its network in the computer's firewall.
+- **The key.** Keep a copy of `key.der` and `certificate.der` from the volume `worker-data`. With another
+  certificate every household has to pair again.
+- **Upgrading.** Upgrade the workers first, then the server. A new worker still reads photos for the search
+  model of the version before; an old one may not know a new server's model, and photos then wait. When a
+  release has another version of the face model, faces are looked for again once every worker has it.
+- **Taking one away.** Remove its entry from `config.toml` and start fotela again. While an entry is
+  there, fotela waits for that worker with what only it might do.
+- **`household remove home`** ends a household's access at once.
+
+## Several households on one server
+
+`docker/compose.households.yaml` runs two fotelas on one server with one shared search helper and one
+photo worker. Each household has its own data volume, its own tokens and its own network, and the
+households cannot reach each other. It needs Docker 26 or later (a volume's subfolder is mounted).
+
+```sh
+f() { docker compose -f compose.households.yaml "$@"; }
+mkdir -m 700 secrets && touch secrets/one-search secrets/one-worker secrets/two-search secrets/two-worker
+f run --rm models                                   # the search model, once
+for h in one two; do
+  f run --rm fotela-$h init /data
+  f run --rm fotela-$h library create photos
+  f run --rm -it fotela-$h account create admin --admin
+done
+f up -d search worker
+for h in one two; do
+  f exec search fotela-search household add $h --models /models     # prints fs1.<token>.<fingerprint>
+  f exec worker fotela-worker household add $h --data /worker       # prints fw1.<token>.<fingerprint>
+done
+```
+
+Put each token into its file in `secrets/` (`one-search`, `one-worker`, …), readable by uid 1000, and the
+fingerprints into each household's `config.toml`:
+
+```sh
+f run --rm -T --entrypoint sh fotela-one -c 'cat >> /data/config.toml' <<'EOF'
+[search_helper]
+address = "search:8471"
+fingerprint = "<the last part of the fs1 code>"
+token_file = "/run/secrets/one-search"
+
+[[workers]]
+address = "worker:8472"
+fingerprint = "<the last part of the fw1 code>"
+token_file = "/run/secrets/one-worker"
+EOF
+f up -d
+```
+
+Tried on 2026-12-24 with these files and an image built here (Docker 29, ARM): both households got
+thumbnails, vectors and faces from the one worker, each found only its own photos, neither reached the
+other, and the worker and the search helper could connect to nothing outside.
+
+A third household is the same again: a service, a volume, two secrets, two networks, and the search helper
+and the worker joined to its inner network. The worker gives each household about a minute when several
+have photos waiting.
+
+### When somebody else is the administrator
+
+Each household's administrator can by default change how their fotela is set up: where it listens,
+where it backs up to, which folders of the server it reads. To keep that to yourself, add this to
+`config.toml` in the household's data directory and start their fotela again:
+
+```toml
+[fixed]
+settings = ["all"]
+```
+
+They still invite people, share, empty the trash and start backups. The page shows what you set as set by
+whoever runs the server, and shows how much their fotela keeps on disk instead of the computer's memory
+and disk. `serve` prints what is fixed when it starts. Name single settings instead of `all` to leave the
+others open ([the names](../architecture/fixed-settings.md)). Make their first library yourself, as above:
+with `libraries` fixed the page cannot.
+
+To see from outside whether a household's fotela is well and when its last good backup was made, name a
+socket in the same file, in a folder that is there and is not in the data directory:
+
+```toml
+[operator]
+socket = "/run/fotela/operator.sock"
+```
+
+In a container, give the service that folder with `tmpfs: ["/run/fotela:uid=1000,mode=0700"]`. Then
+`fotela operator state` answers while their fotela runs, for example with
+`f exec fotela-one fotela operator state --json`. It names no photo, person or library
+([what it answers](../architecture/operator-channel.md)).
+
+The same table can stop every change while the photos can still be looked at and downloaded, for example
+before you move a household to another server. Add `look_only = true` to it and run
+`f exec fotela-one fotela operator reload`; `look_only = false` and another `reload` end it.
+
+With the socket there you need not choose their administrator's password either. Make the account with
+`--no-password`, start their fotela, and send them the link this prints, with the server's address before
+it and the login name of the account:
+
+```sh
+f run --rm fotela-one account create anna --admin --no-password     # instead of account create above
+f exec fotela-one fotela operator first-link                        # once it runs
+```
+
+The link works once and for 24 hours. Make another if it ran out; the one before stops working.
 
 ## The Mac app
 

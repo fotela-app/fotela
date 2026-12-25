@@ -29,6 +29,7 @@ mod devices;
 mod external;
 mod faces;
 mod family;
+mod fixed;
 mod fixture;
 mod folder_dialog;
 mod folders;
@@ -42,12 +43,19 @@ mod listen_setting;
 mod live;
 mod locking;
 mod login;
+#[cfg(unix)]
+mod look_only;
 mod maintenance;
 mod merge;
+mod migrate;
+mod moving_routes;
 mod nfs;
+#[cfg(unix)]
+mod operator;
 mod originals;
 mod originals_bounds;
 mod originals_role;
+mod outside;
 mod pair;
 mod proxy;
 mod reextract;
@@ -70,5 +78,7 @@ mod watch_bulk;
 mod watch_cli;
 mod watch_serve;
 mod windows;
+#[cfg(unix)]
+mod workers;
 mod write;
 mod zone;

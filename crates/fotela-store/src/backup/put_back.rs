@@ -62,7 +62,7 @@ pub struct PutBackSource {
 
 impl Stores {
     pub fn put_back_source(&self) -> Result<PutBackSource> {
-        let plain = self.plain();
+        let plain = self.plain()?;
         let (durability, fence) = plain.writing();
         Ok(PutBackSource {
             stores: Stores::open_fenced(plain.root(), plain.root(), durability, fence)?,
@@ -72,12 +72,12 @@ impl Stores {
 
 impl PutBackSource {
     pub fn original(&self, lib: &LibraryId, locator: &Locator) -> Result<Candidate> {
-        let plain = self.stores.plain();
+        let plain = self.stores.plain()?;
         relative(plain.root(), &plain.blob_path(lib, locator)?).map(Candidate)
     }
 
     pub fn sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<Candidate> {
-        let plain = self.stores.plain();
+        let plain = self.stores.plain()?;
         relative(plain.root(), &plain.sidecar_path(lib, key)?).map(Candidate)
     }
 
@@ -142,7 +142,7 @@ impl PutBackSource {
 
     /// The hash of an original as it is now; `None` when stopped.
     pub fn hash(&self, lib: &LibraryId, locator: &Locator, stop: &AtomicBool) -> Result<Option<ContentHash>> {
-        let path = self.stores.plain().blob_path(lib, locator)?;
+        let path = self.stores.plain()?.blob_path(lib, locator)?;
         hash_file(&path, stop).map_err(io_err(&path))
     }
 

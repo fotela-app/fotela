@@ -155,7 +155,7 @@ describe("who is asked for what", () => {
   });
 
   it("offers the console's sections to an administrator, under This server, and none to a member", async () => {
-    const names = ["Server", "Libraries", "Watched folders", "Backup", "Maintenance"];
+    const names = ["Server", "Libraries", "Watched folders", "From another service", "Backup", "Maintenance"];
     open("/more", world());
     await screen.findByRole("link", { name: "Your account" });
     for (const name of names) expect(screen.queryByRole("link", { name })).toBeNull();
@@ -301,6 +301,18 @@ describe("the states", () => {
     await screen.findByText("This page could not be shown.");
     expect(screen.getByText("Something went wrong on this page.")).toBeTruthy();
     expect(screen.queryByText(/Something went wrong!/)).toBeNull();
+  });
+
+  it("says that nothing can be changed for now while the server is look only, and not otherwise", async () => {
+    const line = "This library can be looked at and downloaded. Nothing can be changed for now.";
+    const now = world();
+    const { client } = open("/photos/family", now);
+    await screen.findByText(/timeline family/);
+    expect(screen.queryByText(line)).toBeNull();
+    now.session = { setup: false, no_login: false, look_only: true, account: member };
+    await act(async () => client.refetchQueries({ queryKey: ["session"] }));
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.getByText(/timeline family/)).toBeTruthy();
   });
 
   it("shows the unreachable bar when the server cannot be reached, and reads again from its button", async () => {

@@ -1,8 +1,8 @@
 ---
 title: The index (SQLite)
 status: current
-last_reviewed: 2026-12-17
-applies_to: [crates/fotela-index/src/, crates/fotela-core/tests/equivalence.rs]
+last_reviewed: 2026-12-24
+applies_to: [crates/fotela-index/src/, crates/fotela-core/tests/equivalence.rs, third_party/libsqlite3-sys/]
 ---
 
 # The index (SQLite)
@@ -18,9 +18,14 @@ Plan v1.2 put each library's database in a file of its own, because of "locked l
 
 So it is a single `db/index.db` (under the cache folder when `FOTELA_CACHE` is set, §29.3), and the tables that belong to a library have a `library_id`. Deleting a library would delete rows (there is no command that deletes a library yet). The database is only a cache, so it does not need the property "deleting the file deletes the library". The encrypted mode is not built (this build refuses an encrypted data directory); in it, the whole database is to be encrypted with a key derived from the system key [A4].
 
+**The SQLite in fotela is SQLite3 Multiple Ciphers** (since 2026-12-24): the same SQLite 3.54.1, with a layer that can encrypt the file with ChaCha20-Poly1305. Nothing gives it a key yet, so `index.db` is an ordinary SQLite file that any SQLite opens. `third_party/libsqlite3-sys/` compiles it in place of the `libsqlite3-sys` crate, through `[patch.crates-io]`; its README says what moves together when `rusqlite` is updated. Two things to know:
+
+- **Plain SQLite accepts a key without an error and writes in the clear.** So `cipher_tests.rs` fails when a build has plain SQLite in it, as it would after an update of `rusqlite` that leaves the patch behind.
+- **Temporary files are never written** (`SQLITE_TEMP_STORE=3`), since they would not be encrypted: temporary tables and large sorts stay in memory, in every library.
+
 ### 7.2 Schema
 
-Below is the text of `crates/fotela-index/src/schema.sql` as it was at version 15 (what version 16 added for the family is described under "People linked to family members" below, and is not in the copy; what version 17 added for collect links is described under "Collect links and waiting files" below, and is not in the copy either); `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 17, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
+Below is the text of `crates/fotela-index/src/schema.sql` as it was at version 15 (what version 16 added for the family is described under "People linked to family members" below, and is not in the copy; what version 17 added for collect links is described under "Collect links and waiting files" below, and is not in the copy either; nor is what version 18 added, described under "What importers from other services recorded" below); `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 19, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
 
 ```sql
 CREATE TABLE library (
@@ -186,6 +191,7 @@ CREATE TABLE face_skipped (
 
 CREATE TABLE purged (                          -- content hashes purged for good
   library_id TEXT NOT NULL, content_hash TEXT NOT NULL,
+  times INTEGER NOT NULL,                      -- version 19
   PRIMARY KEY (library_id, content_hash)
 ) STRICT;
 
@@ -274,6 +280,8 @@ For the fields a user can override (`title`, `description`, `captured`, `gps`, `
 
 Every read of assets adds `waiting = 0`: the timeline and its counts, the months, collections (and the albums' counts), tags, the counts of people, the albums shown to accounts, and the face candidates; `trash` and `trash_count` take `with_waiting` and list waiting files only for a writer. The new queries are `collect_link` (a link by id, removed or not), `album_collect_link` (the album's link that is not removed), `waiting_in_album` (the album's links' files that wait and are not in the trash, oldest first), `guest_assets` (what one guest added through one link, not in the trash, with the mime, content hash and orientation that give the thumbnail's version), `collect_usage` (how many files came through a link, and their bytes, the trash included) and `asset_waiting`. `asset_detail` has `waiting` and `guest_name`. The canonical dump has the four columns and `album_collect`, so `equivalence`, which generates the four operations, holds live equal to rebuilt. The bump from 16 to 17 rebuilds an existing index the first time it is opened.
 
+**What importers from other services recorded** (`brought.rs`, `query.rs`, version 18; [import-sources](import-sources.md)). Two new tables. `brought_asset` (`asset_id`, `actor`, `what`, `detail`; the four are the primary key) holds that an importer, an actor `takeout` or `migrate:<source>`, recorded a tag (`detail` is the folded tag), a field (its name), a favourite or an album (its id) on an asset; its rows go with the asset. `brought_album` (`library_id`, `actor`, `album_id`) holds that an importer made an album, and keeps the row when the album is deleted. `apply_record` fills both for a valid record of an importer. A later removal by anyone leaves them, so that an importer that runs again does not record the same thing a second time. A new index `blob_named` on `blob (library_id, original_name, size)` serves `blobs_named`, which finds a file the library has by name and size, in the trash too. `brought_on` and `brought_album` read the tables. Both are in the canonical dump. Going from 17 to 18 rebuilds an existing index the first time it is opened.
+
 **People and faces** (`apply.rs`, `query.rs`, versions 10 to 12, OpenSpec `face-clustering`; the operations in [the on-disk format](../reference/on-disk-format.md) §5.4). These tables hold only what a person decided, never what a model computed about a face. A face is its asset and its box (`x`, `y`, `w`, `h`, in 1/10000 of the displayed picture), never a model's identifier, so that a decision can outlive the model that found the face.
 
 - `person` holds a library's people. `name` is the record's name trimmed (the record keeps it as written). `changed_at` and `changed_by` are the `ts` and `actor` of the last record that created, renamed, merged into, assigned to, rejected for or cleared for the person, including one whose faces were all gone. `person_id` is the primary key across libraries, as `album_id` is: the first `person.create` of an id wins, and a live `person.create` is refused when the id is taken in any library.
@@ -288,11 +296,15 @@ Every read of assets adds `waiting = 0`: the timeline and its counts, the months
 
 The queries are `persons` (by name case-folded, with the number of faces assigned on assets not in the trash), `face_decisions` (every decision, ignored face and skipped face of a library, assets in the trash included: what clustering must keep to), `face_decisions_on` (the same for some assets; a merged asset's old id answers for the asset it was merged into) and `face_settings` (the face switch and the face model, the defaults for a library that does not exist). Since the face routes (no schema change): `face_candidates` (the photos faces are looked for on: a library's assets not in the trash whose primary file is an image, newest first, with the primary file's content hash, orientation, stored width and height, and when it was taken), `person_covers` (each person's largest assigned face on an asset not in the trash), `has_person` and the collection `Person` (the assets with a face assigned to a person, a merged id standing for the survivor, in collection order and not in the trash). Going from 9 to 10, from 10 to 11 and from 11 to 12, rebuilds an existing index the first time it is opened.
 
+For [photo workers](workers.md) (no schema change): `photos_by_arrival(conn, lib)` gives the photos by `imported_at`, newest first, those of one second by asset id.
+
 For search (the semantic-search change, no schema change): `search_candidates(conn, lib, &Filters)` gives the photos a search may answer with, newest first, each with its primary file's content hash and orientation: the same photos as `face_candidates` (the `photos!` predicate the two share: not in the trash, not waiting, the primary file an image), narrowed by every filter that is set, all of which must hold: `from` and `to` (whole days of `captured_local`, which leaves out a photo with no date), `person` (a face assigned, a merged id standing for the survivor), `album`, `tag` (case-folded) and `favorite`. Every value is bound, never written into the statement. Search vectors are not in the index: they are a cache under `derived/` (storage.md, `VectorStore`).
 
 **Ratings** (`apply.rs`, version 13, OpenSpec `web-icloud-look`): `asset.rating` is the effective `rating` field, set by `field.set` and emptied by `field.clear` through `resolve_asset`, as for a title. A value other than an integer from 1 to 5 is refused live and `invalid` on replay. `asset_detail` reads it, and the canonical dump compares it. The bump from 12 to 13 is also what keeps a build that does not know `rating` from sharing an index with one that does: each rebuilds an index the other made (see [the on-disk format](../reference/on-disk-format.md) §5.4). Going from 12 to 13 rebuilds an existing index the first time it is opened.
 
 **Lens and exposure** (version 14, 2026-12-10): the asset's `lens_model`, `focal_length_mm`, `focal_length_35mm`, `f_number`, `exposure_time`, `iso` and `exposure_bias_ev` are the sidecar's `exif` keys of the same names (extractor 5), written by `put_sidecar` alone; no journal operation changes them. They are in the canonical dump and answered in an asset's detail (`detail.rs`). Going from 13 to 14 rebuilds an existing index the first time it is opened.
+
+**How often a content was purged** (version 19, 2026-12-25): `purged.times` counts the `asset.purge` records that name the content, since it may be imported again after a purge. `times_purged` gives it to the store with every new original (`NameHint::purged`) and to `Stores::find_original`; the plaintext store does not use it. A store that names an original by its content needs it, so that a name is not used again after a purge.
 
 There is no full-text search table yet. The plan is an FTS5 table filled from the tables above; it would not be a new truth.
 

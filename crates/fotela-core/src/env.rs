@@ -46,6 +46,9 @@ pub struct Tuning {
     pub batch_files: usize,
     /// ... or this many bytes, whichever comes first.
     pub batch_bytes: u64,
+    /// An import from another service keeps this many bytes of the library's
+    /// disk free, for the journal, the index and everybody else.
+    pub bring_room: u64,
     /// Threads that hash and extract metadata.
     pub workers: usize,
     /// A journal segment is sealed after this many records ...
@@ -91,6 +94,10 @@ pub struct Tuning {
     pub sign_in_life_ms: u64,
     /// One long poll of such a browser is held open this long, then answers "still waiting".
     pub sign_in_wait_ms: u64,
+    /// A browser sent to the sign-in service has this long to come back with its answer.
+    pub outside_life_ms: u64,
+    /// Signing in there again stands in for the password this long, for a person who has none here.
+    pub outside_confirm_ms: u64,
     /// At most this many logins wait for a hashing permit; one more is refused.
     pub login_queue: usize,
     /// A complete upload whose Live Photo partner has not come waits this long, then is imported alone.
@@ -128,6 +135,11 @@ pub struct Tuning {
     /// sixth) and the watchdog's limit (a half) follow from it. A constant
     /// for users; tests shorten it.
     pub lease_ttl_ms: u64,
+    /// `serve` leaves a photo worker that cannot be used alone this long, six times as long the
+    /// second time in a row, and sixty times from then on.
+    pub worker_again_ms: u64,
+    /// A connection to a photo worker with nothing to do is closed after this long.
+    pub worker_idle_ms: u64,
 }
 
 impl Default for Tuning {
@@ -135,6 +147,7 @@ impl Default for Tuning {
         Self {
             batch_files: 64,
             batch_bytes: 256 << 20,
+            bring_room: 256 << 20,
             workers: std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(2),
             segment_max_records: 4096,
             segment_max_bytes: 8 << 20,
@@ -153,6 +166,8 @@ impl Default for Tuning {
             listen_keep_ms: 120_000,
             sign_in_life_ms: 300_000,
             sign_in_wait_ms: 25_000,
+            outside_life_ms: 600_000,
+            outside_confirm_ms: 300_000,
             login_queue: 32,
             upload_pair_wait_ms: 24 * 3600 * 1000,
             upload_abandon_ms: 7 * 24 * 3600 * 1000,
@@ -169,6 +184,8 @@ impl Default for Tuning {
             trash_empty_every_ms: 24 * 3600 * 1000,
             trash_retention_s: 30 * 24 * 3600,
             lease_ttl_ms: 60_000,
+            worker_again_ms: 10_000,
+            worker_idle_ms: 10_000,
         }
     }
 }

@@ -26,7 +26,8 @@ impl Instance {
     /// `now_ms` is Unix milliseconds, from the caller. `at_start`: the server
     /// has just opened, so unfinished bytes are first cut back to their
     /// recorded offsets. A per-upload problem is a line in `problems`; only a
-    /// failure to write the truth is an `Err`.
+    /// failure to write the truth is an `Err`. While look only, complete uploads are left as they
+    /// are, however long that lasts, and only abandoned ones go.
     pub fn sweep_uploads(&self, now_ms: i64, at_start: bool) -> Result<SweepReport> {
         self.writable()?;
         let mut report = SweepReport::default();
@@ -106,6 +107,9 @@ impl Instance {
                             Err(e) => report.problems.push(format!("upload {id}: cannot be removed: {e}")),
                         }
                     }
+                    continue;
+                }
+                if self.look_only().is_on() {
                     continue;
                 }
                 if !*has_bytes {

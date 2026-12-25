@@ -197,7 +197,7 @@ pub(crate) async fn trash_plan(State(app): State<Arc<App>>) -> Response {
         })
         .collect();
     let mut body = serde_json::json!({ "older_than_s": retention_s, "libraries": libraries });
-    if let Some(why) = app.backup.purge_refusal() {
+    if let Some(why) = kept_from_emptying(&app) {
         body["refused"] = why.into();
     }
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
@@ -210,7 +210,7 @@ pub(crate) async fn trash_plan(State(app): State<Arc<App>>) -> Response {
 pub(crate) async fn trash_empty(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -220,7 +220,7 @@ pub(crate) async fn trash_empty(
     };
     let refused =
         "log in to empty the trash; without a login, stop the server and run `fotela trash empty --library <slug> --apply`";
-    if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
+    if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
         return refusal;
     }
     if app.writer.stopped() {
@@ -239,6 +239,12 @@ pub(crate) async fn trash_empty(
         round.end(ticket);
     });
     accepted()
+}
+
+/// Why nothing in the trash is removed now, if it is not: the server is look only, or a backup keeps it.
+fn kept_from_emptying(app: &App) -> Option<String> {
+    let look_only = app.look_only.is_on().then(|| Error::LookOnly.to_string());
+    look_only.or_else(|| app.backup.purge_refusal())
 }
 
 fn parse_password(body: &[u8]) -> Result<String, String> {
@@ -260,7 +266,7 @@ struct Round {
     bytes: u64,
     /// Files that could not be removed, by library.
     leftovers: Vec<(String, Leftover)>,
-    /// Why the libraries from one on were not emptied: a backup keeps them from it.
+    /// Why the libraries from one on were not emptied: a backup keeps them from it, or the server is look only.
     refused: Option<String>,
     /// What went wrong, by library.
     failed: Vec<String>,
@@ -309,7 +315,7 @@ impl Round {
 /// Empty the trash of every library of the list as it is now, holding the
 /// desk with `ticket`: what has been in it [`App::trash_retention_s`] or
 /// longer. Each library waits for a backup that runs (`purging`), and is not
-/// emptied while a backup keeps it from it (U6).
+/// emptied while a backup keeps it from it (U6), or once the server is look only.
 async fn empty_all(app: &App, ticket: &Ticket) -> Round {
     let libraries = app.libraries.now();
     let total = libraries.len() as u64;
@@ -318,7 +324,7 @@ async fn empty_all(app: &App, ticket: &Ticket) -> Round {
         ticket.progress(n as u64, total);
         let slug = lib.slug.as_str();
         let _purging = app.backup.purging.lock().await;
-        if let Some(why) = app.backup.purge_refusal() {
+        if let Some(why) = kept_from_emptying(app) {
             eprintln!("trash: nothing more was emptied: {why}");
             round.refused = Some(why);
             break;
@@ -382,6 +388,10 @@ pub(crate) fn empty_trash_every(app: Arc<App>, first_ms: u64, every_ms: u64) {
                     waiting = true;
                     again_ms
                 }
+                Daily::LookOnly => {
+                    refused = None;
+                    refused_again_ms
+                }
                 Daily::Stopped => return,
             };
             tokio::time::sleep(Duration::from_millis(wait.max(1))).await;
@@ -395,12 +405,17 @@ enum Daily {
     Refused(String),
     /// The desk is taken: what holds it, in words.
     Busy(String),
+    /// Nothing is emptied for now, and nothing is said of it.
+    LookOnly,
     Stopped,
 }
 
 /// One daily round; `refused`, why the last one emptied nothing more. While
 /// that reason holds the round is not run again, so not recorded again.
 async fn daily(app: &Arc<App>, refused: Option<&str>) -> Daily {
+    if app.look_only.is_on() {
+        return Daily::LookOnly;
+    }
     match due(app).await {
         Ok(false) => return Daily::Done,
         Ok(true) => {}

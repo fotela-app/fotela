@@ -7,7 +7,9 @@
 //! * UTF-8, two-space pretty printing, one trailing newline.
 //! * Keys in the order of the struct fields below; keys this build does not
 //!   know are kept and written after the known ones, sorted.
-//! * A password is stored only as a PHC string of its Argon2id hash.
+//! * A password is stored only as a PHC string of its Argon2id hash. In its
+//!   place an account that never had one has the word `unset`, and a removed
+//!   one `removed`: neither is a hash, so no build lets anybody in with it.
 //! * A device token is stored only as its BLAKE3 hash. `devices` is not
 //!   written while there is none, so a document without devices is byte for
 //!   byte what it was before devices existed.
@@ -30,6 +32,29 @@ pub const ACCOUNTS_VERSION: u32 = 1;
 
 /// [`Device::by`] of a device that logged in with a one-time code.
 pub const DEVICE_BY_CODE: &str = "code";
+
+/// What stands in `password` until the account's first password is set. Setting one replaces it for
+/// good, whatever build does it, so it says that the account never had a password.
+pub const PASSWORD_UNSET: &str = "unset";
+
+/// What stands in `password` while the account is tied to an id at a sign-in service (`outside_id`):
+/// no hash, so nobody logs in with a password, and not [`PASSWORD_UNSET`], so that a build that does
+/// not know the key takes it for an account that has or had a password, and makes no first link.
+pub const PASSWORD_OUTSIDE: &str = "outside";
+
+/// How the person behind an account proves who they are: `password` and `outside_id` read together,
+/// here and nowhere else.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Proof<'a> {
+    /// With a password; the PHC string of its hash.
+    Password(&'a str),
+    /// Not yet: the account never had a password.
+    Unset,
+    /// With the answer of the sign-in service about this id.
+    Outside(&'a str),
+    /// Not at all: a removed account, or a word this build does not know.
+    Nothing,
+}
 
 /// What an account may do to the server as a whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +97,8 @@ pub struct Account {
     /// What is shown for the person.
     pub name: String,
     pub role: Role,
-    /// A PHC string (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`).
+    /// A PHC string (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`), or a word that is none:
+    /// [`PASSWORD_UNSET`], [`PASSWORD_OUTSIDE`], or `removed`. Read it through [`Account::proof`].
     pub password: String,
     /// A disabled account cannot log in. Accounts are never deleted: journal
     /// records name them. A removed one (`removed`) is disabled too.
@@ -90,6 +116,11 @@ pub struct Account {
     /// Libraries the account left while a group still grants them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<LibraryId>,
+    /// Who the person is at the sign-in service, as the service names them. It counts only beside
+    /// [`PASSWORD_OUTSIDE`]: a build that does not know the key keeps it when it sets a password, and
+    /// then the password is what holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_id: Option<String>,
     /// Removed: only `account_id`, `name` and `created` still mean anything.
     /// Always together with `disabled: true`, so that a build that does not
     /// know the key sees a disabled account.
@@ -102,7 +133,23 @@ pub struct Account {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-/// Never shows the hash: accounts end up in logs and panic messages.
+impl Account {
+    pub fn proof(&self) -> Proof<'_> {
+        match (self.password.as_str(), &self.outside_id) {
+            (hash, _) if hash.starts_with('$') => Proof::Password(hash),
+            (PASSWORD_UNSET, _) => Proof::Unset,
+            (PASSWORD_OUTSIDE, Some(id)) if !self.removed => Proof::Outside(id),
+            _ => Proof::Nothing,
+        }
+    }
+
+    /// Whether the account is tied to an id at the sign-in service.
+    pub fn is_outside(&self) -> bool {
+        matches!(self.proof(), Proof::Outside(_))
+    }
+}
+
+/// Never shows the hash, nor the id at a sign-in service: accounts end up in logs and panic messages.
 impl fmt::Debug for Account {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Account")
@@ -117,6 +164,7 @@ impl fmt::Debug for Account {
             .field("ends", &self.ends)
             .field("invitation", &self.invitation)
             .field("left", &self.left)
+            .field("outside_id", &self.outside_id.as_ref().map(|_| "<hidden>"))
             .field("removed", &self.removed)
             .field("seen_shared", &self.seen_shared)
             .finish_non_exhaustive()
@@ -244,6 +292,7 @@ mod tests {
             ends: None,
             invitation: None,
             left: Vec::new(),
+            outside_id: None,
             removed: false,
             seen_shared: None,
             extra: BTreeMap::new(),
@@ -523,6 +572,107 @@ mod tests {
         let text = format!("{:?}", doc_with_devices());
         assert!(!text.contains("blake3") && !text.contains("af1349b9"), "{text}");
         assert!(text.contains("Anna's iPhone"), "{text}");
+    }
+
+    /// An account without a password yet, as `account create --no-password` writes it.
+    const GOLDEN_UNSET: &str = r#"{
+  "v": 1,
+  "accounts": [
+    {
+      "account_id": "00000000000000000000000001",
+      "login": "anna",
+      "name": "Anna",
+      "role": "administrator",
+      "password": "unset",
+      "disabled": false,
+      "created": "1970-01-01T00:00:00Z",
+      "grants": []
+    }
+  ]
+}
+"#;
+
+    #[test]
+    fn an_account_without_a_password_yet_is_written_byte_for_byte_as_pinned_and_reads_back() {
+        let mut doc = AccountsDoc::empty();
+        let mut anna = account(1, "anna", "Anna", Role::Administrator, vec![]);
+        anna.password = PASSWORD_UNSET.into();
+        doc.accounts.push(anna);
+        assert_eq!(String::from_utf8(doc.to_bytes()).unwrap(), GOLDEN_UNSET);
+        assert!(AccountsDoc::parse(GOLDEN_UNSET.as_bytes()).unwrap() == doc);
+    }
+
+    /// An account tied to an id at a sign-in service: the word, and the key between `left` and
+    /// `removed`. Changing a byte of this means existing data directories no longer read back the same.
+    const GOLDEN_OUTSIDE: &str = r#"{
+  "v": 1,
+  "accounts": [
+    {
+      "account_id": "00000000000000000000000001",
+      "login": "anna",
+      "name": "Anna",
+      "role": "administrator",
+      "password": "outside",
+      "disabled": false,
+      "created": "1970-01-01T00:00:00Z",
+      "grants": [],
+      "left": [
+        "00000000000000000000000009"
+      ],
+      "outside_id": "user-0001",
+      "seen_shared": "2026-09-21T14:13:20Z"
+    }
+  ]
+}
+"#;
+
+    fn tied() -> Account {
+        let mut anna = account(1, "anna", "Anna", Role::Administrator, vec![]);
+        anna.password = PASSWORD_OUTSIDE.into();
+        anna.outside_id = Some("user-0001".into());
+        anna
+    }
+
+    #[test]
+    fn an_account_tied_to_an_outside_id_is_written_byte_for_byte_as_pinned_and_reads_back() {
+        let mut doc = AccountsDoc::empty();
+        let mut anna = tied();
+        anna.left = vec![LibraryId::from_u128(9)];
+        anna.seen_shared = Some(Timestamp::from_unix_seconds(1_790_000_000));
+        doc.accounts.push(anna);
+        assert_eq!(String::from_utf8(doc.to_bytes()).unwrap(), GOLDEN_OUTSIDE);
+        assert!(AccountsDoc::parse(GOLDEN_OUTSIDE.as_bytes()).unwrap() == doc);
+    }
+
+    #[test]
+    fn an_outside_id_counts_only_beside_its_own_word() {
+        let mut anna = tied();
+        assert!(anna.proof() == Proof::Outside("user-0001"));
+        // What a build that does not know the key leaves behind once it has set a password.
+        anna.password = "$argon2id$v=19$m=64,t=1,p=1$b3RoZXI$b3RoZXJoYXNo".into();
+        assert!(anna.proof() == Proof::Password("$argon2id$v=19$m=64,t=1,p=1$b3RoZXI$b3RoZXJoYXNo"));
+        for (word, proof) in [
+            (PASSWORD_UNSET, Proof::Unset),
+            ("removed", Proof::Nothing),
+            ("a word of later", Proof::Nothing),
+            ("", Proof::Nothing),
+        ] {
+            anna.password = word.into();
+            assert!(anna.proof() == proof, "{word}");
+        }
+        let mut anna = tied();
+        anna.removed = true;
+        assert!(anna.proof() == Proof::Nothing);
+        let mut anna = tied();
+        anna.outside_id = None;
+        assert!(anna.proof() == Proof::Nothing);
+    }
+
+    #[test]
+    fn the_debug_text_of_an_account_has_no_outside_id() {
+        let shown = format!("{:?}", tied());
+        assert!(!shown.contains("user-0001"), "{shown}");
+        assert!(shown.contains("outside_id: Some(\"<hidden>\")"), "{shown}");
     }
 
     fn doc_with_family() -> AccountsDoc {

@@ -5,13 +5,18 @@
 //! defaults.
 
 use crate::Result;
-use crate::fsutil::{atomic_write_private, read_optional};
+use crate::sealed::{Keys, read_cache_doc, write_cache_doc};
+use fotela_seal::Scope;
 use std::path::{Path, PathBuf};
+
+/// The name the settings are sealed under: their place in the cache folder.
+const SETTINGS: &str = "db/models/settings.json";
 
 #[derive(Clone)]
 pub struct SearchFolder {
     dir: PathBuf,
     flush: bool,
+    seal: Option<Scope>,
 }
 
 impl SearchFolder {
@@ -20,7 +25,15 @@ impl SearchFolder {
         Self {
             dir: cache_dir.join("db").join("models"),
             flush,
+            seal: None,
         }
+    }
+
+    /// The settings sealed under the system key, in an encrypted data directory. The packs are the
+    /// same for everybody and stay as they are.
+    pub fn sealed(mut self, keys: &Keys) -> Self {
+        self.seal = Some(keys.system().clone());
+        self
     }
 
     /// The folder the search helper installs packs into and loads them from:
@@ -29,16 +42,17 @@ impl SearchFolder {
         &self.dir
     }
 
-    /// The bytes of `settings.json`; `None` when it does not exist.
+    /// The bytes of `settings.json`; `None` when it does not exist, or does not open.
     pub fn read_settings(&self) -> Result<Option<Vec<u8>>> {
-        read_optional(&self.dir.join("settings.json"))
+        read_cache_doc(&self.dir.join("settings.json"), self.seal.as_ref(), SETTINGS)
     }
 
     /// Replace `settings.json` whole with `bytes` (readable by its owner
     /// only: it may hold a remote helper's token), creating the folder if
     /// needed.
     pub fn replace_settings(&self, bytes: &[u8]) -> Result<()> {
-        atomic_write_private(&self.dir.join("settings.json"), bytes, self.flush)
+        let path = self.dir.join("settings.json");
+        write_cache_doc(&path, self.seal.as_ref(), SETTINGS, bytes, self.flush)
     }
 }
 

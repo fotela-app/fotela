@@ -1,24 +1,28 @@
 // The administrators' console, reached through the settings: a library created, a folder watched and no longer watched, a
 // verify followed until it ends, and the server moved to another port with the page following it there to keep it.
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import type { Jobs } from "../../src/api/shapes.ts";
+import { backup as backupWords } from "../../src/i18n/en/backup.ts";
 import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
 import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
 import { maintenance as maintenanceWords } from "../../src/i18n/en/maintenance.ts";
+import { moving as movingWords } from "../../src/i18n/en/moving.ts";
 import { server as serverWords } from "../../src/i18n/en/server.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
+import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
 import { watched as watchedWords } from "../../src/i18n/en/watched.ts";
 import type { RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
-import { freePort } from "../server.ts";
+import { freePort, madeUpTakeout } from "../server.ts";
 import {
   browse,
   byDesign,
   type Client,
   type Ctx,
+  fotela,
   freshData,
   logIn,
   pageOf,
@@ -38,12 +42,12 @@ import {
 const WHO = "Anna";
 
 /** From the front page, through the account's settings, to one of the administrators' sections. */
-async function reach(page: RecordingPage, origin: string, section: string): Promise<void> {
+async function reach(page: RecordingPage, origin: string, section: string, title = section): Promise<void> {
   await page.goto(`${origin}/`);
   await waitForAccount(page, WHO);
   await page.getByRole("link", { name: say(shellWords.accountOf, { name: WHO }) }).click();
   await page.getByRole("link", { name: section, exact: true }).click();
-  await page.getByRole("heading", { name: section, level: 1, exact: true }).waitFor();
+  await page.getByRole("heading", { name: title, level: 1, exact: true }).waitFor();
 }
 
 /** Counts the page's reads of one path of the server. */
@@ -146,6 +150,53 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
         },
       ],
       [
+        "An administrator looks through a Google Takeout, imports it and finds its album, in Settings → From another service",
+        async () => {
+          const server = await serve(ctx, freshData(ctx));
+          try {
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            const page = await pageOf(browser, server.url, "the administrator, moving in");
+            await withSessionOf(page, server.url, anna);
+            const reads = countReads(page, "/api/admin/migrate");
+            await reach(page, server.url, shellWords.fromService, movingWords.title);
+            const journal = async () => (succeeded(await anna.get("/api/admin/server"), "server") as { libraries: { slug: string; assets: number; journal_seq: number }[] }).libraries.find((one) => one.slug === "family");
+            const before = await journal();
+            const look = async (folder: string) => {
+              const dialog = page.getByRole("dialog", { name: say(movingWords.dialogTitle, { service: "Google Photos" }), exact: true });
+              await dialog.getByLabel(movingWords.folder, { exact: true }).fill(folder);
+              await dialog.getByLabel(movingWords.library, { exact: true }).selectOption("family");
+              await dialog.getByLabel(jobsWords.yourPassword, { exact: true }).fill(PASSWORD);
+              await dialog.getByRole("button", { name: movingWords.look, exact: true }).click();
+              await dialog.waitFor({ state: "detached" });
+            };
+            await page.getByRole("button", { name: movingWords.choose, exact: true }).click();
+            await look(realpathSync(mkdtempSync(join(ctx.dir, "plain-"))));
+            await page.getByRole("heading", { name: movingWords.refused, exact: true }).waitFor();
+            await page.getByRole("button", { name: movingWords.chooseAnother, exact: true }).click();
+            await look(madeUpTakeout(ctx.dir));
+            // A check counts a file it has not opened as new: the two photos and the one that is none.
+            await page.getByRole("heading", { name: say(movingWords.canComeIn, { count: 3 }), exact: true }).waitFor();
+            const looked = await journal();
+            if (looked?.assets !== before?.assets || looked?.journal_seq !== before?.journal_seq) throw new Error("the look through the export changed the library");
+            await page.getByRole("button", { name: movingWords.import, exact: true }).click();
+            await page.getByRole("heading", { name: say(movingWords.came, { count: 2 }), exact: true }).waitFor();
+            await page.getByText("clip.mts").waitFor();
+            const after = await journal();
+            if (after?.assets !== (before?.assets ?? 0) + 2) throw new Error(`the library has ${after?.assets} photos after ${before?.assets} and two that came in`);
+            const ended = reads();
+            await page.waitForTimeout(3000);
+            if (reads() !== ended) throw new Error("the page still reads the import after it ended");
+            await page.getByRole("link", { name: movingWords.show, exact: true }).click();
+            const albums = succeeded(await anna.get("/api/v1/libraries/family/albums"), "albums");
+            if (!JSON.stringify(albums).includes('"Moved"')) throw new Error("the album of the export is not in the library");
+            report.exercised("a folder that is no export was refused; a made-up Takeout was looked through with nothing written, then imported without the password again: two photos and their album");
+            page.expectClean(designed);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
         "An administrator verifies the libraries, and the page stops asking once the verify has ended",
         async () => {
           const server = await serve(ctx, freshData(ctx));
@@ -170,6 +221,85 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             if (reads() !== ended) throw new Error(`the page read the jobs ${reads() - ended} more time(s) after the verify had ended`);
             report.exercised(`a full verify was started on the page and shown as complete; the jobs were read ${ended - before} time(s) while it ran, none in the 5 s after`);
             page.expectClean(designed);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "Where whoever runs the server has fixed everything, an administrator sees each setting and is offered no change",
+        async () => {
+          const data = freshData(ctx);
+          writeFileSync(join(data, "config.toml"), '[fixed]\nsettings = ["all"]\n');
+          const server = await serve(ctx, data);
+          try {
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            const page = await pageOf(browser, server.url, "the administrator, everything fixed");
+            await withSessionOf(page, server.url, anna);
+            const main = page.getByRole("main");
+            // Without restic the backup's page says only that.
+            const { supported } = succeeded(await anna.get("/api/backup"), "backup") as { supported: boolean };
+            if (!supported) report.note("no restic: the backup's page was not walked with everything fixed");
+            const sections: [string, string, string[]][] = [
+              [shellWords.server, serverWords.title, [serverWords.change]],
+              [shellWords.watchedFolders, watchedWords.title, [watchedWords.add]],
+              [shellWords.libraries, librariesWords.title, [librariesWords.create]],
+              [shellWords.fromService, movingWords.title, [movingWords.choose]],
+              ...(supported ? ([[shellWords.backup, backupWords.title, [backupWords.setFolder]]] as [string, string, string[]][]) : []),
+            ];
+            for (const [section, title, buttons] of sections) {
+              await reach(page, server.url, section, title);
+              await main.getByText(jobsWords.fixed, { exact: true }).first().waitFor();
+              await quiet(page);
+              for (const name of buttons) if ((await main.getByRole("button", { name, exact: true }).count()) > 0) throw new Error(`${title} still offers "${name}"`);
+            }
+            await reach(page, server.url, shellWords.server, serverWords.title);
+            await main.getByText(serverWords.storage, { exact: true }).waitFor();
+            await main.getByText(serverWords.used, { exact: true }).waitFor({ timeout: 25000 });
+            const said = await main.innerText();
+            for (const hidden of [data, serverWords.resources, serverWords.memory, serverWords.dataDir]) if (said.includes(hidden)) throw new Error(`the page still says "${hidden}"`);
+            report.exercised(`with everything fixed, ${sections.length} sections said who set it and offered no change, and the server's page showed what fotela keeps and nothing of the computer`);
+            page.expectClean(designed);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "While whoever runs the server has it look only, a photo opens, a change says why not, and it goes on afterwards",
+        async () => {
+          if (process.platform === "win32") return report.note("NOT TESTED: the operator's socket is for Linux and macOS");
+          const data = freshData(ctx);
+          const configure = (lookOnly: boolean) =>
+            writeFileSync(join(data, "config.toml"), `[operator]\nsocket = ${JSON.stringify(join(ctx.dir, "look.sock"))}\nlook_only = ${lookOnly}\n`);
+          configure(true);
+          const server = await serve(ctx, data);
+          try {
+            // The account is made while changes are taken, and then nothing is.
+            configure(false);
+            fotela(ctx, data, ["operator", "reload"]);
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            configure(true);
+            fotela(ctx, data, ["operator", "reload"]);
+            const page = await pageOf(browser, server.url, "look only");
+            await withSessionOf(page, server.url, anna);
+            await page.goto(`${server.url}/`);
+            await page.getByText(shellWords.lookOnly, { exact: true }).waitFor();
+            // One click selects it.
+            await page.locator("[data-asset]").first().dblclick();
+            const favourite = page.getByRole("button", { name: viewerWords.favouriteOn, exact: true });
+            await favourite.click();
+            await page.getByText(/nothing can be changed for now/).waitFor();
+            configure(false);
+            fotela(ctx, data, ["operator", "reload"]);
+            await favourite.click();
+            await page.getByRole("button", { name: viewerWords.favouriteOff, exact: true }).waitFor();
+            await quiet(page);
+            await page.goto(`${server.url}/`);
+            await page.locator("[data-asset]").first().waitFor();
+            await quiet(page);
+            if ((await page.getByText(shellWords.lookOnly, { exact: true }).count()) > 0) throw new Error("the page still says that nothing can be changed");
+            page.expectClean([...designed, { path: /\/ops$/, status: 503 }]);
           } finally {
             await server.stop();
           }

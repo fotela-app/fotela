@@ -370,7 +370,7 @@ impl Instance {
 
     /// The member whose `account_id` is `account`, made with `name` when there is none yet.
     pub fn family_own_member(&self, account: &AccountId, name: &str) -> Result<(FamilyDoc, MemberId)> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.family()?;
         if let Some(found) = doc.member_of(account) {
             let id = found.member_id.clone();
@@ -390,7 +390,7 @@ impl Instance {
         name: String,
         gender: Option<String>,
     ) -> Result<std::result::Result<(FamilyDoc, MemberId), FamilyRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.family()?;
         if check_name(&name).is_err() {
             return Ok(Err(FamilyRefusal::BadName));
@@ -414,7 +414,7 @@ impl Instance {
         id: &MemberId,
         change: MemberChange,
     ) -> Result<std::result::Result<FamilyDoc, FamilyRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.family()?;
         let Some(member) = doc.members.iter_mut().find(|m| &m.member_id == id) else {
             return Ok(Err(FamilyRefusal::NoSuchMember));
@@ -454,7 +454,7 @@ impl Instance {
 
     /// Remove a member and the facts that name it. Refused: NoSuchMember, HasAccount.
     pub fn family_member_remove(&self, id: &MemberId) -> Result<std::result::Result<FamilyDoc, FamilyRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.family()?;
         let Some(member) = doc.member(id) else {
             return Ok(Err(FamilyRefusal::NoSuchMember));
@@ -476,7 +476,7 @@ impl Instance {
         a: &MemberId,
         b: &MemberId,
     ) -> Result<std::result::Result<FamilyDoc, FamilyRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.family()?;
         if let Err(refusal) = check_fact(&doc, kind, a, b) {
             return Ok(Err(refusal));
@@ -498,7 +498,7 @@ impl Instance {
         a: &MemberId,
         b: &MemberId,
     ) -> Result<std::result::Result<FamilyDoc, FamilyRefusal>> {
-        self.writable()?;
+        self.changeable()?;
         let mut doc = self.family()?;
         if !KINDS.contains(&kind) {
             return Ok(Err(FamilyRefusal::BadKind));

@@ -204,6 +204,15 @@ describe("the search box", () => {
     expect(await screen.findByText("1 photo")).toBeTruthy();
   });
 
+  it("takes as many characters as the server's helper does, and asks how many only once someone searches", async () => {
+    const { asked } = open((url) => (url.pathname.endsWith("/state") ? { body: { ...ready, max_characters: 100 } } : undefined));
+    const input = (await field()) as HTMLInputElement;
+    expect(input.maxLength).toBe(1000);
+    expect(asked.some((url) => url.pathname.endsWith("/search/state"))).toBe(false);
+    fireEvent.change(input, { target: { value: "a dog" } });
+    await waitFor(() => expect(((screen.getByRole("searchbox", { name: "Search photos in Family" })) as HTMLInputElement).maxLength).toBe(100));
+  });
+
   it("opens with / and closes with Escape", async () => {
     open(() => undefined);
     const input = await field();

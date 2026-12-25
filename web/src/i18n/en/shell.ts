@@ -9,9 +9,11 @@ export const shell = {
   settings: "Settings", yourAccount: "Your account", devices: "Devices", timeZones: "Time zones",
   familyAndFriends: "Family & friends", backup: "Backup", logOut: "Log out",
   you: "You", searchReady: "Search is ready", searchOff: "Search is not set up",
-  server: "Server", watchedFolders: "Watched folders", maintenance: "Maintenance", search: "Search",
+  server: "Server", watchedFolders: "Watched folders", fromService: "From another service", maintenance: "Maintenance", search: "Search",
   loggedInAs: "Logged in as {name}", accountOf: "Account: {name}", setUp: "Set up accounts", loginOff: "Login is off",
   unreachableMore: "You can look at photos that are already loaded.",
+  // While whoever runs the server lets nothing be changed; downloads and backups go on.
+  lookOnly: "This library can be looked at and downloaded. Nothing can be changed for now.",
   skip: "Skip to the content", views: "Views", notices: "Licences of the software in this page",
   noLibrary: "There is no library yet.", setUpLibrary: "Set up a library", noLibraryAsk: "An administrator can give you one.",
   errorTitle: "This page could not be shown.",

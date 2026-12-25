@@ -1,7 +1,7 @@
 ---
 title: The storage layer
 status: current
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-24
 applies_to: [crates/fotela-store/src/]
 ---
 
@@ -9,11 +9,11 @@ applies_to: [crates/fotela-store/src/]
 
 ## 4. Storage layer interface
 
-Everything above `fotela-store` sees blobs and metadata mainly through the traits below (`crates/fotela-store/src/lib.rs`); the other ways in are the upload area (`UploadArea`), `Stores::find_original`, the backup's cut (`Stores::take_cut`) and `Stores::external` (for `scan` and `verify`). Two implementations exist: `PlainStore` (`plain.rs`) and `ExternalStore` (`external.rs`, reads only). `fotela_store::Stores` (`stores.rs`) is what `Instance` and `Viewer` hold: it sends the blobs of an external library to its `ExternalStore` and everything else to the `PlainStore`. Each knows the libraries that were on disk when it was opened and those it created; a library created through another `Stores` on the same directory (the writer's, seen from `serve`'s reading side) is made known with `Stores::open_library`, which reads and writes nothing. The encrypted store is planned (P5) and not built; this build refuses an encrypted data directory. In lease mode every `PlainStore` method that writes the truth checks the fence first and refuses with `StoreError::Fenced` once the lease is lost (§29.9).
+Everything above `fotela-store` sees blobs and metadata mainly through the traits below (`crates/fotela-store/src/lib.rs`); the other ways in are the upload area (`UploadArea`), `Stores::find_original`, the backup's cut (`Stores::take_cut`) and `Stores::external` (for `scan` and `verify`). Three implementations exist: `PlainStore` (`plain.rs`), `SealedStore` (`sealed/`, [the encrypted mode](encrypted-mode.md)) and `ExternalStore` (`external.rs`, reads only). `fotela_store::Stores` (`stores.rs`) is what `Instance` and `Viewer` hold. A data directory is plaintext or encrypted as a whole, so a `Stores` has one `PlainStore` or one `SealedStore`, both behind the crate's own trait `Own`; with the first it sends the blobs of an external library to its `ExternalStore`, and with the second there are none. Each knows the libraries that were on disk when it was opened and those it created; a library created through another `Stores` on the same directory (the writer's, seen from `serve`'s reading side) is made known with `Stores::open_library`, which reads and writes nothing. No command makes or opens an encrypted data directory yet: `fotela-core` refuses one. In lease mode every method of either store that writes the truth checks the fence first and refuses with `StoreError::Fenced` once the lease is lost (§29.9).
 
 ### 4.1 Constraints all three implementations must meet
 
-| | Plaintext (`PlainStore`) | Encrypted (planned, P5) | External library (`ExternalStore`) [A3] |
+| | Plaintext (`PlainStore`) | Encrypted (`SealedStore`) | External library (`ExternalStore`) [A3] |
 |---|---|---|---|
 | Write | Supported | Supported | Not supported; returns `Unsupported` |
 | Who decides the file name | The storage layer, by the rule in §5.2 | A keyed hash | The user's existing path |
@@ -31,7 +31,7 @@ The internal form (only the storage layer knows it):
 | Implementation | Form | Example |
 |---|---|---|
 | Plaintext | `p:` + relative path inside the library | `p:2019/06/20190612-083100-ab12cd34.heic` |
-| Encrypted (planned) | `e:` + blob_id | `e:9f3c…` |
+| Encrypted | `e:` + blob_id | `e:9f3c…` |
 | External library | `x:` + root folder number + `:` + relative path | `x:1:Trips/2019/IMG_1234.HEIC` |
 
 Relative paths always use `/` and are UTF-8. The paths of a plaintext library are names fotela gives itself, and are ASCII only. **The relative paths of an external library are recorded exactly as the file system gives them, with no NFC normalisation**, because a locator must open the same file again, and on Linux the normalised name is a different file. The absolute path of an external library's root folder is recorded in `library.json` as `external_root`, so after a move to another machine only that one place changes. The root folder number is always `1`.
@@ -82,12 +82,13 @@ pub struct NameHint {
     pub captured: Option<LocalDateTime>,   // see §5.2; None means it goes into undated/
     pub ext: &'static str,                 // the canonical extension, decided by type sniffing
     pub stem_of: Option<Locator>,          // a Live Photo's video: the same name as the main picture
+    pub purged: u32,                       // how often this library purged this content before; the plaintext store does not use it
 }
 ```
 
-- `Staged` exposes `content_hash()` and `len()`; its content is read back through `open_staged`. In the encrypted implementation the staging area already holds ciphertext, and `open_staged` returns a decrypting stream; the upper layers see no difference.
+- `Staged` exposes `content_hash()` and `len()`; its content is read back through `open_staged`. In the encrypted implementation the staging area already holds ciphertext, and `open_staged` returns a decrypting stream; the upper layers see no difference. `UploadArea::stage` makes a `Staged` in the same way (`stage_in`, `waiting.rs`, for both) beside the writer, for [the importer from another photo service](import-sources.md).
 - The standard library is enough for the "never overwrite" of `commit`: first create a hard link (this fails when the target exists), then delete the staged file. When the file system does not support hard links (exFAT, some network drives), it falls back to "check, then rename". There is no race in that, because only one writer runs at a time.
-- The encrypted implementation ignores the date in `NameHint` and names files only by a keyed hash.
+- The encrypted implementation ignores the date in `NameHint` and names files only by a keyed hash. Its `sync_staged` does nothing: the bytes that are kept are sealed anew in `commit`, which flushes them itself before they get their name.
 - **Name clashes**: when `commit` finds a file already at the target path, it reads that file and computes its content hash.
   - Same as the staged file → return the existing locator in a `Committed` with `already_present: true`; the staged data is dropped.
   - Different, and this is the primary blob → the hash prefixes really clashed; retry with a longer prefix, by rule 3 of §5.2.
@@ -114,6 +115,8 @@ pub trait MetaStore: Send + Sync {
     /// The records whose sequence number is not less than from_seq. A torn line at the end of the current segment is not returned.
     fn journal_read(&self, lib: &LibraryId, from_seq: u64) -> Result<Box<dyn Iterator<Item = Result<JournalEntry>> + '_>>;
     fn journal_seal_segment(&self, lib: &LibraryId) -> Result<()>;       // an empty segment is not sealed
+    /// One segment for a check: its lines, whether a torn record follows them, and the hash of the file that the next header names.
+    fn journal_segment(&self, lib: &LibraryId, name: &str) -> Result<Option<SegmentText>>;
 
     // Library documents, the instance document, import markers and so on: whole files, read and written atomically.
     fn put_doc(&self, scope: &DocScope, name: &str, bytes: &[u8]) -> Result<()>;
@@ -138,7 +141,7 @@ The storage layer writes segment headers itself (the format is in §5.4 and defi
 
 **The sidecars of an external library go under fotela's own `meta/`. Nothing is written into the user's folder.**
 
-**DerivedStore.** Thumbnails and the faces found on a photo go through a third trait, `DerivedStore`: `put_derived`, `get_derived` and `remove_derived` (every kind of one hash, for a purge), addressed by a library, a `kind` and the content hash of the blob they come from, and `remove_derived_kinds` (every entry of the kinds whose name starts with a prefix, `faces-` for `fotela faces clear`; a symbolic link is never followed). It is a cache: nothing in it is flushed, and everything can be deleted and is made again on demand. `PlainStore` keeps it under `derived/` in the cache folder (§29.3).
+**DerivedStore.** Thumbnails and the faces found on a photo go through a third trait, `DerivedStore`: `put_derived`, `get_derived` and `remove_derived` (every kind of one hash, for a purge), addressed by a library, a `kind` and the content hash of the blob they come from, `has_derived` (whether there is one, without reading it), `derived_kinds` (the kinds of a prefix and how many entries each has) and `remove_derived_kinds` (every entry of the kinds whose name starts with a prefix, `faces-` for `fotela faces clear`; a symbolic link is never followed). It is a cache: nothing in it is flushed, and everything can be deleted and is made again on demand. `PlainStore` keeps it under `derived/` in the cache folder (§29.3).
 
 **VectorStore.** Search vectors go through a fourth trait (`vectors.rs`): `vectors(lib, space)` gives the one `VectorTable` of a library and a `VectorSpace` (a model identity and a vector length), opened once per process and kept (a `Viewer` made beside an `Instance` shares the instance's tables through `Stores::share_vectors_with`, so a purge on the writer thread and a search or an append through the viewer see one table); `vector_spaces` lists the identities a library has tables of, and `remove_vector_space` removes one (a model switch, `fotela search clear`). A table is two files under `derived/<slug>/vectors-<identity>/`: `rows` (a 64-byte header, then 36 bytes a slot: the content hash, a live byte, the orientation and the pixel version) and `vectors` (the same header, then the vectors as little-endian `f32`). An append writes the vector and then the row, which is the commit point; a kill clears the live byte in place; a scan reads the slots asked for in chunks of 4 MB under the read lock, with no mmap (`unsafe` is forbidden). At open a torn tail is cut off, and the files are rewritten without their dead rows when more than a quarter are dead, both headers taking the next generation, so that a rewrite cut short gives headers that disagree and a table started afresh rather than a mixed one. A vector that is not of unit length (the zeros a power cut can leave) is never scanned and is killed, so it is made again. `remove_derived` kills the photo's vector in every table of the library, opening those not opened yet, so a purge leaves none, also one appended while it ran. Nothing is flushed: it is a cache like the thumbnails. `SearchFolder` (`search_folder.rs`) is `db/models/` in the cache folder: the search helper installs its packs there (it is handed the path as its `--models` and nothing else reads it), and `settings.json` holds the search settings, written whole and readable by its owner only.
 

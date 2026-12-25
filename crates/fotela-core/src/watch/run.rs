@@ -344,8 +344,9 @@ fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn
                     state.stale = true;
                     return Ok(any_waiting);
                 }
-                Err(Error::Rejected(message)) => {
-                    problem = Some(message);
+                // Not remembered as looked at, so the next pass takes it up again.
+                Err(e) if e.is_refusal() => {
+                    problem = Some(e.to_string());
                     break;
                 }
                 Err(e) => return Err(e),

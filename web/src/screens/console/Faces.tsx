@@ -5,6 +5,7 @@ import { useFaces, useSetFaces } from "../../api/queries";
 import { t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, FaceBoxIcon, ProcessorIcon, progressBar, RefreshIcon, Row, Segmented, Switch } from "../../ui";
+import { PhotosWait } from "./parts";
 
 /** A model's name for a person; a model this page does not know is called what the server calls it. */
 function modelName(name: string): string {
@@ -59,6 +60,11 @@ export function FacesSetting({ slug, name }: { slug: string; name: string }) {
               className={`${progressBar} w-full`}
               aria-label={t("faces.finding", { done: state.progress.done, total: state.progress.total })}
             />
+            {state.waiting !== undefined ? (
+              <p data-format className="text-sm text-muted">
+                <PhotosWait why={state.waiting} />
+              </p>
+            ) : null}
           </div>
         </Row>
       ) : null}

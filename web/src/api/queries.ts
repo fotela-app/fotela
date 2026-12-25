@@ -3,6 +3,7 @@ import {
   focusManager,
   type InfiniteData,
   keepPreviousData,
+  MutationCache,
   QueryClient,
   useInfiniteQuery,
   useMutation,
@@ -33,6 +34,8 @@ import {
   trashPlan,
   watchSetting,
   watchState,
+  migrateState,
+  type MigrateState,
   ids,
   conversion,
   deviceCode,
@@ -74,7 +77,13 @@ import {
 import type { DeviceCode, SignInStart, SignInWaited, Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
 
 export function createQueryClient(): QueryClient {
-  return new QueryClient({
+  const client: QueryClient = new QueryClient({
+    mutationCache: new MutationCache({
+      // Signing in again has run out, or never was: what the page shows of it is old.
+      onError: (error) => {
+        if (error instanceof ApiError && error.code === "sign_in_again") void client.invalidateQueries({ queryKey: ["session"] });
+      },
+    }),
     defaultOptions: {
       queries: {
         networkMode: "always",
@@ -85,6 +94,7 @@ export function createQueryClient(): QueryClient {
       mutations: { networkMode: "always", retry: false },
     },
   });
+  return client;
 }
 
 /** Both a page becoming visible and the window's focus count. */
@@ -123,7 +133,9 @@ function dropAllButSession(client: QueryClient) {
 export async function forgetEverything(client: QueryClient): Promise<void> {
   // The session first: whoever shows the rest is told there is nobody to show it to.
   await client.cancelQueries({ queryKey: ["session"] });
-  client.setQueryData(["session"], nobody);
+  // The sign-in service is the server's and not the person's: the login form offers it to whoever comes next.
+  const service = client.getQueryData<Session>(["session"])?.sign_in;
+  client.setQueryData<Session>(["session"], service === undefined ? nobody : { ...nobody, sign_in: service });
   dropAllButSession(client);
   client.getMutationCache().clear();
 }
@@ -612,6 +624,22 @@ export function useServerState({ enabled = true, every }: Options & { every?: nu
   });
 }
 
+/** A setting that whoever runs the server can fix (`[fixed]` in `config.toml`); `computer` hides the computer's figures. */
+export type Fixable = "listen" | "backup" | "search" | "folders" | "libraries" | "computer";
+
+/** Whether `setting` is fixed: read when the server starts, so its state already read is enough. */
+export function useIsFixed(setting: Fixable, { enabled = true }: Options = {}): boolean {
+  return (
+    useQuery({
+      queryKey: ["admin", "server"],
+      enabled,
+      staleTime: Infinity,
+      queryFn: () => getJson("/api/admin/server", serverState),
+      select: (state) => state.fixed.includes(setting),
+    }).data === true
+  );
+}
+
 /**
  * Whether this page may open the system's folder dialog: it is open on the computer the server runs on, and that
  * computer has one. It does not change while the page is open, so the server's state already read is enough.
@@ -695,6 +723,25 @@ export function useJobs({ enabled = true }: Options = {}) {
       return now;
     },
     refetchInterval: (query) => (query.state.data?.running !== undefined ? 2000 : false),
+  });
+}
+
+/**
+ * The move from another service: read every second while one runs, and not otherwise. An import that has
+ * ended since the last reading has what it changed read again, as a job does.
+ */
+export function useMoving({ enabled = true }: Options = {}) {
+  const client = useQueryClient();
+  return useQuery({
+    queryKey: ["admin", "migrate"],
+    enabled,
+    queryFn: async () => {
+      const before = client.getQueryData<MigrateState>(["admin", "migrate"]);
+      const now = await getJson("/api/admin/migrate", migrateState);
+      if (before !== undefined && now.last?.apply === true && (now.last.run !== before.last?.run || now.last.finished !== before.last.finished)) refreshAfterJob(client);
+      return now;
+    },
+    refetchInterval: (query) => (query.state.data?.running !== undefined ? 1000 : false),
   });
 }
 
@@ -1450,3 +1497,24 @@ export const useRemoveSearchPack = () => useSearchChange<{ model: string }>("/ap
 export const useCancelSearchDownload = () => useSearchChange<Record<string, never>>("/api/admin/search/download/cancel");
 export type HelperPlace = { password: string; where: "this" } | { password: string; address: string; code: string };
 export const usePlaceSearchHelper = () => useSearchChange<HelperPlace>("/api/admin/search/helper");
+
+/** Without a password, the source, folder and library must be those of the move that ran last. */
+export type MovingStart = { source: string; folder: string; library: string; apply: boolean; password?: string };
+
+export function useStartMoving() {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: MovingStart) => sendJson("POST", "/api/admin/migrate", body, null),
+    onSettled: () => client.invalidateQueries({ queryKey: ["admin", "migrate"] }),
+  });
+}
+
+export function useStopMoving() {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: () => sendJson("POST", "/api/admin/migrate/stop", {}, null),
+    onSettled: () => client.invalidateQueries({ queryKey: ["admin", "migrate"] }),
+  });
+}

@@ -1,15 +1,15 @@
 ---
 title: Commands (P0)
 status: current
-last_reviewed: 2026-12-17
-applies_to: [crates/fotela/src/main.rs, crates/fotela/src/search_cli.rs]
+last_reviewed: 2026-12-24
+applies_to: [crates/fotela/src/main.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs]
 ---
 
 # Commands (P0)
 
 ## 8. Commands
 
-Each command and its options are in `crates/fotela/src/main.rs` (`backup` in `backup_cli.rs`, `faces` in `faces_cli.rs`, `search` in `search_cli.rs`);
+Each command and its options are in `crates/fotela/src/main.rs` (`backup` in `backup_cli.rs`, `faces` in `faces_cli.rs`, `search` in `search_cli.rs`, `migrate` in `migrate_cli.rs`);
 `fotela <command> --help` prints them. [Running fotela](../guides/running-fotela.md) shows them
 in use.
 
@@ -20,8 +20,9 @@ in use.
 | `fotela import <path> --library <slug>` | Imports a folder recursively, or a single file. It only copies and never changes the source folder; it does not follow symbolic links; it skips hidden files. Refuses an external library |
 | `fotela scan --library <slug> [--full] [--accept-empty]` | Indexes the folder of an external library (§24). While `serve` runs, an administrator scans from the page, as a job (§24.6) |
 | `fotela watch add <dir> --library <slug> [--delete-after-import]`, `watch list`, `watch remove <dir>`, `watch run [--once]` | Watched folders (§26) |
-| `fotela account create <login> [--name …] [--admin]`, `account password <login>`, `account list` | Accounts (§27); the password is read from the first line of standard input; `account password` sets a new one and signs the account's devices out |
+| `fotela account create <login> [--name …] [--admin [--no-password]] [--outside-id <id>]`, `account password <login>`, `account tie <login> <id>`, `account list` | Accounts (§27); the password is read from the first line of standard input; `--no-password` makes the first administrator without one, to be set with `operator first-link`; `account password` sets a new one and signs the account's devices out. `--outside-id` and `account tie` have a [sign-in service](../architecture/outside-sign-in.md) sign the person in, with no password here; `account password` ends that |
 | `fotela device list [--login …]`, `device revoke <device_id>` | The devices logged in to accounts (§28) |
+| `fotela migrate --from takeout <dir> --library <slug> [--apply]` | Moves in from another photo service: the photos of its export, with the albums and what the service knows of them. A check unless `--apply` is given ([importing](../architecture/import-sources.md)) |
 | `fotela takeout <dir> --library <slug> [--apply]` | Fills in missing metadata from Google Takeout sidecars (§20) |
 | `fotela time-zone <zone> --library <slug> [--from D] [--to D] [--apply]` | Turns capture times recorded in UTC into local times (§20) |
 | `fotela reextract --library <slug> [--apply]` | Rewrites sidecars written by an older metadata extractor (§21) |
@@ -32,12 +33,15 @@ in use.
 | `fotela rebuild` | Rebuilds the database from `meta/`, see §8.2 |
 | `fotela repair [--adopt-orphans] [--library <slug>] [--pair-live-photos [--apply]]` | Runs the start-up recovery once and reports it (§6.4); `--adopt-orphans` also adopts orphan originals; `--pair-live-photos` also merges the two halves of Live Photos imported apart (§23) |
 | `fotela faces status\|detect\|clear --library <slug>` | Faces ([faces](../architecture/faces.md)): how many photos have been looked at and with which model; look at the rest now, as `serve` does in the background, saying how far it came; remove what was found (never what a person decided). Exits 2 when the helper or the model cannot be used |
-| `fotela search status\|install\|index\|query\|clear` | Search by description: the model packs the `fotela-search` helper knows and which is installed, and how many photos of each library have their vector; install a pack from its files (each checked against its SHA-256) into `db/models/`; give every photo of a library its vector now (`--threads`, by default half the processors), as `serve` does in the background; the photos that best match a description, with `--from`, `--to`, `--person`, `--album`, `--tag`, `--favorite` and `--limit`; remove a library's vectors under every model. Only while no server runs. Exits 2 when the helper or the pack cannot be used |
+| `fotela search status\|install\|index\|query\|clear` | Search by description: the model packs the `fotela-search` helper knows and which is installed, and how many photos of each library have their vector; install a pack from its files (each checked against its SHA-256) into `db/models/`; give every photo of a library its vector now (`--threads`, by default half the processors), as `serve` does in the background; the photos that best match a description, with `--from`, `--to`, `--person`, `--album`, `--tag`, `--favorite` and `--limit`; remove a library's vectors under every model. Only while no server runs. Exits 2 when the helper or the pack cannot be used, and `index` when the helper is shared by several households (`[search_helper]` in `config.toml`): it takes no photos |
 | `fotela status` | For each library: the number of assets, of assets in the trash, of files, the space used, the number of albums, the journal sequence number |
-| `fotela serve [--port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]] [--no-login] [--empty-trash]` | The web server and the page (§16, §28, §32); while it runs it is the only process using the data directory. Without a listening flag it listens where `config.toml` says, else on `127.0.0.1:8470` (§28.9) |
+| `fotela serve [--port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]] [--no-login] [--empty-trash]` | The web server and the page (§16, §28, §32); while it runs it is the only process using the data directory. Without a listening flag it listens where `config.toml` says, else on `127.0.0.1:8470` (§28.9). It prints which settings `config.toml` fixes, and does not start when it names one that does not exist ([fixed settings](../architecture/fixed-settings.md)) |
 | `fotela listen set --port N \| --listen <addr> [--origin <url>…] [--trust-proxy <ip>…]`, `fotela listen show` | Saves where `serve` listens from its next start, in the `[serve]` table of `config.toml`, refused as `serve` would refuse it; `show` says what is saved, or the default, and the URL that reaches it from this computer (§28.9). The page changes it too, while `serve` runs |
+| `fotela operator state` | Asks the running server for its version, its health, the room photos and backups take, the last good backup and the last failure, on the socket `[operator]` in `config.toml` names; it tells nothing of what is in a library ([the operator channel](../architecture/operator-channel.md)). Linux and macOS |
+| `fotela operator first-link` | Has the running server make the link with which the first administrator sets their password: once, for 24 hours, and only while its one account has never had one. A new link replaces the one before |
+| `fotela operator reload` | Has the running server read `[operator]` in `config.toml` again: with `look_only = true` nothing in a library can be added, changed or deleted, and everything can be looked at and downloaded, until it is `false` and read again |
 | `fotela debug dump` | Prints the canonical dump of the database (§8.2) |
-| `fotela debug routes` | Prints every route of `serve` and what it needs (§27.3) |
+| `fotela debug routes` | Prints every route of `serve`, what it needs (§27.3), the setting that can close it ([fixed settings](../architecture/fixed-settings.md)), and whether it goes on while the server is [look only](../architecture/operator-channel.md) |
 | `fotela debug op --library <slug> <op> <args-json> [--op-id …]` | Submits one operation to the journal, with actor `user:local`, for development and tests. People change things through the page and `POST /api/v1/libraries/<slug>/ops` (§22), and through the commands above |
 
 The data directory is given with `--data <dir>` or the environment variable `FOTELA_DATA`.

@@ -37,6 +37,16 @@ pub fn ulid_string(value: u128) -> String {
     String::from_utf8(out.to_vec()).expect("ascii")
 }
 
+/// The 128-bit value of canonical ULID text; `None` for any other text.
+pub fn ulid_value(s: &str) -> Option<u128> {
+    is_ulid(s).then(|| {
+        s.bytes().fold(0, |v, c| {
+            let digit = CROCKFORD.iter().position(|d| *d == c).expect("is_ulid checked it");
+            v << 5 | digit as u128
+        })
+    })
+}
+
 macro_rules! ulid_id {
     ($(#[$m:meta])* $name:ident, $kind:literal) => {
         $(#[$m])*
@@ -154,6 +164,12 @@ impl ContentHash {
             Err(err("content_hash", s))
         }
     }
+    pub fn to_bytes(&self) -> [u8; 32] {
+        let hex = self.0.as_bytes();
+        let nibble = |c: u8| if c.is_ascii_digit() { c - b'0' } else { c - b'a' + 10 };
+        std::array::from_fn(|i| nibble(hex[2 * i]) << 4 | nibble(hex[2 * i + 1]))
+    }
+
     pub fn from_bytes(bytes: &[u8; 32]) -> Self {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut s = String::with_capacity(64);
@@ -226,6 +242,10 @@ mod tests {
     fn ulid_roundtrip() {
         assert_eq!(ulid_string(0), "00000000000000000000000000");
         assert_eq!(ulid_string(u128::MAX), "7ZZZZZZZZZZZZZZZZZZZZZZZZZ");
+        for v in [0, 1, 0x0193_7C1E_0123_4567_89AB_CDEF_0123_4567, u128::MAX] {
+            assert_eq!(ulid_value(&ulid_string(v)), Some(v));
+        }
+        assert_eq!(ulid_value("not one"), None);
         assert!(is_ulid("01JDXK3M8Q4T7W2N5R9B6C0FHZ"));
         assert!(!is_ulid("01JDXK3M8Q4T7W2N5R9B6C0FH"));
         assert!(!is_ulid("81JDXK3M8Q4T7W2N5R9B6C0FHZ"));

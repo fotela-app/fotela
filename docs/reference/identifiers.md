@@ -18,7 +18,7 @@ Fixed in P0. They cannot change after that.
 | `slug` | The library's folder name | `[a-z0-9-]{1,32}`, cannot change after the library is created | Same as above | Disk paths only |
 | `asset_id` | One asset (what the user sees as "one photo") | ULID, generated at the first import | sidecar | Albums, tags, shares, and every operation in the journal |
 | `content_hash` | The plaintext content of one blob | BLAKE3-256, 64 hex digits | sidecar | Deduplication, checks |
-| `blob_id` | The file name in encrypted mode | Keyed BLAKE3, see Appendix A | Paths in encrypted mode only | The storage layer only |
+| `blob_id` | The file name in encrypted mode | Keyed BLAKE3 of the content hash, see [Appendix A](encrypted-format.md) | Paths in encrypted mode only | The storage layer only |
 | Locator | What the storage layer uses to find a blob | An opaque string, see §4.2 | sidecar | The core layer passes it on unchanged |
 
 Two identifiers were added after P0, in the account document `meta/system/accounts.json`, whose

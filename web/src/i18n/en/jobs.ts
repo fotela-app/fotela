@@ -18,5 +18,6 @@ export const jobs = {
   busyCopy: "A backup is being copied. Another job can start once it ends.",
   yourPassword: "Your password",
   yourPasswordEmpty: "Type your own password.",
+  fixed: "Set by whoever runs this server.",
   needsLogin: "This asks for your password, and login is off (--no-login). Start the server without --no-login and log in as an administrator to do it here.",
 } as const;

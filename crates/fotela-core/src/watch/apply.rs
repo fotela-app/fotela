@@ -37,7 +37,7 @@ impl Instance {
     /// Like [`Instance::watch_import`]; with `restore`, for files that are
     /// newly seen, an asset in the trash with a file's content is restored.
     pub fn watch_import_as(&self, folder: &WatchFolder, units: &[Vec<Entry>], restore: bool) -> Result<BatchReport> {
-        self.writable()?;
+        self.changeable()?;
         if !self.libraries().iter().any(|l| l.library_id == folder.library_id) {
             return Err(Error::Rejected(format!(
                 "the library of the watched folder {} no longer exists",

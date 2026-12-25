@@ -8,6 +8,7 @@ import { common } from "../../src/i18n/en/common.ts";
 import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
 import { maintenance as maintenanceWords } from "../../src/i18n/en/maintenance.ts";
+import { moving as movingWords } from "../../src/i18n/en/moving.ts";
 import { organise as organiseWords } from "../../src/i18n/en/organise.ts";
 import { search as searchWords } from "../../src/i18n/en/search.ts";
 import { server as serverWords } from "../../src/i18n/en/server.ts";
@@ -17,7 +18,7 @@ import { watched as watchedWords } from "../../src/i18n/en/watched.ts";
 import { zones as zonesWords } from "../../src/i18n/en/zones.ts";
 import type { Opened, RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
-import { repoRoot } from "../server.ts";
+import { repoRoot, madeUpTakeout } from "../server.ts";
 import { jobEnded } from "./console.ts";
 import {
   addMember,
@@ -341,6 +342,24 @@ const screens: Screen[] = [
     },
   },
   {
+    name: "settings: from another service, what was found",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/from-another-service", "main h1");
+      await page.getByRole("button", { name: named(movingWords.import) }).waitFor();
+    },
+  },
+  {
+    name: "settings: from another service, the start and its dialog",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/from-another-service", "main h1");
+      await page.getByRole("button", { name: named(movingWords.notNow) }).click();
+      await page.getByRole("button", { name: named(movingWords.choose) }).click();
+      await page.locator(DIALOG).waitFor();
+    },
+  },
+  {
     name: "settings: search",
     needs: "session",
     async open(page, world) {
@@ -494,6 +513,11 @@ export async function visitScreens(
     await jobEnded(anna, "scan");
     const drop = realpathSync(mkdtempSync(join(ctx.dir, "drop-")));
     succeeded(await anna.post("/api/admin/watch", { dir: drop, library: "family", delete_after_import: false, password: PASSWORD }), "a watched folder");
+    succeeded(await anna.post("/api/admin/migrate", { source: "takeout", folder: madeUpTakeout(ctx.dir), library: "family", apply: false, password: PASSWORD }), "a look through an export");
+    await until("the look through the export to end", async () => {
+      const state = succeeded(await anna.get("/api/admin/migrate"), "migrate") as { last?: { report?: unknown } };
+      return state.last?.report !== undefined ? true : undefined;
+    });
     succeeded(await anna.post("/api/admin/verify", { full: false }), "a verify");
     await jobEnded(anna, "verify");
     await until("the watcher to list the folder", async () => {

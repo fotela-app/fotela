@@ -26,7 +26,13 @@ mod libraries;
 mod listening;
 mod login;
 mod maintenance;
+mod migrate_cli;
+mod moving;
+#[cfg(unix)]
+mod operator;
+mod operator_cli;
 mod origin;
+mod outside;
 mod quiet;
 mod range;
 mod resources;
@@ -41,6 +47,7 @@ mod signals;
 mod throttle;
 mod upload;
 mod watched;
+mod workers;
 
 use clap::{Args, Parser, Subcommand};
 use fotela_core::watch::config::Named;
@@ -105,6 +112,25 @@ enum Command {
     Device {
         #[command(subcommand)]
         command: DeviceCommand,
+    },
+    /// Move in from another photo service: its photos, with the albums, favourites, descriptions, dates, places and names it knows.
+    ///
+    /// It reads an export of the service and never writes in it. Photos the
+    /// library has already are not added again, and get what they lack. What
+    /// was deleted or changed in fotela stays so. It is only a check unless
+    /// --apply is given. A folder of plain photos is not an export: it belongs
+    /// to `fotela watch` or an external library.
+    Migrate {
+        #[arg(long, value_name = "SERVICE", help = migrate_cli::from_help())]
+        from: String,
+        /// The folder of the export, unpacked.
+        folder: PathBuf,
+        /// The library to import into.
+        #[arg(long, value_name = "SLUG")]
+        library: String,
+        /// Import it. Without it nothing is written.
+        #[arg(long)]
+        apply: bool,
     },
     /// Read what a Google Takeout export knows about files already in a library:
     /// capture time (for undated assets), description, place and favourite.
@@ -249,6 +275,12 @@ enum Command {
         #[command(subcommand)]
         command: ListenCommand,
     },
+    /// Ask the running server, on the socket that [operator] in config.toml
+    /// names. For whoever runs the server: it tells nothing of what is in a library.
+    Operator {
+        #[command(subcommand)]
+        command: OperatorCommand,
+    },
     /// Tools for development and testing.
     Debug {
         #[command(subcommand)]
@@ -303,6 +335,19 @@ enum ListenCommand {
     Set(ListenArgs),
     /// Say where `fotela serve` listens when started with none of its listening flags.
     Show,
+}
+
+/// Each is a question of the channel, by its name.
+#[derive(Subcommand)]
+enum OperatorCommand {
+    /// Its version and health, the room photos and backups take, the last good backup, the last failure.
+    State,
+    /// Make the link with which the first administrator sets their password: for an account made with
+    /// `fotela account create <login> --admin --no-password`, until it has one.
+    FirstLink,
+    /// Have it read [operator] in config.toml again, after look_only was changed there: with
+    /// look_only = true the libraries can be looked at and downloaded, and nothing in them changed.
+    Reload,
 }
 
 /// What `fotela listen set` and `show` say.
@@ -431,7 +476,8 @@ enum WatchCommand {
 
 #[derive(Subcommand)]
 enum AccountCommand {
-    /// Create an account. The password is read from the first line of standard input.
+    /// Create an account. The password is read from the first line of standard input,
+    /// unless --no-password is given.
     Create {
         /// The name the person logs in with: 1 to 32 of a-z 0-9 . _ -
         login: String,
@@ -441,13 +487,32 @@ enum AccountCommand {
         /// Make the account an administrator. The first account must be one.
         #[arg(long)]
         admin: bool,
+        /// Make the first administrator without a password. Nobody can log in until they have set one
+        /// with the link of `fotela operator first-link`.
+        #[arg(long, requires = "admin")]
+        no_password: bool,
+        /// Make the account without a password, tied to this id at the sign-in service of `[sign_in]`
+        /// in config.toml: the service signs the person in.
+        #[arg(long, value_name = "ID", conflicts_with = "no_password", allow_hyphen_values = true)]
+        outside_id: Option<String>,
     },
     /// Set the password of an account, read from the first line of standard input;
     /// how an administrator who forgot theirs gets back in. Only while no server runs.
-    /// The account's devices are signed out.
+    /// The account's devices are signed out, and an account tied to an id at a sign-in
+    /// service is untied from it.
     Password {
         /// The account's login name.
         login: String,
+    },
+    /// Tie an account to an id at the sign-in service of `[sign_in]` in config.toml, which signs the
+    /// person in from then on. Only while no server runs. The account's password is gone, and its
+    /// devices are signed out; `fotela account password` unties it.
+    Tie {
+        /// The account's login name.
+        login: String,
+        /// The id by which the service names the person (`sub`): 1 to 255 visible ASCII characters.
+        #[arg(allow_hyphen_values = true)]
+        id: String,
     },
     /// List the accounts
     List,
@@ -545,8 +610,12 @@ fn env() -> Result<Env, Failure> {
                 "listen_keep_ms" => t.listen_keep_ms = number,
                 "sign_in_life_ms" => t.sign_in_life_ms = number,
                 "sign_in_wait_ms" => t.sign_in_wait_ms = number,
+                "outside_life_ms" => t.outside_life_ms = number,
+                "outside_confirm_ms" => t.outside_confirm_ms = number,
                 "login_queue" => t.login_queue = number as usize,
                 "lease_ttl_ms" => t.lease_ttl_ms = number,
+                "worker_again_ms" => t.worker_again_ms = number,
+                "worker_idle_ms" => t.worker_idle_ms = number,
                 "guest_files_per_link" => t.guest_files_per_link = number,
                 "guest_bytes_per_link" => t.guest_bytes_per_link = number,
                 "guest_floor_bytes" => t.guest_floor_bytes = number,
@@ -908,26 +977,45 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             }
         },
         Command::Account { command } => match command {
-            AccountCommand::Create { login, name, admin } => {
+            AccountCommand::Create {
+                login,
+                name,
+                admin,
+                no_password,
+                outside_id,
+            } => {
                 let login = fotela_core::accounts::check_login(&login).map_err(|r| Failure::Usage(r.to_string()))?;
                 let name = name.unwrap_or_else(|| login.clone());
                 fotela_core::accounts::check_name(&name).map_err(|r| Failure::Usage(r.to_string()))?;
-                let password = read_password()?;
+                if let Some(id) = &outside_id {
+                    fotela_core::accounts::check_outside_id(id).map_err(|r| Failure::Usage(r.to_string()))?;
+                }
+                let role = if admin {
+                    fotela_protocol::Role::Administrator
+                } else {
+                    fotela_protocol::Role::Member
+                };
+                let password = if no_password || outside_id.is_some() {
+                    None
+                } else {
+                    Some(read_password()?)
+                };
                 let inst = Instance::open(&data()?, env()?)?;
                 note_recovery(&inst);
-                let cost = fotela_core::accounts::PasswordCost::from(inst.tuning());
-                let password_hash = fotela_core::accounts::hash_password(&password, cost)?;
-                let new = fotela_core::accounts::NewAccount {
-                    login,
-                    name,
-                    role: if admin {
-                        fotela_protocol::Role::Administrator
-                    } else {
-                        fotela_protocol::Role::Member
-                    },
-                    password_hash,
+                let created = match (password, &outside_id) {
+                    (None, Some(id)) => inst.account_outside(login, name, role, id)?,
+                    (None, None) => inst.account_without_password(login, name)?,
+                    (Some(password), _) => {
+                        let cost = fotela_core::accounts::PasswordCost::from(inst.tuning());
+                        inst.account_create(fotela_core::accounts::NewAccount {
+                            login,
+                            name,
+                            role,
+                            password_hash: fotela_core::accounts::hash_password(&password, cost)?,
+                        })?
+                    }
                 };
-                let (doc, id) = match inst.account_create(new)? {
+                let (doc, id) = match created {
                     Ok(created) => created,
                     Err(refusal) => return Err(Failure::Usage(refusal.to_string())),
                 };
@@ -943,6 +1031,12 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                         fotela_protocol::Role::Member => "member",
                     };
                     println!("created {role} {}", view.login);
+                    if view.no_password {
+                        println!("nobody can log in until a password is set");
+                    }
+                    if view.outside {
+                        println!("tied to an id at the sign-in service of [sign_in] in config.toml; it has no password");
+                    }
                     if view.role == fotela_protocol::Role::Member {
                         println!(
                             "{} sees no library yet: an administrator grants them on the Accounts page",
@@ -970,17 +1064,45 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                         "{login} cannot log in (removed, turned off or ended): an administrator turns it on again on the page first"
                     )));
                 }
-                let id = account.account_id.clone();
+                let (id, was_outside) = (account.account_id.clone(), account.is_outside());
                 let cost = fotela_core::accounts::PasswordCost::from(inst.tuning());
                 let change = fotela_core::accounts::AccountChange {
                     password_hash: Some(fotela_core::accounts::hash_password(&password, cost)?),
+                    untie: true,
                     ..Default::default()
                 };
                 if let Err(refusal) = inst.account_change(&id, change)? {
                     return Err(Failure::Usage(refusal.to_string()));
                 }
-                print(json, &serde_json::json!({ "login": login }), || {
+                print(json, &serde_json::json!({ "login": login, "untied": was_outside }), || {
                     println!("new password set for {login}; its devices are signed out");
+                    if was_outside {
+                        println!(
+                            "{login} was tied to an id at a sign-in service and no longer is: it logs in with its login name and this password"
+                        );
+                    }
+                });
+            }
+            AccountCommand::Tie { login, id } => {
+                let login = fotela_core::accounts::check_login(&login).map_err(|r| Failure::Usage(r.to_string()))?;
+                let inst = Instance::open(&data()?, env()?)?;
+                note_recovery(&inst);
+                let doc = inst.accounts()?;
+                let Some(account) = doc.accounts.iter().find(|a| a.login.to_ascii_lowercase() == login) else {
+                    return Err(Failure::Usage(format!("no account has the login {login}")));
+                };
+                let already = account.proof() == fotela_protocol::accounts::Proof::Outside(&id);
+                if let Err(refusal) = inst.account_tie(&account.account_id, &id)? {
+                    return Err(Failure::Usage(refusal.to_string()));
+                }
+                print(json, &serde_json::json!({ "login": login, "outside": true }), || {
+                    if already {
+                        println!("{login} is tied to that id already; nothing was changed");
+                    } else {
+                        println!(
+                            "{login} is tied to that id: it signs in with the sign-in service of [sign_in] in config.toml, has no password any more, and its devices are signed out"
+                        );
+                    }
                 });
             }
             AccountCommand::List => {
@@ -1002,6 +1124,10 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                             "\tremoved"
                         } else if view.disabled {
                             "\tdisabled"
+                        } else if view.no_password {
+                            "\tno password yet"
+                        } else if view.outside {
+                            "\toutside sign-in"
                         } else {
                             ""
                         };
@@ -1102,26 +1228,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     "favourite:    {} {rec}, {} already a favourite, {} not favourited",
                     f.recorded, f.already_had, f.sidecar_has_none
                 );
-                if !report.months.is_empty() {
-                    println!(
-                        "capture times recorded in UTC, tagged \"time zone unknown\"; choose their zone with `fotela time-zone`:"
-                    );
-                    for m in &report.months {
-                        match m.offset_min {
-                            Some(off) => {
-                                let from = m.from_month.as_ref().map(|f| format!(", from {f}")).unwrap_or_default();
-                                println!(
-                                    "  {}  {} tagged, nearby photos suggest {} ({}{from})",
-                                    m.month,
-                                    m.tagged,
-                                    utc_offset(off),
-                                    photos(m.based_on)
-                                );
-                            }
-                            None => println!("  {}  {} tagged, no suggestion", m.month, m.tagged),
-                        }
-                    }
-                }
+                migrate_cli::print_months(&report.months);
                 if !report.applied {
                     println!("dry run: nothing was written; run again with --apply to record this");
                 }
@@ -1182,6 +1289,12 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 }
             });
         }
+        Command::Migrate {
+            from,
+            folder,
+            library,
+            apply,
+        } => return migrate_cli::run(&from, folder, &library, apply, json, cli.data.clone()),
         Command::Backup { command } => return backup_cli::run(command, json, cli.data.clone()),
         Command::Faces { command } => return faces_cli::run(command, json, cli.data.clone()),
         Command::Search { command } => return search_cli::run(command, json, cli.data.clone()),
@@ -1558,12 +1671,23 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                     "no_login": no_login,
                     "listen": said.listen,
                     "origins": said.origins,
+                    "fixed": said.fixed,
+                    "operator": said.operator,
                 });
                 let mut value = value;
                 if let Some((at, names)) = &said.share {
                     value["share"] = serde_json::json!({ "listen": at, "origins": names });
                 }
                 print(json, &value, || {
+                    if !said.fixed.is_empty() {
+                        println!(
+                            "an administrator cannot change what config.toml fixes: {}",
+                            said.fixed.join(", ")
+                        );
+                    }
+                    if let Some(socket) = &said.operator {
+                        println!("whoever runs this server is answered at {socket}");
+                    }
                     if let Some((at, names)) = &said.share {
                         match names.is_empty() {
                             true => println!("guests come in at {at}"),
@@ -1626,13 +1750,28 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             };
             print(json, &report, || report.say());
         }
+        Command::Operator { command } => {
+            let settings = fotela_core::operator_settings_at(&data()?)?.ok_or_else(|| {
+                Failure::Usage(
+                    "config.toml has no [operator]: add it with socket = \"/an/absolute/path\" and start fotela serve again"
+                        .into(),
+                )
+            })?;
+            let (question, say): (_, fn(&serde_json::Value)) = match command {
+                OperatorCommand::State => ("state", operator_cli::say_state),
+                OperatorCommand::FirstLink => ("first_link", operator_cli::say_first_link),
+                OperatorCommand::Reload => ("reload", operator_cli::say_reload),
+            };
+            let answer = operator_cli::ask(&settings.socket, question).map_err(Failure::Usage)?;
+            print(json, &answer, || say(&answer));
+        }
         Command::Debug {
             command: DebugCommand::Routes,
         } => {
             let routes: Vec<serde_json::Value> = serve::routes()
                 .iter()
                 .map(
-                    |r| serde_json::json!({ "method": r.method, "path": r.path, "needs": r.needs.name(), "from": r.from.name(), "body": r.body.name() }),
+                    |r| serde_json::json!({ "method": r.method, "path": r.path, "needs": r.needs.name(), "from": r.from.name(), "body": r.body.name(), "fixed_by": r.fixed_by.map(|s| s.name()), "goes_on": r.goes_on }),
                 )
                 .collect();
             println!("{}", serde_json::to_string_pretty(&routes).expect("routes serialise"));

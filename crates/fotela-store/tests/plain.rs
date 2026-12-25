@@ -25,6 +25,7 @@ fn hint(captured: Option<&str>, ext: &'static str) -> NameHint {
         captured: captured.map(|s| LocalDateTime::parse(s).unwrap()),
         ext,
         stem_of: None,
+        purged: 0,
     }
 }
 
@@ -110,6 +111,7 @@ fn layout_is_the_documented_date_tree() {
             captured: None,
             ext: "mov",
             stem_of: Some(dated.locator.clone()),
+            purged: 0,
         },
     );
     assert_eq!(

@@ -1,0 +1,91 @@
+# Two households on one server: a fotela for each, one search helper and one photo worker for both.
+# The households share no network, no volume and no token.
+# How to set it up, step by step: docs/guides/installing.md, "Several households on one server".
+x-fotela: &fotela
+  image: ghcr.io/fotela-app/fotela:latest
+  restart: unless-stopped
+
+services:
+  fotela-one:
+    <<: *fotela
+    command: ["serve", "--listen", "0.0.0.0:8470", "--origin", "http://localhost:8481"]
+    ports: ["8481:8470"]
+    volumes: ["one-data:/data"]
+    # Each file holds one token and must be readable by uid 1000.
+    secrets: [one-search, one-worker]
+    networks: [one, one-outside]
+
+  fotela-two:
+    <<: *fotela
+    command: ["serve", "--listen", "0.0.0.0:8470", "--origin", "http://localhost:8482"]
+    ports: ["8482:8470"]
+    volumes: ["two-data:/data"]
+    secrets: [two-search, two-worker]
+    networks: [two, two-outside]
+
+  # Turns search texts into vectors for both, with the model in memory once. It takes no photos.
+  search:
+    <<: *fotela
+    entrypoint: ["tini", "--", "fotela-search"]
+    command: ["serve", "--listen", "0.0.0.0:8471", "--models", "/models", "--shared"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes: ["models:/models"]
+    networks: [one, two]
+
+  # Works on one photo of one household at a time, as in compose.worker.yaml, which is for a worker on
+  # another computer.
+  worker:
+    <<: *fotela
+    entrypoint: ["tini", "--", "fotela-worker"]
+    command: ["serve", "--listen", "0.0.0.0:8472", "--data", "/worker", "--models", "/models", "--places", "1"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    volumes:
+      - worker-data:/worker
+      # The model alone: the rest of that volume is the search helper's key and households.
+      - type: volume
+        source: models
+        target: /models/eg2
+        read_only: true
+        volume:
+          subpath: eg2
+    tmpfs:
+      - /worker/scratch:uid=1000,mode=0700,size=2g
+    networks: [one, two]
+
+  # Only run by hand, once, before the others.
+  models:
+    image: ghcr.io/fotela-app/fotela:latest
+    profiles: [setup]
+    entrypoint: ["tini", "--", "fotela-search"]
+    command: ["download", "--models", "/models", "eg2"]
+    volumes: ["models:/models"]
+
+networks:
+  # No way out of these two: neither the search helper nor the worker can connect to anything outside.
+  one:
+    internal: true
+  two:
+    internal: true
+  one-outside:
+  two-outside:
+
+secrets:
+  one-search:
+    file: ./secrets/one-search
+  one-worker:
+    file: ./secrets/one-worker
+  two-search:
+    file: ./secrets/two-search
+  two-worker:
+    file: ./secrets/two-worker
+
+volumes:
+  one-data:
+  two-data:
+  models:
+  worker-data:

@@ -4,10 +4,11 @@ import { useNavigate } from "@tanstack/react-router";
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type Ref, useEffect } from "react";
 import { ApiError } from "../../api/client";
-import { useSession } from "../../api/queries";
+import { type Fixable, useIsFixed, useSession } from "../../api/queries";
 import type { Ended, Jobs, JobKind } from "../../api/shapes";
 import { formatInstant, formatNumber, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
+import { SignInAgain, useSignInAgain } from "../../shell/outside";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { LoadingPage, NotFound, UnreachablePage } from "../../shell/states";
 import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
@@ -80,12 +81,35 @@ export function NeedsLogin() {
   return <p className="text-muted">{t("jobs.needsLogin")}</p>;
 }
 
-/** A refusal of the password itself: the field is emptied and focused, and what else was typed stays. */
-export function wrongPassword(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 403;
+/** Whether whoever runs the server has fixed `setting`: then the page shows it and offers no change. */
+export function useFixed(setting: Fixable): boolean {
+  return useIsFixed(setting, { enabled: useAdministrator() });
 }
 
-/** The person's own password, asked again before a change that reaches outside the data directory or removes something. */
+/** Said instead of a change to what is fixed. */
+export function FixedNote() {
+  return <p className="text-sm text-muted">{t("jobs.fixed")}</p>;
+}
+
+/** A refusal of the password itself: the field is emptied and focused, and what else was typed stays. */
+export function wrongPassword(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 403 && error.code !== "fixed" && error.code !== "sign_in_again";
+}
+
+/**
+ * What is still missing where the password is asked again, as a sentence for {@link OwnPassword}'s `error`; null when
+ * nothing is. A person who signs in with the sign-in service has none: they sign in there again.
+ */
+export function useLack(): (own: string) => string | null {
+  const again = useSignInAgain();
+  if (again !== null) return () => (again.done ? null : t("outside.againFirst", { name: again.name }));
+  return (own) => (own === "" ? t("jobs.yourPasswordEmpty") : null);
+}
+
+/**
+ * The person's own password, asked again before a change that reaches outside the data directory or removes something; of
+ * a person who has none, the way to sign in again.
+ */
 export function OwnPassword({
   value,
   onChange,
@@ -99,6 +123,8 @@ export function OwnPassword({
   error: string | null;
   hint?: string;
 }) {
+  const again = useSignInAgain();
+  if (again !== null) return <SignInAgain again={again} error={error} />;
   return (
     <Field label={t("jobs.yourPassword")} error={error} {...(hint === undefined ? {} : { hint })}>
       {(props) => (
@@ -130,6 +156,16 @@ export function Said({ children, className }: { children: string; className?: st
     <span lang="en" translate="no" className={className}>
       {children}
     </span>
+  );
+}
+
+/** Why photos wait while no photo worker can be used, and since when. */
+export function PhotosWait({ why }: { why: { reason: string; since?: string } }) {
+  return (
+    <>
+      <Said>{why.reason}</Said>
+      {why.since === undefined ? null : <> {t("search.waitingSince", { since: formatInstant(why.since) })}</>}
+    </>
   );
 }
 

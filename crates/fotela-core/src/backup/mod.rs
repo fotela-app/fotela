@@ -102,6 +102,28 @@ impl FolderRules {
         }
         Ok(path)
     }
+
+    /// Where the operator's socket may be made: in a folder that is there and
+    /// is not inside what the server reads or writes. A folder that holds the
+    /// data directory as well is fine. Nothing is created.
+    pub fn check_socket(&self, socket: &Path) -> Result<()> {
+        let shown = socket.display();
+        let folder = socket.parent().unwrap_or(Path::new("/"));
+        let folder = match std::fs::canonicalize(folder) {
+            Ok(folder) if folder.is_dir() => folder,
+            _ => return Err(Error::Rejected(format!("{shown}: the folder it would be in is not there"))),
+        };
+        for (near, path) in &self.clear {
+            if folder.starts_with(canonical_or(path)) {
+                return Err(Error::Rejected(match near {
+                    Near::Own(what) => format!("{shown} is inside {what}"),
+                    Near::External(slug) => format!("{shown} is inside the folder of the external library {slug}"),
+                    Near::Watched(dir) => format!("{shown} is inside the watched folder {dir}"),
+                }));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What `backup.json` holds, for [`prepare_known`] alone: it has no way to be

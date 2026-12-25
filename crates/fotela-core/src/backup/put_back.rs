@@ -979,6 +979,7 @@ impl Look {
             let libraries: HashSet<LibraryId> = self.loose.iter().map(|l| l.library.clone()).collect();
             // A kill, or a failure, between a sidecar and its row: the index is built again.
             on_writer(writer, move |inst| {
+                inst.changeable()?;
                 libraries.iter().try_for_each(|lib| inst.mark_returning(lib))
             })?;
             let mut failed = false;
@@ -1011,6 +1012,7 @@ impl Look {
             }
             let batch: Vec<Forgotten> = forgotten.by_ref().take(BATCH_SIDECARS).collect();
             let (batch, put, now) = on_writer(writer, move |inst| {
+                inst.changeable()?;
                 let put = inst.put_forgotten(&batch, &mut coming)?;
                 Ok((batch, put, coming))
             })?;
@@ -1043,6 +1045,7 @@ fn one<T: Send + 'static>(
     work: impl FnOnce(&Instance) -> Result<T> + Send + 'static,
 ) -> Result<std::result::Result<T, String>> {
     on_writer(writer, move |inst| {
+        inst.changeable()?;
         Ok(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(inst)))
             .unwrap_or_else(|_| Err(rejected("it could not be put back")))
             .map_err(|e| e.to_string()))
@@ -1114,6 +1117,7 @@ fn put(writer: &Writer, batch: Vec<(Wanted, Found)>) -> Result<Vec<(Wanted, Outc
         return Ok(Vec::new());
     }
     writer.run(move |inst| {
+        inst.changeable()?;
         Ok(batch
             .into_iter()
             .map(|(w, found)| {

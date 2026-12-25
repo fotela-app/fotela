@@ -65,6 +65,12 @@ cargo test --release -p fotela-core --test equivalence -- --ignored   # about 16
 Some tests use external programs (HEIC, video, RAW, restic). They print `NOT TESTED` when the
 program is missing, so a pass that skipped them is visible in the log. That is fine.
 
+## Adding a photo service to move in from
+
+People can move into fotela from another photo service, with their albums and details. One more
+service is one Rust module, and needs no knowledge of the rest of fotela:
+[Writing an import source](docs/guides/writing-an-import-source.md). Open an issue first, as above.
+
 ## What makes a good pull request
 
 This section and [Review](#review) are for collaborators.

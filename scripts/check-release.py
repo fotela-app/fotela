@@ -7,7 +7,9 @@ Unpacks the archive into an empty folder, then with only what is inside it:
 the version is the one named; a new data directory takes a JPEG, a HEIC, a
 DNG and a video; `serve` says that every helper is the included one and
 serves a thumbnail of each of the four; the face helper passes its check with
-SFace; EdgeFace is not in the archive; verify --full passes. Decoders found
+SFace; EdgeFace is not in the archive; verify --full passes. A Linux archive
+holds the photo worker, which makes the thumbnails of another data directory's
+photos over TLS and offers SFace; the others do not. Decoders found
 on PATH do not count: each must be "(included)". Exits 1 with the reason on
 the first thing that is wrong.
 """
@@ -58,6 +60,51 @@ def faces_work(exe, env):
     if status.get("model") != "sface" or not status.get("version"):
         fail(f"{exe}: the face helper does not work as shipped: {status}")
     print(f"faces: {status['model']} {status['version']}")
+
+
+def worker_works(folder, env, source, work):
+    """Fail unless `serve` gets thumbnails from the `fotela-worker` beside it."""
+    exe, program = folder / "fotela", folder / "fotela-worker"
+    own, data, token_file = work / "worker", work / "data-2", work / "token"
+    env = {**env, "FOTELA_DATA": str(data)}
+    run(exe, "init", str(data), env=env)
+    run(exe, "library", "create", "family", env=env)
+    run(exe, "import", str(source), "--library", "family", env=env)
+    code = run(program, "household", "add", "check", "--data", str(own), env=env).split()[-1].split(".")
+    if len(code) != 3 or code[0] != "fw1":
+        fail("fotela-worker household add printed no pairing code")
+    worker = subprocess.Popen([str(program), "serve", "--listen", "127.0.0.1:0", "--data", str(own)],
+                              env=env, stdout=subprocess.PIPE, text=True)
+    try:
+        said = worker.stdout.readline()
+        if "listening on " not in said:
+            fail(f"fotela-worker serve did not start: {said!r}")
+        token_file.write_text(code[1])
+        with open(data / "config.toml", "a") as config:
+            config.write(f'\n[[workers]]\naddress = "{said.split()[-1]}"\n'
+                         f'fingerprint = "{code[2]}"\ntoken_file = "{token_file}"\n')
+        server, log, _, _ = start(exe, env, work / "workers.log")
+        try:
+            # Both sizes of the three photos, asked for by nobody. A video's are made here.
+            deadline = time.monotonic() + 120
+            while True:
+                made = [f for f in (data / "derived").rglob("*") if f.is_file() and "/thumb" in str(f)]
+                if len(made) >= 6:
+                    break
+                if time.monotonic() > deadline:
+                    log.seek(0)
+                    fail(f"the photo worker made {len(made)} of 6 thumbnails:\n{log.read()}")
+                time.sleep(0.5)
+            log.seek(0)
+            offers = [l for l in log.read().splitlines() if " takes photos: " in l]
+            if not offers or "sface-" not in offers[0]:
+                fail(f"the photo worker does not offer SFace: {offers}")
+            print(offers[0])
+        finally:
+            stop(server, log)
+    finally:
+        worker.terminate()
+        worker.wait(timeout=30)
 
 
 def get(url):
@@ -138,6 +185,9 @@ def main():
             if (folder / banned).exists():
                 fail(f"{banned} must not ship in a release")
         exe = folder / "fotela"
+        has_worker = "-linux-" in archive.name
+        if (folder / "fotela-worker").is_file() != has_worker:
+            fail("fotela-worker belongs in the Linux archives, and in no other")
 
         # Nothing from the build: no FOTELA_* variable, no cargo.
         env = {k: v for k, v in os.environ.items() if not k.startswith(("FOTELA_", "CARGO"))}
@@ -190,6 +240,8 @@ def main():
         faces_work(linked, env)
 
         run(exe, "verify", "--full", env=env)
+        if has_worker:
+            worker_works(folder, env, source, work)
         print(f"{archive.name}: works as shipped")
     finally:
         shutil.rmtree(work, ignore_errors=True)

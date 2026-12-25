@@ -1,8 +1,11 @@
 // Chromium through playwright-core, and pages that remember everything that went wrong.
 import { type BrowserContext, type BrowserContextOptions, chromium, type Page } from "playwright-core";
 
-/** An answer, or a request the page itself gave up (a video that was left), that is as it should be. */
-export type Allowed = { path: RegExp; status: number | "aborted" };
+/**
+ * An answer, or a request the page itself gave up (a video that was left), that is as it should be; or another origin
+ * the person is sent to and comes back from.
+ */
+export type Allowed = { path: RegExp; status: number | "aborted" } | { elsewhere: string };
 
 type Entry = { kind: string; text: string; path?: string; status?: number };
 
@@ -72,6 +75,10 @@ export function makeRecorder(origin: string): Recorder {
     unexpected(allow = []) {
       const left = entries.filter((entry) => {
         for (const one of [...ALWAYS, ...allow]) {
+          if ("elsewhere" in one) {
+            if (entry.kind === "request elsewhere" && new URL(entry.text).origin === one.elsewhere) return false;
+            continue;
+          }
           if (entry.kind === "bad answer" && entry.status === one.status && one.path.test(entry.path ?? "")) return false;
           if (entry.kind === "failed request" && one.status === "aborted" && entry.text.includes("ERR_ABORTED") && one.path.test(entry.path ?? "")) return false;
           // Chromium also reports an allowed answer as a console error.
