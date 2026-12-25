@@ -436,7 +436,7 @@ fn only_the_newest_first_link_works_and_none_is_made_once_it_was_used() {
 
     let anna = without_password(&inst);
     inst.first_link(link_token_hash("fr1_a")).unwrap().unwrap();
-    let doc = inst.first_link(link_token_hash("fr1_b")).unwrap().unwrap();
+    let (doc, _) = inst.first_link(link_token_hash("fr1_b")).unwrap().unwrap();
     assert_eq!(doc.links.len(), 1);
     let hash = hash_password("a new password", CHEAP).unwrap();
     assert_eq!(

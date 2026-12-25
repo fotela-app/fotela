@@ -63,7 +63,8 @@ only its hash.
 - **It is made only while nobody can ever have logged in**, and `accounts.json` says so: there is one
   account, and its password is still the word `unset`. Any password replaces that word for good, however it
   is set and by whatever version, so neither a restart nor losing the cache or the sessions opens the way
-  again. Otherwise the answer is `in_use`; without an administrator it is `no_account`.
+  again. The one way back is to restore a backup from before the first password, which has the account as
+  it was then. Otherwise the answer is `in_use`; without an administrator it is `no_account`.
 - **Only the newest one works.** Making one drops the one before, so that a link that was sent twice cannot
   set the password again later. Links an administrator makes on the page are not dropped this way.
 - The log says that a link was made, never its token.

@@ -400,10 +400,9 @@ pub(crate) async fn first_link(app: &Arc<App>) -> Result<Result<(String, Timesta
     let made = tokio::task::spawn_blocking(move || {
         let writer = shared.writer.clone();
         writer.run(move |inst| {
-            Ok(inst.first_link(token_hash)?.map(|doc| {
-                let ends = doc.links.last().and_then(|l| l.ends);
+            Ok(inst.first_link(token_hash)?.map(|(doc, ends)| {
                 shared.replace_links(doc);
-                ends.expect("a reset link ends")
+                ends
             }))
         })
     })

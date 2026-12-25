@@ -299,6 +299,7 @@ export const managedAccount = object({
   created: str,
   disabled: bool,
   removed: bool,
+  "no_password?": bool,
   "ends?": str,
   grants: list(object({ library: str, level: str })),
 });

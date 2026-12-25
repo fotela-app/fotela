@@ -492,7 +492,7 @@ impl Instance {
         if !usable(found, now) {
             return Ok(Err(LinkRefusal::AccountNotUsable));
         }
-        let link = self.reset_link(account, by, token_hash);
+        let link = self.reset_link(account, by, token_hash, now);
         let link_id = link.link_id.clone();
         doc.links.push(link);
         self.write_links(&doc)?;
@@ -503,7 +503,8 @@ impl Instance {
     /// server that nobody has ever logged in to, which the account document says: its one account has
     /// never had a password. (Sessions are a cache, and say nothing once they are lost.) A link made
     /// before this one stops working, so that one that was sent twice cannot set the password again.
-    pub fn first_link(&self, token_hash: String) -> Result<std::result::Result<LinksDoc, NoFirstLink>> {
+    /// Answers when the link ends too.
+    pub fn first_link(&self, token_hash: String) -> Result<std::result::Result<(LinksDoc, Timestamp), NoFirstLink>> {
         self.writable()?;
         let accounts = self.accounts()?.accounts;
         let account = match accounts.as_slice() {
@@ -518,13 +519,12 @@ impl Instance {
         let mut doc = self.links()?;
         doc.links
             .retain(|l| l.kind != RESET || l.account_id.as_ref() != Some(&account.account_id));
-        doc.links.push(self.reset_link(&account.account_id, None, token_hash));
+        doc.links.push(self.reset_link(&account.account_id, None, token_hash, now));
         self.write_links(&doc)?;
-        Ok(Ok(doc))
+        Ok(Ok((doc, after(now, RESET_LIFE_S))))
     }
 
-    fn reset_link(&self, account: &AccountId, by: Option<AccountId>, token_hash: String) -> Link {
-        let now = self.env.clock.now();
+    fn reset_link(&self, account: &AccountId, by: Option<AccountId>, token_hash: String, now: Timestamp) -> Link {
         let mut link = Link::new(LinkId::from_u128(self.env.new_id()), RESET, now);
         link.by = by;
         link.ends = Some(after(now, RESET_LIFE_S));

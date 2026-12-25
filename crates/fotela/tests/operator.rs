@@ -297,6 +297,9 @@ fn a_first_link_sets_the_password_of_an_account_made_without_one_and_then_none_i
             "{password:?}"
         );
     }
+    let phone = json!({ "login": "anna", "password": "unset", "name": "Phone" }).to_string();
+    let refused = server.bare("POST", "/api/v1/devices", &[], Some(&phone));
+    assert_eq!(refused.status, wrong.status);
 
     let first = first_link(&cli);
     let second = first_link(&cli);
@@ -326,6 +329,33 @@ fn a_first_link_sets_the_password_of_an_account_made_without_one_and_then_none_i
     let refused = cli.run(&["operator", "first-link"]);
     assert_eq!(refused.code, 2, "{}", refused.stdout);
     assert!(refused.stderr.contains("never had a password"), "{}", refused.stderr);
+}
+
+#[test]
+fn after_a_restore_no_first_link_is_made_for_an_account_that_had_a_password() {
+    if !restic() {
+        return;
+    }
+    let (cli, _) = operated();
+    let repo = cli.dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let repo = repo.to_str().unwrap();
+    cli.run(&["account", "create", "anna", "--admin", "--no-password"]).ok();
+    cli.run_with_input(&["account", "password", "anna"], &format!("{PASSWORD}\n"))
+        .ok();
+    cli.run(&["backup", "set", repo]).ok();
+    cli.run(&["backup", "push"]).ok();
+    let copy = cli.dir.path().join("copy");
+    cli.run(&["backup", "restore", "--from", repo, copy.to_str().unwrap()]).ok();
+
+    let socket = cli.dir.path().join("copy.sock");
+    let table = format!("[operator]\nsocket = {socket:?}\n");
+    std::fs::write(copy.join("config.toml"), table).unwrap();
+    let mut env = ENV.map(|(name, value)| (name, OsStr::new(value))).to_vec();
+    env.push(("FOTELA_DATA", copy.as_os_str()));
+    let (_server, _) = Server::start_captured(&cli, &[], &env);
+    let answer = said(&socket, r#"{"v":1,"ask":"first_link"}"#);
+    assert!(answer.contains("in_use"), "{answer}");
 }
 
 #[test]
