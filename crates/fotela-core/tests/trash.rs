@@ -274,7 +274,7 @@ impl Blocked {
 /// The asset of the first original, and that original's path.
 fn first_asset(sb: &Sandbox) -> (String, String) {
     let sidecar = sb.sidecars().remove(0);
-    let text = fs::read_to_string(sb.data().join("meta/family/assets").join(&sidecar)).unwrap();
+    let text = sb.sidecar(&sidecar);
     let id = serde_json::from_str::<serde_json::Value>(&text).unwrap()["asset_id"]
         .as_str()
         .unwrap()

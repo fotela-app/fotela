@@ -2,12 +2,12 @@
 title: The encrypted mode
 status: draft
 last_reviewed: 2026-12-25
-applies_to: [crates/fotela-store/src/sealed/, crates/fotela-store/src/waiting.rs]
+applies_to: [crates/fotela-store/src/sealed/, crates/fotela-store/src/waiting.rs, crates/fotela-core/src/instance.rs, crates/fotela/src/passphrase.rs]
 ---
 
 # The encrypted mode
 
-An encrypted data directory keeps everything a person put in it sealed, so that whoever holds the disk learns no picture, name or date from it. **The store is built, and no command makes or opens such a directory yet.** The format ([encrypted-format](../reference/encrypted-format.md)) is version 0 until a cryptographer has reviewed it. This page is about the store; the bytes, the names, the folders and what the encryption does not hide are on that page.
+An encrypted data directory keeps everything a person put in it sealed, so that whoever holds the disk learns no picture, name or date from it. **The format ([encrypted-format](../reference/encrypted-format.md)) is a draft, version 0, until a cryptographer has reviewed it: keep no photo only there.** fotela says so each time it opens such a directory. How to make and open one is in [running fotela](../guides/running-fotela.md). This page is about the code; the bytes, the names, the folders and what the encryption does not hide are on that page.
 
 ## How it fits in
 
@@ -24,7 +24,17 @@ A data directory is plaintext or encrypted as a whole. `Stores::sealed` holds a 
 
 The index, `db/index.db`, is not a sealed file but an encrypted database under the keyring's database key (`Keys::database_key`, `Stores::database_key`), see [the index](index.md#71-one-database-file).
 
-`SessionsFile::sealed` and `SearchFolder::sealed` seal `db/sessions.json` and `db/models/settings.json` under the system key. Whoever opens the instance has to call them.
+`Stores::sessions_file` and `Stores::search_folder` give out `db/sessions.json` and `db/models/settings.json`, sealed under the system key when the store is.
+
+## Opening one
+
+`instance.json` says in the clear that the directory is encrypted. `Instance::open` then asks `Env::passphrase`, before it takes the lock, since a person may be slow to type; opens the keyring after it; and passes the one `Keys` to everything that opens files. The viewer and `verify` open their stores with `Stores::beside`, which shares it, so a library made by one is known to the others.
+
+The command line answers `Env::passphrase` from the first line of standard input, for every command. There is no flag, no variable and no file for it: others on the computer can read the first two, and a file would lie beside what it opens. A wrong passphrase, or none, ends the command with exit code 2 before anything is changed, and `serve` before it listens. A command that reads a password too reads the passphrase first (`passphrase::asked`).
+
+`Instance::set_passphrase` holds the lock alone and replaces `keys/keyring` as a whole, so a crash leaves the old one or the new one. Nothing else is written. **An old copy of the keyring still opens with the old passphrase**, and the keys in it have not changed.
+
+A watched folder, an external library and a backup are refused as a request (`Instance::needs_plain`), which a server's writer survives.
 
 ## What differs from the plaintext store
 
@@ -39,7 +49,7 @@ The index, `db/index.db`, is not a sealed file but an encrypted database under t
 
 | What is found | What the store does |
 | --- | --- |
-| A damaged original, sidecar or document | An error, never an empty answer |
+| A damaged original, sidecar or document | An error, never an empty answer. `StoreError::is_damage` tells it from a disk that fails: a document is then `Error::Damaged`, and a sidecar counts as one that does not parse, so `verify` reports it and the index is built from the others (`rebuild::read_sidecar`) |
 | A damaged thumbnail or face file | It is removed and counts as absent, so it is made again |
 | A search vector or its row that does not open | It is skipped, killed, and made again |
 | A damaged `db/sessions.json` or search settings | Read as if there were none |
@@ -55,6 +65,8 @@ The index, `db/index.db`, is not a sealed file but an encrypted database under t
 - `no_file_and_no_name_on_the_disk_holds_a_word_that_was_stored` writes through every entry point of the store and searches every file and every name for a title, content hashes and a vector. A new way to write a file belongs in it.
 - `the_second_implementation_opens_a_whole_data_directory` reads one with the Python script of `fotela-seal`. It needs `FOTELA_PYTHON`, and says NOT TESTED without it.
 
+`crates/fotela-core/tests/encrypted.rs` and `crates/fotela/tests/encrypted.rs` do the same for a whole data directory and for the program. With `FOTELA_TEST_ENCRYPTED=1` the other integration tests make encrypted data directories ([testing](../guides/testing.md)).
+
 ## Not built
 
-Making and unlocking such a directory (`fotela init`), the decoders' temporary files, which are still plaintext ([heic](heic.md)), the backup, and originals kept in another storage than the local disk.
+The decoders' temporary files, which are still plaintext ([heic](heic.md)), the backup, and originals kept in another storage than the local disk.

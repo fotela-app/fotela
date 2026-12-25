@@ -7,6 +7,7 @@
 //! source is gone. It is never automatic: a file whose purge was interrupted
 //! must not come back to life.
 
+use crate::rebuild::read_sidecar;
 use crate::{Error, Instance, Result};
 use fotela_index as index;
 use fotela_media::Sniff;
@@ -89,7 +90,7 @@ impl Instance {
         let now = self.env.clock.now();
         let asset_id = AssetId::from_u128(self.env.new_id());
         let key = self.meta().sidecar_key(&orphan.locator, &asset_id);
-        if self.meta().get_sidecar(id, &key)?.is_some() {
+        if read_sidecar(self.meta(), id, &key)?.is_some() {
             return Ok(Err("a sidecar already exists at its place; run `fotela rebuild`".into()));
         }
         let sidecar = Sidecar {

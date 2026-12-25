@@ -18,7 +18,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 ## Architecture: how a part works
 
 - [storage.md](architecture/storage.md): the storage layer's interfaces, locators and sidecar keys (§4).
-- [encrypted-mode.md](architecture/encrypted-mode.md): the encrypted store: what differs from the plaintext one, damage and crashes, what is not built.
+- [encrypted-mode.md](architecture/encrypted-mode.md): the encrypted store: how it is opened, what differs from the plaintext one, damage and crashes, what is not built.
 - [write-order-and-recovery.md](architecture/write-order-and-recovery.md): the order an import writes in, and what each crash point leaves (§6).
 - [index.md](architecture/index.md): the SQLite index, rebuild, and why live equals rebuilt (§7).
 - [locking.md](architecture/locking.md): opening a data directory, flock and leases, the cache folder, NFS and SMB (§29).
@@ -57,7 +57,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [what-must-never-change.md](reference/what-must-never-change.md): what no change may alter after P0 (§11).
 - [on-disk-format.md](reference/on-disk-format.md): the plaintext on-disk format: paths, sidecars, the journal, the account and links documents (§5).
 - [identifiers.md](reference/identifiers.md): asset, library and instance identifiers (§3).
-- [encrypted-format.md](reference/encrypted-format.md): the encrypted mode's format (Appendix A): a draft, with nobody's photos in it yet.
+- [encrypted-format.md](reference/encrypted-format.md): the encrypted mode's format (Appendix A): a draft: keep no photo only there.
 - [commands.md](reference/commands.md): the P0 commands and what each does (§8).
 - [dependencies.md](reference/dependencies.md): the crates and programs fotela depends on, and why (§9).
 - [app-contract.md](reference/app-contract.md): what a phone app or other outside client may rely on: discovery, device login, uploads, reading, the changes feed, operations, errors, and what is not settled before the first app release.

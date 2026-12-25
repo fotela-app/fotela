@@ -50,13 +50,13 @@ pub use config::{
     WorkerSettings, operator_settings_at, set_aside,
 };
 pub use detail::{AlbumFile, AssetDetail};
-pub use env::{Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};
+pub use env::{AskPassphrase, Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};
 pub use fotela_index::{CollectRow, GuestAsset};
 pub use fotela_media::{THUMB_VERSION, can_thumbnail, remote, worker};
-pub use fotela_store::BlobRead;
+pub use fotela_store::{BlobRead, Passphrase, RecoveryCode, Typed};
 pub use fotela_store::{FsChecks, FsFamily, FsKind};
 pub use import::{FileOutcome, ImportReport, Skipped, StagedFile, UnitFile};
-pub use instance::{ExternalFolder, Instance, LibraryStatus, Located, LookOnly, Resolved, Status};
+pub use instance::{ExternalFolder, Instance, LibraryStatus, Located, LookOnly, Opener, Resolved, Status};
 pub use lease::LeaseHandle;
 pub use merge::{MergePair, MergeReport, Merged};
 pub use ops::{Batched, GroupItem, ItemResult, MAX_BATCH, Submitted};
@@ -77,7 +77,7 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
-    Store(#[from] fotela_store::StoreError),
+    Store(fotela_store::StoreError),
     #[error(transparent)]
     Index(#[from] fotela_index::IndexError),
     #[error(transparent)]
@@ -108,6 +108,15 @@ impl Error {
     /// What was asked is refused and nothing was done: no reason for a server's writer to stop.
     pub fn is_refusal(&self) -> bool {
         matches!(self, Error::Rejected(_) | Error::LookOnly)
+    }
+}
+
+impl From<fotela_store::StoreError> for Error {
+    fn from(e: fotela_store::StoreError) -> Self {
+        match e.is_damage() {
+            true => Error::Damaged(e.to_string()),
+            false => Error::Store(e),
+        }
     }
 }
 

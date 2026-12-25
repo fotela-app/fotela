@@ -2,9 +2,11 @@
 //! data directory and a source directory.
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
-use fotela_core::{Clock, Env, ExternalFolder, IdSource, Instance, Resolved, Tuning};
+use fotela_core::{Clock, Env, ExternalFolder, IdSource, Instance, RecoveryCode, Resolved, Tuning, Typed};
+use fotela_index::IndexFile;
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
-use fotela_protocol::Timestamp;
+use fotela_protocol::{LibraryId, SidecarKey, Timestamp};
+use fotela_store::{BlobStore, Durability, Fence, Keys, MetaStore, SealedStore, Stores};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -26,6 +28,14 @@ impl IdSource for CounterIds {
     }
 }
 
+/// With `FOTELA_TEST_ENCRYPTED=1` every [`Sandbox`] is an encrypted data directory, for trying the
+/// whole suite on one. What looks at files or needs what such a directory refuses then fails.
+pub fn encrypted() -> bool {
+    std::env::var_os("FOTELA_TEST_ENCRYPTED").is_some_and(|v| v == "1")
+}
+
+pub const PASSPHRASE: &str = "seven brown owls danced";
+
 /// A deterministic environment. `salt` keeps ids of different instances apart.
 pub fn env(salt: u128) -> Env {
     Env {
@@ -41,24 +51,42 @@ pub fn env(salt: u128) -> Env {
             password_passes: 1,
             ..Tuning::default()
         },
+        passphrase: Some(Box::new(|| Ok(Typed::new(PASSPHRASE)))),
         ..Env::default()
     }
+}
+
+pub fn init_encrypted(data: &Path) {
+    let passphrase = Typed::new(PASSPHRASE).new_passphrase().unwrap();
+    Instance::init_encrypted(data, &env(0), &passphrase, &RecoveryCode::random().unwrap()).unwrap();
 }
 
 pub struct Sandbox {
     pub dir: tempfile::TempDir,
     opens: std::cell::Cell<u128>,
+    encrypted: bool,
+    keys: std::cell::OnceCell<Keys>,
 }
 
 impl Sandbox {
     /// An initialised data directory with one library, `family`.
     pub fn new() -> Self {
+        Self::with(encrypted())
+    }
+
+    pub fn with(encrypted: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let this = Self {
             dir,
             opens: std::cell::Cell::new(1),
+            encrypted,
+            keys: Default::default(),
         };
-        Instance::init(&this.data(), &env(0)).unwrap();
+        if encrypted {
+            init_encrypted(&this.data());
+        } else {
+            Instance::init(&this.data(), &env(0)).unwrap();
+        }
         this.open().create_library("family", Some("Family")).unwrap();
         std::fs::create_dir_all(this.src()).unwrap();
         this
@@ -104,18 +132,59 @@ impl Sandbox {
         std::fs::write(&path, bytes).unwrap();
         path
     }
+    /// The files of the originals of `family`; their locators when it is encrypted.
     pub fn originals(&self) -> Vec<String> {
-        list(&self.data().join("originals/family"))
+        let Some((stores, lib)) = self.sealed() else {
+            return list(&self.data().join("originals/family"));
+        };
+        let mut all: Vec<String> = stores.list(&lib).unwrap().map(|l| l.unwrap().to_string()).collect();
+        all.sort();
+        all
     }
+    /// The sidecars of `family`, as [`Sandbox::sidecar`] takes them.
     pub fn sidecars(&self) -> Vec<String> {
-        list(&self.data().join("meta/family/assets"))
+        let Some((stores, lib)) = self.sealed() else {
+            return list(&self.data().join("meta/family/assets"));
+        };
+        let mut all: Vec<String> = stores.list_sidecars(&lib).unwrap().map(|k| k.unwrap().to_string()).collect();
+        all.sort();
+        all
+    }
+    pub fn sidecar(&self, name: impl AsRef<str>) -> String {
+        let name = name.as_ref();
+        let Some((stores, lib)) = self.sealed() else {
+            return std::fs::read_to_string(self.data().join("meta/family/assets").join(name)).unwrap();
+        };
+        let key = SidecarKey::from_raw(name);
+        String::from_utf8(stores.get_sidecar(&lib, &key).unwrap().unwrap()).unwrap()
+    }
+    pub fn index_file(&self) -> IndexFile {
+        let path = self.data().join("db/index.db");
+        match self.sealed() {
+            Some((stores, _)) => IndexFile::encrypted(path, stores.database_key().unwrap()),
+            None => IndexFile::plain(path),
+        }
+    }
+    /// For looking into an encrypted data directory beside whoever has it open.
+    fn sealed(&self) -> Option<(Stores, LibraryId)> {
+        if !self.encrypted {
+            return None;
+        }
+        let keys = self
+            .keys
+            .get_or_init(|| Keys::unlock(&self.data(), &Typed::new(PASSPHRASE)).unwrap());
+        let (data, skip) = (self.data(), Durability::Skip);
+        let stores = Stores::sealed(SealedStore::open(&data, &data, skip, Fence::new(), keys.clone()).unwrap());
+        let libraries = stores.libraries().unwrap();
+        let family = libraries.iter().find(|l| l.slug.as_str() == "family").unwrap();
+        Some((stores, family.library_id.clone()))
     }
     pub fn asset_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self
             .sidecars()
             .iter()
             .map(|rel| {
-                let text = std::fs::read_to_string(self.data().join("meta/family/assets").join(rel)).unwrap();
+                let text = self.sidecar(rel);
                 let v: serde_json::Value = serde_json::from_str(&text).unwrap();
                 v["asset_id"].as_str().unwrap().to_owned()
             })
@@ -128,7 +197,7 @@ impl Sandbox {
     pub fn merge_candidates(&self) -> (Vec<String>, Vec<String>) {
         let (mut pictures, mut videos) = (Vec::new(), Vec::new());
         for rel in self.sidecars() {
-            let text = std::fs::read_to_string(self.data().join("meta/family/assets").join(rel)).unwrap();
+            let text = self.sidecar(rel);
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             let Some(blobs) = v["blobs"].as_array() else { continue };
             let id = v["asset_id"].as_str().unwrap().to_owned();

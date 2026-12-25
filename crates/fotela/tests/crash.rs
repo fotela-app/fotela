@@ -29,10 +29,12 @@ fn assert_clean(cli: &Cli, context: &str) {
     let report = run.json();
     assert_eq!(run.code, 0, "{context}: {report:#}");
     assert!(report["warnings"].as_array().unwrap().is_empty(), "{context}: {report:#}");
-    assert!(
-        cli.files("originals/family/.staging").is_empty(),
-        "{context}: staging is empty"
-    );
+    let staged: Vec<String> = cli
+        .files("originals")
+        .into_iter()
+        .filter(|f| f.contains(".staging/"))
+        .collect();
+    assert!(staged.is_empty(), "{context}: staging is empty: {staged:?}");
     let tmp: Vec<String> = cli.files("meta").into_iter().filter(|f| f.contains(".tmp-")).collect();
     assert!(tmp.is_empty(), "{context}: {tmp:?}");
 }
@@ -70,12 +72,11 @@ fn an_interrupted_import_heals_when_run_again() {
         let before = cli.run(&["verify", "--json"]);
         let kinds = error_kinds(&before.json());
         assert!(kinds.is_empty() || kinds == ["orphan-original"], "{point}: {kinds:?}");
-        for original in cli.files("originals/family").iter().filter(|f| !f.starts_with(".staging")) {
+        for (original, bytes) in cli.originals() {
             // A file at its final path is complete: its name carries the
-            // start of its own content hash.
-            let bytes = std::fs::read(cli.data().join("originals/family").join(original)).unwrap();
+            // start of its own content hash, or it is sealed under its name.
             let hash = blake3::hash(&bytes).to_hex().to_string();
-            let is_paired_video = original.ends_with(".mov");
+            let is_paired_video = original.ends_with(".mov") || original.starts_with("e:");
             assert!(
                 is_paired_video || original.contains(&hash[..8]),
                 "{point}: {original} is not whole"
@@ -91,7 +92,7 @@ fn an_interrupted_import_heals_when_run_again() {
             1,
             "{point}: the Live Photo is still one asset"
         );
-        assert_eq!(cli.files("originals/family").len(), 13, "{point}");
+        assert_eq!(cli.originals().len(), 13, "{point}");
 
         // And once more: nothing left to do.
         let again = cli
@@ -112,11 +113,7 @@ fn an_interrupted_import_can_also_be_repaired_without_the_source() {
         let cli = Cli::new();
         let crashed = cli.crash(&point, &["import", cli.src().to_str().unwrap(), "--library", "family"]);
         assert_eq!(crashed.code, EXIT_FAILPOINT, "{point}");
-        let originals = cli
-            .files("originals/family")
-            .into_iter()
-            .filter(|f| !f.starts_with(".staging"))
-            .count();
+        let originals = cli.originals().len();
 
         cli.run(&["repair", "--adopt-orphans"]).ok();
         assert_clean(&cli, &point);
@@ -124,7 +121,7 @@ fn an_interrupted_import_can_also_be_repaired_without_the_source() {
         // (or the moving half of one); none was dropped, none was invented.
         let blobs: usize = cli.assets().iter().map(|(_, n)| n).sum();
         assert_eq!(blobs, originals, "{point}");
-        assert_eq!(cli.files("originals/family").len(), originals, "{point}");
+        assert_eq!(cli.originals().len(), originals, "{point}");
     }
 }
 
@@ -192,11 +189,7 @@ fn an_interrupted_purge_is_finished_at_the_next_start() {
         );
         assert_clean(&cli, point);
         assert_eq!(cli.assets().len(), 11, "{point}");
-        assert_eq!(
-            cli.files("originals/family").len(),
-            11,
-            "{point}: both halves of the Live Photo are gone"
-        );
+        assert_eq!(cli.originals().len(), 11, "{point}: both halves of the Live Photo are gone");
         let dump = cli.run(&["debug", "dump"]).ok().stdout;
         assert!(dump.contains("# purged (2)") && !dump.contains(&live), "{point}");
         // A second start finds nothing more to do.
@@ -222,15 +215,13 @@ fn losing_the_index_at_the_same_time_changes_nothing() {
     }
 }
 
+fn original_names(cli: &Cli) -> Vec<String> {
+    cli.originals().into_iter().map(|(name, _)| name).collect()
+}
+
 fn extractors(cli: &Cli) -> Vec<u64> {
-    let root = cli.data().join("meta/family/assets");
-    let mut out: Vec<u64> = cli
-        .files("meta/family/assets")
-        .iter()
-        .map(|rel| {
-            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(rel)).unwrap()).unwrap();
-            v["extractor"].as_u64().unwrap()
-        })
+    let mut out: Vec<u64> = (cli.sidecars().iter())
+        .map(|(_, v)| v["extractor"].as_u64().unwrap())
         .collect();
     out.sort();
     out.dedup();
@@ -393,11 +384,9 @@ fn library_to_merge() -> (Cli, String, String, String) {
         }),
     );
     cli.import().ok();
-    let root = cli.data().join("meta/family/assets");
     let mut picture = None;
     let mut video = None;
-    for rel in cli.files("meta/family/assets") {
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(&rel)).unwrap()).unwrap();
+    for (rel, v) in cli.sidecars() {
         let blobs = v["blobs"].as_array().unwrap();
         let id = v["asset_id"].as_str().unwrap().to_owned();
         if blobs.len() == 1 && blobs[0]["mime"] == "video/quicktime" {
@@ -415,20 +404,15 @@ fn library_to_merge() -> (Cli, String, String, String) {
 /// What a finished merge looks like, whoever finished it.
 fn assert_merged(cli: &Cli, kept: &str, absorbed: &str, absorbed_rel: &str, originals: &[String], context: &str) {
     assert_clean(cli, context);
-    assert!(!cli.data().join("meta/family/.merging").exists(), "{context}");
-    let root = cli.data().join("meta/family/assets");
-    let sidecars: Vec<serde_json::Value> = cli
-        .files("meta/family/assets")
-        .iter()
-        .map(|rel| serde_json::from_str(&std::fs::read_to_string(root.join(rel)).unwrap()).unwrap())
-        .collect();
+    assert!(!cli.files("meta").iter().any(|f| f.ends_with("/.merging")), "{context}");
+    let sidecars: Vec<serde_json::Value> = cli.sidecars().into_iter().map(|(_, v)| v).collect();
     let assets = sidecars.iter().filter(|v| v.get("blobs").is_some()).count();
     assert_eq!(
         (sidecars.len(), assets),
         (13, 12),
         "{context}: one asset fewer, its sidecar a stub"
     );
-    let stub: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(absorbed_rel)).unwrap()).unwrap();
+    let (_, stub) = cli.sidecars().into_iter().find(|(at, _)| at == absorbed_rel).unwrap();
     assert_eq!(
         stub,
         serde_json::json!({"v": 1, "asset_id": absorbed, "merged_into": kept}),
@@ -442,7 +426,7 @@ fn assert_merged(cli: &Cli, kept: &str, absorbed: &str, absorbed_rel: &str, orig
         .map(|b| b["role"].as_str().unwrap())
         .collect();
     assert_eq!(roles, ["primary", "live_video"], "{context}");
-    assert_eq!(cli.files("originals/family"), originals, "{context}: no original moved");
+    assert_eq!(original_names(cli), originals, "{context}: no original moved");
 
     let dump = cli.run(&["debug", "dump"]).ok().stdout;
     let tags: Vec<&str> = dump
@@ -465,7 +449,7 @@ fn an_interrupted_merge_is_reported_and_finished_by_the_next_writer() {
         for lose_index in [false, true] {
             let context = format!("{point}, index lost: {lose_index}");
             let (cli, kept, absorbed, absorbed_rel) = library_to_merge();
-            let originals = cli.files("originals/family");
+            let originals = original_names(&cli);
             let crashed = cli.crash(point, &["merge", &kept, &absorbed, "--library", "family", "--apply"]);
             assert_eq!(
                 crashed.code, EXIT_FAILPOINT,
@@ -495,7 +479,7 @@ fn an_interrupted_merge_is_reported_and_finished_by_the_next_writer() {
                 &[]
             };
             assert_eq!(error_kinds(&before), expected, "{context}: {before:#}");
-            assert_eq!(cli.files("originals/family"), originals, "{context}");
+            assert_eq!(original_names(&cli), originals, "{context}");
 
             let repaired = cli.run(&["repair"]).ok();
             assert!(
@@ -515,7 +499,7 @@ fn an_interrupted_merge_is_reported_and_finished_by_the_next_writer() {
 fn a_server_started_on_an_interrupted_merge_finishes_it_and_says_so() {
     for point in MERGE_POINTS {
         let (cli, kept, absorbed, absorbed_rel) = library_to_merge();
-        let originals = cli.files("originals/family");
+        let originals = original_names(&cli);
         let crashed = cli.crash(point, &["merge", &kept, &absorbed, "--library", "family", "--apply"]);
         assert_eq!(crashed.code, EXIT_FAILPOINT, "{point}: {}", crashed.stderr);
 

@@ -1,7 +1,7 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs, scripts/build-search-pack.sh]
 ---
 
@@ -52,6 +52,26 @@ Which way in is for what:
 
 `fotela migrate --from` takes `takeout` (an unpacked Google Takeout of Google Photos), the one
 service there is. It never writes in the export. Without `--apply` it only says what would come.
+
+An encrypted data directory, for a computer whose owner must not be able to read the photos:
+
+```sh
+fotela init --encrypted <dir>                # asks for a passphrase of 16 characters or more, or makes one; shows the recovery code once
+fotela serve                                 # asks for the passphrase before it opens anything or listens
+printf '%s\n' "$PASSPHRASE" | fotela serve   # a program hands it in: the first line of standard input, for every command
+fotela passphrase change                     # the current one, then the new one; nothing else may be using the directory
+fotela passphrase reset --recovery-code      # the recovery code, then the new one
+```
+
+- **The format is a draft that no cryptographer has reviewed.** Keep no photo only there; a later
+  fotela may refuse to open it. Each start says so.
+- Without the passphrase and the recovery code the photos are lost. Nobody can open them, fotela's
+  makers included.
+- After a restart of the computer nothing is served until someone hands the passphrase in.
+- It cannot have a watched folder, an external library or a backup yet, and an existing library
+  cannot be turned into one. It works on Linux and macOS, not on Windows.
+- What it does not hide from whoever runs the computer is in
+  [the format](../reference/encrypted-format.md).
 
 Where the data directory lives (design §29; read by every command):
 

@@ -32,3 +32,25 @@ fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 10 }
 # A test's output is printed when it fails, and at the end again.
 failure-output = "immediate-final"
+
+# With FOTELA_TEST_ENCRYPTED=1: the test files of which every test holds on an
+# encrypted data directory. The others read plain files, or need an external
+# library, a watched folder or a backup, which such a directory refuses. A new
+# test of these files that cannot hold there is named among the exceptions.
+[profile.encrypted]
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 4 }
+default-filter = """
+( (binary_id(fotela::integration)
+    & test(/^(batch|crash|device_cli|encrypted|family|guest_door|lease|listen_setting|locking|look_only|operator|originals|originals_bounds|originals_role|sign_in|trash_routes)::/))
+| (binary_id(fotela-core::integration)
+    & test(/^(cache|changes|config|detail|encrypted|faces|follow|index_epoch|lease|made_elsewhere|pair|search|sharing|writer)::/)) )
+- test(=crash::a_scan_killed_while_recording_a_move_or_a_loss_heals)
+- test(=crash::a_server_that_cannot_write_the_journal_answers_with_an_error_and_stops)
+- test(=crash::an_interrupted_emptying_of_the_trash_heals)
+- test(=crash::an_interrupted_scan_can_also_be_repaired_without_the_folder)
+- test(=crash::an_interrupted_scan_continues_and_ends_with_one_asset_per_file)
+- test(=index_epoch::an_open_whose_recovery_fails_leaves_the_index_untrusted)
+- test(=look_only::a_watched_folder_and_the_days_emptying_wait_until_look_only_ends)
+- test(=operator::no_answer_of_the_channel_holds_a_word_from_a_library)
+"""

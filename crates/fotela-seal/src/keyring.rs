@@ -73,7 +73,7 @@ pub enum WeakPassphrase {
 }
 
 /// Something typed to open the keyring, as it goes into Argon2id.
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct Typed(String);
 
 impl Typed {

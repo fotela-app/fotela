@@ -17,6 +17,7 @@
 //! `serve` refuses to open in between.
 
 use crate::instance::IMPORTING;
+use crate::rebuild::read_sidecar;
 use crate::{Instance, Result, failpoint};
 use fotela_index as index;
 use fotela_media::Sniff;
@@ -167,7 +168,7 @@ impl Instance {
                 sidecar: key.to_string(),
                 reason,
             };
-            let parsed = self.meta().get_sidecar(id, &key)?.map(|b| SidecarFile::parse(&b));
+            let parsed = read_sidecar(self.meta(), id, &key)?;
             let mut sidecar = match parsed {
                 Some(Ok(SidecarFile::Asset(s))) => s,
                 Some(Ok(SidecarFile::Stub(_))) => continue,

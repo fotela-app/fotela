@@ -232,7 +232,12 @@ pub struct Env {
     /// Told once a lease is taken (lease mode only), so that the command line
     /// can release it when a signal stops the process.
     pub on_lease: Option<Box<dyn Fn(crate::LeaseHandle) + Send + Sync>>,
+    /// Asked for the passphrase, once, when the data directory is encrypted.
+    pub passphrase: Option<AskPassphrase>,
 }
+
+/// Gets a passphrase from whoever runs fotela, or says why there is none.
+pub type AskPassphrase = Box<dyn Fn() -> crate::Result<fotela_store::Typed> + Send + Sync>;
 
 impl Default for Env {
     fn default() -> Self {
@@ -244,6 +249,7 @@ impl Default for Env {
             warn: Box::new(|m| eprintln!("warning: {m}")),
             notice: Box::new(|m| eprintln!("{m}")),
             on_lease: None,
+            passphrase: None,
         }
     }
 }

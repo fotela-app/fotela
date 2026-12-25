@@ -1073,6 +1073,7 @@ dependencies = [
  "fotela-media",
  "fotela-protocol",
  "fotela-sources",
+ "fotela-store",
  "futures-util",
  "getrandom 0.4.3",
  "rcgen",
@@ -1084,6 +1085,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "tokio",
+ "zeroize",
  "zip",
 ]
 

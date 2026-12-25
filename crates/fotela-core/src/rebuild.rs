@@ -8,7 +8,7 @@
 use crate::ops::delete_asset_files;
 use crate::{Error, Instance, Result, io_err};
 use fotela_index::{self as index, Index, PutOutcome};
-use fotela_protocol::{LibraryDoc, Op, Record, SidecarFile};
+use fotela_protocol::{LibraryDoc, LibraryId, Op, Record, SidecarFile, SidecarKey};
 use fotela_store::MetaStore;
 use rusqlite::Connection;
 use std::fs;
@@ -58,16 +58,29 @@ pub struct RebuildReport {
     pub elapsed_ms: u64,
 }
 
+/// The sidecar at `key`, or why what is there cannot be used: it does not parse, or does not open.
+pub(crate) fn read_sidecar(
+    meta: &dyn MetaStore,
+    lib: &LibraryId,
+    key: &SidecarKey,
+) -> Result<Option<std::result::Result<SidecarFile, String>>> {
+    Ok(match meta.get_sidecar(lib, key) {
+        Ok(bytes) => bytes.map(|bytes| SidecarFile::parse(&bytes).map_err(|e| e.to_string())),
+        Err(e) if e.is_damage() => Some(Err(e.to_string())),
+        Err(e) => return Err(e.into()),
+    })
+}
+
 /// Write every sidecar of a library into the index, in key order.
 /// A sidecar that cannot be used is left out and noted; `verify` reports it.
 pub(crate) fn load_sidecars(meta: &dyn MetaStore, conn: &Connection, lib: &LibraryDoc) -> Result<Loaded> {
     let mut out = Loaded::default();
     for key in meta.list_sidecars(&lib.library_id)? {
         let key = key?;
-        let Some(bytes) = meta.get_sidecar(&lib.library_id, &key)? else {
+        let Some(file) = read_sidecar(meta, &lib.library_id, &key)? else {
             continue;
         };
-        let file = match SidecarFile::parse(&bytes) {
+        let file = match file {
             Ok(f) => f,
             Err(e) => {
                 out.problems.push(format!("sidecar {key}: {e}"));
@@ -147,11 +160,8 @@ pub(crate) fn replay(inst: &Instance, index: &Index, lib: &LibraryDoc, from: u64
 /// as a hint about where to look, never as authority to delete: the sidecar
 /// must still be there and must still carry the purged asset's id.
 fn finish_purge(inst: &Instance, lib: &fotela_protocol::LibraryId, row: &index::AssetFiles) -> Result<bool> {
-    let Some(bytes) = inst.meta().get_sidecar(lib, &row.sidecar_key)? else {
-        // Blobs go first, the sidecar last: no sidecar means nothing is left.
-        return Ok(false);
-    };
-    let Ok(SidecarFile::Asset(sidecar)) = SidecarFile::parse(&bytes) else {
+    // Blobs go first, the sidecar last: no sidecar means nothing is left.
+    let Some(Ok(SidecarFile::Asset(sidecar))) = read_sidecar(inst.meta(), lib, &row.sidecar_key)? else {
         return Ok(false);
     };
     if sidecar.asset_id.as_str() != row.asset_id {
@@ -159,8 +169,7 @@ fn finish_purge(inst: &Instance, lib: &fotela_protocol::LibraryId, row: &index::
     }
     let mut alias_keys = Vec::new();
     for key in &row.alias_keys {
-        if let Some(bytes) = inst.meta().get_sidecar(lib, key)?
-            && let Ok(SidecarFile::Stub(stub)) = SidecarFile::parse(&bytes)
+        if let Some(Ok(SidecarFile::Stub(stub))) = read_sidecar(inst.meta(), lib, key)?
             && stub.merged_into == sidecar.asset_id
         {
             alias_keys.push(key.clone());

@@ -25,6 +25,7 @@ mod copy;
 mod crash;
 mod device_cli;
 mod devices;
+mod encrypted;
 mod external;
 mod faces;
 mod family;

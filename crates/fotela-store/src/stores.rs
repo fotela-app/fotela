@@ -5,8 +5,8 @@ use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
-    JournalEntry, JournalInfo, MetaStore, NameHint, PlainStore, Result, SealedStore, SegmentText, Staged, StoreError, UploadArea,
-    UploadId,
+    JournalEntry, JournalInfo, MetaStore, NameHint, PlainStore, Result, SealedStore, SearchFolder, SegmentText, SessionsFile,
+    Staged, StoreError, UploadArea, UploadId,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
@@ -86,6 +86,36 @@ impl Stores {
         Self {
             mode: Mode::Sealed(store),
             external: HashMap::new(),
+        }
+    }
+
+    /// Another store on the same data directory, for reading beside this one. An encrypted one
+    /// shares the keys, so that each reads the libraries the other makes.
+    pub fn beside(&self, root: &Path, cache_dir: &Path, durability: Durability) -> Result<Self> {
+        match &self.mode {
+            Mode::Plain(_) => Self::open_in(root, cache_dir, durability),
+            Mode::Sealed(store) => {
+                let keys = store.keys().clone();
+                SealedStore::open(root, cache_dir, durability, Fence::new(), keys).map(Self::sealed)
+            }
+        }
+    }
+
+    /// Where `serve` keeps its sessions, sealed when the data directory is.
+    pub fn sessions_file(&self, cache_dir: &Path, flush: bool) -> SessionsFile {
+        let file = SessionsFile::in_cache(cache_dir, flush);
+        match &self.mode {
+            Mode::Plain(_) => file,
+            Mode::Sealed(store) => file.sealed(store.keys()),
+        }
+    }
+
+    /// The search packs and settings, these sealed when the data directory is.
+    pub fn search_folder(&self, cache_dir: &Path, flush: bool) -> SearchFolder {
+        let folder = SearchFolder::in_cache(cache_dir, flush);
+        match &self.mode {
+            Mode::Plain(_) => folder,
+            Mode::Sealed(store) => folder.sealed(store.keys()),
         }
     }
 

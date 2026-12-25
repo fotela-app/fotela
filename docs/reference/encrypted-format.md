@@ -1,7 +1,7 @@
 ---
 title: The encrypted mode's format
 status: draft
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela-seal/]
 ---
 
@@ -9,7 +9,7 @@ applies_to: [crates/fotela-seal/]
 
 ## Appendix A: Format specification of the encrypted mode
 
-**This specification has not been reviewed by a cryptographer, so its version is 0 and nobody should keep a photo in it.** The review comes before version 1; a fotela that writes version 1 refuses version 0. The code is `crates/fotela-seal`, and [the encrypted store](../architecture/encrypted-mode.md) of `fotela-store` keeps files in it. No command uses that store yet: `fotela init` makes plaintext data directories only.
+**This specification has not been reviewed by a cryptographer, so its version is 0 and nobody should keep a photo in it.** The review comes before version 1; a fotela that writes version 1 refuses version 0. The code is `crates/fotela-seal`, and [the encrypted store](../architecture/encrypted-mode.md) of `fotela-store` keeps files in it. `fotela init --encrypted` makes such a data directory, and each start says that it is a draft.
 
 What it is for: whoever runs the machine or the storage reads disks, snapshots and buckets, also at several points in time, and learns no picture, name or date from them. It is not against somebody who controls the running server.
 

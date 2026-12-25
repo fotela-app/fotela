@@ -14,6 +14,7 @@
 //! has not seen (picked up at the next start).
 
 use crate::instance::IMPORTING;
+use crate::rebuild::read_sidecar;
 use crate::{Error, Instance, Result, failpoint, io_err};
 use fotela_index as index;
 use fotela_media::{Class, Kind, LIVE_VIDEO_MAX_MS, Sniff};
@@ -593,9 +594,7 @@ impl Instance {
             // its key: an index restored from an older copy, say. That
             // sidecar is the truth; replacing it would change the asset's id
             // and orphan every album and tag that refers to it.
-            if let Some(existing) = self.meta().get_sidecar(id, &key)?
-                && let Ok(file @ SidecarFile::Asset(_)) = SidecarFile::parse(&existing)
-            {
+            if let Some(Ok(file @ SidecarFile::Asset(_))) = read_sidecar(self.meta(), id, &key)? {
                 report.duplicates += blobs.len() as u64;
                 // The files were new to the index, not to the library.
                 let existing_id = match &file {

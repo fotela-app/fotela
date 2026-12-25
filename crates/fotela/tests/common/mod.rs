@@ -2,6 +2,8 @@
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
+use fotela_protocol::LibraryId;
+use fotela_store::{BlobStore, Durability, Fence, Keys, MetaStore, SealedStore, Stores, Typed};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -9,6 +11,7 @@ use std::process::{Child, Command, Output};
 
 pub struct Cli {
     pub dir: tempfile::TempDir,
+    encrypted: bool,
 }
 
 pub struct Run {
@@ -28,14 +31,33 @@ impl Run {
     }
 }
 
+fn encrypted() -> bool {
+    std::env::var_os("FOTELA_TEST_ENCRYPTED").is_some_and(|v| v == "1")
+}
+
+pub const PASSPHRASE: &str = "seven brown owls danced";
+
 impl Cli {
     /// A data directory with one library, and a source directory holding
     /// twelve assets' worth of files: ten photos, a Live Photo, a screenshot.
     pub fn new() -> Self {
-        let this = Self {
+        Self::with(encrypted())
+    }
+
+    /// No data directory yet: for a test that puts one there. Never encrypted.
+    pub fn empty() -> Self {
+        Self {
             dir: tempfile::tempdir().unwrap(),
+            encrypted: false,
+        }
+    }
+
+    pub fn with(encrypted: bool) -> Self {
+        let this = Self {
+            encrypted,
+            ..Self::empty()
         };
-        this.run(&["init", this.data().to_str().unwrap()]).ok();
+        this.init(&this.data());
         this.run(&["library", "create", "family"]).ok();
         for n in 0..10u32 {
             let date = format!("2019:06:{:02} 08:00:{n:02}", 1 + n);
@@ -65,6 +87,20 @@ impl Cli {
         this.write("shot.png", &png(b"shot"));
         this
     }
+    /// A new data directory: encrypted with `FOTELA_TEST_ENCRYPTED=1`, for trying the whole suite
+    /// on one. What looks at files or needs what such a directory refuses then fails.
+    fn init(&self, dir: &Path) {
+        let mut args = vec!["init", dir.to_str().unwrap()];
+        if self.encrypted {
+            std::fs::write(self.typed(), format!("{PASSPHRASE}\n")).unwrap();
+            args.push("--encrypted");
+        }
+        self.run(&args).ok();
+    }
+    /// What is typed first at every command, when the data directory is encrypted.
+    fn typed(&self) -> PathBuf {
+        self.dir.path().join("typed")
+    }
     pub fn data(&self) -> PathBuf {
         self.dir.path().join("data")
     }
@@ -89,6 +125,9 @@ impl Cli {
                 "batch_files=4,durable=0,segment_max_records=3,password_memory_kib=64,password_passes=1",
             )
             .env_remove("FOTELA_FAILPOINT");
+        if self.encrypted {
+            cmd.stdin(std::fs::File::open(self.typed()).unwrap());
+        }
         cmd
     }
     fn finish(out: Output) -> Run {
@@ -119,7 +158,12 @@ impl Cli {
             .spawn()
             .unwrap();
         // A child that refuses before reading closes the pipe; its reply is what counts.
-        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let first = if self.encrypted {
+            format!("{PASSPHRASE}\n")
+        } else {
+            String::new()
+        };
+        let _ = child.stdin.take().unwrap().write_all((first + input).as_bytes());
         Self::finish(child.wait_with_output().unwrap())
     }
     /// Run with a failpoint armed; the process is expected to die there.
@@ -152,13 +196,53 @@ impl Cli {
     pub fn files(&self, sub: &str) -> Vec<String> {
         list(&self.data().join(sub))
     }
+    /// The originals of `family` with their content; not what waits in staging.
+    pub fn originals(&self) -> Vec<(String, Vec<u8>)> {
+        let Some((stores, lib)) = self.sealed() else {
+            let root = self.data().join("originals/family");
+            let names = list(&root).into_iter().filter(|f| !f.starts_with(".staging"));
+            return names.map(|f| (f.clone(), std::fs::read(root.join(f)).unwrap())).collect();
+        };
+        let read = |at: &fotela_protocol::Locator| {
+            let mut bytes = Vec::new();
+            stores.open(&lib, at).unwrap().read_to_end(&mut bytes).unwrap();
+            bytes
+        };
+        let all = stores.list(&lib).unwrap().map(|l| l.unwrap());
+        all.map(|l| (l.to_string(), read(&l))).collect()
+    }
+    /// The sidecars of `family`: where each lies below its folder, and what it says.
+    pub fn sidecars(&self) -> Vec<(String, serde_json::Value)> {
+        let read = |(at, bytes): (String, Vec<u8>)| (at, serde_json::from_slice(&bytes).unwrap());
+        self.sidecar_files().into_iter().map(read).collect()
+    }
+    fn sidecar_files(&self) -> Vec<(String, Vec<u8>)> {
+        let Some((stores, lib)) = self.sealed() else {
+            let root = self.data().join("meta/family/assets");
+            let read = |f: String| (f.clone(), std::fs::read(root.join(f)).unwrap());
+            return list(&root).into_iter().map(read).collect();
+        };
+        let keys = stores.list_sidecars(&lib).unwrap().map(|k| k.unwrap());
+        keys.map(|k| (k.to_string(), stores.get_sidecar(&lib, &k).unwrap().unwrap()))
+            .collect()
+    }
+    /// For looking into an encrypted data directory beside whoever has it open.
+    fn sealed(&self) -> Option<(Stores, LibraryId)> {
+        if !self.encrypted {
+            return None;
+        }
+        let (data, skip) = (self.data(), Durability::Skip);
+        let keys = Keys::unlock(&data, &Typed::new(PASSPHRASE)).unwrap();
+        let stores = Stores::sealed(SealedStore::open(&data, &data, skip, Fence::new(), keys).unwrap());
+        let libraries = stores.libraries().unwrap();
+        let family = libraries.iter().find(|l| l.slug.as_str() == "family").unwrap();
+        Some((stores, family.library_id.clone()))
+    }
     /// `(asset_id, number of blobs)` of every sidecar.
     pub fn assets(&self) -> Vec<(String, usize)> {
-        let root = self.data().join("meta/family/assets");
-        list(&root)
+        self.sidecars()
             .iter()
-            .map(|rel| {
-                let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(rel)).unwrap()).unwrap();
+            .map(|(_, v)| {
                 (
                     v["asset_id"].as_str().unwrap().to_owned(),
                     v["blobs"].as_array().unwrap().len(),
@@ -542,13 +626,19 @@ pub fn item_named(server: &Server, name: &str) -> serde_json::Value {
 /// Make every sidecar look as extractor 1 wrote it, and rebuild the index
 /// from them.
 pub fn as_if_extractor_1(cli: &Cli) {
-    let root = cli.data().join("meta/family/assets");
-    for rel in cli.files("meta/family/assets") {
-        let path = root.join(rel);
-        let parsed = fotela_protocol::SidecarFile::parse(&std::fs::read(&path).unwrap()).unwrap();
+    let sealed = cli.sealed();
+    for (at, bytes) in cli.sidecar_files() {
+        let parsed = fotela_protocol::SidecarFile::parse(&bytes).unwrap();
         if let fotela_protocol::SidecarFile::Asset(mut s) = parsed {
             s.extractor = 1;
-            std::fs::write(&path, s.to_bytes()).unwrap();
+            let path = cli.data().join("meta/family/assets").join(&at);
+            match &sealed {
+                None => std::fs::write(path, s.to_bytes()).unwrap(),
+                Some((stores, lib)) => {
+                    let key = fotela_protocol::SidecarKey::from_raw(at);
+                    stores.put_sidecar(lib, &key, &s.to_bytes()).unwrap();
+                }
+            }
         }
     }
     cli.run(&["rebuild"]).ok();

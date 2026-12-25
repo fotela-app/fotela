@@ -15,9 +15,7 @@ fn db(sb: &Sandbox) -> PathBuf {
 
 /// The index, read beside whoever has it open.
 fn reader(sb: &Sandbox) -> Index {
-    Index::open_read_only(&fotela_index::IndexFile::plain(db(sb)))
-        .unwrap()
-        .unwrap()
+    Index::open_read_only(&sb.index_file()).unwrap().unwrap()
 }
 
 fn library(inst: &Instance, slug: &str) -> LibraryId {

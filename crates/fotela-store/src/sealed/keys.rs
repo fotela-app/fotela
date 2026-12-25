@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use fotela_protocol::LibraryId;
-use fotela_seal::{Keyring, MasterKey, Passphrase, RecoveryCode, Scope, Typed};
+use fotela_seal::{Keyring, MasterKey, Passphrase, RecoveryCode, Scope, SealError, Typed};
 
 use zeroize::Zeroizing;
 
@@ -50,11 +50,37 @@ impl Keys {
 
     /// Opens the keyring of the data directory `root`.
     pub fn unlock(root: &Path, passphrase: &Typed) -> Result<Self> {
+        Self::open_with(root, |ring| ring.unlock(passphrase))
+    }
+
+    /// The same with the recovery code, for setting another passphrase.
+    pub fn recover(root: &Path, code: &Typed) -> Result<Self> {
+        Self::open_with(root, |ring| ring.recover(code))
+    }
+
+    fn open_with(root: &Path, open: impl FnOnce(&Keyring) -> fotela_seal::Result<MasterKey>) -> Result<Self> {
         let path = root.join(KEYRING);
         let bytes = read_optional(&path)?.ok_or_else(|| StoreError::Other(format!("{} is missing", path.display())))?;
         let ring = Keyring::parse(&bytes).map_err(seal_err(&path))?;
-        let master = ring.unlock(passphrase).map_err(seal_err(&path))?;
+        let master = open(&ring).map_err(|e| match e {
+            SealError::WrongPassphrase => StoreError::WrongPassphrase,
+            e => seal_err(&path)(e),
+        })?;
         Self::opened(path, ring, master)
+    }
+
+    /// Replaces the passphrase. Nothing but the keyring is written, whole and in one step.
+    pub fn set_passphrase(&self, new: &Passphrase) -> Result<()> {
+        self.change(true, |ring| ring.set_passphrase(&self.0.master, new))
+    }
+
+    fn change(&self, flush: bool, change: impl FnOnce(&mut Keyring) -> fotela_seal::Result<()>) -> Result<()> {
+        let mut ring = self.0.ring.lock().unwrap();
+        let mut changed = ring.clone();
+        change(&mut changed).map_err(seal_err(&self.0.path))?;
+        atomic_write_private(&self.0.path, &changed.to_bytes(), flush)?;
+        *ring = changed;
+        Ok(())
     }
 
     fn opened(path: PathBuf, ring: Keyring, master: MasterKey) -> Result<Self> {
@@ -93,11 +119,6 @@ impl Keys {
 
     /// Makes the key of a new library, and writes it down before anything is sealed under it.
     pub(super) fn add(&self, id: &LibraryId, flush: bool) -> Result<()> {
-        let mut ring = self.0.ring.lock().unwrap();
-        let mut wider = ring.clone();
-        wider.add_library(&self.0.master, id).map_err(seal_err(&self.0.path))?;
-        atomic_write_private(&self.0.path, &wider.to_bytes(), flush)?;
-        *ring = wider;
-        Ok(())
+        self.change(flush, |ring| ring.add_library(&self.0.master, id).map(|_| ()))
     }
 }

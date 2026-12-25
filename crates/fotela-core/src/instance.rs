@@ -8,7 +8,10 @@ use crate::{Env, Error, Result, io_err};
 use fotela_index::{self as index, Index, IndexFile};
 use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, LibraryId, Mode, Slug};
 use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_path, read_epoch, record_epoch};
-use fotela_store::{BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, MetaStore, RealOps, Stores, fs_kind};
+use fotela_store::{
+    BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, Keys, MetaStore, Passphrase, RealOps, RecoveryCode, SealedStore,
+    Stores, Typed, fs_kind,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
@@ -248,22 +251,41 @@ fn read_instance_doc(root: &Path) -> Result<InstanceDoc> {
         }
         Err(e) => return Err(io_err(&path)(e)),
     };
-    let doc = InstanceDoc::parse(&bytes)?;
-    if doc.mode != Mode::Plain {
-        return Err(Error::Environment(
-            "this data directory is encrypted; this build only supports plain mode".into(),
-        ));
-    }
-    Ok(doc)
+    Ok(InstanceDoc::parse(&bytes)?)
 }
 
-fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence) -> Result<Stores> {
+/// Said at every start until the format is version 1.
+const DRAFT: &str = "this data directory is encrypted in a draft of the format, which no cryptographer has reviewed and a later fotela may not open: keep no photo only here";
+
+/// What opens the data directory: nothing for a plain one. Asked before the lock is taken, so
+/// that nobody waits for a person who types; used after, when no other process changes the keyring.
+fn ask_passphrase(doc: &InstanceDoc, env: &Env) -> Result<Option<Typed>> {
+    if doc.mode == Mode::Plain {
+        return Ok(None);
+    }
+    let ask = env.passphrase.as_ref().ok_or_else(|| {
+        Error::Environment("this data directory is encrypted, and nothing here can ask for its passphrase".into())
+    })?;
+    ask().map(Some)
+}
+
+fn unlock(root: &Path, passphrase: Option<Typed>, env: &Env) -> Result<Option<Keys>> {
+    let Some(passphrase) = passphrase else { return Ok(None) };
+    let keys = Keys::unlock(root, &passphrase)?;
+    env.say(DRAFT);
+    Ok(Some(keys))
+}
+
+fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Option<Keys>) -> Result<Stores> {
     let durability = if env.tuning.durable {
         Durability::Flush
     } else {
         Durability::Skip
     };
-    Ok(Stores::open_fenced(root, cache_dir, durability, fence)?)
+    Ok(match keys {
+        None => Stores::open_fenced(root, cache_dir, durability, fence)?,
+        Some(keys) => Stores::sealed(SealedStore::open(root, cache_dir, durability, fence, keys)?),
+    })
 }
 
 /// The index in `cache_dir`, encrypted when the data directory is.
@@ -372,9 +394,30 @@ fn place(root: &Path, instance: &InstanceId, env: &Env, create: bool) -> Result<
     Ok(Placement { data_kind, cache_dir })
 }
 
+/// What opens a keyring.
+pub enum Opener {
+    Passphrase(Typed),
+    Recovery(Typed),
+}
+
 impl Instance {
     /// Create a new, empty data directory in plain mode.
     pub fn init(root: &Path, env: &Env) -> Result<InstanceDoc> {
+        Self::init_in(root, env, None)
+    }
+
+    /// Create one in encrypted mode, which `passphrase` opens, and `recovery` when that is lost.
+    pub fn init_encrypted(root: &Path, env: &Env, passphrase: &Passphrase, recovery: &RecoveryCode) -> Result<InstanceDoc> {
+        if cfg!(windows) {
+            return Err(Error::Environment(
+                "an encrypted data directory cannot be made on Windows: photos being decoded would lie on the disk in the clear"
+                    .into(),
+            ));
+        }
+        Self::init_in(root, env, Some((passphrase, recovery)))
+    }
+
+    fn init_in(root: &Path, env: &Env, encrypted: Option<(&Passphrase, &RecoveryCode)>) -> Result<InstanceDoc> {
         fs::create_dir_all(root).map_err(io_err(root))?;
         if root.join(INSTANCE_DOC).exists() {
             return Err(Error::Environment(format!(
@@ -388,11 +431,12 @@ impl Instance {
         let doc = InstanceDoc {
             format_version: FORMAT_VERSION,
             instance_id: InstanceId::from_u128(env.new_id()),
-            mode: Mode::Plain,
+            mode: if encrypted.is_some() { Mode::Encrypted } else { Mode::Plain },
             created_at: env.clock.now(),
         };
         let Placement { cache_dir, .. } = place(root, &doc.instance_id, env, true)?;
-        let store = open_store(root, &cache_dir, env, Fence::new())?;
+        let keys = encrypted.map(|(p, r)| Keys::create(root, p, r)).transpose()?;
+        let store = open_store(root, &cache_dir, env, Fence::new(), keys)?;
         for dir in ["db", "derived"] {
             let p = cache_dir.join(dir);
             fs::create_dir_all(&p).map_err(io_err(&p))?;
@@ -408,9 +452,16 @@ impl Instance {
     /// interrupted run left behind (design doc §6.4).
     pub fn open(root: &Path, env: Env) -> Result<Self> {
         let doc = read_instance_doc(root)?;
+        let passphrase = ask_passphrase(&doc, &env)?;
         let placement = place(root, &doc.instance_id, &env, true)?;
         let lock = DirLock::acquire(root, &placement.data_kind, &env, true)?;
-        let store = open_store(root, &placement.cache_dir, &env, lock.fence())?;
+        let store = open_store(
+            root,
+            &placement.cache_dir,
+            &env,
+            lock.fence(),
+            unlock(root, passphrase, &env)?,
+        )?;
         let libraries = store.libraries()?;
         let lease = lock.mode() == LockMode::Lease;
         let data_dir = Located::at(fs::canonicalize(root).map_err(io_err(root))?);
@@ -471,6 +522,7 @@ impl Instance {
     /// Fails if a writer holds the directory.
     pub fn open_read_only(root: &Path, env: Env) -> Result<Self> {
         let doc = read_instance_doc(root)?;
+        let passphrase = ask_passphrase(&doc, &env)?;
         let placement = place(root, &doc.instance_id, &env, false)?;
         let lock = DirLock::acquire(root, &placement.data_kind, &env, false)?;
         if let Some(previous) = lock.previous()
@@ -481,7 +533,13 @@ impl Instance {
                 placement.cache_dir.join("db").display()
             )));
         }
-        let store = open_store(root, &placement.cache_dir, &env, lock.fence())?;
+        let store = open_store(
+            root,
+            &placement.cache_dir,
+            &env,
+            lock.fence(),
+            unlock(root, passphrase, &env)?,
+        )?;
         let libraries = store.libraries()?;
         let index_file = index_file(&store, &placement.cache_dir);
         let index = Index::open_read_only(&index_file)?;
@@ -625,6 +683,38 @@ impl Instance {
         self.doc.mode
     }
 
+    /// Refuses what an encrypted data directory has no room for.
+    pub(crate) fn needs_plain(&self, what: &str) -> Result<()> {
+        match self.doc.mode {
+            Mode::Plain => Ok(()),
+            Mode::Encrypted => Err(Error::Rejected(format!("an encrypted data directory cannot have {what}"))),
+        }
+    }
+
+    /// Whether opening `root` asks for a passphrase.
+    pub fn is_encrypted(root: &Path) -> Result<bool> {
+        Ok(read_instance_doc(root)?.mode == Mode::Encrypted)
+    }
+
+    /// Set another passphrase for the encrypted data directory `root`. `old` opens it: the
+    /// passphrase, or the recovery code. Only the keyring is written, so nothing may be using it.
+    pub fn set_passphrase(root: &Path, env: &Env, old: &Opener, new: &Passphrase) -> Result<()> {
+        let doc = read_instance_doc(root)?;
+        if doc.mode == Mode::Plain {
+            return Err(Error::Rejected(format!(
+                "{} is not encrypted and has no passphrase",
+                root.display()
+            )));
+        }
+        let placement = place(root, &doc.instance_id, env, false)?;
+        let _lock = DirLock::acquire(root, &placement.data_kind, env, true)?;
+        let keys = match old {
+            Opener::Passphrase(typed) => Keys::unlock(root, typed)?,
+            Opener::Recovery(typed) => Keys::recover(root, typed)?,
+        };
+        Ok(keys.set_passphrase(new)?)
+    }
+
     /// How the data directory is held: `flock`, `lease` or `none` (§29).
     pub fn lock_mode(&self) -> &'static str {
         self._lock.mode().text()
@@ -637,12 +727,12 @@ impl Instance {
 
     /// The file where `serve` keeps its sessions, beside the index.
     pub fn sessions_file(&self) -> fotela_store::SessionsFile {
-        fotela_store::SessionsFile::in_cache(&self.cache_dir, self.env.tuning.durable)
+        self.store.sessions_file(&self.cache_dir, self.env.tuning.durable)
     }
 
     /// The search packs and settings, beside the index.
     pub fn search_folder(&self) -> fotela_store::SearchFolder {
-        fotela_store::SearchFolder::in_cache(&self.cache_dir, self.env.tuning.durable)
+        self.store.search_folder(&self.cache_dir, self.env.tuning.durable)
     }
 
     /// What recovery did while this instance was opened.
@@ -724,6 +814,7 @@ impl Instance {
         around: &Resolved,
     ) -> Result<LibraryDoc> {
         self.writable()?;
+        self.needs_plain("an external library, whose photos lie in the clear in their folder")?;
         let dir = &folder.found;
         if dir.overlaps(&self.data_dir) {
             return Err(Error::Rejected(
