@@ -128,6 +128,7 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 | 500 | `server_error` | The server failed; the details are only in its log |
 | 503 | `busy` | The server is busy (`Retry-After`): a full login queue (1 second) or 8 uploads already being received (30 seconds) |
 | | `search_off` | Search cannot be used now: no search helper, no model, a model that failed its check, or a helper on another computer that cannot be reached or is not the paired one; `error` says which, and whether it is checked again |
+| | `look_only` | Any change, while whoever runs the server lets nothing be changed ([look only](../architecture/operator-channel.md)); reading, logging in and `has` go on. It says nothing about the photo, so an upload answered this way has no `Fotela-Outcome`: keep the photo and try again after `Retry-After` (300 seconds) |
 | 507 | `no_space` | Not enough disk space for an upload |
 
 ## Logging in as a device
@@ -137,7 +138,7 @@ A device trades a password for a token once, then sends the token on every reque
 | Route | Needs | Body | Answer |
 |---|---|---|---|
 | `POST /api/v1/devices` | nothing | `{"login", "password", "name"}` | 201 `{"token", "device_id", "account": {"account_id", "login", "name", "role"}}` |
-| `GET /api/v1/session` | nothing | | `{"account"?, "no_login", "setup"}`: who the token belongs to; no `account` when nobody is logged in |
+| `GET /api/v1/session` | nothing | | `{"account"?, "no_login", "setup", "look_only"?}`: who the token belongs to; no `account` when nobody is logged in; `look_only` is `true` while nothing can be changed |
 | `GET /api/v1/devices` | session | | `{"devices": [{"device_id", "name", "created", "last_used"?}]}`, the account's own devices |
 | `DELETE /api/v1/devices/{device_id}` | session | empty, **with** `Content-Type: application/json` | 204. A device deleting itself with its own token is how an app logs out |
 
