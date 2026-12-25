@@ -32,7 +32,7 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | Errors | `thiserror` | protocol, store, media, index, core | MIT OR Apache-2.0 |
 | Temporary folders for the decoder programs | `tempfile` | media | MIT OR Apache-2.0 |
 | Image decoding and scaling (`fast_image_resize` is not used), see §16 | `image` | media, `fotela-raw` | MIT OR Apache-2.0 |
-| HTTP, see §16 | `axum`, `tokio`, `futures-util` | `fotela` | MIT; MIT; MIT OR Apache-2.0 |
+| HTTP, see §16 (`axum` with its `form` feature, for the form a browser brings from a sign-in service) | `axum`, `tokio`, `futures-util` | `fotela` | MIT; MIT; MIT OR Apache-2.0 |
 | Password hashing (Argon2id), see §27 | `argon2` | core | MIT OR Apache-2.0 |
 | The signature of a sign-in service's token (RS256, ES256, EdDSA), see [signing in with a sign-in service](../architecture/outside-sign-in.md) (linked in already, under `rustls`; direct since 2026-12-25) | `ring` 0.17 | `fotela` | Apache-2.0 AND ISC |
 | The base64url of that token and of its keys (in the lock file already, under `argon2`; direct since 2026-12-25) | `base64ct` | `fotela` | Apache-2.0 OR MIT |
