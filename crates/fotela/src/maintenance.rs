@@ -210,7 +210,7 @@ pub(crate) async fn trash_plan(State(app): State<Arc<App>>) -> Response {
 pub(crate) async fn trash_empty(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -220,7 +220,7 @@ pub(crate) async fn trash_empty(
     };
     let refused =
         "log in to empty the trash; without a login, stop the server and run `fotela trash empty --library <slug> --apply`";
-    if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
+    if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
         return refusal;
     }
     if app.writer.stopped() {

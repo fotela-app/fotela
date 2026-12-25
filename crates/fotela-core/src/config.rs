@@ -10,6 +10,8 @@
 //! the settings an administrator cannot change on this server (OpenSpec
 //! `fixed-settings`), written likewise. `[operator]`: the socket on which
 //! `serve` answers whoever runs it (OpenSpec `operator-channel`), written
+//! likewise. `[sign_in]`: the sign-in service whose signed answers sign in
+//! the accounts tied to it (`docs/architecture/outside-sign-in.md`), written
 //! likewise.
 //!
 //! The file is written whole and atomically ([`MetaStore::put_doc`]). The
@@ -54,6 +56,7 @@ const SEARCH_HELPER: &str = "search_helper";
 const WORKERS: &str = "workers";
 const FIXED: &str = "fixed";
 const OPERATOR: &str = "operator";
+const SIGN_IN: &str = "sign_in";
 /// In `[fixed] settings`: every name, also those a later version adds.
 const ALL: &str = "all";
 /// The most connections to one worker.
@@ -111,6 +114,21 @@ pub struct OperatorSettings {
     pub socket: PathBuf,
     /// Nothing in a library can be changed, only looked at and downloaded.
     pub look_only: bool,
+}
+
+/// The `[sign_in]` table: the service that says who somebody is, and what its answers are checked
+/// with. As written: what an address or a key has to be is the caller's to check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInSettings {
+    /// What the button of the login page calls it.
+    pub name: String,
+    pub issuer: String,
+    /// Where a browser is sent to sign in.
+    pub authorize: String,
+    /// What the service knows this server as; the address it is reached at when absent.
+    pub client_id: Option<String>,
+    /// The service's public keys, a JWK set.
+    pub jwks: String,
 }
 
 /// A setting whoever runs the server can fix: an administrator then cannot
@@ -358,6 +376,32 @@ fn operator_of(table: &toml::Table) -> Result<Option<OperatorSettings>> {
     Ok(Some(OperatorSettings { socket, look_only }))
 }
 
+/// The `[sign_in]` table of `table`, when there is one. A key it does not know is an error, as for
+/// `[operator]`: a check somebody meant to set would otherwise be left out unnoticed.
+fn sign_in_of(table: &toml::Table) -> Result<Option<SignInSettings>> {
+    let Some(value) = table.get(SIGN_IN) else {
+        return Ok(None);
+    };
+    let known = ["name", "issuer", "authorize", "client_id", "jwks"];
+    let sign_in = value.as_table().ok_or_else(|| damaged("[sign_in] is not a table"))?;
+    if let Some(key) = sign_in.keys().find(|key| !known.contains(&key.as_str())) {
+        return Err(damaged(format!("[sign_in] has {key:?}, which this version does not know")));
+    }
+    let optional = |key: &str| match sign_in.get(key) {
+        None => Ok(None),
+        Some(toml::Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(damaged(format!("[sign_in] {key} is not a string"))),
+    };
+    let text = |key: &str| optional(key)?.ok_or_else(|| damaged(format!("[sign_in] has no {key}")));
+    Ok(Some(SignInSettings {
+        name: text("name")?,
+        issuer: text("issuer")?,
+        authorize: text("authorize")?,
+        client_id: optional("client_id")?,
+        jwks: text("jwks")?,
+    }))
+}
+
 /// What `table` fixes: its `[fixed]` table, and with `[operator]` also where `serve` listens. That is
 /// the only thing `serve` saves in this file, which is then its operator's alone to write.
 fn fixed_of(table: &toml::Table) -> Result<FixedSettings> {
@@ -420,12 +464,13 @@ pub struct SetAside {
     pub kept: Vec<u8>,
     /// What is set aside: the tables alone, under the head comment.
     pub aside: Vec<u8>,
-    /// Whether `[serve]` is among it, `[search_helper]`, `[[workers]]`, `[fixed]` and `[operator]`.
+    /// Whether `[serve]` is among it, `[search_helper]`, `[[workers]]`, `[fixed]`, `[operator]` and `[sign_in]`.
     pub serve: bool,
     pub search_helper: bool,
     pub workers: bool,
     pub fixed: bool,
     pub operator: bool,
+    pub sign_in: bool,
 }
 
 /// A `config.toml` restored from a backup, with the tables that belong to
@@ -435,7 +480,8 @@ pub struct SetAside {
 /// copy looked at on the same computer does not find the token files, search
 /// as the original's household and send its photos to a worker; and `[fixed]`
 /// and `[operator]`, so that a library taken home is its administrator's to
-/// set up and does not answer where the original did. A file that
+/// set up and does not answer where the original did; and `[sign_in]`, so
+/// that no service opens a copy it was not set up for. A file that
 /// cannot be read is set aside whole and the copy starts from the default.
 /// `None` when it has none of them.
 pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
@@ -448,10 +494,11 @@ pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
             workers: false,
             fixed: false,
             operator: false,
+            sign_in: false,
         });
     };
     let mut aside = toml::Table::new();
-    for key in [SERVE, SEARCH_HELPER, WORKERS, FIXED, OPERATOR] {
+    for key in [SERVE, SEARCH_HELPER, WORKERS, FIXED, OPERATOR, SIGN_IN] {
         if let Some(value) = table.remove(key) {
             aside.insert(key.to_owned(), value);
         }
@@ -467,6 +514,7 @@ pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
         workers: aside.contains_key(WORKERS),
         fixed: aside.contains_key(FIXED),
         operator: aside.contains_key(OPERATOR),
+        sign_in: aside.contains_key(SIGN_IN),
         aside: render(&head, &aside).ok()?,
     })
 }
@@ -531,6 +579,15 @@ impl Instance {
     pub fn operator_settings(&self) -> Result<Option<OperatorSettings>> {
         match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
             Some(bytes) => found_in(&bytes, OPERATOR, operator_of),
+            None => Ok(None),
+        }
+    }
+
+    /// The `[sign_in]` table of `config.toml`, when there is one; one that
+    /// cannot be read is an error, as for [`Instance::fixed_settings`].
+    pub fn sign_in_settings(&self) -> Result<Option<SignInSettings>> {
+        match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
+            Some(bytes) => found_in(&bytes, SIGN_IN, sign_in_of),
             None => Ok(None),
         }
     }
@@ -869,6 +926,53 @@ mod tests {
         assert_eq!(
             names(&format!("[fixed]\nsettings = [\"backup\"]\n{operator}")),
             ["listen", "backup"]
+        );
+    }
+
+    const SIGN_IN_TABLE: &str = "[sign_in]\nname = \"Example sign-in\"\nissuer = \"https://id.example\"\nauthorize = \"https://id.example/authorize\"\nclient_id = \"https://photos.example\"\njwks = \"{}\"\n";
+
+    #[test]
+    fn a_sign_in_service_reads_back_and_a_key_nobody_knows_is_damaged() {
+        let read = |text: &str| found_in(text.as_bytes(), SIGN_IN, sign_in_of);
+        assert_eq!(read(DEFAULT_CONFIG).unwrap(), None);
+        assert_eq!(read("[serve\n").unwrap(), None, "a flag of `serve` is the way past it");
+        let found = read(SIGN_IN_TABLE).unwrap().unwrap();
+        assert_eq!(
+            (found.name.as_str(), found.issuer.as_str(), found.client_id.as_deref()),
+            ("Example sign-in", "https://id.example", Some("https://photos.example"))
+        );
+        let without = SIGN_IN_TABLE.replace("client_id = \"https://photos.example\"\n", "");
+        assert_eq!(read(&without).unwrap().unwrap().client_id, None);
+        for (text, said) in [
+            ("sign_in = 1\n".to_owned(), "[sign_in] is not a table"),
+            ("[sign_in]\n".to_owned(), "[sign_in] has no name"),
+            (without.replace("jwks = \"{}\"\n", ""), "[sign_in] has no jwks"),
+            (
+                without.replace("jwks = \"{}\"", "jwks = {}"),
+                "[sign_in] jwks is not a string",
+            ),
+            (
+                format!("{SIGN_IN_TABLE}clientid = \"x\"\n"),
+                "has \"clientid\", which this version does not know",
+            ),
+            (SIGN_IN_TABLE.replace("[sign_in]", "[sign_in"), "cannot be read"),
+        ] {
+            match read(&text) {
+                Err(Error::Damaged(message)) => assert!(message.contains(said), "{text:?}: {message}"),
+                other => panic!("{text:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_restored_file_has_no_sign_in_service() {
+        let set = set_aside(format!("# mine\n\ntop = 1\n\n{SIGN_IN_TABLE}").as_bytes()).unwrap();
+        assert_eq!((set.operator, set.sign_in), (false, true));
+        assert_eq!(set.kept, b"# mine\n\ntop = 1\n");
+        let aside = String::from_utf8(set.aside).unwrap();
+        assert!(
+            aside.contains("[sign_in]") && aside.contains("https://id.example/authorize"),
+            "{aside}"
         );
     }
 

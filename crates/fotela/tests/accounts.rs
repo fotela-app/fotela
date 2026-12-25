@@ -1775,6 +1775,8 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/join nothing from page body json",
         "POST /api/reset/look nothing from page body json, goes on while look only",
         "POST /api/reset nothing from page body json, goes on while look only",
+        "GET /sign-in/start nothing from page body empty",
+        "POST /sign-in/back nothing from sign-in service body form, goes on while look only",
         "POST /api/v1/sign-in nothing from page body json, goes on while look only",
         "POST /api/v1/sign-in/wait nothing from page body json, goes on while look only",
         "POST /api/v1/sign-in/cancel nothing from page body json, goes on while look only",

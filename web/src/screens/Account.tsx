@@ -133,7 +133,9 @@ function useFlash(): [boolean, () => void] {
 }
 
 export function Account() {
-  const account = useSession().data?.account;
+  const session = useSession().data;
+  const account = session?.account;
+  const service = session?.sign_in?.name;
   const logOut = useAskToLogOut();
   const family = useFamily({ enabled: account !== undefined });
   const devices = useDevices({ enabled: account !== undefined });
@@ -203,11 +205,15 @@ export function Account() {
 
       <Group title={t("account.signingIn")}>
         <Rows>
-          <Row icon={<KeyIcon />} label={t("account.password")} hint={passwordChanged ? <output>{t("account.changed")}</output> : t("account.changeHint")}>
-            <Button variant="bare" className="-my-2 -mr-3" onClick={() => setChanging(true)}>
-              {t("account.changeEllipsis")}
-            </Button>
-          </Row>
+          {account.outside === true ? (
+            <Row icon={<KeyIcon />} label={t("account.password")} hint={t("outside.passwordIsThere", { name: service ?? t("outside.someService") })} />
+          ) : (
+            <Row icon={<KeyIcon />} label={t("account.password")} hint={passwordChanged ? <output>{t("account.changed")}</output> : t("account.changeHint")}>
+              <Button variant="bare" className="-my-2 -mr-3" onClick={() => setChanging(true)}>
+                {t("account.changeEllipsis")}
+              </Button>
+            </Row>
+          )}
           <Link
             to="/settings/$section"
             params={{ section: "devices" }}

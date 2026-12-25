@@ -20,6 +20,15 @@ export function Button({
   return <button type={type} className={[base, variants[variant], className].filter(Boolean).join(" ")} {...rest} />;
 }
 
+/** A link that looks as a push button does: it leaves this page. */
+export function ButtonLink({ className, children, ...rest }: React.ComponentProps<"a">) {
+  return (
+    <a className={[base, "border-edge bg-surface text-center text-ink hover:bg-hover", className].filter(Boolean).join(" ")} {...rest}>
+      {children}
+    </a>
+  );
+}
+
 /** A round button that shows an icon. Its name is `label`, shown as a tooltip too. */
 export function IconButton({
   label,

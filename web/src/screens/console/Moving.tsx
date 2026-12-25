@@ -39,7 +39,7 @@ import {
   TextIcon,
   TrashIcon,
 } from "../../ui";
-import { ConsolePage, FixedNote, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useFixed, useLoginOff, wrongPassword } from "./parts";
+import { ConsolePage, FixedNote, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
 
 /** The one source there is a text of its own for. */
 const TAKEOUT = "takeout";
@@ -67,6 +67,7 @@ function ChooseDialog({
   onClose: () => void;
 }) {
   const start = useStartMoving();
+  const lack = useLack();
   const [folder, setFolder] = useState(last?.folder ?? "");
   const [chosen, setChosen] = useState<string | null>(null);
   const [own, setOwn] = useState("");
@@ -77,8 +78,9 @@ function ChooseDialog({
   const library = offered(chosen) ?? offered(last?.library) ?? libraries[0]?.slug ?? "";
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    const lacking = lack(own);
     const found =
-      folder.trim() === "" ? { field: "folder" as const, text: t("moving.folderEmpty") } : own === "" ? { field: "own" as const, text: t("jobs.yourPasswordEmpty") } : null;
+      folder.trim() === "" ? { field: "folder" as const, text: t("moving.folderEmpty") } : lacking !== null ? { field: "own" as const, text: lacking } : null;
     setProblem(found);
     if (found !== null) return;
     start.mutate(

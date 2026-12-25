@@ -73,7 +73,7 @@ fn parse_create(body: &[u8]) -> Result<Create, String> {
 pub(crate) async fn create(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -96,7 +96,7 @@ pub(crate) async fn create(
                 return bad_request("\"password\" is missing".into());
             };
             let refused = "log in to create an external library";
-            if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
+            if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
                 return refusal;
             }
             // The folder and what it must not overlap, looked at off the writer.

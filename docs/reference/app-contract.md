@@ -108,12 +108,14 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 | | `wrong_host` | A `Host` that is not one of the server's names |
 | | `fixed` | A change to a setting that whoever runs the server has fixed ([fixed settings](../architecture/fixed-settings.md)); asking again does not help. Of the routes here, only `POST /api/v1/invitations` with `own_library` (true when left out) |
 | | `refused` | A sign-in wait: the phone said no, or picked another number than the browser's |
+| | `sign_in_again` | On the page only: a request that asks for the password again, from an account a [sign-in service](../architecture/outside-sign-in.md) signs in that has not signed in there again in the last 5 minutes |
 | | `wrong_number` | A sign-in approval with a number that is not the browser's; the request ends |
 | 404 | `not_found` | Not found, **or** found but the account has no grant on its library. The two answers are the same, so that an account cannot learn what exists |
 | 405 | `method_not_allowed` | A method the address does not take |
 | 409 | `conflict` | A conflict on a route outside the promise |
 | | `no_account` | The device login, when the server has no account yet |
 | | `too_many_devices` | The device login, when the account already has 50 devices |
+| | `outside_account` | A password for an account that a [sign-in service](../architecture/outside-sign-in.md) signs in: changing one's own, setting or resetting another's, using a reset link. It has none here, and `POST /api/v1/devices` answers 401 `wrong_login` for it |
 | | `login_taken` | A login name an account already has (making an account, joining with an invitation) |
 | | `upload_in_use` | Another request is receiving this upload right now; retry |
 | | `upload_offset` | A `PATCH` at another offset than the upload's; `Upload-Offset` says the right one |
@@ -138,7 +140,7 @@ A device trades a password for a token once, then sends the token on every reque
 | Route | Needs | Body | Answer |
 |---|---|---|---|
 | `POST /api/v1/devices` | nothing | `{"login", "password", "name"}` | 201 `{"token", "device_id", "account": {"account_id", "login", "name", "role"}}` |
-| `GET /api/v1/session` | nothing | | `{"account"?, "no_login", "setup", "look_only"?}`: who the token belongs to; no `account` when nobody is logged in; `look_only` is `true` while nothing can be changed |
+| `GET /api/v1/session` | nothing | | `{"account"?, "no_login", "setup", "look_only"?, "sign_in"?, "confirmed_s"?}`: who the token belongs to; no `account` when nobody is logged in; `look_only` is `true` while nothing can be changed; `sign_in` is `{"name"}`, the [sign-in service](../architecture/outside-sign-in.md) of the page's login form, where there is one; `confirmed_s` is for the page only. An `account`, here and in the account views, has `outside: true` when that service signs the person in |
 | `GET /api/v1/devices` | session | | `{"devices": [{"device_id", "name", "created", "last_used"?}]}`, the account's own devices |
 | `DELETE /api/v1/devices/{device_id}` | session | empty, **with** `Content-Type: application/json` | 204. A device deleting itself with its own token is how an app logs out |
 
