@@ -2,7 +2,7 @@
 title: Dependencies
 status: current
 last_reviewed: 2026-12-24
-applies_to: [Cargo.toml, deny.toml]
+applies_to: [Cargo.toml, deny.toml, third_party/libsqlite3-sys/]
 ---
 
 # Dependencies
@@ -19,7 +19,7 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | Purpose | crate | Used by | Licence |
 |---|---|---|---|
 | Hashing | `blake3` | store, core, `fotela`, `fotela-faces` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
-| SQLite | `rusqlite` (`bundled`, which compiles SQLite in) | index, core | MIT |
+| SQLite | `rusqlite` (`bundled`, which compiles SQLite in); what it compiles is SQLite3 Multiple Ciphers, see [the index](../architecture/index.md#71-one-database-file) | index, core | MIT; `sqlite3mc-src`, the C source: MIT AND CC0-1.0 AND Unlicense AND (CC0-1.0 OR Apache-2.0), and inside it SHA-2 under BSD-3-Clause, which its crate does not say and `cargo deny` cannot see |
 | Serialisation | `serde`, `serde_json` | protocol, index, media, core, `fotela`, `fotela-faces`; `serde_json` also store, sources | MIT OR Apache-2.0 |
 | IDs | `ulid` | core | MIT |
 | Command line | `clap` | `fotela` | MIT OR Apache-2.0 |
@@ -108,7 +108,7 @@ Differences from the v0.1 candidates:
 | P5 | AEAD | `chacha20poly1305` | MIT OR Apache-2.0 | To be checked again |
 | P5 | Key derivation from a passphrase | `argon2` | MIT OR Apache-2.0 | Already in use for login passwords (above); its use for the encrypted mode is to be checked |
 | P5 | Zeroing memory | `zeroize` | MIT OR Apache-2.0 | To be checked again |
-| P5 | Database encryption | `rusqlite`'s `bundled-sqlcipher-vendored-openssl` | — | **Checked**: it needs OpenSSL [A4] |
+| P5 | Database encryption | SQLite3 Multiple Ciphers | MIT | In use since 2026-12-24 (above), with no key given yet. SQLCipher was as fast in a trial but needs OpenSSL [A4] |
 
 This document cites no function signature of any third-party library; when one is used, that
 library's documentation at the time is what counts.

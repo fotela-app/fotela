@@ -2,7 +2,7 @@
 title: The index (SQLite)
 status: current
 last_reviewed: 2026-12-24
-applies_to: [crates/fotela-index/src/, crates/fotela-core/tests/equivalence.rs]
+applies_to: [crates/fotela-index/src/, crates/fotela-core/tests/equivalence.rs, third_party/libsqlite3-sys/]
 ---
 
 # The index (SQLite)
@@ -17,6 +17,11 @@ Plan v1.2 put each library's database in a file of its own, because of "locked l
 - By default SQLite attaches at most 10 databases. A family of several people, each with a private library, plus shared libraries, comes close to that limit (the limit was never checked, because the design no longer needs `ATTACH`).
 
 So it is a single `db/index.db` (under the cache folder when `FOTELA_CACHE` is set, §29.3), and the tables that belong to a library have a `library_id`. Deleting a library would delete rows (there is no command that deletes a library yet). The database is only a cache, so it does not need the property "deleting the file deletes the library". The encrypted mode is not built (this build refuses an encrypted data directory); in it, the whole database is to be encrypted with a key derived from the system key [A4].
+
+**The SQLite in fotela is SQLite3 Multiple Ciphers** (since 2026-12-24): the same SQLite 3.54.1, with a layer that can encrypt the file with ChaCha20-Poly1305. Nothing gives it a key yet, so `index.db` is an ordinary SQLite file that any SQLite opens. `third_party/libsqlite3-sys/` compiles it in place of the `libsqlite3-sys` crate, through `[patch.crates-io]`; its README says what moves together when `rusqlite` is updated. Two things to know:
+
+- **Plain SQLite accepts a key without an error and writes in the clear.** So `cipher_tests.rs` fails when a build has plain SQLite in it, as it would after an update of `rusqlite` that leaves the patch behind.
+- **Temporary files are never written** (`SQLITE_TEMP_STORE=3`), since they would not be encrypted: temporary tables and large sorts stay in memory, in every library.
 
 ### 7.2 Schema
 

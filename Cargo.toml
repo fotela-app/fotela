@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -69,3 +70,8 @@ allow_attributes_without_reason = "deny"
 
 [profile.release]
 debug = "line-tables-only"
+
+# SQLite with a cipher in it, for every build. third_party/libsqlite3-sys/README.md
+# says what has to move together when rusqlite is updated.
+[patch.crates-io]
+libsqlite3-sys = { path = "third_party/libsqlite3-sys" }
