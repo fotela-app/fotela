@@ -53,7 +53,10 @@ Which way in is for what:
 `fotela migrate --from` takes `takeout` (an unpacked Google Takeout of Google Photos), the one
 service there is. It never writes in the export. Without `--apply` it only says what would come.
 
-An encrypted data directory, for a computer whose owner must not be able to read the photos:
+**A library is not encrypted unless you ask for it**, and at home you do not need it: the photos are
+plain files on your own computer. An encrypted data directory is for a rented server or another
+computer whose owner must not be able to read the photos. Against a stolen disk at home, use the
+disk encryption of the system.
 
 ```sh
 fotela init --encrypted <dir>                # asks for a passphrase of 16 characters or more, or makes one; shows the recovery code once
