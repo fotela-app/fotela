@@ -9,7 +9,7 @@ applies_to: [crates/fotela/tests/windows.rs, crates/fotela/tests/case.rs, crates
 
 ## 25. Verification on each platform
 
-The encrypted mode differs by platform: complete on Linux; on macOS for trying out, since photos are on the disk in the clear while they are decoded; refused on Windows ([the encrypted mode](encrypted-mode.md)).
+The encrypted mode differs by platform: meant for Linux; on macOS for trying out, since photos are on the disk in the clear while they are decoded; refused on Windows ([the encrypted mode](encrypted-mode.md)).
 
 OpenSpec change `windows-and-linux-verification` (2026-11-28). The aim is that problems on a platform are found by tests, and not by the first family member who uses fotela on Windows.
 
