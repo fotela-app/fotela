@@ -5,13 +5,14 @@
 #
 # <target> is linux-x86_64, linux-arm64 or macos-arm64: the machine this runs
 # on, which is the one the archive is for (nothing is cross-compiled). Needs
-# `cargo build --release -p fotela -p fotela-raw -p fotela-faces -p fotela-search` done first,
-# with the page built (FOTELA_REQUIRE_WEB=1). Produces
+# `cargo build --release -p fotela -p fotela-raw -p fotela-faces -p fotela-search` done first (for
+# Linux also `-p fotela-worker`), with the page built (FOTELA_REQUIRE_WEB=1). Produces
 #
 #   <out-dir>/fotela-<version>-<target>/
 #     fotela, fotela-raw       the program and its RAW helper
 #     fotela-faces             the face helper
 #     fotela-search            the search helper (its model is installed by an administrator)
+#     fotela-worker            the photo worker, in the Linux archives only
 #     fotela-heif/             the HEIC decoder (scripts/build-heif-bundle.sh)
 #     fotela-video/            the video decoder (scripts/build-video-bundle.sh)
 #     fotela-backup/           restic (scripts/fetch-restic.sh)
@@ -55,7 +56,18 @@ STAGE=$OUTDIR/$NAME
 rm -rf "$STAGE" "$STAGE.tar.gz"
 mkdir -p "$STAGE/licenses"
 
-for exe in fotela fotela-raw fotela-faces fotela-search; do
+# Only on Linux does a photo worker end everything a photo started (crates/fotela-worker/README.md).
+PROGRAMS="fotela fotela-raw fotela-faces fotela-search"
+worker=
+case $TARGET in
+  linux-*)
+    PROGRAMS="$PROGRAMS fotela-worker"
+    worker="
+  fotela-worker   makes thumbnails, faces and search vectors for fotela on other computers
+                  (a separate program; not needed for one computer)" ;;
+esac
+
+for exe in $PROGRAMS; do
   [ -f "$BIN/$exe" ] || { echo "$BIN/$exe is missing: build it first" >&2; exit 1; }
   cp "$BIN/$exe" "$STAGE/$exe"
   strip "$STAGE/$exe"
@@ -84,8 +96,9 @@ COMMIT=$(git -C "$ROOT" rev-parse HEAD)
 cp "$ROOT/LICENSE" "$STAGE/licenses/"
 cp "$ROOT/crates/fotela-raw/LICENSE-LGPL-2.1" "$STAGE/licenses/fotela-raw-LICENSE-LGPL-2.1"
 cp "$ROOT/crates/fotela-raw/NOTICE" "$STAGE/licenses/fotela-raw-NOTICE"
+# shellcheck disable=SC2086 # names without spaces, one argument each
 python3 -I "$ROOT/scripts/crate-licences.py" "$ROOT/Cargo.toml" "$triple" \
-  fotela fotela-raw fotela-faces fotela-search >"$STAGE/licenses/rust-crates.txt"
+  $PROGRAMS >"$STAGE/licenses/rust-crates.txt"
 
 cat >"$STAGE/README.txt" <<README
 fotela $VERSION for $TARGET
@@ -99,7 +112,7 @@ together: fotela looks for its helpers next to itself.
   fotela-faces    finds faces and tells people apart (a separate program)
   fotela-search   finds photos by describing them (a separate program; its model is
                   installed by an administrator, or it runs on another computer:
-                  fotela-search serve --listen)
+                  fotela-search serve --listen)$worker
   fotela-heif/    decodes HEIC photos (see its MANIFEST.txt)
   fotela-video/   takes a frame of a video for its thumbnail (see its MANIFEST.txt)
   fotela-backup/  restic, which makes backups (see its MANIFEST.txt)
