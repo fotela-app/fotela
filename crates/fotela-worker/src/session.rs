@@ -114,6 +114,18 @@ pub fn end_with_the_front(front: u32) {
     let _ = front;
 }
 
+/// A folder that only this account can open.
+#[cfg(unix)]
+fn make_folder(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(not(unix))]
+fn make_folder(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(path)
+}
+
 fn remove_folder(path: &Path) -> std::io::Result<()> {
     let mut tries = 0;
     loop {
@@ -147,13 +159,7 @@ pub struct Session {
 impl Session {
     pub fn start(program: &Program) -> Result<Session, String> {
         let folder = program.scratch.join(format!("{PLACE}{}", crate::identity::new_token()?));
-        let mut made = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            made.mode(0o700);
-        }
-        made.create(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let mut command = Command::new(&program.program);
         command
             .args(&program.args)
@@ -246,7 +252,7 @@ impl Session {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn folder(&self) -> &Path {
         &self.folder
     }
@@ -270,7 +276,7 @@ fn stop(why: &str) -> ! {
 }
 
 /// While it is held, no session ends, and so nothing this process started itself is taken for left behind.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn hold() -> impl Sized {
     running()
 }

@@ -51,10 +51,15 @@ fn fixed_routes(cli: &Cli) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// The files of the truth and of the settings, with their bytes: not `db/` and `derived/`, which are caches.
+/// The files of the truth and of the settings, with their bytes: not `db/` and `derived/`, which are caches,
+/// nor the lock, which Windows lets nobody read while `serve` holds it.
 fn truth(data: &Path) -> BTreeMap<String, Vec<u8>> {
     (list(data).into_iter())
-        .filter(|rel| !["db/", "derived/", ".fotela-lock"].iter().any(|cache| rel.starts_with(cache)))
+        .filter(|rel| {
+            !["db/", "derived/", ".fotela-lock", "LOCK"]
+                .iter()
+                .any(|cache| rel.starts_with(cache))
+        })
         .filter(|rel| data.join(rel).is_file())
         .map(|rel| {
             let bytes = std::fs::read(data.join(&rel)).unwrap();
