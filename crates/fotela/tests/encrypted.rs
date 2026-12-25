@@ -2,7 +2,7 @@
 //! command and for `serve`, and is nowhere else.
 #![cfg(not(windows))]
 
-use crate::common::{Cli, PASSPHRASE, Run, Server};
+use crate::common::{Captured, Cli, PASSPHRASE, Run, Server};
 use fotela_media::testkit::{JpegSpec, photo_jpeg};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -196,6 +196,14 @@ fn an_encrypted_library_is_served_and_what_would_lie_in_the_clear_is_refused() {
 /// In every name and text the server is told.
 const WORD: &str = "zanzibar";
 
+fn until_said(said: &Captured, what: &str) {
+    let began = std::time::Instant::now();
+    while !said.has_said(what) {
+        assert!(began.elapsed().as_secs() < 30, "never said: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// A server that has imported, been uploaded to, searched and asked for what is not there, and has
 /// failed at each, on a library named, filled and owned with [`WORD`]; everything it printed.
 fn told_and_failed(encrypted: bool) -> String {
@@ -240,21 +248,50 @@ fn told_and_failed(encrypted: bool) -> String {
     };
     assert_eq!(send(&format!("{WORD}.jpg"), &photo_jpeg(&spec, 32, 32)) / 100, 2);
     op(2, "asset.trash", json!({"assets": [photo]}));
-    let began = std::time::Instant::now();
-    while !said.has_said("purged 1") {
-        assert!(began.elapsed().as_secs() < 30, "the trash was not emptied");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    // What it cannot read any more.
-    for (name, _) in files(&cli.data().join("meta")) {
-        if name.ends_with("accounts.json") || name.contains("/assets/") {
-            std::fs::write(cli.data().join("meta").join(name), WORD).unwrap();
+    until_said(&said, "purged 1");
+    let timeline = server.request(&format!("{base}/timeline?undated=1"), &cookie).json();
+    let photo = text(&timeline["items"][0]["id"]);
+    let album = "01HZZZZZZZZZZZZZZZZZZZZZZZ";
+    op(3, "album.create", json!({"album_id": album, "title": WORD}));
+    op(4, "album.add", json!({"album_id": album, "assets": [photo]}));
+    let invited = || {
+        let body = json!({"name": WORD, "role": "member", "own_library": true, "grants": []}).to_string();
+        text(&server.post("/api/v1/invitations", &body, &cookie).json()["token"])
+    };
+    let join = |server: &Server, token: &str, login: &str| {
+        let body = json!({"token": token, "login": login, "name": WORD, "password": PASSWORD}).to_string();
+        server.post("/api/join", &body, &[]).status
+    };
+    assert_eq!(join(&server, &invited(), &format!("{WORD}-ben")), 201);
+    let late = invited();
+    drop(server);
+    // Another one, that does not go on emptying the trash: that would stop the writer first.
+    let (server, broken) = Server::start_captured(&cli, &[], &env);
+    let cookie = server.login(WORD, PASSWORD);
+    let cookie = [("Cookie", cookie.as_str())];
+    // From here on nothing it reads or writes is as it left it.
+    for top in ["meta", "originals"] {
+        for (name, _) in files(&cli.data().join(top)) {
+            std::fs::write(cli.data().join(top).join(name), WORD).unwrap();
         }
     }
+    server.request(&format!("/o/{photo}"), &cookie);
+    server.request(&format!("/t/{photo}/1440"), &cookie);
+    // Broken off, perhaps before its first byte.
+    let ask = format!(
+        "GET /api/v1/albums/{album}/archive HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nCookie: {}\r\n\r\n",
+        server.addr, cookie[0].1
+    );
+    let mut stream = std::net::TcpStream::connect(&server.addr).unwrap();
+    std::io::Write::write_all(&mut stream, ask.as_bytes()).unwrap();
+    let _ = std::io::Read::read_to_end(&mut stream, &mut Vec::new());
+    assert_eq!(join(&server, &late, &format!("{WORD}-carl")), 500);
+    until_said(&broken, "error: joining");
     server.post("/api/admin/verify", &json!({"full": true}).to_string(), &cookie);
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    until_said(&broken, "error: verify");
     drop(server);
-    String::from_utf8_lossy(&said.finish()).into_owned()
+    let all = [said.finish(), broken.finish()].concat();
+    String::from_utf8_lossy(&all).into_owned()
 }
 
 #[test]
@@ -269,6 +306,12 @@ fn the_log_names_no_library_file_person_or_search() {
     assert!(sealed.contains("purged 1") && sealed.contains("interrupted"), "{sealed}");
     assert!(!sealed.to_lowercase().contains(WORD), "{sealed}");
     assert!(!sealed.contains(PASSPHRASE), "{sealed}");
+    assert!(sealed.contains("error: taking an album whole"), "{sealed}");
+    assert_eq!(
+        sealed.contains("on macOS a photo or video is written"),
+        cfg!(target_os = "macos"),
+        "{sealed}"
+    );
 }
 
 /// A stand-in for the video decoder in `dir`: it passes fotela's check, and writes down what it was
@@ -332,4 +375,24 @@ fn an_encrypted_library_does_not_open_when_its_photos_would_be_decoded_on_a_disk
         assert!(refused.stderr.contains("FOTELA_MEMORY_DIR"), "{}", refused.stderr);
     }
     cli.run_with(&["status"], &[("FOTELA_MEMORY_DIR", "/dev/shm".as_ref())]).ok();
+}
+
+/// Core dumps, and another program of the same user reading its memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_that_holds_the_keys_leaves_its_memory_to_nobody() {
+    use std::os::unix::fs::MetadataExt;
+    for encrypted in [false, true] {
+        let cli = Cli::with(encrypted);
+        let (server, _) = Server::start_plain(&cli, &[]);
+        let process = std::path::PathBuf::from(format!("/proc/{}", server.child.id()));
+        let limits = std::fs::read_to_string(process.join("limits")).unwrap();
+        let core = limits.lines().find(|l| l.starts_with("Max core file size")).unwrap();
+        let none = core.split_whitespace().skip(4).take(2).all(|n| n == "0");
+        assert!(none || !encrypted, "{core}");
+        // The kernel gives what belongs to such a process to root; run by root there is no telling.
+        let mine = std::fs::metadata(cli.data()).unwrap().uid();
+        let its = std::fs::metadata(process.join("environ")).unwrap().uid();
+        assert_eq!(its, if encrypted { 0 } else { mine });
+    }
 }

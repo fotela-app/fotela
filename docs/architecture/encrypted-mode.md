@@ -51,7 +51,7 @@ A watched folder, an external library and a backup are refused as a request (`In
 | --- | --- |
 | The photo or video a decoder is given, and what it makes of it | The HEIC and video decoders read a file. On Linux it is written in a folder in memory: `/dev/shm`, or `FOTELA_MEMORY_DIR`. `Instance::open` looks at what kind of file system that is and refuses to open on anything but `tmpfs` or `ramfs`. `fotela_media::decode_in` sets it once for the process. DNG photos, faces and search go through pipes and write nothing |
 | The same on macOS | Not kept in. The file is in the temporary folder, on the disk, for as long as the decoder runs, and `serve` says so at each start. macOS is for trying the mode out |
-| The log | A line names a library by its id (`Instance::log_name`, `App::log_name`) and holds no account name, file name or search. The reason why moving in failed is on the page only, since it names files of the export |
+| The log | A line names a library by its id (`Instance::log_name`, `App::log_name`) and holds no account name, file name or search. An error can name a file inside the data directory, whose name is sealed, and with it the folder the directory was put in, which whoever started fotela chose. The reason why moving in failed is on the page only, since it names files of the export |
 | A core dump | Turned off before the passphrase is read (`passphrase::keep_memory_private`). On Linux other programs of the same user cannot read the process's memory either |
 | Swap | Not kept in. `serve` warns at each start when Linux has swap that is not compressed memory. It cannot tell encrypted swap from plain, so it warns about both |
 
@@ -81,7 +81,7 @@ The lines a command prints on a terminal still name files and libraries. They ar
 
 `crates/fotela-core/tests/encrypted.rs` and `crates/fotela/tests/encrypted.rs` do the same for a whole data directory and for the program. With `FOTELA_TEST_ENCRYPTED=1` the other integration tests make encrypted data directories ([testing](../guides/testing.md)).
 
-`the_log_names_no_library_file_person_or_search` uses a server whose library, files, tags and account all hold one word, makes parts of it fail, and searches all it printed; the same on a plaintext directory must find the word. On Linux, `a_video_is_decoded_in_a_folder_that_is_kept_in_memory` puts a stand-in in place of the decoder that writes down where it was sent.
+`the_log_names_no_library_file_person_or_search` uses a server whose libraries, files, tag, album and accounts all hold one word, then damages every original and every file of `meta/` under it, asks for a photo, an album, a verify and a new account, and searches all it printed; the same on a plaintext directory must find the word. It does not cover the lines about faces, search and photo workers, which were only read. On Linux, `a_video_is_decoded_in_a_folder_that_is_kept_in_memory` puts a stand-in in place of the video decoder that writes down where it was sent, and `a_server_that_holds_the_keys_leaves_its_memory_to_nobody` asks the kernel about core dumps. HEIC and DNG are covered by the drill only.
 
 A drill by hand on 2026-12-25, in a Linux container with the real HEIC, video and DNG decoders and a data directory on a disk image of its own:
 

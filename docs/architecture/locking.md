@@ -27,7 +27,7 @@ Four places, decided by the user, differ from the plan: the default mode is `aut
 
 ### 29.1 Which file system it is
 
-`fotela_store::fs_kind(path)` (`fskind.rs`) returns `FsKind { family, name }`. `family` is one of: local, NFS, SMB, FUSE, other network file system:
+`fotela_store::fs_kind(path)` (`fskind.rs`) returns `FsKind { family, name }` (`FsKind::is_memory` tells `tmpfs` and `ramfs`, for [the encrypted mode](encrypted-mode.md)). `family` is one of: local, NFS, SMB, FUSE, other network file system:
 
 - Linux: `f_type` from `statfs`, its low 32 bits looked up in a table (NFS `0x6969`; SMB `0x517B`, CIFS `0xFF534D42`, SMB2 `0xFE534D42`; FUSE `0x65735546`; AFS, Ceph, 9p, Coda, NCP, OCFS2, GFS2 and Lustre count as other network file systems; everything else counts as local, with names such as ext4 and xfs, and an unknown one is written in hex).
 - macOS: `f_fstypename` from `statfs` (`nfs`, `smbfs`, `osxfuse`/`macfuse`, `afpfs`/`webdav`…); an unknown name without the `MNT_LOCAL` flag counts as another network file system.
