@@ -24,7 +24,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
-CHUNK, TAG, HEADER = 1 << 20, 16, 64
+CHUNK, TAG, HEADER, MAX_TEXT = 1 << 20, 16, 64, 1 << 24
 MASK = 0xFFFFFFFF
 
 
@@ -134,13 +134,21 @@ def file_key(key, salt, kind, name):
     return derive_key("fotela v1 file key", key + salt + blake3(bytes([kind]) + name.encode()))
 
 
-def read_header(file, library, kind, form):
+def header_check(key, header):
+    return derive_key("fotela v1 header check", key + header[:48])[:16]
+
+
+def read_header(file, key, library, kind, form, name):
+    """The header, the file's key and the nonce prefix."""
     header = file[:HEADER]
     if len(header) < HEADER or header[:6] != b"FOTELA" or header[6] != 0:
         raise Damaged("not a sealed file of version 0")
-    if (header[7], header[8:24], header[24], header[48:]) != (kind, library, form, bytes(16)):
+    if (header[7], header[8:24], header[24]) != (kind, library, form):
         raise Damaged("another kind, library or form")
-    return header, header[25:41], header[41:48]
+    key = file_key(key, header[25:41], kind, name)
+    if header_check(key, header) != header[48:]:
+        raise Damaged("another key or name")
+    return header, key, header[41:48]
 
 
 def container_nonce(prefix, number, last):
@@ -148,8 +156,8 @@ def container_nonce(prefix, number, last):
 
 
 def open_container(file, key, library, kind, name):
-    header, salt, prefix = read_header(file, library, kind, 20)
-    aead = ChaCha20Poly1305(file_key(key, salt, kind, name))
+    header, key, prefix = read_header(file, key, library, kind, 20, name)
+    aead = ChaCha20Poly1305(key)
     chunks = [file[i:i + CHUNK + TAG] for i in range(HEADER, len(file), CHUNK + TAG)]
     if not chunks or (len(chunks) > 1 and len(chunks[-1]) <= TAG):
         raise Damaged("no such length")
@@ -158,28 +166,40 @@ def open_container(file, key, library, kind, name):
 
 
 def seal_container(plain, key, library, kind, name, salt, prefix):
-    header = b"FOTELA" + bytes([0, kind]) + library + bytes([20]) + salt + prefix + bytes(16)
-    aead = ChaCha20Poly1305(file_key(key, salt, kind, name))
+    header = b"FOTELA" + bytes([0, kind]) + library + bytes([20]) + salt + prefix
+    key = file_key(key, salt, kind, name)
+    header += header_check(key, header)
+    aead = ChaCha20Poly1305(key)
     chunks = [plain[i:i + CHUNK] for i in range(0, len(plain), CHUNK)] or [b""]
     return header + b"".join(aead.encrypt(container_nonce(prefix, i, i == len(chunks) - 1), chunk, header)
                              for i, chunk in enumerate(chunks))
 
 
 def open_records(file, key, library, kind, name):
-    """Each record's text and nonce."""
-    header, salt, prefix = read_header(file, library, kind, 0)
+    """Each record's text and nonce, and what the file ends in: "end", "torn" or "damaged"."""
+    header, key, prefix = read_header(file, key, library, kind, 0, name)
     if prefix != bytes(7):
         raise Damaged("a file of records has no nonce prefix")
-    key, at, found = file_key(key, salt, kind, name), HEADER, []
+    at, found = HEADER, []
     while at < len(file):
-        length = file[at:at + 4]
-        if file[at + 4:at + 8] != blake3(length)[:4]:
-            raise Damaged("a record's length")
+        length, rest = file[at:at + 4], file[at:]
+        if len(rest) < 8:
+            return found, "torn"
+        if rest[4:8] != blake3(length)[:4]:
+            return found, "damaged" if any(rest) else "torn"
         end = at + 32 + int.from_bytes(length, "big")
+        if not TAG <= end - at - 32 <= MAX_TEXT + TAG:
+            return found, "damaged"
+        if end > len(file):
+            return found, "torn"
         nonce = file[at + 8:at + 32]
-        found.append((xopen(key, nonce, file[at + 32:end], header + len(found).to_bytes(8, "big")), nonce))
+        try:
+            text = xopen(key, nonce, file[at + 32:end], header + len(found).to_bytes(8, "big"))
+        except InvalidTag:
+            return found, "torn" if end == len(file) else "damaged"
+        found.append((text, nonce))
         at = end
-    return found
+    return found, "end"
 
 
 def seal_record(text, number, nonce, key, header):
@@ -287,13 +307,18 @@ def main():
     r = v["records"]
     key, whose = keys[r["whose"]]
     file = bytes.fromhex(r["file"])
-    found = open_records(file, key, whose, r["kind"], r["name"])
+    found, end = open_records(file, key, whose, r["kind"], r["name"])
+    same(end, "end", "the records' end")
     same([text.decode() for text, _ in found], r["texts"], "the records")
     header = file[:HEADER]
     again = b"".join(seal_record(text, i, nonce, file_key(key, header[25:41], r["kind"], r["name"]), header)
                      for i, (text, nonce) in enumerate(found))
     same(header + again, file, "the records, sealed again")
     refused("the records, under another name", open_records, file, key, whose, r["kind"], "seg-000000000001")
+    refused("the records, under another key", open_records, file, sk, whose, r["kind"], r["name"])
+    for one in v["ends"]:
+        got, end = open_records(bytes.fromhex(one["file"]), key, whose, r["kind"], r["name"])
+        same((len(got), end), (one["records"], one["end"]), one["what"])
 
     k = v["keyring"]
     ring = k["file"]
@@ -308,7 +333,7 @@ def main():
     refused("a library's key as the system's", open_entry, master, entry, b"/system")
     refused("a wrong passphrase", open_master, ring["passphrase"], k["passphrase"] + "s", b"/passphrase")
 
-    print(f"the second implementation: {len(v['containers'])} containers, {len(found)} records and a keyring "
+    print(f"the second implementation: {len(v['containers'])} containers, {len(found)} records, {len(v['ends'])} ends and a keyring "
           "opened and made again")
 
 

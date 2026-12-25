@@ -34,7 +34,10 @@ From these, BLAKE3's `derive_key` mode makes the keys that are used. `K` is the 
 | File key | `fotela v1 file key` | `K` ‖ the file's salt (16) ‖ BLAKE3(kind (1) ‖ name) |
 | Naming key `K_name` | `fotela v1 blob name` | `DEK` |
 | Naming key `K_derived` | `fotela v1 derived name` | `DEK` |
+| Header check | `fotela v1 header check` | the file key ‖ the header's first 48 bytes; the first 16 bytes of the result |
 | Database key | `fotela v1 index db` | `SK` |
+
+The `v1` in these texts is part of their names and does not follow the format's version.
 
 **The name in the file key** ties a file to its place: two files of one library exchanged on the disk do not open. It is this text, in UTF-8, the same on every system:
 
@@ -67,12 +70,12 @@ Offset  Length  Content
 24      1       20: a container, with chunks of 2^20 bytes; 0: a file of records
 25      16      file salt (random)
 41      7       nonce prefix (random; zeros in a file of records)
-48      16      reserved, zeros
+48      16      header check (A.1)
 ```
 
-A reader refuses any other value in the magic, version, kind, byte 24 and the reserved bytes, and a kind or library other than the one it expects.
+A reader refuses any other value in the magic, version, kind and byte 24, and a kind or library other than the one it expects. **Then it makes the header check itself and compares.** So a wrong key or name is known before a chunk or a record is read. Without that, a journal of one record opened under a wrong key would look like a torn end (A.4) and be cut off.
 
-**A container** is written once and never changed: originals, sidecars, documents, derived files, sealed journal segments. **A file of records** grows or changes in place: the open journal segment, an upload being received. **The vector table's form is not fixed**: search opens every vector of a library, so it waits for a measurement.
+**A container** is written whole: originals, sidecars, documents, derived files, sealed journal segments. Where one is replaced, as a document is, the new one is another file with another salt. **A file of records** grows or changes in place: the open journal segment, an upload being received. **The vector table's form is not fixed**: search opens every vector of a library, so it waits for a measurement.
 
 ### A.3 The container
 
@@ -83,7 +86,7 @@ After the header come the chunks: each is up to 2^20 bytes of plaintext, sealed,
 - The AAD of every chunk is the whole header.
 - Every chunk but the last is full. The last holds 1 to 2^20 bytes. Only an empty file has an empty chunk, and it has exactly that one. So a plaintext has one possible length on the disk, and a file of another length is damaged.
 - Chunk *i* begins at `64 + i × (2^20 + 16)`, and any chunk opens without the others.
-- **A reader opens the last chunk before it says how long the file is.** That is what notices a file cut off between two chunks.
+- **A reader opens the last chunk before it says how long the file is.** That is what notices a file cut off between two chunks. It may leave that out when it knows the length from elsewhere in the library, as a sidecar gives an original's.
 
 Noticed: chunks reordered, repeated, removed or exchanged, a changed header, a file under another file's name.
 
@@ -93,7 +96,7 @@ After the header come the records:
 
 ```
 Length  Content
-4       length L of the sealed text, its tag included
+4       length L of the sealed text, its tag included; 16 to 2^24 + 16
 4       the first 4 bytes of BLAKE3(L (4))
 24      nonce (random, new for every record that is written)
 L       sealed text ‖ tag (16)
@@ -101,7 +104,7 @@ L       sealed text ‖ tag (16)
 
 - AEAD: XChaCha20-Poly1305 with the file key.
 - AAD = header (64) ‖ the record's number in the file, from 0 (8).
-- **The end of a file that grows.** These are a record that was being written when the machine stopped, and are cut off, as a torn line of a plaintext journal is: fewer than 8 bytes; a sound length with fewer bytes after it than it says; nothing but zeros up to the end; and a last record that is as long as it says but does not open, since its length can reach the disk before its text. Anything else that does not open is damage, and nothing after it is removed. The 4 check bytes are there for this: without them one damaged length would make the rest of the journal look torn.
+- **The end of a file that grows.** These are a record that was being written when the machine stopped, and are cut off, as a torn line of a plaintext journal is: fewer than 8 bytes; a sound length with fewer bytes after it than it says; nothing but zeros up to the end; and a last record that is as long as it says but does not open, since its length can reach the disk before its text. Anything else that does not open, a length outside its limits too, is damage, and nothing after it is removed. The 4 check bytes are there for this: without them one damaged length would make the rest of the journal look torn.
 
 **Why the nonce is random.** The first draft used the record's number. A torn record is cut off and the next takes its number, and a restored copy goes on from an older end: both would seal two texts with one key and one nonce.
 
@@ -130,6 +133,6 @@ A record of the journal is the JSON line of §5.4 without its line end. When a s
 
 ### A.6 Test vectors
 
-`crates/fotela-seal/vectors/vectors.json`, with fixed keys, salts and nonces: containers of 0, 1, 2^20 − 1, 2^20, 2^20 + 1 and 3 × 2^20 bytes, records, names, and a keyring with its passphrase and recovery code. The Rust tests make each one again byte for byte.
+`crates/fotela-seal/vectors/vectors.json`, with fixed keys, salts and nonces: containers of 0, 1, 2^20 − 1, 2^20, 2^20 + 1 and 3 × 2^20 bytes (the long ones as a digest), records, twelve files of records that a crash or damage left with what a reader makes of each, names, and a keyring with its passphrase and recovery code. The Rust tests make each one again byte for byte.
 
 `crates/fotela-seal/vectors/open.py` is the independent implementation: Python, with OpenSSL's ChaCha20-Poly1305 and Argon2id and its own BLAKE3 and HChaCha20. It opens every vector and makes every one again. It is also the promise that a library can be read without fotela.

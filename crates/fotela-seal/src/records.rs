@@ -7,12 +7,14 @@ use chacha20poly1305::{KeyInit, XChaCha20Poly1305};
 use zeroize::Zeroizing;
 
 use crate::header::{Form, HEADER_LEN, Header, Kind};
-use crate::keys::Scope;
+use crate::keys::{Scope, Secret};
 use crate::{Dice, Result, SealError, roll, system_dice};
 
 const HEAD: usize = 8;
 const NONCE: usize = 24;
 const TAG: usize = 16;
+/// The longest text, so that a forged length cannot take the memory.
+const MAX_TEXT: usize = 1 << 24;
 
 /// Seals and opens the records of one file. Where they lie in it is the caller's to keep.
 pub struct Records {
@@ -45,19 +47,19 @@ impl Records {
             salt: roll(dice)?,
             prefix: [0; 7],
         };
-        Ok(Self::with(&header, scope, name))
+        let (header, key) = header.seal(scope, name);
+        Ok(Self::with(header, &key))
     }
 
     /// Goes on with a file that begins with `header`.
     pub fn open(scope: &Scope, kind: Kind, name: &str, header: &[u8; HEADER_LEN]) -> Result<Self> {
-        let header = Header::expect(header, scope, kind, Form::Records)?;
-        Ok(Self::with(&header, scope, name))
+        let (_, key) = Header::open(header, scope, kind, Form::Records, name)?;
+        Ok(Self::with(*header, &key))
     }
 
-    fn with(header: &Header, scope: &Scope, name: &str) -> Self {
-        let key = scope.file_key(&header.salt, header.kind, name);
+    fn with(header: [u8; HEADER_LEN], key: &Secret) -> Self {
         Self {
-            header: header.bytes(),
+            header,
             aead: XChaCha20Poly1305::new(&key.0.into()),
         }
     }
@@ -72,10 +74,11 @@ impl Records {
     }
 
     pub(crate) fn seal_rolled(&self, number: u64, text: &[u8], dice: &mut Dice) -> Result<Vec<u8>> {
+        if text.len() > MAX_TEXT {
+            return Err(SealError::TooLarge);
+        }
         let nonce: [u8; NONCE] = roll(dice)?;
-        let len = u32::try_from(text.len() + TAG)
-            .map_err(|_| SealError::TooLarge)?
-            .to_be_bytes();
+        let len = ((text.len() + TAG) as u32).to_be_bytes();
         let payload = Payload {
             msg: text,
             aad: &self.aad(number),
@@ -101,7 +104,7 @@ impl Records {
             };
         }
         let len = u32::from_be_bytes(len) as usize;
-        if len < TAG {
+        if !(TAG..=MAX_TEXT + TAG).contains(&len) {
             return Err(SealError::Damaged.into());
         }
         // Read as far as the file goes, so that a length alone reserves no memory.
@@ -164,7 +167,8 @@ fn only_zeros(file: &mut impl Read) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vectors::scope;
+    use crate::LibraryKey;
+    use crate::vectors::{library_id, scope};
 
     const TEXTS: [&[u8]; 3] = [b"{\"op\":\"one\"}", b"", b"{\"op\":\"three\"}"];
 
@@ -246,9 +250,28 @@ mod tests {
         assert_eq!(read(&r, &moved), (vec![], None));
         let (other, _) = file();
         assert_eq!(read(&other, &sealed.concat()), (vec![], None));
-        let renamed = Records::open(&scope(), Kind::Segment, "seg-000000000002", r.header()).unwrap();
-        assert_eq!(read(&renamed, &sealed.concat()), (vec![], None));
-        assert!(Records::open(&scope(), Kind::Upload, "seg-000000000001", r.header()).is_err());
+    }
+
+    /// With one record in the file, not opening it would look like a torn end, and be cut off.
+    #[test]
+    fn a_wrong_key_name_or_kind_is_refused_before_any_record_is_read() {
+        let (r, _) = file();
+        let open = |scope: &Scope, kind, name| Records::open(scope, kind, name, r.header()).err();
+        let stranger = Scope::library(&library_id(), &LibraryKey::random().unwrap());
+        assert_eq!(open(&scope(), Kind::Segment, "seg-000000000001"), None);
+        assert_eq!(open(&stranger, Kind::Segment, "seg-000000000001"), Some(SealError::Damaged));
+        assert_eq!(open(&scope(), Kind::Segment, "seg-000000000002"), Some(SealError::Damaged));
+        assert_eq!(open(&scope(), Kind::Upload, "seg-000000000001"), Some(SealError::NotThis));
+    }
+
+    #[test]
+    fn a_length_past_the_limit_is_damage_and_such_a_text_is_not_sealed() {
+        let (r, _) = file();
+        assert_eq!(r.seal(0, &vec![0; MAX_TEXT + 1]), Err(SealError::TooLarge));
+        let longest = r.seal(0, &vec![0; MAX_TEXT]).unwrap();
+        assert_eq!(read(&r, &longest).1, Some(Next::End));
+        let len = ((MAX_TEXT + TAG + 1) as u32).to_be_bytes();
+        assert_eq!(read(&r, &[len, check(len)].concat()), (vec![], None));
     }
 
     /// What the number as a nonce would have broken: a torn record is cut off and another takes

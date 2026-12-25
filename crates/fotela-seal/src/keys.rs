@@ -22,6 +22,12 @@ fn derive(context: &str, material: &[&[u8]]) -> Secret {
     key
 }
 
+/// The header's last 16 bytes: made from the file's key, so that only that key and name fit it.
+pub(crate) fn header_check(file_key: &Secret, header: &[u8]) -> [u8; 16] {
+    let check = derive("fotela v1 header check", &[&file_key.0, header]);
+    check.0[..16].try_into().expect("16 bytes")
+}
+
 macro_rules! root_key {
     ($(#[$m:meta])* $name:ident) => {
         $(#[$m])*

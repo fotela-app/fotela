@@ -84,17 +84,21 @@ impl Typed {
         Self(as_code(line).unwrap_or_else(|| line.to_owned()))
     }
 
-    /// Whether this may be a new passphrase. What opens an existing keyring is not asked.
-    pub fn strong(&self) -> std::result::Result<(), WeakPassphrase> {
+    /// As a new passphrase, if it may be one. What opens an existing keyring is not asked.
+    pub fn new_passphrase(self) -> std::result::Result<Passphrase, WeakPassphrase> {
         if !self.0.bytes().all(|b| (b' '..=b'~').contains(&b)) {
             return Err(WeakPassphrase::Characters);
         }
         if self.0.len() < LEAST {
             return Err(WeakPassphrase::Short);
         }
-        Ok(())
+        Ok(Passphrase(self))
     }
 }
+
+/// A passphrase that may be set: one that [`Typed::new_passphrase`] took, or a code.
+#[derive(Clone)]
+pub struct Passphrase(Typed);
 
 /// The 26 capitals of a code, whatever its case, hyphens and spaces.
 fn as_code(line: &str) -> Option<String> {
@@ -136,20 +140,25 @@ impl RecoveryCode {
     pub fn typed(&self) -> Typed {
         Typed(self.0.clone())
     }
+
+    /// Such a code as the passphrase fotela makes when a person gives none.
+    pub fn passphrase(&self) -> Passphrase {
+        Passphrase(self.typed())
+    }
 }
 
 impl Keyring {
     /// A new keyring with new keys, opened by `passphrase` or by `recovery`.
-    pub fn create(passphrase: &Typed, recovery: &RecoveryCode) -> Result<(Self, MasterKey)> {
+    pub fn create(passphrase: &Passphrase, recovery: &RecoveryCode) -> Result<(Self, MasterKey)> {
         Self::rolled(passphrase, recovery, &mut system_dice)
     }
 
-    pub(crate) fn rolled(passphrase: &Typed, recovery: &RecoveryCode, dice: &mut Dice) -> Result<(Self, MasterKey)> {
+    pub(crate) fn rolled(passphrase: &Passphrase, recovery: &RecoveryCode, dice: &mut Dice) -> Result<(Self, MasterKey)> {
         let master = MasterKey::rolled(dice)?;
         let system = SystemKey::rolled(dice)?;
         let ring = Self {
             v: VERSION,
-            passphrase: Locked::seal(&master, passphrase, "/passphrase", dice)?,
+            passphrase: Locked::seal(&master, &passphrase.0, "/passphrase", dice)?,
             recovery: Locked::seal(&master, &recovery.typed(), "/recovery", dice)?,
             system: Sealed::seal(&master.0, &system.0, "/system", dice)?,
             libraries: Vec::new(),
@@ -184,10 +193,10 @@ impl Keyring {
     }
 
     /// Replaces the passphrase and nothing else.
-    pub fn set_passphrase(&mut self, master: &MasterKey, new: &Typed) -> Result<()> {
+    pub fn set_passphrase(&mut self, master: &MasterKey, new: &Passphrase) -> Result<()> {
         // The key has to be this keyring's, or the new passphrase would open nothing.
         self.system_key(master)?;
-        self.passphrase = Locked::seal(master, new, "/passphrase", &mut system_dice)?;
+        self.passphrase = Locked::seal(master, &new.0, "/passphrase", &mut system_dice)?;
         Ok(())
     }
 
@@ -205,7 +214,8 @@ impl Keyring {
         key.map(|k| Some(LibraryKey(k))).ok_or(SealError::Keyring)
     }
 
-    /// Makes the key of a new library. One that has a key keeps it.
+    /// Makes the key of a new library. One that has a key keeps it. Never for a library that has
+    /// files already: its key is lost then, and a new one opens none of them.
     pub fn add_library(&mut self, master: &MasterKey, id: &LibraryId) -> Result<LibraryKey> {
         self.add_rolled(master, id, &mut system_dice)
     }
@@ -339,9 +349,13 @@ mod tests {
 
     const OWN: &str = "nine green bicycles sing";
 
+    fn own(words: &str) -> Passphrase {
+        Typed::new(words).new_passphrase().unwrap()
+    }
+
     fn ring() -> (Keyring, MasterKey, RecoveryCode) {
         let code = RecoveryCode::random().unwrap();
-        let (mut ring, master) = Keyring::create(&Typed::new(OWN), &code).unwrap();
+        let (mut ring, master) = Keyring::create(&own(OWN), &code).unwrap();
         ring.add_library(&master, &library_id()).unwrap();
         (ring, master, code)
     }
@@ -368,8 +382,7 @@ mod tests {
     fn a_new_passphrase_changes_its_own_entry_and_no_key() {
         let (mut ring, master, code) = ring();
         let before = ring.clone();
-        ring.set_passphrase(&master, &Typed::new("another one, just as long"))
-            .unwrap();
+        ring.set_passphrase(&master, &own("another one, just as long")).unwrap();
         assert_ne!(ring.passphrase, before.passphrase);
         assert_eq!(
             Keyring {
@@ -384,7 +397,7 @@ mod tests {
 
         let kept = ring.clone();
         let stranger = MasterKey::random().unwrap();
-        assert!(ring.set_passphrase(&stranger, &Typed::new(OWN)).is_err());
+        assert!(ring.set_passphrase(&stranger, &own(OWN)).is_err());
         assert_eq!(ring, kept);
     }
 
@@ -440,11 +453,12 @@ mod tests {
 
     #[test]
     fn a_short_passphrase_or_one_another_keyboard_builds_differently_is_refused() {
-        assert_eq!(Typed::new("password1").strong(), Err(WeakPassphrase::Short));
-        assert_eq!(Typed::new("fifteen letters").strong(), Err(WeakPassphrase::Short));
-        assert_eq!(Typed::new("le café près du lac").strong(), Err(WeakPassphrase::Characters));
-        assert_eq!(Typed::new(OWN).strong(), Ok(()));
-        assert_eq!(RecoveryCode::random().unwrap().typed().strong(), Ok(()));
+        let refused = |words: &str| Typed::new(words).new_passphrase().err();
+        assert_eq!(refused("password1"), Some(WeakPassphrase::Short));
+        assert_eq!(refused("fifteen letters"), Some(WeakPassphrase::Short));
+        assert_eq!(refused("le café près du lac"), Some(WeakPassphrase::Characters));
+        assert_eq!(refused(OWN), None);
+        assert_eq!(refused(&RecoveryCode::random().unwrap().grouped()), None);
     }
 
     #[test]

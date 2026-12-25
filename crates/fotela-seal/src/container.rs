@@ -8,7 +8,7 @@ use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 use zeroize::Zeroizing;
 
 use crate::header::{Form, HEADER_LEN, Header, Kind};
-use crate::keys::Scope;
+use crate::keys::{Scope, Secret};
 use crate::{Dice, Result, SealError, roll, system_dice};
 
 const CHUNK: usize = 1 << 20;
@@ -20,11 +20,10 @@ struct Chunks {
 }
 
 impl Chunks {
-    fn new(header: &Header, scope: &Scope, name: &str) -> Self {
-        let key = scope.file_key(&header.salt, header.kind, name);
+    fn new(header: [u8; HEADER_LEN], prefix: [u8; 7], key: &Secret) -> Self {
         Self {
-            header: header.bytes(),
-            stream: StreamBE32::from_aead(ChaCha20Poly1305::new(&key.0.into()), &header.prefix.into()),
+            header,
+            stream: StreamBE32::from_aead(ChaCha20Poly1305::new(&key.0.into()), &prefix.into()),
         }
     }
 
@@ -70,10 +69,11 @@ impl<W: Write> ContainerWriter<W> {
             salt: roll(dice)?,
             prefix: roll(dice)?,
         };
-        out.write_all(&header.bytes())?;
+        let (bytes, key) = header.seal(scope, name);
+        out.write_all(&bytes)?;
         Ok(Self {
             out,
-            chunks: Chunks::new(&header, scope, name),
+            chunks: Chunks::new(bytes, header.prefix, &key),
             number: 0,
             plain: Zeroizing::new(Vec::with_capacity(CHUNK)),
         })
@@ -130,16 +130,16 @@ impl<R: Read + Seek> ContainerReader<R> {
     pub fn open(scope: &Scope, kind: Kind, name: &str, mut file: R) -> io::Result<Self> {
         let size = file.seek(SeekFrom::End(0))?;
         file.seek(SeekFrom::Start(0))?;
-        let mut header = [0; HEADER_LEN];
+        let mut bytes = [0; HEADER_LEN];
         if size < HEADER_LEN as u64 {
             return Err(SealError::NotThis.into());
         }
-        file.read_exact(&mut header)?;
-        let header = Header::expect(&header, scope, kind, Form::Container)?;
+        file.read_exact(&mut bytes)?;
+        let (header, key) = Header::open(&bytes, scope, kind, Form::Container, name)?;
         let (last, tail) = shape(size - HEADER_LEN as u64)?;
         let mut reader = Self {
             file,
-            chunks: Chunks::new(&header, scope, name),
+            chunks: Chunks::new(bytes, header.prefix, &key),
             len: u64::from(last) * CHUNK as u64 + tail as u64,
             last,
             at: 0,
@@ -328,7 +328,7 @@ mod tests {
             changed[at] ^= 1;
             let want = match at {
                 6 => SealError::Version(1),
-                25..48 => SealError::Damaged,
+                25.. => SealError::Damaged,
                 _ => SealError::NotThis,
             };
             assert_eq!(opened("a", &changed), Err(want), "byte {at}");

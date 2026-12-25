@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::keyring::hex;
 use crate::keys::{LibraryKey, Scope, Secret, SystemKey};
-use crate::{ContainerWriter, Dice, Keyring, Kind, Records, RecoveryCode, Result, Typed};
+use crate::{ContainerWriter, Dice, Keyring, Kind, Next, Records, RecoveryCode, Result, Typed};
 
 const DEK: [u8; 32] = [0x42; 32];
 const SK: [u8; 32] = [0x53; 32];
@@ -46,6 +46,63 @@ fn container(scope: &Scope, kind: Kind, name: &str, plain: &[u8]) -> Vec<u8> {
     let mut w = ContainerWriter::rolled(scope, kind, name, Vec::new(), dice).unwrap();
     w.write_all(plain).unwrap();
     w.finish().unwrap()
+}
+
+/// Files of records that a crash or damage left, with how many records are read and what follows.
+fn ends(r: &Records, header: &[u8], sealed: &[Vec<u8>]) -> Vec<Value> {
+    let whole = sealed.concat();
+    let two = sealed[0].len() + sealed[1].len();
+    let with = |at: usize, value: u8| {
+        let mut file = whole.clone();
+        file[at] = value;
+        file
+    };
+    let too_long = [1, 0, 0, 0x11];
+    let hash = blake3::hash(&too_long);
+    let check = &hash.as_bytes()[..4];
+    let cases = [
+        ("no record yet", vec![], "end"),
+        ("whole", whole.clone(), "end"),
+        ("cut between two records", whole[..two].to_vec(), "end"),
+        ("cut inside a length", whole[..two + 5].to_vec(), "torn"),
+        ("cut inside a nonce", whole[..two + 20].to_vec(), "torn"),
+        ("cut inside a tag", whole[..whole.len() - 1].to_vec(), "torn"),
+        ("zeros after the last record", [&whole[..], &[0; 100]].concat(), "torn"),
+        (
+            "the last record's text never arrived",
+            [&whole[..two + 8], &vec![0; sealed[2].len() - 8]].concat(),
+            "torn",
+        ),
+        ("a damaged length", with(0, 1), "damaged"),
+        ("a damaged text before the last", with(40, whole[40] ^ 1), "damaged"),
+        (
+            "a sound length past the limit",
+            [&whole[..], &too_long, check].concat(),
+            "damaged",
+        ),
+        (
+            "zeros, and then something",
+            [&whole[..two], &[0; 100], &[1]].concat(),
+            "damaged",
+        ),
+    ];
+    let read = |bytes: &[u8]| {
+        let (mut left, mut n) = (bytes, 0);
+        loop {
+            match r.next(n, &mut left) {
+                Ok(Next::Record(..)) => n += 1,
+                Ok(Next::End) => return (n, "end"),
+                Ok(Next::Torn) => return (n, "torn"),
+                Err(_) => return (n, "damaged"),
+            }
+        }
+    };
+    let case = |(what, bytes, want): (&str, Vec<u8>, &str)| {
+        let (records, end) = read(&bytes);
+        assert_eq!(end, want, "{what}");
+        json!({"what": what, "file": hex(&[header, &bytes].concat()), "records": records, "end": end})
+    };
+    cases.into_iter().map(case).collect()
 }
 
 fn all() -> Value {
@@ -95,16 +152,20 @@ fn all() -> Value {
     let dice: &mut Dice = &mut counted();
     let segment = Records::rolled(&library, Kind::Segment, "seg-000000004097", dice).unwrap();
     let texts = ["{\"seq\":4097}", "", "{\"seq\":4099,\"note\":\"é\"}"];
-    let mut file = segment.header().to_vec();
-    for (text, number) in texts.iter().zip(0..) {
-        file.extend(segment.seal_rolled(number, text.as_bytes(), dice).unwrap());
-    }
+    let header = segment.header().to_vec();
+    let sealed: Vec<Vec<u8>> = texts
+        .iter()
+        .zip(0..)
+        .map(|(text, number)| segment.seal_rolled(number, text.as_bytes(), dice).unwrap())
+        .collect();
+    let file = [&header[..], &sealed.concat()].concat();
+    let ends = ends(&segment, &header, &sealed);
     let records = json!({"whose": "library", "kind": 5, "name": "seg-000000004097", "texts": texts, "file": hex(&file)});
 
     let dice: &mut Dice = &mut counted();
     let code = RecoveryCode::rolled(dice).unwrap();
     let passphrase = "nine green bicycles sing";
-    let (mut ring, master) = Keyring::rolled(&Typed::new(passphrase), &code, dice).unwrap();
+    let (mut ring, master) = Keyring::rolled(&Typed::new(passphrase).new_passphrase().unwrap(), &code, dice).unwrap();
     let dek = ring.add_rolled(&master, &library_id(), dice).unwrap();
     let keyring = json!({
         "passphrase": passphrase, "recovery_code": *code.grouped(),
@@ -118,40 +179,36 @@ fn all() -> Value {
         "version": crate::VERSION,
         "library_id": library_id(), "library_key": hex(&DEK), "system_key": hex(&SK),
         "database_key": hex(&SystemKey(Secret(SK)).database_key()),
-        "names": names, "derived_names": derived, "containers": containers, "records": records, "keyring": keyring,
+        "names": names, "derived_names": derived, "containers": containers, "records": records, "ends": ends, "keyring": keyring,
     })
 }
 
 #[test]
 fn the_vectors_are_made_again_byte_for_byte() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("vectors/vectors.json");
-    let made = serde_json::to_string_pretty(&all()).unwrap() + "\n";
+    let made = all();
     if std::env::var_os("FOTELA_WRITE_VECTORS").is_some() {
-        std::fs::write(&path, &made).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(&made).unwrap() + "\n").unwrap();
     }
-    let kept = std::fs::read_to_string(&path).unwrap();
+    // As values: the order of the keys in the text depends on a feature of serde_json.
+    let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(
         made == kept,
         "the format changed: vectors/vectors.json is not what this code makes"
     );
 }
 
-/// Needs Python with the package `cryptography`: `FOTELA_PYTHON` names it, and with
-/// `FOTELA_TEST_VECTORS=works` this fails where it cannot run.
+/// Runs only where `FOTELA_PYTHON` names a Python with the package `cryptography`; with
+/// `FOTELA_TEST_VECTORS=works` it has to.
 #[test]
 fn the_second_implementation_opens_every_vector_and_makes_it_again() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("vectors/open.py");
-    let python = std::env::var_os("FOTELA_PYTHON").unwrap_or_else(|| "python3".into());
-    let required = std::env::var("FOTELA_TEST_VECTORS").is_ok_and(|v| v == "works");
-    let there = Command::new(&python)
-        .args(["-I", "-c", "from cryptography.hazmat.primitives.kdf import argon2"])
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !there {
-        assert!(!required, "FOTELA_TEST_VECTORS=works, but Python has no `cryptography`");
-        eprintln!("the second implementation: NOT TESTED (no Python with `cryptography`)");
+    let Some(python) = std::env::var_os("FOTELA_PYTHON") else {
+        let required = std::env::var("FOTELA_TEST_VECTORS").is_ok_and(|v| v == "works");
+        assert!(!required, "FOTELA_TEST_VECTORS=works, but FOTELA_PYTHON names no Python");
+        eprintln!("the second implementation: NOT TESTED (FOTELA_PYTHON is not set)");
         return;
-    }
+    };
     let run = Command::new(&python).arg("-I").arg(&script).output().unwrap();
     let said = String::from_utf8_lossy(&run.stdout).into_owned() + &String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{said}");
