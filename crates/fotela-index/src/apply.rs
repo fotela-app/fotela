@@ -765,8 +765,11 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
             // The hashes are recorded whether or not the asset is still
             // there: after a rebuild its sidecar is already gone.
             for hash in content_hashes {
-                conn.prepare_cached("INSERT OR IGNORE INTO purged (library_id, content_hash) VALUES (?1, ?2)")?
-                    .execute(params![lib.as_str(), hash.as_str()])?;
+                conn.prepare_cached(
+                    "INSERT INTO purged (library_id, content_hash, times) VALUES (?1, ?2, 1)
+                     ON CONFLICT (library_id, content_hash) DO UPDATE SET times = times + 1",
+                )?
+                .execute(params![lib.as_str(), hash.as_str()])?;
             }
             each_asset(std::slice::from_ref(asset), out, &mut |id| {
                 conn.prepare_cached("DELETE FROM asset_alias WHERE asset_id = ?1")?

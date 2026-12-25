@@ -82,6 +82,7 @@ pub struct NameHint {
     pub captured: Option<LocalDateTime>,   // see §5.2; None means it goes into undated/
     pub ext: &'static str,                 // the canonical extension, decided by type sniffing
     pub stem_of: Option<Locator>,          // a Live Photo's video: the same name as the main picture
+    pub purged: u32,                       // how often this library purged this content before; the plaintext store does not use it
 }
 ```
 

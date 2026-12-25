@@ -545,6 +545,7 @@ impl Instance {
                 captured: exif.captured_local,
                 ext: kind.ext,
                 stem_of: None,
+                purged: index::times_purged(conn, id, &hash)?,
             };
             let primary = self.blobs().commit(id, staged, &hint)?;
             failpoint::hit("import.committed_one");
@@ -554,6 +555,7 @@ impl Instance {
                     captured: None,
                     ext: video.kind.ext,
                     stem_of: Some(primary.locator.clone()),
+                    purged: index::times_purged(conn, id, &vhash)?,
                 };
                 let committed = self.blobs().commit(id, video.staged, &hint)?;
                 failpoint::hit("import.committed_one");

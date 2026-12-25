@@ -84,6 +84,7 @@ impl World {
             captured: Some(LocalDateTime::parse("2019-06-12T08:31:00").unwrap()),
             ext: "jpg",
             stem_of: None,
+            purged: 0,
         };
         let locator = self.stores.commit(&self.lib, staged, &name).unwrap().locator;
         self.sidecar(&self.lib.clone(), &locator, bytes);

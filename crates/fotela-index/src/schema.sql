@@ -201,6 +201,7 @@ CREATE TABLE brought_album (
 
 CREATE TABLE purged (                          -- content hashes purged for good
   library_id TEXT NOT NULL, content_hash TEXT NOT NULL,
+  times INTEGER NOT NULL,                      -- how often: the content may be imported again
   PRIMARY KEY (library_id, content_hash)
 ) STRICT;
 
