@@ -6,7 +6,7 @@ use crate::lease::PreviousIndex;
 use crate::rebuild::{self, PurgeFiles};
 use crate::{Env, Error, Result, io_err};
 use fotela_index::{self as index, Index, IndexFile};
-use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, LibraryId, Mode, Slug};
+use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, LibraryId, Locator, Mode, Slug};
 use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_path, read_epoch, record_epoch};
 use fotela_store::{
     BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, Keys, MetaStore, Passphrase, RealOps, RecoveryCode, SealedStore,
@@ -719,6 +719,15 @@ impl Instance {
         match self.doc.mode {
             Mode::Plain => lib.slug.to_string(),
             Mode::Encrypted => lib.library_id.to_string(),
+        }
+    }
+
+    /// Whether an original is there with content of `size` bytes.
+    pub(crate) fn has_length(&self, lib: &LibraryId, locator: &Locator, size: u64) -> Result<bool> {
+        match self.blobs().stat(lib, locator) {
+            // Of a length no encrypted file has.
+            Err(e) if e.is_damage() => Ok(false),
+            stat => Ok(stat?.is_some_and(|stat| stat.len == size)),
         }
     }
 

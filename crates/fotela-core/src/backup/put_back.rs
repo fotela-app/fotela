@@ -276,7 +276,7 @@ impl Instance {
                     .find(|(hash, _)| hash.as_str() == f.content_hash)
                     .cloned()
                     .ok_or_else(|| rejected("the index does not agree with itself"))?;
-                if self.blobs().stat(lib, &locator)?.is_none_or(|stat| stat.len != f.size) {
+                if !self.has_length(lib, &locator, f.size)? {
                     return Err(rejected("its photo is missing or damaged"));
                 }
                 blobs.push(BlobEntry {
@@ -370,7 +370,7 @@ impl Instance {
             if index::is_purged(conn, lib, &blob.content_hash)? || index::find_blob(conn, lib, &blob.content_hash)?.is_some() {
                 return Ok(false);
             }
-            if self.blobs().stat(lib, &blob.locator)?.is_none_or(|s| s.len != blob.size) {
+            if !self.has_length(lib, &blob.locator, blob.size)? {
                 return Err(rejected("its photo is missing or damaged"));
             }
         }

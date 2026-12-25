@@ -278,14 +278,21 @@ fn a_copy_made_by_the_server_opens_with_the_passphrase_of_today() {
 #[test]
 fn what_was_purged_does_not_make_a_backup_incomplete_and_what_was_lost_does() {
     let Some(w) = World::new() else { return };
-    assert!(w.push(PASSPHRASE).complete);
-    let inst = w.open(PASSPHRASE);
-    trash::trash(&inst, "family", &w.sb.asset_ids(), "test").unwrap();
-    trash::empty(&inst, "family", 0, "test").unwrap().unwrap();
-    assert!(w.sb.sidecars().is_empty());
-    drop(inst);
-    let after = w.push(PASSPHRASE);
-    assert!(after.complete, "{after:?}");
+    // The second time the same photos have other names.
+    let mut names = Vec::new();
+    for _ in 0..2 {
+        assert!(w.push(PASSPHRASE).complete);
+        assert_ne!(w.sb.sidecars(), names);
+        names = w.sb.sidecars();
+        let inst = w.open(PASSPHRASE);
+        trash::trash(&inst, "family", &w.sb.asset_ids(), "test").unwrap();
+        trash::empty(&inst, "family", 0, "test").unwrap().unwrap();
+        assert!(w.sb.sidecars().is_empty());
+        drop(inst);
+        let after = w.push(PASSPHRASE);
+        assert!(after.complete, "{after:?}");
+        assert_eq!(w.open(PASSPHRASE).import("family", &w.sb.src()).unwrap().assets, 2);
+    }
 
     w.sb.write("3.jpg", &photo(3));
     let inst = w.open(PASSPHRASE);

@@ -37,7 +37,10 @@ failure-output = "immediate-final"
 # encrypted data directory. The others read plain files, or need an external
 # library or a watched folder, which such a directory refuses. A new test of
 # these files that cannot hold there is named among the exceptions. The tests
-# of the backup need restic, as everywhere (FOTELA_TEST_BACKUP=works).
+# of the backup need restic, as everywhere (FOTELA_TEST_BACKUP=works). Two of
+# them are exceptions for other reasons: `..._no_process_argument` runs the
+# program without the passphrase, and `..._is_not_put_back_twice` needs one
+# photo at two places, which names made from the content rule out.
 [profile.encrypted]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 4 }
