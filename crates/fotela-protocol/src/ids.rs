@@ -164,6 +164,12 @@ impl ContentHash {
             Err(err("content_hash", s))
         }
     }
+    pub fn to_bytes(&self) -> [u8; 32] {
+        let hex = self.0.as_bytes();
+        let nibble = |c: u8| if c.is_ascii_digit() { c - b'0' } else { c - b'a' + 10 };
+        std::array::from_fn(|i| nibble(hex[2 * i]) << 4 | nibble(hex[2 * i + 1]))
+    }
+
     pub fn from_bytes(bytes: &[u8; 32]) -> Self {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut s = String::with_capacity(64);

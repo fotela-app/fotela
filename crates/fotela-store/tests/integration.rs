@@ -7,5 +7,6 @@ mod external;
 mod plain;
 mod probe;
 mod restic;
+mod sealed;
 mod stores;
 mod vectors;

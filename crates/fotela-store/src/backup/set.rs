@@ -235,7 +235,7 @@ impl Stores {
             libraries: self.libraries()?,
             sealed: Vec::new(),
         };
-        let root = self.plain().root();
+        let root = self.plain()?.root();
         let mut copied: Vec<String> = Vec::new();
         for name in ROOT_DOCS {
             if root.join(name).is_file() {
@@ -254,7 +254,7 @@ impl Stores {
             cut.files.push(name);
         }
         for lib in cut.libraries.clone() {
-            let files = self.plain().journal_files(&lib.library_id)?;
+            let files = self.plain()?.journal_files(&lib.library_id)?;
             let journal = format!("meta/{}/journal", lib.slug.as_str());
             cut.sealed.extend(files.sealed.into_iter().map(|s| format!("{journal}/{s}")));
             if let Some((name, bytes)) = files.current {
@@ -270,7 +270,7 @@ impl Stores {
 
     /// A reader of the same data directory that can go to another thread.
     pub fn backup_source(&self) -> Result<BackupSource> {
-        let root = self.plain().root().to_owned();
+        let root = self.plain()?.root().to_owned();
         Ok(BackupSource {
             stores: Stores::open_with(root.clone(), Durability::Flush)?,
             root,
@@ -317,7 +317,7 @@ impl BackupSource {
             }
             for key in self.stores.list_sidecars(id)? {
                 let key = key?;
-                let name = relative(&self.root, &self.stores.plain().sidecar_path(id, &key)?)?;
+                let name = relative(&self.root, &self.stores.plain()?.sidecar_path(id, &key)?)?;
                 let bytes = self.stores.get_sidecar(id, &key);
                 if matches!(bytes, Ok(None)) {
                     // Gone since it was listed; `gone` says so when it matters.
@@ -360,7 +360,10 @@ impl BackupSource {
         };
         let (path, root) = match self.stores.external(id) {
             Some(external) => (external.blob_path(id, &blob.locator), external.root().to_owned()),
-            None => (self.stores.plain().blob_path(id, &blob.locator), self.root.clone()),
+            None => (
+                self.stores.plain().and_then(|p| p.blob_path(id, &blob.locator)),
+                self.root.clone(),
+            ),
         };
         let named = path.and_then(|path| Ok((relative(&root, &path)?, path)));
         let Ok((name, path)) = named else {

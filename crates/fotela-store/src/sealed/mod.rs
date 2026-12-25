@@ -1,0 +1,599 @@
+//! Encrypted store: every file sealed as `docs/reference/encrypted-format.md` says, under names
+//! that say nothing (A.7 there). Everything lies in the local data directory.
+
+mod folder;
+mod journal;
+mod keys;
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Cursor, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock};
+
+use fotela_protocol::{AssetId, BACKUP_DOC, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
+use fotela_seal::{ContainerReader, ContainerWriter, Kind, Scope, SealError, plain_len};
+
+use crate::fsutil::{
+    atomic_write, atomic_write_private, clear_staging, folders, io_err, list_folder, read_optional, remove_optional, safe_join,
+    sync_dir, unique_name, valid_kind,
+};
+use crate::plain::{LIBRARY_DOC, STAGING};
+use crate::stores::Own;
+use crate::upload::Area;
+use crate::waiting::stage_in;
+use crate::{
+    BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, Fence, JournalEntry, JournalInfo,
+    MetaStore, NameHint, Result, SegmentText, Staged, StoreError,
+};
+use folder::Folder;
+pub use keys::Keys;
+
+const LOCATOR_PREFIX: &str = "e:";
+
+pub struct SealedStore {
+    root: PathBuf,
+    derived_root: PathBuf,
+    flush: bool,
+    fence: Fence,
+    keys: Keys,
+    libs: RwLock<HashMap<LibraryId, Library>>,
+    journal: Mutex<HashMap<LibraryId, journal::Tail>>,
+    vector_tables: crate::vectors::Tables,
+}
+
+/// Where the files of one library lie, and the key they are sealed under.
+#[derive(Clone)]
+struct Library {
+    scope: Scope,
+    originals: Folder,
+    sidecars: Folder,
+    staging: PathBuf,
+    meta: PathBuf,
+    derived: PathBuf,
+}
+
+/// Turns an error of the seal at `path` into one of the store.
+fn seal_err(path: &Path) -> impl FnOnce(SealError) -> StoreError + '_ {
+    move |e| io_err(path)(e.into())
+}
+
+pub(crate) fn seal(scope: &Scope, kind: Kind, name: &str, text: &[u8]) -> io::Result<Vec<u8>> {
+    let mut out = ContainerWriter::create(scope, kind, name, Vec::with_capacity(text.len() + 80))?;
+    out.write_all(text)?;
+    out.finish()
+}
+
+pub(crate) fn unseal(scope: &Scope, kind: Kind, name: &str, file: &[u8]) -> io::Result<Vec<u8>> {
+    let mut text = Vec::new();
+    ContainerReader::open(scope, kind, name, Cursor::new(file))?.read_to_end(&mut text)?;
+    Ok(text)
+}
+
+/// A document that is written whole, or a small file of the cache, under the key of `scope`.
+fn write_doc(path: &Path, scope: &Scope, name: &str, bytes: &[u8], flush: bool) -> Result<()> {
+    let sealed = seal(scope, Kind::Document, name, bytes).map_err(io_err(path))?;
+    atomic_write_private(path, &sealed, flush)
+}
+
+fn read_doc(path: &Path, scope: &Scope, name: &str) -> Result<Option<Vec<u8>>> {
+    let Some(sealed) = read_optional(path)? else { return Ok(None) };
+    unseal(scope, Kind::Document, name, &sealed).map(Some).map_err(io_err(path))
+}
+
+/// Writes a document of the cache folder, sealed when there is a key.
+pub(crate) fn write_cache_doc(path: &Path, seal: Option<&Scope>, name: &str, bytes: &[u8], flush: bool) -> Result<()> {
+    match seal {
+        None => atomic_write_private(path, bytes, flush),
+        Some(scope) => write_doc(path, scope, name, bytes, flush),
+    }
+}
+
+/// Reads it again. One that does not open is no document: the cache does without it.
+pub(crate) fn read_cache_doc(path: &Path, seal: Option<&Scope>, name: &str) -> Result<Option<Vec<u8>>> {
+    match seal {
+        None => read_optional(path),
+        Some(scope) => Ok(read_optional(path)?.and_then(|file| unseal(scope, Kind::Document, name, &file).ok())),
+    }
+}
+
+fn blob_id(loc: &Locator) -> Result<&str> {
+    let id = loc.as_str().strip_prefix(LOCATOR_PREFIX);
+    id.ok_or_else(|| StoreError::BadKey(loc.to_string()))
+}
+
+impl SealedStore {
+    /// Opens the store of an encrypted data directory whose keyring was unlocked as `keys`.
+    pub fn open(
+        root: impl Into<PathBuf>,
+        cache_dir: impl Into<PathBuf>,
+        durability: Durability,
+        fence: Fence,
+        keys: Keys,
+    ) -> Result<Self> {
+        let root = root.into();
+        for dir in ["originals", "meta"] {
+            let p = root.join(dir);
+            fs::create_dir_all(&p).map_err(io_err(&p))?;
+        }
+        let store = Self {
+            root,
+            derived_root: cache_dir.into().join("derived"),
+            flush: durability == Durability::Flush,
+            fence,
+            keys,
+            libs: RwLock::default(),
+            journal: Mutex::default(),
+            vector_tables: Default::default(),
+        };
+        for doc in store.libraries()? {
+            store.know(&doc.library_id)?;
+        }
+        Ok(store)
+    }
+
+    fn know(&self, id: &LibraryId) -> Result<()> {
+        let library = self.at(id)?;
+        self.libs.write().unwrap().insert(id.clone(), library);
+        Ok(())
+    }
+
+    fn at(&self, id: &LibraryId) -> Result<Library> {
+        let originals = self.root.join("originals").join(id.as_str());
+        let meta = self.root.join("meta").join(id.as_str());
+        Ok(Library {
+            scope: self.keys.library(id)?,
+            staging: originals.join(STAGING),
+            originals: Folder::new(originals),
+            sidecars: Folder::new(meta.join("assets")),
+            derived: self.derived_root.join(id.as_str()),
+            meta,
+        })
+    }
+
+    fn library(&self, id: &LibraryId) -> Result<Library> {
+        let known = self.libs.read().unwrap().get(id).cloned();
+        known.ok_or_else(|| StoreError::UnknownLibrary(id.to_string()))
+    }
+
+    /// Where a document lies, and the key and name it is sealed under; none for one that has to be
+    /// read before there is a key.
+    fn doc(&self, scope: &DocScope, name: &str) -> Result<(PathBuf, Option<(Scope, String)>)> {
+        match scope {
+            DocScope::Library(id) => {
+                let library = self.library(id)?;
+                Ok((safe_join(&library.meta, name)?, Some((library.scope, name.to_owned()))))
+            }
+            DocScope::System => {
+                let path = safe_join(&self.root.join("meta").join("system"), name)?;
+                Ok((path, Some((self.keys.system().clone(), format!("meta/system/{name}")))))
+            }
+            DocScope::Instance => {
+                let sealed = match name {
+                    "instance.json" | "config.toml" => None,
+                    BACKUP_DOC => Some((self.keys.system().clone(), name.to_owned())),
+                    _ => return Err(StoreError::Unsupported("this document in an encrypted data directory")),
+                };
+                Ok((safe_join(&self.root, name)?, sealed))
+            }
+        }
+    }
+
+    /// Seals the staged file anew as the original `id`, flushed, in the staging folder.
+    fn seal_original(&self, library: &Library, staged: &Staged, id: &str) -> Result<Unfinished> {
+        let made = Unfinished(library.staging.join(unique_name("c-")));
+        let path = &made.0;
+        let mut from = self.open_staged(staged)?;
+        let file = fs::File::create_new(path).map_err(io_err(path))?;
+        let sealed = ContainerWriter::create(&library.scope, Kind::Original, id, file).and_then(|mut to| {
+            let len = io::copy(&mut from, &mut to)?;
+            let file = to.finish()?;
+            if self.flush {
+                file.sync_all()?;
+            }
+            Ok(len)
+        });
+        if sealed.map_err(io_err(path))? != staged.len {
+            return Err(StoreError::Other(format!(
+                "{} changed while it was sealed",
+                staged.path.display()
+            )));
+        }
+        Ok(made)
+    }
+
+    fn open_original(&self, library: &Library, id: &str) -> Result<ContainerReader<fs::File>> {
+        let file = library.originals.open(id)?;
+        let path = library.originals.path(id)?;
+        ContainerReader::open(&library.scope, Kind::Original, id, file).map_err(io_err(&path))
+    }
+
+    /// Whether the original `id` is there whole. Read to its end: it is asked about a file that
+    /// the index does not know, which is rare.
+    fn holds(&self, library: &Library, id: &str) -> Result<bool> {
+        if library.originals.len(id)?.is_none() {
+            return Ok(false);
+        }
+        let read = self.open_original(library, id).map(|mut r| io::copy(&mut r, &mut io::sink()));
+        Ok(matches!(read, Ok(Ok(_))))
+    }
+
+    fn derived_path(&self, library: &Library, kind: &str, of: &ContentHash) -> Result<(PathBuf, String)> {
+        if !valid_kind(kind) {
+            return Err(StoreError::BadKey(kind.to_owned()));
+        }
+        let id = library.scope.derived_id(&of.to_bytes(), kind);
+        Ok((library.derived.join(kind).join(&id[..2]).join(&id), format!("{kind}/{id}")))
+    }
+
+    fn flush_dir(&self, dir: &Path) -> Result<()> {
+        if self.flush { sync_dir(dir) } else { Ok(()) }
+    }
+}
+
+/// A file that is removed unless it was moved to its place.
+struct Unfinished(PathBuf);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+impl Own for SealedStore {
+    fn libraries(&self) -> Result<Vec<LibraryDoc>> {
+        let mut out = Vec::new();
+        for dir in folders(&self.root.join("meta"))? {
+            let Some(id) = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| LibraryId::parse(n).ok())
+            else {
+                continue;
+            };
+            let path = dir.join(LIBRARY_DOC);
+            if path.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+                continue;
+            }
+            let Some(bytes) = read_doc(&path, &self.keys.library(&id)?, LIBRARY_DOC)? else {
+                continue;
+            };
+            let doc = LibraryDoc::parse(&bytes)?;
+            if doc.library_id != id {
+                return Err(StoreError::Other(format!("{} describes another library", path.display())));
+            }
+            out.push(doc);
+        }
+        out.sort_by(|a, b| a.slug.cmp(&b.slug));
+        Ok(out)
+    }
+
+    fn create_library(&self, doc: &LibraryDoc) -> Result<()> {
+        self.fence.check()?;
+        if doc.external_root.is_some() {
+            return Err(StoreError::Unsupported("an external library in an encrypted data directory"));
+        }
+        if self.libraries()?.iter().any(|l| l.slug == doc.slug) {
+            return Err(StoreError::Other(format!("library {:?} already exists", doc.slug.as_str())));
+        }
+        self.keys.add(&doc.library_id, self.flush)?;
+        let library = self.at(&doc.library_id)?;
+        for dir in [&library.meta.join("assets"), &library.meta.join("journal"), &library.staging] {
+            fs::create_dir_all(dir).map_err(io_err(dir))?;
+        }
+        write_doc(
+            &library.meta.join(LIBRARY_DOC),
+            &library.scope,
+            LIBRARY_DOC,
+            &doc.to_bytes(),
+            self.flush,
+        )?;
+        self.flush_dir(&self.root.join("meta"))?;
+        self.flush_dir(&self.root.join("originals"))?;
+        self.libs.write().unwrap().insert(doc.library_id.clone(), library);
+        Ok(())
+    }
+
+    /// The keys are shared with the store that made it. Without its key it stays unknown.
+    fn open_library(&self, doc: &LibraryDoc) {
+        let _ = self.know(&doc.library_id);
+    }
+
+    fn probe_dirs(&self) -> Result<Vec<PathBuf>> {
+        let mut out = vec![self.root.clone(), self.root.join("meta"), self.root.join("originals")];
+        out.extend(self.areas().into_values().map(|a| a.staging()).filter(|d| d.is_dir()));
+        Ok(out)
+    }
+
+    fn derived_root(&self) -> &Path {
+        &self.derived_root
+    }
+
+    fn areas(&self) -> HashMap<LibraryId, Area> {
+        let libs = self.libs.read().unwrap();
+        let area = |l: &Library| Area {
+            originals: l.originals.root().to_owned(),
+            seal: Some(l.scope.clone()),
+        };
+        libs.iter().map(|(id, l)| (id.clone(), area(l))).collect()
+    }
+
+    fn flushes(&self) -> bool {
+        self.flush
+    }
+
+    fn find_original(
+        &self,
+        lib: &LibraryId,
+        hash: &ContentHash,
+        purged: u32,
+        _near: Option<&Locator>,
+    ) -> Result<Option<Locator>> {
+        let library = self.library(lib)?;
+        let id = library.scope.blob_id(&hash.to_bytes(), purged);
+        Ok(self
+            .holds(&library, &id)?
+            .then(|| Locator::from_raw(format!("{LOCATOR_PREFIX}{id}"))))
+    }
+
+    fn vector_tables(&self) -> &crate::vectors::Tables {
+        &self.vector_tables
+    }
+
+    fn share_vector_tables(&mut self, tables: crate::vectors::Tables) {
+        self.vector_tables = tables;
+    }
+}
+
+impl BlobStore for SealedStore {
+    fn stage(&self, lib: &LibraryId, src: &mut dyn Read) -> Result<Staged> {
+        self.fence.check()?;
+        let library = self.library(lib)?;
+        stage_in(&library.staging, Some(&library.scope), src)
+    }
+
+    fn open_staged(&self, staged: &Staged) -> Result<Box<dyn BlobRead>> {
+        staged.open()
+    }
+
+    /// Nothing: `commit` and `restore` seal the content anew, and flush that.
+    fn sync_staged(&self, _staged: &[&Staged]) -> Result<()> {
+        Ok(())
+    }
+
+    fn commit(&self, lib: &LibraryId, staged: Staged, name: &NameHint) -> Result<Committed> {
+        self.fence.check()?;
+        let library = self.library(lib)?;
+        let id = library.scope.blob_id(&staged.hash.to_bytes(), name.purged);
+        let locator = Locator::from_raw(format!("{LOCATOR_PREFIX}{id}"));
+        let already_present = self.holds(&library, &id)?;
+        if !already_present {
+            self.replace(&library, &staged, &id)?;
+        }
+        Ok(Committed {
+            locator,
+            already_present,
+        })
+    }
+
+    fn restore(&self, lib: &LibraryId, staged: Staged, loc: &Locator) -> Result<()> {
+        self.fence.check()?;
+        self.replace(&self.library(lib)?, &staged, blob_id(loc)?)
+    }
+
+    fn discard(&self, staged: Staged) -> Result<()> {
+        drop(staged);
+        Ok(())
+    }
+
+    fn open(&self, lib: &LibraryId, loc: &Locator) -> Result<Box<dyn BlobRead>> {
+        Ok(Box::new(self.open_original(&self.library(lib)?, blob_id(loc)?)?))
+    }
+
+    /// The length of the content, told from the file's: nothing is opened.
+    fn stat(&self, lib: &LibraryId, loc: &Locator) -> Result<Option<BlobStat>> {
+        let (library, id) = (self.library(lib)?, blob_id(loc)?);
+        let Some(size) = library.originals.len(id)? else {
+            return Ok(None);
+        };
+        let len = plain_len(size).map_err(seal_err(&library.originals.path(id)?))?;
+        Ok(Some(BlobStat { len }))
+    }
+
+    fn delete(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
+        self.fence.check()?;
+        self.library(lib)?.originals.delete(blob_id(loc)?)?;
+        Ok(())
+    }
+
+    fn list(&self, lib: &LibraryId) -> Result<Box<dyn Iterator<Item = Result<Locator>> + '_>> {
+        let names = self.library(lib)?.originals.list()?;
+        Ok(Box::new(
+            names.map(|n| n.map(|n| Locator::from_raw(format!("{LOCATOR_PREFIX}{n}")))),
+        ))
+    }
+
+    fn sync_dirs(&self, lib: &LibraryId) -> Result<()> {
+        self.library(lib)?.originals.sync(self.flush)
+    }
+
+    fn clear_staging(&self, lib: &LibraryId) -> Result<()> {
+        self.fence.check()?;
+        clear_staging(&self.library(lib)?.staging)
+    }
+
+    fn capabilities(&self, _lib: &LibraryId) -> Capabilities {
+        Capabilities {
+            writable: true,
+            deletable: true,
+        }
+    }
+}
+
+impl SealedStore {
+    /// Puts the staged content at `id`, where nothing is or a damaged file. The sound copy is on
+    /// the disk before the damaged one goes.
+    fn replace(&self, library: &Library, staged: &Staged, id: &str) -> Result<()> {
+        let sealed = self.seal_original(library, staged, id)?;
+        if !library.originals.put_new(id, &sealed.0)? {
+            library.originals.delete(id)?;
+            library.originals.put_new(id, &sealed.0)?;
+        }
+        Ok(())
+    }
+}
+
+impl MetaStore for SealedStore {
+    fn sidecar_key(&self, primary: &Locator, _asset: &AssetId) -> SidecarKey {
+        SidecarKey::from_raw(primary.as_str().strip_prefix(LOCATOR_PREFIX).unwrap_or(primary.as_str()))
+    }
+
+    fn put_sidecar(&self, lib: &LibraryId, key: &SidecarKey, bytes: &[u8]) -> Result<()> {
+        self.fence.check()?;
+        let library = self.library(lib)?;
+        let path = library.sidecars.path(key.as_str())?;
+        let sealed = seal(&library.scope, Kind::Sidecar, key.as_str(), bytes).map_err(io_err(&path))?;
+        atomic_write(&path, &sealed, self.flush)
+    }
+
+    fn get_sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<Option<Vec<u8>>> {
+        let library = self.library(lib)?;
+        let path = library.sidecars.path(key.as_str())?;
+        let Some(sealed) = read_optional(&path)? else {
+            return Ok(None);
+        };
+        let text = unseal(&library.scope, Kind::Sidecar, key.as_str(), &sealed);
+        text.map(Some).map_err(io_err(&path))
+    }
+
+    fn delete_sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<()> {
+        self.fence.check()?;
+        let sidecars = self.library(lib)?.sidecars;
+        if sidecars.delete(key.as_str())? {
+            sidecars.sync(self.flush)?;
+        }
+        Ok(())
+    }
+
+    fn list_sidecars(&self, lib: &LibraryId) -> Result<Box<dyn Iterator<Item = Result<SidecarKey>> + '_>> {
+        let names = self.library(lib)?.sidecars.list()?;
+        Ok(Box::new(names.map(|n| n.map(SidecarKey::from_raw))))
+    }
+
+    fn journal_recover(&self, lib: &LibraryId) -> Result<u64> {
+        self.fence.check()?;
+        self.recover(lib)
+    }
+
+    fn journal_info(&self, lib: &LibraryId) -> Result<JournalInfo> {
+        self.info(lib)
+    }
+
+    fn journal_append(&self, lib: &LibraryId, records: &[Vec<u8>]) -> Result<u64> {
+        self.fence.check()?;
+        self.append(lib, records)
+    }
+
+    fn journal_read(&self, lib: &LibraryId, from_seq: u64) -> Result<Box<dyn Iterator<Item = Result<JournalEntry>> + '_>> {
+        self.read(lib, from_seq)
+    }
+
+    fn journal_seal_segment(&self, lib: &LibraryId) -> Result<()> {
+        self.fence.check()?;
+        self.close_segment(lib)
+    }
+
+    fn journal_segment(&self, lib: &LibraryId, name: &str) -> Result<Option<SegmentText>> {
+        self.segment_text(lib, name)
+    }
+
+    fn put_doc(&self, scope: &DocScope, name: &str, bytes: &[u8]) -> Result<()> {
+        self.fence.check()?;
+        match self.doc(scope, name)? {
+            (path, Some((key, sealed_as))) => write_doc(&path, &key, &sealed_as, bytes, self.flush),
+            (path, None) => atomic_write(&path, bytes, self.flush),
+        }
+    }
+
+    fn get_doc(&self, scope: &DocScope, name: &str) -> Result<Option<Vec<u8>>> {
+        match self.doc(scope, name)? {
+            (path, Some((key, sealed_as))) => read_doc(&path, &key, &sealed_as),
+            (path, None) => read_optional(&path),
+        }
+    }
+
+    fn delete_doc(&self, scope: &DocScope, name: &str) -> Result<()> {
+        self.fence.check()?;
+        let (path, _) = self.doc(scope, name)?;
+        if remove_optional(&path)? {
+            self.flush_dir(path.parent().expect("doc has a directory"))?;
+        }
+        Ok(())
+    }
+
+    fn list_docs(&self, scope: &DocScope, folder: &str) -> Result<Vec<String>> {
+        list_folder(&self.doc(scope, folder)?.0, folder)
+    }
+}
+
+impl DerivedStore for SealedStore {
+    fn put_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash, bytes: &[u8]) -> Result<()> {
+        let library = self.library(lib)?;
+        let (path, name) = self.derived_path(&library, kind, of)?;
+        let sealed = seal(&library.scope, Kind::Derived, &name, bytes).map_err(io_err(&path))?;
+        // Never flushed: losing a cache entry to a power cut costs nothing.
+        atomic_write(&path, &sealed, false)
+    }
+
+    /// One that does not open counts as not there, and is made again.
+    fn get_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<Option<Vec<u8>>> {
+        let library = self.library(lib)?;
+        let (path, name) = self.derived_path(&library, kind, of)?;
+        let Some(sealed) = read_optional(&path)? else {
+            return Ok(None);
+        };
+        let text = unseal(&library.scope, Kind::Derived, &name, &sealed);
+        if text.is_err() {
+            remove_optional(&path)?;
+        }
+        Ok(text.ok())
+    }
+
+    fn has_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<bool> {
+        let (path, _) = self.derived_path(&self.library(lib)?, kind, of)?;
+        path.try_exists().map_err(io_err(&path))
+    }
+
+    fn derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<Vec<(String, u64)>> {
+        crate::derived::kinds(&self.library(lib)?.derived, prefix)
+    }
+
+    fn remove_derived(&self, lib: &LibraryId, of: &ContentHash) -> Result<u32> {
+        let library = self.library(lib)?;
+        let killed = self
+            .vector_tables
+            .kill_everywhere(&library.derived, lib, Some(&library.scope), of);
+        crate::derived::remove(&library.derived, killed, |kind| {
+            library.scope.derived_id(&of.to_bytes(), kind)
+        })
+    }
+
+    fn remove_derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<u32> {
+        crate::derived::remove_kinds(&self.library(lib)?.derived, prefix)
+    }
+}
+
+impl crate::VectorStore for SealedStore {
+    fn vectors(&self, lib: &LibraryId, space: &crate::VectorSpace) -> Result<std::sync::Arc<crate::VectorTable>> {
+        let library = self.library(lib)?;
+        self.vector_tables.get(&library.derived, lib, Some(&library.scope), space)
+    }
+
+    fn vector_spaces(&self, lib: &LibraryId) -> Result<Vec<String>> {
+        crate::vectors::Tables::identities(&self.library(lib)?.derived)
+    }
+
+    fn remove_vector_space(&self, lib: &LibraryId, identity: &str) -> Result<bool> {
+        self.vector_tables.remove(&self.library(lib)?.derived, lib, identity)
+    }
+}

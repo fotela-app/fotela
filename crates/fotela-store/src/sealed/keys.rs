@@ -1,0 +1,94 @@
+//! The keys of an encrypted data directory that was unlocked.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+use fotela_protocol::LibraryId;
+use fotela_seal::{Keyring, MasterKey, Passphrase, RecoveryCode, Scope, Typed};
+
+use super::seal_err;
+use crate::fsutil::{atomic_write_private, read_optional};
+use crate::{Result, StoreError};
+
+/// The keyring's place in the data directory.
+pub(super) const KEYRING: &str = "keys/keyring";
+
+/// An unlocked keyring. A clone is the same one: every store on a data directory has to have it,
+/// so that a library one of them made can be read by the others.
+#[derive(Clone)]
+pub struct Keys(Arc<Inner>);
+
+struct Inner {
+    path: PathBuf,
+    master: MasterKey,
+    ring: Mutex<Keyring>,
+    system: Scope,
+    libraries: RwLock<HashMap<LibraryId, Scope>>,
+}
+
+impl std::fmt::Debug for Keys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Keys")
+    }
+}
+
+impl Keys {
+    /// Writes a new keyring into the data directory `root`. One that is there is never replaced.
+    pub fn create(root: &Path, passphrase: &Passphrase, recovery: &RecoveryCode) -> Result<Self> {
+        let path = root.join(KEYRING);
+        if path.symlink_metadata().is_ok() {
+            return Err(StoreError::Other(format!("{} is there already", path.display())));
+        }
+        let (ring, master) = Keyring::create(passphrase, recovery).map_err(seal_err(&path))?;
+        atomic_write_private(&path, &ring.to_bytes(), true)?;
+        Self::opened(path, ring, master)
+    }
+
+    /// Opens the keyring of the data directory `root`.
+    pub fn unlock(root: &Path, passphrase: &Typed) -> Result<Self> {
+        let path = root.join(KEYRING);
+        let bytes = read_optional(&path)?.ok_or_else(|| StoreError::Other(format!("{} is missing", path.display())))?;
+        let ring = Keyring::parse(&bytes).map_err(seal_err(&path))?;
+        let master = ring.unlock(passphrase).map_err(seal_err(&path))?;
+        Self::opened(path, ring, master)
+    }
+
+    fn opened(path: PathBuf, ring: Keyring, master: MasterKey) -> Result<Self> {
+        let system = Scope::system(&ring.system_key(&master).map_err(seal_err(&path))?);
+        Ok(Self(Arc::new(Inner {
+            path,
+            master,
+            ring: Mutex::new(ring),
+            system,
+            libraries: RwLock::default(),
+        })))
+    }
+
+    /// For the files that belong to no library.
+    pub fn system(&self) -> &Scope {
+        &self.0.system
+    }
+
+    pub(super) fn library(&self, id: &LibraryId) -> Result<Scope> {
+        if let Some(scope) = self.0.libraries.read().unwrap().get(id) {
+            return Ok(scope.clone());
+        }
+        let ring = self.0.ring.lock().unwrap();
+        let key = ring.library_key(&self.0.master, id).map_err(seal_err(&self.0.path))?;
+        let key = key.ok_or_else(|| StoreError::Other(format!("the keyring has no key for library {id}")))?;
+        let scope = Scope::library(id, &key);
+        self.0.libraries.write().unwrap().insert(id.clone(), scope.clone());
+        Ok(scope)
+    }
+
+    /// Makes the key of a new library, and writes it down before anything is sealed under it.
+    pub(super) fn add(&self, id: &LibraryId, flush: bool) -> Result<()> {
+        let mut ring = self.0.ring.lock().unwrap();
+        let mut wider = ring.clone();
+        wider.add_library(&self.0.master, id).map_err(seal_err(&self.0.path))?;
+        atomic_write_private(&self.0.path, &wider.to_bytes(), flush)?;
+        *ring = wider;
+        Ok(())
+    }
+}

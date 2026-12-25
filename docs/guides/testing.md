@@ -31,7 +31,7 @@ Each crate's files under `tests/` are one test program, `tests/integration.rs`, 
 
 ### Storage interface conformance
 
-`fotela-store/src/conformance.rs` is one set of black-box tests of the `BlobStore` / `MetaStore` interfaces (`run_all`), of a read-only blob store (`read_only`) and of the derived store (`derived`). They are exported as functions, so the plaintext store, the external store and a future encrypted store all call the same ones.
+`fotela-store/src/conformance.rs` is one set of black-box tests of the `BlobStore` / `MetaStore` interfaces (`run_all`), of a read-only blob store (`read_only`), of the derived store (`derived`), of uploads (`uploads`) and of the search vectors (`vectors`). They are exported as functions: the plaintext store and the encrypted one call the same ones, and the external store calls `read_only`.
 
 ### Rebuild equivalence
 
