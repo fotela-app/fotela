@@ -81,6 +81,11 @@ library: whoever runs the server makes it with `fotela library create`.
 `config.toml.restored` as it does `[serve]`, and says so (`fixed_set_aside`). A family that takes its
 library home can change every setting there.
 
+## The sign-in service
+
+`[sign_in]` ([signing in with a sign-in service](outside-sign-in.md)) is no name of `[fixed]`: nothing on the
+page or in the API changes it, or ties an account to an id there.
+
 ## Not verified
 
 The iPhone and Android apps show zeros where the computer is hidden. That was read from their code

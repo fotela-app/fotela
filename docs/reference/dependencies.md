@@ -34,6 +34,8 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | Image decoding and scaling (`fast_image_resize` is not used), see §16 | `image` | media, `fotela-raw` | MIT OR Apache-2.0 |
 | HTTP, see §16 | `axum`, `tokio`, `futures-util` | `fotela` | MIT; MIT; MIT OR Apache-2.0 |
 | Password hashing (Argon2id), see §27 | `argon2` | core | MIT OR Apache-2.0 |
+| The signature of a sign-in service's token (RS256, ES256, EdDSA), see [signing in with a sign-in service](../architecture/outside-sign-in.md) (linked in already, under `rustls`; direct since 2026-12-25) | `ring` 0.17 | `fotela` | Apache-2.0 AND ISC |
+| The base64url of that token and of its keys (in the lock file already, under `argon2`; direct since 2026-12-25) | `base64ct` | `fotela` | Apache-2.0 OR MIT |
 | Random numbers for salts, tokens and upload ids | `getrandom` | core, `fotela` | MIT OR Apache-2.0 |
 | File-system notifications for watched folders, kept below 9, see §26 | `notify` | core | CC0-1.0 |
 | The kind of file system (`statfs`), lock errors, the host name, see §29; the size of the data directory's file system (`statvfs`), see [serve](../architecture/serve.md); ending what a photo worker's session started; Unix only | `rustix` | store, `fotela`, `fotela-search`, `fotela-worker` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
@@ -54,7 +56,7 @@ including the LLVM exception, CC0-1.0, Unlicense, Zlib, Unicode-3.0), except the
 - `matchit` (axum's router): BSD-3-Clause.
 - `alloc-no-stdlib`, `alloc-stdlib` (reached only through `rawler`): BSD-3-Clause.
 - `inotify`, `inotify-sys` (reached only through `notify`, on Linux): ISC.
-- `ring`, `rustls-webpki`, `untrusted` (TLS, under `rustls`): ISC; `subtle`: BSD-3-Clause. Approved
+- `ring` (TLS, under `rustls`, and the signatures of a sign-in service's tokens), `rustls-webpki`, `untrusted` (TLS): ISC; `subtle`: BSD-3-Clause. Approved
   by the user on 2026-12-17 for the search helper on another computer. `webpki-roots` and
   `webpki-root-certs` (CDLA-Permissive-2.0) are not on the list, so the download reads the system's
   certificates instead.

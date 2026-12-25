@@ -43,8 +43,8 @@ for you: it reads only `config.toml` and does not open the data directory.
 A key with `?` is left out while it is not known. `bytes` and `last_good` are what `serve` last read of the
 backup folder: when it started, and after each backup.
 
-The errors are `bad_request` (no question, or one this version does not know), `in_use` and `no_account`
-(below), `bad_config` (`reload` cannot read `[operator]`) and `failed` (the log says why). A line has at most 4 KiB, and a connection that says nothing for 10 seconds is closed. Four are
+The errors are `bad_request` (no question, or one this version does not know), `in_use`, `no_account` and
+`outside_account` (below), `bad_config` (`reload` cannot read `[operator]`) and `failed` (the log says why). A line has at most 4 KiB, and a connection that says nothing for 10 seconds is closed. Four are
 answered at once, and a fifth waits.
 
 ## The first administrator's link
@@ -66,7 +66,8 @@ only its hash.
   account, and its password is still the word `unset`. Any password replaces that word for good, however it
   is set and by whatever version, so neither a restart nor losing the cache or the sessions opens the way
   again. The one way back is to restore a backup from before the first password, which has the account as
-  it was then. Otherwise the answer is `in_use`; without an administrator it is `no_account`.
+  it was then. Otherwise the answer is `in_use`; without an administrator it is `no_account`, and for one whom
+  a [sign-in service](outside-sign-in.md) signs in it is `outside_account`: that account needs no password.
 - **Only the newest one works.** Making one drops the one before, so that a link that was sent twice cannot
   set the password again later. Links an administrator makes on the page are not dropped this way.
 - The log says that a link was made, never its token.
@@ -92,7 +93,7 @@ fotela operator reload        # {"look_only": true}
 **A route goes on only when the table says so** (`goes_on`, printed by `fotela debug routes`), so a new route
 is refused until somebody marks it. Every `GET` goes on, and of the rest these:
 
-- logging in and out, a device's login and removal, the phone sign-in, one's own password, making and using
+- logging in and out (with a sign-in service too), a device's login and removal, the phone sign-in, one's own password, making and using
   a reset link, so that nobody is locked out of their photos;
 - turning an account off or on: `POST /api/v1/accounts/{account_id}` with only `disabled`. Any other key in
   the body is refused;
