@@ -4,6 +4,7 @@ import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { managedAccounts, mismatch, session as sessionShape, type Shape } from "../../src/api/shapes.ts";
 import { account as accountWords } from "../../src/i18n/en/account.ts";
+import { devices as devicesWords } from "../../src/i18n/en/devices.ts";
 import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
 import { login as words } from "../../src/i18n/en/login.ts";
 import { maintenance as maintenanceWords } from "../../src/i18n/en/maintenance.ts";
@@ -51,7 +52,7 @@ export async function outside(report: Report, ctx: Ctx): Promise<void> {
   const browser = await browse(ctx);
   const service = await startService(NAME);
   /** A server that names the service, whose administrator, Anna, is tied to an id there. */
-  const world = async () => {
+  const world = async (...args: string[]) => {
     const data = freshData(ctx);
     fotela(ctx, data, ["account", "create", "anna", "--admin", "--name", "Anna", "--outside-id", ID]);
     appendFileSync(join(data, "config.toml"), `\n${service.table}`);
@@ -59,7 +60,7 @@ export async function outside(report: Report, ctx: Ctx): Promise<void> {
     service.asksFirst = true;
     service.asked.length = 0;
     // What was put in the trash just now may be emptied out of it.
-    return serve(ctx, data, [], 0, "trash_retention_s=0");
+    return serve(ctx, data, args, 0, "trash_retention_s=0");
   };
   const allowed = async () => [...(await byDesign(ctx)), { elsewhere: service.url }];
   /** The service's own page is there: go on from it. */
@@ -164,6 +165,32 @@ export async function outside(report: Report, ctx: Ctx): Promise<void> {
             });
             await quiet(page);
             // The refused answer is one the page is told of by its address, not by a status.
+            page.expectClean(await allowed());
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "A person whose password is with the service adds a phone with a code",
+        async () => {
+          const server = await world("--origin", "https://photos.example");
+          try {
+            const page = await pageOf(browser, server.url, "adding a phone without a password");
+            service.asksFirst = false;
+            await page.goto(`${server.url}/sign-in/start`);
+            await waitForAccount(page, "Anna");
+            await page.goto(`${server.url}/settings/devices`);
+            await page.getByText(say(outsideWords.devicesIntro, { name: NAME })).waitFor();
+            await page.getByRole("button", { name: devicesWords.add }).click();
+            const link = page.getByRole("link", { name: devicesWords.openHere });
+            await link.waitFor();
+            const code = /&c=(pc1_[0-9a-f]{64})$/.exec((await link.getAttribute("href")) ?? "")?.[1];
+            const phone = succeeded(await client(server.url).post("/api/v1/devices", { code, name: "Anna's phone" }), "the phone's login") as { token: string };
+            await page.getByText(say(devicesWords.isIn, { name: "Anna's phone" })).waitFor({ timeout: 5000 });
+            const seen = succeeded(await client(server.url).withToken("GET", "/api/v1/session", phone.token), "the phone's session") as { account?: { login: string } };
+            if (seen.account?.login !== "anna") throw new Error(`the phone is logged in as ${seen.account?.login}`);
+            await quiet(page);
             page.expectClean(await allowed());
           } finally {
             await server.stop();

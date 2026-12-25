@@ -3510,7 +3510,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (74, 2));
+        assert_eq!((changes, for_devices), (76, 2));
         assert_eq!(lib.journal(), before);
     }
 
