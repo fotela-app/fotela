@@ -18,8 +18,8 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 
 | Purpose | crate | Used by | Licence |
 |---|---|---|---|
-| Hashing | `blake3` | store, core, `fotela`, `fotela-faces` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
 | SQLite | `rusqlite` (`bundled`, which compiles SQLite in); what it compiles is SQLite3 Multiple Ciphers, see [the index](../architecture/index.md#71-one-database-file) | index, core | MIT; `sqlite3mc-src`, the C source: MIT AND CC0-1.0 AND Unlicense AND (CC0-1.0 OR Apache-2.0), and inside it SHA-2 under BSD-3-Clause, which its crate does not say and `cargo deny` cannot see |
+| Hashing | `blake3` | store, core, `fotela`, `fotela-faces`, `fotela-seal` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
 | Serialisation | `serde`, `serde_json` | protocol, index, media, core, `fotela`, `fotela-faces`; `serde_json` also store, sources | MIT OR Apache-2.0 |
 | IDs | `ulid` | core | MIT |
 | Command line | `clap` | `fotela` | MIT OR Apache-2.0 |
@@ -33,8 +33,9 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | Temporary folders for the decoder programs | `tempfile` | media | MIT OR Apache-2.0 |
 | Image decoding and scaling (`fast_image_resize` is not used), see §16 | `image` | media, `fotela-raw` | MIT OR Apache-2.0 |
 | HTTP, see §16 | `axum`, `tokio`, `futures-util` | `fotela` | MIT; MIT; MIT OR Apache-2.0 |
-| Password hashing (Argon2id), see §27 | `argon2` | core | MIT OR Apache-2.0 |
-| Random numbers for salts, tokens and upload ids | `getrandom` | core, `fotela` | MIT OR Apache-2.0 |
+| Password hashing (Argon2id), see §27; the encrypted mode's passphrase, see [Appendix A](encrypted-format.md) | `argon2` | core, `fotela-seal` | MIT OR Apache-2.0 |
+| Sealing the encrypted mode's files (ChaCha20-Poly1305, and XChaCha20-Poly1305 for records and keys); the chunked layout; wiping keys from memory | `chacha20poly1305`, `aead-stream`, `zeroize` | `fotela-seal` | MIT OR Apache-2.0 |
+| Random numbers for salts, nonces, keys, tokens and upload ids | `getrandom` | core, `fotela`, `fotela-seal` | MIT OR Apache-2.0 |
 | File-system notifications for watched folders, kept below 9, see §26 | `notify` | core | CC0-1.0 |
 | The kind of file system (`statfs`), lock errors, the host name, see §29; the size of the data directory's file system (`statvfs`), see [serve](../architecture/serve.md); ending what a photo worker's session started; Unix only | `rustix` | store, `fotela`, `fotela-search`, `fotela-worker` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | The machine's memory and load, and the server's CPU time and resident memory (`system` only; `disk` too on Windows, for the data directory's disk), see [serve](../architecture/serve.md) | `sysinfo` 0.38 | `fotela` | MIT |
@@ -105,9 +106,6 @@ Differences from the v0.1 candidates:
 | Phase | Purpose | Candidate | Licence | State |
 |---|---|---|---|---|
 | P4 | Inference | Rust bindings of ONNX Runtime | MIT | Not used: `tract` (above) runs the face models and matched onnxruntime on every output, 2026-12-04 |
-| P5 | AEAD | `chacha20poly1305` | MIT OR Apache-2.0 | To be checked again |
-| P5 | Key derivation from a passphrase | `argon2` | MIT OR Apache-2.0 | Already in use for login passwords (above); its use for the encrypted mode is to be checked |
-| P5 | Zeroing memory | `zeroize` | MIT OR Apache-2.0 | To be checked again |
 | P5 | Database encryption | SQLite3 Multiple Ciphers | MIT | In use since 2026-12-24 (above), with no key given yet. SQLCipher was as fast in a trial but needs OpenSSL [A4] |
 
 This document cites no function signature of any third-party library; when one is used, that

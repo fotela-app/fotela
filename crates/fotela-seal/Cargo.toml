@@ -1,0 +1,26 @@
+[package]
+name = "fotela-seal"
+description = "The encrypted mode's format: sealed files, their names and the keyring. No IO of its own."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fotela-protocol.workspace = true
+aead-stream.workspace = true
+argon2 = { workspace = true, features = ["zeroize"] }
+blake3 = { workspace = true, features = ["zeroize"] }
+chacha20poly1305 = { workspace = true, features = ["zeroize"] }
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true

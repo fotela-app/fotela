@@ -1,0 +1,109 @@
+//! Keys and names (A.1).
+
+use fotela_protocol::ids::{LibraryId, ulid_value};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use crate::header::Kind;
+use crate::{Dice, Result, roll, system_dice};
+
+/// 32 bytes that are wiped when dropped and never printed.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub(crate) struct Secret(pub(crate) [u8; 32]);
+
+fn derive(context: &str, material: &[&[u8]]) -> Secret {
+    let mut hasher = blake3::Hasher::new_derive_key(context);
+    for part in material {
+        hasher.update(part);
+    }
+    let mut hash = hasher.finalize();
+    let key = Secret(*hash.as_bytes());
+    hash.zeroize();
+    hasher.zeroize();
+    key
+}
+
+macro_rules! root_key {
+    ($(#[$m:meta])* $name:ident) => {
+        $(#[$m])*
+        #[derive(Clone)]
+        pub struct $name(pub(crate) Secret);
+
+        impl $name {
+            pub fn random() -> Result<Self> {
+                Self::rolled(&mut system_dice)
+            }
+            pub(crate) fn rolled(dice: &mut Dice) -> Result<Self> {
+                Ok(Self(Secret(roll(dice)?)))
+            }
+        }
+    };
+}
+
+root_key!(
+    /// Seals the other keys in the keyring, and nothing else. One for a data directory.
+    MasterKey
+);
+root_key!(
+    /// For the files that belong to no library, and the database.
+    SystemKey
+);
+root_key!(
+    /// For one library's files.
+    LibraryKey
+);
+
+impl SystemKey {
+    /// The key of `index.db`.
+    pub fn database_key(&self) -> [u8; 32] {
+        derive("fotela v1 index db", &[&self.0.0]).0
+    }
+}
+
+/// Whose files these are, with the key they are sealed under: one library, or no library.
+#[derive(Clone)]
+pub struct Scope {
+    pub(crate) library: [u8; 16],
+    key: Secret,
+}
+
+impl Scope {
+    pub fn library(id: &LibraryId, key: &LibraryKey) -> Self {
+        let id = ulid_value(id.as_str()).expect("a LibraryId is a ULID");
+        Self {
+            library: id.to_be_bytes(),
+            key: key.0.clone(),
+        }
+    }
+
+    pub fn system(key: &SystemKey) -> Self {
+        Self {
+            library: [0; 16],
+            key: key.0.clone(),
+        }
+    }
+
+    pub(crate) fn file_key(&self, salt: &[u8; 16], kind: Kind, name: &str) -> Secret {
+        let place = blake3::Hasher::new().update(&[kind as u8]).update(name.as_bytes()).finalize();
+        derive("fotela v1 file key", &[&self.key.0, salt, place.as_bytes()])
+    }
+
+    /// The name of an original with this content, in a library that purged it `purged` times before.
+    pub fn blob_id(&self, content_hash: &[u8; 32], purged: u32) -> String {
+        self.name("fotela v1 blob name", content_hash, &purged.to_be_bytes())
+    }
+
+    /// The name of what was derived from this content: a thumbnail, its faces.
+    pub fn derived_id(&self, content_hash: &[u8; 32], derived_kind: &str) -> String {
+        self.name("fotela v1 derived name", content_hash, derived_kind.as_bytes())
+    }
+
+    fn name(&self, context: &str, content_hash: &[u8; 32], more: &[u8]) -> String {
+        let key = derive(context, &[&self.key.0]);
+        blake3::Hasher::new_keyed(&key.0)
+            .update(content_hash)
+            .update(more)
+            .finalize()
+            .to_hex()
+            .to_string()
+    }
+}
