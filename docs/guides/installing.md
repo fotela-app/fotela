@@ -145,6 +145,14 @@ An administrator who forgot their password stops the container and sets a new on
 - **Commands** run in a container of their own while the server is stopped:
   `docker compose stop`, then `docker compose run --rm fotela <command>`, then `docker compose up -d`.
 - **Upgrading.** `docker compose pull && docker compose up -d`.
+- **An encrypted data directory** ([running fotela](running-fotela.md); a draft, keep no photo only
+  there) needs two more lines under the service: `stdin_open: true`, since the passphrase comes on
+  standard input, and `shm_size: 2gb`, since videos are decoded in memory and a container has 64 MB
+  for that unless told. Make it with `docker compose run --rm -it fotela init --encrypted /data`.
+  After each start fotela waits, and nothing is served, until it gets the passphrase:
+  `docker attach --sig-proxy=false <container>`, the passphrase and Enter (it shows on
+  the screen as you type), then Ctrl-C, which leaves fotela running. The memory counts towards the
+  container's limit.
 - **Search on another computer.** The same image runs the search helper for a fotela whose
   computer is too small for the model ([search](../architecture/search.md)); the service is in
   `docker/compose.yaml`, commented out. Its key, certificate, token and models are in the volume

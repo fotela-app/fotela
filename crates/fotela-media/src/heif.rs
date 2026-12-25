@@ -154,10 +154,7 @@ impl HeifDecoder {
         let ours = |what: &str, e: &dyn std::fmt::Display| ThumbError::Decoder(format!("{}: {what}: {e}", self.name()));
         // Removed with everything in it when this function returns, however
         // it returns.
-        let dir = tempfile::Builder::new()
-            .prefix("fotela-heif-")
-            .tempdir()
-            .map_err(|e| ours("no temporary directory", &e))?;
+        let dir = crate::scratch::scratch("fotela-heif-").map_err(|e| ours("no temporary directory", &e))?;
         let input = dir.path().join("in.heic");
         {
             let mut file = std::fs::File::create(&input).map_err(|e| ours("cannot write the temporary copy", &e))?;

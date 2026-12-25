@@ -272,8 +272,28 @@ fn ask_passphrase(doc: &InstanceDoc, env: &Env) -> Result<Option<Typed>> {
 fn unlock(root: &Path, passphrase: Option<Typed>, env: &Env) -> Result<Option<Keys>> {
     let Some(passphrase) = passphrase else { return Ok(None) };
     let keys = Keys::unlock(root, &passphrase)?;
+    #[cfg(target_os = "linux")]
+    decode_in_memory(env)?;
     env.say(DRAFT);
     Ok(Some(keys))
+}
+
+/// Keeps the files the decoders are given off the disk.
+#[cfg(target_os = "linux")]
+fn decode_in_memory(env: &Env) -> Result<()> {
+    let dir = env.storage.memory_dir.clone().unwrap_or_else(|| "/dev/shm".into());
+    let refused = |why: String| {
+        let named = "photos of an encrypted data directory are decoded in a folder that is kept in memory";
+        Error::Environment(format!(
+            "{named}, and {} {why}; name another with FOTELA_MEMORY_DIR",
+            dir.display()
+        ))
+    };
+    let kind = fs_kind(&dir).map_err(|e| refused(format!("cannot be looked at ({e})")))?;
+    if !kind.is_memory() {
+        return Err(refused(format!("is on a disk ({})", kind.name)));
+    }
+    fotela_media::decode_in(dir.clone()).map_err(|e| refused(format!("cannot be written in ({e})")))
 }
 
 fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Option<Keys>) -> Result<Stores> {
@@ -596,28 +616,31 @@ impl Instance {
                 .get_doc(&DocScope::Library(lib.library_id.clone()), IMPORTING)?
                 .is_some()
             {
-                return Ok(Some(format!("an import into library {} did not finish", lib.slug)));
+                return Ok(Some(format!("an import into library {} did not finish", self.log_name(lib))));
             }
             if self
                 .meta()
                 .get_doc(&DocScope::Library(lib.library_id.clone()), MERGING)?
                 .is_some()
             {
-                return Ok(Some(format!("a merge in library {} did not finish", lib.slug)));
+                return Ok(Some(format!("a merge in library {} did not finish", self.log_name(lib))));
             }
             if self
                 .meta()
                 .get_doc(&DocScope::Library(lib.library_id.clone()), RETURNING)?
                 .is_some()
             {
-                return Ok(Some(format!("putting back into library {} did not finish", lib.slug)));
+                return Ok(Some(format!(
+                    "putting back into library {} did not finish",
+                    self.log_name(lib)
+                )));
             }
             let applied = index::applied_seq(ix.conn(), &lib.library_id)?;
             let last = self.journal_pos(&lib.library_id)?.last_seq;
             if applied < last {
                 return Ok(Some(format!(
                     "library {} has {} journal records the index has not seen",
-                    lib.slug,
+                    self.log_name(lib),
                     last - applied
                 )));
             }
@@ -681,6 +704,14 @@ impl Instance {
     /// Plain or encrypted, as `init` chose.
     pub fn mode(&self) -> fotela_protocol::Mode {
         self.doc.mode
+    }
+
+    /// What a line of the log calls `lib`: its name, or its id where the log must name nothing.
+    pub fn log_name(&self, lib: &LibraryDoc) -> String {
+        match self.doc.mode {
+            Mode::Plain => lib.slug.to_string(),
+            Mode::Encrypted => lib.library_id.to_string(),
+        }
     }
 
     /// Refuses what an encrypted data directory has no room for.
@@ -877,7 +908,7 @@ impl Instance {
             if cut > 0 {
                 self.notes.push(format!(
                     "library {}: dropped {cut} bytes of an unfinished journal record",
-                    lib.slug
+                    self.log_name(lib)
                 ));
             }
             self.refresh_journal_pos(&lib.library_id)?;
@@ -918,7 +949,8 @@ impl Instance {
                 self.meta().delete_doc(&scope, IMPORTING)?;
                 self.notes.push(format!(
                     "library {}: an import was interrupted; re-read {} sidecars",
-                    lib.slug, loaded.sidecars
+                    self.log_name(&lib),
+                    loaded.sidecars
                 ));
             }
             let from = index::applied_seq(self.index().conn(), &lib.library_id)? + 1;
@@ -926,7 +958,8 @@ impl Instance {
             if replayed.records > 0 {
                 self.notes.push(format!(
                     "library {}: applied {} journal records the index had not seen",
-                    lib.slug, replayed.records
+                    self.log_name(&lib),
+                    replayed.records
                 ));
             }
         }

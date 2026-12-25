@@ -188,9 +188,7 @@ fn a_data_directory_deeper_than_260_characters_works() {
         deep = deep.join(format!("{n}-{}", "x".repeat(48)));
     }
     std::fs::create_dir_all(verbatim(&deep)).unwrap();
-    let cli = Cli {
-        dir: tempfile::tempdir_in(&deep).unwrap(),
-    };
+    let cli = Cli::empty_in(tempfile::tempdir_in(&deep).unwrap());
     let data = cli.data();
     // An ordinary path, as a person would type it: no `\\?\` in front.
     let typed = data.to_str().unwrap();

@@ -119,13 +119,16 @@ pub(crate) fn replay(inst: &Instance, index: &Index, lib: &LibraryDoc, from: u64
                 let record = Record::parse(&entry.bytes).map_err(|e| {
                     Error::Damaged(format!(
                         "library {}: journal record {} is unreadable: {e}",
-                        lib.slug, entry.seq
+                        inst.log_name(lib),
+                        entry.seq
                     ))
                 })?;
                 if record.seq != entry.seq {
                     return Err(Error::Damaged(format!(
                         "library {}: journal record at position {} says it is number {}",
-                        lib.slug, entry.seq, record.seq
+                        inst.log_name(lib),
+                        entry.seq,
+                        record.seq
                     )));
                 }
                 if files == PurgeFiles::Delete

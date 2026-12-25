@@ -332,7 +332,8 @@ async fn empty_all(app: &App, ticket: &Ticket) -> Round {
         match empty_one(&app.writer, slug, app.trash_retention_s).await {
             Ok(Some(report)) => {
                 eprintln!(
-                    "trash {slug}: purged {}, kept {}, {} files could not be removed",
+                    "trash {}: purged {}, kept {}, {} files could not be removed",
+                    app.log_name(slug),
                     report.purged,
                     report.kept,
                     report.leftovers.len()
@@ -341,7 +342,7 @@ async fn empty_all(app: &App, ticket: &Ticket) -> Round {
             }
             Ok(None) => {}
             Err(e) => {
-                eprintln!("error: emptying the trash {slug}: {e}");
+                eprintln!("error: emptying the trash {}: {e}", app.log_name(slug));
                 round.failed.push(format!("{slug}: {e}"));
                 if app.writer.stopped() {
                     break;
@@ -383,6 +384,11 @@ pub(crate) fn empty_trash_every(app: Arc<App>, first_ms: u64, every_ms: u64) {
                 }
                 Daily::Busy(running) => {
                     if !waiting {
+                        let running = if app.names_nothing() {
+                            "another job is running"
+                        } else {
+                            running.as_str()
+                        };
                         eprintln!("trash: not emptied now, {running}: tried again until it has ended");
                     }
                     waiting = true;

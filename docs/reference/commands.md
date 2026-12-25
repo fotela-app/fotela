@@ -47,7 +47,8 @@ in use.
 
 The data directory is given with `--data <dir>` or the environment variable `FOTELA_DATA`.
 Where its index and thumbnails live and how it is locked are set by `FOTELA_CACHE`,
-`FOTELA_LOCK` and `FOTELA_FS_CHECKS` (§29).
+`FOTELA_LOCK` and `FOTELA_FS_CHECKS` (§29). `FOTELA_MEMORY_DIR` names the folder in memory where the
+photos of an encrypted data directory are decoded on Linux.
 
 Exit codes: 0 success; 1 a problem found in the data (`verify` or `backup verify` found errors, a file could not be read during an import, a sidecar could not be used during a rebuild, `backup push` made an incomplete backup); 2 a usage or environment error. Every command supports `--json` output, for scripts.
 

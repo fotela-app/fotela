@@ -48,8 +48,51 @@ fn at_a_terminal() -> bool {
     std::io::stdin().is_terminal()
 }
 
+/// Keeps the memory of this process, which is about to hold the keys, out of core dumps, and on
+/// Linux from the user's other programs.
+fn keep_memory_private() {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, Rlimit, setrlimit};
+        let none = Rlimit {
+            current: Some(0),
+            maximum: Some(0),
+        };
+        if let Err(e) = setrlimit(Resource::Core, none) {
+            eprintln!("warning: a crash may write the keys to the disk (core dumps cannot be turned off: {e})");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
+}
+
+/// What `serve` cannot keep off the disk of this computer, said at each start.
+pub fn say_what_may_reach_the_disk() {
+    #[cfg(target_os = "linux")]
+    if std::fs::read_to_string("/proc/swaps").is_ok_and(|s| swaps_to_disk(&s)) {
+        eprintln!(
+            "warning: this computer has swap, so photos and keys in memory may be written to its disk: turn swap off, or encrypt it"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    eprintln!(
+        "warning: on macOS a photo or video is written to the disk in the clear for the moment it is decoded: use this for trying things out"
+    );
+}
+
+/// Whether `/proc/swaps` lists anything but compressed memory.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "called on Linux only, tested everywhere")
+)]
+fn swaps_to_disk(swaps: &str) -> bool {
+    let mut names = swaps.lines().skip(1).filter_map(|l| l.split_whitespace().next());
+    names.any(|name| !name.starts_with("/dev/zram"))
+}
+
 /// For [`Env::passphrase`].
 pub fn ask() -> fotela_core::Result<Typed> {
+    keep_memory_private();
     let missing = "this data directory is encrypted: give its passphrase as the first line of standard input";
     match line("Passphrase of the data directory (it will be shown as you type): ") {
         Ok(Some(line)) => Ok(Typed::new(&line)),
@@ -91,6 +134,7 @@ fn code() -> Result<RecoveryCode, Failure> {
 const NEW: &str = "New passphrase, 16 characters or more (it will be shown as you type; empty: fotela makes one): ";
 
 pub fn init(dir: &Path, env: &Env, json: bool) -> Result<(), Failure> {
+    keep_memory_private();
     let (passphrase, made) = new_passphrase(NEW)?;
     let recovery = code()?;
     let shown = recovery.grouped();
@@ -130,6 +174,7 @@ pub fn run(command: PassphraseCommand, data: &Path, env: &Env, json: bool) -> Re
     let old = match command {
         PassphraseCommand::Change => Opener::Passphrase(ask()?),
         PassphraseCommand::Reset { .. } => {
+            keep_memory_private();
             let code = line("Recovery code: ")?;
             let code = code.ok_or_else(|| Failure::Usage("no recovery code on standard input".into()))?;
             Opener::Recovery(Typed::new(&code))
@@ -148,4 +193,19 @@ pub fn run(command: PassphraseCommand, data: &Path, env: &Env, json: bool) -> Re
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::swaps_to_disk;
+
+    #[test]
+    fn swap_on_a_disk_is_told_from_none_and_from_compressed_memory() {
+        let header = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n";
+        let with = |lines: &str| swaps_to_disk(&format!("{header}{lines}"));
+        assert!(!with(""));
+        assert!(!with("/dev/zram0 partition 4194300 0 100\n"));
+        assert!(with("/swap.img file 4194300 0 -2\n"));
+        assert!(with("/dev/zram0 partition 1 0 100\n/dev/sda2 partition 1 0 -2\n"));
+    }
 }

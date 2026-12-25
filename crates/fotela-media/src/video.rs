@@ -218,10 +218,7 @@ impl VideoDecoder {
             .map_err(|e| fail("cannot read the video", &e))?;
         // Removed with everything in it when this function returns, however
         // it returns.
-        let dir = tempfile::Builder::new()
-            .prefix("fotela-video-")
-            .tempdir()
-            .map_err(|e| fail("no temporary directory", &e))?;
+        let dir = crate::scratch::scratch("fotela-video-").map_err(|e| fail("no temporary directory", &e))?;
         {
             let mut file =
                 std::fs::File::create(dir.path().join("in.video")).map_err(|e| fail("cannot write the temporary copy", &e))?;

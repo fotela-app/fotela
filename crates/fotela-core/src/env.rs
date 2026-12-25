@@ -219,6 +219,9 @@ pub struct StorageOptions {
     /// `FOTELA_BACKUP_TOOL_DIR`, made absolute: the only folder restic is looked for in; when
     /// unset, `fotela-backup/` beside the executable.
     pub backup_tool: Option<PathBuf>,
+    /// `FOTELA_MEMORY_DIR`: where the decoders of an encrypted data directory get their files, on
+    /// Linux; when unset, `/dev/shm`.
+    pub memory_dir: Option<PathBuf>,
 }
 
 pub struct Env {

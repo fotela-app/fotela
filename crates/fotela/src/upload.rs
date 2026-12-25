@@ -670,6 +670,7 @@ impl Answer {
     }
 }
 
+/// `slug` as [`App::log_name`] gives it.
 fn log(id: &UploadId, slug: &str, outcome: &str, offset: u64, who: &Option<String>) {
     let who = who.as_deref().unwrap_or("no account");
     eprintln!("upload {id} {slug}: {outcome}, {offset} bytes, {who}");
@@ -703,7 +704,7 @@ async fn finish(app: &Arc<App>, lib: &LibraryId, id: &UploadId, sent: Sent, rece
         location,
         who,
     } = sent;
-    let slug = slug_of(app, lib);
+    let slug = app.log_name(&slug_of(app, lib));
     let Some(Received { state, ended }) = received else {
         return respond(abandoned());
     };
@@ -1018,7 +1019,7 @@ async fn create_inner(
                 piece.map_err(|_| bad("the body ended early"))?;
             }
             restore_if_trashed(app, &slug, &asset_id, &identity).await?;
-            log(&UploadId::from_bytes(&[0; 16]), &slug, "duplicate", 0, &who);
+            log(&UploadId::from_bytes(&[0; 16]), &app.log_name(&slug), "duplicate", 0, &who);
             return Ok(Answer {
                 status: StatusCode::OK,
                 header: Some("duplicate"),

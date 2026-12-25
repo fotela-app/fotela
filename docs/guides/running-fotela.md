@@ -68,6 +68,15 @@ fotela passphrase reset --recovery-code      # the recovery code, then the new o
 - Without the passphrase and the recovery code the photos are lost. Nobody can open them, fotela's
   makers included.
 - After a restart of the computer nothing is served until someone hands the passphrase in.
+- **On Linux, give it room in memory.** HEIC photos and videos are decoded in `/dev/shm`, so that no
+  plain copy reaches the disk. A video larger than the room there gets no thumbnail. Name another
+  folder kept in memory with `FOTELA_MEMORY_DIR`; fotela does not open the library when the folder
+  is on a disk. In a container the room is 64 MB unless you ask for more
+  ([installing](installing.md)).
+- Turn swap off, or encrypt it: photos and keys in memory can be written there. `serve` warns when
+  there is swap.
+- **On macOS use it for trying things out only**: photos and videos are on the disk in the clear for
+  the moment they are decoded.
 - It cannot have a watched folder, an external library or a backup yet, and an existing library
   cannot be turned into one. It works on Linux and macOS, not on Windows.
 - What it does not hide from whoever runs the computer is in

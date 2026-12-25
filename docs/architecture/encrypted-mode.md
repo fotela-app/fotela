@@ -2,7 +2,7 @@
 title: The encrypted mode
 status: draft
 last_reviewed: 2026-12-25
-applies_to: [crates/fotela-store/src/sealed/, crates/fotela-store/src/waiting.rs, crates/fotela-core/src/instance.rs, crates/fotela/src/passphrase.rs]
+applies_to: [crates/fotela-store/src/sealed/, crates/fotela-store/src/waiting.rs, crates/fotela-core/src/instance.rs, crates/fotela/src/passphrase.rs, crates/fotela-media/src/scratch.rs]
 ---
 
 # The encrypted mode
@@ -45,6 +45,20 @@ A watched folder, an external library and a backup are refused as a request (`In
 - **Three things are refused** with `StoreError::Unsupported`: external libraries, the document `watch.json` of the watched folders, and the backup, whose cut works on plain files and is not built for this mode.
 - **`instance.json` and `config.toml` are plain**, since they are read before there is a passphrase. Any other document at the top of the data directory but `backup.json` is refused, so that a new one cannot be left in the clear by mistake.
 
+## What must not leave the process
+
+| What | How it is kept in |
+| --- | --- |
+| The photo or video a decoder is given, and what it makes of it | The HEIC and video decoders read a file. On Linux it is written in a folder in memory: `/dev/shm`, or `FOTELA_MEMORY_DIR`. `Instance::open` looks at what kind of file system that is and refuses to open on anything but `tmpfs` or `ramfs`. `fotela_media::decode_in` sets it once for the process. DNG photos, faces and search go through pipes and write nothing |
+| The same on macOS | Not kept in. The file is in the temporary folder, on the disk, for as long as the decoder runs, and `serve` says so at each start. macOS is for trying the mode out |
+| The log | A line names a library by its id (`Instance::log_name`, `App::log_name`) and holds no account name, file name or search. The reason why moving in failed is on the page only, since it names files of the export |
+| A core dump | Turned off before the passphrase is read (`passphrase::keep_memory_private`). On Linux other programs of the same user cannot read the process's memory either |
+| Swap | Not kept in. `serve` warns at each start when Linux has swap that is not compressed memory. It cannot tell encrypted swap from plain, so it warns about both |
+
+A file too large for the folder in memory gets no thumbnail: the page shows a placeholder, and nothing is recorded, so it gets one once there is room. **A new place that writes a photo to a file has to take its folder from `scratch`**, and a new line of the log has to go through `log_name`.
+
+The lines a command prints on a terminal still name files and libraries. They are for the person who typed the passphrase.
+
 ## Damage and crashes
 
 | What is found | What the store does |
@@ -67,6 +81,14 @@ A watched folder, an external library and a backup are refused as a request (`In
 
 `crates/fotela-core/tests/encrypted.rs` and `crates/fotela/tests/encrypted.rs` do the same for a whole data directory and for the program. With `FOTELA_TEST_ENCRYPTED=1` the other integration tests make encrypted data directories ([testing](../guides/testing.md)).
 
+`the_log_names_no_library_file_person_or_search` uses a server whose library, files, tags and account all hold one word, makes parts of it fail, and searches all it printed; the same on a plaintext directory must find the word. On Linux, `a_video_is_decoded_in_a_folder_that_is_kept_in_memory` puts a stand-in in place of the decoder that writes down where it was sent.
+
+A drill by hand on 2026-12-25, in a Linux container with the real HEIC, video and DNG decoders and a data directory on a disk image of its own:
+
+- Every file any of the processes opened for writing was traced. Outside the data directory they were in `/dev/shm`, or `/dev/null`.
+- The image, searched as raw bytes, held neither the word that was in every name, nor the passphrase, nor the recovery code. The same search found the word once a plain file was copied there.
+- A copy of the data directory passed `verify --full` elsewhere with the passphrase, and again after `passphrase reset --recovery-code`.
+
 ## Not built
 
-The decoders' temporary files, which are still plaintext ([heic](heic.md)), the backup, and originals kept in another storage than the local disk.
+The backup, originals kept in another storage than the local disk, and a video's thumbnail from only the parts of the file it needs, which would do with less memory. The page still offers watched folders, external libraries and the backup, and shows the refusal.

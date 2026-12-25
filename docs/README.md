@@ -18,7 +18,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 ## Architecture: how a part works
 
 - [storage.md](architecture/storage.md): the storage layer's interfaces, locators and sidecar keys (§4).
-- [encrypted-mode.md](architecture/encrypted-mode.md): the encrypted store: how it is opened, what differs from the plaintext one, damage and crashes, what is not built.
+- [encrypted-mode.md](architecture/encrypted-mode.md): the encrypted store: how it is opened, what differs from the plaintext one, what must not reach the disk or the log, damage and crashes, what is not built.
 - [write-order-and-recovery.md](architecture/write-order-and-recovery.md): the order an import writes in, and what each crash point leaves (§6).
 - [index.md](architecture/index.md): the SQLite index, rebuild, and why live equals rebuilt (§7).
 - [locking.md](architecture/locking.md): opening a data directory, flock and leases, the cache folder, NFS and SMB (§29).

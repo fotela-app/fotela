@@ -60,7 +60,7 @@ FOTELA_REQUIRE_WEB=1 cargo build                       # fails when the page was
 FOTELA_TEST_WEB=works cargo test -p fotela --test page # fails when the stand-in is embedded; without it those tests say NOT TESTED
 ```
 
-Running the program (every command, the data-directory variables `FOTELA_CACHE`, `FOTELA_LOCK`, `FOTELA_FS_CHECKS`, and building the HEIC, video and restic helpers) is in `docs/guides/running-fotela.md`; CI, which platforms are tested where, and making a release are in `docs/guides/ci-and-releases.md`. Every command takes `--json`. Exit codes: 0 fine, 1 a problem found in the data, 2 usage or environment.
+Running the program (every command, the data-directory variables `FOTELA_CACHE`, `FOTELA_LOCK`, `FOTELA_FS_CHECKS`, `FOTELA_MEMORY_DIR`, and building the HEIC, video and restic helpers) is in `docs/guides/running-fotela.md`; CI, which platforms are tested where, and making a release are in `docs/guides/ci-and-releases.md`. Every command takes `--json`. Exit codes: 0 fine, 1 a problem found in the data, 2 usage or environment.
 
 ## Architecture in brief
 
@@ -76,7 +76,7 @@ Layers: `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `
 | The on-disk format, identifiers, what must never change | `docs/reference/on-disk-format.md`, `docs/reference/identifiers.md`, `docs/reference/what-must-never-change.md` |
 | `fotela-store`, `Locator`, `BlobStore`, `MetaStore` | `docs/architecture/storage.md` |
 | `fotela-seal`, the encrypted mode's format and its vectors | `docs/reference/encrypted-format.md`, `crates/fotela-seal/README.md` |
-| The encrypted store (`crates/fotela-store/src/sealed/`), how such a data directory is opened, what is sealed where, damage and crashes | `docs/architecture/encrypted-mode.md` |
+| The encrypted store (`crates/fotela-store/src/sealed/`), how such a data directory is opened, what is sealed where, what must not reach the disk or the log, damage and crashes | `docs/architecture/encrypted-mode.md` |
 | Import order, recovery, failpoints | `docs/architecture/write-order-and-recovery.md` |
 | `fotela-index`, rebuild, the changes feed tables | `docs/architecture/index.md` |
 | Opening a data directory, locks, leases, NFS, `FOTELA_CACHE` | `docs/architecture/locking.md` |

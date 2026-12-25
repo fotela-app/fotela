@@ -226,7 +226,8 @@ impl Instance {
             Some(Ok(SidecarFile::Asset(sidecar))) if sidecar.asset_id.as_str() == asset => Ok((files.sidecar_key, *sidecar)),
             _ => Err(Error::Damaged(format!(
                 "library {}: sidecar {} is not the sidecar of asset {asset} the index says it is; run `fotela verify`",
-                lib.slug, files.sidecar_key
+                self.log_name(lib),
+                files.sidecar_key
             ))),
         }
     }
@@ -243,10 +244,10 @@ impl Instance {
             let Some(bytes) = self.meta().get_doc(&DocScope::Library(id.clone()), MERGING)? else {
                 continue;
             };
+            let shown = self.log_name(&lib);
             let unreadable = |why: String| {
                 Error::Damaged(format!(
-                    "library {}: the record of an interrupted merge (meta/{}/{MERGING}) cannot be used: {why}",
-                    lib.slug, lib.slug
+                    "library {shown}: the record of an interrupted merge (meta/{shown}/{MERGING}) cannot be used: {why}"
                 ))
             };
             let marker: Marker = serde_json::from_slice(&bytes).map_err(|e| unreadable(e.to_string()))?;
@@ -260,8 +261,7 @@ impl Instance {
                 })?;
             }
             self.notes.push(format!(
-                "library {}: a merge was interrupted; finished {}",
-                lib.slug,
+                "library {shown}: a merge was interrupted; finished {}",
                 marker.pairs.len()
             ));
             marked.push(id.clone());

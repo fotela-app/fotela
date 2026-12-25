@@ -46,10 +46,11 @@ impl Cli {
 
     /// No data directory yet: for a test that puts one there. Never encrypted.
     pub fn empty() -> Self {
-        Self {
-            dir: tempfile::tempdir().unwrap(),
-            encrypted: false,
-        }
+        Self::empty_in(tempfile::tempdir().unwrap())
+    }
+
+    pub fn empty_in(dir: tempfile::TempDir) -> Self {
+        Self { dir, encrypted: false }
     }
 
     pub fn with(encrypted: bool) -> Self {

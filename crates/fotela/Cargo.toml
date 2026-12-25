@@ -32,8 +32,9 @@ zeroize.workspace = true
 zip.workspace = true
 
 # The size of the file system that holds the data directory: `statvfs` on Unix, sysinfo's disks on Windows.
+# And keeping an encrypted library's keys out of core dumps.
 [target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
 sysinfo = { workspace = true, features = ["disk"] }

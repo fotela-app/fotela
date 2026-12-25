@@ -660,6 +660,10 @@ fn env() -> Result<Env, Failure> {
         let path = std::path::absolute(&value).map_err(|e| Failure::Usage(format!("FOTELA_CACHE: {e}")))?;
         env.storage.cache_root = Some(path);
     }
+    if let Some(value) = std::env::var_os("FOTELA_MEMORY_DIR").filter(|v| !v.is_empty()) {
+        let path = std::path::absolute(&value).map_err(|e| Failure::Usage(format!("FOTELA_MEMORY_DIR: {e}")))?;
+        env.storage.memory_dir = Some(path);
+    }
     if let Some(value) = set("FOTELA_FS_CHECKS") {
         env.storage.fs_checks = match value.as_str() {
             "warn" => FsChecks::Warn,
@@ -1607,6 +1611,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 }
                 (None, None) => None,
             };
+            if instance.mode() == fotela_protocol::Mode::Encrypted {
+                passphrase::say_what_may_reach_the_disk();
+            }
             let listen = setting.listen;
             let local_only = setting.listen.ip().is_loopback() && setting.origins.is_empty();
             let backup_tool_dir = env()?.storage.backup_tool;
