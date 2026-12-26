@@ -76,9 +76,9 @@ enum Command {
     /// Create a new, empty data directory.
     Init {
         dir: PathBuf,
-        /// Encrypt everything in it. The passphrase is the first line of standard input; without
-        /// one fotela makes it. The recovery code is shown once, and nothing else opens the
-        /// photos when the passphrase is lost.
+        /// Encrypt everything in it. The passphrase, which you choose, is the first line of
+        /// standard input. The recovery code is shown once, and nothing else opens the photos when
+        /// the passphrase is lost.
         #[arg(long)]
         encrypted: bool,
     },

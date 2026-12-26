@@ -59,7 +59,7 @@ computer whose owner must not be able to read the photos. Against a stolen disk 
 disk encryption of the system.
 
 ```sh
-fotela init --encrypted <dir>                # asks for a passphrase of 16 characters or more, or makes one; shows the recovery code once
+fotela init --encrypted <dir>                # asks for a passphrase of 16 characters or more, which you choose; shows the recovery code once
 fotela serve                                 # asks for the passphrase before it opens anything or listens
 printf '%s\n' "$PASSPHRASE" | fotela serve   # a program hands it in: the first line of standard input, for every command
 fotela passphrase change                     # the current one, then the new one; nothing else may be using the directory
