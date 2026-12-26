@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::time::{Duration, Instant};
 
-pub const IDENTITY: &str = "eg2-6fdcc303";
+pub const IDENTITY: &str = "eg2q8-86e5e51a";
 
 /// A folder holding the stand-in `fotela-search`. It writes the arguments of each start, each
 /// threads request, each load for texts only and each photo to `started.log` beside it.
@@ -57,8 +57,8 @@ sub vector {{ print '{{"identity":"{IDENTITY}","vector":' . $_[0] . "}}\n"; }}
 while (my $line = <STDIN>) {{
   if ($line =~ /"hello"/) {{
     # Beside a file named old, its computer is an old one with little memory.
-    my $old = -e dirname($0) . "/old" ? '"memory":2147483648,"slow_cpu":true,' : '';
-    print '{{"helper":"0","pipeline":"p",' . $old . '"packs":[{{"id":"eg2","name":"EmbeddingGemma 2","family":"eg2","dim":512,"licence":"Apache-2.0","size":10,"identity":"{IDENTITY}","installed":true}}]}}' . "\n";
+    my $old = -e dirname($0) . "/old" ? '"memory":1073741824,"slow_cpu":true,' : '';
+    print '{{"helper":"0","pipeline":"p",' . $old . '"packs":[{{"id":"eg2q8","name":"EmbeddingGemma 2","family":"eg2","dim":512,"licence":"Apache-2.0","size":10,"identity":"{IDENTITY}","installed":true}}]}}' . "\n";
   }} elsif ($line =~ /"load"/) {{
     note("texts only") if $line =~ /"texts_only":true/;
     print '{{"identity":"{IDENTITY}","dim":512}}' . "\n";
@@ -170,7 +170,7 @@ fn a_photo_is_found_by_its_description_once_the_server_has_given_it_a_vector() {
         total + progress["passed_over"].as_u64().unwrap(),
         progress["total"].as_u64().unwrap()
     );
-    assert_eq!(state["model"], "eg2");
+    assert_eq!(state["model"], "eg2q8");
     assert_eq!(state["speed"], "low");
 
     for known in &KNOWN {
@@ -282,7 +282,7 @@ fn the_speed_is_an_administrators_kept_in_the_settings_and_read_again_at_start()
     assert!(page["waiting"].as_u64().unwrap() > 0, "{page}");
 
     let model = get_ok(&server, "/api/admin/search/model", &admin);
-    assert_eq!(model["packs"][0]["id"], "eg2", "{model}");
+    assert_eq!(model["packs"][0]["id"], "eg2q8", "{model}");
     assert_eq!(model["identity"], IDENTITY, "{model}");
     assert_eq!(model["speeds"], json!(["paused", "low", "normal", "full"]));
     let refused = server.post("/api/admin/search/indexing", r#"{"speed":"low"}"#, &with(&rita));

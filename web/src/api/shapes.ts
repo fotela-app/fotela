@@ -782,6 +782,8 @@ const searchPack = object({
   size: num,
   installed: bool,
   removable: bool,
+  // The model that took its place.
+  "replaced_by?": str,
   // `short`: the computer search runs on has less than the minimum.
   "memory?": object({ minimum: num, recommended: num, "short?": bool }),
 });

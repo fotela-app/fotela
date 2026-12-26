@@ -26,20 +26,23 @@ python3 -I scripts/check-release.py dist/fotela-<version>-macos-arm64.tar.gz <ve
 
 ## The search model's release
 
-The search model is not in fotela's release archives: `fotela-search` downloads it from a release
-of its own, `search-eg2-1` (`PACK_RELEASE` in `scripts/search-pack/pins.sh`, the addresses in
-`crates/fotela-search/src/pack.rs`). A maintainer makes it once per pack, by hand: build the pack
+The search models are not in fotela's release archives: `fotela-search` downloads each from
+releases of their own (the names in `scripts/search-pack/pins.sh`, the addresses in
+`crates/fotela-search/src/pack.rs`): `search-eg2-1` for EmbeddingGemma 2, and `search-eg2q8-1` for the two
+files of its 8-bit form that differ; `words.f32` and `tokenizer.json` are the same and come from
+`search-eg2-1`, which therefore stays. A maintainer makes a release once per pack, by hand: build the packs
 with `scripts/build-search-pack.sh <dir>` (it checks every file against the pins), then upload the
-five files the helper downloads (`vision_encoder.onnx`, `vision_encoder.onnx_data`,
-`backbone.onnx`, `words.f32`, `tokenizer.json`; the licence and notice are written by the helper
-itself) as a **pre-release**:
+files the helper downloads (for `eg2` `vision_encoder.onnx`, `vision_encoder.onnx_data`,
+`backbone.onnx`, `words.f32`, `tokenizer.json`; for `eg2q8` `vision.q8.nnef.tar` and
+`backbone.q8.nnef.tar`; the licence and notice are written by the helper itself) as a **pre-release**:
 
 ```sh
 gh release create search-eg2-1 --repo fotela-app/fotela --prerelease --title "Search model: EmbeddingGemma 2 (eg2-1)" --notes "..." <dir>/eg2/{vision_encoder.onnx,vision_encoder.onnx_data,backbone.onnx,words.f32,tokenizer.json}
+gh release create search-eg2q8-1 --repo fotela-app/fotela --prerelease --title "Search model: EmbeddingGemma 2, 8-bit (eg2q8-1)" --notes "..." <dir>/eg2q8/{vision.q8.nnef.tar,backbone.q8.nnef.tar}
 ```
 
 A pre-release is never GitHub's "latest", which `install.sh` follows to find fotela's newest
-version. Then `FOTELA_TEST_DOWNLOAD=works` and `fotela-search download --models <empty dir> eg2`
+version. Then `FOTELA_TEST_DOWNLOAD=works` and `fotela-search download --models <empty dir> eg2q8`
 check it end to end. A release, once published, is not changed: a new pack is a new release.
 
 ## The Mac app

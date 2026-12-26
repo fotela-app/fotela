@@ -38,7 +38,7 @@ target/release/fotela trash add <asset-id>... --library family   # also `trash l
 target/release/fotela merge <picture-id> <video-id> --library family [--apply]   # one asset out of a picture and its video
 target/release/fotela repair --pair-live-photos [--apply]    # merge Live Photo halves imported apart, by Apple's content identifier
 target/release/fotela faces status --library family   # whether faces are on, the model, and how many photos have been looked at; also `faces detect` (look at the rest now, as `serve` does in the background) and `faces clear` (remove what was found, under every model; names and answers stay); only while no server runs. An administrator turns faces on and chooses the model on the page (POST /api/admin/libraries/family/faces)
-target/release/fotela search status   # the model packs the search helper knows, which is installed, and how many photos of each library have their vector; also `search install <file>...` (the pack's files, checked against their SHA-256), `search index --library family` (give the rest their vector now), `search query --library family "a dog on a beach"` and `search clear --library family`; only while no server runs
+target/release/fotela search status   # the model packs the search helper knows, which is installed, and how many photos of each library have their vector; also `search install <file>...` (the pack's files, checked against their SHA-256), `search index --library family` (give the rest their vector now, under the model chosen when it is installed, else the one `serve` answers with), `search query --library family "a dog on a beach"` and `search clear --library family`; only while no server runs
 ```
 
 Which way in is for what:
@@ -157,12 +157,12 @@ FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test
 ```
 
 `fotela-search`, the search helper, is built by `cargo build` beside `fotela`;
-`FOTELA_SEARCH_DIR` names another folder for it. Its model pack (EmbeddingGemma 2, 1.8 GB) is made
-by `scripts/build-search-pack.sh <dir>` (a maintainer's step: it downloads the model at pinned
+`FOTELA_SEARCH_DIR` names another folder for it. Its model packs (EmbeddingGemma 2 with 8-bit weights, `eg2q8`, 0.9 GB, the default; and `eg2`, which it took the
+place of, 1.8 GB) are made by `scripts/build-search-pack.sh <dir>` (a maintainer's step: it downloads the model at pinned
 revisions, exports it with pinned Python packages, and checks every file against
-`scripts/search-pack/pins.sh`), published as the release `search-eg2-1` of `fotela-app/fotela`,
+`scripts/search-pack/pins.sh`), published as the releases `search-eg2q8-1` and `search-eg2-1` of `fotela-app/fotela`,
 and downloaded from there by an administrator in Settings → Search (or by `fotela-search download
---models <dir> eg2`), or installed with `fotela search install <dir>/eg2/*` into `db/models/`
+--models <dir> eg2q8`), or installed with `fotela search install <dir>/eg2q8/*` into `db/models/`
 beside the index. The helper keeps the list of packs and their SHA-256s itself. A pack
 is used only after the two known photographs and their descriptions give the vectors stored for it
 (`crates/fotela-media/assets/search/`) and each photograph is nearest its own description. The tests
