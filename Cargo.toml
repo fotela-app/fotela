@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,14 +12,22 @@ publish = false
 
 [workspace.dependencies]
 fotela-protocol = { path = "crates/fotela-protocol" }
+fotela-seal = { path = "crates/fotela-seal" }
 fotela-store = { path = "crates/fotela-store" }
+fotela-job = { path = "crates/fotela-job" }
 fotela-media = { path = "crates/fotela-media" }
 fotela-index = { path = "crates/fotela-index" }
 fotela-core = { path = "crates/fotela-core" }
+fotela-sources = { path = "crates/fotela-sources" }
 
+aead-stream = { version = "0.6", default-features = false, features = ["alloc"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "matched-path", "query", "tokio"] }
+# Base64url without padding, refusing what is not canonical: a sign-in service's tokens and keys
+# (`fotela/src/outside/service.rs`). argon2 brings it already.
+base64ct = { version = "1.8", default-features = false, features = ["alloc"] }
 blake3 = "1.8"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 clap = { version = "4.6", features = ["derive", "env"] }
@@ -33,6 +42,9 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 # The remote search helper's connection (OpenSpec semantic-search, decision 10): TLS 1.3 only, with
 # ring (ISC, approved 2026-12-17), no TLS 1.2, no certificate authority: the certificate is pinned.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# What a sign-in service signed (`fotela/src/outside/service.rs`): rustls brings the same crate for the
+# connection above, so naming it adds none. Only its signature checks are used, never a key of ours.
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
 # The remote helper's own key and self-signed certificate, made at its first start.
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 # The certificate's fingerprint, and a pack's files.
@@ -51,9 +63,10 @@ tempfile = "3"
 thiserror = "2"
 # config.toml (`fotela-core/src/config.rs`); already in the tree through rawler (decided 2026-12-04).
 toml = "0.8"
-tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "net", "sync", "signal", "process"] }
+tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "net", "io-util", "time", "sync", "signal", "process"] }
 ulid = "3"
 walkdir = "2"
+zeroize = { version = "1.9", features = ["derive"] }
 # Taking an album whole (`fotela/src/archive.rs`): stored entries only, so no compression codec.
 zip = { version = "9", default-features = false }
 
@@ -65,5 +78,20 @@ unsafe_code = "forbid"
 # An `#[allow]` says why: `#[allow(lint, reason = "...")]`.
 allow_attributes_without_reason = "deny"
 
+# Too slow without: a passphrase takes 64 MiB and three passes, and the tests of the encrypted
+# store seal and open a great deal.
+[profile.dev.package]
+argon2.opt-level = 3
+blake2.opt-level = 3
+chacha20.opt-level = 3
+poly1305.opt-level = 3
+chacha20poly1305.opt-level = 3
+fotela-seal.opt-level = 3
+
 [profile.release]
 debug = "line-tables-only"
+
+# SQLite with a cipher in it, for every build. third_party/libsqlite3-sys/README.md
+# says what has to move together when rusqlite is updated.
+[patch.crates-io]
+libsqlite3-sys = { path = "third_party/libsqlite3-sys" }

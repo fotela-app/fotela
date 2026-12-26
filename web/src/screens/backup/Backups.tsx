@@ -188,6 +188,9 @@ function Copied({ last, onRead, nameOf }: { last: NonNullable<Last["copy"]> } & 
     errors > 0 ? t("restore.copyErrorsHint") : found.not_checked == null ? t("restore.copyChecked") : t("restore.copyNotChecked"),
     found.complete === false ? t("restore.copyNotComplete") : null,
     aside ? t("restore.copyAside") : null,
+    found.search_helper_set_aside === true ? t("restore.copySearch") : null,
+    found.workers_set_aside === true ? t("restore.copyWorkers") : null,
+    found.sign_in_set_aside === true ? t("restore.copySignIn") : null,
     left.length > 0 ? t("restore.copyExternal", { libraries: left.map(nameOf).join(", ") }) : null,
   ];
   return (

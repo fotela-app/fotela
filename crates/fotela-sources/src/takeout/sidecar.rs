@@ -21,6 +21,16 @@ pub struct Sidecar {
     pub favorited: bool,
     /// `title`: the name of the file the sidecar describes.
     pub title: Option<String>,
+    /// `people[].name`, trimmed, empty ones left out, each once.
+    pub people: Vec<String>,
+    /// `trashed`; false when absent or not a boolean.
+    pub trashed: bool,
+    /// `archived`; false when absent or not a boolean.
+    pub archived: bool,
+    /// `googlePhotosOrigin.fromPartnerSharing` is there and neither `null` nor `false`.
+    pub partner: bool,
+    /// `photoTakenTime` is there and is an object.
+    pub is_photo: bool,
 }
 
 /// Parse a sidecar. `None` when the bytes are not a JSON object.
@@ -42,19 +52,38 @@ pub fn parse(bytes: &[u8]) -> Option<Sidecar> {
         let in_range = lat.abs() <= 90.0 && lon.abs() <= 180.0;
         (in_range && !(lat == 0.0 && lon == 0.0)).then_some((lat, lon))
     });
+    let flag = |key: &str| obj.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let mut people: Vec<String> = Vec::new();
+    for person in obj.get("people").and_then(Value::as_array).into_iter().flatten() {
+        let name = person.get("name").and_then(Value::as_str).map(str::trim);
+        if let Some(name) = name.filter(|n| !n.is_empty())
+            && !people.iter().any(|p| p == name)
+        {
+            people.push(name.to_owned());
+        }
+    }
+    let partner = obj
+        .get("googlePhotosOrigin")
+        .and_then(|origin| origin.get("fromPartnerSharing"))
+        .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
     Some(Sidecar {
         taken: timestamp("photoTakenTime"),
         created: timestamp("creationTime"),
         description,
         place,
-        favorited: obj.get("favorited").and_then(Value::as_bool).unwrap_or(false),
+        favorited: flag("favorited"),
         title: obj.get("title").and_then(Value::as_str).map(str::to_owned),
+        people,
+        trashed: flag("trashed"),
+        archived: flag("archived"),
+        partner,
+        is_photo: obj.get("photoTakenTime").is_some_and(Value::is_object),
     })
 }
 
 /// A timestamp is a string of decimal digits (optionally with a leading `-`)
 /// or a JSON integer; anything else is not one.
-fn timestamp_seconds(v: &Value) -> Option<i64> {
+pub(super) fn timestamp_seconds(v: &Value) -> Option<i64> {
     match v {
         Value::String(s) => {
             let digits = s.strip_prefix('-').unwrap_or(s);
@@ -79,7 +108,9 @@ mod tests {
             "photoTakenTime":{"timestamp":"1436036400","formatted":"..."},
             "geoData":{"latitude":40.7,"longitude":-74.0,"altitude":10.0,"latitudeSpan":0.0,"longitudeSpan":0.0},
             "geoDataExif":{"latitude":0.0,"longitude":0.0,"altitude":0.0,"latitudeSpan":0.0,"longitudeSpan":0.0},
-            "favorited":true}"#;
+            "favorited":true,"trashed":true,"archived":true,
+            "people":[{"name":" Ada "},{"name":"Bo"},{"name":"Ada"},{"name":"  "},{"name":7},"Cy",{}],
+            "googlePhotosOrigin":{"fromPartnerSharing":{}}}"#;
         assert_eq!(
             parse(json.as_bytes()),
             Some(Sidecar {
@@ -89,6 +120,11 @@ mod tests {
                 place: Some((40.7, -74.0)),
                 favorited: true,
                 title: Some("IMG_0001.jpg".into()),
+                people: vec!["Ada".into(), "Bo".into()],
+                trashed: true,
+                archived: true,
+                partner: true,
+                is_photo: true,
             })
         );
     }
@@ -102,6 +138,11 @@ mod tests {
             place: None,
             favorited: false,
             title: None,
+            people: Vec::new(),
+            trashed: false,
+            archived: false,
+            partner: false,
+            is_photo: false,
         };
         let with = |f: fn(&mut Sidecar)| {
             let mut s = empty.clone();
@@ -110,19 +151,45 @@ mod tests {
         };
         let table: Vec<(&str, Sidecar)> = vec![
             ("{}", empty.clone()),
-            (r#"{"photoTakenTime":{}}"#, empty.clone()),
-            (r#"{"photoTakenTime":{"timestamp":""}}"#, empty.clone()),
-            (r#"{"photoTakenTime":{"timestamp":"abc"}}"#, empty.clone()),
-            (r#"{"photoTakenTime":{"timestamp":"-"}}"#, empty.clone()),
-            (r#"{"photoTakenTime":{"timestamp":"-5x"}}"#, empty.clone()),
-            (r#"{"photoTakenTime":{"timestamp":1.5}}"#, empty.clone()),
-            (r#"{"photoTakenTime":{"timestamp":123}}"#, with(|s| s.taken = Some(123))),
-            (r#"{"photoTakenTime":{"timestamp":"-123"}}"#, with(|s| s.taken = Some(-123))),
+            (r#"{"photoTakenTime":{}}"#, with(|s| s.is_photo = true)),
+            (r#"{"photoTakenTime":{"timestamp":""}}"#, with(|s| s.is_photo = true)),
+            (r#"{"photoTakenTime":{"timestamp":"abc"}}"#, with(|s| s.is_photo = true)),
+            (r#"{"photoTakenTime":{"timestamp":"-"}}"#, with(|s| s.is_photo = true)),
+            (r#"{"photoTakenTime":{"timestamp":"-5x"}}"#, with(|s| s.is_photo = true)),
+            (r#"{"photoTakenTime":{"timestamp":1.5}}"#, with(|s| s.is_photo = true)),
+            (
+                r#"{"photoTakenTime":{"timestamp":123}}"#,
+                with(|s| (s.taken, s.is_photo) = (Some(123), true)),
+            ),
+            (
+                r#"{"photoTakenTime":{"timestamp":"-123"}}"#,
+                with(|s| (s.taken, s.is_photo) = (Some(-123), true)),
+            ),
             (r#"{"description":"   "}"#, empty.clone()),
             (r#"{"geoData":{"latitude":0.0,"longitude":0.0}}"#, empty.clone()),
             (r#"{"geoData":{"latitude":91,"longitude":10}}"#, empty.clone()),
             (r#"{"geoData":{"latitude":"40.7","longitude":10}}"#, empty.clone()),
             (r#"{"favorited":"true"}"#, empty.clone()),
+            (r#"{"photoTakenTime":null}"#, empty.clone()),
+            (r#"{"photoTakenTime":"123"}"#, empty.clone()),
+            (r#"{"people":{"name":"Ada"}}"#, empty.clone()),
+            (
+                r#"{"people":["Ada",null,{"name":null},{"name":1},{"name":" "},{}]}"#,
+                empty.clone(),
+            ),
+            (r#"{"people":[{"name":"Ada"}]}"#, with(|s| s.people = vec!["Ada".into()])),
+            (r#"{"trashed":"true","archived":1}"#, empty.clone()),
+            (r#"{"trashed":false,"archived":null}"#, empty.clone()),
+            (r#"{"trashed":true}"#, with(|s| s.trashed = true)),
+            (r#"{"archived":true}"#, with(|s| s.archived = true)),
+            (r#"{"googlePhotosOrigin":"fromPartnerSharing"}"#, empty.clone()),
+            (r#"{"googlePhotosOrigin":{}}"#, empty.clone()),
+            (r#"{"googlePhotosOrigin":{"fromPartnerSharing":null}}"#, empty.clone()),
+            (r#"{"googlePhotosOrigin":{"fromPartnerSharing":false}}"#, empty.clone()),
+            (
+                r#"{"googlePhotosOrigin":{"fromPartnerSharing":true}}"#,
+                with(|s| s.partner = true),
+            ),
         ];
         for (json, expected) in table {
             assert_eq!(parse(json.as_bytes()), Some(expected), "{json}");

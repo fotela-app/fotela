@@ -24,6 +24,16 @@ const startWith = async (page: RecordingPage, tile: ReturnType<RecordingPage["lo
 
 const selectedText = (page: RecordingPage, count: number) => page.getByText(say(organiseWords.selected, { count }), { exact: true });
 
+/** What the page says of the selection, for a failure's sentence. */
+const selectionShown = (page: RecordingPage) =>
+  page.evaluate(() => ({
+    says: Array.from(document.querySelectorAll("[role=status], [role=alert]"), (one) => one.textContent).filter(Boolean),
+    selected: Array.from(document.querySelectorAll("body *"), (one) => (one.children.length === 0 ? one.textContent : "")).filter((text) => text?.includes("selected")),
+    last: Array.from(document.querySelectorAll("[data-asset]")).at(-1)?.getAttribute("data-asset"),
+    focused: document.activeElement?.closest("[data-asset]")?.getAttribute("data-asset"),
+    scrolled: [window.scrollY, window.innerHeight, document.documentElement.scrollHeight],
+  }));
+
 /** The journal position of a library, read by `fotela status` (the server must not be running). */
 function journalSeq(ctx: Ctx, data: string, slug: string): number {
   const status = JSON.parse(fotela(ctx, data, ["status", "--json"])) as { libraries: { slug: string; journal_seq: number }[] };
@@ -112,8 +122,13 @@ async function large(report: Report, ctx: Ctx): Promise<void> {
           );
           await quiet(page);
           // A click on a tile picks it; with Shift, the range from the anchor.
+          const last = await page.locator(TILES).last().getAttribute("data-asset");
           await page.locator(TILES).last().click({ modifiers: ["Shift"] });
-          await selectedText(page, dated).waitFor({ timeout: 120000 });
+          try {
+            await selectedText(page, dated).waitFor({ timeout: 60000 });
+          } catch {
+            throw new Error(`the range to ${last} did not select ${dated} photos; the page has ${JSON.stringify(await selectionShown(page))}`);
+          }
           source = (await page.locator(`${TILES} img`).first().getAttribute("src")) ?? "";
           if (!source.startsWith("/t/")) throw new Error(`no tile has a thumbnail to ask for again (${source})`);
           await page.getByRole("button", { name: organiseWords.favourite, exact: true }).click();

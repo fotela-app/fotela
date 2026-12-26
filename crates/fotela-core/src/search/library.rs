@@ -5,20 +5,14 @@
 //! pixels, in memory; nothing is written for it but the vector. A photo
 //! turned another way since gets a new one.
 
-use crate::scan::ORIGINAL_MISSING;
+use crate::photo::{Chosen, Opened};
 use crate::{IndexReader, Result, Viewer};
 use fotela_index::{self as index, Filters, SearchCandidate};
-use fotela_media::search::{HelperFailure, PHOTO_EDGE, SearchEngine};
+use fotela_media::search::{HelperFailure, PHOTO_EDGE, PIXELS, SearchEngine};
 use fotela_protocol::{ContentHash, LibraryId};
-use fotela_store::{BlobStore, VectorSpace, VectorStore, VectorTable};
+use fotela_store::{VectorSpace, VectorStore, VectorTable};
 use std::collections::{HashSet, VecDeque};
-use std::io::BufReader;
 use std::sync::Arc;
-
-/// The version of the decoding of the pixels a vector is made from, kept
-/// with each vector: a later change of decoding can find the vectors an
-/// older one made and make them again, deliberately.
-pub const PIXELS: u8 = 1;
 
 /// What became of the photo [`LibraryVectors::embed`] took.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,8 +47,17 @@ pub struct LibraryVectors {
     skipped: HashSet<ContentHash>,
     /// Photos the helper failed on: not taken again until [`LibraryVectors::retry`].
     failed: HashSet<ContentHash>,
-    /// The photos still without a vector, newest first.
+    /// The photos still without a vector, newest first, without those that are out.
     todo: VecDeque<SearchCandidate>,
+    /// The photos being given one.
+    out: Vec<Out>,
+}
+
+/// A photo that [`LibraryVectors::begin`] gave.
+struct Out {
+    candidate: SearchCandidate,
+    /// Whether it is still in the list, as it was when it was given.
+    listed: bool,
 }
 
 /// The orientation a photo is turned upright with, as a vector keeps it.
@@ -75,6 +78,7 @@ impl LibraryVectors {
             skipped: HashSet::new(),
             failed: HashSet::new(),
             todo: VecDeque::new(),
+            out: Vec::new(),
         })
     }
 
@@ -98,7 +102,7 @@ impl LibraryVectors {
         };
         self.done = fresh.iter().filter(|c| has(c)).count() as u64;
         let mut seen = HashSet::new();
-        self.todo = fresh
+        let mut todo: VecDeque<SearchCandidate> = fresh
             .into_iter()
             .filter(|c| {
                 !self.skipped.contains(&c.content_hash)
@@ -107,6 +111,12 @@ impl LibraryVectors {
                     && seen.insert(c.content_hash.clone())
             })
             .collect();
+        for out in &mut self.out {
+            let at = todo.iter().position(|c| same(c, &out.candidate));
+            out.listed = at.is_some();
+            at.map(|at| todo.remove(at));
+        }
+        self.todo = todo;
         Ok(())
     }
 
@@ -148,26 +158,16 @@ impl LibraryVectors {
 
     /// Gives the next photo its vector.
     pub fn embed(&mut self, viewer: &Viewer, reader: &IndexReader, engine: &SearchEngine) -> Result<Embedded> {
-        let Some(c) = self.todo.front().cloned() else {
+        let Some(c) = self.begin() else {
             return Ok(Embedded::Nothing);
         };
-        let embedded = self.embed_one(viewer, reader, engine, &c)?;
+        let embedded = self.embed_one(viewer, reader, engine, &c);
         match &embedded {
-            Embedded::Stored => {
-                self.todo.pop_front();
-                self.done += 1;
-            }
-            Embedded::Gone => {
-                self.todo.pop_front();
-            }
-            Embedded::Unreadable(_) => {
-                if let Some(c) = self.todo.pop_front() {
-                    self.skipped.insert(c.content_hash);
-                }
-            }
-            Embedded::Helper(_) | Embedded::Nothing => {}
+            Ok(Embedded::Stored | Embedded::Gone) => {}
+            Ok(Embedded::Unreadable(_)) => self.pass_over(&c),
+            Ok(Embedded::Helper(_) | Embedded::Nothing) | Err(_) => self.give_back(c),
         }
-        Ok(embedded)
+        embedded
     }
 
     fn embed_one(
@@ -183,47 +183,119 @@ impl LibraryVectors {
                 message: format!("the helper runs {}, not {}", engine.identity(), self.table.space().identity()),
             }));
         }
-        let conn = reader.conn();
-        let Some(blob) = index::primary_blob(conn, &c.asset_id)? else {
-            return Ok(Embedded::Gone);
-        };
-        if blob.content_hash != c.content_hash || blob.orientation != c.orientation {
-            return Ok(Embedded::Gone);
-        }
-        if index::asset_has_tag(conn, &blob.asset_id, ORIGINAL_MISSING)? || viewer.no_longer_that_file(&blob)? {
-            return Ok(Embedded::Unreadable("the original is missing".into()));
-        }
-        let original = match viewer.stores().open(&blob.library_id, &blob.locator) {
-            Ok(file) => BufReader::new(file),
-            Err(e) if viewer.folder_is_gone(&blob.library_id, &e) => {
-                return Ok(Embedded::Unreadable("the library's folder is not there".into()));
+        let original = match self.open_original(viewer, reader, c)? {
+            Opened::Original(original) => original,
+            Opened::Unreadable(why) => return Ok(Embedded::Unreadable(why)),
+            Opened::Gone => {
+                self.let_go(c);
+                return Ok(Embedded::Gone);
             }
-            // Gone from the disk without being purged: `verify` says so; it has no picture.
-            Err(fotela_store::StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Embedded::Unreadable("the original is missing".into()));
-            }
-            Err(e) => return Err(e.into()),
         };
-        let stored = fotela_media::Stored {
-            orientation: blob.orientation,
-            size: blob.dimensions,
-            duration_ms: blob.duration_ms,
-        };
-        let picture = match fotela_media::upright(original, &blob.mime, stored, PHOTO_EDGE) {
+        let picture = match fotela_media::upright(original.reader, &original.mime, original.stored, PHOTO_EDGE) {
             Ok(picture) => picture,
             Err(e) => return Ok(Embedded::Unreadable(e.to_string())),
         };
-        let vector = match engine.photo(&picture) {
-            Ok(vector) => vector,
-            Err(why) => return Ok(Embedded::Helper(why)),
-        };
-        self.table.append(&c.content_hash, orientation(c), PIXELS, &vector)?;
-        // Purged while it was taken: the purge removed what was there then,
+        match engine.photo(&picture) {
+            Ok(vector) => self.store(reader, c, &vector),
+            Err(why) => Ok(Embedded::Helper(why)),
+        }
+    }
+
+    /// Takes the next photo, to be given its vector elsewhere. Several can be out at once, and
+    /// none is given out twice. Each ends with one of [`store`](LibraryVectors::store),
+    /// [`give_back`](LibraryVectors::give_back), [`pass_over`](LibraryVectors::pass_over) and
+    /// [`let_go`](LibraryVectors::let_go).
+    pub fn begin(&mut self) -> Option<SearchCandidate> {
+        let c = self.todo.pop_front()?;
+        self.out.push(Out {
+            candidate: c.clone(),
+            listed: true,
+        });
+        Some(c)
+    }
+
+    /// The photos still without a vector, without those that are out.
+    pub fn waiting(&self) -> impl Iterator<Item = &SearchCandidate> {
+        self.todo.iter()
+    }
+
+    /// Takes the photo `hash` turned as `orientation` says, wherever it is in the list: something
+    /// came of it elsewhere. As from [`begin`](LibraryVectors::begin), it is out then; `None` when it
+    /// is not waiting (any more).
+    pub fn take(&mut self, hash: &ContentHash, orientation: Option<u32>) -> Option<SearchCandidate> {
+        let of = |c: &SearchCandidate| c.content_hash == *hash && c.orientation == orientation;
+        let at = self.todo.iter().position(of)?;
+        let c = self.todo.remove(at)?;
+        self.out.push(Out {
+            candidate: c.clone(),
+            listed: true,
+        });
+        Some(c)
+    }
+
+    /// Opens the original of a photo that [`begin`](LibraryVectors::begin) gave.
+    pub fn open_original(&self, viewer: &Viewer, reader: &IndexReader, c: &SearchCandidate) -> Result<Opened> {
+        viewer.open_photo(reader, chosen(c))
+    }
+
+    /// Keeps the vector of a photo that is out, made under this table's identity:
+    /// [`Embedded::Stored`], or [`Embedded::Gone`] when it changed or went meanwhile, and then
+    /// nothing is kept. After an error it is still out.
+    pub fn store(&mut self, reader: &IndexReader, c: &SearchCandidate, vector: &[f32]) -> Result<Embedded> {
+        let conn = reader.conn();
+        if !chosen(c).is_now(reader)? {
+            self.let_go(c);
+            return Ok(Embedded::Gone);
+        }
+        self.table.append(&c.content_hash, orientation(c), PIXELS, vector)?;
+        // Purged since it was asked: the purge removed what was there then,
         // so this has to go as well.
         if index::find_blob(conn, &self.library_id, &c.content_hash)?.is_none() {
             self.table.kill(&c.content_hash)?;
+            self.let_go(c);
             return Ok(Embedded::Gone);
         }
+        if self.no_longer_out(c) {
+            self.done += 1;
+        }
         Ok(Embedded::Stored)
+    }
+
+    /// Nothing came of a photo that is out: it is the next one again.
+    pub fn give_back(&mut self, c: SearchCandidate) {
+        // One that left the list, or is turned otherwise now, is not put back in it.
+        if self.no_longer_out(&c) {
+            self.todo.push_front(c);
+        }
+    }
+
+    /// Gives up on a photo that is out, of which no picture can be made, while this value lives.
+    pub fn pass_over(&mut self, c: &SearchCandidate) {
+        self.no_longer_out(c);
+        self.skipped.insert(c.content_hash.clone());
+    }
+
+    /// Forgets a photo that is out: it changed or went, and the next refresh sees it as it is.
+    pub fn let_go(&mut self, c: &SearchCandidate) {
+        self.no_longer_out(c);
+    }
+
+    /// Whether `c` was out and is still in the list.
+    fn no_longer_out(&mut self, c: &SearchCandidate) -> bool {
+        let at = self.out.iter().position(|o| same(&o.candidate, c));
+        at.is_some_and(|at| self.out.swap_remove(at).listed)
+    }
+}
+
+/// Whether two candidates have the same vector: the same file, turned the same way.
+fn same(a: &SearchCandidate, b: &SearchCandidate) -> bool {
+    a.content_hash == b.content_hash && a.orientation == b.orientation
+}
+
+fn chosen(c: &SearchCandidate) -> Chosen<'_> {
+    Chosen {
+        asset_id: &c.asset_id,
+        content_hash: &c.content_hash,
+        orientation: c.orientation,
     }
 }

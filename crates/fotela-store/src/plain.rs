@@ -2,11 +2,15 @@
 //! sidecars mirroring it, JSON Lines journal.
 
 use crate::fsutil::{
-    TMP_PREFIX, atomic_write, atomic_write_private, io_err, read_optional, remove_optional, safe_join, sync_dir, unique_name,
+    atomic_write, atomic_write_private, clear_staging, io_err, link_no_replace, list_folder, read_optional, remove_optional,
+    remove_unfinished, safe_join, sync_dir, valid_kind,
 };
+use crate::stores::Own;
+use crate::upload::Area;
+use crate::waiting::stage_in;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Fence, JournalEntry, JournalInfo, MetaStore,
-    NameHint, Result, SegmentInfo, Staged, StoreError, UPLOAD_PREFIX, UploadArea, UploadId,
+    NameHint, Result, SegmentInfo, SegmentText, Staged, StoreError,
 };
 use fotela_protocol::journal::{parse_segment_file_name, segment_file_name};
 use fotela_protocol::{
@@ -18,10 +22,10 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 
-const STAGING: &str = ".staging";
+pub(crate) const STAGING: &str = ".staging";
 const LOCATOR_PREFIX: &str = "p:";
 const EXTERNAL_LOCATOR_PREFIX: &str = "x:";
-const LIBRARY_DOC: &str = "library.json";
+pub(crate) const LIBRARY_DOC: &str = "library.json";
 
 /// The journal of one library, as files.
 #[derive(Default)]
@@ -54,7 +58,7 @@ pub struct PlainStore {
     /// Checked first by every method that writes the truth (design §29, D5).
     fence: Fence,
     /// The search vector tables opened so far, each once.
-    pub(crate) vector_tables: crate::vectors::Tables,
+    vector_tables: crate::vectors::Tables,
 }
 
 #[derive(Debug, Clone)]
@@ -132,20 +136,6 @@ impl PlainStore {
         self
     }
 
-    /// The bytes of every file under `derived/`, of every library and kind: what
-    /// the caches made from the originals take. Walks the folder without
-    /// following a symbolic link; what cannot be read, or is removed while it
-    /// is walked, is not counted. Slow on a large library: not for a request.
-    pub fn derived_bytes(&self) -> u64 {
-        walkdir::WalkDir::new(&self.derived_root)
-            .into_iter()
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| entry.file_type().is_file())
-            .filter_map(|entry| entry.metadata().ok())
-            .map(|meta| meta.len())
-            .sum()
-    }
-
     /// Every library described under `meta/`, sorted by slug.
     pub fn libraries(&self) -> Result<Vec<LibraryDoc>> {
         let meta = self.root.join("meta");
@@ -210,11 +200,6 @@ impl PlainStore {
         Ok(())
     }
 
-    /// Knows a library that another store on this data directory created; writes nothing.
-    pub(crate) fn open_library(&self, doc: &LibraryDoc) {
-        self.libs.write().unwrap().insert(doc.library_id.clone(), doc.slug.clone());
-    }
-
     fn flush(&self) -> bool {
         self.durability == Durability::Flush
     }
@@ -249,11 +234,7 @@ impl PlainStore {
 
     /// `derived/<slug>/<kind>/<first two hex digits>/<hash>`.
     fn derived_path(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<PathBuf> {
-        let valid = (1..=32).contains(&kind.len())
-            && kind
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-        if !valid {
+        if !valid_kind(kind) {
             return Err(StoreError::BadKey(kind.to_owned()));
         }
         let hash = of.as_str();
@@ -305,82 +286,6 @@ impl PlainStore {
         }
     }
 
-    /// The uploads of every library known now; `is_external` names the ones
-    /// whose originals are not ours.
-    pub(crate) fn upload_area(&self, is_external: impl Fn(&LibraryId) -> bool) -> UploadArea {
-        let libs = self
-            .libs
-            .read()
-            .unwrap()
-            .iter()
-            .map(|(lib, slug)| {
-                let root = (!is_external(lib)).then(|| self.root.join("originals").join(slug.as_str()));
-                (lib.clone(), root)
-            })
-            .collect();
-        UploadArea::new(libs, STAGING, self.flush())
-    }
-
-    /// A complete upload as a staged file: the path is the upload's own bytes.
-    pub(crate) fn stage_upload(&self, lib: &LibraryId, id: &UploadId) -> Result<Staged> {
-        let path = self.originals(lib)?.join(STAGING).join(format!("{UPLOAD_PREFIX}{id}.upload"));
-        let len = fs::metadata(&path).map_err(io_err(&path))?.len();
-        let hash = hash_file(&path)?;
-        Ok(Staged { path, hash, len })
-    }
-
-    /// The locator of an original with this content, see `Stores::find_original`.
-    pub(crate) fn find_original(&self, lib: &LibraryId, hash: &ContentHash, near: Option<&Locator>) -> Result<Option<Locator>> {
-        let needle = format!("-{}", &hash.as_str()[..8]);
-        for loc in self.list(lib)? {
-            let loc = loc?;
-            let name = loc.as_str().rsplit('/').next().unwrap_or("");
-            if name.contains(&needle) && hash_file(&self.blob_path(lib, &loc)?)? == *hash {
-                return Ok(Some(loc));
-            }
-        }
-        let Some(near) = near else { return Ok(None) };
-        let rel = near
-            .as_str()
-            .strip_prefix(LOCATOR_PREFIX)
-            .ok_or_else(|| StoreError::BadKey(near.to_string()))?;
-        let (dir_rel, file) = rel.rsplit_once('/').unwrap_or(("", rel));
-        let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
-        let root = self.originals(lib)?;
-        let dir = if dir_rel.is_empty() {
-            root.clone()
-        } else {
-            safe_join(&root, dir_rel)?
-        };
-        let entries = match fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_err(&dir)(e)),
-        };
-        let mut names = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(io_err(&dir))?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if !name.starts_with('.') && name.starts_with(stem) && entry.file_type().map_err(io_err(&dir))?.is_file() {
-                names.push(name.to_owned());
-            }
-        }
-        names.sort();
-        for name in names {
-            let path = dir.join(&name);
-            if hash_file(&path)? == *hash {
-                let rel = if dir_rel.is_empty() {
-                    name
-                } else {
-                    format!("{dir_rel}/{name}")
-                };
-                return Ok(Some(Locator::from_raw(format!("{LOCATOR_PREFIX}{rel}"))));
-            }
-        }
-        Ok(None)
-    }
-
     /// Relative paths to try for a new blob, shortest name first.
     fn candidates(staged: &Staged, name: &NameHint) -> Result<Vec<String>> {
         let hash = staged.hash.as_str();
@@ -422,28 +327,6 @@ impl PlainStore {
                 .map(|n| format!("undated/{}.{}", &hash[..*n], name.ext))
                 .collect(),
         })
-    }
-
-    /// Move `from` to `to` without replacing an existing file.
-    /// Returns `false` if `to` already exists.
-    fn link_no_replace(from: &Path, to: &Path) -> Result<bool> {
-        match fs::hard_link(from, to) {
-            Ok(()) => {
-                fs::remove_file(from).map_err(io_err(from))?;
-                Ok(true)
-            }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
-            Err(_) => {
-                // File systems without hard links (exFAT, some network
-                // shares). There is a single writer, so check-then-rename is
-                // not racing anyone.
-                if to.symlink_metadata().is_ok() {
-                    return Ok(false);
-                }
-                fs::rename(from, to).map_err(io_err(to))?;
-                Ok(true)
-            }
-        }
     }
 
     // ---- journal internals -------------------------------------------------
@@ -589,43 +472,114 @@ impl PlainStore {
     }
 }
 
+impl Own for PlainStore {
+    fn libraries(&self) -> Result<Vec<LibraryDoc>> {
+        self.libraries()
+    }
+
+    fn create_library(&self, doc: &LibraryDoc) -> Result<()> {
+        self.create_library(doc)
+    }
+
+    fn open_library(&self, doc: &LibraryDoc) {
+        self.libs.write().unwrap().insert(doc.library_id.clone(), doc.slug.clone());
+    }
+
+    fn probe_dirs(&self) -> Result<Vec<PathBuf>> {
+        self.probe_dirs()
+    }
+
+    fn derived_root(&self) -> &Path {
+        &self.derived_root
+    }
+
+    fn areas(&self) -> HashMap<LibraryId, Area> {
+        let libs = self.libs.read().unwrap();
+        let area = |slug: &Slug| Area {
+            originals: self.root.join("originals").join(slug.as_str()),
+            seal: None,
+        };
+        libs.iter().map(|(lib, slug)| (lib.clone(), area(slug))).collect()
+    }
+
+    fn flushes(&self) -> bool {
+        self.flush()
+    }
+
+    fn find_original(
+        &self,
+        lib: &LibraryId,
+        hash: &ContentHash,
+        _purged: u32,
+        near: Option<&Locator>,
+    ) -> Result<Option<Locator>> {
+        let needle = format!("-{}", &hash.as_str()[..8]);
+        for loc in self.list(lib)? {
+            let loc = loc?;
+            let name = loc.as_str().rsplit('/').next().unwrap_or("");
+            if name.contains(&needle) && hash_file(&self.blob_path(lib, &loc)?)? == *hash {
+                return Ok(Some(loc));
+            }
+        }
+        let Some(near) = near else { return Ok(None) };
+        let rel = near
+            .as_str()
+            .strip_prefix(LOCATOR_PREFIX)
+            .ok_or_else(|| StoreError::BadKey(near.to_string()))?;
+        let (dir_rel, file) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+        let root = self.originals(lib)?;
+        let dir = if dir_rel.is_empty() {
+            root.clone()
+        } else {
+            safe_join(&root, dir_rel)?
+        };
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_err(&dir)(e)),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(io_err(&dir))?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if !name.starts_with('.') && name.starts_with(stem) && entry.file_type().map_err(io_err(&dir))?.is_file() {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort();
+        for name in names {
+            let path = dir.join(&name);
+            if hash_file(&path)? == *hash {
+                let rel = if dir_rel.is_empty() {
+                    name
+                } else {
+                    format!("{dir_rel}/{name}")
+                };
+                return Ok(Some(Locator::from_raw(format!("{LOCATOR_PREFIX}{rel}"))));
+            }
+        }
+        Ok(None)
+    }
+
+    fn vector_tables(&self) -> &crate::vectors::Tables {
+        &self.vector_tables
+    }
+
+    fn share_vector_tables(&mut self, tables: crate::vectors::Tables) {
+        self.vector_tables = tables;
+    }
+}
+
 impl BlobStore for PlainStore {
     fn stage(&self, lib: &LibraryId, src: &mut dyn Read) -> Result<Staged> {
         self.fence.check()?;
-        let dir = self.originals(lib)?.join(STAGING);
-        fs::create_dir_all(&dir).map_err(io_err(&dir))?;
-        let path = dir.join(unique_name("s-"));
-        let mut file = File::create_new(&path).map_err(io_err(&path))?;
-        let mut hasher = blake3::Hasher::new();
-        let mut len = 0u64;
-        let mut buf = vec![0u8; 1 << 16];
-        let copied = (|| -> std::io::Result<()> {
-            loop {
-                let n = match src.read(&mut buf) {
-                    Ok(0) => return Ok(()),
-                    Ok(n) => n,
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(e),
-                };
-                hasher.update(&buf[..n]);
-                file.write_all(&buf[..n])?;
-                len += n as u64;
-            }
-        })();
-        if let Err(e) = copied {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(io_err(&path)(e));
-        }
-        Ok(Staged {
-            path,
-            hash: ContentHash::from_bytes(hasher.finalize().as_bytes()),
-            len,
-        })
+        stage_in(&self.originals(lib)?.join(STAGING), None, src)
     }
 
     fn open_staged(&self, staged: &Staged) -> Result<Box<dyn BlobRead>> {
-        Ok(Box::new(File::open(&staged.path).map_err(io_err(&staged.path))?))
+        staged.open()
     }
 
     fn sync_staged(&self, staged: &[&Staged]) -> Result<()> {
@@ -645,7 +599,7 @@ impl BlobStore for PlainStore {
             let dir = dest.parent().expect("candidate has a directory");
             fs::create_dir_all(dir).map_err(io_err(dir))?;
             let locator = Locator::from_raw(format!("{LOCATOR_PREFIX}{rel}"));
-            if Self::link_no_replace(&staged.path, &dest)? {
+            if link_no_replace(&staged.path, &dest)? {
                 self.mark_dirty(&root, dir);
                 return Ok(Committed {
                     locator,
@@ -758,23 +712,7 @@ impl BlobStore for PlainStore {
 
     fn clear_staging(&self, lib: &LibraryId) -> Result<()> {
         self.fence.check()?;
-        let dir = self.originals(lib)?.join(STAGING);
-        let entries = match fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(io_err(&dir)(e)),
-        };
-        for entry in entries {
-            let entry = entry.map_err(io_err(&dir))?;
-            let path = entry.path();
-            // An upload still arriving (or finished and waiting) survives a restart.
-            let is_upload = entry.file_name().to_str().is_some_and(|n| n.starts_with(UPLOAD_PREFIX))
-                && entry.file_type().map_err(io_err(&path))?.is_file();
-            if !is_upload {
-                remove_optional(&path)?;
-            }
-        }
-        Ok(())
+        clear_staging(&self.originals(lib)?.join(STAGING))
     }
 
     fn capabilities(&self, _lib: &LibraryId) -> Capabilities {
@@ -848,11 +786,7 @@ impl MetaStore for PlainStore {
         cache.remove(lib);
         // Temporary files of interrupted atomic writes, anywhere under meta/.
         let meta = self.meta(lib)?;
-        for entry in walkdir::WalkDir::new(&meta).into_iter().filter_map(|e| e.ok()) {
-            if entry.file_type().is_file() && entry.file_name().to_str().is_some_and(|n| n.starts_with(TMP_PREFIX)) {
-                remove_optional(entry.path())?;
-            }
-        }
+        remove_unfinished(&meta)?;
         let segments = self.segments(lib)?;
         let Some(last) = segments.last() else { return Ok(0) };
         let path = self.journal_dir(lib)?.join(&last.name);
@@ -994,6 +928,20 @@ impl MetaStore for PlainStore {
         Ok(())
     }
 
+    fn journal_segment(&self, lib: &LibraryId, name: &str) -> Result<Option<SegmentText>> {
+        if parse_segment_file_name(name).is_none() {
+            return Err(StoreError::BadKey(name.to_owned()));
+        }
+        let Some(mut text) = read_optional(&self.journal_dir(lib)?.join(name))? else {
+            return Ok(None);
+        };
+        let digest = ContentHash::from_bytes(blake3::hash(&text).as_bytes());
+        let whole = text.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
+        let torn = whole < text.len();
+        text.truncate(whole);
+        Ok(Some(SegmentText { text, torn, digest }))
+    }
+
     fn put_doc(&self, scope: &DocScope, name: &str, bytes: &[u8]) -> Result<()> {
         self.fence.check()?;
         let path = self.doc_path(scope, name)?;
@@ -1018,33 +966,14 @@ impl MetaStore for PlainStore {
     }
 
     fn list_docs(&self, scope: &DocScope, folder: &str) -> Result<Vec<String>> {
-        let dir = self.doc_path(scope, folder)?;
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(io_err(&dir)(e)),
-        };
-        let mut names = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(io_err(&dir))?;
-            let file_type = entry.file_type().map_err(io_err(&dir))?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if name.starts_with('.') || !file_type.is_file() {
-                continue;
-            }
-            names.push(format!("{folder}/{name}"));
-        }
-        names.sort();
-        Ok(names)
+        list_folder(&self.doc_path(scope, folder)?, folder)
     }
 }
 
 impl crate::VectorStore for PlainStore {
     fn vectors(&self, lib: &LibraryId, space: &crate::VectorSpace) -> Result<std::sync::Arc<crate::VectorTable>> {
         let root = self.derived_root.join(self.slug(lib)?.as_str());
-        self.vector_tables.get(&root, lib, space)
+        self.vector_tables.get(&root, lib, None, space)
     }
 
     fn vector_spaces(&self, lib: &LibraryId) -> Result<Vec<String>> {
@@ -1067,88 +996,23 @@ impl DerivedStore for PlainStore {
         read_optional(&self.derived_path(lib, kind, of)?)
     }
 
+    fn has_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<bool> {
+        let path = self.derived_path(lib, kind, of)?;
+        path.try_exists().map_err(io_err(&path))
+    }
+
+    fn derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<Vec<(String, u64)>> {
+        crate::derived::kinds(&self.derived_root.join(self.slug(lib)?.as_str()), prefix)
+    }
+
     fn remove_derived(&self, lib: &LibraryId, of: &ContentHash) -> Result<u32> {
         let root = self.derived_root.join(self.slug(lib)?.as_str());
-        let kinds = match fs::read_dir(&root) {
-            Ok(kinds) => kinds,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
-            Err(e) => return Err(io_err(&root)(e)),
-        };
-        // What is at `path` itself: a symbolic link is never followed.
-        let kind_of = |path: &Path| match fs::symlink_metadata(path) {
-            Ok(meta) => Ok(Some(meta.file_type())),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(io_err(path)(e)),
-        };
-        let hash = of.as_str();
-        // The photo's search vectors go with it, also one appended while it is purged: the
-        // caller's check after writing ends here too.
-        let (mut removed, mut failed) = match self.vector_tables.kill_everywhere(&root, lib, of) {
-            Ok(killed) => (killed, None),
-            Err(e) => (0, Some(e)),
-        };
-        for kind in kinds {
-            let dir = kind.map_err(io_err(&root))?.path().join(&hash[..2]);
-            let one = || -> Result<bool> {
-                for folder in [dir.parent().expect("a kind folder"), &dir] {
-                    if !kind_of(folder)?.is_some_and(|t| t.is_dir()) {
-                        return Ok(false);
-                    }
-                }
-                let path = dir.join(hash);
-                // Nothing is flushed: this is a cache.
-                Ok(kind_of(&path)?.is_some_and(|t| t.is_file()) && remove_optional(&path)?)
-            };
-            match one() {
-                Ok(gone) => removed += u32::from(gone),
-                // One that cannot be removed does not keep the others.
-                Err(e) => failed = failed.or(Some(e)),
-            }
-        }
-        failed.map_or(Ok(removed), Err)
+        let killed = self.vector_tables.kill_everywhere(&root, lib, None, of);
+        crate::derived::remove(&root, killed, |_| of.as_str().to_owned())
     }
 
     fn remove_derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<u32> {
-        let root = self.derived_root.join(self.slug(lib)?.as_str());
-        // The folders of `dir` that are folders themselves: a symbolic link is
-        // never followed, and anything else is left where it is.
-        let folders = |dir: &Path| -> Result<Vec<PathBuf>> {
-            let entries = match fs::read_dir(dir) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-                Err(e) => return Err(io_err(dir)(e)),
-            };
-            let mut out = Vec::new();
-            for entry in entries {
-                let entry = entry.map_err(io_err(dir))?;
-                if entry.file_type().map_err(io_err(dir))?.is_dir() {
-                    out.push(entry.path());
-                }
-            }
-            Ok(out)
-        };
-        let mut removed = 0;
-        for kind in folders(&root)? {
-            if !kind
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(prefix))
-            {
-                continue;
-            }
-            for shard in folders(&kind)? {
-                for entry in fs::read_dir(&shard).map_err(io_err(&shard))? {
-                    let entry = entry.map_err(io_err(&shard))?;
-                    if entry.file_type().map_err(io_err(&shard))?.is_file() && remove_optional(&entry.path())? {
-                        removed += 1;
-                    }
-                }
-                // Left when something other than an entry is in it.
-                let _ = fs::remove_dir(&shard);
-            }
-            let _ = fs::remove_dir(&kind);
-        }
-        Ok(removed)
+        crate::derived::remove_kinds(&self.derived_root.join(self.slug(lib)?.as_str()), prefix)
     }
 }
 
@@ -1346,6 +1210,7 @@ mod tests {
             captured: None,
             ext: "jpg",
             stem_of: None,
+            purged: 0,
         };
         let loc = store.commit(&lib, staged, &hint).unwrap().locator;
         let asset = AssetId::from_u128(7);

@@ -104,6 +104,21 @@ describe("the search section", () => {
     expect(await screen.findByText("The search model failed its check.")).toBeTruthy();
   });
 
+  it("says why the photos of a switch or an upgrade wait for a photo worker, and since when", async () => {
+    const progress = { done: 1, total: 4, passed_over: 0 };
+    const upgrade = { model: "eg2", identity: "eg2-2", why: "upgrade", progress, waiting: { reason: "No photo worker has this search model." } };
+    expect(mismatch(searchModel, model({ switch: upgrade }))).toBeNull();
+    openAt(PATH, routes(() => model({ workers: true, switch: upgrade })));
+    expect(await screen.findByText("No photo worker has this search model.")).toBeTruthy();
+    expect(screen.getByText("Search is being updated: 25%")).toBeTruthy();
+    expect(screen.queryByText(/Photos wait since/)).toBeNull();
+    cleanup();
+    const waiting = { reason: "The photo worker cannot be reached.", since: "2026-12-24T10:00:00Z" };
+    openAt(PATH, routes(() => model({ workers: true, model: "b", switch: { model: "b", identity: "b-1", why: "chosen", progress, waiting } })));
+    expect(await screen.findByText("The photo worker cannot be reached.")).toBeTruthy();
+    expect(screen.getByText(/Photos wait since/)).toBeTruthy();
+  });
+
   it("says why search cannot be used, in the server's words", async () => {
     openAt(PATH, routes(() => model({ ready: false, reason: "The search helper on another computer cannot be reached." })));
     expect(await screen.findByText("The search helper on another computer cannot be reached.")).toBeTruthy();
@@ -195,6 +210,55 @@ describe("the search section", () => {
     const button = within(card).getByRole("button", { name: /Download and use EmbeddingGemma 2/ }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(within(card).getByText(/It is not downloaded: the computer search runs on has less memory than it needs/)).toBeTruthy();
+  });
+
+  it("of a helper several households share offers no download, no deletion and no speed, and says new photos wait for a worker", async () => {
+    const missing = { ...other, id: "c", name: "Third model", installed: false, removable: false };
+    const shared = model({
+      packs: [eg2, { ...other, removable: false }, missing],
+      helper: { where: "remote", address: "search:8471", shared: true, operator: true, version: "0.0.1", outdated: false },
+    });
+    expect(mismatch(searchModel, shared)).toBeNull();
+    openAt(PATH, {
+      ...routes(() => shared),
+      "GET /api/v1/libraries/family/search/state": () => ({
+        body: { ready: true, model: "eg2", speed: "paused", max_characters: 100, progress: { done: 4, total: 6, passed_over: 0, running: false } },
+      }),
+    });
+    expect(await screen.findByText("Search is ready")).toBeTruthy();
+    expect(await screen.findByText("2 photos wait.")).toBeTruthy();
+    expect(screen.getByText(/New photos wait for a worker/)).toBeTruthy();
+    expect(screen.getByText(/shared by several households/)).toBeTruthy();
+    const main = within(screen.getByRole("main"));
+    expect(main.queryByRole("button", { name: /Download|Delete/ })).toBeNull();
+    expect(main.queryByText("No internet on the server?")).toBeNull();
+    expect(main.queryByRole("radio")).toBeNull();
+    // Where it runs is told, not chosen.
+    expect(screen.getByText(/search:8471/).textContent).toContain("config.toml");
+    expect(main.queryByRole("button", { name: "Pair" })).toBeNull();
+  });
+
+  it("with photo workers says who looks at the photos and why they wait, and offers only to pause", async () => {
+    const working = model({ workers: true, helper: { where: "remote", address: "search:8471", shared: true, operator: true, version: "0.0.1", outdated: false } });
+    expect(mismatch(searchModel, working)).toBeNull();
+    const waiting = { reason: "The photo worker cannot be reached.", since: "2026-12-24T10:00:00Z" };
+    const { sent } = openAt(PATH, {
+      ...routes(() => working),
+      "GET /api/v1/libraries/family/search/state": () => ({
+        body: { ready: true, model: "eg2", speed: "low", progress: { done: 4, total: 6, passed_over: 0, running: true }, waiting },
+      }),
+      "POST /api/admin/search/indexing": { body: model({ workers: true, speed: "paused" }) },
+    });
+    expect(await screen.findByText("The photo worker cannot be reached.")).toBeTruthy();
+    expect(screen.getByText(/Photos wait since/)).toBeTruthy();
+    expect(screen.getByText(/Photo workers look at each new photo/)).toBeTruthy();
+    expect(screen.queryByText(/New photos wait for a worker/)).toBeNull();
+    const speed = screen.getByRole("radiogroup", { name: "Speed of looking at photos" });
+    expect(within(speed).getAllByRole("radio")).toHaveLength(2);
+    expect((within(speed).getByRole("radio", { name: "On" }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(speed).getByRole("radio", { name: "Paused" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/indexing", method: "POST", body: { speed: "paused" } }]));
+    await waitFor(() => expect(screen.queryByText("The photo worker cannot be reached.")).toBeNull());
   });
 
   it("sets the speed", async () => {

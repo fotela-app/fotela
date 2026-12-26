@@ -22,6 +22,12 @@
 //! offered at all; EdgeFace is offered only when its file is there and it
 //! passes too.
 
+pub(crate) mod find;
+mod found;
+
+pub use find::{DESCRIBE_SIDE, NotLooked, look};
+pub use found::{Found, PhotoFaces, found_in};
+
 use crate::helper::{HelperCommand, HelperSession};
 use image::{ImageFormat, RgbImage};
 use serde::Deserialize;
@@ -261,6 +267,32 @@ impl FaceHelper {
             session: Mutex::new(session),
         })
     }
+
+    /// The engine [`works`](FaceHelper::works) gave another process of this program, with the
+    /// `models` it found: they are not checked again. An answer of another version is refused.
+    pub fn checked_before(&self, models: Vec<(FaceModel, String)>) -> FaceEngine {
+        FaceEngine {
+            models,
+            session: Mutex::new(FaceSession::new(self.clone())),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+impl FaceHelper {
+    /// A stand-in program, for tests: `program prefix… serve --models …`.
+    pub fn stand_in(program: &Path, prefix: &[&str]) -> FaceHelper {
+        FaceHelper {
+            program: program.to_path_buf(),
+            prefix: prefix.iter().map(OsString::from).collect(),
+            ..FaceHelper::in_folder(Path::new("/nonexistent"))
+        }
+    }
+
+    /// For tests: an engine that was not checked, for SFace as `version`.
+    pub fn unchecked(&self, version: &str) -> FaceEngine {
+        self.checked_before(vec![(FaceModel::SFace, version.to_owned())])
+    }
 }
 
 /// A helper process kept running between requests, started when the first
@@ -490,6 +522,17 @@ fn check_version(version: &str, model: FaceModel) -> Result<(), String> {
 fn is_vector(vector: &[f32], model: FaceModel) -> bool {
     let length = vector.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt();
     vector.len() == model.dimensions() && vector.iter().all(|v| v.is_finite()) && (length - 1.0).abs() <= 1e-3
+}
+
+/// Whether every face of an entry is one `model` describes: what is asked of a helper's answer, of
+/// one that was made elsewhere. That its boxes are inside the photo is so once it is decoded.
+pub(crate) fn describes(entry: &PhotoFaces, model: FaceModel) -> bool {
+    (entry.faces.iter()).all(|f| (0.0..=1.0).contains(&f.score) && is_vector(&f.vector, model))
+}
+
+/// The model a version is one of.
+pub fn model_of_version(version: &str) -> Option<FaceModel> {
+    FaceModel::ALL.into_iter().find(|m| check_version(version, *m).is_ok())
 }
 
 /// A helper that passed its check, with the models that passed, kept running

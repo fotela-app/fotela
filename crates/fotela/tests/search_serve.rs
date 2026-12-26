@@ -15,11 +15,11 @@ use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::time::{Duration, Instant};
 
-const IDENTITY: &str = "eg2-6fdcc303";
+pub const IDENTITY: &str = "eg2-6fdcc303";
 
-/// A folder holding the stand-in `fotela-search`. It writes the arguments of each start, and each
-/// threads request, to `started.log` beside it.
-fn stand_in() -> tempfile::TempDir {
+/// A folder holding the stand-in `fotela-search`. It writes the arguments of each start, each
+/// threads request, each load for texts only and each photo to `started.log` beside it.
+pub fn stand_in() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     let expected: Value = serde_json::from_str(
         &std::fs::read_to_string(
@@ -58,12 +58,14 @@ while (my $line = <STDIN>) {{
   if ($line =~ /"hello"/) {{
     print '{{"helper":"0","pipeline":"p","packs":[{{"id":"eg2","name":"EmbeddingGemma 2","family":"eg2","dim":512,"licence":"Apache-2.0","size":10,"identity":"{IDENTITY}","installed":true}}]}}' . "\n";
   }} elsif ($line =~ /"load"/) {{
+    note("texts only") if $line =~ /"texts_only":true/;
     print '{{"identity":"{IDENTITY}","dim":512}}' . "\n";
   }} elsif ($line =~ /"threads":(\d+)/) {{
     note("threads $1");
     print "{{\"threads\":$1}}\n";
   }} elsif ($line =~ /"photo":\[(\d+),(\d+)\]/) {{
     my ($w, $h) = ($1, $2);
+    note("photo");
     my ($n) = $line =~ /"bytes":(\d+)/;
     my ($got, $buf) = (0, '');
     while ($got < $n) {{ my $r = read(STDIN, $buf, $n - $got); die "short" unless $r; $got += $r; }}
@@ -467,4 +469,66 @@ fn only_a_reader_of_the_library_may_search_it_and_the_text_is_never_logged() {
     let said = String::from_utf8_lossy(&captured.finish()).into_owned();
     assert!(said.contains("a query failed"), "{said}");
     assert!(!said.contains("zebra"), "the text is not logged: {said}");
+}
+
+#[test]
+fn the_shared_helper_config_toml_names_is_said_kept_from_the_page_and_checked_at_start() {
+    let cli = world();
+    let helper = stand_in();
+    let config = cli.data().join("config.toml");
+    let entry = |address: &str| {
+        let token = cli.data().parent().unwrap().join("no-such-token");
+        format!(
+            "[search_helper]\naddress = \"{address}\"\nfingerprint = \"{}\"\ntoken_file = \"{}\"\n",
+            "ab".repeat(32),
+            token.display()
+        )
+    };
+    // One that cannot be read stops the start, with why, though a flag says where to listen: search
+    // must not go to a model here unnoticed.
+    for (entry, said) in [
+        (entry("nowhere"), "[search_helper] address = \"nowhere\" is not host:port"),
+        (entry("nowhere").replace('"', ""), "config.toml cannot be read"),
+    ] {
+        std::fs::write(&config, entry).unwrap();
+        let run = cli.run(&["serve", "--port", "0"]);
+        assert_ne!(run.code, 0);
+        assert!(run.stderr.contains(said), "{}", run.stderr);
+    }
+
+    // A token file that is missing does not: search says it is off, and no model is run here.
+    std::fs::write(&config, entry("127.0.0.1:9")).unwrap();
+    // It stays when fotela writes the file itself.
+    cli.run(&["listen", "set", "--port", "8470"]).ok();
+    let kept = std::fs::read_to_string(&config).unwrap();
+    assert!(kept.contains("[serve]") && kept.contains(&entry("127.0.0.1:9")), "{kept}");
+    let server = serve(&cli, helper.path());
+    let admin = server.setup("anna", "Anna", "anna-password-1");
+    let began = Instant::now();
+    let state = loop {
+        let state = get_ok(&server, "/api/v1/libraries/family/search/state", &admin);
+        if state.get("checking").is_none() {
+            break state;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "{state}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(state["ready"], false);
+    assert!(state["reason"].as_str().unwrap().contains("token cannot be read"), "{state}");
+    assert_eq!(search(&server, &admin, "three men").status, 503);
+    assert!(
+        !helper.path().join("started.log").exists(),
+        "the helper beside fotela is not a way out"
+    );
+    let model = get_ok(&server, "/api/admin/search/model", &admin);
+    assert_eq!(
+        model["helper"],
+        json!({ "where": "remote", "address": "127.0.0.1:9", "operator": true })
+    );
+
+    // The page cannot choose another.
+    let body = json!({ "password": "anna-password-1", "where": "this" }).to_string();
+    let reply = server.post("/api/admin/search/helper", &body, &with(&admin));
+    assert_eq!(reply.status, 409, "{}", text(&reply));
+    assert!(text(&reply).contains("config.toml"), "{}", text(&reply));
 }

@@ -5,10 +5,11 @@
 //! library that is not granted is a 404 by then.
 
 use crate::auth::{Access, Identity};
-use crate::login::shown;
+use crate::interim::Peer;
+use crate::login::{confirmed_for, shown};
 use crate::serve::{App, Failure, Path, Query, blocking};
-use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::{AlbumSummary, Changes, Collection};
@@ -18,13 +19,29 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 /// `GET /api/v1/session`: who is asking, by session or by device token. No `account` when nobody is.
-pub(crate) async fn session(State(app): State<Arc<App>>, identity: Option<Extension<Identity>>) -> Response {
+pub(crate) async fn session(
+    State(app): State<Arc<App>>,
+    identity: Option<Extension<Identity>>,
+    ConnectInfo(Peer { local, .. }): ConnectInfo<Peer>,
+    headers: HeaderMap,
+) -> Response {
     let mut body = serde_json::json!({
         "setup": app.auth.accounts().accounts.is_empty(),
         "no_login": app.auth.no_login(),
     });
+    if app.look_only.is_on() && identity.is_some() {
+        body["look_only"] = true.into();
+    }
+    if let Some(outside) = &app.outside {
+        body["sign_in"] = serde_json::json!({ "name": outside.service.name });
+    }
     if let Some(Extension(Identity::Account(account))) = identity {
         body["account"] = shown(&account);
+        if account.is_outside()
+            && let Some(ms) = confirmed_for(&app, &headers, local.port())
+        {
+            body["confirmed_s"] = ms.div_ceil(1000).into();
+        }
     }
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }

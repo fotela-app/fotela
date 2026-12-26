@@ -14,6 +14,8 @@ export const welcome = {
   // The library.
   libraryTitle: "Name your library",
   libraryLead: "A library holds one household's photos. Most people need one.",
+  libraryFixedTitle: "No library yet",
+  libraryFixedLead: "Only whoever runs this server can make one. Ask them, then open this page again.",
   libraryName: "Name",
   folder: "Folder name",
   folderHint: "Your photos are stored under this folder, so its name can't change later. Use a to z, 0 to 9 and -, at most 32.",

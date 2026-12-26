@@ -83,6 +83,14 @@ const type = (label: string, value: string) => fireEvent.change(screen.getByLabe
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
 describe("one person's page", () => {
+  it("offers no reset link for a person who signs in with the sign-in service", async () => {
+    const session = { setup: false, no_login: false, sign_in: { name: "Example sign-in" }, account: { account_id: "A1", login: "a1", name: "Jun", role: "administrator" } };
+    world({ accounts: [ME, ANNA({ outside: true }), OTHER_ADMIN] }, { "GET /api/v1/session": { body: session } });
+    open();
+    expect(await screen.findByText("Signs in with Example sign-in, so there is no password here to reset.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Make a reset link" })).toBeNull();
+  });
+
   it("changes the role, the name and the end date and sends only what changed", async () => {
     const state = { accounts: [ME, ANNA(), OTHER_ADMIN] };
     const sent = world(state, {

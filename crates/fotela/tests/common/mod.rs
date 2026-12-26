@@ -210,7 +210,12 @@ pub struct Captured {
 impl Captured {
     /// Whether standard error has said `text` yet; the server may still be running.
     pub fn has_said(&self, text: &str) -> bool {
-        String::from_utf8_lossy(&self.err.lock().unwrap()).contains(text)
+        self.has_said_times(text, 1)
+    }
+
+    /// Whether standard error has said `text` at least `times` times yet.
+    pub fn has_said_times(&self, text: &str, times: usize) -> bool {
+        String::from_utf8_lossy(&self.err.lock().unwrap()).matches(text).count() >= times
     }
 
     /// Standard output, then standard error, in full. The server must have been killed: this waits for both pipes to close.

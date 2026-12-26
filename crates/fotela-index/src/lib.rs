@@ -10,25 +10,28 @@
 //! "rebuilt index == live index" hold.
 
 mod apply;
+mod brought;
 mod detail;
 mod dump;
 mod feed;
 mod query;
 
 pub use apply::{Applied, apply_record, missing_assets, parse_field_value, prune_ops, validate_op};
+pub use brought::{Brought, brings, brought_album, brought_on};
 pub use detail::{DetailFile, DetailRow, asset_detail};
 pub use dump::dump;
 pub use feed::{Change, ChangeKind, album, can_continue, changes_after, feed_head, newest_open, open_feed};
 pub use query::{
-    AlbumRow, AssetValues, CollectRow, Collection, CollectionCursor, Expired, FaceCandidate, FaceDecision, FaceDecisions,
-    FaceSettings, Filters, GuestAsset, MonthCount, MonthCursor, NamedBlob, PersonRow, PrimaryBlob, SearchCandidate, TagCount,
-    TaggedAsset, TimelineCursor, TimelineRow, TrashCursor, TrashRow, Verdict, album_by_id, album_collect_link, album_library,
-    album_shown, album_shown_to, albums, albums_shown_holding, albums_shown_holding_to, asset_has_tag, asset_library,
-    asset_shown, asset_shown_to, asset_values, asset_waiting, assets_tagged, blob_at, collect_file_count, collect_link,
-    collect_usage, collection, collection_ids, expired, face_candidates, face_decisions, face_decisions_on, face_settings,
-    guest_assets, has_album, has_person, members_of_library, month, months, person_covers, persons, persons_of_member,
-    primary_blob, primary_blobs_named, purged_hashes, rows_of, search_candidates, shown_albums, shown_albums_to, tags, timeline,
-    timeline_counts, trash, trash_count, trashed_among, trashed_with, waiting_in_album,
+    AlbumRow, ArrivedPhoto, AssetValues, CollectRow, Collection, CollectionCursor, Expired, FaceCandidate, FaceDecision,
+    FaceDecisions, FaceSettings, Filters, GuestAsset, MonthCount, MonthCursor, NamedBlob, NamedFile, PersonRow, PrimaryBlob,
+    SearchCandidate, TagCount, TaggedAsset, TimelineCursor, TimelineRow, TrashCursor, TrashRow, Verdict, album_by_id,
+    album_collect_link, album_library, album_shown, album_shown_to, albums, albums_shown_holding, albums_shown_holding_to,
+    asset_has_tag, asset_library, asset_shown, asset_shown_to, asset_values, asset_waiting, assets_tagged, blob_at, blobs_named,
+    collect_file_count, collect_link, collect_usage, collection, collection_ids, expired, face_candidates, face_decisions,
+    face_decisions_on, face_settings, guest_assets, has_album, has_person, in_album, members_of_library, month, months,
+    person_covers, persons, persons_of_member, photos_by_arrival, primary_blob, primary_blobs_named, purged_hashes, rows_of,
+    search_candidates, shown_albums, shown_albums_to, tags, timeline, timeline_counts, trash, trash_count, trashed_among,
+    trashed_with, waiting_in_album,
 };
 
 use fotela_protocol::{ContentHash, Exif, Exposure, Gps, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
@@ -38,7 +41,7 @@ use std::path::{Path, PathBuf};
 /// Bump on any schema change, and on any change to what a journal record does to the index:
 /// a build that skips a record must not keep an index made by one that applied it. A mismatch
 /// means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 17;
+pub const SCHEMA_VERSION: i32 = 19;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {
@@ -98,11 +101,16 @@ const REBUILT: &[&str] = &[
     "face_decision",
     "face_ignored",
     "face_skipped",
+    "brought_asset",
+    "brought_album",
     "purged",
     "applied_op",
 ];
 
 const FED: &[&str] = &["feed_open", "feed_change", "feed_head"];
+
+#[cfg(test)]
+mod cipher_tests;
 
 #[cfg(test)]
 mod replace_tests {
@@ -563,9 +571,16 @@ pub fn find_blob(conn: &Connection, lib: &LibraryId, hash: &ContentHash) -> Resu
 }
 
 pub fn is_purged(conn: &Connection, lib: &LibraryId, hash: &ContentHash) -> Result<bool> {
+    Ok(times_purged(conn, lib, hash)? > 0)
+}
+
+/// How many times the journal of `lib` purged this content.
+pub fn times_purged(conn: &Connection, lib: &LibraryId, hash: &ContentHash) -> Result<u32> {
     Ok(conn
-        .prepare_cached("SELECT 1 FROM purged WHERE library_id = ?1 AND content_hash = ?2")?
-        .exists(params![lib.as_str(), hash.as_str()])?)
+        .prepare_cached("SELECT times FROM purged WHERE library_id = ?1 AND content_hash = ?2")?
+        .query_row(params![lib.as_str(), hash.as_str()], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0))
 }
 
 /// Follow a merge alias, if `id` is one.

@@ -15,6 +15,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use fotela_core::accounts::proof_key;
 use fotela_protocol::AccountId;
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -23,12 +24,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// What a code starts with: `pc1_` and 64 lower-case hex characters (32 random bytes).
 const CODE_PREFIX: &str = "pc1_";
 
-/// A live code; the table is keyed by its BLAKE3 hash. No `Debug`: it holds a password hash.
+/// A live code; the table is keyed by its BLAKE3 hash.
 struct Live {
     account: AccountId,
-    /// The account's stored password hash when it asked: the device is added only while it is
-    /// still the account's (`NewDevice::verified`).
-    password: String,
+    /// The account's [`proof_key`] when it asked: the device is added only while it is still the
+    /// account's (`NewDevice::verified`).
+    proof: [u8; 32],
     ends_ms: u64,
 }
 
@@ -54,9 +55,8 @@ impl DeviceCodes {
         }
     }
 
-    /// A new code for `account`, whose stored password hash is `password`; it replaces the
-    /// account's last one.
-    pub fn make(&self, account: &AccountId, password: &str, now_ms: u64) -> Made {
+    /// A new code for `account`, whose [`proof_key`] is `proof`; it replaces the account's last one.
+    pub fn make(&self, account: &AccountId, proof: [u8; 32], now_ms: u64) -> Made {
         let code = format!("{CODE_PREFIX}{}", hex(&random_bytes()));
         let ends_ms = now_ms.saturating_add(self.life_ms);
         let mut live = self.lock();
@@ -65,18 +65,18 @@ impl DeviceCodes {
             key_of(&code),
             Live {
                 account: account.clone(),
-                password: password.to_owned(),
+                proof,
                 ends_ms,
             },
         );
         Made { code, ends_ms }
     }
 
-    /// The account a live code is for, and its stored password hash when the code was made. The
-    /// code is used up: of two that take it at once, one gets it.
-    pub fn take(&self, code: &str, now_ms: u64) -> Option<(AccountId, String)> {
+    /// The account a live code is for, and its [`proof_key`] when the code was made. The code is
+    /// used up: of two that take it at once, one gets it.
+    pub fn take(&self, code: &str, now_ms: u64) -> Option<(AccountId, [u8; 32])> {
         let live = self.lock().remove(&key_of(code))?;
-        (now_ms < live.ends_ms).then_some((live.account, live.password))
+        (now_ms < live.ends_ms).then_some((live.account, live.proof))
     }
 
     /// Drop the account's live code, when it has one.
@@ -94,7 +94,7 @@ impl DeviceCodes {
 pub(crate) const CODE_KEY: &str = "\u{0}device-code";
 
 /// The one answer for a code that is unknown, used, cancelled or ended, or whose account changed
-/// its password or was disabled since; counted against the address.
+/// its password, was tied to another outside id or was disabled since; counted against the address.
 pub(crate) fn dead(app: &App, addr: IpAddr) -> Response {
     app.login.throttle.failed(addr, CODE_KEY, app.auth.now_ms());
     Failure(StatusCode::NOT_FOUND, "this code does not work".into()).into_response()
@@ -142,7 +142,7 @@ pub(crate) async fn make(
     };
     let made = app
         .device_codes
-        .make(&account.account_id, &account.password, app.auth.now_ms());
+        .make(&account.account_id, proof_key(&account), app.auth.now_ms());
     answer(
         StatusCode::CREATED,
         serde_json::json!({ "code": made.code, "origin": origin, "ends": at(made.ends_ms) }),
@@ -172,19 +172,22 @@ mod tests {
         AccountId::from_u128(n)
     }
 
-    fn taken(n: u128, password: &str) -> Option<(AccountId, String)> {
-        Some((account(n), password.to_owned()))
+    const P: [u8; 32] = [1; 32];
+    const Q: [u8; 32] = [2; 32];
+
+    fn taken(n: u128, proof: [u8; 32]) -> Option<(AccountId, [u8; 32])> {
+        Some((account(n), proof))
     }
 
     #[test]
-    fn a_code_is_taken_once_with_its_account_and_password_hash() {
+    fn a_code_is_taken_once_with_its_account_and_proof_key() {
         let codes = DeviceCodes::new(LIFE);
-        let made = codes.make(&account(1), "p", 100);
+        let made = codes.make(&account(1), P, 100);
         let rest = made.code.strip_prefix("pc1_").unwrap();
         assert!(rest.len() == 64 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
         assert_eq!(made.ends_ms, 100 + LIFE);
         assert!(codes.take(rest, 101).is_none(), "the prefix is part of the code");
-        assert_eq!(codes.take(&made.code, 101), taken(1, "p"));
+        assert_eq!(codes.take(&made.code, 101), taken(1, P));
         assert_eq!(codes.take(&made.code, 102), None);
     }
 
@@ -192,7 +195,7 @@ mod tests {
     fn of_many_that_take_a_code_at_once_one_gets_it() {
         let codes = DeviceCodes::new(LIFE);
         for _ in 0..50 {
-            let made = codes.make(&account(1), "p", 0);
+            let made = codes.make(&account(1), P, 0);
             let together = std::sync::Barrier::new(4);
             let got: usize = std::thread::scope(|scope| {
                 let takers: Vec<_> = (0..4)
@@ -212,56 +215,56 @@ mod tests {
     #[test]
     fn a_code_ends_after_its_life() {
         let codes = DeviceCodes::new(LIFE);
-        let made = codes.make(&account(1), "p", 100);
+        let made = codes.make(&account(1), P, 100);
         assert_eq!(codes.take(&made.code, 100 + LIFE), None);
-        let made = codes.make(&account(1), "p", 100);
-        assert_eq!(codes.take(&made.code, 100 + LIFE - 1), taken(1, "p"));
+        let made = codes.make(&account(1), P, 100);
+        assert_eq!(codes.take(&made.code, 100 + LIFE - 1), taken(1, P));
     }
 
     #[test]
     fn a_second_code_replaces_the_first_of_that_account_and_no_one_elses() {
         let codes = DeviceCodes::new(LIFE);
-        let first = codes.make(&account(1), "p", 0);
-        let other = codes.make(&account(2), "q", 0);
-        let second = codes.make(&account(1), "p", 1);
+        let first = codes.make(&account(1), P, 0);
+        let other = codes.make(&account(2), Q, 0);
+        let second = codes.make(&account(1), P, 1);
         assert_eq!(codes.lock().len(), 2);
         assert_eq!(codes.take(&first.code, 2), None);
-        assert_eq!(codes.take(&second.code, 2), taken(1, "p"));
-        assert_eq!(codes.take(&other.code, 2), taken(2, "q"));
+        assert_eq!(codes.take(&second.code, 2), taken(1, P));
+        assert_eq!(codes.take(&other.code, 2), taken(2, Q));
     }
 
     #[test]
     fn cancelling_ends_the_code_of_that_account_alone() {
         let codes = DeviceCodes::new(LIFE);
-        let annas = codes.make(&account(1), "p", 0);
-        let bens = codes.make(&account(2), "q", 0);
+        let annas = codes.make(&account(1), P, 0);
+        let bens = codes.make(&account(2), Q, 0);
         codes.cancel(&account(1));
         codes.cancel(&account(3));
         assert_eq!(codes.take(&annas.code, 1), None);
-        assert_eq!(codes.take(&bens.code, 1), taken(2, "q"));
+        assert_eq!(codes.take(&bens.code, 1), taken(2, Q));
     }
 
     #[test]
     fn codes_that_ended_are_dropped_when_another_is_made() {
         let codes = DeviceCodes::new(LIFE);
         for n in 0..20 {
-            codes.make(&account(n), "p", 0);
+            codes.make(&account(n), P, 0);
         }
         assert_eq!(codes.lock().len(), 20);
-        codes.make(&account(99), "p", LIFE);
+        codes.make(&account(99), P, LIFE);
         assert_eq!(codes.lock().len(), 1);
     }
 
     #[test]
     fn the_table_holds_the_hash_of_a_code_and_not_the_code() {
         let codes = DeviceCodes::new(LIFE);
-        let made = codes.make(&account(1), "p", 0);
+        let made = codes.make(&account(1), P, 0);
         let live = codes.lock();
         let (key, entry) = live.iter().next().unwrap();
         assert_eq!(key, blake3::hash(made.code.as_bytes()).as_bytes());
         let clear = made.code.strip_prefix(CODE_PREFIX).unwrap();
         assert_ne!(hex(key), clear, "the code's own bytes are the key");
-        assert!(!entry.password.contains(clear) && !entry.account.to_string().contains(clear));
+        assert!(hex(&entry.proof) != clear && !entry.account.to_string().contains(clear));
     }
 
     /// A server listening on this computer that was told of `origins`.

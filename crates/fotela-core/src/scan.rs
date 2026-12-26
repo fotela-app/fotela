@@ -322,7 +322,7 @@ impl Instance {
     /// Begin a scan of external library `slug`. Reads the index, writes
     /// nothing, and does not look at the folder.
     pub fn scan_begin(&self, slug: &str, options: ScanOptions) -> Result<ScanRun> {
-        self.writable()?;
+        self.changeable()?;
         let lib = self.library(slug)?;
         let Some(root) = &lib.external_root else {
             return Err(Error::Rejected(format!(
@@ -463,6 +463,7 @@ impl ScanRun {
     /// the next part of what follows: at most `batch_files` sidecars are
     /// written. Whether a step is left before [`ScanRun::finish`].
     pub fn step(&mut self, inst: &Instance) -> Result<bool> {
+        inst.changeable()?;
         match self.phase {
             // `read` lists the folder first.
             Phase::Walk => Ok(true),

@@ -29,7 +29,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::{Error, ExternalFolder, ScanOptions, ScanReport, Writer};
+use fotela_core::{Error, ExternalFolder, Fixable, ScanOptions, ScanReport, Writer};
 use std::sync::Arc;
 
 fn abandoned() -> Response {
@@ -73,7 +73,7 @@ fn parse_create(body: &[u8]) -> Result<Create, String> {
 pub(crate) async fn create(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -89,11 +89,14 @@ pub(crate) async fn create(
     let folder = match external_root {
         None => None,
         Some(dir) => {
+            if let Err(fixed) = app.refuse_fixed(Fixable::Folders) {
+                return fixed.into_response();
+            }
             let Some(password) = password else {
                 return bad_request("\"password\" is missing".into());
             };
             let refused = "log in to create an external library";
-            if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
+            if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
                 return refusal;
             }
             // The folder and what it must not overlap, looked at off the writer.
@@ -140,6 +143,7 @@ pub(crate) async fn create(
     match made {
         Ok(Ok(Ok(doc))) => (StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], Json(doc)).into_response(),
         Ok(Ok(Err(Error::Rejected(message)))) => bad_request(message),
+        Ok(Ok(Err(e @ Error::LookOnly))) => Failure::from(e).into_response(),
         Ok(Ok(Err(e))) => {
             eprintln!("error: {e}");
             Failure(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().into()).into_response()
@@ -250,14 +254,20 @@ async fn steps(writer: &Writer, ticket: &Ticket, slug: String, options: ScanOpti
         }
         let w = writer.clone();
         let (back, more) = off(move || {
-            w.run(move |inst| {
-                let more = run.step(inst)?;
-                Ok((run, more))
+            w.run(move |inst| match run.step(inst) {
+                // The run comes back, to be ended.
+                Err(Error::LookOnly) => Ok((run, None)),
+                more => Ok((run, Some(more?))),
             })
         })
         .await?
         .map_err(said)?;
         run = back;
+        let Some(more) = more else {
+            let w = writer.clone();
+            off(move || w.run(move |inst| run.finish(inst))).await?.map_err(said)?;
+            return Err(Error::LookOnly.to_string());
+        };
         let (done, total) = run.progress();
         ticket.progress(done, total);
         if !more {

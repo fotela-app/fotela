@@ -1,9 +1,9 @@
 // The real fotela binary on a synthetic library, in a folder that is removed at the end.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 
 export const repoRoot = resolve(import.meta.dirname, "..", "..");
 
@@ -156,10 +156,13 @@ export type Running = {
   stderr(): string;
 };
 
-/** Starts `serve --json` on `data`, with `args` after it, on a free port unless one is given; with `null`, where `config.toml` says. */
-export async function start(data: string, bin: string, args: string[] = [], port: number | null = 0): Promise<Running> {
+/**
+ * Starts `serve --json` on `data`, with `args` after it, on a free port unless one is given; with `null`, where
+ * `config.toml` says. `tuning`: more of it, as `name=number`.
+ */
+export async function start(data: string, bin: string, args: string[] = [], port: number | null = 0, tuning?: string): Promise<Running> {
   const child: ChildProcess = spawn(bin, ["serve", ...(port === null ? [] : ["--port", String(port)]), "--json", ...args], {
-    env: environment({ FOTELA_DATA: data, FOTELA_DEBUG_TUNING: TUNING }),
+    env: environment({ FOTELA_DATA: data, FOTELA_DEBUG_TUNING: tuning === undefined ? TUNING : `${TUNING},${tuning}` }),
     stdio: ["ignore", "pipe", "pipe"],
   });
   let errors = "";
@@ -208,4 +211,31 @@ export async function start(data: string, bin: string, args: string[] = [], port
     throw error;
   }
   return handle;
+}
+
+/**
+ * A made-up Google Takeout, unpacked: two photos no library has, one of them in the album "Moved" and in a year's folder,
+ * an edited copy, and a file that is no photo; and `more` files that are none, for a run that lasts.
+ */
+export function madeUpTakeout(dir: string, more = 0): string {
+  const root = realpathSync(mkdtempSync(join(dir, "takeout-")));
+  const photo = (name: string) => Buffer.concat([readFileSync(join(dir, "samples", "family", "big", name)), Buffer.from("moved in")]);
+  const put = (path: string, bytes: Buffer | string) => {
+    const file = join(root, "Takeout", "Google Photos", path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, bytes);
+  };
+  const said = (title: string) =>
+    JSON.stringify({ title, description: "At the lake", favorited: true, photoTakenTime: { timestamp: "1562241600" }, creationTime: { timestamp: "1600000000" }, people: [{ name: "Mia" }] });
+  put("Moved/metadata.json", JSON.stringify({ title: "Moved", description: "" }));
+  for (const folder of ["Moved", "Photos from 2019"]) {
+    put(`${folder}/moved-1.jpg`, photo("wide.jpg"));
+    put(`${folder}/moved-1.jpg.json`, said("moved-1.jpg"));
+  }
+  put("Photos from 2019/moved-2.jpg", photo("tall.jpg"));
+  put("Photos from 2019/moved-2.jpg.json", said("moved-2.jpg"));
+  put("Photos from 2019/moved-2-edited.jpg", photo("turned.jpg"));
+  put("Photos from 2019/clip.mts", "no film at all");
+  for (let n = 0; n < more; n++) put(`Photos from 2019/note-${n}.txt`, `note ${n}`);
+  return root;
 }

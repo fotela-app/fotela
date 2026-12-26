@@ -509,7 +509,7 @@ fn waiting(pending: &Pending) -> Failure {
 pub(crate) async fn change(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -548,7 +548,7 @@ pub(crate) async fn change(
         Err(failure) => return failure.into_response(),
     };
     let refused = "log in to change where the server listens; without a login, stop the server and run `fotela listen set`";
-    if let Some(refusal) = password_again(&app, &identity, peer, &headers, password, refused).await {
+    if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
         return refusal;
     }
     let hold = match app.jobs.hold() {

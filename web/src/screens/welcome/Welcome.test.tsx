@@ -4,6 +4,7 @@ import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../../api/queries";
 import { createAppRouter } from "../../router";
+import { serverState } from "../console/world.test-helper";
 import { folderNameOf } from "./steps";
 
 vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -17,6 +18,8 @@ type Fake = {
   account?: { account_id: string; login: string; name: string; role: string };
   noLogin: boolean;
   libraries: { slug: string; name: string }[];
+  /** What whoever runs it has fixed; without it the server's state is not answered. */
+  fixed?: string[];
   sent: Sent[];
 };
 
@@ -56,6 +59,7 @@ function open(path: string, server: Fake) {
       // The watcher has not read the new folder yet: the list is still empty.
       if (url === "/api/watch") return json({ folders: [] });
       if (url === "/api/backup") return json({ supported: true, settable: true, external_libraries: [] });
+      if (url === "/api/admin/server" && server.fixed !== undefined) return json(serverState({ fixed: server.fixed }));
       return json({ error: "unknown" }, 404);
     }),
   );
@@ -216,6 +220,21 @@ describe("the first-run wizard", () => {
     open("/welcome?step=done&library=family", server);
     await heading("fotela is ready");
     expect(summary("Library")).toBe("Family");
+  });
+
+  it("asks for no library and no folder where whoever runs the server has fixed them", async () => {
+    const server = fake({ account: anna, fixed: ["libraries", "folders"] });
+    open("/welcome", server);
+    await heading("No library yet");
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    cleanup();
+    server.libraries.push({ slug: "family", name: "Family" });
+    open("/welcome?step=photos&library=family", server);
+    await heading("Bring your photos in");
+    await waitFor(() => expect(screen.getAllByRole("radio").length).toBe(1));
+    press("Continue");
+    await heading("fotela is ready");
+    expect(server.sent).toEqual([]);
   });
 
   it("sends a person who may not set the server up from the wizard to the start", async () => {

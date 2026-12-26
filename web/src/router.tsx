@@ -18,6 +18,7 @@ import { Reset } from "./screens/join/Reset";
 import { Backup } from "./screens/Backup";
 import { Libraries } from "./screens/console/Libraries";
 import { Maintenance } from "./screens/console/Maintenance";
+import { Moving } from "./screens/console/Moving";
 import { Search } from "./screens/console/Search";
 import { Server } from "./screens/console/Server";
 import { Watched } from "./screens/console/Watched";
@@ -285,7 +286,7 @@ const trashAssetRoute = createRoute({
   component: () => null,
 });
 
-const sections = ["account", "devices", "time-zones", "backup", "server", "libraries", "search", "watched-folders", "maintenance"];
+const sections = ["account", "devices", "time-zones", "backup", "server", "libraries", "search", "watched-folders", "from-another-service", "maintenance"];
 
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -310,6 +311,8 @@ const settingsRoute = createRoute({
           <Libraries />
         ) : section === "watched-folders" ? (
           <Watched />
+        ) : section === "from-another-service" ? (
+          <Moving />
         ) : section === "maintenance" ? (
           <Maintenance />
         ) : section === "search" ? (

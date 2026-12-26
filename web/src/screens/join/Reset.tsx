@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
-import { useLookUpReset, useReset } from "../../api/queries";
+import { useLookUpReset, useReset, useSession } from "../../api/queries";
 import { ApiError } from "../../api/client";
 import { t } from "../../i18n";
 import { errorMessage } from "../../shell/ErrorText";
-import { Button, Field, inputClass, Mark, Notice } from "../../ui";
+import { Button, ButtonLink, Field, inputClass, Mark, Notice } from "../../ui";
 import { forgetToken, takeToken } from "./fragment";
 
 function Page({ children }: { children: React.ReactNode }) {
@@ -27,6 +27,18 @@ function Dead() {
   );
 }
 
+/** The account signs in with the sign-in service by now, and is given no password. */
+function SignsInElsewhere() {
+  const service = useSession().data?.sign_in?.name ?? t("outside.someService");
+  return (
+    <div className="flex flex-col gap-4">
+      <h1 className="text-2xl font-semibold">{t("join.deadTitle")}</h1>
+      <p>{t("outside.noPassword", { name: service })}</p>
+      <ButtonLink href="/login">{t("outside.loginPage")}</ButtonLink>
+    </div>
+  );
+}
+
 function answerFor(error: unknown): string {
   if (error instanceof ApiError && error.status === 429) {
     if (error.retryAfter === null) return t("join.tooMany");
@@ -35,7 +47,7 @@ function answerFor(error: unknown): string {
   return errorMessage(error);
 }
 
-function Form({ token, onDead }: { token: string; onDead: () => void }) {
+function Form({ token, onDead, onElsewhere }: { token: string; onDead: () => void; onElsewhere: () => void }) {
   const reset = useReset();
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
@@ -79,6 +91,7 @@ function Form({ token, onDead }: { token: string; onDead: () => void }) {
           setPassword("");
           setAgain("");
           if (error instanceof ApiError && error.status === 404) onDead();
+          else if (error instanceof ApiError && error.code === "outside_account") onElsewhere();
           else setMessage(answerFor(error));
         },
       },
@@ -139,6 +152,7 @@ export function Reset() {
   const look = useLookUpReset();
   const asked = useRef(false);
   const [dead, setDead] = useState(token === "");
+  const [elsewhere, setElsewhere] = useState(false);
 
   useEffect(() => {
     if (router && router.state.location.hash !== "") router.history.replace(window.location.pathname);
@@ -152,13 +166,14 @@ export function Reset() {
   const notFound = dead || (look.error instanceof ApiError && look.error.status === 404);
   let body: React.ReactNode;
   if (notFound) body = <Dead />;
+  else if (elsewhere) body = <SignsInElsewhere />;
   else if (look.isError) {
     body = (
       <Notice tone="warn" role="alert">
         {answerFor(look.error)}
       </Notice>
     );
-  } else if (look.isSuccess) body = <Form token={token} onDead={() => setDead(true)} />;
+  } else if (look.isSuccess) body = <Form token={token} onDead={() => setDead(true)} onElsewhere={() => setElsewhere(true)} />;
   else body = <output>{t("join.checking")}</output>;
   return <Page>{body}</Page>;
 }

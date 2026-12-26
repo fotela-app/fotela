@@ -59,8 +59,13 @@ fn takeout_dry_runs_then_applies() {
 fn time_zone_converts_what_takeout_flagged() {
     let (cli, takeout) = undated();
     cli.run(&["takeout", &takeout, "--library", "family", "--apply"]).ok();
+    // The tags of the photos: `brought_asset` goes on remembering what the importer recorded.
+    let tags = |dump: &str| -> String {
+        let rows = dump.split_once("# asset_tag (").expect("the table is in the dump").1;
+        rows.lines().skip(1).take_while(|l| !l.starts_with("# ")).collect()
+    };
     let before = cli.run(&["debug", "dump"]).ok().stdout;
-    assert!(before.contains("time zone unknown"));
+    assert!(tags(&before).contains("time zone unknown"));
 
     let report = cli
         .run(&["time-zone", "America/New_York", "--library", "family", "--apply", "--json"])
@@ -71,7 +76,7 @@ fn time_zone_converts_what_takeout_flagged() {
 
     let after = cli.run(&["debug", "dump"]).ok().stdout;
     assert!(after.contains("2015-07-04T15:00:00"));
-    assert!(!after.contains("time zone unknown"));
+    assert!(!tags(&after).contains("time zone unknown"));
 }
 
 #[test]

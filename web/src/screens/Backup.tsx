@@ -12,7 +12,7 @@ import { LoadingPage, NotFound, UnreachablePage } from "../shell/states";
 import { useCurrentLibrary } from "../shell/useCurrentLibrary";
 import { Backups, RESTORE_KINDS } from "./backup/Backups";
 import { RestoreDialog } from "./backup/RestoreDialog";
-import { Busy } from "./console/parts";
+import { Busy, FixedNote, OwnPassword, useFixed, useLack, wrongPassword } from "./console/parts";
 import {
   AlbumIcon,
   AlertIcon,
@@ -44,16 +44,17 @@ const PASSWORD_MIN = 8;
 type Problem = { field: "dir" | "backup" | "own"; text: string };
 
 /** The checks that need no server; null when the form may be sent. */
-function check(dir: string, backupPassword: string, again: string, own: string): Problem | null {
+function check(dir: string, backupPassword: string, again: string, lacking: string | null): Problem | null {
   if (dir.trim() === "") return { field: "dir", text: t("backup.dirEmpty") };
   if (backupPassword !== again) return { field: "backup", text: t("backup.passwordsDiffer") };
   if (backupPassword !== "" && [...backupPassword].length < PASSWORD_MIN) return { field: "backup", text: t("backup.passwordShort") };
-  if (own === "") return { field: "own", text: t("backup.yourPasswordEmpty") };
+  if (lacking !== null) return { field: "own", text: lacking };
   return null;
 }
 
 function FolderDialog({ current, onClose }: { current: BackupAnswer; onClose: () => void }) {
   const set = useSetBackupFolder();
+  const lack = useLack();
   const [dir, setDir] = useState(current.dir ?? "");
   const [external, setExternal] = useState(current.external ?? false);
   const [backupPassword, setBackupPassword] = useState("");
@@ -65,7 +66,7 @@ function FolderDialog({ current, onClose }: { current: BackupAnswer; onClose: ()
   const hint = keeps ? `${t("backup.backupPasswordHint")} ${t("backup.keepPasswordHint")}` : t("backup.backupPasswordHint");
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const found = check(dir, backupPassword, again, own);
+    const found = check(dir, backupPassword, again, lack(own));
     setProblem(found);
     if (found !== null) return;
     set.mutate(
@@ -79,10 +80,9 @@ function FolderDialog({ current, onClose }: { current: BackupAnswer; onClose: ()
         },
         // A wrong password empties that field alone and goes back to it; whatever else was typed stays.
         onError: (error) => {
-          if (error instanceof ApiError && error.status === 403) {
-            setOwn("");
-            ownField.current?.focus();
-          }
+          if (!wrongPassword(error)) return;
+          setOwn("");
+          ownField.current?.focus();
         },
       },
     );
@@ -119,19 +119,7 @@ function FolderDialog({ current, onClose }: { current: BackupAnswer; onClose: ()
             <input {...props} type="password" className={inputClass} value={again} onChange={(event) => setAgain(event.target.value)} autoComplete="new-password" />
           )}
         </Field>
-        <Field label={t("backup.yourPassword")} error={errorOf("own")}>
-          {(props) => (
-            <input
-              {...props}
-              ref={ownField}
-              type="password"
-              className={inputClass}
-              value={own}
-              onChange={(event) => setOwn(event.target.value)}
-              autoComplete="current-password"
-            />
-          )}
-        </Field>
+        <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={errorOf("own")} />
         <ErrorText error={set.error} />
         <div className="flex flex-wrap justify-end gap-3">
           <Button onClick={onClose}>{t("common.cancel")}</Button>
@@ -234,11 +222,11 @@ function Progress({ status }: { status: Extract<Status, { kind: "running" }> }) 
   return <progress aria-label={t("backup.progressName")} className={`${progressBar} w-full`} {...(known ? { value: Math.min(status.done, status.total), max: status.total } : {})} />;
 }
 
-function Settings({ answer, onChange }: { answer: BackupAnswer; onChange: () => void }) {
+function Settings({ answer, fixed, onChange }: { answer: BackupAnswer; fixed: boolean; onChange: () => void }) {
   const set = answer.dir !== undefined;
   return (
     <Rows>
-      <Row icon={<FolderIcon />} label={t("backup.folder")}>
+      <Row icon={<FolderIcon />} label={t("backup.folder")} hint={fixed ? <FixedNote /> : undefined}>
         {set ? (
           <span translate="no" className="min-w-0 break-all">
             {answer.dir}
@@ -246,7 +234,7 @@ function Settings({ answer, onChange }: { answer: BackupAnswer; onChange: () => 
         ) : (
           <span className="text-muted">{t("backup.folderKinds")}</span>
         )}
-        {set && answer.settable && answer.running === undefined ? (
+        {set && !fixed && answer.settable && answer.running === undefined ? (
           <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-3 min-h-11 flex-none px-3 rail:min-h-9" onClick={onChange}>
             {t("backup.change")}
           </Button>
@@ -349,6 +337,7 @@ export function Backup() {
   const client = useQueryClient();
   const navigate = useNavigate();
   const current = useCurrentLibrary();
+  const fixed = useFixed("backup");
   const [changing, setChanging] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const set = administrator && backup.data?.supported === true && backup.data.dir !== undefined;
@@ -415,7 +404,7 @@ export function Backup() {
                 {t("backup.backUpNow")}
               </Button>
             </>
-          ) : answer.settable ? (
+          ) : answer.settable && !fixed ? (
             <Button variant="go" onClick={() => setChanging(true)}>
               {t("backup.setFolder")}
             </Button>
@@ -430,8 +419,8 @@ export function Backup() {
       <Busy jobs={jobs.data} shown={["backup", ...RESTORE_KINDS]} />
       {dir !== undefined ? <Backups list={list.data} jobs={jobs.data} libraries={known} onRestore={() => setRestoring(true)} /> : null}
       <Group title={t("backup.where")}>
-        <Settings answer={answer} onChange={() => setChanging(true)} />
-        {dir !== undefined ? <Prune dir={dir} password={answer.password === true} /> : null}
+        <Settings answer={answer} fixed={fixed} onChange={() => setChanging(true)} />
+        {dir !== undefined && !fixed ? <Prune dir={dir} password={answer.password === true} /> : null}
       </Group>
       {changing ? <FolderDialog current={answer} onClose={() => setChanging(false)} /> : null}
       {restoring ? <RestoreDialog backups={list.data?.backups ?? []} settable={answer.settable} onClose={() => setRestoring(false)} /> : null}

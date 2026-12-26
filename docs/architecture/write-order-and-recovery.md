@@ -15,7 +15,7 @@ applies_to: [crates/fotela-core/src/instance.rs, crates/fotela-core/src/import.r
 
 ### 6.2 The steps of importing one file
 
-The import works in batches: a batch closes at 64 files or 256 MiB, whichever comes first (`Tuning.batch_files`, `batch_bytes`). Each batch goes through these steps in this order (`fotela-core/src/import.rs`); `import`, watched folders and uploads all use it.
+The import works in batches: a batch closes at 64 files or 256 MiB, whichever comes first (`Tuning.batch_files`, `batch_bytes`). Each batch goes through these steps in this order (`fotela-core/src/import.rs`); `import`, watched folders, uploads and [the importer from another photo service](import-sources.md) all use it. That importer does step 1 itself, beside the writer (`UploadArea::stage`), and hands the staged files to `Instance::import_staged`, which skips purged content and leaves the trash as it is.
 
 | Step | Action | Durability guarantee |
 |---|---|---|
@@ -51,7 +51,7 @@ When the library already has the `content_hash`:
 - No blob is written, and no new asset is made. The import report counts it as a duplicate.
 - The sidecar is not changed. The only commands that rewrite an existing sidecar are `reextract` (§21), a merge (§23) and `scan` for a file that moved (§24).
 - If the asset is in the trash, it is restored, except for a file a watched folder had before (§6.2, after step 7).
-- Not built: adding facts the sidecar lacks from a second source (for example the original file name), as a new entry in `sources`, and importing "data a person gave" (Immich albums) as journal operations, which the journal's idempotence would keep from being applied twice.
+- Not built: adding facts the sidecar lacks from a second source (for example the original file name), as a new entry in `sources`. "Data a person gave" in another service (albums, favourites, descriptions) is recorded as journal operations by [the importer from another photo service](import-sources.md), which no source uses yet.
 
 Acceptance: import the same batch of photos three times; the number of assets does not change, and the sidecar bytes do not change.
 

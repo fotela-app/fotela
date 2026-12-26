@@ -2,5 +2,9 @@
 # Sidecars and journal segments are hashed and chained byte for byte.
 crates/fotela/tests/fixtures/** -text
 
+# Written by others, or by a program.
+third_party/libsqlite3-sys/src/bindings.rs linguist-generated
+third_party/libsqlite3-sys/src/error.rs linguist-vendored
+
 # Pixels made by torchvision, compared byte for byte.
 crates/fotela-search/tests/fixtures/*.rgb -text

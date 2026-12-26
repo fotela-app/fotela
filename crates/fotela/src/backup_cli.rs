@@ -370,6 +370,27 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
             "where the original listened is not used by the copy, which listens on 127.0.0.1:8470; the setting is in config.toml.restored, and `fotela listen set` changes it"
         );
     }
+    if restored.search_helper_set_aside {
+        println!("the search helper the original shared is not used by the copy; its setting is in config.toml.restored");
+    }
+    if restored.workers_set_aside {
+        println!(
+            "the photo workers of the original are not used by the copy, which sends its photos nowhere; their settings are in config.toml.restored"
+        );
+    }
+    if restored.fixed_set_aside {
+        println!(
+            "what whoever ran the original had fixed is not fixed in the copy, where an administrator can change every setting; the list is in config.toml.restored"
+        );
+    }
+    if restored.operator_set_aside {
+        println!("the copy does not answer on the socket of whoever ran the original; the setting is in config.toml.restored");
+    }
+    if restored.sign_in_set_aside {
+        println!(
+            "nobody signs in to the copy with the sign-in service of the original, whose setting is in config.toml.restored; whoever did gets a password with `fotela account password <login>`"
+        );
+    }
     for slug in &restored.external {
         println!(
             "the files of the external library {slug} are in its own folder below --external-to; library.json still names the original folder"

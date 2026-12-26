@@ -9,7 +9,7 @@
 
 use crate::auth::Identity;
 use crate::interim::Peer;
-use crate::login::{asked_account, current_again, current_needed, hash, refusal};
+use crate::login::{asked_account, current_again, hash, refusal, unproved};
 use crate::serve::{App, Failure, Path, fail_stop, only_keys};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
@@ -135,7 +135,7 @@ fn makes_administrator(doc: &AccountsDoc, id: &AccountId, role: Option<Role>) ->
 pub(crate) async fn create(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -158,7 +158,7 @@ pub(crate) async fn create(
         Err(message) => return bad_request(message),
     };
     if role == Role::Administrator
-        && let Some(refusal) = current_again(&app, &identity, peer, &headers, current).await
+        && let Some(refusal) = current_again(&app, &identity, &peer, &headers, current).await
     {
         return refusal;
     }
@@ -210,7 +210,7 @@ pub(crate) async fn create(
 pub(crate) async fn change(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     Path(account_id): Path<String>,
     body: Bytes,
@@ -251,12 +251,20 @@ pub(crate) async fn change(
     if let Err(message) = parsed {
         return bad_request(message);
     }
+    // While the server is look only an account can be turned off or on, and no more. Said before the
+    // password is asked for, and once more on the writer thread.
+    let more_than_off = object.keys().any(|key| key != "disabled");
+    if more_than_off && app.look_only.is_on() {
+        return Failure::from(Error::LookOnly).into_response();
+    }
     let needed = password.is_some() || makes_administrator(&app.auth.accounts(), &id, change.role);
-    if needed && let Some(refusal) = current_again(&app, &identity, peer, &headers, current).await {
+    if needed && let Some(refusal) = current_again(&app, &identity, &peer, &headers, current).await {
         return refusal;
     }
-    // There is a password to ask for, and this request did not have to give it.
-    let unasked = !needed && asked_account(&app, &identity).is_some();
+    // What this request would have been refused with, had it needed to say who asks.
+    let unasked = asked_account(&app, &identity)
+        .filter(|_| !needed)
+        .and_then(|account| unproved(&app, account, &peer, &headers));
     if let Some(password) = password {
         if let Err(r) = check_password(&password) {
             return refusal(&r).into_response();
@@ -274,10 +282,15 @@ pub(crate) async fn change(
     // client waits.
     let result = tokio::task::spawn_blocking(move || {
         writer.run(move |inst| {
+            if more_than_off && inst.look_only().is_on() {
+                return Err(Error::LookOnly);
+            }
             // Read on the writer thread, before the change, so that no other change comes
             // between: an administrator when the request came may be a member by now.
-            if unasked && makes_administrator(&shared.auth.accounts(), &target, change.role) {
-                return Ok(Err(current_needed()));
+            if let Some(refusal) = unasked
+                && makes_administrator(&shared.auth.accounts(), &target, change.role)
+            {
+                return Ok(Err(refusal));
             }
             // An account whose end has passed keeps nothing from before it: a new end, or
             // none, lets it log in again, but its old sessions stay ended.

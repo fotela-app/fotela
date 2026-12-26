@@ -6,7 +6,7 @@ import { formatBytes, formatInstant, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
 import { Button, Dialog, Field, inputClass } from "../../ui";
-import { NeedsLogin, OwnPassword, wrongPassword } from "../console/parts";
+import { NeedsLogin, OwnPassword, useFixed, useLack, wrongPassword } from "../console/parts";
 
 type Way = "back" | "copy";
 type Problem = { field: "dir" | "own"; text: string };
@@ -96,6 +96,7 @@ function LookForm({ onClose }: { onClose: () => void }) {
 
 function CopyForm({ backups, onClose }: { backups: OneBackup[]; onClose: () => void }) {
   const copy = useCopyBackup();
+  const lack = useLack();
   const libraries = useLibraries().data ?? [];
   const [id, setId] = useState(() => (backups.find((one) => one.complete) ?? backups[0])?.backup_id ?? "");
   const [dir, setDir] = useState("");
@@ -116,7 +117,8 @@ function CopyForm({ backups, onClose }: { backups: OneBackup[]; onClose: () => v
   const check = (): Problem | null => {
     if (dir.trim() === "") return { field: "dir", text: t("restore.dirEmpty") };
     if (needed !== undefined && free !== undefined && free < needed * SPARE) return { field: "dir", text: t("restore.noRoom") };
-    if (own === "") return { field: "own", text: t("jobs.yourPasswordEmpty") };
+    const lacking = lack(own);
+    if (lacking !== null) return { field: "own", text: lacking };
     return null;
   };
   const submit = (event: FormEvent) => {
@@ -178,13 +180,15 @@ function CopyForm({ backups, onClose }: { backups: OneBackup[]; onClose: () => v
 /** `settable`: whether a password can be asked of whoever is here; a copy needs one. */
 export function RestoreDialog({ backups, settable, onClose }: { backups: OneBackup[]; settable: boolean; onClose: () => void }): ReactNode {
   const [way, setWay] = useState<Way>("back");
+  // A copy goes into a folder of the server.
+  const fixed = useFixed("folders");
   return (
     <Dialog title={t("restore.title")} onClose={onClose}>
       <div className="mt-4 flex flex-col gap-4">
         <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
           <legend className="sr-only">{t("restore.what")}</legend>
           <Choice checked={way === "back"} onChoose={() => setWay("back")} title={t("restore.back")} hint={t("restore.backHint")} />
-          <Choice checked={way === "copy"} onChoose={() => setWay("copy")} title={t("restore.copy")} hint={t("restore.copyHint")} disabled={!settable || backups.length === 0} />
+          <Choice checked={way === "copy"} onChoose={() => setWay("copy")} title={t("restore.copy")} hint={fixed ? t("jobs.fixed") : t("restore.copyHint")} disabled={fixed || !settable || backups.length === 0} />
         </fieldset>
         {settable ? null : <NeedsLogin />}
         {way === "back" ? <LookForm onClose={onClose} /> : <CopyForm backups={backups} onClose={onClose} />}

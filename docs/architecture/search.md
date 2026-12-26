@@ -1,7 +1,7 @@
 ---
 title: Search
 status: current
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-24
 applies_to: [crates/fotela-search/, crates/fotela-media/src/search.rs, crates/fotela-media/src/remote.rs, crates/fotela-media/assets/search/, crates/fotela-core/src/search/, crates/fotela-store/src/search_folder.rs, crates/fotela-store/src/vectors.rs, crates/fotela/src/search.rs, crates/fotela/src/search_cli.rs, crates/fotela/tests/search_serve.rs, crates/fotela/tests/search_cli.rs, crates/fotela-core/tests/search.rs, scripts/build-search-pack.sh, scripts/search-pack/]
 ---
 
@@ -58,10 +58,19 @@ crate besides `fotela-faces` that may depend on `tract-onnx` (`deny.toml`).
 (hash, live byte, orientation, pixel version) and a bare array of 512 little-endian `f32` per
 photo. A photo's picture is its upright original decoded in memory at 1440 pixels
 (`fotela_media::upright`), never a thumbnail; a photo turned another way since gets a new vector.
-A purge kills the photo's vector. `serve`'s worker and its read side share one table per library
+A purge kills the photo's vector. Choosing a photo (`LibraryVectors::begin`) and keeping its vector
+(`store`) are two steps, so that several can be out at once; `embed` does both for the next photo, and
+one turned or purged meanwhile is not kept. `serve`'s worker and its read side share one table per library
 and identity.
 
 ## In `serve`
+
+With [photo workers](workers.md) set up, the helper here is asked texts only and loads without its photo
+encoder; the thread below says which photos lack a vector and keeps what comes back.
+
+Who gives the photos their vectors is one question with one answer, `SearchDesk::describes`: the
+workers when any is set up; nobody beside a helper shared by several households without them; else the
+helper. What follows from it (the speed, what is removed, whether a switch can go on) asks there.
 
 `crates/fotela/src/search.rs`. One background worker, a thread of its own as the face worker is:
 
@@ -118,7 +127,7 @@ remote helper installs no pack from here (`fotela search install` says to instal
 download is made there, over a connection of its own, the front passing its progress lines on as
 they come) and its CPU priority is asked per connection.
 
-- `POST /api/admin/search/helper`, with the password again, takes `{"where": "this"}` or an
+- `POST /api/admin/search/helper`, with the password again (or [signing in again](outside-sign-in.md)), takes `{"where": "this"}` or an
   `address` and the `code` the helper printed. The pairing is tried first (reached, certificate,
   token, its packs) and refused with why; then it is kept in `settings.json`
   (`helper: {address, token, fingerprint}`) and the worker checks search again with it. The same
@@ -133,6 +142,55 @@ they come) and its CPU priority is asked per connection.
   tried again after 10 s, 1 min, then every 10 min. A photo is never passed over because of it,
   and there is no fallback to a helper here. One that is not the paired one (another certificate,
   a token refused) says to pair it again.
+- The helper makes its key, certificate and token once and never replaces ones it cannot read: it
+  stops with the name of the file, since with another certificate every fotela is paired again. A
+  lost token alone is made again by `fotela-search pair --reset`.
+
+### A helper shared by several households
+
+A server that runs a fotela for each of several households can run one helper for all of them
+(`fotela-search serve --listen … --shared`, [its README](../../crates/fotela-search/README.md);
+OpenSpec `derived-workers`, decision 12). It turns search texts into vectors and nothing else; the
+vectors of photos, the ranking and the photos stay in each household's own fotela.
+
+- **Set in `config.toml`**, by whoever runs the server, not on the page:
+
+  ```toml
+  [search_helper]
+  address = "search:8471"
+  fingerprint = "<the last part of the household's pairing code>"
+  token_file = "/run/secrets/fotela-search"
+  ```
+
+  The token (the code's middle part) is alone in its file, outside the data directory, because
+  `config.toml` goes into the backup. The entry goes before a helper paired on the page, whose
+  route then answers 409. An entry that cannot be read stops `serve` at its start, with a listening
+  flag too, and so does a `config.toml` that is no TOML and names the table; a token file
+  that cannot, turns search off with a reason and is tried again as an unreachable helper is. So
+  does a token the helper refuses: the search refused has the file read again, so a token replaced
+  in it is taken without a restart. There
+  is never a fallback to a model here: each household would load one. A restore sets the entry
+  aside ([backup](backup.md)), so that a copy does not search as the original's household.
+- **`hello` says it is shared** (`shared`, `max_characters`), and then: the check compares the two
+  known texts only; no photo, thread count or priority is sent, and the speed is as `paused`;
+  photos with no vector are said to wait, none is passed over and search stays on, until a worker
+  gives them theirs ([photo workers](workers.md)); its models cannot be
+  downloaded or deleted from here (409); a text is never cut to be asked again, which would put it
+  at the end of the line. A search over `max_characters` characters is 400.
+- **Vectors are not lost to it.** Without photo workers nothing here can make a photo's vector again
+  beside a shared helper, so none is removed while it is used, also under models it does not know.
+  When, after an upgrade, it cannot load the model the photos have their vectors under, search is off
+  with that reason and tries again (`Off::Before`), where a helper of one's own would move to the new
+  model and fill it.
+- **With photo workers** the vectors of a model that is gone are removed as with a helper of one's own.
+  When the shared helper cannot load the model the photos have their vectors under, it depends on
+  whether it still has it (the pack installed there, the identity its own or in `previous`). If it has,
+  search is off with that reason and tries again. If not, it can never load it, and no worker is asked
+  for a photo while search is off: so search goes on with the chosen model, and the workers give the
+  photos the rest.
+- **No mix-up.** Each text carries a number the answer must repeat, on both hops. An answer with
+  another number, or none, fails that search and ends the connection, so nothing late is read as
+  the next one's. The query cache is each fotela's own.
 
 ### Switching the model
 
@@ -165,6 +223,13 @@ photo has a vector under the new one:
   one switched to); the helper removes its folder (`{"remove": id}`), and the worker then removes
   the vectors of identities no engine and no installed pack has.
 
+With [photo workers](workers.md) a switch and an upgrade go the same way, with a helper of one's own
+and with a shared one: the helper loads both models for texts only, and the workers make the vectors,
+those of the model in use first. While photos are left that no worker can be sent, because none can be
+reached or none has the new model yet, the `switch` in both answers says why
+(`waiting: {"reason", "since"?}`); not while paused, which is why then. A photo no worker can read is
+passed over and does not hold the switch.
+
 ### Upgrades
 
 An upgrade of fotela never makes search answer less or differently while it settles
@@ -186,6 +251,11 @@ begins from the one with the most (the chosen pack's first among equals): `servi
   noticed when fotela connects to it again: the connection loads the identity in use (a pipeline it
   keeps) and asks `hello`; another identity for the pack makes the worker check search again,
   which begins the upgrade switch.
+- **Photo workers not upgraded yet**: a server upgraded first goes on giving new photos the vector of
+  the pipeline in use, and the switch says that no worker has the model. It goes on by itself once a
+  worker offers the new one (an idle worker is asked again every ten minutes while photos wait). An
+  upgraded worker still makes the vectors of the pipeline before (`previous`), so one upgraded first
+  holds nothing up.
 - A helper reloaded after its rest loads the identity it was asked for, so an engine of a pipeline
   kept from before stays one.
 - `fotela-media`'s real-pack test checks every pipeline the helper keeps against its known
@@ -195,12 +265,12 @@ begins from the one with the most (the chosen pack's first among equals): `servi
 | --- | --- | --- |
 | `GET /api/v1/libraries/{slug}/search?q=…` | reader | a page of photos, the nearest first ([app contract](../reference/app-contract.md)) |
 | `GET /api/v1/libraries/{slug}/search/state` | reader | whether search can be used, the speed, the library's progress |
-| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library and `why` (`chosen` or `upgrade`), the speeds, `helper` (where it runs, its `version`, `outdated`, its computer's `memory` in bytes when it said), each pack's `memory` (`minimum`, `recommended`, bytes) when its family has figures |
+| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library, `why` (`chosen` or `upgrade`) and `waiting` (why its photos wait for a photo worker), the speeds, `workers` (true) when photo workers look at the photos, `helper` (where it runs, its `version`, `outdated`, its computer's `memory` in bytes when it said, `shared` for one shared by several households, which leaves `memory` out, as it is where the computer is hidden ([fixed settings](fixed-settings.md)), `operator` when `config.toml` names it), each pack's `memory` (`minimum`, `recommended`, bytes) when its family has figures |
 | `POST /api/admin/search/indexing` `{"speed"}` | administrator | the same, after the speed is saved |
 | `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; for a pack not installed, 202 with `download` (`model`, `done`, `total`, bytes) once its download has started, the choice saved when it is installed; 409 below the pack's minimum memory or while another job runs; 400 for a pack the helper does not know |
 | `POST /api/admin/search/download/cancel` | administrator | the same, the download asked to end; 409 when none runs. A download that failed or was cancelled is said in `download_failed` (`model`, `reason`) until another starts |
 | `POST /api/admin/search/packs/remove` `{"model"}` | administrator | the same, after the pack is deleted; 409 for a pack in use, 400 for one not installed |
-| `POST /api/admin/search/helper` `{"password", "where": "this"}` or `{"password", "address", "code"}` | administrator, password again | the same, with `helper`, after the pairing was tried and kept; 400 with why when it cannot be used |
+| `POST /api/admin/search/helper` `{"password", "where": "this"}` or `{"password", "address", "code"}` | administrator, password again | the same, with `helper`, after the pairing was tried and kept; 400 with why when it cannot be used; 409 when `config.toml` names the helper |
 
 A search computes its candidates again on every page (`fotela_index::search_candidates`: the
 library's images not in the trash and not waiting, with the filters), ranks them by exact dot
@@ -226,7 +296,11 @@ measured. The page and the phone show the likely ones, then "Show less likely ma
   vectors, so the server's check passes as it does for the real pack.
 - `crates/fotela/src/search.rs` (`switching`): a switch run by the worker with a two-pack stand-in
   whose packs are taken without their check; the start-up after a stop mid-switch is tested on
-  `check` itself, not by killing the real binary.
+  `check` itself, and by starting a server on a copy of the data of one stopped mid-switch, not by
+  killing the real binary. The switch and upgrade tests run three times: with the helper describing
+  the photos, with a stand-in photo worker, and with that worker beside a shared helper. The real
+  `serve` takes only the published pack, so a switch or an upgrade of its own model is not tested
+  with it, nor with the real pack over a real worker (NOT TESTED).
 - `crates/fotela-search/tests/listen.rs`: the real `--listen` front with fotela's client: the
   packs over TLS, another token, another certificate, the certificate without its key (a bad
   handshake signature), unreachable, four connections and the 10 s deadline; with the real pack,
@@ -241,6 +315,13 @@ measured. The page and the phone show the likely ones, then "Show less likely ma
   next at once, and the photo is taken again once searches are quiet; a search whose own text
   hangs; a remote helper's photo; below 8 GB the target's photo. The `--listen` front's closed
   connection is a unit test of `listen.rs`.
+- The shared helper: `crates/fotela-search/src/shared/tests.rs`, with a Perl stand-in for the model
+  process (turns, a late answer, one under another number, a text that ends the process, a removed
+  household, the caps); `crates/fotela-search/tests/shared.rs`, the real program with fotela's
+  client, and with the real pack (NOT TESTED without it) the same vectors as without `--shared`,
+  many households at once each given the vectors of their own texts, and a marked text found in no
+  output and no file; `crates/fotela/src/search.rs` (`switching`), the serve side: no photo sent
+  and search on, 100 characters, no cut, the token file read again.
 - `crates/fotela-search/src/download.rs`: the download against an HTTPS server in the test with a
   certificate of its own: a pack whole with its progress, a file that is not the published one (what
   was installed stays), another length, a file cut short, a redirect to https and one to http, a

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { createQueryClient } from "../../api/queries";
 import { startOfLocalDay } from "../../sharing/ends";
 import { InvitationPanel } from "./InvitationPanel";
+import { serverState } from "../console/world.test-helper";
 import { InviteDialog } from "./InviteDialog";
 import { LinkBox } from "./LinkBox";
 import { ResetLinkDialog } from "./ResetLinkDialog";
@@ -82,6 +83,19 @@ describe("inviting someone", () => {
     expect(sent).toEqual([{ url: "/api/v1/invitations", method: "POST", body: { name: "Maya", role: "member", own_library: true } }]);
     expect(screen.getByRole("img", { name: "QR code of the invitation" })).toBeTruthy();
     expect(screen.getByText("Maya's invitation is ready")).toBeTruthy();
+  });
+
+  it("promises no library of their own where libraries are fixed", async () => {
+    const sent = world({
+      "POST /api/v1/invitations": { status: 201, body: { invitation: invitation({ own_library: false }), token: TOKEN } },
+      "GET /api/admin/server": { body: serverState({ fixed: ["libraries"] }) },
+    });
+    open(<InviteDialog onClose={() => {}} />);
+    await waitFor(() => expect(screen.queryByLabelText(/library of their own|own library/i)).toBeNull());
+    type("Name", "Maya");
+    make();
+    await screen.findByLabelText("The link");
+    expect(sent[0]!.body).toEqual({ name: "Maya", role: "member", own_library: false });
   });
 
   it("puts the person in the groups ticked", async () => {
@@ -172,6 +186,45 @@ describe("inviting someone", () => {
     // The link is still on the screen; the password is already gone.
     await settle();
     expect(kept(again)).not.toContain(OWN);
+  });
+
+  it("sends a person who has no password to sign in again, and then asks for nothing", async () => {
+    const outside = { setup: true, no_login: false, sign_in: { name: "Example sign-in" }, account: { account_id: "A1", login: "jun", name: "Jun", role: "administrator", outside: true } };
+    window.history.replaceState(null, "", "/family/A2");
+    const routes: Record<string, Answer> = {
+      "GET /api/v1/session": { body: outside },
+      "POST /api/v1/invitations": { status: 201, body: { invitation: invitation({ role: "administrator" }), token: TOKEN } },
+      "POST /api/v1/accounts/A2/reset": { status: 201, body: { token: "fr1_t", ends: "2026-12-26T10:00:00Z" } },
+    };
+    const sent = world(routes);
+    open(<InviteDialog onClose={() => {}} />);
+    type("Name", "Maya");
+    type("Role", "administrator");
+    const link = await screen.findByRole("link", { name: "Sign in again with Example sign-in" });
+    expect(link.getAttribute("href")).toBe("/sign-in/start?again=1&to=family");
+    expect(screen.queryByLabelText("Your password")).toBeNull();
+    make();
+    expect(await screen.findByText("Sign in again with Example sign-in first.")).toBeTruthy();
+    expect(sent).toEqual([]);
+    cleanup();
+
+    routes["GET /api/v1/session"] = { body: { ...outside, confirmed_s: 280 } };
+    const after = world(routes);
+    open(<InviteDialog onClose={() => {}} />);
+    type("Name", "Maya");
+    type("Role", "administrator");
+    await screen.findByText("You have just signed in again with Example sign-in. Go on.");
+    make();
+    await screen.findByLabelText("The link");
+    expect(after[0]?.body).toEqual({ name: "Maya", role: "administrator", own_library: true });
+    cleanup();
+
+    open(<ResetLinkDialog accountId="A2" name="Maya" onClose={() => {}} />);
+    await screen.findByText("You have just signed in again with Example sign-in. Go on.");
+    fireEvent.click(screen.getByRole("button", { name: "Make the link" }));
+    await screen.findByLabelText("The link");
+    expect(after[1]?.body).toEqual({});
+    window.history.replaceState(null, "", "/");
   });
 
   it("shows a refusal that is not about the password in the server's words", async () => {

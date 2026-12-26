@@ -22,13 +22,18 @@
 //! afresh rather than mixed. A vector that is not of unit length (the zeros a
 //! power cut can leave) is never scanned, and is killed when found.
 //!
+//! In an encrypted library each file is a file of records: the header is record
+//! 0 and slot *i* is record *i* + 1 (`docs/reference/encrypted-format.md`,
+//! A.4). A row that does not open is dead, a vector that does not is killed.
+//!
 //! One [`VectorTable`] per table per process, behind a read-write lock: the
 //! worker appends, a purge kills, a search scans. The files are opened for
 //! each operation and not kept open, so a table can be removed at any time.
 
-use crate::fsutil::{create_dirs, io_err, unique_name};
+use crate::fsutil::{atomic_write, io_err, name_of};
 use crate::{Result, StoreError};
 use fotela_protocol::{ContentHash, LibraryId};
+use fotela_seal::{HEADER_LEN, Kind, RECORD_OVERHEAD, Records, Scope, SealError};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -42,12 +47,10 @@ pub(crate) const FOLDER_PREFIX: &str = "vectors-";
 const IDENTITY_MAX: usize = 40;
 const HEADER: u64 = 64;
 const ROW: u64 = 36;
-const ROWS_MAGIC: &[u8; 8] = b"frows\0v1";
-const VECTORS_MAGIC: &[u8; 8] = b"fvecs\0v1";
 /// How far from 1 a stored vector's length may be.
 const UNIT_TOLERANCE: f64 = 1e-3;
 /// A scan reads at most this many bytes at once.
-const CHUNK: u64 = 4 << 20;
+const CHUNK: usize = 4 << 20;
 
 /// What the vectors of a table are: the model identity that made them and
 /// their length. Vectors of two spaces are never compared.
@@ -99,6 +102,8 @@ pub struct Slot {
 /// The vectors of one library in one space.
 pub struct VectorTable {
     dir: PathBuf,
+    rows: Side,
+    vectors: Side,
     space: VectorSpace,
     inner: RwLock<Table>,
 }
@@ -118,19 +123,129 @@ struct Table {
     removed: bool,
 }
 
-/// Every operation that reads or writes a table, so that its files are named
-/// in one place.
-struct Files {
-    rows: PathBuf,
-    vectors: PathBuf,
+/// One of a table's two files: slots of one length after a header.
+struct Side {
+    path: PathBuf,
+    /// The bytes of one slot, in the clear.
+    slot: usize,
+    /// What seals its slots, in an encrypted library.
+    seal: Option<Records>,
 }
 
-impl Files {
-    fn of(dir: &Path) -> Files {
-        Files {
-            rows: dir.join("rows"),
-            vectors: dir.join("vectors"),
+const ROWS: (&str, &[u8; 8]) = ("rows", b"frows\0v1");
+const VECTORS: (&str, &[u8; 8]) = ("vectors", b"fvecs\0v1");
+
+/// The name a table's file is sealed under: `vectors-<identity>/<file>`.
+fn sealed_name(dir: &Path, file: &str) -> String {
+    format!("{}/{file}", name_of(dir))
+}
+
+impl Side {
+    /// The file of this name in `dir`, with the generation and the space its header names. `None`
+    /// when there is none, or its header is not one.
+    fn read(dir: &Path, (name, magic): (&str, &[u8; 8]), scope: Option<&Scope>) -> Result<Option<(Self, u64, VectorSpace)>> {
+        let path = dir.join(name);
+        let mut start = read_start(&path, HEADER_LEN + RECORD_OVERHEAD + HEADER as usize)?;
+        let (seal, head) = match scope {
+            None => (None, read_header(&start, magic)),
+            Some(scope) => {
+                let Some((header, first)) = start.split_first_chunk_mut::<HEADER_LEN>() else {
+                    return Ok(None);
+                };
+                let Ok(records) = Records::open(scope, Kind::Vectors, &sealed_name(dir, name), header) else {
+                    return Ok(None);
+                };
+                let head = records.open_in_place(0, first).and_then(|h| read_header(h, magic));
+                (Some(records), head)
+            }
+        };
+        Ok(head.map(|(generation, space)| {
+            let slot = if name == ROWS.0 {
+                ROW as usize
+            } else {
+                usize::from(space.dim) * 4
+            };
+            (Self { path, slot, seal }, generation, space)
+        }))
+    }
+
+    /// The bytes one slot takes in the file.
+    fn stride(&self) -> usize {
+        self.slot + if self.seal.is_some() { RECORD_OVERHEAD } else { 0 }
+    }
+
+    /// Where slot `index` begins.
+    fn at(&self, index: u64) -> u64 {
+        let sealed = if self.seal.is_some() {
+            HEADER_LEN + RECORD_OVERHEAD
+        } else {
+            0
+        };
+        sealed as u64 + HEADER + index * self.stride() as u64
+    }
+
+    fn len(&self) -> Result<u64> {
+        Ok(fs::metadata(&self.path).map_err(io_err(&self.path))?.len())
+    }
+
+    /// How many whole slots the file has.
+    fn count(&self) -> Result<u64> {
+        Ok(self.len()?.saturating_sub(self.at(0)) / self.stride() as u64)
+    }
+
+    /// Cuts off what is after the first `count` slots.
+    fn cut(&self, count: u64) -> Result<()> {
+        if self.len()? > self.at(count) {
+            let file = File::options().write(true).open(&self.path);
+            file.and_then(|f| f.set_len(self.at(count))).map_err(io_err(&self.path))?;
         }
+        Ok(())
+    }
+
+    /// Reads the slots from `first` as they lie there, as many as `into` holds.
+    fn read_slots(&self, file: &mut File, first: u32, into: &mut [u8]) -> Result<()> {
+        file.seek(SeekFrom::Start(self.at(first.into())))
+            .and_then(|_| file.read_exact(into))
+            .map_err(io_err(&self.path))
+    }
+
+    /// What slot `index` holds, given its bytes in the file; `None` when it does not open.
+    fn open_slot<'a>(&self, index: u32, bytes: &'a mut [u8]) -> Option<&'a [u8]> {
+        match &self.seal {
+            None => Some(bytes),
+            Some(records) => records.open_in_place(u64::from(index) + 1, bytes),
+        }
+    }
+
+    fn write(&self, index: u32, bytes: &[u8]) -> Result<()> {
+        let sealed = self.seal.as_ref().map(|r| r.seal(u64::from(index) + 1, bytes)).transpose();
+        let sealed = sealed.map_err(|e| io_err(&self.path)(e.into()))?;
+        write_at(&self.path, self.at(index.into()), sealed.as_deref().unwrap_or(bytes))
+    }
+
+    /// Replaces the file by one with these slots.
+    fn replace<'a>(
+        dir: &Path,
+        name: &str,
+        scope: Option<&Scope>,
+        header: &'a [u8],
+        slots: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<()> {
+        let path = dir.join(name);
+        let parts = std::iter::once(header).chain(slots);
+        let bytes = match scope {
+            None => parts.flatten().copied().collect(),
+            Some(scope) => (|| {
+                let records = Records::create(scope, Kind::Vectors, &sealed_name(dir, name))?;
+                let mut out = records.header().to_vec();
+                for (part, number) in parts.zip(0..) {
+                    out.extend(records.seal(number, part)?);
+                }
+                Ok(out)
+            })()
+            .map_err(|e: SealError| io_err(&path)(e.into()))?,
+        };
+        atomic_write(&path, &bytes, false)
     }
 }
 
@@ -160,20 +275,6 @@ fn read_header(bytes: &[u8], magic: &[u8; 8]) -> Option<(u64, VectorSpace)> {
     Some((generation, VectorSpace::new(identity, dim).ok()?))
 }
 
-fn hash_bytes(hash: &ContentHash) -> [u8; 32] {
-    let hex = hash.as_str().as_bytes();
-    let nibble = |c: u8| if c.is_ascii_digit() { c - b'0' } else { c - b'a' + 10 };
-    std::array::from_fn(|i| (nibble(hex[2 * i]) << 4) | nibble(hex[2 * i + 1]))
-}
-
-fn file_len(path: &Path) -> Result<Option<u64>> {
-    match fs::metadata(path) {
-        Ok(meta) => Ok(Some(meta.len())),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(io_err(path)(e)),
-    }
-}
-
 fn read_start(path: &Path, n: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(n);
     match File::open(path) {
@@ -196,136 +297,109 @@ impl VectorTable {
     /// torn tail, starts afresh when the headers disagree with `space` or with
     /// each other, and rewrites the files without their dead rows when more
     /// than a quarter of them are dead.
-    pub(crate) fn open(dir: &Path, space: Option<&VectorSpace>) -> Result<Option<VectorTable>> {
-        let files = Files::of(dir);
-        let rows_head = read_header(&read_start(&files.rows, HEADER as usize)?, ROWS_MAGIC);
-        let vectors_head = read_header(&read_start(&files.vectors, HEADER as usize)?, VECTORS_MAGIC);
-        let agreed = match (&rows_head, &vectors_head) {
-            (Some(r), Some(v)) if r == v && space.is_none_or(|s| *s == r.1) => Some(r.clone()),
-            _ => None,
+    pub(crate) fn open(dir: &Path, scope: Option<&Scope>, space: Option<&VectorSpace>) -> Result<Option<VectorTable>> {
+        let found = match Self::read_sides(dir, scope, space)? {
+            Some(found) => found,
+            None => {
+                let Some(space) = space else { return Ok(None) };
+                Self::write_fresh(dir, scope, space, 0, &[], &[])?;
+                Self::read_sides(dir, scope, Some(space))?
+                    .ok_or_else(|| StoreError::Other(format!("the vectors of {} cannot be read back", space.identity)))?
+            }
         };
-        let Some((generation, space)) = agreed.or_else(|| space.map(|s| (0, s.clone()))) else {
-            return Ok(None);
-        };
-        if rows_head.as_ref().is_none_or(|r| r.0 != generation || r.1 != space)
-            || vectors_head.as_ref().is_none_or(|v| v.0 != generation || v.1 != space)
-        {
-            Self::write_fresh(dir, &files, &space, generation, &[])?;
-        }
-        let rows = fs::read(&files.rows).map_err(io_err(&files.rows))?;
-        let vector_bytes = u64::from(space.dim) * 4;
-        let vectors_len = file_len(&files.vectors)?.unwrap_or(0);
-        let count = ((rows.len() as u64 - HEADER) / ROW).min(vectors_len.saturating_sub(HEADER) / vector_bytes);
+        let (rows, vectors, generation, space) = found;
+        let count = rows.count()?.min(vectors.count()?);
+        rows.cut(count)?;
+        vectors.cut(count)?;
         let mut table = Table {
             slots: HashMap::new(),
             live: Vec::with_capacity(count as usize),
             removed: false,
         };
-        let mut records = Vec::with_capacity(count as usize);
-        for index in 0..count as u32 {
-            let at = (HEADER + u64::from(index) * ROW) as usize;
-            let row: &[u8; ROW as usize] = rows[at..at + ROW as usize].try_into().expect("a whole row");
+        let mut all = vec![0; count as usize * rows.stride()];
+        let mut file = File::open(&rows.path).map_err(io_err(&rows.path))?;
+        rows.read_slots(&mut file, 0, &mut all)?;
+        for (index, bytes) in (0..).zip(all.chunks_exact_mut(rows.stride())) {
+            let row = rows.open_slot(index, bytes).filter(|row| row[32] == 1);
+            table.live.push(row.is_some());
+            let Some(row) = row else { continue };
             let hash = ContentHash::from_bytes(row[..32].try_into().expect("32 bytes"));
             let slot = Slot {
                 index,
                 orientation: row[33],
                 pixels: row[34],
             };
-            let live = row[32] == 1;
-            if live && let Some(earlier) = table.slots.insert(hash.clone(), slot) {
+            if let Some(earlier) = table.slots.insert(hash, slot) {
                 // Only the latest of two live rows of one photo counts.
                 table.live[earlier.index as usize] = false;
             }
-            table.live.push(live);
-            records.push((hash, slot));
         }
-        let table_len = |n: u64| (HEADER + n * ROW, HEADER + n * vector_bytes);
-        let (rows_len, vectors_len_wanted) = table_len(count);
-        if rows.len() as u64 > rows_len || vectors_len > vectors_len_wanted {
-            for (path, len) in [(&files.rows, rows_len), (&files.vectors, vectors_len_wanted)] {
-                File::options()
-                    .write(true)
-                    .open(path)
-                    .and_then(|f| f.set_len(len))
-                    .map_err(io_err(path))?;
-            }
-        }
-        let dead = table.live.iter().filter(|l| !**l).count();
-        let table = if dead > 0 && dead * 4 > table.live.len() {
-            let mut kept: Vec<(ContentHash, Slot)> = records.into_iter().filter(|(_, s)| table.live[s.index as usize]).collect();
-            kept.sort_by_key(|(_, s)| s.index);
-            Self::compact(dir, &files, &space, generation, &kept)?
-        } else {
-            table
-        };
-        Ok(Some(VectorTable {
+        let opened = VectorTable {
             dir: dir.to_path_buf(),
+            rows,
+            vectors,
             space,
             inner: RwLock::new(table),
-        }))
+        };
+        let live = opened.len();
+        let dead = count as usize - live;
+        if dead > 0 && dead * 4 > count as usize {
+            opened.compact(scope, generation + 1)?;
+            // The files are new ones, sealed under other keys in an encrypted library.
+            return Self::open(dir, scope, Some(&opened.space));
+        }
+        Ok(Some(opened))
     }
 
-    /// Writes both files anew with `generation + 1` and the vectors of
-    /// `kept`, in that order, and returns the table they hold.
-    fn compact(dir: &Path, files: &Files, space: &VectorSpace, generation: u64, kept: &[(ContentHash, Slot)]) -> Result<Table> {
-        let vector_bytes = usize::from(space.dim) * 4;
-        let mut vectors = Vec::with_capacity(kept.len() * vector_bytes);
-        let mut file = File::open(&files.vectors).map_err(io_err(&files.vectors))?;
-        let mut one = vec![0u8; vector_bytes];
-        for (_, slot) in kept {
-            file.seek(SeekFrom::Start(HEADER + u64::from(slot.index) * vector_bytes as u64))
-                .and_then(|_| file.read_exact(&mut one))
-                .map_err(io_err(&files.vectors))?;
-            vectors.extend_from_slice(&one);
-        }
-        drop(file);
-        let renumbered: Vec<(ContentHash, Slot)> = kept
-            .iter()
-            .enumerate()
-            .map(|(i, (h, s))| (h.clone(), Slot { index: i as u32, ..*s }))
-            .collect();
-        Self::write_fresh_with(dir, files, space, generation + 1, &renumbered, &vectors)?;
-        Ok(Table {
-            slots: renumbered.iter().map(|(h, s)| (h.clone(), *s)).collect(),
-            live: vec![true; renumbered.len()],
-            removed: false,
+    /// Both files with the generation and the space they agree on; `None` when they do not, or
+    /// are of another space than `space`.
+    fn read_sides(
+        dir: &Path,
+        scope: Option<&Scope>,
+        space: Option<&VectorSpace>,
+    ) -> Result<Option<(Side, Side, u64, VectorSpace)>> {
+        Ok(match (Side::read(dir, ROWS, scope)?, Side::read(dir, VECTORS, scope)?) {
+            (Some((rows, g, s)), Some((vectors, h, t))) if g == h && s == t && space.is_none_or(|want| *want == s) => {
+                Some((rows, vectors, g, s))
+            }
+            _ => None,
         })
     }
 
-    fn write_fresh(dir: &Path, files: &Files, space: &VectorSpace, generation: u64, rows: &[(ContentHash, Slot)]) -> Result<()> {
-        Self::write_fresh_with(dir, files, space, generation, rows, &[])
+    /// Writes both files anew with the vectors that are live, in their order. One that does not
+    /// open is left out.
+    fn compact(&self, scope: Option<&Scope>, generation: u64) -> Result<()> {
+        let mut kept: Vec<(ContentHash, Slot)> = self.read().slots.iter().map(|(h, s)| (h.clone(), *s)).collect();
+        kept.sort_by_key(|(_, s)| s.index);
+        let (mut rows, mut vectors) = (Vec::with_capacity(kept.len()), Vec::with_capacity(kept.len()));
+        let mut file = File::open(&self.vectors.path).map_err(io_err(&self.vectors.path))?;
+        let mut one = vec![0; self.vectors.stride()];
+        for (hash, slot) in &kept {
+            self.vectors.read_slots(&mut file, slot.index, &mut one)?;
+            if let Some(vector) = self.vectors.open_slot(slot.index, &mut one) {
+                vectors.push(vector.to_vec());
+                rows.push(row(hash, slot.orientation, slot.pixels));
+            }
+        }
+        drop(file);
+        Self::write_fresh(&self.dir, scope, &self.space, generation, &rows, &vectors)
     }
 
     /// Replaces both files, the vectors first: a crash between the two
     /// renames leaves headers of two generations, which the next open does
     /// not mix.
-    fn write_fresh_with(
+    fn write_fresh(
         dir: &Path,
-        files: &Files,
+        scope: Option<&Scope>,
         space: &VectorSpace,
         generation: u64,
-        rows: &[(ContentHash, Slot)],
-        vectors: &[u8],
+        rows: &[[u8; ROW as usize]],
+        vectors: &[Vec<u8>],
     ) -> Result<()> {
-        create_dirs(dir, false)?;
-        let mut row_bytes = header(ROWS_MAGIC, generation, space).to_vec();
-        for (hash, slot) in rows {
-            row_bytes.extend_from_slice(&hash_bytes(hash));
-            row_bytes.extend_from_slice(&[1, slot.orientation, slot.pixels, 0]);
-        }
-        let mut vector_bytes = header(VECTORS_MAGIC, generation, space).to_vec();
-        vector_bytes.extend_from_slice(vectors);
-        for (path, bytes) in [(&files.vectors, &vector_bytes), (&files.rows, &row_bytes)] {
-            let tmp = dir.join(unique_name(".tmp-"));
-            let written = fs::write(&tmp, bytes)
-                .and_then(|()| fs::rename(&tmp, path))
-                .map_err(io_err(path));
-            if written.is_err() {
-                let _ = fs::remove_file(&tmp);
-            }
-            written?;
-        }
-        Ok(())
+        let head = |magic| header(magic, generation, space);
+        let vectors = vectors.iter().map(Vec::as_slice);
+        Side::replace(dir, VECTORS.0, scope, &head(VECTORS.1), vectors)?;
+        Side::replace(dir, ROWS.0, scope, &head(ROWS.1), rows.iter().map(<[u8; _]>::as_slice))
     }
 
     pub fn space(&self) -> &VectorSpace {
@@ -371,7 +445,6 @@ impl VectorTable {
                 self.space.dim
             )));
         }
-        let files = Files::of(&self.dir);
         let mut table = self.write();
         if table.removed {
             return Err(StoreError::Other(format!(
@@ -380,16 +453,13 @@ impl VectorTable {
             )));
         }
         if let Some(old) = table.slots.get(hash).copied() {
-            Self::mark(&files, &mut table, old.index)?;
+            self.mark(&mut table, old.index)?;
             table.slots.remove(hash);
         }
         let index = table.live.len() as u32;
-        let vector_bytes = u64::from(self.space.dim) * 4;
         let bytes: Vec<u8> = vector.iter().flat_map(|v| v.to_le_bytes()).collect();
-        write_at(&files.vectors, HEADER + u64::from(index) * vector_bytes, &bytes)?;
-        let mut row = hash_bytes(hash).to_vec();
-        row.extend_from_slice(&[1, orientation, pixels, 0]);
-        write_at(&files.rows, HEADER + u64::from(index) * ROW, &row)?;
+        self.vectors.write(index, &bytes)?;
+        self.rows.write(index, &row(hash, orientation, pixels))?;
         let slot = Slot {
             index,
             orientation,
@@ -402,7 +472,6 @@ impl VectorTable {
 
     /// Kills the vector of the photo with `hash`, and says whether it had one.
     pub fn kill(&self, hash: &ContentHash) -> Result<bool> {
-        let files = Files::of(&self.dir);
         let mut table = self.write();
         if table.removed {
             return Ok(false);
@@ -410,27 +479,26 @@ impl VectorTable {
         let Some(slot) = table.slots.remove(hash) else {
             return Ok(false);
         };
-        Self::mark(&files, &mut table, slot.index)?;
+        self.mark(&mut table, slot.index)?;
         Ok(true)
     }
 
-    /// Clears the live byte of slot `index`, in place.
-    fn mark(files: &Files, table: &mut Table, index: u32) -> Result<()> {
-        write_at(&files.rows, HEADER + u64::from(index) * ROW + 32, &[0])?;
+    /// Clears the row of slot `index`, in place.
+    fn mark(&self, table: &mut Table, index: u32) -> Result<()> {
+        self.rows.write(index, &[0; ROW as usize])?;
         table.live[index as usize] = false;
         Ok(())
     }
 
     /// Calls `f` with each live slot of `slots` and its vector, in the order
-    /// of the slots. A vector that is not of unit length is not given to `f`
-    /// and is killed. Slots out of range are passed over.
+    /// of the slots. A vector that is not of unit length, or does not open, is
+    /// not given to `f` and is killed. Slots out of range are passed over.
     pub fn scan(&self, slots: &[u32], mut f: impl FnMut(u32, &[f32])) -> Result<()> {
         let mut wanted = slots.to_vec();
         wanted.sort_unstable();
         wanted.dedup();
-        let files = Files::of(&self.dir);
         let dim = usize::from(self.space.dim);
-        let vector_bytes = dim as u64 * 4;
+        let stride = self.vectors.stride();
         let mut bad = Vec::new();
         {
             let table = self.read();
@@ -441,7 +509,7 @@ impl VectorTable {
             if wanted.is_empty() {
                 return Ok(());
             }
-            let mut file = File::open(&files.vectors).map_err(io_err(&files.vectors))?;
+            let mut file = File::open(&self.vectors.path).map_err(io_err(&self.vectors.path))?;
             let mut buffer = Vec::new();
             let mut vector = vec![0f32; dim];
             let mut i = 0;
@@ -450,20 +518,20 @@ impl VectorTable {
                 let first = wanted[i];
                 let mut last = first;
                 let mut j = i + 1;
-                while j < wanted.len() && u64::from(wanted[j] - first + 1) * vector_bytes <= CHUNK {
+                while j < wanted.len() && (wanted[j] - first + 1) as usize * stride <= CHUNK {
                     last = wanted[j];
                     j += 1;
                 }
-                let len = (u64::from(last - first) + 1) * vector_bytes;
-                buffer.resize(len as usize, 0);
-                file.seek(SeekFrom::Start(HEADER + u64::from(first) * vector_bytes))
-                    .and_then(|_| file.read_exact(&mut buffer))
-                    .map_err(io_err(&files.vectors))?;
+                buffer.resize(((last - first) as usize + 1) * stride, 0);
+                self.vectors.read_slots(&mut file, first, &mut buffer)?;
                 for &slot in &wanted[i..j] {
-                    let at = (u64::from(slot - first) * vector_bytes) as usize;
-                    for (k, v) in vector.iter_mut().enumerate() {
-                        let b = at + 4 * k;
-                        *v = f32::from_le_bytes([buffer[b], buffer[b + 1], buffer[b + 2], buffer[b + 3]]);
+                    let at = (slot - first) as usize * stride;
+                    let Some(bytes) = self.vectors.open_slot(slot, &mut buffer[at..at + stride]) else {
+                        bad.push(slot);
+                        continue;
+                    };
+                    for (v, b) in vector.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                        *v = f32::from_le_bytes(*b);
                     }
                     if is_unit(&vector) {
                         f(slot, &vector);
@@ -478,7 +546,7 @@ impl VectorTable {
             let mut table = self.write();
             for slot in bad {
                 if table.live.get(slot as usize).copied().unwrap_or(false) {
-                    Self::mark(&files, &mut table, slot)?;
+                    self.mark(&mut table, slot)?;
                     table.slots.retain(|_, s| s.index != slot);
                 }
             }
@@ -497,6 +565,13 @@ impl VectorTable {
             Err(e) => Err(io_err(&self.dir)(e)),
         }
     }
+}
+
+fn row(hash: &ContentHash, orientation: u8, pixels: u8) -> [u8; ROW as usize] {
+    let mut row = [0; ROW as usize];
+    row[..32].copy_from_slice(&hash.to_bytes());
+    row[32..35].copy_from_slice(&[1, orientation, pixels]);
+    row
 }
 
 fn is_unit(vector: &[f32]) -> bool {
@@ -528,7 +603,13 @@ impl Tables {
     }
 
     /// The table in `root/vectors-<identity>`, opened if it was not.
-    pub(crate) fn get(&self, root: &Path, lib: &LibraryId, space: &VectorSpace) -> Result<Arc<VectorTable>> {
+    pub(crate) fn get(
+        &self,
+        root: &Path,
+        lib: &LibraryId,
+        scope: Option<&Scope>,
+        space: &VectorSpace,
+    ) -> Result<Arc<VectorTable>> {
         let mut tables = self.lock();
         let key = (lib.clone(), space.identity.clone());
         if let Some(table) = tables.get(&key) {
@@ -541,7 +622,7 @@ impl Tables {
             return Ok(Arc::clone(table));
         }
         let dir = root.join(format!("{FOLDER_PREFIX}{}", space.identity));
-        let table = Arc::new(VectorTable::open(&dir, Some(space))?.expect("opened with a space"));
+        let table = Arc::new(VectorTable::open(&dir, scope, Some(space))?.expect("opened with a space"));
         tables.insert(key, Arc::clone(&table));
         Ok(table)
     }
@@ -574,7 +655,7 @@ impl Tables {
 
     /// Kills the vector of `hash` in every table of `lib` in `root`, opening
     /// those not opened yet, and says how many it killed.
-    pub(crate) fn kill_everywhere(&self, root: &Path, lib: &LibraryId, hash: &ContentHash) -> Result<u32> {
+    pub(crate) fn kill_everywhere(&self, root: &Path, lib: &LibraryId, scope: Option<&Scope>, hash: &ContentHash) -> Result<u32> {
         let mut killed = 0;
         for identity in Self::identities(root)? {
             let key = (lib.clone(), identity.clone());
@@ -583,7 +664,7 @@ impl Tables {
                 Some(table) => table,
                 None => {
                     let dir = root.join(format!("{FOLDER_PREFIX}{identity}"));
-                    let Some(table) = VectorTable::open(&dir, None)? else {
+                    let Some(table) = VectorTable::open(&dir, scope, None)? else {
                         continue;
                     };
                     if table.space.identity != identity {

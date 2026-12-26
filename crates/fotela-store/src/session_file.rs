@@ -2,33 +2,45 @@
 //! A cache, like the index: not truth, not backed up; losing it signs everyone out.
 
 use crate::Result;
-use crate::fsutil::{atomic_write_private, read_optional};
+use crate::sealed::{Keys, read_cache_doc, write_cache_doc};
+use fotela_seal::Scope;
 use std::path::{Path, PathBuf};
+
+/// Its place in the cache folder, and the name it is sealed under.
+const NAME: &str = "db/sessions.json";
 
 #[derive(Clone)]
 pub struct SessionsFile {
     path: PathBuf,
     flush: bool,
+    seal: Option<Scope>,
 }
 
 impl SessionsFile {
     /// The file `<cache_dir>/db/sessions.json`.
     pub fn in_cache(cache_dir: &Path, flush: bool) -> Self {
         Self {
-            path: cache_dir.join("db").join("sessions.json"),
+            path: cache_dir.join(NAME),
             flush,
+            seal: None,
         }
     }
 
-    /// Its bytes; `None` when it does not exist.
+    /// Sealed under the system key, in an encrypted data directory.
+    pub fn sealed(mut self, keys: &Keys) -> Self {
+        self.seal = Some(keys.system().clone());
+        self
+    }
+
+    /// Its bytes; `None` when it does not exist, or does not open: it is a cache.
     pub fn read(&self) -> Result<Option<Vec<u8>>> {
-        read_optional(&self.path)
+        read_cache_doc(&self.path, self.seal.as_ref(), NAME)
     }
 
     /// Replace it whole with `bytes` (readable by its owner only), creating `db/` if needed.
     /// A reader sees the old content or the new, never a mixture.
     pub fn replace(&self, bytes: &[u8]) -> Result<()> {
-        atomic_write_private(&self.path, bytes, self.flush)
+        write_cache_doc(&self.path, self.seal.as_ref(), NAME, bytes, self.flush)
     }
 }
 

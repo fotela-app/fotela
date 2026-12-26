@@ -17,7 +17,8 @@
 //!     packs it knows, each with its identity, those of the pipelines kept
 //!     from before (`previous`) and whether it is installed;
 //!   - `{"load": "<id>"}`: loads that pack: `{"identity", "dim"}`; with
-//!     `"identity"`, under one of `previous`;
+//!     `"identity"`, under one of `previous`; with `"texts_only": true`,
+//!     without its photo encoder, for less memory: it then takes no photo;
 //!   - `{"photo": [width, height], "bytes": width × height × 3}` and the
 //!     photo's pixels, upright, RGB, rows top to bottom:
 //!     `{"identity", "vector"}`, of unit length;
@@ -33,6 +34,12 @@
 //! - `fotela-search serve --listen <address> --models <dir>` is the same
 //!   helper for fotela on another computer, over TLS 1.3 (`listen.rs`): it
 //!   prints the pairing code that fotela's administrator gives fotela.
+//! - `fotela-search serve --listen <address> --models <dir> --shared` is one
+//!   model for the fotelas of several households, over the same TLS
+//!   (`shared.rs`): search texts only, each household known by its own token.
+//! - `fotela-search household add|remove <label> --models <dir>` and
+//!   `household list` say which households a shared helper answers; `add`
+//!   prints the household's pairing code, once.
 //! - `fotela-search pair --models <dir> [--reset]` prints the pairing code
 //!   again; `--reset` makes a new token, which unpairs every fotela that had
 //!   the old one.
@@ -45,10 +52,13 @@
 mod download;
 mod eg2;
 mod family;
+mod households;
 mod listen;
 mod pack;
 mod resize;
+mod shared;
 mod speed;
+mod texts;
 
 use serde::Deserialize;
 use std::io::{BufRead, Read, Write};
@@ -63,7 +73,9 @@ const MAX_SIDE: usize = 4096;
 const MAX_TEXT: usize = 4096;
 
 const USAGE: &str = "usage: fotela-search serve --models <dir> [--low-priority]
-       fotela-search serve --listen <address> --models <dir>
+       fotela-search serve --listen <address> --models <dir> [--shared]
+       fotela-search household add|remove <label> --models <dir>
+       fotela-search household list --models <dir>
        fotela-search pair --models <dir> [--reset]
        fotela-search install --models <dir> <file>...
        fotela-search download --models <dir> <id>
@@ -71,11 +83,42 @@ const USAGE: &str = "usage: fotela-search serve --models <dir> [--low-priority]
 
 #[derive(Debug, PartialEq)]
 enum Command {
-    Serve { models: PathBuf, low_priority: bool },
-    Listen { address: String, models: PathBuf },
-    Pair { models: PathBuf, reset: bool },
-    Install { models: PathBuf, files: Vec<PathBuf> },
-    Download { models: PathBuf, id: String },
+    Serve {
+        models: PathBuf,
+        low_priority: bool,
+    },
+    /// The model process of a shared helper; started by its front only.
+    Texts {
+        models: PathBuf,
+    },
+    Listen {
+        address: String,
+        models: PathBuf,
+        shared: bool,
+    },
+    Household {
+        models: PathBuf,
+        change: Change,
+    },
+    Pair {
+        models: PathBuf,
+        reset: bool,
+    },
+    Install {
+        models: PathBuf,
+        files: Vec<PathBuf>,
+    },
+    Download {
+        models: PathBuf,
+        id: String,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+enum Change {
+    Add(String),
+    Remove(String),
+    List,
 }
 
 /// One request; exactly one of its kinds.
@@ -86,6 +129,9 @@ struct Request {
     load: Option<String>,
     /// With `load`: one of the pack's identities (a pipeline kept from before); else its own.
     identity: Option<String>,
+    /// With `load`: only texts will be asked, so the photo encoder is left out.
+    #[serde(default)]
+    texts_only: bool,
     photo: Option<[usize; 2]>,
     text: Option<String>,
     threads: Option<usize>,
@@ -107,9 +153,17 @@ fn main() -> ExitCode {
     };
     let done = match command {
         Command::Serve { models, low_priority } => serve(&models, low_priority),
-        Command::Listen { address, models } => std::env::current_exe()
+        Command::Texts { models } => texts::serve(&models),
+        Command::Listen { address, models, shared } => std::env::current_exe()
             .map_err(|e| format!("this program cannot be found to run for each connection: {e}"))
-            .and_then(|helper| listen::listen(&address, &models, &helper)),
+            .and_then(|helper| {
+                if shared {
+                    shared::listen(&address, &models, &helper)
+                } else {
+                    listen::listen(&address, &models, &helper)
+                }
+            }),
+        Command::Household { models, change } => household(&models, change),
         Command::Pair { models, reset } => {
             let identity = if reset {
                 listen::Identity::reset_token(&models)
@@ -142,8 +196,61 @@ fn main() -> ExitCode {
     }
 }
 
+/// Which households a shared helper answers. A pairing code is printed when its household is
+/// added and never again: only the token's hash is kept.
+fn household(models: &Path, change: Change) -> Result<(), String> {
+    match change {
+        Change::Add(label) => {
+            let identity = listen::Identity::load_or_make(models)?;
+            let token = households::add(models, &label)?;
+            println!("pairing code: {}", identity.code_for(&token));
+        }
+        Change::Remove(label) => {
+            households::remove(models, &label)?;
+            println!("removed: {label}");
+        }
+        Change::List => {
+            for label in households::labels(models)? {
+                println!("{label}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `household add|remove <label>` or `household list`, with `--models <dir>` anywhere after.
+fn parse_household(args: &[String]) -> Option<Command> {
+    let (verb, mut rest) = args.split_first()?;
+    let (mut models, mut label) = (None, None);
+    loop {
+        match rest {
+            [flag, value, tail @ ..] if flag == "--models" => {
+                models = Some(PathBuf::from(value));
+                rest = tail;
+            }
+            [word, tail @ ..] if !word.starts_with("--") && label.is_none() => {
+                label = Some(word.clone());
+                rest = tail;
+            }
+            [] => break,
+            _ => return None,
+        }
+    }
+    let change = match (verb.as_str(), label) {
+        ("add", Some(label)) => Change::Add(label),
+        ("remove", Some(label)) => Change::Remove(label),
+        ("list", None) => Change::List,
+        _ => return None,
+    };
+    Some(Command::Household { models: models?, change })
+}
+
 fn parse_args(args: &[String]) -> Option<Command> {
     let (command, mut rest) = args.split_first()?;
+    if command == "household" {
+        return parse_household(rest);
+    }
+    let (mut shared, mut texts) = (false, false);
     let (mut models, mut low_priority, mut files) = (None, false, Vec::new());
     let (mut address, mut reset) = (None, false);
     loop {
@@ -154,6 +261,14 @@ fn parse_args(args: &[String]) -> Option<Command> {
             }
             [flag, value, tail @ ..] if flag == "--listen" && command == "serve" => {
                 address = Some(value.clone());
+                rest = tail;
+            }
+            [flag, tail @ ..] if flag == "--shared" && command == "serve" => {
+                shared = true;
+                rest = tail;
+            }
+            [flag, tail @ ..] if flag == "--texts" && command == "serve" => {
+                texts = true;
                 rest = tail;
             }
             [flag, tail @ ..] if flag == "--reset" && command == "pair" => {
@@ -174,11 +289,13 @@ fn parse_args(args: &[String]) -> Option<Command> {
     }
     match command.as_str() {
         // The priority is each connection's, as fotela asks.
-        "serve" if address.is_some() && !low_priority => Some(Command::Listen {
+        "serve" if address.is_some() && !low_priority && !texts => Some(Command::Listen {
             address: address?,
             models: models?,
+            shared,
         }),
-        "serve" if address.is_some() => None,
+        "serve" if address.is_some() || shared || (texts && low_priority) => None,
+        "serve" if texts => Some(Command::Texts { models: models? }),
         "pair" => Some(Command::Pair { models: models?, reset }),
         "serve" => Some(Command::Serve {
             models: models?,
@@ -197,6 +314,7 @@ fn parse_args(args: &[String]) -> Option<Command> {
 struct Loaded {
     pack: pack::Pack,
     model: Box<dyn family::Family>,
+    texts_only: bool,
 }
 
 fn serve(models: &Path, low_priority: bool) -> Result<(), String> {
@@ -307,7 +425,7 @@ fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &
     if kinds_of(request) != 1
         || request.download.is_some()
         || (request.photo.is_none() && request.bytes != 0)
-        || (request.load.is_none() && request.identity.is_some())
+        || (request.load.is_none() && (request.identity.is_some() || request.texts_only))
     {
         return Err("a request has one of hello, load, photo (with its bytes), text, threads, remove or download".into());
     }
@@ -319,28 +437,7 @@ fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &
         return Ok(serde_json::json!({ "removed": pack::remove(models, known)? }));
     }
     if request.hello.is_some() {
-        let packs: Vec<_> = pack::KNOWN
-            .iter()
-            .map(|k| {
-                serde_json::json!({
-                    "id": k.id,
-                    "name": k.name,
-                    "family": k.family,
-                    "dim": k.dim,
-                    "licence": k.licence,
-                    "size": k.size(),
-                    "identity": k.identity(),
-                    "previous": k.previous(),
-                    "installed": k.installed(models),
-                })
-            })
-            .collect();
-        return Ok(serde_json::json!({
-            "helper": env!("CARGO_PKG_VERSION"),
-            "pipeline": pack::PIPELINE,
-            "memory": memory(),
-            "packs": packs,
-        }));
+        return Ok(hello(models));
     }
     if let Some(id) = &request.load {
         let identity = match &request.identity {
@@ -349,13 +446,17 @@ fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &
         };
         if loaded
             .as_ref()
-            .is_none_or(|l| l.pack.known.id != id || l.pack.identity != identity)
+            .is_none_or(|l| l.pack.known.id != id || l.pack.identity != identity || l.texts_only != request.texts_only)
         {
             // The one in use is let go first: two would not fit in memory.
             *loaded = None;
             let pack = pack::Pack::open_as(models, id, &identity)?;
-            let model = family::open(&pack)?;
-            *loaded = Some(Loaded { pack, model });
+            let model = family::open(&pack, request.texts_only)?;
+            *loaded = Some(Loaded {
+                pack,
+                model,
+                texts_only: request.texts_only,
+            });
         }
         let l = loaded.as_ref().ok_or("no pack is loaded")?;
         return Ok(serde_json::json!({ "identity": l.pack.identity, "dim": l.pack.known.dim }));
@@ -381,6 +482,33 @@ fn answer(models: &Path, loaded: &mut Option<Loaded>, request: &Request, body: &
         l.model.embed_text(text)?
     };
     Ok(serde_json::json!({ "identity": l.pack.identity, "vector": vector }))
+}
+
+/// What the helper says of itself and of its packs in `models`.
+fn hello(models: &Path) -> serde_json::Value {
+    let packs: Vec<_> = pack::KNOWN
+        .iter()
+        .map(|k| {
+            serde_json::json!({
+                "id": k.id,
+                "name": k.name,
+                "family": k.family,
+                "dim": k.dim,
+                "licence": k.licence,
+                "size": k.size(),
+                "identity": k.identity(),
+                "previous": k.previous(),
+                "installed": k.installed(models),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "helper": env!("CARGO_PKG_VERSION"),
+        "pipeline": pack::PIPELINE,
+        "memory": memory(),
+        "loads_texts_only": true,
+        "packs": packs,
+    })
 }
 
 /// The memory of the computer this runs on, or of its container when that has less: fotela keeps
@@ -434,7 +562,8 @@ mod tests {
             parse_args(&args("serve --listen 0.0.0.0:8471 --models /m")),
             Some(Command::Listen {
                 address: "0.0.0.0:8471".into(),
-                models: "/m".into()
+                models: "/m".into(),
+                shared: false
             })
         );
         assert_eq!(parse_args(&args("serve --listen 0.0.0.0:8471")), None);
@@ -447,6 +576,46 @@ mod tests {
             })
         );
         assert_eq!(parse_args(&args("pair --models /m --listen a:1")), None);
+    }
+
+    #[test]
+    fn a_shared_helper_listens_and_its_households_are_added_removed_and_listed() {
+        let shared = Command::Listen {
+            address: "a:1".into(),
+            models: "/m".into(),
+            shared: true,
+        };
+        assert_eq!(parse_args(&args("serve --listen a:1 --models /m --shared")), Some(shared));
+        assert_eq!(parse_args(&args("serve --models /m --shared")), None, "only over --listen");
+        assert_eq!(
+            parse_args(&args("serve --models /m --texts")),
+            Some(Command::Texts { models: "/m".into() })
+        );
+        assert_eq!(parse_args(&args("serve --listen a:1 --models /m --texts")), None);
+        let household = |change| {
+            Some(Command::Household {
+                models: "/m".into(),
+                change,
+            })
+        };
+        assert_eq!(
+            parse_args(&args("household add one --models /m")),
+            household(Change::Add("one".into()))
+        );
+        assert_eq!(
+            parse_args(&args("household remove --models /m one")),
+            household(Change::Remove("one".into()))
+        );
+        assert_eq!(parse_args(&args("household list --models /m")), household(Change::List));
+        for wrong in [
+            "household",
+            "household add --models /m",
+            "household add a b --models /m",
+            "household list a --models /m",
+            "household add a",
+        ] {
+            assert_eq!(parse_args(&args(wrong)), None, "{wrong}");
+        }
     }
 
     #[test]
@@ -502,6 +671,17 @@ mod tests {
             serde_json::json!(pack::Known::find("eg2").unwrap().previous())
         );
         assert!(packs["memory"].as_u64().is_some_and(|m| m > 0), "{packs}");
+        assert_eq!(packs["loads_texts_only"], true);
+        let alone = Request {
+            text: Some("a dog".into()),
+            texts_only: true,
+            ..Request::default()
+        };
+        let refused = answer(dir.path(), &mut loaded, &alone, &[]).unwrap_err();
+        assert!(
+            refused.contains("a request has one of"),
+            "texts_only goes with load: {refused}"
+        );
     }
 
     #[test]

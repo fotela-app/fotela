@@ -61,6 +61,18 @@ struct Found {
     look: Look,
 }
 
+#[cfg(unix)]
+impl Known {
+    /// The bytes the backups take, and when the newest complete one was made, as last read.
+    pub(crate) fn kept(&self) -> (Option<u64>, Option<Timestamp>) {
+        let Some(list) = &self.list else {
+            return (None, None);
+        };
+        let good = list.backups.iter().filter(|b| b.complete);
+        (list.bytes, good.filter_map(|b| Timestamp::parse(&b.time)).max())
+    }
+}
+
 /// Read the list again, on a thread of its own: at once, or (`!now`) only
 /// when the last reading is old. One reading at a time.
 pub(crate) fn refresh(desk: &Arc<BackupDesk>, now: bool) {
@@ -147,7 +159,10 @@ pub(crate) async fn backups(State(app): State<Arc<App>>) -> Response {
         if let Some(bytes) = list.bytes {
             out["bytes"] = bytes.into();
         }
-        if let Some((total, free)) = list.disk {
+        // The disk is the computer's, which may not be the administrator's to see (`[fixed]`).
+        if let Some((total, free)) = list.disk
+            && !app.fixed.holds(fotela_core::Fixable::Computer)
+        {
             out["disk"] = json!({ "total": total, "free": free });
         }
         if let Some(problem) = &list.problem {
@@ -428,7 +443,7 @@ fn parse_copy(body: &[u8]) -> Result<Asked, String> {
 pub(crate) async fn copy(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -438,7 +453,7 @@ pub(crate) async fn copy(
     };
     // Only a person who proved who they are just now may have the server write to a folder.
     let refusal = "log in to copy a backup";
-    if let Some(refusal) = password_again(&app, &identity, peer, &headers, asked.password.clone(), refusal).await {
+    if let Some(refusal) = password_again(&app, &identity, &peer, &headers, asked.password.clone(), refusal).await {
         return refusal;
     }
     let job = match Job::begin(&app, Kind::Copy, "a backup is being copied") {
@@ -592,6 +607,11 @@ fn copied(report: &RestoreReport, asked: &Asked) -> Value {
         "errors": report.verify.errors.len(),
         "watched": report.watched.len(),
         "listening_set_aside": report.listening_set_aside,
+        "search_helper_set_aside": report.search_helper_set_aside,
+        "workers_set_aside": report.workers_set_aside,
+        "fixed_set_aside": report.fixed_set_aside,
+        "operator_set_aside": report.operator_set_aside,
+        "sign_in_set_aside": report.sign_in_set_aside,
         "external_not_restored": report.external_not_restored,
     })
 }

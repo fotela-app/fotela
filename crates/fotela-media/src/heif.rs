@@ -150,16 +150,18 @@ impl HeifDecoder {
     /// Decode a HEIC file to an upright image, or say why not.
     pub(crate) fn decode<R: BufRead + Seek>(&self, mut reader: R) -> Result<Picture, ThumbError> {
         let fail = |what: &str, e: &dyn std::fmt::Display| ThumbError::Decode(format!("{}: {what}: {e}", self.name()));
+        // What is not the picture's fault.
+        let ours = |what: &str, e: &dyn std::fmt::Display| ThumbError::Decoder(format!("{}: {what}: {e}", self.name()));
         // Removed with everything in it when this function returns, however
         // it returns.
         let dir = tempfile::Builder::new()
             .prefix("fotela-heif-")
             .tempdir()
-            .map_err(|e| fail("no temporary directory", &e))?;
+            .map_err(|e| ours("no temporary directory", &e))?;
         let input = dir.path().join("in.heic");
         {
-            let mut file = std::fs::File::create(&input).map_err(|e| fail("cannot write the temporary copy", &e))?;
-            std::io::copy(&mut reader, &mut file).map_err(|e| fail("cannot write the temporary copy", &e))?;
+            let mut file = std::fs::File::create(&input).map_err(|e| ours("cannot write the temporary copy", &e))?;
+            std::io::copy(&mut reader, &mut file).map_err(|e| ours("cannot write the temporary copy", &e))?;
         }
         let (mut cmd, format) = self.command(&input, &dir.path().join("out"));
         let output = dir
@@ -170,13 +172,13 @@ impl HeifDecoder {
         // What the decoder has to say goes to a file: a pipe nobody reads
         // would stall it once full.
         let complaints = dir.path().join("stderr");
-        let stderr = std::fs::File::create(&complaints).map_err(|e| fail("cannot write its log", &e))?;
+        let stderr = std::fs::File::create(&complaints).map_err(|e| ours("cannot write its log", &e))?;
         let mut child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr)
             .spawn()
-            .map_err(|e| fail("cannot be started", &e))?;
+            .map_err(|e| ours("cannot be started", &e))?;
         let started = Instant::now();
         let status = loop {
             match child.try_wait() {
@@ -184,14 +186,22 @@ impl HeifDecoder {
                 Ok(None) if started.elapsed() > TIMEOUT => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(fail("gave up", &format!("no result after {} s", TIMEOUT.as_secs())));
+                    return Err(ours("gave up", &format!("no result after {} s", TIMEOUT.as_secs())));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(4)),
-                Err(e) => return Err(fail("cannot be waited for", &e)),
+                Err(e) => return Err(ours("cannot be waited for", &e)),
             }
         };
+        // A decoder that finds no room says so in its own words, or not at all.
+        let judge = |what: &str, e: &dyn std::fmt::Display| if is_full(dir.path()) { ours(what, e) } else { fail(what, e) };
         if !status.success() {
-            return Err(fail("failed", &status));
+            // Ended from outside, as for want of memory.
+            let ended = status.code().is_none();
+            return Err(if ended {
+                ours("was ended", &status)
+            } else {
+                judge("failed", &status)
+            });
         }
         // libheif reports a file with missing data as a warning, exits with
         // success and writes a full-size picture with holes in it.
@@ -200,10 +210,10 @@ impl HeifDecoder {
             return Err(fail("the file is damaged", &line.trim()));
         }
 
-        let file = std::fs::File::open(&output).map_err(|e| fail("wrote no picture", &e))?;
+        let file = std::fs::File::open(&output).map_err(|e| judge("wrote no picture", &e))?;
         let mut limits = Limits::default();
         limits.max_alloc = Some(crate::thumb::MAX_DECODE_BYTES);
-        crate::thumb::decode_picture(BufReader::new(file), format, limits).map_err(|e| fail("wrote something unreadable", &e))
+        crate::thumb::decode_picture(BufReader::new(file), format, limits).map_err(|e| judge("wrote something unreadable", &e))
     }
 
     /// Whether this decoder is installed and decodes the known picture
@@ -235,6 +245,11 @@ impl HeifDecoder {
         }
         Ok(())
     }
+}
+
+/// Whether no more can be written in `dir`.
+fn is_full(dir: &Path) -> bool {
+    std::fs::write(dir.join("room"), vec![0u8; 1 << 20]).is_err()
 }
 
 /// The decoder this process uses for HEIC: the first candidate that
@@ -362,6 +377,39 @@ mod tests {
             assert_eq!(at, 0, "the included decoder is preferred");
         }
         assert_eq!(crate::can_thumbnail("image/heic"), !found.is_empty());
+    }
+
+    /// A photo that could not be tried is tried again somewhere; one that cannot be decoded is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_decoder_that_is_missing_or_ended_is_told_from_a_bad_picture() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let run = |script: &str| {
+            let program = dir.path().join("heif-dec");
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let decoder = HeifDecoder {
+                kind: Kind::Libheif,
+                program,
+                bundled: true,
+            };
+            decoder.decode(Cursor::new(KNOWN_PICTURE)).err().unwrap()
+        };
+        for script in ["exit 1", "exit 0", "echo no picture > \"$4\""] {
+            assert!(matches!(run(script), ThumbError::Decode(_)), "{script}");
+        }
+        assert!(matches!(run("kill -9 $$"), ThumbError::Decoder(_)));
+        let missing = HeifDecoder {
+            kind: Kind::Libheif,
+            program: dir.path().join("none"),
+            bundled: true,
+        };
+        assert!(matches!(
+            missing.decode(Cursor::new(KNOWN_PICTURE)),
+            Err(ThumbError::Decoder(_))
+        ));
+        assert!(!is_full(dir.path()) && is_full(&dir.path().join("none")));
     }
 
     #[test]

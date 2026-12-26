@@ -1,7 +1,7 @@
 ---
 title: The docs index
 status: current
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-24
 applies_to: [docs/]
 ---
 
@@ -18,6 +18,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 ## Architecture: how a part works
 
 - [storage.md](architecture/storage.md): the storage layer's interfaces, locators and sidecar keys (§4).
+- [encrypted-mode.md](architecture/encrypted-mode.md): the encrypted store: what differs from the plaintext one, damage and crashes, what is not built.
 - [write-order-and-recovery.md](architecture/write-order-and-recovery.md): the order an import writes in, and what each crash point leaves (§6).
 - [index.md](architecture/index.md): the SQLite index, rebuild, and why live equals rebuilt (§7).
 - [locking.md](architecture/locking.md): opening a data directory, flock and leases, the cache folder, NFS and SMB (§29).
@@ -35,8 +36,13 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [dng.md](architecture/dng.md): DNG thumbnails by `fotela-raw`, and its tone curve (§18).
 - [video.md](architecture/video.md): video thumbnails by a decode-only ffmpeg (§19).
 - [faces.md](architecture/faces.md): finding and describing faces with `fotela-faces`, its models and their licences, the check before a model is used, the faces kept under `derived/`, the background worker in `serve`, the face routes and `fotela faces`.
-- [search.md](architecture/search.md): finding photos by describing them: the `fotela-search` helper, its packs, their download and their check, the vectors under `derived/`, the background worker and its speeds in `serve`, the search routes and `fotela search`.
+- [search.md](architecture/search.md): finding photos by describing them: the `fotela-search` helper, its packs, their download and their check, the vectors under `derived/`, the background worker and its speeds in `serve`, one helper shared by several households, the search routes and `fotela search`.
+- [workers.md](architecture/workers.md): photo workers on other computers: which photo `serve` sends and when, what it keeps of what comes back, and what happens while none can be used.
+- [fixed-settings.md](architecture/fixed-settings.md): settings that whoever runs a server fixes in `config.toml`, so that an administrator cannot change them, and how the computer is hidden from them.
+- [outside-sign-in.md](architecture/outside-sign-in.md): an account tied to an id at an OpenID Connect service, which signs the person in; `[sign_in]` in `config.toml`, what the service has to do, and what stands in for the password asked again.
+- [operator-channel.md](architecture/operator-channel.md): the socket on which `serve` answers whoever runs it: what it tells, who may ask, why nothing of a library can be in an answer, and a server that is look only.
 - [takeout-and-time-zones.md](architecture/takeout-and-time-zones.md): filling metadata from Google Takeout, and fixing time zones (§20).
+- [import-sources.md](architecture/import-sources.md): moving a library in from another photo service: what a source is, how a run goes, what is recorded and what is not (`fotela migrate`, and in `serve` an administrator).
 - [reextract.md](architecture/reextract.md): rewriting sidecars from an older extractor, and picture sizes (§21).
 - [merge-and-live-photos.md](architecture/merge-and-live-photos.md): merging a picture and its video into one asset (§23).
 - [external-libraries.md](architecture/external-libraries.md): indexing a folder in place without writing to it (§24).
@@ -51,10 +57,11 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [what-must-never-change.md](reference/what-must-never-change.md): what no change may alter after P0 (§11).
 - [on-disk-format.md](reference/on-disk-format.md): the plaintext on-disk format: paths, sidecars, the journal, the account and links documents (§5).
 - [identifiers.md](reference/identifiers.md): asset, library and instance identifiers (§3).
-- [encrypted-format.md](reference/encrypted-format.md): the encrypted mode's format, not built yet (Appendix A).
+- [encrypted-format.md](reference/encrypted-format.md): the encrypted mode's format (Appendix A): a draft, with nobody's photos in it yet.
 - [commands.md](reference/commands.md): the P0 commands and what each does (§8).
 - [dependencies.md](reference/dependencies.md): the crates and programs fotela depends on, and why (§9).
 - [app-contract.md](reference/app-contract.md): what a phone app or other outside client may rely on: discovery, device login, uploads, reading, the changes feed, operations, errors, and what is not settled before the first app release.
+- [worker-protocol.md](reference/worker-protocol.md): what fotela and a photo worker on another computer say to each other: the messages, the results' bytes, the codes and the limits.
 - [versions.md](reference/versions.md): what the release version's three parts promise, before and after 1.0, pre-releases and development builds, and the format and interface versions beside it.
 - [restic-licences.md](reference/restic-licences.md): what is inside the bundled restic, licence by licence.
 
@@ -63,6 +70,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [running-fotela.md](guides/running-fotela.md): every command, the data-directory variables, network shares, building the helpers.
 - [testing.md](guides/testing.md): how fotela is tested (§12).
 - [ci-and-releases.md](guides/ci-and-releases.md): what CI runs where, and how a release is made and checked.
+- [writing-an-import-source.md](guides/writing-an-import-source.md): adding another photo service that people can move in from, step by step.
 - [installing.md](guides/installing.md): installing a release with `install.sh` or the Docker image, upgrading and removing it.
 
 ## Decisions

@@ -87,10 +87,22 @@ export function mismatch(shape: Shape, value: unknown, at = ""): string | null {
   return null;
 }
 
-export const account = object({ account_id: str, login: str, name: str, role: str });
+/** `outside`: signs in with the sign-in service, and has no password here. */
+export const account = object({ account_id: str, login: str, name: str, role: str, "outside?": bool });
 export type Account = Infer<typeof account>;
 
-export const session = object({ setup: bool, no_login: bool, "account?": account });
+/**
+ * `sign_in`: the sign-in service this server names. `confirmed_s`: for so many seconds yet, having signed in there
+ * again stands in for the password.
+ */
+export const session = object({
+  setup: bool,
+  no_login: bool,
+  "look_only?": bool,
+  "sign_in?": object({ name: str }),
+  "account?": account,
+  "confirmed_s?": num,
+});
 export type Session = Infer<typeof session>;
 
 export const library = object({
@@ -198,12 +210,19 @@ export type Face = Infer<typeof face>;
 export const faceCounts = object({ people: num, suggestions: num, groups: num, few: num, skipped: num, unmatched: num });
 export type FaceCounts = Infer<typeof faceCounts>;
 
-/** `GET …/faces`: whether the library finds faces, with which model, how far it has got, and what waits for an answer. */
+/** Why photos wait while no photo worker can be used, and since when, where there is a time to say. */
+const photosWaiting = object({ reason: str, "since?": str });
+
+/**
+ * `GET …/faces`: whether the library finds faces, with which model, how far it has got, and what waits for an answer.
+ * `waiting` while photos are left that no photo worker can be sent; no `since` when none has the model.
+ */
 export const facesState = object({
   enabled: bool,
   model: str,
   models: list(object({ name: str, available: bool, "personal_use_only?": bool, "reason?": str })),
   progress: object({ done: num, total: num, running: bool }),
+  "waiting?": photosWaiting,
   counts: faceCounts,
 });
 export type FacesState = Infer<typeof facesState>;
@@ -297,6 +316,8 @@ export const managedAccount = object({
   created: str,
   disabled: bool,
   removed: bool,
+  "no_password?": bool,
+  "outside?": bool,
   "ends?": str,
   grants: list(object({ library: str, level: str })),
 });
@@ -513,7 +534,8 @@ export type Resources = Infer<typeof resources>;
 export const serverState = object({
   version: str,
   uptime_seconds: num,
-  data_dir: str,
+  /** Null where whoever runs the server hides the computer: `fixed` has `computer`, and its figures in `resources` are 0 or null. */
+  data_dir: orNull(str),
   mode: str,
   lock: str,
   listen: setting(str),
@@ -530,6 +552,8 @@ export const serverState = object({
   libraries: list(libraryCounts),
   "pending?": pendingListening,
   folder_dialog: bool,
+  /** What whoever runs the server has fixed, by name: a change to it is refused with the code `fixed`. */
+  fixed: list(str),
 });
 export type ServerState = Infer<typeof serverState>;
 
@@ -573,6 +597,9 @@ const copyFindings = object({
   "errors?": num,
   "watched?": num,
   "listening_set_aside?": bool,
+  "search_helper_set_aside?": bool,
+  "workers_set_aside?": bool,
+  "sign_in_set_aside?": bool,
   "external_not_restored?": list(str),
 });
 
@@ -596,6 +623,67 @@ export type Ended = Infer<{ fields: typeof ended }>;
 
 const skipped = object({ path: str, reason: str });
 export type Skipped = Infer<typeof skipped>;
+
+/** A long list as the move from another service gives it: how many, and the first hundred at most. */
+const cut = <S extends Shape>(item: S) => object({ count: num, first: list(item) });
+const decided = object({ recorded: num, already_had: num, before: num, refused: num });
+
+/** What a move looked at (`applied` false) or brought in; `stopped` is why it did not get through. */
+export const migrateReport = object({
+  applied: bool,
+  stopped: orNull(str),
+  notes: cut(str),
+  files: object({
+    total: num,
+    new: num,
+    new_bytes: num,
+    already_there: num,
+    another_copy: num,
+    in_trash: num,
+    purged: num,
+    not_reached: num,
+    left_out: list(object({ reason: str, files: num })),
+    not_a_photo: cut(skipped),
+    unreadable: cut(skipped),
+  }),
+  decided: object({
+    captured: decided,
+    description: decided,
+    place: decided,
+    favorite: decided,
+    rating: decided,
+    tags: decided,
+    names: decided,
+    in_albums: decided,
+  }),
+  albums: object({ new: cut(str), stay_deleted: num }),
+  months: list(object({ month: str, tagged: num, offset_min: orNull(num), based_on: num, from_month: orNull(str) })),
+});
+export type MigrateReport = Infer<typeof migrateReport>;
+
+const asked = { run: num, source: str, folder: str, library: str, apply: bool, started: str } as const;
+
+/** `GET /api/admin/migrate`: the services there are, the move that runs and how the last one ended. */
+export const migrateState = object({
+  sources: list(object({ id: str, service: str })),
+  "running?": object({
+    ...asked,
+    stopping: bool,
+    bytes_read: num,
+    progress: object({ step: str, done: num, total: num }),
+  }),
+  // Exactly one of `refused`, `failed` and `report`.
+  "last?": object({
+    ...asked,
+    finished: str,
+    stop_asked: bool,
+    "free?": num,
+    "refused?": str,
+    "failed?": str,
+    "report?": migrateReport,
+  }),
+});
+export type MigrateState = Infer<typeof migrateState>;
 
 export const watchedFolder = object({
   dir: str,
@@ -658,17 +746,25 @@ export type SignInWaited = Infer<typeof signInWaited>;
 /** A library's photos with a vector: `passed_over` those no picture could be made of. */
 const searchProgress = object({ done: num, total: num, passed_over: num, "running?": bool, "seconds_left?": num });
 
-/** A switch to another model, or its upgrade (`why` "upgrade"): its progress, or why it waits. */
-const searchSwitch = object({ model: str, "identity?": str, why: str, "held?": str, "progress?": searchProgress });
+/**
+ * A switch to another model, or its upgrade (`why` "upgrade"): its progress, with `waiting` while photos are left
+ * that no photo worker can be sent, or why it is held.
+ */
+const searchSwitch = object({ model: str, "identity?": str, why: str, "held?": str, "progress?": searchProgress, "waiting?": photosWaiting });
 
-/** `GET /api/v1/libraries/{slug}/search/state`: whether search can be used, and how far the library's photos are. */
+/**
+ * `GET /api/v1/libraries/{slug}/search/state`: whether search can be used, and how far the library's photos are.
+ * `max_characters` is the longest search text taken; an older server leaves it out and takes 1,000.
+ */
 export const searchState = object({
   ready: bool,
   "reason?": str,
   "checking?": bool,
   model: str,
   speed: str,
+  "max_characters?": num,
   progress: searchProgress,
+  "waiting?": photosWaiting,
   "switch?": searchSwitch,
 });
 export type SearchState = Infer<typeof searchState>;
@@ -697,6 +793,7 @@ export const searchModel = object({
   "checking?": bool,
   model: str,
   speed: str,
+  "max_characters?": num,
   "identity?": str,
   "serving?": str,
   "switch?": searchSwitch,
@@ -704,6 +801,9 @@ export const searchModel = object({
   "download_failed?": object({ model: str, reason: str }),
   packs: list(searchPack),
   speeds: list(str),
-  helper: object({ where: str, "address?": str, "version?": str, "outdated?": bool, "memory?": num }),
+  // Photo workers look at the photos: of the speeds, only whether it is paused matters.
+  "workers?": bool,
+  // `shared`: by several households, for search texts only; `operator`: named in config.toml, not chosen on the page.
+  helper: object({ where: str, "address?": str, "version?": str, "outdated?": bool, "memory?": num, "shared?": bool, "operator?": bool }),
 });
 export type SearchModel = Infer<typeof searchModel>;

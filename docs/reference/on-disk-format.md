@@ -1,7 +1,7 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -14,8 +14,8 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
 ```
 <data>/
   instance.json                 truth: instance_id, mode, format_version, creation time
-  config.toml                   settings the user may change: a head comment and `[serve]` (`listen`, `origins`, `trust_proxy`), where `serve` listens when started with no listening flag; written whole by `fotela listen set` and the page (`fotela-core/src/config.rs`)
-  config.toml.restored          only after `fotela backup restore`, when the original had a `[serve]` table: that table, set aside, see §34
+  config.toml                   settings the user may change: a head comment and `[serve]` (`listen`, `origins`, `trust_proxy`), where `serve` listens when started with no listening flag; written whole by `fotela listen set` and the page (`fotela-core/src/config.rs`); and `[search_helper]` (`address`, `fingerprint`, `token_file`), a search helper shared by several households, written only by whoever runs the server, see [search](../architecture/search.md); and `[[workers]]` (`address`, `fingerprint`, `token_file`, and `connections`, 1 when absent), the photo workers, written likewise, see [photo workers](../architecture/workers.md); and what whoever runs the server sets, never written by fotela: `[fixed]` (`settings`), see [fixed settings](../architecture/fixed-settings.md), and `[operator]` (`socket`, `look_only`), see [the operator channel](../architecture/operator-channel.md), and `[sign_in]` (`name`, `issuer`, `authorize`, `client_id`, `jwks`), see [signing in with a sign-in service](../architecture/outside-sign-in.md)
+  config.toml.restored          only after `fotela backup restore`, when the original had a `[serve]`, `[search_helper]`, `[fixed]`, `[operator]` or `[sign_in]` table or a `[[workers]]` entry: those tables, set aside, see §34
   watch.json                    truth: the watched folders, their libraries and delete switches, see §26
   backup.json                   truth: where backups go (if set), may hold the password; never backed up, see §34
   watch.json.restored           only after `fotela backup restore`: the original's watched folders, set aside, see §34
@@ -385,7 +385,8 @@ All three are in `meta/system/`, rewritten whole on every change, never in the i
 
 **`accounts.json`** (`{"v", "accounts", "devices"?, "groups"?}`). Each key added by `family-and-friends` is written after the keys that were there, and left out while empty, absent or false, so that a document that uses none is byte for byte what an older build wrote, and an older build keeps the keys it does not know when it writes the document back:
 
-- An account's new keys come after `grants`, in alphabetical order: `ends` (a time in UTC: from then the account is as disabled), `invitation` (the id of the link it was made with), `left` (ids of libraries the account left while a group still grants them), `removed` (true: only `account_id`, `name` and `created` still mean anything; `disabled` is true with it, the password is the text `removed` and the login is `gone-` and the id in lower case) and `seen_shared` (when the account last looked at what is shared with it).
+- An account's new keys come after `grants`, in alphabetical order: `ends` (a time in UTC: from then the account is as disabled), `invitation` (the id of the link it was made with), `left` (ids of libraries the account left while a group still grants them), `outside_id` (the id at the [sign-in service](../architecture/outside-sign-in.md) by which the person is signed in, 1 to 255 visible ASCII characters; it counts only while the password is the word `outside`), `removed` (true: only `account_id`, `name` and `created` still mean anything; `disabled` is true with it, the password is the text `removed` and the login is `gone-` and the id in lower case) and `seen_shared` (when the account last looked at what is shared with it).
+- An account's `password` is the PHC string of its Argon2id hash, or a word that is no hash, so that every build refuses every password: `removed`, `unset` for the first administrator until their first password is set, or `outside` for an account a sign-in service signs in. A build that does not know `outside` lets nobody log in to it, and an administrator can set a password there; from then on the password counts and the `outside_id` that stays beside it does not.
 - A grant `{library_id, level}` may carry `since`, the time it was first given.
 - A device is `{device_id, account_id, name, token, created, by?}`, `token` being the BLAKE3 hash of its token ([listening and devices](../architecture/listening-and-devices.md) §28.2). `by` (`add-a-phone`) says how the device was added when not with the password. The one value written is `code`, for a phone that logged in with a one-time code; the key is left out for a device that logged in with the password, so a document without such a phone is byte for byte what it was. Any value of `by`, one a later build writes included, is kept, and means that the device needs the account's current password to set a new one.
 - `groups` comes after `devices`: `[{"group_id", "name", "members": [account_id…], "grants": [grant…]}]`. A group's grants are its own; no account's `grants` holds what a group gives.

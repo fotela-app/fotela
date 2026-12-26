@@ -203,6 +203,15 @@ impl Jobs {
         out
     }
 
+    /// The newest failure among how the last job of each kind ended: its kind and when, and not what
+    /// went wrong, which may name a library or a folder.
+    #[cfg(unix)]
+    pub(crate) fn last_failure(&self) -> Option<(Kind, Timestamp)> {
+        let now = self.now();
+        let failed = now.last.iter().filter(|(_, last)| !last.ok);
+        failed.map(|(kind, last)| (*kind, last.finished)).max_by_key(|(_, at)| *at)
+    }
+
     fn end(&self, ok: bool, summary: String, findings: Option<serde_json::Value>) {
         let mut now = self.now();
         if let Some(r) = now.running.take() {
@@ -299,7 +308,8 @@ pub(crate) struct Started {
 /// seconds_left, here}`, `here` saying whether this page, where it is, can
 /// keep it. `folder_dialog`: whether this page may open the system's folder
 /// dialog (`POST /api/admin/folder-dialog`): it is on this computer, and the
-/// system has one.
+/// system has one. `fixed`: the names of what whoever runs the server has
+/// fixed; with `computer` among them `data_dir` is null.
 pub(crate) async fn server(
     State(app): State<Arc<App>>,
     ConnectInfo(Peer { addr, local, .. }): ConnectInfo<Peer>,
@@ -347,7 +357,7 @@ pub(crate) async fn server(
     let mut body = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_seconds": app.resources.uptime_seconds(),
-        "data_dir": s.data_dir,
+        "data_dir": (!app.fixed.holds(fotela_core::Fixable::Computer)).then_some(&s.data_dir),
         "mode": s.mode,
         "lock": s.lock,
         "listen": reach.from.listen.answer(reach.setting.listen.to_string().into()),
@@ -361,6 +371,7 @@ pub(crate) async fn server(
         "recovery": s.recovery,
         "resources": resources,
         "libraries": libraries,
+        "fixed": app.fixed.names(),
         "folder_dialog": crate::folder_dialog::available() && crate::auth::on_this_computer(addr.ip(), &headers),
     });
     if let Some(pending) = &now.pending {

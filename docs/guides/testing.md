@@ -1,7 +1,7 @@
 ---
 title: Testing
 status: current
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-24
 applies_to: [crates/*/tests/integration.rs, crates/fotela-core/tests/, crates/fotela/tests/, crates/fotela-store/tests/, crates/fotela-media/tests/, crates/fotela-protocol/src/, web/walk/]
 ---
 
@@ -18,7 +18,8 @@ The commands to run are in `CLAUDE.md` ("Commands"). This guide says what each k
 | `#[cfg(test)]` modules in `crates/*/src/` | Unit tests of one module, including the golden tests of `fotela-protocol` (golden tests and the frozen fixture, below) |
 | `crates/fotela-store/tests/` | The store: the plaintext store, the external (read-only) store, the combined `Stores`, the file system probe, the backup set and restic |
 | `crates/fotela-media/tests/` | Metadata extraction against the real encodings in `fixtures/` (their origin is in `fixtures/README.md`), and the known DNG |
-| `crates/fotela-core/tests/` | The core on a real data directory, with a deterministic environment: import, journal, rebuild, verify, merge, scan, watch, uploads, trash, backup, accounts, leases and lock modes, the changes feed. `common/mod.rs` makes the sandbox |
+| `crates/fotela-sources/tests/` | What the crate of the other photo services may not do: depend on another crate of fotela, write a file, open a connection |
+| `crates/fotela-core/tests/` | The core on a real data directory, with a deterministic environment: import, journal, rebuild, verify, merge, scan, watch, uploads, trash, backup, accounts, leases and lock modes, the changes feed, the importer from another photo service (`bring.rs`) and the rules every one of its sources keeps (`source_kit.rs`). `common/mod.rs` makes the sandbox |
 | `crates/fotela/tests/` | The real binary: the command line, the HTTP server, crashes, locking, listening, backup, the page. `common/mod.rs` holds the harness (`Cli`, `Server`, `Reply`, `item_named`) |
 | `crates/fotela-raw/tests/` | The DNG helper program |
 | `web/src/**/*.test.ts(x)` | The page's logic and components (vitest in a fake browser, `npm test`) |
@@ -30,7 +31,7 @@ Each crate's files under `tests/` are one test program, `tests/integration.rs`, 
 
 ### Storage interface conformance
 
-`fotela-store/src/conformance.rs` is one set of black-box tests of the `BlobStore` / `MetaStore` interfaces (`run_all`), of a read-only blob store (`read_only`) and of the derived store (`derived`). They are exported as functions, so the plaintext store, the external store and a future encrypted store all call the same ones.
+`fotela-store/src/conformance.rs` is one set of black-box tests of the `BlobStore` / `MetaStore` interfaces (`run_all`), of a read-only blob store (`read_only`), of the derived store (`derived`), of uploads (`uploads`) and of the search vectors (`vectors`). They are exported as functions: the plaintext store and the encrypted one call the same ones, and the external store calls `read_only`.
 
 ### Rebuild equivalence
 
@@ -48,6 +49,10 @@ The golden tests of `fotela-protocol` (sidecar bytes, journal lines, the account
 
 `crates/fotela/tests/fixtures/plain-v1/` is a data directory written once on macOS and checked in byte for byte (`.gitattributes` marks it `-text`). Every platform's tests copy it, rebuild the index from it and serve it (`fixture.rs`); `plain-v1.dump` is the canonical dump of the index of that run. It is never regenerated or reformatted: if a change cannot read it, the change is wrong. A new format feature gets a new folder beside it (`fixtures/README.md`).
 
+### The photo worker
+
+`crates/fotela-worker/src/front/tests.rs` and `src/session/tests.rs` run it against stand-in decoders; `tests/integration.rs` runs the program with real photos and compares every result with the one made here, byte for byte. Two things show only on Linux: `nothing_a_session_started_outlives_it` looks for a process that made itself independent there alone, and a run in a container with a read-only file system and no network shows that the worker writes only in `--data` and connects to nothing.
+
 ### The tests that need an external program
 
 HEIC, DNG, video, faces, backup, NFS and the page depend on something that is not always there. Without a variable the tests report what they found and pass; with it, they fail when the environment is not as stated, so a pass cannot be vacuous.
@@ -60,19 +65,20 @@ HEIC, DNG, video, faces, backup, NFS and the page depend on something that is no
 | `FOTELA_TEST_FACES=included=works` (`included`, `sface` or `edgeface`; `works` or `refused`) | the face tests when `fotela-faces` or a named model is missing or fails its check on the known photographs; `included` is the helper with both SFace and EdgeFace (`FOTELA_FACES_DIR`, absolute, names the folder holding `fotela-faces` and `fotela-face-models/`) |
 | `FOTELA_TEST_BACKUP=works` | the backup tests when restic is missing (`FOTELA_BACKUP_TOOL_DIR`, absolute) |
 | `FOTELA_TEST_SEARCH=works` | the tests of the real search helper and pack when `fotela-search` or the pack is missing or fails its check (`FOTELA_SEARCH_DIR`, absolute, names the folder holding `fotela-search`; `FOTELA_SEARCH_MODELS` the models folder with `eg2` installed) |
+| `FOTELA_TEST_WORKER=works` | the comparison with the real photo worker (`crates/fotela/tests/workers.rs`) when `fotela-worker` is not beside `fotela` (`FOTELA_WORKER_DIR`, absolute, names another folder) |
 | `FOTELA_TEST_DOWNLOAD=works` | the one download test that goes out to the network, through the system's certificates (`crates/fotela-search/src/download.rs`); without it it says NOT TESTED |
 | `FOTELA_TEST_WEB=works` | `crates/fotela/tests/page.rs` when the stand-in page is embedded instead of the built one |
 | `FOTELA_TEST_NFS=works` (with `FOTELA_TEST_NFS_DIR`, optionally `FOTELA_TEST_NFS_DIR_B`) | the NFS tests in `crates/fotela/tests/nfs.rs`; without it they print `NOT TESTED`. `scripts/test-nfs.sh` sets this up on Linux as root |
 
-Test binaries run from their crate's folder, so a path in these variables must be absolute. CI sets `FOTELA_TEST_RAW`, and `FOTELA_TEST_BACKUP` with restic fetched by `scripts/fetch-restic.sh`; it has no HEIC decoder, so the HEIC tests there prove nothing. The release workflow runs the workspace tests again with the shipped helpers (`FOTELA_TEST_*=works`). Neither fetches the face models or the search model yet, so the face and search tests there print NOT TESTED (see [faces](../architecture/faces.md) and [search](../architecture/search.md)).
+Test binaries run from their crate's folder, so a path in these variables must be absolute. CI sets `FOTELA_TEST_RAW` and `FOTELA_TEST_WORKER`, and `FOTELA_TEST_BACKUP` with restic fetched by `scripts/fetch-restic.sh`; it has no HEIC decoder, so the HEIC tests there prove nothing. The release workflow runs the workspace tests again with the shipped helpers (`FOTELA_TEST_*=works`). Neither fetches the face models or the search model yet, so the face and search tests there print NOT TESTED (see [faces](../architecture/faces.md) and [search](../architecture/search.md)).
 
 ### The server, the routes and the page
 
-- `crates/fotela/tests/accounts.rs` walks every route as every kind of person; `what_each_route_needs_is_exactly_this` pins what each entry of the route table needs, and a new route needs a line in it. `guard.rs`, `login.rs`, `devices.rs`, `listen.rs` and `proxy.rs` cover the checks in front of the routes.
+- `crates/fotela/tests/accounts.rs` walks every route as every kind of person; `what_each_route_needs_is_exactly_this` pins what each entry of the route table needs, and a new route needs a line in it. `guard.rs`, `login.rs`, `devices.rs`, `listen.rs` and `proxy.rs` cover the checks in front of the routes. `outside.rs` signs people in with a sign-in service made in the test, with keys of its own.
 - `app_interface.rs`: `version_1_answers_have_exactly_these_fields` pins every version 1 answer field by field.
 - `crates/fotela/tests/smoke.rs` is the only release-build test: a whole first use of the binary (import, verify, rebuild, serve). CI runs it as the last step with `cargo test --release -p fotela --test smoke`.
 - The page's checks: `npm run check` (types, lint, no string outside the catalogue), `npm test`, and `npm run licences`. The router tests and the Rust tests both hold the page's addresses to `web/src/paths.json`.
-- **The walk** (`web/walk/`): Node runs TypeScript directly, `playwright-core` drives a real browser against the real binary and a production build of the page, on a synthetic library. `node walk/run.ts --bin ../target/debug/fotela --channel chrome [--only <names> | --except <names>]` runs it (names separated by commas; a name that is no walk is refused); the scenarios are in `web/walk/scenarios/` (`accounts`, `app`, `backup`, `console`, `devices`, `language`, `layout`, `login`, `organise`, `timeline`, `trash`, `upload`, `viewer`, `zones`), and `contract` (`web/walk/contract.ts`) holds every shape in `web/src/api/` to the real answers, with a field more or fewer not allowed. On every page it checks for no error in the console, no policy violation and no request that goes elsewhere; `layout` also checks truncation, overlap, contrast, keyboard-only use and touch targets in two languages, three widths and light and dark. It takes about four minutes. CI runs it on Linux with a headless Chromium, in two legs side by side ([CI and releases](ci-and-releases.md)). Firefox and Safari are not part of it.
+- **The walk** (`web/walk/`): Node runs TypeScript directly, `playwright-core` drives a real browser against the real binary and a production build of the page, on a synthetic library. `node walk/run.ts --bin ../target/debug/fotela --channel chrome [--only <names> | --except <names>]` runs it (names separated by commas; a name that is no walk is refused); the scenarios are in `web/walk/scenarios/` (`accounts`, `app`, `backup`, `console`, `devices`, `language`, `layout`, `login`, `organise`, `outside` (with a sign-in service of its own, `web/walk/service.ts`), `timeline`, `trash`, `upload`, `viewer`, `zones`), and `contract` (`web/walk/contract.ts`) holds every shape in `web/src/api/` to the real answers, with a field more or fewer not allowed. On every page it checks for no error in the console, no policy violation and no request that goes elsewhere; `layout` also checks truncation, overlap, contrast, keyboard-only use and touch targets in two languages, three widths and light and dark. It takes about four minutes. CI runs it on Linux with a headless Chromium, in two legs side by side ([CI and releases](ci-and-releases.md)). Firefox and Safari are not part of it.
 
 ### Platforms, scale and what is not tested
 

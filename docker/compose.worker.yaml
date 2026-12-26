@@ -1,0 +1,53 @@
+# A photo worker for fotela on other computers: it makes their thumbnails, faces and search vectors.
+# Whoever runs this computer can see the photos while they are worked on.
+#
+#   docker compose -f compose.worker.yaml run --rm models     # the search model, 1.8 GB; or leave it out
+#   docker compose -f compose.worker.yaml up -d
+#   docker compose -f compose.worker.yaml exec worker fotela-worker household add <name> --data /worker
+#
+# The last prints that household's pairing code once: fw1.<token>.<fingerprint>. Where they go in its
+# config.toml is in docs/guides/installing.md, "Photo workers". Keep a copy of key.der and
+# certificate.der from the volume worker-data: without them every household has to pair again.
+services:
+  worker:
+    image: ghcr.io/fotela-app/fotela:latest
+    restart: unless-stopped
+    entrypoint: ["tini", "--", "fotela-worker"]
+    # One photo of one household at a time in a container: that is the wall between households. For
+    # more at once run more of these containers, each with a volume and a port of its own.
+    command: ["serve", "--listen", "0.0.0.0:8472", "--data", "/worker", "--models", "/models", "--places", "1"]
+    # A photo made to take over a decoder finds little here to write to or to become.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    volumes:
+      - worker-data:/worker
+      - models:/models:ro
+    tmpfs:
+      # The photo being worked on and every temporary file, in memory only.
+      - /worker/scratch:uid=1000,mode=0700,size=2g
+    ports:
+      # Only where the fotelas can reach it: put the address to listen on before it, "10.0.0.5:8472:8472".
+      - "8472:8472"
+    networks: [worker]
+
+  # Only run by hand, once: the worker itself connects to nothing.
+  models:
+    image: ghcr.io/fotela-app/fotela:latest
+    profiles: [setup]
+    entrypoint: ["tini", "--", "fotela-search"]
+    command: ["download", "--models", "/models", "eg2"]
+    volumes:
+      - models:/models
+
+networks:
+  worker:
+    driver_opts:
+      # Answers go out, but what the container sends by itself gets no answer from outside. The full
+      # wall is a firewall rule on the computer that drops new connections from this network.
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+
+volumes:
+  worker-data:
+  models:

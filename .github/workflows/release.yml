@@ -135,18 +135,19 @@ jobs:
         with:
           path: face-models-work
           key: face-models-${{ hashFiles('scripts/face-models/pins.sh', 'scripts/fetch-face-models.sh') }}
-      - run: cargo build --release --locked -p fotela -p fotela-raw -p fotela-faces -p fotela-search
+      - run: cargo build --release --locked -p fotela -p fotela-raw -p fotela-faces -p fotela-search -p fotela-worker
       - run: sh scripts/package-release.sh "$VERSION" "$TARGET" dist --bundles bundles
         env:
           FOTELA_FACE_MODELS_WORK: ${{ github.workspace }}/face-models-work
       - name: check the archive as shipped
         run: python3 -I scripts/check-release.py "dist/fotela-$VERSION-$TARGET.tar.gz" "$VERSION"
       # The whole test suite once more, with the decoders, the RAW helper, the
-      # face helper and restic taken from the folder that ships: each must be
-      # found working.
+      # face helper, restic and, on Linux, the photo worker taken from the folder
+      # that ships: each must be found working.
       - name: test with the shipped helpers
         run: |
           shipped=$PWD/dist/fotela-$VERSION-$TARGET
+          if [ "$RUNNER_OS" = Linux ]; then export FOTELA_WORKER_DIR="$shipped" FOTELA_TEST_WORKER=works; fi
           FOTELA_HEIF_DIR=$shipped/fotela-heif \
           FOTELA_VIDEO_DIR=$shipped/fotela-video \
           FOTELA_RAW_DIR=$shipped \

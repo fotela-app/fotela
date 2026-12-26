@@ -6,7 +6,7 @@ import { endAfterDays, startOfLocalDay, tomorrowDay } from "../../sharing/ends";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, Field, inputClass } from "../../ui";
 import { QrCode } from "../../ui/QrCode";
-import { useOwnPassword } from "../console/parts";
+import { useFixed, useOwnPassword } from "../console/parts";
 import { LinkBox, linkFor } from "./LinkBox";
 import { firstOther, othersOf, useHasAccount } from "./RelateForm";
 
@@ -33,6 +33,8 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
   const [levels, setLevels] = useState<Record<string, string>>({});
   const [ticked, setTicked] = useState<string[]>([]);
   const [own, setOwn] = useState(true);
+  // No library can be made here, so none is promised.
+  const librariesFixed = useFixed("libraries");
   const [end, setEnd] = useState<End>("never");
   const [date, setDate] = useState("");
   const [kind, setKind] = useState("");
@@ -45,7 +47,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
     event.preventDefault();
     const current = role === "administrator" ? password.current() : {};
     if (current === null) return;
-    const body: InvitationRequest = { name: name.trim(), role, own_library: own, ...current };
+    const body: InvitationRequest = { name: name.trim(), role, own_library: own && !librariesFixed, ...current };
     const grants = Object.entries(levels).map(([library, level]) => ({ library, level }));
     if (role === "member" && grants.length > 0) body.grants = grants;
     if (ticked.length > 0) body.groups = ticked;
@@ -191,10 +193,12 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
           </div>
           <p className="text-sm text-muted">{t("invite.relationHint")}</p>
         </fieldset>
-        <label className="flex min-h-11 items-center gap-3">
-          <input type="checkbox" className="size-5" checked={own} onChange={(event) => setOwn(event.target.checked)} />
-          <span>{t("invite.ownLibrary")}</span>
-        </label>
+        {librariesFixed ? null : (
+          <label className="flex min-h-11 items-center gap-3">
+            <input type="checkbox" className="size-5" checked={own} onChange={(event) => setOwn(event.target.checked)} />
+            <span>{t("invite.ownLibrary")}</span>
+          </label>
+        )}
         <Field label={t("invite.ends")}>
           {(props) => (
             <select {...props} className={inputClass} value={end} onChange={(event) => setEnd(event.target.value as End)}>

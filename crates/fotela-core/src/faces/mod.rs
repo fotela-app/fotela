@@ -13,7 +13,6 @@
 
 mod attach;
 mod cluster;
-mod found;
 mod library;
 mod propose;
 mod shown;
@@ -21,16 +20,25 @@ mod suggest;
 mod vectors;
 
 pub use attach::{Attached, attach};
-pub use found::{Found, PhotoFaces, found_in, kind};
-pub use library::{DESCRIBE_SIDE, LibraryFaces, Looked, candidates};
+pub use library::{LibraryFaces, Looked, candidates};
 pub use propose::propose;
 pub use shown::{AssetFaces, FaceState, Person, ShownFace, face_jpeg, shown_faces};
 
 /// The helper and its models, for those above this crate.
 pub use fotela_index::{FaceDecision, FaceDecisions, FaceSettings, Verdict};
-pub use fotela_media::faces::{DIR_ENV, FaceEngine, FaceHelper, FaceModel, helper_in, this_helper};
+pub use fotela_media::faces::{
+    DESCRIBE_SIDE, DIR_ENV, FaceEngine, FaceHelper, FaceModel, Found, PhotoFaces, found_in, helper_in, model_of_version,
+    this_helper,
+};
 
 use fotela_protocol::journal::FaceRef;
+
+/// The derived kind of a model version (`sface-d7911c85` gives
+/// `faces-sface-d7911c85`): vectors of two versions are never compared, so
+/// each has its own entries.
+pub fn kind(version: &str) -> String {
+    format!("faces-{version}")
+}
 
 /// One face a detector found, and its vector from the recognition model.
 #[derive(Debug, Clone, PartialEq)]
@@ -294,4 +302,15 @@ pub enum Reason {
     /// It is in a group holding too large a share of the library's faces
     /// ([`Params::collapse_share`]).
     TooLarge,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kind;
+
+    #[test]
+    fn each_model_version_has_its_own_kind() {
+        assert_eq!(kind("sface-d7911c85"), "faces-sface-d7911c85");
+        assert!(kind("edgeface-233ad9e1").len() <= 32);
+    }
 }

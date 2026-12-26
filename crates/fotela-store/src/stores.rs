@@ -1,20 +1,49 @@
 //! One store for a whole data directory: blobs of an external library come
 //! from the user's folder, everything else from the plain store.
 
+use crate::upload::Area;
+use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
-    JournalEntry, JournalInfo, MetaStore, NameHint, PlainStore, Result, Staged, StoreError, UploadArea, UploadId,
+    JournalEntry, JournalInfo, MetaStore, NameHint, PlainStore, Result, SealedStore, SegmentText, Staged, StoreError, UploadArea,
+    UploadId,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
 use std::collections::HashMap;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// A store of the data directory's own files, plain or encrypted. The whole directory is one or
+/// the other.
+pub(crate) trait Own: BlobStore + MetaStore + DerivedStore + crate::VectorStore {
+    /// Every library described under `meta/`, sorted by slug.
+    fn libraries(&self) -> Result<Vec<LibraryDoc>>;
+    fn create_library(&self, doc: &LibraryDoc) -> Result<()>;
+    /// Knows a library that another store on this data directory created; writes nothing.
+    fn open_library(&self, doc: &LibraryDoc);
+    /// The directories the open-time probe checks: the data root, `meta/`, `originals/`, and the
+    /// `.staging` folder of each internal library that has one. Nothing of an external library.
+    fn probe_dirs(&self) -> Result<Vec<PathBuf>>;
+    fn derived_root(&self) -> &Path;
+    /// Where the uploads of each library known now lie.
+    fn areas(&self) -> HashMap<LibraryId, Area>;
+    fn flushes(&self) -> bool;
+    /// See [`Stores::find_original`].
+    fn find_original(&self, lib: &LibraryId, hash: &ContentHash, purged: u32, near: Option<&Locator>) -> Result<Option<Locator>>;
+    fn vector_tables(&self) -> &Tables;
+    fn share_vector_tables(&mut self, tables: Tables);
+}
+
+enum Mode {
+    Plain(PlainStore),
+    Sealed(SealedStore),
+}
 
 /// Every store of one data directory. Blobs of an external library are read
 /// from the user's folder; everything else lives in the data directory.
 pub struct Stores {
-    plain: PlainStore,
+    mode: Mode,
     external: HashMap<LibraryId, ExternalStore>,
 }
 
@@ -45,24 +74,51 @@ impl Stores {
                 external.insert(doc.library_id.clone(), ExternalStore::new(doc.library_id.clone(), folder));
             }
         }
-        Ok(Self { plain, external })
+        Ok(Self {
+            mode: Mode::Plain(plain),
+            external,
+        })
     }
 
-    /// The bytes of every file under `derived/` (see [`PlainStore::derived_bytes`]).
+    /// The store of an encrypted data directory, which has no external libraries.
+    pub fn sealed(store: SealedStore) -> Self {
+        Self {
+            mode: Mode::Sealed(store),
+            external: HashMap::new(),
+        }
+    }
+
+    fn own(&self) -> &dyn Own {
+        match &self.mode {
+            Mode::Plain(store) => store,
+            Mode::Sealed(store) => store,
+        }
+    }
+
+    /// The bytes of every file under `derived/`, of every library and kind: what
+    /// the caches made from the originals take. Walks the folder without
+    /// following a symbolic link; what cannot be read, or is removed while it
+    /// is walked, is not counted. Slow on a large library: not for a request.
     pub fn derived_bytes(&self) -> u64 {
-        self.plain.derived_bytes()
+        walkdir::WalkDir::new(self.own().derived_root())
+            .into_iter()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_type().is_file())
+            .filter_map(|entry| entry.metadata().ok())
+            .map(|meta| meta.len())
+            .sum()
     }
 
     /// Every library described under `meta/`, sorted by slug (delegates).
     pub fn libraries(&self) -> Result<Vec<LibraryDoc>> {
-        self.plain.libraries()
+        self.own().libraries()
     }
 
     /// Probe each directory this data directory writes to, in order; the
     /// warnings of all of them, or the first error.
     pub fn probe(&self, checks: FsChecks, ops: &dyn ProbeOps) -> Result<Vec<String>> {
         let mut warnings = Vec::new();
-        for dir in self.plain.probe_dirs()? {
+        for dir in self.own().probe_dirs()? {
             warnings.extend(probe_dir(&dir, checks, ops)?);
         }
         Ok(warnings)
@@ -70,7 +126,7 @@ impl Stores {
 
     /// Creates the library; one with an `external_root` also gets its `ExternalStore`.
     pub fn create_library(&mut self, doc: &LibraryDoc) -> Result<()> {
-        self.plain.create_library(doc)?;
+        self.own().create_library(doc)?;
         if let Some(folder) = &doc.external_root {
             self.external
                 .insert(doc.library_id.clone(), ExternalStore::new(doc.library_id.clone(), folder));
@@ -82,7 +138,7 @@ impl Stores {
     /// directory created (a server's reading side learning of what its
     /// writer made): nothing is read or written.
     pub fn open_library(&mut self, doc: &LibraryDoc) {
-        self.plain.open_library(doc);
+        self.own().open_library(doc);
         if let Some(folder) = &doc.external_root {
             self.external
                 .insert(doc.library_id.clone(), ExternalStore::new(doc.library_id.clone(), folder));
@@ -94,11 +150,20 @@ impl Stores {
     /// instance's purge kills, and the instance the ones the viewer's worker
     /// appends.
     pub fn share_vectors_with(&mut self, other: &Stores) {
-        self.plain.vector_tables = other.plain.vector_tables.clone();
+        let tables = other.own().vector_tables().clone();
+        match &mut self.mode {
+            Mode::Plain(store) => store.share_vector_tables(tables),
+            Mode::Sealed(store) => store.share_vector_tables(tables),
+        }
     }
 
-    pub(crate) fn plain(&self) -> &PlainStore {
-        &self.plain
+    /// For what works on the plain files themselves. The backup of an encrypted data directory is
+    /// not built yet.
+    pub(crate) fn plain(&self) -> Result<&PlainStore> {
+        match &self.mode {
+            Mode::Plain(store) => Ok(store),
+            Mode::Sealed(_) => Err(StoreError::Unsupported("the backup of an encrypted data directory")),
+        }
     }
 
     /// The external store of `lib`, if it is an external library.
@@ -108,7 +173,8 @@ impl Stores {
 
     /// The uploads of this data directory's internal libraries.
     pub fn upload_area(&self) -> UploadArea {
-        self.plain.upload_area(|lib| self.external.contains_key(lib))
+        let own = self.own();
+        UploadArea::new(own.areas(), self.external.keys().cloned().collect(), own.flushes())
     }
 
     /// A complete upload as a staged file: reads `u-<id>.upload` once for its
@@ -117,17 +183,23 @@ impl Stores {
     /// The state file is left alone. Refused for an external library.
     pub fn stage_upload(&self, lib: &LibraryId, id: &UploadId) -> Result<Staged> {
         self.refuse_external(lib)?;
-        self.plain.stage_upload(lib, id)
+        self.upload_area().stage_upload(lib, id)
     }
 
     /// The locator of an original with this content, found by name: final
     /// names contain `-` and the first 8 characters of the hash. With `near`
     /// (a primary's locator), also the files in its folder named after its
-    /// stem (a Live Photo's video). `None` when nothing matches. Refused for
-    /// an external library.
-    pub fn find_original(&self, lib: &LibraryId, hash: &ContentHash, near: Option<&Locator>) -> Result<Option<Locator>> {
+    /// stem (a Live Photo's video). `None` when nothing matches. `purged` is as
+    /// in [`NameHint`]. Refused for an external library.
+    pub fn find_original(
+        &self,
+        lib: &LibraryId,
+        hash: &ContentHash,
+        purged: u32,
+        near: Option<&Locator>,
+    ) -> Result<Option<Locator>> {
         self.refuse_external(lib)?;
-        self.plain.find_original(lib, hash, near)
+        self.own().find_original(lib, hash, purged, near)
     }
 
     fn refuse_external(&self, lib: &LibraryId) -> Result<()> {
@@ -140,7 +212,7 @@ impl Stores {
     fn blobs(&self, lib: &LibraryId) -> &dyn BlobStore {
         match self.external.get(lib) {
             Some(store) => store,
-            None => &self.plain,
+            None => self.own(),
         }
     }
 }
@@ -150,10 +222,10 @@ impl BlobStore for Stores {
         self.blobs(lib).stage(lib, src)
     }
     fn open_staged(&self, staged: &Staged) -> Result<Box<dyn BlobRead>> {
-        self.plain.open_staged(staged)
+        self.own().open_staged(staged)
     }
     fn sync_staged(&self, staged: &[&Staged]) -> Result<()> {
-        self.plain.sync_staged(staged)
+        self.own().sync_staged(staged)
     }
     fn commit(&self, lib: &LibraryId, staged: Staged, name: &NameHint) -> Result<Committed> {
         self.blobs(lib).commit(lib, staged, name)
@@ -162,7 +234,7 @@ impl BlobStore for Stores {
         self.blobs(lib).restore(lib, staged, loc)
     }
     fn discard(&self, staged: Staged) -> Result<()> {
-        self.plain.discard(staged)
+        self.own().discard(staged)
     }
     fn open(&self, lib: &LibraryId, loc: &Locator) -> Result<Box<dyn BlobRead>> {
         self.blobs(lib).open(lib, loc)
@@ -189,72 +261,81 @@ impl BlobStore for Stores {
 
 impl MetaStore for Stores {
     fn sidecar_key(&self, primary: &Locator, asset: &AssetId) -> SidecarKey {
-        self.plain.sidecar_key(primary, asset)
+        self.own().sidecar_key(primary, asset)
     }
     fn put_sidecar(&self, lib: &LibraryId, key: &SidecarKey, bytes: &[u8]) -> Result<()> {
-        self.plain.put_sidecar(lib, key, bytes)
+        self.own().put_sidecar(lib, key, bytes)
     }
     fn get_sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<Option<Vec<u8>>> {
-        self.plain.get_sidecar(lib, key)
+        self.own().get_sidecar(lib, key)
     }
     fn delete_sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<()> {
-        self.plain.delete_sidecar(lib, key)
+        self.own().delete_sidecar(lib, key)
     }
     fn list_sidecars(&self, lib: &LibraryId) -> Result<Box<dyn Iterator<Item = Result<SidecarKey>> + '_>> {
-        self.plain.list_sidecars(lib)
+        self.own().list_sidecars(lib)
     }
     fn journal_recover(&self, lib: &LibraryId) -> Result<u64> {
-        self.plain.journal_recover(lib)
+        self.own().journal_recover(lib)
     }
     fn journal_info(&self, lib: &LibraryId) -> Result<JournalInfo> {
-        self.plain.journal_info(lib)
+        self.own().journal_info(lib)
     }
     fn journal_append(&self, lib: &LibraryId, records: &[Vec<u8>]) -> Result<u64> {
-        self.plain.journal_append(lib, records)
+        self.own().journal_append(lib, records)
     }
     fn journal_read(&self, lib: &LibraryId, from_seq: u64) -> Result<Box<dyn Iterator<Item = Result<JournalEntry>> + '_>> {
-        self.plain.journal_read(lib, from_seq)
+        self.own().journal_read(lib, from_seq)
     }
     fn journal_seal_segment(&self, lib: &LibraryId) -> Result<()> {
-        self.plain.journal_seal_segment(lib)
+        self.own().journal_seal_segment(lib)
+    }
+    fn journal_segment(&self, lib: &LibraryId, name: &str) -> Result<Option<SegmentText>> {
+        self.own().journal_segment(lib, name)
     }
     fn put_doc(&self, scope: &DocScope, name: &str, bytes: &[u8]) -> Result<()> {
-        self.plain.put_doc(scope, name, bytes)
+        self.own().put_doc(scope, name, bytes)
     }
     fn get_doc(&self, scope: &DocScope, name: &str) -> Result<Option<Vec<u8>>> {
-        self.plain.get_doc(scope, name)
+        self.own().get_doc(scope, name)
     }
     fn delete_doc(&self, scope: &DocScope, name: &str) -> Result<()> {
-        self.plain.delete_doc(scope, name)
+        self.own().delete_doc(scope, name)
     }
     fn list_docs(&self, scope: &DocScope, folder: &str) -> Result<Vec<String>> {
-        self.plain.list_docs(scope, folder)
+        self.own().list_docs(scope, folder)
     }
 }
 
 impl crate::VectorStore for Stores {
     fn vectors(&self, lib: &LibraryId, space: &crate::VectorSpace) -> Result<std::sync::Arc<crate::VectorTable>> {
-        self.plain.vectors(lib, space)
+        self.own().vectors(lib, space)
     }
     fn vector_spaces(&self, lib: &LibraryId) -> Result<Vec<String>> {
-        self.plain.vector_spaces(lib)
+        self.own().vector_spaces(lib)
     }
     fn remove_vector_space(&self, lib: &LibraryId, identity: &str) -> Result<bool> {
-        self.plain.remove_vector_space(lib, identity)
+        self.own().remove_vector_space(lib, identity)
     }
 }
 
 impl DerivedStore for Stores {
     fn put_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash, bytes: &[u8]) -> Result<()> {
-        self.plain.put_derived(lib, kind, of, bytes)
+        self.own().put_derived(lib, kind, of, bytes)
     }
     fn get_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<Option<Vec<u8>>> {
-        self.plain.get_derived(lib, kind, of)
+        self.own().get_derived(lib, kind, of)
+    }
+    fn has_derived(&self, lib: &LibraryId, kind: &str, of: &ContentHash) -> Result<bool> {
+        self.own().has_derived(lib, kind, of)
+    }
+    fn derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<Vec<(String, u64)>> {
+        self.own().derived_kinds(lib, prefix)
     }
     fn remove_derived(&self, lib: &LibraryId, of: &ContentHash) -> Result<u32> {
-        self.plain.remove_derived(lib, of)
+        self.own().remove_derived(lib, of)
     }
     fn remove_derived_kinds(&self, lib: &LibraryId, prefix: &str) -> Result<u32> {
-        self.plain.remove_derived_kinds(lib, prefix)
+        self.own().remove_derived_kinds(lib, prefix)
     }
 }

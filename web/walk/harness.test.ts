@@ -130,6 +130,13 @@ describe("what a page records", () => {
     expect(recorder.unexpected(LOGGED_OUT)).toEqual(["bad answer: 401 /api/v1/libraries/family/faces/queue"]);
   });
 
+  it("lets a person go to the one other origin that is allowed", () => {
+    const recorder = makeRecorder(origin);
+    recorder.request("http://localhost:9001/authorize?state=1");
+    recorder.request("http://localhost:9002/authorize");
+    expect(recorder.unexpected([{ elsewhere: "http://localhost:9001" }])).toEqual(["request elsewhere: http://localhost:9002/authorize"]);
+  });
+
   it("does not let a path through with another status", () => {
     const recorder = makeRecorder(origin);
     recorder.response(`${origin}/t/abc/256`, 500);

@@ -4,7 +4,8 @@ The helper program behind fotela's search. It turns a photo or a search text
 into a vector, so that fotela can rank photos by how well they match a
 description. fotela starts it, sends it requests, and ends it when it has been
 idle. People run it themselves only on another computer, for a fotela whose
-own computer is too small for the model (below).
+own computer is too small for the model, or once for the fotelas of several
+households on one server (both below).
 
 It is a program of its own so that the neural-network runtime (tract) is never
 linked into fotela, and a crash or a memory spike while a model runs ends this
@@ -45,6 +46,7 @@ it says so; each answer is one line of JSON.
 | `{"hello": 1}` | `{"helper": "<version>", "pipeline": "...", "memory": <bytes>, "packs": [{"id", "name", "family", "dim", "licence", "size", "identity", "previous", "installed"}]}`: `memory` is the computer's (its container's limit when less); `previous`, the pack's identities under the pipelines kept from before |
 | `{"load": "eg2"}` | `{"identity": "eg2-6fdcc303", "dim": 512}`; the pack in use is let go first |
 | `{"load": "eg2", "identity": "…"}` | the same under one of `previous` (or its own identity); another is refused |
+| `{"load": "eg2", "texts_only": true}` | the same without the photo encoder, about 0.7 GB less memory: texts get the same vectors, and a photo is refused. `hello` says `"loads_texts_only": true` when the helper knows this |
 | `{"remove": "eg2"}` | `{"removed": true}`, or `false` when it was not installed; the pack is let go first when it is in use. The folder is moved aside, then removed |
 | `{"photo": [w, h], "bytes": w*h*3}` then the pixels (upright RGB, rows top to bottom; each side 1 to 4096) | `{"identity": ..., "vector": [...]}`, of unit length |
 | `{"text": "..."}` (1 to 4096 bytes) | the same |
@@ -84,6 +86,10 @@ a fotela on another computer, over TLS 1.3 (`src/listen.rs`):
   certificate>`. `fotela-search pair --models <dir>` prints the code again;
   `--reset` makes a new token, which unpairs every fotela that had the old one
   at once (the token is read again for each connection).
+- Keep a copy of `key.der` and `certificate.der` from that folder. When one is
+  lost or cannot be read the helper does not start and says so: with another
+  certificate every fotela, and every household of a shared helper, has to be
+  paired again. To start again without them, remove `<dir>/remote/`.
 - fotela checks the certificate by its SHA-256 and the handshake's signature
   with it; no certificate authority is involved.
 - On each connection the first line must be `{"token", "low_priority"}`, sent
@@ -98,6 +104,47 @@ a fotela on another computer, over TLS 1.3 (`src/listen.rs`):
   `{"error": "fotela-search failed on this request"}`, never the front.
 - At most four connections at once (a model switch holds two); one more is
   closed at once. A connection with no request for an hour is closed.
+
+## Shared by several households
+
+`fotela-search serve --listen <address> --models <dir> --shared` turns the
+search texts of several fotelas into vectors with one model in memory
+(`src/shared.rs`, `src/texts.rs`, `src/households.rs`). It takes texts only:
+photos get their vectors elsewhere, so the photo encoder is never loaded. A
+household is one fotela.
+
+- **Households.** `fotela-search household add <label> --models <dir>` prints a
+  pairing code of that household's own, once; `household remove <label>` ends
+  it at once, for a text still in line too; `household list` prints the
+  labels. `<dir>/remote/households.json` keeps each label with the SHA-256 of
+  its token, never the token, and is read again for each request. The helper's
+  own code (`pair`) opens nothing here. The certificate is the one of `--listen`.
+- **One model process.** The front terminates TLS and runs one
+  `fotela-search serve --texts` for everybody, loaded at the start and again
+  when it ended. One thread at a time asks it one text, under a number that the
+  answer must repeat; the number a client sends (`n`) is repeated to it too. An
+  answer that is late (30 s), carries another number or cannot be read is given
+  to nobody, and that process is ended: what it still says is never read.
+- **Turns.** A household has one text at a time in line, and the turn goes to
+  the one served longest ago, so one that asks much waits for itself.
+- **A text that ends the process** is asked once more, then answered
+  `{"error": "fotela-search failed on this request"}`; the others in line wait
+  for the process to load again (about a second) and are answered.
+- **What it takes.** `hello` answers `"shared": true` and
+  `"max_characters": 100`; a text over 100 characters, a photo, `remove`,
+  `download` and `threads` are refused. `load` names a pack and one of its
+  identities and gives nothing up for the others; at most two are in memory, the
+  one from before let go after 10 minutes without a text.
+- **Connections.** At most 256, of them 8 of one household and, before a
+  connection has said its token, 32 from one address and 128 in all; one more
+  is answered `busy: …` or closed, and one more than the 128 ends the one that
+  has waited longest.
+- **What is kept.** No text is written to a file, printed or logged, by the
+  front or by the model process, whose panics print the place only and which
+  leaves no core dump and on Linux hands none to a program that collects them. The memory a text was in is not wiped.
+
+The operator installs the pack (`install` or `download`, above) before it
+starts, and restarts it to use another.
 
 `fotela-search --version` prints the version.
 

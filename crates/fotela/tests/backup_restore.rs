@@ -270,6 +270,47 @@ fn the_timeline_of_the_copy_equals_the_sources() {
     assert_eq!(timeline(&target), theirs);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_restored_copy_connects_to_no_worker() {
+    let Some(s) = Set::new(None) else { return };
+    let worker = fotela_media::testkit::worker::StandIn::start();
+    s.cli
+        .write("one.jpg", &fotela_media::testkit::photo_jpeg(&Default::default(), 300, 200));
+    s.cli.import().ok();
+    crate::workers::pair(&s.cli.data(), &worker, 1);
+    s.push();
+    let target = s.copy("copy");
+    s.restore(&target, &[]).ok();
+    let serve = |data: &Path| {
+        let env = [
+            ("FOTELA_DATA", data.as_os_str()),
+            ("FOTELA_DEBUG_TUNING", std::ffi::OsStr::new(crate::workers::TUNING)),
+        ];
+        Server::start_listening(&s.cli, &["--port", "0"], &env)
+    };
+    let has_workers = |server: &Server| {
+        let reply = server.get("/api/admin/search/model");
+        assert_eq!(reply.status, 200);
+        reply.json()["workers"] == true
+    };
+    let copy = serve(&target);
+    assert!(!has_workers(&copy), "none was read, so none is connected to");
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(worker.connections(), 0);
+    drop(copy);
+    let source = serve(&s.cli.data());
+    assert!(has_workers(&source));
+    let began = std::time::Instant::now();
+    while worker.jobs().is_empty() {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(60),
+            "the source sends its photo"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn an_older_backup_is_restored_to_the_state_it_was_made_in() {
     let Some(s) = Set::new(None) else { return };
@@ -493,6 +534,7 @@ fn a_restored_copy_listens_on_the_default_and_has_the_original_s_setting_set_asi
     let run = s.restore(&target, &["--json"]);
     assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
     assert_eq!(run.json()["listening_set_aside"], true);
+    assert_eq!(run.json()["search_helper_set_aside"], false);
     assert_eq!(
         fs::read_to_string(target.join("config.toml")).unwrap(),
         "# Mine.\n\nlater = \"a key of a later version\"\n",
@@ -526,6 +568,118 @@ fn a_restored_copy_listens_on_the_default_and_has_the_original_s_setting_set_asi
         fs::read(target.join("config.toml")).unwrap(),
         fs::read(plain.cli.data().join("config.toml")).unwrap()
     );
+}
+
+#[test]
+fn a_restored_copy_does_not_search_as_the_household_of_the_original() {
+    let Some(s) = Set::new(None) else { return };
+    let helper = format!(
+        "[search_helper]\naddress = \"search:8471\"\nfingerprint = \"{}\"\ntoken_file = \"/run/secrets/search\"\n",
+        "ab".repeat(32)
+    );
+    fs::write(s.cli.data().join("config.toml"), format!("# Mine.\n\n{helper}")).unwrap();
+    s.push();
+    let target = s.copy("copy");
+    let report = s.restore(&target, &["--json"]).ok().json();
+    assert_eq!(
+        (&report["listening_set_aside"], &report["search_helper_set_aside"]),
+        (&false.into(), &true.into())
+    );
+    assert_eq!(fs::read_to_string(target.join("config.toml")).unwrap(), "# Mine.\n");
+    assert_eq!(
+        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
+        format!("# Mine.\n\n{helper}")
+    );
+    let human = s.restore(&s.copy("copy2"), &[]).ok();
+    assert!(human.stdout.contains("the search helper"), "{}", human.stdout);
+}
+
+#[test]
+fn a_restored_copy_has_no_photo_workers_and_says_where_their_settings_are() {
+    let Some(s) = Set::new(None) else { return };
+    let worker = |address: &str| {
+        format!(
+            "[[workers]]\naddress = \"{address}\"\nfingerprint = \"{}\"\ntoken_file = \"/run/secrets/worker\"\n",
+            "ab".repeat(32)
+        )
+    };
+    let workers = format!("{}\n{}", worker("one:8472"), worker("two:8472"));
+    fs::write(s.cli.data().join("config.toml"), format!("# Mine.\n\n{workers}")).unwrap();
+    s.push();
+    let target = s.copy("copy");
+    let report = s.restore(&target, &["--json"]).ok().json();
+    assert_eq!(
+        (&report["search_helper_set_aside"], &report["workers_set_aside"]),
+        (&false.into(), &true.into())
+    );
+    assert_eq!(fs::read_to_string(target.join("config.toml")).unwrap(), "# Mine.\n");
+    assert_eq!(
+        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
+        format!("# Mine.\n\n{workers}")
+    );
+    let human = s.restore(&s.copy("copy2"), &[]).ok();
+    assert!(human.stdout.contains("the photo workers"), "{}", human.stdout);
+}
+
+#[test]
+fn a_restored_copy_has_nothing_fixed_and_no_operator() {
+    let Some(s) = Set::new(None) else { return };
+    let fixed = "[fixed]\nsettings = [\"all\"]\n\n[operator]\nsocket = \"/run/fotela/operator.sock\"\n";
+    fs::write(s.cli.data().join("config.toml"), format!("# Mine.\n\n{fixed}")).unwrap();
+    s.push();
+    let target = s.copy("copy");
+    let report = s.restore(&target, &["--json"]).ok().json();
+    assert_eq!(
+        (
+            &report["listening_set_aside"],
+            &report["fixed_set_aside"],
+            &report["operator_set_aside"]
+        ),
+        (&false.into(), &true.into(), &true.into())
+    );
+    assert_eq!(fs::read_to_string(target.join("config.toml")).unwrap(), "# Mine.\n");
+    assert_eq!(
+        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
+        format!("# Mine.\n\n{fixed}")
+    );
+    let human = s.restore(&s.copy("copy2"), &[]).ok();
+    assert!(
+        human.stdout.contains("had fixed") && human.stdout.contains("on the socket"),
+        "{}",
+        human.stdout
+    );
+}
+
+#[test]
+fn a_restored_copy_names_no_sign_in_service_and_a_tied_account_there_can_be_given_a_password() {
+    let Some(s) = Set::new(None) else { return };
+    let create = ["account", "create", "anna", "--admin", "--outside-id", "user-0001"];
+    assert_eq!(s.cli.run(&create).code, 0);
+    let service = "[sign_in]\nauthorize = \"https://id.example/authorize\"\nissuer = \"https://id.example\"\njwks = \"{}\"\nname = \"Example sign-in\"\n";
+    fs::write(s.cli.data().join("config.toml"), format!("# Mine.\n\n{service}")).unwrap();
+    s.push();
+    let target = s.copy("copy");
+    let report = s.restore(&target, &["--json"]).ok().json();
+    assert_eq!(
+        (&report["operator_set_aside"], &report["sign_in_set_aside"]),
+        (&false.into(), &true.into())
+    );
+    assert_eq!(fs::read_to_string(target.join("config.toml")).unwrap(), "# Mine.\n");
+    assert_eq!(
+        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
+        format!("# Mine.\n\n{service}")
+    );
+    let human = s.restore(&s.copy("copy2"), &[]).ok();
+    assert!(human.stdout.contains("fotela account password"), "{}", human.stdout);
+
+    let accounts = || fs::read_to_string(target.join("meta/system/accounts.json")).unwrap();
+    assert!(accounts().contains("\"password\": \"outside\""));
+    let data = target.to_str().unwrap();
+    let given = s
+        .cli
+        .run_with_input(&["--data", data, "account", "password", "anna"], "a new password\n");
+    assert_eq!(given.code, 0, "{}\n{}", given.stdout, given.stderr);
+    assert!(accounts().contains("$argon2id$") && !accounts().contains("user-0001"));
 }
 
 #[test]
