@@ -31,6 +31,16 @@ describe("the libraries section", () => {
     expect(trips.getByLabelText("Accept an empty folder")).toBeTruthy();
   });
 
+  it("says of an external library on an encrypted server that its photos are not encrypted", async () => {
+    openAt(PATH, { "GET /api/admin/server": { body: serverState({ mode: "encrypted" }) } });
+    await screen.findByRole("button", { name: "Scan Name trips" });
+    const said = /External library: its photos stay in a folder on the server and are not encrypted\. Everything fotela adds to them is\.$/;
+    expect(within(card("Name trips")).getByText(said)).toBeTruthy();
+    expect(within(card("Name family")).queryByText(said)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create a library" }));
+    expect(within(await screen.findByRole("dialog")).getByText(said)).toBeTruthy();
+  });
+
   it("shows each library's albums, original files and journal records, the numbers marked as numbers", async () => {
     openAt(PATH, state);
     await screen.findByRole("button", { name: "Create a library" });

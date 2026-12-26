@@ -10,7 +10,7 @@ import { useAdministrator } from "../../shell/SettingsFrame";
 import { AddIcon, Button, Dialog, DriveIcon, Field, FolderIcon, inputClass, PhotosIcon, Pill, RefreshIcon, Row, Rows, SharedIcon, StatusCard, Switch } from "../../ui";
 import { LibraryShareDialog } from "../../sharing/LibraryShareDialog";
 import { FacesSetting } from "./Faces";
-import { Busy, ConsolePage, FixedNote, JobEnded, JobRunning, LibraryName, NeedsLogin, OwnPassword, PathAndReason, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
+import { Busy, ConsolePage, FixedNote, JobEnded, JobRunning, LibraryName, NeedsLogin, OwnPassword, PathAndReason, useEncrypted, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
 
 type Problem = { field: "slug" | "own"; text: string };
 
@@ -19,6 +19,7 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
   const lack = useLack();
   const loginOff = useLoginOff();
   const foldersFixed = useFixed("folders");
+  const encrypted = useEncrypted();
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
   const [folder, setFolder] = useState("");
@@ -77,7 +78,7 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
           <NeedsLogin />
         ) : (
           <>
-            <Field label={t("libraries.folder")} hint={t("libraries.folderHint")}>
+            <Field label={t("libraries.folder")} hint={encrypted ? `${t("libraries.folderHint")} ${t("libraries.externalNotEncrypted")}` : t("libraries.folderHint")}>
               {(props) => (
                 <FolderInput {...props} value={folder} onChange={setFolder} prompt={t("libraries.folderPrompt")} />
               )}
@@ -181,6 +182,7 @@ export function Libraries() {
   // Only the backup's answer says which libraries are external.
   const external = new Set(useBackup({ enabled: administrator }).data?.external_libraries ?? []);
   const scan = useScan();
+  const encrypted = useEncrypted();
   const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState("");
   const known = useLibraries({ enabled: administrator }).data ?? [];
@@ -256,7 +258,7 @@ export function Libraries() {
                       </Row>
                       {outside ? (
                         <>
-                          <Row icon={<FolderIcon />} label={<span className="text-sm text-muted">{t("libraries.external")}</span>} />
+                          <Row icon={<FolderIcon />} label={<span className="text-sm text-muted">{encrypted ? t("libraries.externalNotEncrypted") : t("libraries.external")}</span>} />
                           <Scan library={library} jobs={jobs} scan={scan} />
                         </>
                       ) : null}

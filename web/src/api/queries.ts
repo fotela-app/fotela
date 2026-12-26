@@ -640,6 +640,19 @@ export function useIsFixed(setting: Fixable, { enabled = true }: Options = {}): 
   );
 }
 
+/** Whether the server's libraries are encrypted, which is decided when its data directory is made. Only an administrator asks. */
+export function useIsEncrypted({ enabled = true }: Options = {}): boolean {
+  return (
+    useQuery({
+      queryKey: ["admin", "server"],
+      enabled,
+      staleTime: Infinity,
+      queryFn: () => getJson("/api/admin/server", serverState),
+      select: (state) => state.mode === "encrypted",
+    }).data === true
+  );
+}
+
 /**
  * Whether this page may open the system's folder dialog: it is open on the computer the server runs on, and that
  * computer has one. It does not change while the page is open, so the server's state already read is enough.

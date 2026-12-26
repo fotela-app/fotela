@@ -4,6 +4,7 @@ import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
 import { createAppRouter } from "../router";
+import { serverState } from "./console/world.test-helper";
 
 vi.mock("../screens/Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../screens/Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -19,7 +20,7 @@ const folderSet: State = { ...base, dir: "/mnt/backup", password: true, external
 
 type Sent = { url: string; method: string; body: unknown };
 
-function open(opts: { state?: State; account?: unknown; folderStatus?: number; folderError?: string; list?: State; look?: State; jobs?: State } = {}) {
+function open(opts: { state?: State; account?: unknown; folderStatus?: number; folderError?: string; list?: State; look?: State; jobs?: State; encrypted?: boolean } = {}) {
   const sent: Sent[] = [];
   const reads = { backup: 0 };
   const world = { state: opts.state ?? base, readStatus: 200, list: opts.list ?? { looking: false, backups: [] }, look: opts.look ?? {}, jobs: opts.jobs ?? { last: {} }, free: 900e9 };
@@ -37,6 +38,7 @@ function open(opts: { state?: State; account?: unknown; folderStatus?: number; f
       }
       if (url === "/api/v1/session") return json({ setup: false, no_login: false, account: opts.account ?? admin });
       if (url === "/api/v1/libraries") return json({ libraries: [lib("family"), lib("trips")] });
+      if (url === "/api/admin/server" && opts.encrypted) return json(serverState({ mode: "encrypted" }));
       if (url === "/api/backup/backups") return json(world.list);
       if (url === "/api/backup/look") return json(world.look);
       if (url === "/api/admin/jobs") return json(world.jobs);
@@ -148,6 +150,18 @@ describe("the backup screen", () => {
     await screen.findByText("/mnt/backup");
     expect(row("Password")).toBe("Off");
     expect(row("External libraries")).toBe("Included");
+  });
+
+  it("says on an encrypted library what opens a backup without a password", async () => {
+    open({ encrypted: true, state: { ...folderSet, password: false, external_libraries: ["trips"] } });
+    expect(await screen.findByText("The backup is encrypted. It opens with this library's passphrase.")).toBeTruthy();
+    expect(screen.queryByText("Their photos are encrypted only by the backup password.")).toBeNull();
+  });
+
+  it("says on an encrypted library what protects the photos of external ones", async () => {
+    open({ encrypted: true, state: { ...folderSet, external_libraries: ["trips"], external: true } });
+    expect(await screen.findByText("Their photos are encrypted only by the backup password.")).toBeTruthy();
+    expect(screen.queryByText(/It opens with this library's passphrase/)).toBeNull();
   });
 
   it("has no row for external libraries when there are none", async () => {
@@ -319,6 +333,36 @@ describe("the backup folder dialog", () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({ url: "/api/backup/folder", method: "POST", body: { dir: "/mnt/backup", external: true, password: "my password" } });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("asks on an encrypted library for a backup password before external libraries are included", async () => {
+    const { sent } = open({ encrypted: true, state: { ...base, external_libraries: ["trips"] } });
+    fireEvent.click(await screen.findByRole("button", { name: "Choose a folder" }));
+    const dialog = await screen.findByRole("dialog");
+    fill(dialog, "Folder on the server", "/mnt/b");
+    fireEvent.click(within(dialog).getByLabelText("Include external libraries"));
+    expect(await within(dialog).findByText("Their photos are encrypted only by the backup password.")).toBeTruthy();
+    fill(dialog, "Your password", "pw");
+    const save = () => fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    save();
+    expect(await within(dialog).findByText("Set a backup password to include external libraries.")).toBeTruthy();
+    expect(sent).toHaveLength(0);
+    fill(dialog, "Backup password (optional)", "long enough");
+    fill(dialog, "Backup password again", "long enough");
+    save();
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.body).toEqual({ dir: "/mnt/b", external: true, password: "pw", backup_password: "long enough" });
+  });
+
+  it("includes external libraries on an encrypted library in the folder that has a password already", async () => {
+    const { sent } = open({ encrypted: true, state: { ...folderSet, external_libraries: ["trips"] } });
+    fireEvent.click(await screen.findByRole("button", { name: "Change the folder" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByLabelText("Include external libraries"));
+    await within(dialog).findByText("Their photos are encrypted only by the backup password.");
+    fill(dialog, "Your password", "pw");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
   });
 
   it("offers the external choice only when there are external libraries, off, and sends false without it", async () => {

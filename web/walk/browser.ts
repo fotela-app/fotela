@@ -1,5 +1,5 @@
 // Chromium through playwright-core, and pages that remember everything that went wrong.
-import { type BrowserContext, type BrowserContextOptions, chromium, type Page } from "playwright-core";
+import { type BrowserContext, type BrowserContextOptions, chromium, type Page, type Request } from "playwright-core";
 
 /**
  * An answer, or a request the page itself gave up (a video that was left), that is as it should be; or another origin
@@ -96,6 +96,35 @@ export function makeRecorder(origin: string): Recorder {
   };
 }
 
+/**
+ * Tells which requests were dropped because the page was left: those still open when another document was asked for,
+ * and those the old one made until the new one took its place. A browser reports them as failed; nobody waits for them.
+ */
+export function makeLeaving<R extends object>() {
+  const open = new Set<R>();
+  const left = new WeakSet<R>();
+  let going: R | undefined;
+  return {
+    asked(request: R, document: boolean) {
+      if (document) {
+        for (const one of open) left.add(one);
+        going = request;
+      } else if (going !== undefined) left.add(request);
+      open.add(request);
+    },
+    arrived() {
+      going = undefined;
+    },
+    finished: (request: R) => void open.delete(request),
+    /** Whether `request`, which failed, was dropped by leaving. A document that failed (a download does) leaves the old one there. */
+    dropped(request: R): boolean {
+      open.delete(request);
+      if (request === going) going = undefined;
+      return left.has(request);
+    },
+  };
+}
+
 export type RecordingPage = Page & { expectClean(allow?: Allowed[]): void; recorder: Recorder; label: string };
 
 export type Opened = {
@@ -130,9 +159,20 @@ export async function newPage(context: { pw: BrowserContext; origin: string }, n
   const recorder = makeRecorder(context.origin);
   page.on("console", (message) => recorder.console(message.type(), message.text(), message.location().url));
   page.on("pageerror", (error) => recorder.pageError(error.message));
-  page.on("request", (request) => recorder.request(request.url()));
+  const leaving = makeLeaving<Request>();
+  page.on("request", (request) => {
+    recorder.request(request.url());
+    leaving.asked(request, request.isNavigationRequest() && request.frame() === page.mainFrame());
+  });
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) leaving.arrived();
+  });
+  page.on("requestfinished", (request) => leaving.finished(request));
   page.on("response", (response) => recorder.response(response.url(), response.status()));
-  page.on("requestfailed", (request) => recorder.failed(request.url(), request.failure()?.errorText ?? "failed"));
+  page.on("requestfailed", (request) => {
+    const why = request.failure()?.errorText ?? "failed";
+    if (!leaving.dropped(request) || !why.includes("ERR_ABORTED")) recorder.failed(request.url(), why);
+  });
   await page.exposeFunction("__fotelaViolation", (text: string) => recorder.violation(text));
   await page.addInitScript(() => {
     document.addEventListener("securitypolicyviolation", (event) => {

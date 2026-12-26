@@ -12,7 +12,7 @@ import { LoadingPage, NotFound, UnreachablePage } from "../shell/states";
 import { useCurrentLibrary } from "../shell/useCurrentLibrary";
 import { Backups, RESTORE_KINDS } from "./backup/Backups";
 import { RestoreDialog } from "./backup/RestoreDialog";
-import { Busy, FixedNote, OwnPassword, useFixed, useLack, wrongPassword } from "./console/parts";
+import { Busy, FixedNote, OwnPassword, useEncrypted, useFixed, useLack, wrongPassword } from "./console/parts";
 import {
   AlbumIcon,
   AlertIcon,
@@ -43,11 +43,12 @@ const PASSWORD_MIN = 8;
 
 type Problem = { field: "dir" | "backup" | "own"; text: string };
 
-/** The checks that need no server; null when the form may be sent. */
-function check(dir: string, backupPassword: string, again: string, lacking: string | null): Problem | null {
+/** The checks that need no server; null when the form may be sent. `bare`: photos would lie in the backup unencrypted. */
+function check(dir: string, backupPassword: string, again: string, bare: boolean, lacking: string | null): Problem | null {
   if (dir.trim() === "") return { field: "dir", text: t("backup.dirEmpty") };
   if (backupPassword !== again) return { field: "backup", text: t("backup.passwordsDiffer") };
   if (backupPassword !== "" && [...backupPassword].length < PASSWORD_MIN) return { field: "backup", text: t("backup.passwordShort") };
+  if (bare) return { field: "backup", text: t("backup.externalNeedsPassword") };
   if (lacking !== null) return { field: "own", text: lacking };
   return null;
 }
@@ -55,6 +56,7 @@ function check(dir: string, backupPassword: string, again: string, lacking: stri
 function FolderDialog({ current, onClose }: { current: BackupAnswer; onClose: () => void }) {
   const set = useSetBackupFolder();
   const lack = useLack();
+  const encrypted = useEncrypted();
   const [dir, setDir] = useState(current.dir ?? "");
   const [external, setExternal] = useState(current.external ?? false);
   const [backupPassword, setBackupPassword] = useState("");
@@ -62,15 +64,17 @@ function FolderDialog({ current, onClose }: { current: BackupAnswer; onClose: ()
   const [own, setOwn] = useState("");
   const [problem, setProblem] = useState<Problem | null>(null);
   const ownField = useRef<HTMLInputElement>(null);
+  const includes = current.external_libraries.length > 0 && external;
   const keeps = current.password === true && current.dir !== undefined && dir.trim() === current.dir;
   const hint = keeps ? `${t("backup.backupPasswordHint")} ${t("backup.keepPasswordHint")}` : t("backup.backupPasswordHint");
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const found = check(dir, backupPassword, again, lack(own));
+    const bare = encrypted && includes && backupPassword === "" && !keeps;
+    const found = check(dir, backupPassword, again, bare, lack(own));
     setProblem(found);
     if (found !== null) return;
     set.mutate(
-      { dir: dir.trim(), external: current.external_libraries.length > 0 && external, password: own, ...(backupPassword === "" ? {} : { backup_password: backupPassword }) },
+      { dir: dir.trim(), external: includes, password: own, ...(backupPassword === "" ? {} : { backup_password: backupPassword }) },
       {
         onSuccess: () => {
           setOwn("");
@@ -97,10 +101,13 @@ function FolderDialog({ current, onClose }: { current: BackupAnswer; onClose: ()
           )}
         </Field>
         {current.external_libraries.length > 0 ? (
-          <label className="flex min-h-11 items-center gap-3">
-            <input type="checkbox" checked={external} onChange={(event) => setExternal(event.target.checked)} className="size-5" />
-            <span>{t("backup.includeExternal")}</span>
-          </label>
+          <div className="flex flex-col gap-1">
+            <label className="flex min-h-11 items-center gap-3">
+              <input type="checkbox" checked={external} onChange={(event) => setExternal(event.target.checked)} className="size-5" />
+              <span>{t("backup.includeExternal")}</span>
+            </label>
+            {encrypted && external ? <p className="text-sm text-muted">{t("backup.externalEncrypted")}</p> : null}
+          </div>
         ) : null}
         <Field label={t("backup.backupPassword")} hint={hint} error={errorOf("backup")}>
           {(props) => (
@@ -224,6 +231,7 @@ function Progress({ status }: { status: Extract<Status, { kind: "running" }> }) 
 
 function Settings({ answer, fixed, onChange }: { answer: BackupAnswer; fixed: boolean; onChange: () => void }) {
   const set = answer.dir !== undefined;
+  const encrypted = useEncrypted();
   return (
     <Rows>
       <Row icon={<FolderIcon />} label={t("backup.folder")} hint={fixed ? <FixedNote /> : undefined}>
@@ -247,12 +255,12 @@ function Settings({ answer, fixed, onChange }: { answer: BackupAnswer; fixed: bo
         <span className="text-muted">{t("backup.scheduleNone")}</span>
       </Row>
       {set ? (
-        <Row icon={<LockIcon />} label={t("backup.password")}>
+        <Row icon={<LockIcon />} label={t("backup.password")} hint={encrypted && answer.password !== true ? t("backup.encrypted") : undefined}>
           <Pill tone={answer.password === true ? "ok" : "neutral"}>{answer.password === true ? t("backup.on") : t("backup.off")}</Pill>
         </Row>
       ) : null}
       {set && answer.external_libraries.length > 0 ? (
-        <Row icon={<PhotosIcon />} label={t("backup.externalLibraries")}>
+        <Row icon={<PhotosIcon />} label={t("backup.externalLibraries")} hint={encrypted && answer.external === true ? t("backup.externalEncrypted") : undefined}>
           <Pill tone={answer.external === true ? "ok" : "neutral"}>{answer.external === true ? t("backup.included") : t("backup.notIncluded")}</Pill>
         </Row>
       ) : null}

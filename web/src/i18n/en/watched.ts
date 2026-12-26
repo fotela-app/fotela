@@ -1,6 +1,7 @@
 export const watched = {
   title: "Watched folders",
   lead: "New photos in a watched folder on the server are imported by themselves, once they stop changing.",
+  notEncrypted: "Photos in a watched folder are not encrypted until they are imported and removed from it.",
   none: "No folder is watched",
   watching: { one: "Watching 1 folder", other: "Watching {count} folders" },
   needLook: { one: "1 folder needs a look", other: "{count} folders need a look" },
