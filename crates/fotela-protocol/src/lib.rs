@@ -15,7 +15,7 @@ pub mod sidecar;
 pub mod time;
 pub mod trash;
 
-pub use accounts::{ACCOUNTS_VERSION, Account, AccountsDoc, Device, Grant, Group, Level, Role};
+pub use accounts::{ACCOUNTS_VERSION, Account, AccountsDoc, DEVICE_BY_CODE, Device, Grant, Group, Level, Role};
 pub use backup::{BACKUP_DOC, BackupDoc, BackupTags, Part};
 pub use family::{FAMILY_VERSION, FamilyDoc, Member, Picture, Relation};
 pub use ids::{

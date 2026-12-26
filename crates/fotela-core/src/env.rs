@@ -89,7 +89,8 @@ pub struct Tuning {
     /// two minutes, for the page to get there and the person to log in
     /// again by hand when the port changed.
     pub listen_keep_ms: u64,
-    /// A browser waiting to be signed in by a phone waits this long, then its request ends.
+    /// A browser waiting to be signed in by a phone waits this long, then its request ends; a
+    /// code that logs a phone in lives as long.
     pub sign_in_life_ms: u64,
     /// One long poll of such a browser is held open this long, then answers "still waiting".
     pub sign_in_wait_ms: u64,

@@ -1785,6 +1785,8 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/v1/devices nothing from page or device body json, goes on while look only",
         "GET /api/v1/devices session from page body empty",
         "DELETE /api/v1/devices/{device_id} session from page body json, goes on while look only",
+        "POST /api/v1/devices/code session from page body json, goes on while look only",
+        "POST /api/v1/devices/code/cancel session from page body json, goes on while look only",
         "OPTIONS /api/v1/libraries/{slug}/uploads nothing from page or device body empty, goes on while look only",
         "POST /api/v1/libraries/{slug}/uploads writer from page body file",
         "POST /api/v1/libraries/{slug}/has writer from page body json, goes on while look only",

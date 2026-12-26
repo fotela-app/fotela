@@ -360,8 +360,11 @@ pub struct NewDevice {
     pub name: String,
     /// From `device_token_hash`.
     pub token_hash: String,
-    /// The [`proof_key`] of the account whose password was just checked.
+    /// The [`proof_key`] the account had when the person proved who they are: when the password was
+    /// checked, or when the code was made.
     pub verified: [u8; 32],
+    /// How the device is added when not with the password (`Device::by`).
+    pub by: Option<String>,
 }
 
 /// Never shows either hash.
@@ -372,6 +375,7 @@ impl std::fmt::Debug for NewDevice {
             .field("name", &self.name)
             .field("token_hash", &"<hidden>")
             .field("verified", &"<hidden>")
+            .field("by", &self.by)
             .finish()
     }
 }
@@ -737,6 +741,7 @@ impl Instance {
             name,
             token: new.token_hash,
             created: self.env.clock.now(),
+            by: new.by,
             extra: BTreeMap::new(),
         });
         self.write_accounts(&doc)?;

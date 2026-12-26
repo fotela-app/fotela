@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { cancelSignIn, startSignIn, useAfterSignIn, waitSignIn } from "../../api/queries";
 import { ApiError } from "../../api/client";
+import { pause } from "../../api/pause";
 import { t } from "../../i18n";
 import { Button, Notice } from "../../ui";
 import { QrCode } from "../../ui/QrCode";
@@ -18,20 +19,6 @@ function linkFor(code: string): string {
 function clock(ms: number): string {
   const seconds = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-function pause(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", done);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
 }
 
 /** Signing in with a phone: asks for a code only when mounted, then waits for the phone. The secret and the code stay in this component. */

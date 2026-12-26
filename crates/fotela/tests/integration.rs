@@ -4,6 +4,7 @@
 
 mod account_cli;
 mod accounts;
+mod add_a_phone;
 mod admin;
 mod app_interface;
 mod archive;
