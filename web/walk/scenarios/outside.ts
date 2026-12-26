@@ -180,6 +180,7 @@ export async function outside(report: Report, ctx: Ctx): Promise<void> {
             service.asksFirst = false;
             await page.goto(`${server.url}/sign-in/start`);
             await waitForAccount(page, "Anna");
+            await quiet(page);
             await page.goto(`${server.url}/settings/devices`);
             await page.getByText(say(outsideWords.devicesIntro, { name: NAME })).waitFor();
             await page.getByRole("button", { name: devicesWords.add }).click();
