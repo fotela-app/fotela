@@ -217,8 +217,8 @@ impl Sandbox {
     }
     /// What the original at `file` holds.
     pub fn original_bytes(&self, file: &Path) -> Vec<u8> {
-        let name = file.strip_prefix(self.data()).unwrap().to_str().unwrap();
-        self.truth().into_iter().find(|(n, _)| n == name).unwrap().1
+        let name = file.strip_prefix(self.data()).unwrap().to_string_lossy().replace('\\', "/");
+        self.truth().into_iter().find(|(n, _)| *n == name).unwrap().1
     }
     /// The original whose sidecar is `name`, where it lies.
     pub fn original_of(&self, name: &str) -> PathBuf {
