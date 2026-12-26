@@ -33,6 +33,10 @@ pub struct Trouble {
     pub room: Option<u64>,
     /// A file is sent only up to this many bytes, and then the connection is closed.
     pub cut_reads: Option<u64>,
+    /// A file is sent only up to this many bytes, and then nothing more comes.
+    pub stalled_reads: Option<u64>,
+    /// Of a body only the first bytes are taken, and then no more.
+    pub stalled_writes: bool,
     /// One byte of every file that is read is wrong.
     pub damaged_reads: bool,
     /// Listings show what was there when this was set.
@@ -262,6 +266,13 @@ fn refusal(status: u16, code: &str) -> Answer {
     )
 }
 
+/// Holds a connection open without a word, until the storage is dropped.
+fn wait(stop: &AtomicBool) {
+    while !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn serve(stream: TcpStream, state: &Mutex<State>, stop: &AtomicBool) -> io::Result<()> {
     let mut from = BufReader::new(stream.try_clone()?);
     let mut to = stream;
@@ -274,9 +285,7 @@ fn serve(stream: TcpStream, state: &Mutex<State>, stop: &AtomicBool) -> io::Resu
             return Ok(());
         }
         if trouble.silent {
-            while !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            wait(stop);
             return Ok(());
         }
         let length = asked.header("content-length").and_then(|l| l.parse().ok()).unwrap_or(0);
@@ -300,6 +309,10 @@ fn serve(stream: TcpStream, state: &Mutex<State>, stop: &AtomicBool) -> io::Resu
                 };
                 if trouble.room.is_some_and(|room| used as u64 + length > room) && length > 0 {
                     io::copy(&mut from.by_ref().take(length / 2), &mut io::sink())?;
+                    return Ok(());
+                }
+                if trouble.stalled_writes && length > 0 {
+                    wait(stop);
                     return Ok(());
                 }
                 let mut body = vec![0; length as usize];
@@ -342,9 +355,12 @@ fn serve(stream: TcpStream, state: &Mutex<State>, stop: &AtomicBool) -> io::Resu
         }
         to.write_all(format!("{head}\r\n").as_bytes())?;
         let is_file = asked.method == "GET" && asked.query.is_empty() && answer.status < 300;
-        match trouble.cut_reads.filter(|_| is_file) {
+        match trouble.cut_reads.or(trouble.stalled_reads).filter(|_| is_file) {
             Some(cut) if cut < answer.body.len() as u64 => {
                 to.write_all(&answer.body[..cut as usize])?;
+                if trouble.stalled_reads.is_some() {
+                    wait(stop);
+                }
                 return Ok(());
             }
             _ if !bodyless => to.write_all(&answer.body)?,

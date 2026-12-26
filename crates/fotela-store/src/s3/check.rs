@@ -104,10 +104,7 @@ impl Check<'_> {
             Err(Fault::Refused { .. }) if self.client.len(&self.name("damaged"))?.is_none() => good(),
             Err(fault @ Fault::Unreachable(_)) => Err(fault),
             Err(_) => bad("it refused a damaged file and kept it"),
-            Ok(_) => Ok((
-                Grade::Weak,
-                "it keeps a file whose digest does not fit; only the connection itself protects what is sent".into(),
-            )),
+            Ok(_) => bad("it keeps a file whose digest does not fit"),
         }
     }
 
@@ -191,18 +188,10 @@ impl Check<'_> {
         let (id, tags) = self.parts("kept-long", &random(1000))?;
         let put = self.client.finish_parts(&name, &id, &tags);
         let _ = self.client.give_up_parts(&name, &id);
-        let kept = self.read("kept-long", 0, usize::MAX)? == b"the first";
-        match (put, kept) {
-            (Ok(Put::AlreadyThere), true) => good(),
-            (Err(fault @ Fault::Unreachable(_)), _) => Err(fault),
-            (Err(fault), true) => Ok((
-                Grade::Weak,
-                format!("it does not know the question ({fault}); fotela has to look first"),
-            )),
-            _ => Ok((
-                Grade::Weak,
-                "it was replaced; fotela has to look first whether something is there".into(),
-            )),
+        match (put?, self.read("kept-long", 0, usize::MAX)? == b"the first") {
+            (Put::AlreadyThere, true) => good(),
+            (_, false) => bad("it was replaced"),
+            (Put::Made, true) => bad("it says that it made a file that was there"),
         }
     }
 

@@ -252,10 +252,13 @@ impl Client {
             deprecated,
             reason = "ring is the approved provider; the deprecation only steers to aws-lc-rs"
         )]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut provider = rustls::crypto::ring::default_provider();
+        // TLS 1.3 only, as everywhere in fotela. `ureq` offers every version, and one without a
+        // cipher is not used.
+        provider.cipher_suites.retain(|suite| suite.tls13().is_some());
         let mut tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(provider);
+            .unversioned_rustls_crypto_provider(Arc::new(provider));
         if scheme == "https" {
             tls = tls.root_certs(RootCerts::Specific(Arc::new(system_roots()?)));
         }

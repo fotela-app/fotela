@@ -173,6 +173,50 @@ fn a_storage_that_is_away_says_nothing_or_is_busy_is_unreachable_and_ends_in_tim
 }
 
 #[test]
+fn a_storage_that_goes_quiet_half_way_is_given_up_after_the_time_for_a_stall() {
+    let storage = Pretend::start();
+    let patience = Patience {
+        stall: Duration::from_millis(400),
+        answer: Duration::from_secs(30),
+        ..PATIENCE
+    };
+    let client = Client::new(storage.access("home/photos"), patience).unwrap();
+    storage.set_file("home/photos/one", Some(&bytes(5000)));
+    storage.trouble(Trouble {
+        stalled_reads: Some(1200),
+        ..Default::default()
+    });
+    let begun = Instant::now();
+    assert!(read(&client, "one", 0).is_err());
+    assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
+
+    storage.trouble(Trouble {
+        stalled_writes: true,
+        ..Default::default()
+    });
+    let begun = Instant::now();
+    // More than the buffers of the connection take.
+    let put = client.put_new("two", &mut Cursor::new(vec![1; 32 << 20]));
+    assert!(matches!(put, Err(Fault::Unreachable(_))), "{put:?}");
+    assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", begun.elapsed());
+}
+
+#[test]
+fn a_redirect_is_refused_and_not_followed() {
+    let storage = Pretend::start();
+    let client = client(&storage);
+    for status in [301, 307] {
+        storage.trouble(Trouble {
+            refuse: Some((1, status)),
+            ..Default::default()
+        });
+        let put = client.put_new("one", &mut Cursor::new(b"x"));
+        assert!(matches!(put, Err(Fault::Refused { status: s, .. }) if s == status), "{put:?}");
+        assert_eq!(storage.asked().len(), 1);
+    }
+}
+
+#[test]
 fn a_wrong_key_is_refused_and_the_secret_is_in_no_message() {
     let storage = Pretend::start();
     let mut access = storage.access("home");
@@ -388,14 +432,14 @@ fn the_check_finds_what_a_storage_cannot_do() {
                 replaces_parts: true,
                 ..Default::default()
             },
-            vec![("A large file does not replace one that is there", Grade::Weak)],
+            vec![("A large file does not replace one that is there", Grade::Bad)],
         ),
         (
             Trouble {
                 takes_damage: true,
                 ..Default::default()
             },
-            vec![("A file damaged on the way is refused", Grade::Weak)],
+            vec![("A file damaged on the way is refused", Grade::Bad)],
         ),
         (
             Trouble {
