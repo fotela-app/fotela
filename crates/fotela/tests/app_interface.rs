@@ -1097,6 +1097,47 @@ fn version_1_answers_have_exactly_these_fields() {
         let expected: BTreeSet<String> = expected.split("; ").map(str::to_owned).collect();
         assert_eq!(fields(&answer), expected, "{what}");
     }
+
+    // A code for a phone needs an address a phone reaches, which a server takes only once it has
+    // an account: started again with one.
+    drop(server);
+    let server = Server::start_listening(&cli, &["--listen", "127.0.0.1:0", "--origin", "https://photos.example"], &[]);
+    let ben = server.login("ben", BEN);
+    let code = server.post("/api/v1/devices/code", "{}", &with(&ben)).json();
+    let login = json!({ "code": code["code"], "name": "phone" }).to_string();
+    let device = server.bare("POST", "/api/v1/devices", &[], Some(&login)).json();
+    let bearer = format!("Bearer {}", device["token"].as_str().unwrap());
+    let by_phone =
+        |method: &str, path: &str, body: Option<&str>| server.bare(method, path, &[("Authorization", &bearer)], body).json();
+    let new = json!({ "new": "ben's next password" }).to_string();
+    let added = [
+        (
+            "a code for a phone",
+            code,
+            "code: string; ends: string; origin: string".to_owned(),
+        ),
+        (
+            "a device login with a code",
+            device,
+            format!("{ACCOUNT}; device_id: string; token: string"),
+        ),
+        (
+            "the devices, one of them added by a code and used",
+            by_phone("GET", "/api/v1/devices", None),
+            "devices: array; devices[].by: string; devices[].created: string; devices[].device_id: string; \
+             devices[].last_used: string; devices[].name: string"
+                .to_owned(),
+        ),
+        (
+            "a password change that needs the current one",
+            by_phone("POST", "/api/v1/account/password", Some(&new)),
+            "code: string; error: string".to_owned(),
+        ),
+    ];
+    for (what, answer, expected) in added {
+        let expected: BTreeSet<String> = expected.split("; ").map(str::to_owned).collect();
+        assert_eq!(fields(&answer), expected, "{what}");
+    }
 }
 
 /// A JPEG taken at `local` (`YYYY:MM:DD HH:MM:SS`), 40 x 30, named by `payload`.

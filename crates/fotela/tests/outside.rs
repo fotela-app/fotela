@@ -1028,7 +1028,10 @@ fn where_the_password_is_asked_again_a_tied_person_signs_in_again_and_for_five_m
     // Where it listens can be changed on the page only when no flag of `serve` says it.
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let config = std::fs::read_to_string(cli.data().join("config.toml")).unwrap();
-    configure(&cli, &format!("{config}\n[serve]\nlisten = \"{free}\"\n"));
+    configure(
+        &cli,
+        &format!("{config}\n[serve]\nlisten = \"{free}\"\norigins = [\"{HOME}\"]\n"),
+    );
     let in_use = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let routes = asked_again(&cli, in_use.local_addr().unwrap());
     let source = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap();
@@ -1097,6 +1100,16 @@ fn where_the_password_is_asked_again_a_tied_person_signs_in_again_and_for_five_m
     assert_eq!(landed(&reply), "/settings/maintenance");
     assert!(!opens_a_session(&reply), "it is the session there was");
     all_refused(&elsewhere, "confirmed in another session");
+    // Nor is a phone she adds from the session that is confirmed.
+    let phone = adds_a_phone(&anna, &server);
+    for (path, body, _) in &routes {
+        let reply = phone_asks(&server, &phone, "POST", path, Some(body));
+        refused(&reply, 403, "sign_in_again", &format!("a phone: {path}"));
+    }
+    assert!(
+        anna.session(&server)["confirmed_s"].is_u64(),
+        "the session was confirmed all along"
+    );
     for (path, body, status) in &routes {
         // Whatever the route says now, it is not about the password; three depend on the tools beside it.
         anna.confirms(&server, &signer, ID, "maintenance");
@@ -1196,6 +1209,80 @@ fn signing_in_and_signing_in_again_go_on_while_the_server_is_look_only() {
     assert_eq!(anna.session(&server)["look_only"], true);
     assert_eq!(landed(&anna.confirms(&server, &signer, ID, "backup")), "/settings/backup");
     assert!(anna.session(&server)["confirmed_s"].is_u64());
+}
+
+/// Listening on this computer behind a proxy, as a server that phones reach.
+const HOME: &str = "https://photos.example";
+
+fn start_for_phones(cli: &Cli) -> Server {
+    let args = ["--listen", "127.0.0.1:0", "--origin", HOME];
+    Server::start_captured_listening(cli, &args, &[("FOTELA_DEBUG_TUNING", OsStr::new(QUIET))]).0
+}
+
+/// The token of a phone that logs in with a code from `browser`'s page.
+fn adds_a_phone(browser: &Browser, server: &Server) -> String {
+    let made = browser.posts(server, "/api/v1/devices/code", &json!({}));
+    assert_eq!(made.status, 201, "{}", String::from_utf8_lossy(&made.body));
+    let made = made.json();
+    assert_eq!(made["origin"], HOME);
+    let body = json!({ "code": made["code"], "name": "Anna's phone" }).to_string();
+    let reply = server.bare("POST", "/api/v1/devices", &[], Some(&body));
+    assert_eq!(reply.status, 201, "{}", String::from_utf8_lossy(&reply.body));
+    let logged_in = reply.json();
+    assert_eq!(
+        (&logged_in["account"]["login"], &logged_in["account"]["outside"]),
+        (&json!("anna"), &json!(true))
+    );
+    logged_in["token"].as_str().unwrap().to_owned()
+}
+
+fn phone_asks(server: &Server, token: &str, method: &str, path: &str, body: Option<&Value>) -> Reply {
+    let bearer = format!("Bearer {token}");
+    let body = body.map(Value::to_string);
+    server.bare(method, path, &[("Authorization", &bearer)], body.as_deref())
+}
+
+#[test]
+fn a_tied_person_adds_a_phone_with_a_code_and_it_stays_until_the_tie_changes() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    let phone = {
+        let server = start_for_phones(&cli);
+        let mut anna = Browser::signs_in(&server, &signer, ID);
+        let phone = adds_a_phone(&anna, &server);
+        let listed = anna.get(&server, "/api/v1/devices", &server.addr.clone()).json();
+        assert_eq!(
+            (&listed["devices"][0]["by"], listed["devices"].as_array().unwrap().len()),
+            (&json!("code"), 1)
+        );
+
+        let password = json!({ "new": "one from the phone" });
+        let given = phone_asks(&server, &phone, "POST", "/api/v1/account/password", Some(&password));
+        refused(&given, 409, "outside_account", "a password from the phone");
+        phone
+    };
+    let shown = |server: &Server| phone_asks(server, &phone, "GET", "/api/v1/libraries", None).status;
+    assert_eq!(shown(&start_for_phones(&cli)), 200, "after a restart");
+    cli.run(&["account", "tie", "anna", "user-0002"]).ok();
+    assert_eq!(
+        shown(&start_for_phones(&cli)),
+        401,
+        "the account is somebody else's at the service"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tied_person_adds_a_phone_while_the_server_is_look_only() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    operated(&cli, &signer, true);
+    let server = start_for_phones(&cli);
+    let anna = Browser::signs_in(&server, &signer, ID);
+    let phone = adds_a_phone(&anna, &server);
+    assert_eq!(phone_asks(&server, &phone, "GET", "/api/v1/libraries", None).status, 200);
+    let cancelled = anna.posts(&server, "/api/v1/devices/code/cancel", &json!({}));
+    assert_eq!(cancelled.status, 204, "{}", String::from_utf8_lossy(&cancelled.body));
 }
 
 #[test]
