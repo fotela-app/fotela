@@ -9,7 +9,6 @@ use fotela_media::testkit::{JpegSpec, photo_jpeg};
 use fotela_protocol::Op;
 use std::fs;
 
-const SHARED: &str = "meta/shared/assets";
 const ACTOR: &str = "test";
 
 fn put(sb: &Sandbox, rel: &str, bytes: &[u8]) {
@@ -43,8 +42,7 @@ fn scan(inst: &Instance) -> ScanReport {
 
 /// The id of the asset whose file was found under this name.
 fn asset_named(sb: &Sandbox, name: &str) -> String {
-    for rel in list(&sb.data().join(SHARED)) {
-        let text = fs::read_to_string(sb.data().join(SHARED).join(rel)).unwrap();
+    for (_, text) in sb.sidecars_of("shared") {
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         if v["blobs"][0]["original_name"] == name {
             return v["asset_id"].as_str().unwrap().to_owned();
@@ -62,7 +60,7 @@ fn purge(inst: &Instance, asset: &str) {
 }
 
 fn sidecar_count(sb: &Sandbox) -> usize {
-    list(&sb.data().join(SHARED)).len()
+    sb.sidecars_of("shared").len()
 }
 
 #[test]
@@ -131,7 +129,9 @@ fn a_purge_recorded_but_not_finished_is_finished_at_start_without_touching_the_f
     let before = folder_snapshot(&sb.external());
     let id = asset_named(&sb, "a.jpg");
     let db = sb.data().join("db/index.db");
-    let key = sb.data().join(SHARED).join(format!("by-id/{id}.json"));
+    let sidecars = sb.sidecars_of("shared");
+    let (name, _) = sidecars.iter().find(|(_, text)| text.contains(&id)).unwrap();
+    let key = sb.sidecar_file("shared", name);
     let (index_before, sidecar_before) = {
         drop(sb.open()); // checkpoint the write-ahead log into the main file
         (fs::read(&db).unwrap(), fs::read(&key).unwrap())

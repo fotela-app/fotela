@@ -103,6 +103,15 @@ fn blob_id(loc: &Locator) -> Result<&str> {
     id.ok_or_else(|| StoreError::BadKey(loc.to_string()))
 }
 
+impl Keys {
+    /// What `library.json` of library `id` says, from its file in a backup.
+    pub fn library_doc(&self, id: &LibraryId, file: &[u8]) -> Result<LibraryDoc> {
+        let text = unseal(&self.library(id)?, Kind::Document, LIBRARY_DOC, file)
+            .map_err(|e| StoreError::Other(format!("{LIBRARY_DOC} of library {id} in the backup: {e}")))?;
+        Ok(LibraryDoc::parse(&text)?)
+    }
+}
+
 impl SealedStore {
     pub(crate) fn keys(&self) -> &Keys {
         &self.keys
@@ -275,16 +284,17 @@ impl Own for SealedStore {
 
     fn create_library(&self, doc: &LibraryDoc) -> Result<()> {
         self.fence.check()?;
-        if doc.external_root.is_some() {
-            return Err(StoreError::Unsupported("an external library in an encrypted data directory"));
-        }
         if self.libraries()?.iter().any(|l| l.slug == doc.slug) {
             return Err(StoreError::Other(format!("library {:?} already exists", doc.slug.as_str())));
         }
         self.keys.add(&doc.library_id, self.flush)?;
         let library = self.at(&doc.library_id)?;
-        for dir in [&library.meta.join("assets"), &library.meta.join("journal"), &library.staging] {
-            fs::create_dir_all(dir).map_err(io_err(dir))?;
+        let mut dirs = vec![library.meta.join("assets"), library.meta.join("journal")];
+        if doc.external_root.is_none() {
+            dirs.push(library.staging.clone());
+        }
+        for dir in dirs {
+            fs::create_dir_all(&dir).map_err(io_err(&dir))?;
         }
         write_doc(
             &library.meta.join(LIBRARY_DOC),

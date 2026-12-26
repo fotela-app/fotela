@@ -153,7 +153,7 @@ fn the_passphrase_is_changed_and_reset_with_the_recovery_code() {
 }
 
 #[test]
-fn an_encrypted_library_is_served_and_what_would_lie_in_the_clear_is_refused() {
+fn an_encrypted_library_is_served() {
     let cli = Cli::with(true);
     let spec = JpegSpec {
         date_time_original: Some("2021:03:02 10:00:00"),
@@ -172,13 +172,6 @@ fn an_encrypted_library_is_served_and_what_would_lie_in_the_clear_is_refused() {
     let thumb = server.request(&address, &cookie);
     assert_eq!((thumb.status, thumb.header("content-type")), (200, Some("image/jpeg")));
     assert_eq!(server.request(&address, &cookie).body, thumb.body);
-    let folder = cli.src();
-    let body = json!({"slug": "films", "external_root": folder, "password": PASSWORD});
-    let refused = server.post("/api/admin/libraries", &body.to_string(), &cookie);
-    let said = String::from_utf8_lossy(&refused.body).into_owned();
-    assert_eq!(refused.status, 400, "{said}");
-    assert!(said.contains("encrypted"), "{said}");
-    // The writer is still there.
     let made = server.post("/api/admin/libraries", r#"{"slug": "trips"}"#, &cookie);
     assert_eq!(made.status, 201, "{}", String::from_utf8_lossy(&made.body));
 }
@@ -260,6 +253,53 @@ fn told_and_failed(encrypted: bool) -> String {
         assert!(began.elapsed().as_secs() < 60, "the page does not say what went wrong: {now}");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    // An external library with a file that cannot be read, another that no longer can, and then
+    // without its folder.
+    let films = cli.dir.path().join(format!("{WORD}-films"));
+    let (seen, shut) = (films.join(format!("{WORD}.jpg")), films.join(format!("{WORD}-shut.jpg")));
+    let mode = |file: &PathBuf, mode| {
+        std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    };
+    std::fs::create_dir(&films).unwrap();
+    std::fs::write(&seen, photo_jpeg(&JpegSpec::default(), 48, 48)).unwrap();
+    std::fs::write(&shut, WORD).unwrap();
+    mode(&shut, 0o000);
+    let named = format!("{WORD}-films");
+    let body = json!({"slug": named, "external_root": films, "password": PASSWORD}).to_string();
+    assert_eq!(server.post("/api/admin/libraries", &body, &cookie).status, 201);
+    let began = std::time::Instant::now();
+    let scan = |ends: &str| {
+        // Emptying the trash holds the desk now and then.
+        while server
+            .post(&format!("/api/admin/libraries/{named}/scan"), r#"{"full": false}"#, &cookie)
+            .status
+            != 202
+        {
+            assert!(began.elapsed().as_secs() < 60, "no scan begins");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        loop {
+            let jobs = server.request("/api/admin/jobs", &cookie).json().to_string();
+            if jobs.contains(ends) {
+                break;
+            }
+            assert!(began.elapsed().as_secs() < 60, "the page does not say {ends:?}: {jobs}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    scan(&format!("{WORD}-shut.jpg"));
+    let theirs = server.request(&format!("/api/v1/libraries/{named}/timeline?undated=1"), &cookie);
+    let theirs = text(&theirs.json()["items"][0]["id"]);
+    mode(&seen, 0o000);
+    for path in [
+        format!("/o/{theirs}"),
+        format!("/t/{theirs}/256"),
+        format!("/t/{theirs}/1440"),
+    ] {
+        assert_eq!(server.request(&path, &cookie).status, 500, "{path}");
+    }
+    std::fs::remove_dir_all(&films).unwrap();
+    scan("offline");
     op(2, "asset.trash", json!({"assets": [photo]}));
     until_said(&said, "purged 1");
     let timeline = server.request(&format!("{base}/timeline?undated=1"), &cookie).json();
@@ -315,7 +355,7 @@ fn told_and_failed(encrypted: bool) -> String {
 fn the_log_names_no_library_file_person_or_search() {
     // A plaintext one does, so that finding nothing below means something.
     let plain = told_and_failed(false);
-    for line in ["interrupted", "upload ", "trash "] {
+    for line in ["interrupted", "upload ", "trash ", "error: scan", ".jpg: "] {
         let named = plain.lines().any(|l| l.contains(line) && l.contains(WORD));
         assert!(named, "no line with {line:?} names the library:\n{plain}");
     }
@@ -324,6 +364,8 @@ fn the_log_names_no_library_file_person_or_search() {
     assert!(!sealed.to_lowercase().contains(WORD), "{sealed}");
     assert!(!sealed.contains(PASSPHRASE), "{sealed}");
     assert!(sealed.contains("error: taking an album whole"), "{sealed}");
+    assert!(sealed.contains("error: a file of external library"), "{sealed}");
+    assert!(sealed.contains("error: scan"), "{sealed}");
     assert!(sealed.contains("error: the watched folders could not be changed"), "{sealed}");
     assert_eq!(
         sealed.contains("on macOS a photo or video is written"),

@@ -58,8 +58,6 @@ impl World {
         }
         let trips = cli.dir.path().join("trips");
         std::fs::create_dir(&trips).unwrap();
-        // An encrypted data directory has no external library yet.
-        let plain = cli.family_folder() == "family";
         let photo = fotela_media::testkit::photo_jpeg(&Default::default(), 96, 32);
         std::fs::write(trips.join("theirs.jpg"), photo).unwrap();
         for args in [
@@ -67,9 +65,7 @@ impl World {
             vec!["library", "create", "trips", "--external", trips.to_str().unwrap()],
             vec!["scan", "--library", "trips"],
         ] {
-            if plain || args[0] == "import" {
-                cli.run_with(&args, env).ok();
-            }
+            cli.run_with(&args, env).ok();
         }
         let mut all = vec![("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))];
         all.extend_from_slice(env);
@@ -97,10 +93,11 @@ impl World {
 
     fn set_folder(&self, name: &str, external: bool) {
         std::fs::create_dir(self.at(name)).unwrap();
-        let set = self.post(
-            "/api/backup/folder",
-            json!({ "dir": self.at(name), "external": external, "password": PASSWORD }),
-        );
+        let mut body = json!({ "dir": self.at(name), "external": external, "password": PASSWORD });
+        if let (true, Some(password)) = (external, self.cli.backup_password()) {
+            body["backup_password"] = json!(password);
+        }
+        let set = self.post("/api/backup/folder", body);
         assert_eq!(set.status, 200, "{}", text(&set));
     }
 

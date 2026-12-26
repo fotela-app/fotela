@@ -1,0 +1,60 @@
+//! What a picture is made from.
+
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// The bytes of an original and, when a decoder that wants a file may read it itself, where it lies.
+/// Without a place the decoder gets a copy.
+pub trait Source: BufRead + Seek {
+    fn file(&self) -> Option<&Path> {
+        None
+    }
+}
+
+impl<R: Read + Seek> Source for BufReader<R> {}
+impl<T: AsRef<[u8]>> Source for Cursor<T> {}
+impl<S: Source + ?Sized> Source for &mut S {
+    fn file(&self) -> Option<&Path> {
+        (**self).file()
+    }
+}
+
+/// An original that a decoder may read where it lies, if `file` says where.
+pub struct InPlace<R> {
+    reader: BufReader<R>,
+    file: Option<PathBuf>,
+}
+
+impl<R: Read> InPlace<R> {
+    pub fn new(reader: R, file: Option<PathBuf>) -> Self {
+        let reader = BufReader::new(reader);
+        Self { reader, file }
+    }
+}
+
+impl<R: Read> Read for InPlace<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl<R: Read> BufRead for InPlace<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.reader.fill_buf()
+    }
+    fn consume(&mut self, amount: usize) {
+        self.reader.consume(amount)
+    }
+}
+
+impl<R: Seek> Seek for InPlace<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.reader.seek(to)
+    }
+}
+
+impl<R: Read + Seek> Source for InPlace<R> {
+    fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+}

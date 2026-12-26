@@ -1,14 +1,13 @@
-//! An encrypted data directory: nothing in it can be read from its files, the passphrase opens it,
-//! and what would put photos in the clear beside it is refused.
+//! An encrypted data directory: nothing in it can be read from its files, and the passphrase opens it.
 #![cfg(not(windows))]
 
 use crate::common::{PASSPHRASE, Sandbox, env, folder_snapshot, live_video, photo};
 use fotela_core::accounts::{NewAccount, PasswordCost, hash_password};
 use fotela_core::{
-    AskPassphrase, Env, Error, ExternalFolder, Instance, Opener, Passphrase, RecoveryCode, Resolved, ThumbSize, Typed,
-    VerifyOptions, Viewer,
+    AskPassphrase, Env, Error, ExternalFolder, Instance, Opener, Passphrase, RecoveryCode, Resolved, ScanOptions, ThumbSize,
+    Typed, VerifyOptions, Viewer,
 };
-use fotela_media::testkit::{JpegSpec, photo_jpeg};
+use fotela_media::testkit::{JpegSpec, display_p3_heic, photo_jpeg};
 use fotela_protocol::{Op, Role};
 use serde_json::json;
 use std::fs;
@@ -209,19 +208,91 @@ fn a_plaintext_data_directory_has_no_passphrase_to_change_and_asks_for_none() {
     Instance::open(&sb.data(), env).unwrap();
 }
 
+/// Whether thumbnails of this type can be made here.
+fn decodes(mime: &str, says: &str) -> bool {
+    let works = fotela_media::can_thumbnail(mime);
+    if !works {
+        println!("no working decoder for {mime}: NOT TESTED");
+        assert!(!std::env::var(says).unwrap_or_default().contains("=works"), "{says}");
+    }
+    works
+}
+
 #[test]
-fn an_external_library_is_refused_as_a_request() {
+fn an_external_library_leaves_no_word_of_its_folder_and_its_folder_stays_as_it_is() {
     let sb = Sandbox::with(true);
+    let folder = sb.dir.path().join(format!("{WORD}-films"));
+    fs::create_dir_all(folder.join(WORD)).unwrap();
+    let spec = JpegSpec {
+        payload: WORD.as_bytes(),
+        ..Default::default()
+    };
+    let clip = fotela_media::testkit::CLIP_QUARTERS_SIDEWAYS;
+    let mut shown = 1;
+    fs::write(folder.join(format!("{WORD}.jpg")), photo_jpeg(&spec, 320, 200)).unwrap();
+    fs::write(folder.join(WORD).join("gone.jpg"), photo(7)).unwrap();
+    fs::write(folder.join(WORD).join("no-photo.txt"), WORD).unwrap();
+    if decodes("image/heic", "FOTELA_TEST_HEIF") {
+        fs::write(folder.join(format!("{WORD}.heic")), display_p3_heic()).unwrap();
+        shown += 1;
+    }
+    if decodes(clip.mime, "FOTELA_TEST_VIDEO") {
+        fs::write(folder.join(WORD).join("clip.mov"), clip.bytes).unwrap();
+        shown += 1;
+    }
+
     let mut inst = sb.open();
-    let folder = sb.src();
-    let none = Resolved::default();
     let named = ExternalFolder::check(&folder).unwrap();
-    let refusal = inst.create_external_library("films", None, &named, &none).map(drop);
-    // What is refused to a request does not stop the writer of a server.
-    assert!(
-        matches!(&refusal, Err(Error::Rejected(why)) if why.contains("encrypted")),
-        "{refusal:?}"
+    let slug = format!("{WORD}-films");
+    inst.create_external_library(&slug, Some(WORD), &named, &Resolved::default())
+        .unwrap();
+    let scan = |inst: &Instance| inst.scan(&slug, ScanOptions::default()).unwrap();
+    let report = scan(&inst);
+    assert_eq!((report.assets, report.failed.len()), (shown + 1, 0), "{report:?}");
+    assert_eq!(with_word(&sb.data(), WORD.as_bytes()), Vec::<String>::new());
+
+    // One file goes and another is moved, before what must not change it begins.
+    fs::remove_file(folder.join(WORD).join("gone.jpg")).unwrap();
+    fs::create_dir(folder.join("moved")).unwrap();
+    let (from, to) = (
+        folder.join(format!("{WORD}.jpg")),
+        folder.join("moved").join(format!("{WORD}-2.jpg")),
     );
+    fs::rename(from, to).unwrap();
+    let before = folder_snapshot(&folder);
+    let report = scan(&inst);
+    assert_eq!((report.moved, report.missing, report.assets), (1, 1, 0), "{report:?}");
+
+    let viewer = Viewer::beside(&inst).unwrap();
+    let items = viewer.timeline(&slug, true, None, 50).unwrap().items;
+    let made = |size| {
+        items
+            .iter()
+            .filter(|i| viewer.thumbnail(&i.id, size).unwrap().is_some())
+            .count() as u64
+    };
+    assert_eq!((made(ThumbSize::Tile), made(ThumbSize::Preview)), (shown, shown));
+    let all: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+    let op = |name: &str, args| {
+        let op = Op::parse(name, &args).unwrap().unwrap();
+        inst.submit(&slug, op, None, ACTOR).unwrap();
+    };
+    op("tag.add", json!({"assets": all, "tag": WORD}));
+    op("asset.trash", json!({"assets": all[..1]}));
+    op("asset.purge", json!({"asset": all[0], "content_hashes": []}));
+    let checked = inst.verify(None, VerifyOptions { full: true }).unwrap();
+    let kinds: Vec<&str> = checked.errors.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, ["external-missing"], "{checked:#?}");
+    assert_eq!(with_word(&sb.data(), WORD.as_bytes()), Vec::<String>::new());
+    drop((viewer, inst));
+    assert_eq!(with_word(&sb.data(), WORD.as_bytes()), Vec::<String>::new());
+    assert_eq!(folder_snapshot(&folder), before);
+
+    // With the index and the folder gone, everything but the originals is still known: one is in the trash.
+    fs::remove_file(sb.data().join("db/index.db")).unwrap();
+    fs::rename(&folder, sb.dir.path().join("unmounted")).unwrap();
+    let viewer = Viewer::beside(&sb.open()).unwrap();
+    assert_eq!(viewer.timeline(&slug, true, None, 50).unwrap().items.len() as u64, shown - 1);
 }
 
 #[test]

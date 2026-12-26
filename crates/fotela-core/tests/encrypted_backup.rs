@@ -5,7 +5,10 @@
 use crate::common::{PASSPHRASE, Sandbox, env, folder_snapshot, list, photo};
 use fotela_core::backup::{self, Copying, Report, RestoreOptions, RestoreReport, Setup};
 use fotela_core::watch::config::Named;
-use fotela_core::{Env, Error, Instance, Opener, RecoveryCode, Resolved, Result, StorageOptions, Typed, VerifyOptions, trash};
+use fotela_core::{
+    Env, Error, ExternalFolder, Instance, Opener, RecoveryCode, Resolved, Result, ScanOptions, StorageOptions, Typed,
+    VerifyOptions, trash,
+};
 use fotela_media::testkit::{JpegSpec, photo_jpeg};
 use fotela_protocol::{InstanceId, Op};
 use fotela_store::backup::{BackupTool, Repo};
@@ -399,4 +402,56 @@ fn a_file_put_back_is_sealed_anew_and_opens() {
     assert_ne!(fs::read(&original).unwrap(), was, "under a key of its own");
     let checked = w.open(PASSPHRASE).verify(None, VerifyOptions { full: true }).unwrap();
     assert!(checked.ok(), "{checked:?}");
+}
+
+#[test]
+fn the_files_of_an_external_library_go_in_with_a_password_and_come_out_under_its_name() {
+    let Some(w) = World::new() else { return };
+    let films = w.to("films");
+    fs::create_dir_all(films.join(WORD)).unwrap();
+    fs::write(films.join(WORD).join("a.jpg"), photo(5)).unwrap();
+    let slug = format!("{WORD}-films");
+    let mut inst = w.open(PASSPHRASE);
+    let found = ExternalFolder::check(&films).unwrap();
+    inst.create_external_library(&slug, None, &found, &Resolved::default())
+        .unwrap();
+    inst.scan(&slug, ScanOptions::default()).unwrap();
+    let before = folder_snapshot(&films);
+    let refused = w.prepare(&inst, None, true);
+    assert!(
+        matches!(&refused, Err(Error::Rejected(why)) if why.contains("password")),
+        "{refused:?}"
+    );
+
+    fs::remove_dir_all(w.folder()).unwrap();
+    fs::create_dir(w.folder()).unwrap();
+    let password = "of the backup";
+    inst.backup_record(&w.prepare(&inst, Some(password), true).unwrap()).unwrap();
+    drop(inst);
+    let report = w.push(PASSPHRASE);
+    assert!(report.complete && report.not_covered.is_empty(), "{report:?}");
+    let repo = Repo::new(w.tool.clone(), &w.folder(), Some(password));
+    let tags: Vec<String> = repo.snapshots().unwrap().into_iter().flat_map(|s| s.tags).collect();
+    assert!(!has(tags.join(",").as_bytes(), WORD.as_bytes()), "{tags:?}");
+
+    let restore = |to: &str, external_to: Option<&str>| {
+        let options = RestoreOptions {
+            from: w.folder(),
+            target: w.to(to),
+            at: None,
+            external_to: external_to.map(|name| w.to(name)),
+            password: Some(password.into()),
+            keys: None,
+            recovery_code: false,
+            full: true,
+        };
+        backup::restore(w.env(PASSPHRASE), options).unwrap()
+    };
+    let with = restore("copy", Some("their-files"));
+    assert_eq!((&with.external, with.external_not_restored.len()), (&vec![slug.clone()], 0));
+    let file = w.to("their-files").join(&slug).join(WORD).join("a.jpg");
+    assert_eq!(fs::read(file).unwrap(), photo(5));
+    let without = restore("copy-2", None);
+    assert_eq!(without.external_not_restored, [slug]);
+    assert_eq!(folder_snapshot(&films), before);
 }

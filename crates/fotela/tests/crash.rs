@@ -352,7 +352,7 @@ fn a_server_that_cannot_write_the_journal_answers_with_an_error_and_stops() {
     let (mut server, _) = Server::start_plain(&cli, &[]);
     assert_eq!(post_tag(&server, &asset, OP_ID).expect("an answer").status, 200);
 
-    let dir = cli.data().join("meta/family/journal");
+    let dir = cli.data().join("meta").join(cli.family_folder()).join("journal");
     let segments: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
     let set = |mode: u32| {
         for s in &segments {
@@ -564,11 +564,9 @@ fn folder(cli: &Cli) -> Vec<(String, u64, std::time::SystemTime, Vec<u8>)> {
 
 /// `(asset_id, locator of its first file)` of every sidecar of `trips`.
 fn external_assets(cli: &Cli) -> Vec<(String, String)> {
-    let root = cli.data().join("meta/trips/assets");
-    list(&root)
+    cli.sidecars_of("trips")
         .iter()
-        .map(|rel| {
-            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(rel)).unwrap()).unwrap();
+        .map(|v| {
             (
                 v["asset_id"].as_str().unwrap().to_owned(),
                 v["blobs"][0]["locator"].as_str().unwrap().to_owned(),
@@ -594,16 +592,7 @@ fn scan(cli: &Cli) -> serde_json::Value {
 
 /// How often the journal of `trips` records a tag being added.
 fn tags_added(cli: &Cli) -> usize {
-    let root = cli.data().join("meta/trips/journal");
-    list(&root)
-        .iter()
-        .map(|rel| {
-            std::fs::read_to_string(root.join(rel))
-                .unwrap()
-                .matches("\"op\":\"tag.add\"")
-                .count()
-        })
-        .sum()
+    cli.journal_of("trips").matches("\"op\":\"tag.add\"").count()
 }
 
 #[test]
@@ -773,16 +762,7 @@ fn a_scan_killed_while_recording_a_move_or_a_loss_heals() {
             (Some(0), Some(0)),
             "{point}: the tag and the move are in the truth files: {after_rebuild:#}"
         );
-        let journal = cli.data().join("meta/trips/journal");
-        let tagged: usize = list(&journal)
-            .iter()
-            .map(|rel| {
-                std::fs::read_to_string(journal.join(rel))
-                    .unwrap()
-                    .matches(lost.as_str())
-                    .count()
-            })
-            .sum();
+        let tagged = cli.journal_of("trips").matches(lost.as_str()).count();
         assert_eq!(tagged, 1, "{point}: the journal names the lost asset once");
         assert_eq!(folder(&cli), before, "{point}: the folder is as it was");
     }
@@ -1067,10 +1047,10 @@ fn an_interrupted_emptying_of_the_trash_heals() {
         assert_eq!(crashed.code, EXIT_FAILPOINT, "{point}: {}", crashed.stderr);
 
         // The record of a run that died names what it set out to do, has no end, and stays.
-        let runs = cli.files("meta/family/trash");
+        let runs = cli.files(&format!("meta/{}/trash", cli.family_folder()));
         assert_eq!(runs.len(), 1, "{point}");
-        let record = std::fs::read(cli.data().join("meta/family/trash").join(&runs[0])).unwrap();
-        let run: serde_json::Value = serde_json::from_slice(&record).unwrap();
+        let record = cli.trash_run(&runs[0]);
+        let run: serde_json::Value = serde_json::from_str(&record).unwrap();
         assert_eq!(run["planned"][0]["asset_id"], live.as_str(), "{point}");
         assert!(run.get("outcome").is_none(), "{point}");
 
@@ -1080,8 +1060,7 @@ fn an_interrupted_emptying_of_the_trash_heals() {
         cli.run(&["trash", "empty", "--library", "family", "--older-than", "0d", "--apply"])
             .ok();
         assert_clean(&cli, point);
-        let again = std::fs::read(cli.data().join("meta/family/trash").join(&runs[0])).unwrap();
-        assert_eq!(again, record, "{point}");
+        assert_eq!(cli.trash_run(&runs[0]), record, "{point}");
         assert_eq!(cli.assets().len(), 11, "{point}");
     }
 }

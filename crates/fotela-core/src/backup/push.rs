@@ -67,8 +67,16 @@ pub struct Begun {
     /// Purged content by library, and how often each was.
     purged: BTreeMap<LibraryId, Vec<(ContentHash, u32)>>,
     slugs: BTreeMap<LibraryId, String>,
-    external: Vec<(LibraryId, Slug)>,
+    external: Vec<External>,
     accept_gone: bool,
+}
+
+/// An external library whose files may go into the backup.
+struct External {
+    id: LibraryId,
+    slug: Slug,
+    /// What its snapshots are called.
+    part: Slug,
 }
 
 #[allow(dead_code, reason = "never called: that it compiles is the check")]
@@ -103,7 +111,11 @@ impl Instance {
             purged.insert(id.clone(), of.collect());
             slugs.insert(id.clone(), lib.slug.as_str().to_owned());
             if lib.external_root.is_some() {
-                external.push((id.clone(), lib.slug.clone()));
+                external.push(External {
+                    id: id.clone(),
+                    slug: lib.slug.clone(),
+                    part: super::part_of(lib, self.doc.mode),
+                });
             }
         }
         Ok(Begun {
@@ -219,12 +231,12 @@ impl Begun {
         let mut external_problems = Vec::new();
         let mut external_bytes = 0;
         let mut not_covered = Vec::new();
-        for (lib, slug) in &external {
+        for External { id: lib, slug, part } in &external {
             if !doc.external {
                 not_covered.push(slug.as_str().to_owned());
                 continue;
             }
-            let part = Part::External(slug.clone());
+            let part = Part::External(part.clone());
             let parent = newest_of(&part);
             let run = Run {
                 tags: tags(part, None),

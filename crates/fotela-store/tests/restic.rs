@@ -176,6 +176,28 @@ fn two_restores_into_one_folder_give_the_files_back_byte_for_byte() {
 }
 
 #[test]
+fn a_file_read_out_of_a_snapshot_has_the_bytes_it_was_pushed_with() {
+    let Some(tool) = tool() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let files = [
+        ("none", &b"no newline"[..]),
+        ("windows", b"a\r\n\r\nb\r"),
+        ("noise", &noise(5000, 3)),
+    ];
+    for (name, bytes) in files {
+        write(&tmp.path().join("in"), name, bytes);
+    }
+    let repo = Repo::new(tool, &tmp.path().join("repo"), None);
+    repo.init().unwrap();
+    let names = files.map(|(name, _)| name);
+    let pushed = push(&repo, &tmp.path().join("in"), &names, &[], None).unwrap();
+    let id = pushed.snapshot;
+    for (name, bytes) in files {
+        assert_eq!(repo.read(&id, name, &AtomicBool::new(false)).unwrap(), bytes, "{name}");
+    }
+}
+
+#[test]
 fn a_wrong_password_and_a_missing_repository_are_their_own_errors() {
     let Some(tool) = tool() else { return };
     let tmp = tempfile::tempdir().unwrap();

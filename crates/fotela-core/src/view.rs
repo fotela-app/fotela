@@ -10,10 +10,10 @@ use crate::scan::ORIGINAL_MISSING;
 use crate::{Env, Error, Instance, Result};
 pub use fotela_index::Collection;
 use fotela_index::{self as index, Index, IndexFile, TimelineCursor};
-use fotela_media::{THUMB_VERSION, ThumbError};
+use fotela_media::{InPlace, THUMB_VERSION, ThumbError};
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Timestamp};
 use fotela_store::{BlobStore, DerivedStore, Stores};
-use std::io::{BufReader, Seek, SeekFrom};
+use std::io::{Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Mutex, RwLock, RwLockReadGuard};
 
@@ -970,7 +970,7 @@ impl Viewer {
         }
         let opened = self.stores().open(&blob.library_id, &blob.locator);
         let original = match opened {
-            Ok(file) => BufReader::new(file),
+            Ok(file) => InPlace::new(file, self.stores().readable_at(&blob.library_id, &blob.locator)),
             Err(e) if self.folder_is_gone(&blob.library_id, &e) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
@@ -1020,7 +1020,7 @@ impl Viewer {
         }
         let opened = self.stores().open(&blob.library_id, &blob.locator);
         let original = match opened {
-            Ok(file) => BufReader::new(file),
+            Ok(file) => InPlace::new(file, self.stores().readable_at(&blob.library_id, &blob.locator)),
             Err(e) if self.folder_is_gone(&blob.library_id, &e) => return Ok(None),
             Err(e) => return Err(e.into()),
         };

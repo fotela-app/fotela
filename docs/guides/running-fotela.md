@@ -91,8 +91,10 @@ fotela passphrase reset --recovery-code      # the recovery code, then the new o
 - **Photos in a watched folder are not encrypted** until they are imported and removed from it, which
   fotela does only with `--delete-after-import`. A removed file can often still be recovered from
   the disk, above all from an SSD. Photos sent with the app or the page leave no readable copy.
-- It cannot have an external library yet, and an existing library
-  cannot be turned into one. It works on Linux and macOS, not on Windows.
+- **Photos in an external library are not encrypted** either: they stay in their folder as they are,
+  and only what fotela records about them is. They go into a backup only when it has a password.
+- An existing library cannot be turned into an encrypted one. It works on Linux and macOS, not on
+  Windows.
 - What it does not hide from whoever runs the computer is in
   [the format](../reference/encrypted-format.md).
 

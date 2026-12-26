@@ -145,7 +145,7 @@ pub(crate) async fn create(
         Ok(Ok(Err(Error::Rejected(message)))) => bad_request(message),
         Ok(Ok(Err(e @ Error::LookOnly))) => Failure::from(e).into_response(),
         Ok(Ok(Err(e))) => {
-            eprintln!("error: {e}");
+            app.log(&format!("error: {e}"), "error: a library could not be created");
             Failure(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().into()).into_response()
         }
         // Only a writer that had stopped before.
@@ -178,7 +178,7 @@ pub(crate) async fn scan(State(app): State<Arc<App>>, Path(slug): Path<String>, 
         Err(running) => return Failure(StatusCode::CONFLICT, running.into()).into_response(),
     };
     // From here on, whatever the folder does is the job's, not the answer's.
-    tokio::spawn(run(app.writer.clone(), ticket, slug, options));
+    tokio::spawn(run(app.clone(), ticket, slug, options));
     (
         StatusCode::ACCEPTED,
         [(header::CACHE_CONTROL, "no-store")],
@@ -206,8 +206,9 @@ fn parse_scan(body: &[u8]) -> Result<ScanOptions, String> {
 }
 
 /// The scan job: holds the desk until it ends, and says how.
-async fn run(writer: Writer, ticket: Ticket, slug: String, options: ScanOptions) {
-    match steps(&writer, &ticket, slug, options).await {
+async fn run(app: Arc<App>, ticket: Ticket, slug: String, options: ScanOptions) {
+    let id = app.log_name(&slug);
+    match steps(&app.writer, &ticket, slug, options).await {
         Ok(report) => {
             let findings = (!report.failed.is_empty()).then(|| {
                 let shown = &report.failed[..report.failed.len().min(MAX_FINDINGS)];
@@ -216,7 +217,10 @@ async fn run(writer: Writer, ticket: Ticket, slug: String, options: ScanOptions)
             ticket.end_with(report.failed.is_empty(), summary(&report), findings);
         }
         Err(message) => {
-            eprintln!("error: scan: {message}");
+            app.log(
+                &format!("error: scan: {message}"),
+                &format!("error: scan: library {id} was not scanned to its end"),
+            );
             ticket.end(false, message);
         }
     }

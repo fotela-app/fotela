@@ -308,7 +308,7 @@ fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Opti
     };
     Ok(match keys {
         None => Stores::open_fenced(root, cache_dir, durability, fence)?,
-        Some(keys) => Stores::sealed(SealedStore::open(root, cache_dir, durability, fence, keys)?),
+        Some(keys) => Stores::sealed(SealedStore::open(root, cache_dir, durability, fence, keys)?)?,
     })
 }
 
@@ -736,14 +736,6 @@ impl Instance {
         self.store.keys().cloned()
     }
 
-    /// Refuses what an encrypted data directory has no room for.
-    pub(crate) fn needs_plain(&self, what: &str) -> Result<()> {
-        match self.doc.mode {
-            Mode::Plain => Ok(()),
-            Mode::Encrypted => Err(Error::Rejected(format!("an encrypted data directory cannot have {what}"))),
-        }
-    }
-
     /// Whether opening `root` asks for a passphrase.
     pub fn is_encrypted(root: &Path) -> Result<bool> {
         Ok(read_instance_doc(root)?.mode == Mode::Encrypted)
@@ -867,7 +859,6 @@ impl Instance {
         around: &Resolved,
     ) -> Result<LibraryDoc> {
         self.writable()?;
-        self.needs_plain("an external library, whose photos lie in the clear in their folder")?;
         let dir = &folder.found;
         if dir.overlaps(&self.data_dir) {
             return Err(Error::Rejected(

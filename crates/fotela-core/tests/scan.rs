@@ -8,8 +8,6 @@ use fotela_media::testkit::{JpegSpec, photo_jpeg};
 use std::fs;
 use std::path::PathBuf;
 
-const SHARED: &str = "meta/shared/assets";
-
 fn put(sb: &Sandbox, rel: &str, bytes: &[u8]) -> PathBuf {
     let path = sb.external().join(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -53,14 +51,16 @@ fn scan(inst: &Instance) -> ScanReport {
     inst.scan("shared", ScanOptions::default()).unwrap()
 }
 
-fn sidecars(sb: &Sandbox) -> Vec<(String, Vec<u8>)> {
-    list(&sb.data().join(SHARED))
-        .into_iter()
-        .map(|rel| {
-            let bytes = fs::read(sb.data().join(SHARED).join(&rel)).unwrap();
-            (rel, bytes)
-        })
-        .collect()
+fn sidecars(sb: &Sandbox) -> Vec<(String, String)> {
+    sb.sidecars_of("shared")
+}
+
+fn half_done(sb: &Sandbox) -> bool {
+    sb.data()
+        .join("meta")
+        .join(sb.folder_of("shared"))
+        .join(".importing")
+        .exists()
 }
 
 fn assets(inst: &Instance) -> u64 {
@@ -107,10 +107,14 @@ fn every_photo_and_video_becomes_one_asset_whose_sidecar_is_keyed_by_its_id() {
     let sidecars = sidecars(&sb);
     assert_eq!(sidecars.len() as u64, MEDIA);
     let mut names = Vec::new();
-    for (rel, bytes) in &sidecars {
-        let v: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+    for (rel, text) in &sidecars {
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
         let id = v["asset_id"].as_str().unwrap();
-        assert_eq!(rel, &format!("by-id/{id}.json"));
+        // Encrypted, the name is made from the id with a key.
+        match encrypted() {
+            true => assert!(rel.len() == 64 && !rel.contains(id), "{rel}"),
+            false => assert_eq!(rel, &format!("by-id/{id}.json")),
+        }
         let blobs = v["blobs"].as_array().unwrap();
         assert_eq!(blobs.len(), 1, "one file, one asset: nothing is paired");
         assert_eq!(blobs[0]["role"], "primary");
@@ -120,8 +124,11 @@ fn every_photo_and_video_becomes_one_asset_whose_sidecar_is_keyed_by_its_id() {
     }
     names.sort();
     assert_eq!(names, ["a.jpg", "b.jpg", "c.jpg", "clip.mov", "d.jpg", "one.png"]);
-    assert!(!sb.data().join("originals/shared").exists(), "nothing was copied in");
-    assert!(!sb.data().join("meta/shared/.importing").exists());
+    assert!(
+        !sb.data().join("originals").join(sb.folder_of("shared")).exists(),
+        "nothing was copied in"
+    );
+    assert!(!half_done(&sb));
 }
 
 #[test]
@@ -367,10 +374,7 @@ fn a_scan_in_steps_reads_without_writing_records_a_part_at_a_time_and_ends_when_
     assert!(why.contains(named.to_str().unwrap()), "the folder is named: {why}");
     let report = run.finish(&inst).unwrap();
     assert_eq!(report.assets, 4, "{report:?}");
-    assert!(
-        !sb.data().join("meta/shared/.importing").exists(),
-        "what was written is in the index"
-    );
+    assert!(!half_done(&sb), "what was written is in the index");
     assert_eq!(assets(&inst), 4);
     let dump = inst.dump().unwrap();
     inst.rebuild_index().unwrap();
