@@ -55,6 +55,7 @@ mod nfs;
 mod operator;
 mod originals;
 mod originals_bounds;
+mod originals_cli;
 mod originals_role;
 mod outside;
 mod pair;

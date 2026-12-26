@@ -1,15 +1,15 @@
 ---
 title: Commands (P0)
 status: current
-last_reviewed: 2026-12-25
-applies_to: [crates/fotela/src/main.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs]
+last_reviewed: 2026-12-26
+applies_to: [crates/fotela/src/main.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs, crates/fotela/src/originals_cli.rs]
 ---
 
 # Commands (P0)
 
 ## 8. Commands
 
-Each command and its options are in `crates/fotela/src/main.rs` (`backup` in `backup_cli.rs`, `faces` in `faces_cli.rs`, `search` in `search_cli.rs`, `migrate` in `migrate_cli.rs`);
+Each command and its options are in `crates/fotela/src/main.rs` (`backup` in `backup_cli.rs`, `faces` in `faces_cli.rs`, `search` in `search_cli.rs`, `migrate` in `migrate_cli.rs`, `originals` in `originals_cli.rs`);
 `fotela <command> --help` prints them. [Running fotela](../guides/running-fotela.md) shows them
 in use.
 
@@ -41,6 +41,7 @@ in use.
 | `fotela operator state` | Asks the running server for its version, its health, the room photos and backups take, the last good backup and the last failure, on the socket `[operator]` in `config.toml` names; it tells nothing of what is in a library ([the operator channel](../architecture/operator-channel.md)). Linux and macOS |
 | `fotela operator first-link` | Has the running server make the link with which the first administrator sets their password: once, for 24 hours, and only while its one account has never had one. A new link replaces the one before |
 | `fotela operator reload` | Has the running server read `[operator]` in `config.toml` again: with `look_only = true` nothing in a library can be added, changed or deleted, and everything can be looked at and downloaded, until it is `false` and read again |
+| `fotela originals check --endpoint <url> [--region <r>] --bucket <b> [--folder <f>] --key-file <file>` | Tries whether an S3-compatible storage does what keeping originals there needs ([the client](../architecture/storage.md#45-the-client-for-s3-compatible-storage)). The key file has two lines, the id and the secret. Exits 1 when the storage will not do, and 2 when it cannot be asked. Needs no data directory. Not in `--help` yet: originals cannot be kept in such a storage so far |
 | `fotela debug dump` | Prints the canonical dump of the database (§8.2) |
 | `fotela debug routes` | Prints every route of `serve`, what it needs (§27.3), the setting that can close it ([fixed settings](../architecture/fixed-settings.md)), and whether it goes on while the server is [look only](../architecture/operator-channel.md) |
 | `fotela debug op --library <slug> <op> <args-json> [--op-id …]` | Submits one operation to the journal, with actor `user:local`, for development and tests. People change things through the page and `POST /api/v1/libraries/<slug>/ops` (§22), and through the commands above |

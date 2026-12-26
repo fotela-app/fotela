@@ -32,6 +32,7 @@ mod moving;
 mod operator;
 mod operator_cli;
 mod origin;
+mod originals_cli;
 mod outside;
 mod passphrase;
 mod quiet;
@@ -293,6 +294,12 @@ enum Command {
     Operator {
         #[command(subcommand)]
         command: OperatorCommand,
+    },
+    /// Originals in S3-compatible storage. Hidden until they can be kept there.
+    #[command(hide = true)]
+    Originals {
+        #[command(subcommand)]
+        command: originals_cli::OriginalsCommand,
     },
     /// Tools for development and testing.
     Debug {
@@ -1776,6 +1783,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let answer = operator_cli::ask(&settings.socket, question).map_err(Failure::Usage)?;
             print(json, &answer, || say(&answer));
         }
+        Command::Originals { command } => return originals_cli::run(command, json),
         Command::Debug {
             command: DebugCommand::Routes,
         } => {
