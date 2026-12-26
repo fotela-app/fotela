@@ -15,8 +15,8 @@ in use.
 
 | Command | What it does |
 |---|---|
-| `fotela init <data-dir> [--encrypted]` | Creates the data directory and writes `instance.json`. With `--encrypted` everything in it is encrypted, in a draft of the format ([the encrypted mode](../architecture/encrypted-mode.md)): the first line of standard input is the passphrase, or fotela makes one and answers it; the recovery code is answered once. Refused on Windows |
-| `fotela passphrase change`, `passphrase reset --recovery-code` | Sets another passphrase of an encrypted data directory. Standard input holds the current one, or the recovery code, and the new one on the next line; without that line fotela makes it |
+| `fotela init <data-dir> [--encrypted]` | Creates the data directory and writes `instance.json`. With `--encrypted` everything in it is encrypted, in a draft of the format ([the encrypted mode](../architecture/encrypted-mode.md)): the first line of standard input is the passphrase, 16 characters or more, and without one nothing is made; the recovery code is answered once. Refused on Windows |
+| `fotela passphrase change`, `passphrase reset --recovery-code` | Sets another passphrase of an encrypted data directory. Standard input holds the current one, or the recovery code, and the new one on the next line, without which nothing changes |
 | `fotela library create <slug> [--name …] [--external <dir>]`, `fotela library list` | Creates a library; with `--external`, one whose originals stay in `<dir>` and are never written to (§24). Lists the libraries. While `serve` runs, an administrator creates one from the page (§24.6) |
 | `fotela import <path> --library <slug>` | Imports a folder recursively, or a single file. It only copies and never changes the source folder; it does not follow symbolic links; it skips hidden files. Refuses an external library |
 | `fotela scan --library <slug> [--full] [--accept-empty]` | Indexes the folder of an external library (§24). While `serve` runs, an administrator scans from the page, as a job (§24.6) |
