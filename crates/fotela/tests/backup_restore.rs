@@ -788,10 +788,8 @@ fn external_files_land_in_a_folder_per_library_under_external_to_and_the_origina
     }
     // library.json still names the original folder.
     let listed = on(&s.cli, &target, &["library", "list", "--json"]).ok().stdout;
-    assert!(
-        listed.contains(fs::canonicalize(&trips).unwrap().to_str().unwrap()),
-        "{listed}"
-    );
+    let folder = json!(fs::canonicalize(&trips).unwrap()).to_string();
+    assert!(listed.contains(&folder), "{folder}: {listed}");
     assert_eq!(folder_snapshot(&trips), before_trips);
     assert_eq!(folder_snapshot(&more), before_more);
 }
