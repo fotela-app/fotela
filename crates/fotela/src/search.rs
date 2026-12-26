@@ -40,6 +40,7 @@ use fotela_core::search::{
 use fotela_core::{Error, IndexReader, Instance, SearchHelperSettings};
 use fotela_protocol::LibraryId;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
@@ -71,16 +72,29 @@ const QUIET: Duration = Duration::from_secs(60);
 /// during a switch (the user, 2026-12-17: below 8 GB). A computer sold with 8 GB shows a little
 /// less; one that does not say counts as below.
 const SMALL_MEMORY: u64 = 15 * (1 << 30) / 2;
-/// The memory a model's family needs on the helper's computer, in bytes: the minimum and the
-/// recommended (design 11; EmbeddingGemma 2 measured at 2.2 GB peak on the M5, 2026-12-17). A family
+/// The memory a pack needs on the helper's computer to look at photos, in bytes: the minimum and the
+/// recommended (design 11; EmbeddingGemma 2 measured at 2.2 GB peak on the M5, 2026-12-17). A pack
 /// not listed says none.
 const MEMORY: &[(&str, u64, u64)] = &[("eg2", 4 << 30, 8 << 30)];
 /// An upgrade's new pack is downloaded again at most this often after a download failed.
 const DOWNLOAD_AGAIN: Duration = Duration::from_secs(3600);
 
-/// The least memory the packs of `family` need, when it is known.
-fn minimum_memory(family: &str) -> Option<u64> {
-    MEMORY.iter().find(|(f, _, _)| *f == family).map(|(_, minimum, _)| *minimum)
+/// Why the pack called `name` is refused on a computer with less than `minimum`; without `memory`
+/// how much it has is kept to itself.
+pub(crate) fn too_small(name: &str, minimum: u64, memory: Option<u64>) -> String {
+    let has = memory.map_or("less".to_owned(), |m| format!("{:.1} GB", m as f64 / f64::from(1u32 << 30)));
+    format!(
+        "{name} needs at least {} GB of memory, and the computer search runs on has {has}",
+        minimum >> 30
+    )
+}
+
+/// The least memory `pack` needs, when a computer that says it has `memory` has too little of it.
+/// One sold with exactly the minimum says a little less, as part of it is reserved: an eighth less
+/// passes. One that does not say passes.
+pub(crate) fn too_little_memory(memory: Option<u64>, pack: &str) -> Option<u64> {
+    let (_, minimum, _) = MEMORY.iter().find(|(id, _, _)| *id == pack)?;
+    (memory? < minimum - minimum / 8).then_some(*minimum)
 }
 
 /// A pack being downloaded (design 3b), and how the last download that failed ended.
@@ -345,6 +359,9 @@ enum Off {
     Unknown,
     /// The pack is not installed.
     NotInstalled,
+    /// The helper's computer has less memory than the pack needs, so many bytes, and no photo has a
+    /// vector under it.
+    Memory(u64),
     /// The pack did not pass its check.
     Check,
     /// The helper failed on photo after photo.
@@ -364,11 +381,18 @@ enum Off {
 
 impl Off {
     /// Why, for people: no path, nothing the helper said.
-    fn reason(self) -> &'static str {
-        match self {
+    fn reason(self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Off::NoHelper => "The search helper that comes with fotela is not beside it.",
             Off::Unknown => "The search helper does not know the chosen model.",
             Off::NotInstalled => "The search model is not installed.",
+            Off::Memory(minimum) => {
+                return format!(
+                    "The search model needs at least {} GB of memory, and the computer search runs on has less.",
+                    minimum >> 30
+                )
+                .into();
+            }
             Off::Check => {
                 "The search model did not find its known photos correctly when it was checked; it is checked again within ten minutes."
             }
@@ -384,7 +408,7 @@ impl Off {
             Off::NoHousehold => {
                 "The shared search helper does not take this server's token, or is not the one config.toml names. It is tried again."
             }
-        }
+        })
     }
 
     /// The trouble a failure was, as a reason, else `otherwise`.
@@ -458,6 +482,8 @@ struct About {
     version: String,
     /// Its computer's memory.
     memory: Option<u64>,
+    /// Its processor is one the model runs slowly on.
+    slow_cpu: bool,
     /// It is shared by several households: search texts only, and its models are not ours to change.
     shared: bool,
     max_characters: Option<usize>,
@@ -582,10 +608,10 @@ impl SearchDesk {
     }
 
     /// What searches are answered with now, else why not.
-    fn ready(&self) -> Result<Arc<Side>, &'static str> {
+    fn ready(&self) -> Result<Arc<Side>, Cow<'static, str>> {
         match self.engine() {
             Engine::Ready(engines) => Ok(engines.serving.clone()),
-            Engine::Checking => Err("Search is starting: its model is being checked."),
+            Engine::Checking => Err("Search is starting: its model is being checked.".into()),
             Engine::Off(off) => Err(off.reason()),
         }
     }
@@ -704,6 +730,7 @@ impl SearchDesk {
         *self.about.write().unwrap_or_else(|p| p.into_inner()) = Some(About {
             version: hello.version,
             memory: hello.memory,
+            slow_cpu: hello.slow_cpu,
             shared: hello.shared,
             max_characters: hello.max_characters,
         });
@@ -753,6 +780,16 @@ impl SearchDesk {
             Describes::Nobody
         } else {
             Describes::Helper
+        }
+    }
+
+    /// The least memory `pack` needs, when the helper's computer has too little of it to begin
+    /// looking at photos with it. Nothing where the photos are looked at elsewhere: the helper then
+    /// loads only what reads texts.
+    fn too_small_for(&self, pack: &str) -> Option<u64> {
+        match self.describes() {
+            Describes::Helper => too_little_memory(self.about().and_then(|a| a.memory), pack),
+            Describes::Workers | Describes::Nobody => None,
         }
     }
 
@@ -1691,7 +1728,14 @@ fn check_with(
 ) -> (Engine, Record) {
     let settings = desk.settings();
     let chosen = settings.pack();
-    let target = desk.side(helper, packs, chosen, None);
+    // Below its minimum memory a pack is not begun with, however it was installed; one under which
+    // photos have vectors, also of a pipeline before, goes on.
+    let begun = |p: &PackInfo| std::iter::once(&p.identity).chain(&p.previous).any(|i| vectors(i, p.dim) > 0);
+    let short = (packs.iter().find(|p| p.id == chosen && p.installed)).and_then(|p| Some((p, desk.too_small_for(&p.id)?)));
+    let target = match short {
+        Some((pack, minimum)) if !begun(pack) => Err(Off::Memory(minimum)),
+        _ => desk.side(helper, packs, chosen, None),
+    };
     if let (true, Ok(side)) = (small, &target) {
         side.engine.rest();
     }
@@ -1799,10 +1843,10 @@ fn bad(message: impl Into<String>) -> Failure {
 }
 
 /// 503 with why search cannot be used now.
-fn off(why: &str) -> Failure {
+fn off(why: impl AsRef<str>) -> Failure {
     Failure(
         StatusCode::SERVICE_UNAVAILABLE,
-        Message::coded(crate::serve::code::SEARCH_OFF, why),
+        Message::coded(crate::serve::code::SEARCH_OFF, why.as_ref()),
     )
 }
 
@@ -2037,7 +2081,7 @@ pub(crate) async fn search(
                     Off::NoHousehold.reason()
                 }
                 Some(Trouble::NotPaired) => Off::NotPaired.reason(),
-                Some(Trouble::Cut) | None => "The search helper failed; try again.",
+                Some(Trouble::Cut) | None => "The search helper failed; try again.".into(),
             }));
         }
         Err(_) => return Err(abandoned()),
@@ -2084,6 +2128,8 @@ fn admin_state(app: &App) -> serde_json::Value {
     let in_use = in_use(app);
     let about = desk.about();
     let shared = about.as_ref().is_some_and(|a| a.shared);
+    // Whoever runs the server keeps its computer to themselves.
+    let hidden = app.fixed.holds(fotela_core::Fixable::Computer);
     body["packs"] = packs
         .iter()
         .map(|p| {
@@ -2092,8 +2138,15 @@ fn admin_state(app: &App) -> serde_json::Value {
                 "licence": p.licence, "size": p.size, "installed": p.installed,
                 "removable": p.installed && !shared && !in_use.contains(&p.id),
             });
-            if let Some((_, minimum, recommended)) = MEMORY.iter().find(|(family, _, _)| *family == p.family) {
+            if let Some((_, minimum, recommended)) = MEMORY.iter().find(|(id, _, _)| *id == p.id) {
                 pack["memory"] = serde_json::json!({ "minimum": minimum, "recommended": recommended });
+                let short = match p.installed {
+                    true => desk.too_small_for(&p.id),
+                    false => too_little_memory(about.as_ref().and_then(|a| a.memory), &p.id),
+                };
+                if short.is_some() && !shared && !hidden {
+                    pack["memory"]["short"] = true.into();
+                }
             }
             pack
         })
@@ -2123,11 +2176,15 @@ fn admin_state(app: &App) -> serde_json::Value {
         body["helper"]["version"] = about.version.into();
         if about.shared {
             body["helper"]["shared"] = true.into();
-        } else if let Some(memory) = about.memory
-            && !app.fixed.holds(fotela_core::Fixable::Computer)
-        {
-            // The memory of the computer it runs on, as it said.
-            body["helper"]["memory"] = memory.into();
+        } else if !hidden {
+            // The memory of the computer it runs on, and whether its processor is slow for the model
+            // where it is the one that looks at the photos, as it said.
+            if let Some(memory) = about.memory {
+                body["helper"]["memory"] = memory.into();
+            }
+            if about.slow_cpu && desk.describes() == Describes::Helper {
+                body["helper"]["slow_cpu"] = true.into();
+            }
         }
     }
     body
@@ -2261,9 +2318,7 @@ fn download_upgrade(app: &Arc<App>, engines: &Engines) {
         return;
     };
     let memory = desk.about().and_then(|a| a.memory);
-    if let (Some(memory), Some(minimum)) = (memory, minimum_memory(&pack.family))
-        && memory < minimum
-    {
+    if too_little_memory(memory, &pack.id).is_some() {
         return;
     }
     // Another job runs: tried again on a later turn.
@@ -2331,8 +2386,9 @@ fn chosen_now(app: &Arc<App>, id: &str) -> Result<(), Unsaved> {
 /// searches are answered with starts a switch: its photos are given their vectors under it while
 /// search answers as before, and search moves once every photo has one. The one searches are
 /// answered with gives a switch up. A pack not installed is downloaded first, a job of the desk
-/// (202), and chosen once it is installed; refused (409) on a computer with less memory than it
-/// needs, or while another job runs.
+/// (202), and chosen once it is installed; refused (409) while another job runs. On a computer with
+/// less memory than it needs a pack is refused (409), installed or not, but for the one that answers:
+/// choosing that gives a switch up.
 pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
     let id = one_text(&body, "model")?;
     let helper = app.search.helper().ok_or_else(|| off(Off::NoHelper.reason()))?;
@@ -2352,25 +2408,17 @@ pub(crate) async fn choose(State(app): State<Arc<App>>, body: Bytes) -> Result<R
     if !pack.installed && app.search.shared() {
         return Err(operators_only());
     }
+    let memory = app.search.about().and_then(|a| a.memory);
+    let short = match pack.installed {
+        false => too_little_memory(memory, &id),
+        true if app.search.ready().is_ok_and(|side| side.pack == id) => None,
+        true => app.search.too_small_for(&id),
+    };
+    if let Some(minimum) = short {
+        let said = memory.filter(|_| !app.fixed.holds(fotela_core::Fixable::Computer));
+        return Err(Failure(StatusCode::CONFLICT, too_small(&pack.name, minimum, said).into()));
+    }
     if !pack.installed {
-        let memory = app.search.about().and_then(|a| a.memory);
-        if let (Some(memory), Some(minimum)) = (memory, minimum_memory(&pack.family))
-            && memory < minimum
-        {
-            let has = match app.fixed.holds(fotela_core::Fixable::Computer) {
-                true => "less".to_owned(),
-                false => format!("{:.1} GB", memory as f64 / f64::from(1u32 << 30)),
-            };
-            return Err(Failure(
-                StatusCode::CONFLICT,
-                format!(
-                    "{} needs at least {} GB of memory, and the computer search runs on has {has}",
-                    pack.name,
-                    minimum >> 30,
-                )
-                .into(),
-            ));
-        }
         let helper = app.search.helper().ok_or_else(|| off(Off::NoHelper.reason()))?;
         let chosen = id.clone();
         start_download(&app, helper, pack, move |app| {
@@ -2639,8 +2687,10 @@ sub together {
 }
 while (my $line = <STDIN>) {
   if ($line =~ /"hello"/) {
-    my $memory = -e "$dir/tiny-memory" ? 2147483648 : -e "$dir/small-memory" ? 4294967296 : 17179869184;
-    print '{"helper":"0","pipeline":"p","memory":' . $memory . ',"packs":[' . pack_json('eg2') . ',' . pack_json('b') . "]}\n";
+    # Sold with 4 GB: 3.7 of them are said.
+    my $memory = -e "$dir/tiny-memory" ? 2147483648 : -e "$dir/sold-with-4" ? 3972844748 : -e "$dir/small-memory" ? 4294967296 : 17179869184;
+    my $slow = -e "$dir/slow-cpu" ? ',"slow_cpu":true' : '';
+    print '{"helper":"0","pipeline":"p","memory":' . $memory . $slow . ',"packs":[' . pack_json('eg2') . ',' . pack_json('b') . "]}\n";
   } elsif ($line =~ /"load":"(\w+)"/) {
     $loaded = $1;
     my ($asked) = $line =~ /"identity":"([\w-]+)"/;
@@ -3344,6 +3394,138 @@ while (my $line = <STDIN>) {
         );
         assert_eq!(w.downloads(), "");
         assert!(w.model().get("download").is_none());
+    }
+
+    #[test]
+    fn where_photo_workers_look_only_the_download_is_refused() {
+        for by in By::WORKERS {
+            let w = World::by(by);
+            w.serving("eg2-1");
+            assert_eq!(w.choose("b").0, 200);
+            w.serving("b-1");
+            if w.shared.is_some() {
+                // Its memory is not ours to judge, and it is downloaded to by whoever runs it.
+                continue;
+            }
+            w.touch("tiny-memory");
+            assert_eq!(w.choose("eg2").0, 200, "installed: the helper reads texts with it");
+            w.serving("eg2-1");
+            assert_eq!(w.choose("b").0, 200);
+            w.serving("b-1");
+            w.untouch("installed-eg2");
+            let (status, said) = w.choose("eg2");
+            assert_eq!(status, 409, "{said}");
+            assert_eq!(w.downloads(), "");
+        }
+    }
+
+    #[test]
+    fn a_model_installed_from_its_files_is_refused_below_its_minimum() {
+        let w = World::new();
+        assert_eq!(w.choose("b").0, 200);
+        w.serving("b-1");
+        w.touch("tiny-memory");
+        let (status, said) = w.choose("eg2");
+        assert_eq!(status, 409, "{said}");
+        assert_eq!(
+            said["error"],
+            "eg2 needs at least 4 GB of memory, and the computer search runs on has 2.0 GB"
+        );
+        w.serving("b-1");
+        assert_eq!(w.model()["packs"][0]["memory"]["short"], true);
+    }
+
+    #[test]
+    fn a_computer_sold_with_the_minimum_may_use_the_model() {
+        let w = World::new();
+        w.speed("paused");
+        assert_eq!(w.choose("b").0, 200);
+        w.speed("low");
+        w.serving("b-1");
+        w.untouch("installed-eg2");
+        w.touch("sold-with-4");
+        let (status, said) = w.choose("eg2");
+        assert_eq!(status, 202, "{said}");
+        w.serving("eg2-1");
+        assert!(w.model()["packs"][0]["memory"].get("short").is_none());
+    }
+
+    #[test]
+    fn a_model_in_use_is_not_turned_off_for_memory_and_a_switch_is_given_up_whatever_the_memory() {
+        let w = World::new();
+        w.serving("eg2-1");
+        w.touch("tiny-memory");
+        w.check_again();
+        let model = w.until("checked again", |m| m["packs"][0]["memory"]["short"] == true);
+        assert_eq!(
+            (&model["ready"], &model["identity"]),
+            (&true.into(), &"eg2-1".into()),
+            "{model}"
+        );
+        w.serving("eg2-1");
+        w.speed("paused");
+        assert_eq!(w.choose("b").0, 200);
+        w.until("the switch begun", |m| m["switch"]["model"] == "b");
+        let (status, said) = w.choose("eg2");
+        assert_eq!(status, 200, "{said}");
+        w.serving("eg2-1");
+    }
+
+    #[test]
+    fn the_default_model_installed_by_hand_is_off_below_its_minimum() {
+        let (_helper, checked) = checked_with("tiny-memory");
+        assert_eq!(checked(false, 0), Err(Off::Memory(4 << 30)));
+        assert_eq!(
+            Off::Memory(4 << 30).reason(),
+            "The search model needs at least 4 GB of memory, and the computer search runs on has less."
+        );
+        assert_eq!(checked(false, 3), Ok("eg2-1".into()), "photos have vectors under it");
+        assert_eq!(checked(true, 0), Ok("eg2-1".into()), "photo workers look at the photos");
+        let (_helper, checked) = checked_with("sold-with-4");
+        assert_eq!(checked(false, 0), Ok("eg2-1".into()));
+    }
+
+    /// What the check finds with a helper beside which `mark` is, with photo workers or without, and
+    /// so many photos with a vector.
+    fn checked_with(mark: &str) -> (tempfile::TempDir, impl Fn(bool, u64) -> Result<String, Off>) {
+        let (dir, program) = stand_in();
+        std::fs::write(dir.path().join(mark), "").unwrap();
+        let cache = dir.path().to_path_buf();
+        let checked = move |workers: bool, photos: u64| {
+            let helper = SearchHelper::stand_in(&program, &[], &cache);
+            let desk = SearchDesk::with(
+                SearchFolder::in_cache(&cache, false),
+                Some(helper),
+                SearchHelper::unchecked_as,
+            )
+            .beside_workers(workers);
+            match check(&desk, &|_, _| photos).0 {
+                Engine::Ready(engines) => Ok(engines.serving.identity().to_owned()),
+                Engine::Off(off) => Err(off),
+                Engine::Checking => unreachable!(),
+            }
+        };
+        (dir, checked)
+    }
+
+    #[test]
+    fn a_slow_processor_is_said_only_of_the_helper_that_looks_at_the_photos() {
+        for by in By::ALL {
+            let w = World::by(by);
+            w.serving("eg2-1");
+            assert!(
+                w.model()["helper"].get("slow_cpu").is_none(),
+                "one that does not say is not called slow"
+            );
+            w.touch("slow-cpu");
+            w.check_again();
+            if by == By::Helper {
+                w.until("the processor said", |m| m["helper"]["slow_cpu"] == true);
+            } else {
+                std::thread::sleep(Duration::from_millis(500));
+                assert!(w.model()["helper"].get("slow_cpu").is_none(), "{by:?}");
+            }
+        }
     }
 
     #[test]

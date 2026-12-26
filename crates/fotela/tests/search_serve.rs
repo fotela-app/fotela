@@ -56,7 +56,9 @@ sub onehot {{ my @v = (0) x 512; $v[$_[0] % 512] = 1; return '[' . join(',', @v)
 sub vector {{ print '{{"identity":"{IDENTITY}","vector":' . $_[0] . "}}\n"; }}
 while (my $line = <STDIN>) {{
   if ($line =~ /"hello"/) {{
-    print '{{"helper":"0","pipeline":"p","packs":[{{"id":"eg2","name":"EmbeddingGemma 2","family":"eg2","dim":512,"licence":"Apache-2.0","size":10,"identity":"{IDENTITY}","installed":true}}]}}' . "\n";
+    # Beside a file named old, its computer is an old one with little memory.
+    my $old = -e dirname($0) . "/old" ? '"memory":2147483648,"slow_cpu":true,' : '';
+    print '{{"helper":"0","pipeline":"p",' . $old . '"packs":[{{"id":"eg2","name":"EmbeddingGemma 2","family":"eg2","dim":512,"licence":"Apache-2.0","size":10,"identity":"{IDENTITY}","installed":true}}]}}' . "\n";
   }} elsif ($line =~ /"load"/) {{
     note("texts only") if $line =~ /"texts_only":true/;
     print '{{"identity":"{IDENTITY}","dim":512}}' . "\n";
@@ -469,6 +471,45 @@ fn only_a_reader_of_the_library_may_search_it_and_the_text_is_never_logged() {
     let said = String::from_utf8_lossy(&captured.finish()).into_owned();
     assert!(said.contains("a query failed"), "{said}");
     assert!(!said.contains("zebra"), "the text is not logged: {said}");
+}
+
+#[test]
+fn the_processor_and_the_memory_are_not_said_where_the_computer_is_hidden() {
+    let cli = world();
+    let helper = stand_in();
+    let ready = |server: &Server, admin: &str| {
+        let began = Instant::now();
+        loop {
+            let model = get_ok(server, "/api/admin/search/model", admin);
+            if model["ready"] == true {
+                return model;
+            }
+            assert!(began.elapsed() < Duration::from_secs(30), "{model}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // Its photos get their vectors first: a model below its minimum is not begun with.
+    let server = serve(&cli, helper.path());
+    let admin = server.setup("anna", "Anna", "anna-password-1");
+    ready(&server, &admin);
+    while get_ok(&server, "/api/v1/libraries/family/search/state", &admin)["progress"]["running"] != false {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(server);
+    std::fs::write(helper.path().join("old"), "").unwrap();
+    let server = serve(&cli, helper.path());
+    let model = ready(&server, &server.login("anna", "anna-password-1"));
+    assert_eq!(model["helper"]["slow_cpu"], true, "{model}");
+    assert_eq!(model["packs"][0]["memory"]["short"], true, "{model}");
+    drop(server);
+    let config = cli.data().join("config.toml");
+    let kept = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{kept}\n[fixed]\nsettings = [\"computer\"]\n")).unwrap();
+    let server = serve(&cli, helper.path());
+    let model = ready(&server, &server.login("anna", "anna-password-1"));
+    assert!(model["helper"].get("slow_cpu").is_none(), "{model}");
+    assert!(model["helper"].get("memory").is_none(), "{model}");
+    assert!(model["packs"][0]["memory"].get("short").is_none(), "{model}");
 }
 
 #[test]

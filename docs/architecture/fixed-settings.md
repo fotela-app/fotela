@@ -64,7 +64,7 @@ A server shared by households has figures that say something about the others. W
 - What fotela itself keeps (`originals_bytes`, `thumbnails_bytes`, `index_bytes`) is still told, and
   the page shows its total where the computer's gauges were.
 - The free room of a disk is left out of `GET /api/backup/backups`, `GET /api/admin/migrate` and
-  `GET /api/admin/folders`, and the memory of search's computer out of `GET /api/admin/search/model`.
+  `GET /api/admin/folders`, and the memory and the slow processor of search's computer out of `GET /api/admin/search/model`.
 
 A path an administrator needs for something else is still shown: the backup folder, a watched folder.
 

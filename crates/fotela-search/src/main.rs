@@ -499,6 +499,7 @@ fn hello(models: &Path) -> serde_json::Value {
                 "identity": k.identity(),
                 "previous": k.previous(),
                 "installed": k.installed(models),
+                "files": k.files.iter().map(|f| f.name).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -506,6 +507,7 @@ fn hello(models: &Path) -> serde_json::Value {
         "helper": env!("CARGO_PKG_VERSION"),
         "pipeline": pack::PIPELINE,
         "memory": memory(),
+        "slow_cpu": slow_cpu(),
         "loads_texts_only": true,
         "packs": packs,
     })
@@ -521,6 +523,19 @@ fn memory() -> u64 {
         Some(limits) if limits.total_memory > 0 => total.min(limits.total_memory),
         _ => total,
     }
+}
+
+/// Whether the processor lacks what the model needs to run at full speed: on x86_64 the matrix
+/// products have their fast kernels only with both AVX2 and FMA (`tract-linalg`'s `fma` tier).
+/// Every other processor this is built for has what its kernels need.
+#[cfg(target_arch = "x86_64")]
+fn slow_cpu() -> bool {
+    !(std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma"))
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn slow_cpu() -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -671,6 +686,7 @@ mod tests {
             serde_json::json!(pack::Known::find("eg2").unwrap().previous())
         );
         assert!(packs["memory"].as_u64().is_some_and(|m| m > 0), "{packs}");
+        assert_eq!(packs["slow_cpu"], slow_cpu(), "{packs}");
         assert_eq!(packs["loads_texts_only"], true);
         let alone = Request {
             text: Some("a dog".into()),

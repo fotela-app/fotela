@@ -68,13 +68,23 @@ function Change({ model }: { model: SearchModel }) {
   );
 }
 
+/** The processor that would look at the photos is slow for the model, as fotela found out itself. It may be used all the same. */
+function SlowCpu({ model }: { model: SearchModel }) {
+  return (
+    <p className="rounded-lg bg-warn px-3 py-2 text-sm text-warn-ink">
+      {t("search.slowCpu")}
+      {model.helper.operator === true ? null : <> {t("search.slowCpuElsewhere")}</>}
+    </p>
+  );
+}
+
 /** Whether search can be used, first; on a server where it never was, the download that sets it up. */
 function Standing({ model, fixed, onDownload }: { model: SearchModel; fixed: boolean; onDownload: (pack: SearchPack) => void }) {
   const chosen = model.packs.find((pack) => pack.id === model.model);
   const first = !model.ready && model.serving === undefined;
   // A shared helper's models are installed by whoever runs it.
   const offer = first && model.helper.shared !== true && chosen !== undefined && !chosen.installed && model.download === undefined ? chosen : undefined;
-  const short = offer?.memory !== undefined && model.helper.memory !== undefined && model.helper.memory < offer.memory.minimum;
+  const short = offer?.memory?.short === true;
   const tone: Tone = model.ready ? "ok" : model.reason === undefined ? "busy" : "attention";
   return (
     <StatusCard
@@ -113,6 +123,7 @@ function Standing({ model, fixed, onDownload }: { model: SearchModel; fixed: boo
       }
     >
       <Change model={model} />
+      {offer !== undefined && !fixed && model.helper.slow_cpu === true ? <SlowCpu model={model} /> : null}
       {model.helper.outdated === true && model.helper.version !== undefined ? (
         <p className="rounded-lg bg-warn px-3 py-2 text-warn-ink">{t("search.outdated", { version: model.helper.version })}</p>
       ) : null}
@@ -120,14 +131,27 @@ function Standing({ model, fixed, onDownload }: { model: SearchModel; fixed: boo
   );
 }
 
-/** About how long is left, in minutes under two hours, else in hours. */
+const HOUR = 3600;
+
+/** About how long is left: in minutes under two hours, in hours under two days, else in days. */
 function timeLeft(seconds: number): string {
-  const minutes = Math.max(1, Math.ceil(seconds / 60));
-  return minutes < 120 ? t("search.indexingMinutes", { count: minutes }) : t("search.indexingHours", { count: Math.round(minutes / 60) });
+  if (seconds < 2 * HOUR) return t("search.indexingMinutes", { count: Math.max(1, Math.ceil(seconds / 60)) });
+  if (seconds < 48 * HOUR) return t("search.indexingHours", { count: Math.round(seconds / HOUR) });
+  return t("search.indexingDays", { count: Math.round(seconds / HOUR / 24) });
+}
+
+/** What would shorten a long wait, of what the administrator can change here; nothing when that is nothing. */
+function faster(model: SearchModel, fixed: boolean): string | undefined {
+  if (fixed || model.workers === true || model.helper.shared === true) return undefined;
+  const speed = model.speed !== "full";
+  const elsewhere = model.helper.where === "this";
+  if (speed && elsewhere) return t("search.indexingFaster");
+  if (speed) return t("search.indexingFasterSpeed");
+  return elsewhere ? t("search.indexingFasterElsewhere") : undefined;
 }
 
 /** How far one library's photos are: looked at by the model, waiting, or not readable. Read again while photos are being looked at. */
-function LibraryIndexing({ slug, name, speed }: { slug: string; name: string; speed: string }) {
+function LibraryIndexing({ slug, name, speed, advice }: { slug: string; name: string; speed: string; advice: string | undefined }) {
   const state = useSearchState(slug, { poll: true }).data;
   if (state === undefined) return null;
   const { done, total, passed_over: unread, running, seconds_left: seconds } = state.progress;
@@ -151,6 +175,9 @@ function LibraryIndexing({ slug, name, speed }: { slug: string; name: string; sp
                       ? timeLeft(seconds)
                       : t("search.indexingWaiting", { count: waiting })}
                 </span>
+              ) : null}
+              {waiting > 0 && speed !== "paused" && running === true && seconds !== undefined && seconds > 24 * HOUR && advice !== undefined ? (
+                <span className="block">{advice}</span>
               ) : null}
               {why !== undefined ? (
                 <span className="block" data-format>
@@ -181,7 +208,7 @@ function LibraryIndexing({ slug, name, speed }: { slug: string; name: string; sp
 const nobodyLooks = (model: SearchModel) => model.helper.shared === true && model.workers !== true;
 
 /** Every library's photos and how far the model in use has looked at them. */
-function Indexing({ model }: { model: SearchModel }) {
+function Indexing({ model, fixed }: { model: SearchModel; fixed: boolean }) {
   const libraries = useLibraries().data ?? [];
   if (!model.ready || libraries.length === 0) return null;
   const waits = nobodyLooks(model);
@@ -191,7 +218,7 @@ function Indexing({ model }: { model: SearchModel }) {
       <Rows list>
         {libraries.map((library) => (
           // The speed is not a shared helper's: photos there wait for a worker, paused or not.
-          <LibraryIndexing key={library.slug} slug={library.slug} name={library.name} speed={waits ? "" : model.speed} />
+          <LibraryIndexing key={library.slug} slug={library.slug} name={library.name} speed={waits ? "" : model.speed} advice={faster(model, fixed)} />
         ))}
       </Rows>
     </Group>
@@ -230,7 +257,7 @@ function Pack({ pack, model, fixed, ask }: { pack: SearchPack; model: SearchMode
   const inUse = pack.id === (model.serving ?? model.model);
   const chosen = pack.id === model.model;
   const memory = model.helper.memory;
-  const short = pack.memory !== undefined && memory !== undefined && memory < pack.memory.minimum;
+  const short = pack.memory?.short === true;
   const downloading = model.download?.model === pack.id ? model.download : undefined;
   const failed = model.download_failed?.model === pack.id ? model.download_failed.reason : undefined;
   // The first download is offered in the status card.
@@ -322,6 +349,11 @@ function Pack({ pack, model, fixed, ask }: { pack: SearchPack; model: SearchMode
           </p>
         </Row>
       ) : null}
+      {model.helper.slow_cpu === true && !fixed && !first && !chosen && !inUse ? (
+        <Row>
+          <SlowCpu model={model} />
+        </Row>
+      ) : null}
     </li>
   );
 }
@@ -389,6 +421,7 @@ function AskDialog({
                 : t("search.downloadAsk", { model: asking.pack.name, size: formatBytes(asking.pack.size), current })
               : t("search.deleteAsk", { model: asking.pack.name })}
         </p>
+        {asking.what !== "delete" && model.helper.slow_cpu === true ? <SlowCpu model={model} /> : null}
         <div className="flex flex-wrap justify-end gap-2">
           <Button onClick={onClose}>{t("common.cancel")}</Button>
           <Button
@@ -572,7 +605,7 @@ export function Search() {
       {(data) => (
         <>
           <Standing model={data} fixed={fixed} onDownload={(pack) => setAsking({ what: "download", pack })} />
-          <Indexing model={data} />
+          <Indexing model={data} fixed={fixed} />
           <Models model={data} fixed={fixed} ask={setAsking} error={choose.error ?? remove.error} />
           <Group title={t("search.howRuns")} foot={nobodyLooks(data) ? undefined : t(data.workers === true ? "search.speedWorkers" : "search.speedLead")}>
             <Rows>
