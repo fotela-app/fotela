@@ -253,6 +253,8 @@ pub(crate) async fn change(State(app): State<Arc<App>>, Path(account_id): Path<S
                 shared.auth.replace(doc);
                 if ends_sessions {
                     shared.auth.sessions().end_account(&target, None);
+                    // A code the account made before does not come back with it either.
+                    shared.device_codes.cancel(&target);
                 }
             }))
         })

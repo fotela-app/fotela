@@ -129,7 +129,13 @@ password is the same 401 `wrong_login` as a wrong one, after the same work.
 **Nothing gives it a password while `serve` runs.** 409 `outside_account` is the answer to the
 change-password form, from the page and from a phone; to an administrator who sets one or makes a reset link;
 and to a reset link made before the account was tied. `fotela operator first-link` gets the error
-`outside_account`. The phone apps log in with a password, so a tied person cannot log in to one yet.
+`outside_account`.
+
+**A phone is added with a code** from Settings, Devices ([listening and devices](listening-and-devices.md)
+§28.11), since a tied person has no password to log in to an app with. The phone is then logged in until it is
+revoked, the account is turned off, or the tie changes. **A password changed at the service does not log it
+out**, as it ends no session here, and Devices says so. A phone never counts as confirmed (below): it gets
+`sign_in_again` whatever the browser did.
 
 Tying signs the account's sessions and devices out, and so do another id and untying: a session remembers a
 fingerprint of the id where that of another account's is of its password.
@@ -161,7 +167,7 @@ views say `outside: true` and not which id. The id is only in `accounts.json`, a
 
 ## Elsewhere
 
-- **Look only** ([the operator's channel](operator-channel.md)): signing in goes on.
+- **Look only** ([the operator's channel](operator-channel.md)): signing in goes on, and so does adding a phone.
 - **A restore** sets `[sign_in]` aside in `config.toml.restored`, as it does `[serve]` and `[fixed]`: the
   service answers to the original's address. `serve` then starts with a warning that a tied account cannot be
   signed in to; `fotela account password` gives it a password.
@@ -172,11 +178,12 @@ views say `outside: true` and not which id. The id is only in `accounts.json`, a
 ## Not done, not verified
 
 - One real service was tried (RS256, 3072 bits, `client_id` left out), with requests and not in a browser. In a
-  browser only stand-ins made for the tests were tried, and no phone.
+  browser only stand-ins made for the tests were tried. The phone that logs in with a code was a stand-in too,
+  in the tests and in the walk's `outside`.
 - Tried in Chrome alone, over https on two registrable names. Safari and Firefox were not tried. The one
   thing asked of a browser that others have been stricter about is a `SameSite=None` cookie on a form sent
   from another site.
 - Signing out here does not sign out at the service, and the service has no way to end a session here.
   Turning the account off here does.
 - Only one service; no accounts made by signing in; no groups or roles from a token.
-- The phone apps.
+- A real phone. The phone apps cannot read the code yet.

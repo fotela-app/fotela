@@ -1082,6 +1082,7 @@ mod tests {
             name: format!("Phone {n}"),
             token: device_token_hash(token),
             created: Timestamp::from_unix_seconds(0),
+            by: None,
             extra: BTreeMap::new(),
         }
     }
