@@ -1491,7 +1491,10 @@ fn way_in(app: &Arc<App>, request: &Request, reach: &Reach, port: u16, changes: 
                 .flatten()
             {
                 Some(refusal) => Err(refusal),
-                None => Ok(Some(device)),
+                None => match refuse_page_message(app, request) {
+                    Some(refusal) => Err(refusal),
+                    None => Ok(Some(device)),
+                },
             },
         },
         auth::Carried::NoToken if !changes => Ok(None),
@@ -1501,6 +1504,9 @@ fn way_in(app: &Arc<App>, request: &Request, reach: &Reach, port: u16, changes: 
                 // The one route another site's page sends a form to: see `outside.rs` for what it
                 // is judged by instead.
                 Some(auth::From::SignInService) => refuse_body(app, request),
+                // The one route the service's own server sends a message to; the body is judged
+                // first, as on every other route.
+                Some(auth::From::SignInMessage) => refuse_body(app, request).or_else(|| refuse_page_message(app, request)),
                 _ => refuse_foreign_page(reach, headers)
                     .or_else(|| refuse_elsewhere(app, request))
                     .or_else(|| refuse_body(app, request)),
@@ -1508,6 +1514,23 @@ fn way_in(app: &Arc<App>, request: &Request, reach: &Reach, port: u16, changes: 
             refusal.map_or(Ok(None), Err)
         }
     }
+}
+
+/// Why a change with an `Origin` to the route the sign-in service sends its message to
+/// ([`auth::From::SignInMessage`]) is refused: no page sends that message, whoever asks. A cookie or
+/// a device token there is not refused and decides nothing: the signature does.
+fn refuse_page_message(app: &Arc<App>, request: &Request) -> Option<Failure> {
+    let message = route_of(app, request).is_some_and(|r| r.from == auth::From::SignInMessage);
+    let from_a_page = request.headers().contains_key(header::ORIGIN);
+    (message && from_a_page).then(|| {
+        Failure(
+            StatusCode::FORBIDDEN,
+            Message::coded(
+                code::NOT_FROM_PAGE,
+                "no page sends this server a message of the sign-in service",
+            ),
+        )
+    })
 }
 
 /// Why a change to a route for this computer ([`auth::From::ThisComputer`]) is refused, if it
@@ -1770,6 +1793,13 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             let handler = post(crate::outside::back).layer(DefaultBodyLimit::max(crate::outside::FORM_MAX));
             let mut route = goes_on(entry("POST", "/sign-in/back", Nothing, handler));
             route.0.from = auth::From::SignInService;
+            route.0.body = BodyKind::Form;
+            route
+        },
+        {
+            let handler = post(crate::outside::ended).layer(DefaultBodyLimit::max(crate::outside::FORM_MAX));
+            let mut route = goes_on(entry("POST", "/sign-in/ended", Nothing, handler));
+            route.0.from = auth::From::SignInMessage;
             route.0.body = BodyKind::Form;
             route
         },
@@ -3443,7 +3473,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 170 * 4 + 170 * 3);
+        assert_eq!(cases, 171 * 4 + 171 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3503,16 +3533,34 @@ pub(crate) mod tests {
                 let others = [
                     (auth::From::ThisComputer, "/api/admin/folder-dialog"),
                     (auth::From::SignInService, "/sign-in/back"),
+                    (auth::From::SignInMessage, "/sign-in/ended"),
                 ];
                 assert!(others.contains(&(route.from, route.path)), "{route:?}");
             }
             if route.method == "GET" {
                 continue;
             }
-            if route.from == auth::From::SignInService {
-                // The one that takes a form of any page's; nothing else does, JSON included.
+            if matches!(route.from, auth::From::SignInService | auth::From::SignInMessage) {
+                // The two that take a form; no other route does, JSON included.
                 let reply = lib.json_lines(route.method, route.path, &[JSON], Some("{}"));
                 assert_eq!(reply.0, 415, "{}", reply.1);
+                if route.from == auth::From::SignInMessage {
+                    // The service's own server sends it and no page does, so an `Origin` is
+                    // refused; without one the handler answers (404 here: no service is set).
+                    let form = "Content-Type: application/x-www-form-urlencoded";
+                    let page = [form, "Origin: https://id.example"];
+                    assert_eq!(
+                        lib.json_lines(route.method, route.path, &page, Some("")),
+                        (
+                            403,
+                            serde_json::json!({
+                                "error": "no page sends this server a message of the sign-in service",
+                                "code": "not_from_page"
+                            })
+                        )
+                    );
+                    assert_eq!(lib.json_lines(route.method, route.path, &[form], Some("")).0, 404);
+                }
                 continue;
             }
             let path = lib.concrete(route.path);
@@ -3667,7 +3715,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 170);
+        assert_eq!(listed.len(), 171);
     }
 
     #[test]

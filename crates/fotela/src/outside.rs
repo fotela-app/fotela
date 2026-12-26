@@ -18,7 +18,7 @@ use crate::auth::{Auth, Identity};
 use crate::interim::Peer;
 use crate::login::{client_addr, session_cookie};
 use crate::origin::Origin;
-use crate::serve::{App, Failure, Query};
+use crate::serve::{App, Failure, Query, fail_stop};
 use crate::sign_in::{hex, random_bytes};
 use crate::throttle::Verdict;
 use axum::Extension;
@@ -390,6 +390,93 @@ pub(crate) async fn back(
     }
 }
 
+/// What the service sends when a person's sessions end. Other fields are passed over, as the
+/// standard says; one of these twice is an error.
+#[derive(Deserialize)]
+pub(crate) struct Ended {
+    logout_token: Option<String>,
+}
+
+/// The answer to a message that ends sessions: nothing in its body, and never kept by a cache
+/// (Back-Channel Logout 1.0 §2.8).
+fn answered(status: StatusCode) -> Response {
+    let mut response = status.into_response();
+    (response.headers_mut()).insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// `POST /sign-in/ended`, the service's own message that a person's sessions end here: the browsers
+/// signed in as the account it names are signed out, and its phones too when the message says so
+/// (OpenID Connect Back-Channel Logout 1.0). The server still speaks to nobody.
+///
+/// 200 as well when nobody is tied to the id, as the standard asks for a person already signed out;
+/// 400 with no reason in it when the message does not hold, the reason going to the log alone.
+pub(crate) async fn ended(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    message: Result<Form<Ended>, FormRejection>,
+) -> Response {
+    let Some(outside) = &app.outside else {
+        return no_service();
+    };
+    let refused = |wrong: Wrong| -> Response {
+        // For whoever set the service up: a reason in our own words, with nothing of the message.
+        // It is not counted against the address: a stranger must not be able to lock one out.
+        eprintln!("sign-in: a message that ends sessions was refused: {wrong}");
+        answered(StatusCode::BAD_REQUEST)
+    };
+    // The guard has found the `Host` to be a name of this server's own, so there is an origin.
+    let Some(origin) = origin_of(&app, &headers) else {
+        return refused(Wrong::Audience);
+    };
+    let client_id = outside.service.client_id(&origin.text).to_owned();
+    let token = match &message {
+        Ok(Form(message)) => message.logout_token.as_deref(),
+        Err(_) => None,
+    };
+    let read = |token| outside.service.ending(token, &client_id, app.auth.now_ms());
+    let ending = match token.ok_or(Wrong::NoMessage).and_then(read) {
+        Ok(ending) => ending,
+        Err(wrong) => return refused(wrong),
+    };
+
+    let doc = app.auth.accounts();
+    let Some(account) = by_outside_id(&doc, &ending.id).filter(|a| usable(a, crate::auth::now())) else {
+        return answered(StatusCode::OK);
+    };
+    let account_id = account.account_id.clone();
+    let at = ending.at;
+    let end = move |app: &App, account_id: &AccountId| {
+        app.auth.sessions().ended_at_service(account_id, at);
+        // Both hang on a `proof_key` that a password changed at the service does not change.
+        app.device_codes.cancel(account_id);
+        app.sign_ins.drop_approvals(account_id);
+    };
+    end(&app, &account_id);
+    if !ending.devices {
+        return answered(StatusCode::OK);
+    }
+    let until = ending.at.with_leeway();
+    let (writer, shared) = (app.writer.clone(), app.clone());
+    let written = tokio::task::spawn_blocking(move || {
+        writer.run(move |inst| {
+            if let Some(doc) = inst.devices_until(&account_id, until)? {
+                shared.auth.replace(doc);
+                // Once more: until a moment ago such a phone could still make a code or approve.
+                end(&shared, &account_id);
+            }
+            Ok(())
+        })
+    })
+    .await;
+    match written {
+        Ok(Ok(())) => answered(StatusCode::OK),
+        // The sessions have ended; the phones have not, and the service may try again.
+        Ok(Err(e)) => fail_stop(&app, &e).into_response(),
+        Err(_) => Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response(),
+    }
+}
+
 /// The cookie of the session the answer opens, or none when it confirms the one that asked.
 fn taken(
     app: &App,
@@ -404,7 +491,7 @@ fn taken(
         nonce: &asked.nonce,
         fresh: asked.again.is_some(),
     };
-    let id = outside.service.check(token.ok_or(Wrong::NoToken)?, &expected, now)?;
+    let (id, made) = outside.service.check(token.ok_or(Wrong::NoToken)?, &expected, now)?;
     let doc = app.auth.accounts();
     let account = by_outside_id(&doc, &id)
         .filter(|a| usable(a, crate::auth::now()))
@@ -413,7 +500,11 @@ fn taken(
         let confirmed = again.account == account.account_id && app.auth.sessions().confirm(&again.session, account, now);
         return if confirmed { Ok(None) } else { Err(Wrong::SomebodyElse) };
     }
-    let token = app.auth.sessions().create(account, now);
+    // A message from the service that came between the question and this answer ends it: the person
+    // signed in there before the event, and signs in once more.
+    let token = (app.auth.sessions())
+        .create_for_answer(account, now, made)
+        .ok_or(Wrong::SinceEnded)?;
     // As a login does: a disabling, an end or a removal written since the document was read has
     // already ended the account's sessions, but not this one, made after: end it too.
     let current = app.auth.accounts();
