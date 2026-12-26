@@ -53,7 +53,8 @@ crate besides `fotela-faces` that may depend on `tract-onnx` (`deny.toml`).
 - **The check.** Before a pack is used, fotela has the helper embed two public-domain photographs
   and two texts (`fotela_media::search::KNOWN`); each vector must be within cosine 0.999 of the one stored
   for the identity (`crates/fotela-media/assets/search/`), and each photo nearer its own text. A
-  pack that fails is not used. Checked on Apple M5 and on x86_64 Linux (2026-12-17).
+  pack that fails is not used. Checked on Apple M5 and on
+  x86_64 Linux (`eg2` 2026-12-17; both packs on both, and on arm64 Linux, 2026-12-26).
 - **Memory and processor.** See [below](#memory-and-processor).
 - **Speed.** The helper runs at the lowest CPU priority (nice 19 on Unix) unless asked otherwise,
   and uses the threads it is told.
@@ -391,6 +392,11 @@ measured. The page and the phone show the likely ones, then "Show less likely ma
   and the page reads again while it is there. Not tested: a download through `serve` to a remote
   helper (the front's relay is tested on its own), Windows, or
   the built Docker image (a bare Debian container was).
+- The release `search-eg2q8-1` was published on 2026-12-26, as a pre-release. `fotela-search download`
+  of `eg2q8` into an empty folder: 36 s for 0.94 GB. Then the real `serve` on `eg2`, with no model chosen:
+  it downloaded `eg2q8` by itself, answered every search over all 30 photos meanwhile, and moved over.
+- On an Intel i5-13600T (2026-12-26): a photo takes 0.92 s with six threads, 1.16 s with three and
+  2.0 s with one, under either pack; the helper holds 0.75 GB with `eg2q8` and 1.8 GB with `eg2`.
 - `crates/fotela-core/tests/search.rs` and `fotela-media`'s unit tests: the real helper and pack
   with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
   they print NOT TESTED.

@@ -74,8 +74,8 @@ const QUIET: Duration = Duration::from_secs(60);
 const SMALL_MEMORY: u64 = 15 * (1 << 30) / 2;
 /// The memory a pack needs on the helper's computer to look at photos, in bytes: the minimum and the
 /// recommended. `eg2` was measured at 2.2 GB peak on the M5 (design 11, 2026-12-17). `eg2q8`: the
-/// helper 0.75 GB and `serve` with it 0.87 GB at most, in a container of 2 GB without swap, over
-/// photos of 48 megapixels (2026-12-26, Linux arm64). A pack not listed says none.
+/// helper 0.75 GB, and 1.18 GB at most with `serve` and the face helper, under a limit of 2 GB without
+/// swap, over photos of 48 megapixels (2026-12-26, a real x86_64). A pack not listed says none.
 const MEMORY: &[(&str, u64, u64)] = &[("eg2q8", 2 << 30, 4 << 30), ("eg2", 4 << 30, 8 << 30)];
 /// An upgrade's new pack is downloaded again at most this often after a download failed.
 const DOWNLOAD_AGAIN: Duration = Duration::from_secs(3600);
