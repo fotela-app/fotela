@@ -341,10 +341,12 @@ fn open_storage(root: &Path, encrypted: bool, env: &Env) -> Result<Option<Arc<St
         secret,
     };
     let client = Client::new(access, Patience::default()).map_err(refused)?;
-    Ok(Some(match env.storage.originals {
+    let storage = match env.storage.originals {
         OriginalsChoice::AtOnce => Storage::moving_at_once(client),
         _ => Storage::new(client),
-    }))
+    };
+    let limit = settings.waiting_gb.map(|gb| gb.saturating_mul(1_000_000_000));
+    Ok(Some(storage.limited(env.tuning.originals_waiting_bytes.or(limit))))
 }
 
 /// The index in `cache_dir`, encrypted when the data directory is.

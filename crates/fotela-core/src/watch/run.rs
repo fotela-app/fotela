@@ -370,7 +370,14 @@ fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn
             }
             let folder = &mut state.folders[at];
             let cfg = folder.cfg.clone();
-            let applied = unchanged(writer, read, move |inst| inst.watch_import_as(&cfg, &chunk, restore))
+            let (lib, bytes) = (cfg.library_id.clone(), chunk.iter().flatten().map(|e| e.size).sum());
+            // Kept until these wait themselves.
+            let applied = unchanged(writer, read, |inst| inst.stores_beside())
+                .and_then(|stores| {
+                    let Some(stores) = stores else { return Ok(None) };
+                    let _promised = stores.promise(&lib, bytes)?.ok_or(Error::StorageBehind)?;
+                    unchanged(writer, read, move |inst| inst.watch_import_as(&cfg, &chunk, restore))
+                })
                 .and_then(|report| report.map_or(Ok(None), |report| prove(writer, read, &folder.cfg, report, stop, &mut away)));
             match applied {
                 Ok(Some(report)) => {

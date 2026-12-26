@@ -6,7 +6,7 @@ use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
-    JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, PlainStore, Result, SealedStore, SearchFolder,
+    JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, PlainStore, Promised, Result, SealedStore, SearchFolder,
     SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId, Waiting,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
@@ -361,6 +361,15 @@ impl Stores {
         self.storing(lib)?.waiting(lib)
     }
 
+    /// Room for `bytes` more in `lib` among the originals that wait for the storage; none while too
+    /// many wait. Where originals stay in the data directory there is always room.
+    pub fn promise(&self, lib: &LibraryId, bytes: u64) -> Result<Option<Promised>> {
+        match self.stored() {
+            Some(store) if self.has_storage(lib) => store.promise(bytes),
+            _ => Ok(Some(Promised::default())),
+        }
+    }
+
     /// See [`SealedStore::give_up_parts`].
     pub fn give_up_parts(&self, libraries: &[LibraryId]) -> Result<()> {
         libraries.iter().try_for_each(|lib| self.storing(lib)?.give_up_parts(lib))
@@ -377,6 +386,20 @@ impl Stores {
             true => self.storing(lib)?.known(lib, loc),
             false => Ok(self.stat(lib, loc)?.map_or(Known::Lost, |stat| Known::Here(stat.len))),
         }
+    }
+
+    /// Opens an original without waiting for the network: one in a storage counts as missing.
+    pub fn open_here(&self, lib: &LibraryId, loc: &Locator) -> Result<Box<dyn BlobRead>> {
+        match self.has_storage(lib) {
+            true => self.storing(lib)?.open_here(lib, loc),
+            false => self.open(lib, loc),
+        }
+    }
+
+    /// Whether [`Storage::moving_at_once`] does the mover's work.
+    pub fn moves_at_once(&self) -> bool {
+        let storage = self.stored().and_then(SealedStore::storage);
+        storage.is_some_and(|storage| storage.moves_at_once())
     }
 
     /// Remembers that an original was found missing, or with other bytes than it should have. On a

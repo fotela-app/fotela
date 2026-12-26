@@ -112,6 +112,8 @@ pub struct Tuning {
     /// How long the mover pauses once a storage failed three times in a row; then twice as long
     /// each time, up to an hour.
     pub originals_pause_ms: u64,
+    /// How much may wait to be moved, in place of what `config.toml` says; for tests.
+    pub originals_waiting_bytes: Option<u64>,
     /// A collect link takes at most this many files ...
     pub guest_files_per_link: u64,
     /// ... and this many bytes.
@@ -177,6 +179,7 @@ impl Default for Tuning {
             upload_sweep_every_ms: 3600 * 1000,
             upload_recent_ms: 60_000,
             originals_pause_ms: 60_000,
+            originals_waiting_bytes: None,
             guest_files_per_link: 500,
             guest_bytes_per_link: 20 * 1000 * 1000 * 1000,
             guest_floor_bytes: 10 * 1000 * 1000 * 1000,

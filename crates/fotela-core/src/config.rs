@@ -416,6 +416,8 @@ pub struct OriginalsSettings {
     /// The file its key is in, not in `config.toml`, which goes into backups: the key's id on the
     /// first line and its secret on the second.
     pub key_file: PathBuf,
+    /// How many gigabytes of originals may wait to be moved, where whoever runs the server has said.
+    pub waiting_gb: Option<u64>,
 }
 
 /// The `[originals]` table of `table`, when there is one. A key it does not know is an error, as for
@@ -424,7 +426,7 @@ fn originals_of(table: &toml::Table) -> Result<Option<OriginalsSettings>> {
     let Some(value) = table.get(ORIGINALS) else {
         return Ok(None);
     };
-    let known = ["endpoint", "region", "bucket", "folder", "key_file"];
+    let known = ["endpoint", "region", "bucket", "folder", "key_file", "waiting_gb"];
     let originals = value.as_table().ok_or_else(|| damaged("[originals] is not a table"))?;
     if let Some(key) = originals.keys().find(|key| !known.contains(&key.as_str())) {
         return Err(damaged(format!("[originals] has {key:?}, which this version does not know")));
@@ -439,12 +441,18 @@ fn originals_of(table: &toml::Table) -> Result<Option<OriginalsSettings>> {
     if !key_file.is_absolute() {
         return Err(damaged("[originals] key_file is not an absolute path"));
     }
+    let waiting_gb = match originals.get("waiting_gb") {
+        None => None,
+        Some(toml::Value::Integer(gb @ 1..)) => Some(*gb as u64),
+        Some(_) => return Err(damaged("[originals] waiting_gb is not a whole number above 0")),
+    };
     Ok(Some(OriginalsSettings {
         endpoint: text("endpoint", None)?,
         region: text("region", Some("auto"))?,
         bucket: text("bucket", None)?,
         folder: text("folder", Some("fotela"))?,
         key_file,
+        waiting_gb,
     }))
 }
 

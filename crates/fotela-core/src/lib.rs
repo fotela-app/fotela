@@ -100,6 +100,10 @@ pub enum Error {
     /// Not [`Error::Rejected`], which is about what was asked.
     #[error("nothing can be changed for now: this library can only be looked at and downloaded")]
     LookOnly,
+    /// Too many originals wait to be moved to their storage. What was to come is fine, and has to
+    /// come later.
+    #[error("the storage of the originals is behind: nothing more is taken in until some of what waits has moved there")]
+    StorageBehind,
     /// Truth files are damaged in a way that needs a human.
     #[error("{0}")]
     Damaged(String),
@@ -110,7 +114,7 @@ impl Error {
     pub fn is_refusal(&self) -> bool {
         matches!(
             self,
-            Error::Rejected(_) | Error::LookOnly | Error::Store(fotela_store::StoreError::Unreachable(_))
+            Error::Rejected(_) | Error::LookOnly | Error::StorageBehind | Error::Store(fotela_store::StoreError::Unreachable(_))
         )
     }
 }

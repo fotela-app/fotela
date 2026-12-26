@@ -8,7 +8,7 @@
 use crate::watch::remove::{ReadBack, read_back};
 use crate::{Error, Instance, Result, Writer};
 use fotela_index as index;
-use fotela_protocol::{ContentHash, LibraryId, Locator, Timestamp};
+use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Timestamp};
 use fotela_store::{Moved, StoreError, Stores, Waiting};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +52,9 @@ impl MoverHandle {
     pub fn start(writer: &Writer) -> Result<Option<Self>> {
         let made = writer.run(|inst| {
             let pause = Duration::from_millis(inst.tuning().originals_pause_ms);
+            if inst.stores().moves_at_once() {
+                return Ok(((None, None), pause));
+            }
             let two = (inst.stores().moving()?, inst.stores().moving()?);
             Ok((two, pause))
         })?;
@@ -170,6 +173,11 @@ impl Mover {
         loop {
             self.go_on()?;
             let libraries = self.writer.run(|inst| Ok(own_libraries(inst))).map_err(|_| Ended)?;
+            // One of them may be new since these stores were opened.
+            for library in &libraries {
+                self.stores.open_library(library);
+            }
+            let libraries: Vec<LibraryId> = libraries.into_iter().map(|l| l.library_id).collect();
             self.delete(&libraries)?;
             let more = self.send(&libraries)?;
             self.publish(&libraries);
@@ -224,7 +232,6 @@ impl Mover {
                 return Ok(false);
             }
         };
-        let all = waiting.len();
         self.failed
             .retain(|one, _| waiting.iter().any(|(lib, w)| (lib, &w.original) == (&one.0, &one.1)));
         let failed = &self.failed;
@@ -232,10 +239,14 @@ impl Mover {
             let failures = failed.get(&(lib.clone(), w.original.clone())).copied().unwrap_or(0);
             (failures, w.since, w.original.clone())
         });
-        waiting.truncate(ASKED);
-        let named = self.writer.run(|inst| named(inst, waiting)).map_err(|_| Ended)?;
-        let more = named.len() > PART || all > ASKED;
-        for (lib, original, hash) in named.into_iter().take(PART) {
+        let mut ready = Vec::new();
+        while ready.len() <= PART && !waiting.is_empty() {
+            let rest = waiting.split_off(waiting.len().min(ASKED));
+            let asked = std::mem::replace(&mut waiting, rest);
+            ready.extend(self.writer.run(|inst| named(inst, asked)).map_err(|_| Ended)?);
+        }
+        let more = ready.len() > PART;
+        for (lib, original, hash) in ready.into_iter().take(PART) {
             self.go_on()?;
             let moved = self.stores.move_original(&lib, &original);
             let why = match moved {
@@ -315,9 +326,9 @@ fn told(e: StoreError) -> std::result::Result<String, Ended> {
     }
 }
 
-fn own_libraries(inst: &Instance) -> Vec<LibraryId> {
-    let ids = inst.libraries().iter().map(|l| l.library_id.clone());
-    ids.filter(|id| inst.stores().has_storage(id)).collect()
+fn own_libraries(inst: &Instance) -> Vec<LibraryDoc> {
+    let own = inst.libraries().iter().filter(|l| inst.stores().has_storage(&l.library_id));
+    own.cloned().collect()
 }
 
 /// Those a sidecar names, with their content. The upload sweep has yet to deal with any other.

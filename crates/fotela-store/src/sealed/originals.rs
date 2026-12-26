@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -32,7 +33,33 @@ pub struct Storage {
     doubtful: Mutex<HashSet<String>>,
     /// Whether there may be something for the mover to do, and what wakes it.
     stirred: (Mutex<bool>, Condvar),
+    /// How many bytes may wait to be moved; none for what [`usual_limit`] says.
+    limit: Option<u64>,
+    /// Bytes of files that were let in and do not wait yet.
+    promised: AtomicU64,
+    /// Held while it is judged whether one more is let in.
+    judging: Mutex<()>,
     at_once: bool,
+}
+
+/// How much may wait where nobody has set it: 10 GB, or a fifth of the room that would be free with
+/// nothing waiting where that is less.
+fn usual_limit(room: Option<u64>) -> u64 {
+    const MOST: u64 = 10_000_000_000;
+    room.map_or(MOST, |room| MOST.min(room / 5))
+}
+
+/// Room for a file among those that wait for the storage, kept until this is dropped. By then the
+/// file waits, or does not come.
+#[derive(Default)]
+pub struct Promised(Option<(Arc<Storage>, u64)>);
+
+impl Drop for Promised {
+    fn drop(&mut self) {
+        if let Some((storage, bytes)) = &self.0 {
+            storage.promised.fetch_sub(*bytes, Ordering::SeqCst);
+        }
+    }
 }
 
 impl Storage {
@@ -43,8 +70,46 @@ impl Storage {
             changing: Mutex::default(),
             doubtful: Mutex::default(),
             stirred: Default::default(),
+            limit: None,
+            promised: AtomicU64::new(0),
+            judging: Mutex::default(),
             at_once: false,
         })
+    }
+
+    /// With at most `limit` bytes waiting to be moved. Called before anybody else has it.
+    pub fn limited(mut self: Arc<Self>, limit: Option<u64>) -> Arc<Self> {
+        Arc::get_mut(&mut self).expect("nobody else has it yet").limit = limit;
+        self
+    }
+
+    /// Lets a file of `bytes` in, unless too much would wait then; none when it has to come later.
+    /// Any file is let in while nothing waits, or one larger than the limit never would be.
+    /// `waiting` counts what waits and `free` says how much room is left on the disk.
+    pub fn promise(
+        self: &Arc<Self>,
+        bytes: u64,
+        waiting: impl FnOnce() -> Result<u64>,
+        free: impl FnOnce() -> Result<Option<u64>>,
+    ) -> Result<Option<Promised>> {
+        let _judging = self.judging.lock().unwrap();
+        // Before those that wait are counted: one that begins to wait meanwhile counts twice, not never.
+        let promised = self.promised.load(Ordering::SeqCst);
+        let waiting = waiting()?;
+        let limit = match self.limit {
+            Some(limit) => limit,
+            None => usual_limit(free()?.map(|free| free.saturating_add(waiting))),
+        };
+        let before = waiting.saturating_add(promised);
+        if before > 0 && before.saturating_add(bytes) > limit {
+            return Ok(None);
+        }
+        self.promised.fetch_add(bytes, Ordering::SeqCst);
+        Ok(Some(Promised(Some((self.clone(), bytes)))))
+    }
+
+    pub fn moves_at_once(&self) -> bool {
+        self.at_once
     }
 
     /// Wakes the mover.
@@ -232,19 +297,19 @@ impl Originals {
         }
     }
 
+    /// Opens the original `id` if it lies in the data directory, and asks no storage.
+    pub fn open_here(&self, scope: &Scope, id: &str) -> Result<Opened> {
+        let file = SealedFile::Here(self.local.open(id)?);
+        let reader = ContainerReader::open(scope, Kind::Original, id, file).map_err(io_err(&self.local.path(id)?))?;
+        Ok(Opened { reader, there: None })
+    }
+
     /// Opens the original `id`: its first and its last piece are looked at.
     pub fn open(&self, scope: &Scope, id: &str) -> Result<Opened> {
         let path = self.local.path(id)?;
-        let here = match self.local.open(id) {
-            Ok(file) => {
-                let reader = ContainerReader::open(scope, Kind::Original, id, SealedFile::Here(file));
-                return Ok(Opened {
-                    reader: reader.map_err(io_err(&path))?,
-                    there: None,
-                });
-            }
+        let here = match self.open_here(scope, id) {
             Err(e) if is_missing(&e) => e,
-            Err(e) => return Err(e),
+            opened => return opened,
         };
         let Some(there) = self.only_there(id)? else {
             return Err(here);
@@ -284,14 +349,17 @@ impl Originals {
         Ok(len)
     }
 
-    /// Whether the original is in the storage, without asking it; none when it is not there alone.
-    pub fn known_there(&self, id: &str) -> Result<Option<Known>> {
-        Ok(self.only_there(id)?.map(
-            |there| match there.storage.doubtful.lock().unwrap().contains(&there.mark(id)) {
-                true => Known::Lost,
-                false => Known::There,
-            },
-        ))
+    /// What can be said of the original without asking the storage. The length is of the file as it
+    /// lies here.
+    pub fn known(&self, id: &str) -> Result<Known> {
+        if let Some(len) = self.local.len(id)? {
+            return Ok(Known::Here(len));
+        }
+        let doubted = |there: &There| there.storage.doubtful.lock().unwrap().contains(&there.mark(id));
+        Ok(match &self.there {
+            Some(there) if !self.is_noted(id)? && !doubted(there) => Known::There,
+            _ => Known::Lost,
+        })
     }
 
     /// Remembers that something is wrong with the original `id` in the storage.
@@ -399,10 +467,7 @@ impl Originals {
         if there.storage.at_once {
             // On a thread of its own, as this one may be the writer's.
             std::thread::scope(|threads| {
-                threads.spawn(|| {
-                    self.carry_out(id, flush)
-                        .and_then(|()| self.move_out(scope, id, flush, fence))
-                });
+                threads.spawn(|| self.move_out(scope, id, flush, fence));
             });
         }
     }

@@ -19,7 +19,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use fotela_core::upload::{GuestMark, GuestRefusal, SweepReport, UploadId, UploadOutcome, UploadState, UploadWrite};
+use fotela_core::upload::{GuestMark, GuestRefusal, Promised, SweepReport, UploadId, UploadOutcome, UploadState, UploadWrite};
 use fotela_core::{Error, Tuning};
 use fotela_protocol::{ContentHash, LibraryId, Op};
 use futures_util::StreamExt;
@@ -277,6 +277,14 @@ struct Job {
     ends_file: bool,
     /// A guest's place at its address, held until the body has been received.
     at_once: Option<AtOnce>,
+    promised: Arc<Promised>,
+}
+
+/// Room for a file of `bytes` among the originals that wait for their storage. While there is none
+/// the answer is 503 without a `Fotela-Outcome`: the phone keeps the photo and asks again.
+async fn promise(app: &Arc<App>, lib: &LibraryId, bytes: u64) -> Result<Arc<Promised>, Failure> {
+    let lib = lib.clone();
+    blocking(app, move |v| v.promise(&lib, bytes)).await.map(Arc::new)
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -342,6 +350,7 @@ async fn receive(job: Job) -> (Received, Claim) {
         content_length,
         ends_file,
         at_once: _at_once,
+        promised: _promised,
     } = job;
     let start = state.offset;
     let mut writer = Some(writer);
@@ -966,6 +975,7 @@ async fn create_inner(
             "the server has not room for this file".into(),
         ));
     }
+    let promised = promise(app, &doc.library_id, whole.unwrap_or(length)).await?;
     // The body is the file, or the first part of it: never more than the length it says.
     if whole.is_some_and(|w| length > w) {
         return Err(bad("the body is longer than the upload's length"));
@@ -1107,6 +1117,7 @@ async fn create_inner(
         content_length: length,
         ends_file: ends,
         at_once,
+        promised: promised.clone(),
     })
     .await;
     Ok(finish(
@@ -1250,6 +1261,7 @@ async fn append_inner(
             "the server has not room for this file".into(),
         ));
     }
+    let promised = promise(app, &lib, state.length.unwrap_or(state.offset + length)).await?;
     let desk = app.uploads();
     let (open_lib, open_id, start) = (lib.clone(), id.clone(), state.offset);
     let writer = tokio::task::spawn_blocking(move || desk.open_append(&open_lib, &open_id, start))
@@ -1266,6 +1278,7 @@ async fn append_inner(
         content_length: length,
         ends_file: ends,
         at_once,
+        promised: promised.clone(),
     })
     .await;
     Ok(finish(

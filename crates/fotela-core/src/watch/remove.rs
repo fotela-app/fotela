@@ -11,7 +11,7 @@ use crate::watch::Entry;
 use crate::{Instance, Result, failpoint};
 use fotela_index as index;
 use fotela_protocol::{ContentHash, LibraryId, Locator};
-use fotela_store::{BlobStore, Known, StoreError, Stores};
+use fotela_store::{BlobRead, BlobStore, Known, StoreError, Stores};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -78,8 +78,10 @@ pub fn remove_one(
     // 2. That blob, read back in full, is this content.
     let read = match read {
         Some((at, read)) if at == &row.locator => read,
-        _ if matches!(inst.stores().known(lib, &row.locator), Ok(Known::There)) => return Ok(Removal::NotReadBack),
-        _ => read_back(inst.stores(), lib, &row.locator, hash),
+        _ => match read_here(inst.stores(), lib, &row.locator, hash) {
+            Some(read) => read,
+            None => return Ok(Removal::NotReadBack),
+        },
     };
     match read {
         ReadBack::Matches => {}
@@ -120,9 +122,29 @@ pub fn remove_one(
     }
 }
 
+/// The same without asking a storage; none when only that can say.
+fn read_here(stores: &Stores, lib: &LibraryId, locator: &Locator, hash: &ContentHash) -> Option<ReadBack> {
+    let opened = stores.open_here(lib, locator);
+    // It may have been moved a moment ago.
+    if opened.is_err() && matches!(stores.known(lib, locator), Ok(Known::There)) {
+        return None;
+    }
+    Some(compare(stores, lib, locator, hash, opened))
+}
+
 /// Reads the original at `locator` to its end and compares it with `hash`.
 pub fn read_back(stores: &Stores, lib: &LibraryId, locator: &Locator, hash: &ContentHash) -> ReadBack {
-    let read = stores.open(lib, locator).and_then(|reader| {
+    compare(stores, lib, locator, hash, stores.open(lib, locator))
+}
+
+fn compare(
+    stores: &Stores,
+    lib: &LibraryId,
+    locator: &Locator,
+    hash: &ContentHash,
+    opened: std::result::Result<Box<dyn BlobRead>, StoreError>,
+) -> ReadBack {
+    let read = opened.and_then(|reader| {
         reads_as(reader, hash).map_err(|e| StoreError::away(&e).unwrap_or_else(|| StoreError::Other(e.to_string())))
     });
     match read {

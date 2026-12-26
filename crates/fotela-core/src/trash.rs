@@ -10,7 +10,7 @@ use fotela_index as index;
 use fotela_protocol::ids::ulid_string;
 use fotela_protocol::trash::{Outcome, Planned, TRASH_FOLDER, TRASH_RUN_VERSION, TrashRun};
 use fotela_protocol::{AssetId, ContentHash, Leftover, LibraryId, Locator, Op, Timestamp};
-use fotela_store::{DocScope, Known, StoreError};
+use fotela_store::{DocScope, StoreError};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 
@@ -200,11 +200,8 @@ fn retry_one(inst: &Instance, lib: &LibraryId, leftover: &Leftover, remove: bool
     if index::find_blob(conn, lib, &leftover.content_hash)?.is_some() || index::blob_at(conn, lib, &leftover.locator)?.is_some() {
         return Ok(Retried::Skipped);
     }
-    // Of one in a storage only the local file can be left behind: deleting it there is noted.
-    if inst.stores().has_storage(lib) && !matches!(inst.stores().known(lib, &leftover.locator), Ok(Known::Here(_))) {
-        return Ok(Retried::Skipped);
-    }
-    let mut file = match inst.blobs().open(lib, &leftover.locator) {
+    // Of one in a storage only the file here can be left behind: deleting it there is noted.
+    let mut file = match inst.stores().open_here(lib, &leftover.locator) {
         Ok(f) => f,
         Err(StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Retried::Skipped),
         Err(StoreError::Io { source, .. }) => return Ok(Retried::Stays(source.to_string())),

@@ -15,7 +15,7 @@ pub struct Cli {
     pub dir: tempfile::TempDir,
     encrypted: bool,
     /// Where its originals are, with `FOTELA_TEST_ORIGINALS=1`.
-    storage: Option<Pretend>,
+    pub storage: Option<Pretend>,
 }
 
 pub struct Run {
@@ -67,12 +67,21 @@ impl Cli {
     }
 
     pub fn with(encrypted: bool) -> Self {
+        Self::made(encrypted, encrypted && stored())
+    }
+
+    /// Encrypted and with its originals in a storage, however the tests are run.
+    pub fn with_storage() -> Self {
+        Self::made(true, true)
+    }
+
+    fn made(encrypted: bool, stored: bool) -> Self {
         let mut this = Self {
             encrypted,
             ..Self::empty()
         };
         this.init(&this.data());
-        if encrypted && stored() {
+        if stored {
             this.store_originals();
         }
         this.run(&["library", "create", "family"]).ok();

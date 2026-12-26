@@ -70,6 +70,7 @@ mod search_serve;
 mod serve;
 mod share;
 mod sign_in;
+mod storage_behind;
 mod takeout;
 mod test_programs;
 mod trash_cli;

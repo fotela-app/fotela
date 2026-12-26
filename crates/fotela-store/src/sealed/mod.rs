@@ -24,7 +24,7 @@ use crate::fsutil::{
 };
 use crate::plain::{EXTERNAL_LOCATOR_PREFIX, LIBRARY_DOC, STAGING};
 use crate::stores::Own;
-use crate::upload::Area;
+use crate::upload::{Area, space_at};
 use crate::waiting::stage_in;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, Fence, JournalEntry, JournalInfo,
@@ -32,7 +32,7 @@ use crate::{
 };
 use folder::Folder;
 pub use keys::{KEYRING, Keys};
-pub use originals::{Known, Moved, Storage};
+pub use originals::{Known, Moved, Promised, Storage};
 
 /// An original that was not moved to the storage yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +219,22 @@ impl SealedStore {
             .collect())
     }
 
+    /// See [`Storage::promise`].
+    pub fn promise(&self, bytes: u64) -> Result<Option<Promised>> {
+        let Some(storage) = &self.storage else {
+            return Ok(Some(Promised::default()));
+        };
+        let waiting = || {
+            let libraries: Vec<Library> = self.libs.read().unwrap().values().cloned().collect();
+            let mut sum = 0;
+            for library in libraries {
+                sum += library.originals.waiting()?.iter().map(|(_, bytes, _)| bytes).sum::<u64>();
+            }
+            Ok(sum)
+        };
+        storage.promise(bytes, waiting, || Ok(space_at(&self.root)?.map(|(free, _)| free)))
+    }
+
     /// Removes the parts in the storage that an earlier run left unfinished.
     pub fn give_up_parts(&self, lib: &LibraryId) -> Result<()> {
         self.fence.check()?;
@@ -227,10 +243,11 @@ impl SealedStore {
 
     /// What can be said of an original at once.
     pub fn known(&self, lib: &LibraryId, loc: &Locator) -> Result<Known> {
-        if let Some(known) = self.library(lib)?.originals.known_there(blob_id(loc)?)? {
-            return Ok(known);
-        }
-        Ok(self.stat(lib, loc)?.map_or(Known::Lost, |stat| Known::Here(stat.len)))
+        let (library, id) = (self.library(lib)?, blob_id(loc)?);
+        Ok(match library.originals.known(id)? {
+            Known::Here(sealed) => Known::Here(plain_len(sealed).map_err(seal_err(&library.originals.local.path(id)?))?),
+            known => known,
+        })
     }
 
     /// Every original with the length of its content, none for a file whose length no encrypted
@@ -240,6 +257,13 @@ impl SealedStore {
         sealed
             .map(|entry| entry.map(|(id, len)| (Locator::from_raw(format!("{LOCATOR_PREFIX}{id}")), plain_len(len).ok())))
             .collect()
+    }
+
+    /// Opens an original that lies in the data directory. For the writer thread: one that was moved
+    /// is missing here, also when that happened a moment ago.
+    pub fn open_here(&self, lib: &LibraryId, loc: &Locator) -> Result<Box<dyn BlobRead>> {
+        let library = self.library(lib)?;
+        Ok(Box::new(library.originals.open_here(&library.scope, blob_id(loc)?)?))
     }
 
     /// Remembers that an original in the storage is not what it should be.

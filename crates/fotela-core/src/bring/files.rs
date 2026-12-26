@@ -5,14 +5,15 @@
 //! staged.
 
 use super::report::Files;
-use super::{Hands, Setup};
+use super::{Hands, STOPPED, Setup};
 use crate::import::PURGED;
-use crate::{FileOutcome, Result, Skipped, StagedFile};
+use crate::{Error, FileOutcome, Result, Skipped, StagedFile};
 use fotela_index::NamedFile;
 use fotela_protocol::ContentHash;
 use fotela_sources::{FileRef, Found, Source, Stop, Trouble};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::time::Duration;
 
 /// Where the content of a photo is.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -121,7 +122,7 @@ impl<'a, H: Hands> Pass<'a, H> {
 
     /// Some photos: where each one's files are now (in a check, would be). The answer is as long as
     /// `photos`, also when the pass ended among them.
-    pub fn batch(&mut self, photos: &[&Found]) -> Result<(Vec<Vec<Place>>, Option<Ended>)> {
+    pub fn batch(&mut self, photos: &[&Found], go_on: &mut dyn FnMut() -> bool) -> Result<(Vec<Vec<Place>>, Option<Ended>)> {
         let mut places: Vec<Vec<Place>> = vec![Vec::new(); photos.len()];
         let names: Vec<(String, u64)> = photos
             .iter()
@@ -205,7 +206,7 @@ impl<'a, H: Hands> Pass<'a, H> {
             }
         }
         if self.apply {
-            match self.bring_in(&wanted, &mut places)? {
+            match self.bring_in(&wanted, &mut places, go_on)? {
                 // Trouble with the library's disk outweighs a source that has stopped.
                 here @ Some(Ended::Here(_)) => ended = here,
                 more => ended = ended.or(more),
@@ -215,7 +216,12 @@ impl<'a, H: Hands> Pass<'a, H> {
     }
 
     /// Stage these files and have them imported, one inner list as one unit.
-    fn bring_in(&mut self, wanted: &[Vec<&FileRef>], places: &mut [Vec<Place>]) -> Result<Option<Ended>> {
+    fn bring_in(
+        &mut self,
+        wanted: &[Vec<&FileRef>],
+        places: &mut [Vec<Place>],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Ended>> {
         let bytes = wanted.iter().flatten().fold(0u64, |sum, f| sum.saturating_add(f.size));
         if wanted.iter().all(Vec::is_empty) {
             return Ok(None);
@@ -223,6 +229,21 @@ impl<'a, H: Hands> Pass<'a, H> {
         if let Some(why) = self.setup.no_room_for(bytes)? {
             return Ok(Some(Ended::Here(why)));
         }
+        let _promised = loop {
+            if let Some(promised) = self.setup.stores.promise(&self.setup.lib, bytes)? {
+                break promised;
+            }
+            if !self.hands.are_moved() {
+                return Ok(Some(Ended::Here(format!(
+                    "{}. `fotela serve` moves it",
+                    Error::StorageBehind
+                ))));
+            }
+            if !go_on() {
+                return Ok(Some(Ended::Here(STOPPED.into())));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        };
         let mut ended = None;
         let mut units: Vec<Vec<StagedFile>> = Vec::new();
         // For every staged file its photo and its reference, in the order of the units.

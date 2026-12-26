@@ -550,6 +550,7 @@ impl From<Error> for Failure {
     fn from(e: Error) -> Self {
         match e {
             Error::LookOnly => look_only(),
+            Error::StorageBehind => Failure(StatusCode::SERVICE_UNAVAILABLE, e.to_string().into()),
             Error::Rejected(message) => Failure(StatusCode::BAD_REQUEST, message.into()),
             other => {
                 eprintln!("error: {other}");
