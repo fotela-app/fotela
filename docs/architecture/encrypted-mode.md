@@ -89,6 +89,12 @@ A drill by hand on 2026-12-25, in a Linux container with the real HEIC, video an
 - The image, searched as raw bytes, held neither the word that was in every name, nor the passphrase, nor the recovery code. The same search found the word once a plain file was copied there.
 - A copy of the data directory passed `verify --full` elsewhere with the passphrase, and again after `passphrase reset --recovery-code`.
 
+A second drill the same day, with Debian's decoders, added a watched folder with the delete switch, an external library with a photo, a HEIC and a video, and a backup with a password in a folder outside the image:
+
+- The image held none of the word, the passphrase, the recovery code and the backup's password. The log did not hold the word, and the external folder was as before.
+- What restic gave out held the word only in the files of the external library. Its tags did not.
+- The backup was restored with the passphrase of its day and passed `verify --full`, and it was restored with the recovery code. The passphrase set after the backup was refused, and nothing was made.
+
 ## Not built
 
 Originals kept in another storage than the local disk, and a video's thumbnail from only the parts of the file it needs, which would do with less memory.
