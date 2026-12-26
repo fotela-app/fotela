@@ -78,7 +78,10 @@ server that is too small for the models must not start them because of a broken 
   helper loads only what reads texts (`texts_only`, about 0.7 GB less memory) and runs at normal
   priority. A helper of an older version on another computer loads everything, and is still sent no
   photo. Of the speeds only `paused` matters: then no photo is sent for its vector. A switch to
-  another model and an upgrade go on over the workers ([search](search.md)). What a worker made while
+  another model and an upgrade go on over the workers ([search](search.md)). So does the move from
+  EmbeddingGemma 2 to its 8-bit form: a worker offers the models in its folder when it starts, and until
+  one offers `eg2q8` the old photos wait for it (`waiting`), while new photos get their vector under
+  `eg2` from a worker that still has it, and searches go on. What a worker made while
   search was off, or while the disk could not be written, is kept until it can be stored, so the photo
   is not sent again for it.
 

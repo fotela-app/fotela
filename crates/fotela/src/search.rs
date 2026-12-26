@@ -3744,6 +3744,63 @@ while (my $line = <STDIN>) {
     }
 
     #[test]
+    fn a_remote_helper_not_upgraded_yet_goes_on_with_the_model_from_before_until_it_is() {
+        for by in [By::Helper, By::WorkerBesideShared] {
+            let mut w = World::by(by);
+            let own = match w.shared.take() {
+                Some(shared) => shared,
+                None => {
+                    w = w.with_password();
+                    Remote::start()
+                }
+            };
+            own.before.store(1, Ordering::SeqCst);
+            own.restart();
+            w.worker.iter().for_each(|worker| worker.offers(from_before(false)));
+            w.use_by_choice(Some("eg2"));
+            if by == By::Helper {
+                w.pair_with(&own);
+            }
+            w.check_again();
+            w.serving("eg2-1");
+            // A server that follows the default, whose helper on another computer is the old one.
+            w.use_by_choice(None);
+            w.check_again();
+            let model = w.until("held", |m| m["switch"]["held"].is_string());
+            assert_eq!(
+                (&model["ready"], &model["identity"]),
+                (&true.into(), &"eg2-1".into()),
+                "{model}"
+            );
+            let (status, found) = w.search("");
+            assert_eq!((status, &found["searched"]), (200, &1.into()), "{by:?}: {found}");
+            assert_eq!(w.downloads(), "");
+            // Upgraded: noticed at the next look, ten minutes later at most.
+            own.before.store(2, Ordering::SeqCst);
+            own.restart();
+            w.worker.iter().for_each(|worker| worker.offers(from_before(true)));
+            w.check_again();
+            w.serving("eg2q8-1");
+            assert_eq!(w.search("").0, 200);
+        }
+    }
+
+    #[test]
+    fn a_server_set_up_on_the_page_with_the_default_follows_it_as_one_that_chose_nothing() {
+        // `POST /api/admin/search/model` naming the default, as "Download and use" sends it.
+        let w = World::new();
+        w.serving("eg2q8-1");
+        w.untouch("installed-eg2q8");
+        w.check_again();
+        w.until("off", |m| m["ready"] == false);
+        assert_eq!(w.choose("eg2q8").0, 202);
+        w.serving("eg2q8-1");
+        assert_eq!(w.downloads(), "eg2q8\n");
+        let chosen = w.settings_file().and_then(|s| s.get("model").cloned());
+        assert_eq!(chosen, None, "a name saved here would keep it from the next default");
+    }
+
+    #[test]
     fn workers_and_a_shared_helper_not_upgraded_yet_go_on_with_the_model_from_before() {
         let old = |workers: bool, shared: Option<&str>| {
             let (dir, program) = stand_in();
@@ -4192,6 +4249,8 @@ while (my $line = <STDIN>) {
         both: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// Upgraded, it does not list the pipeline before.
         forgot: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// 1: it knows eg2 alone, which eg2q8 took the place of. 2: both.
+        before: std::sync::Arc<std::sync::atomic::AtomicU8>,
         /// The token it takes now.
         now: std::sync::Arc<std::sync::Mutex<String>>,
     }
@@ -4230,11 +4289,12 @@ while (my $line = <STDIN>) {
                 shared: Arc::default(),
                 both: Arc::default(),
                 forgot: Arc::default(),
+                before: Arc::default(),
                 now: Arc::new(std::sync::Mutex::new(token)),
             };
             let (down, generation, asked) = (remote.down.clone(), remote.generation.clone(), remote.asked.clone());
             let (upgraded, stuck, shared) = (remote.upgraded.clone(), remote.stuck.clone(), remote.shared.clone());
-            let (both, forgot) = (remote.both.clone(), remote.forgot.clone());
+            let (both, forgot, before) = (remote.both.clone(), remote.forgot.clone(), remote.before.clone());
             let token = remote.now.clone();
             std::thread::spawn(move || {
                 for tcp in listener.incoming() {
@@ -4245,9 +4305,10 @@ while (my $line = <STDIN>) {
                     let stuck = stuck.clone();
                     let shared = shared.load(std::sync::atomic::Ordering::SeqCst);
                     let both = both.load(std::sync::atomic::Ordering::SeqCst);
+                    let before = before.load(std::sync::atomic::Ordering::SeqCst);
                     let keeps = upgraded && !forgot.load(std::sync::atomic::Ordering::SeqCst);
                     std::thread::spawn(move || {
-                        let is = (upgraded, keeps, shared, both);
+                        let is = (upgraded, keeps, shared, both, before);
                         Remote::serve(tcp, config, &token, (&down, &generation, &stuck), is, &asked)
                     });
                 }
@@ -4264,7 +4325,7 @@ while (my $line = <STDIN>) {
                 &std::sync::atomic::AtomicU64,
                 &std::sync::atomic::AtomicBool,
             ),
-            (upgraded, keeps, shared, both): (bool, bool, bool, bool),
+            (upgraded, keeps, shared, both, knows): (bool, bool, bool, bool, u8),
             asked: &std::sync::Mutex<Vec<String>>,
         ) {
             let born = generation.load(std::sync::atomic::Ordering::SeqCst);
@@ -4296,13 +4357,14 @@ while (my $line = <STDIN>) {
             let identity = |pack: &str| match pack {
                 "eg2q8" if upgraded => "eg2q8-2",
                 "eg2q8" => "eg2q8-1",
+                "eg2" => "eg2-1",
                 _ => "b-1",
             };
             let previous = |pack: &str| if pack == "eg2q8" && keeps { vec!["eg2q8-1"] } else { vec![] };
             let mut as_identity = String::new();
             let vector = |pack: &str, as_identity: &str| {
                 let mut v = [0; 8];
-                v[usize::from(pack != "eg2q8")] = 1;
+                v[["eg2q8", "b", "eg2"].iter().position(|p| *p == pack).unwrap()] = 1;
                 serde_json::json!({ "identity": as_identity, "vector": v }).to_string()
             };
             let mut loaded = String::new();
@@ -4355,6 +4417,14 @@ while (my $line = <STDIN>) {
                             // Its container's limit: not a reason to spare it here.
                             hello["memory"] = 2_147_483_648_u64.into();
                             hello["packs"][1]["installed"] = both.into();
+                        }
+                        if knows > 0 {
+                            let mut eg2 = pack("eg2");
+                            hello["packs"] = serde_json::json!([eg2.clone()]);
+                            if knows == 2 {
+                                eg2["replaced_by"] = "eg2q8".into();
+                                hello["packs"] = serde_json::json!([pack("eg2q8"), eg2]);
+                            }
                         }
                         hello.to_string()
                     }
