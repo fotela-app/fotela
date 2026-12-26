@@ -252,8 +252,15 @@ impl Cli {
             return std::fs::read(path).unwrap();
         }
         let name = path.file_name().unwrap().to_str().unwrap();
-        let mut held = self.originals().into_iter().chain(self.sidecar_files());
-        held.find(|(at, _)| at.trim_start_matches("e:") == name).unwrap().1
+        // An original and its sidecar have the same name, each in its own folder.
+        let held = match path.starts_with(self.data().join("meta")) {
+            true => self.sidecar_files(),
+            false => self.originals(),
+        };
+        held.into_iter()
+            .find(|(at, _)| at.trim_start_matches("e:") == name)
+            .unwrap()
+            .1
     }
     /// For looking into an encrypted data directory beside whoever has it open.
     fn sealed(&self) -> Option<(Stores, LibraryId)> {

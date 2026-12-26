@@ -367,7 +367,12 @@ fn a_photo_whose_metadata_is_nowhere_comes_back_and_the_answer_says_without_what
     let all = photos(&w);
     let World { cli, server, .. } = w;
     drop(server);
-    let sidecar = cli.sidecar_paths().remove(0);
+    // Not that of the Live Photo, which is two files; the names of an encrypted library are in no order.
+    let one_file = |at: &PathBuf| {
+        let sidecar: Value = serde_json::from_slice(&cli.opened(at)).unwrap();
+        sidecar["blobs"].as_array().unwrap().len() == 1
+    };
+    let sidecar = cli.sidecar_paths().into_iter().find(one_file).unwrap();
     std::fs::remove_file(&sidecar).unwrap();
     cli.run(&["rebuild"]).ok();
     let server = Server::start_plain_args(&cli, &[], &[]).0;
