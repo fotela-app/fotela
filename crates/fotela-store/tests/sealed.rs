@@ -57,7 +57,7 @@ impl Disk {
     }
 
     fn open_with(&self, keys: Keys, fence: Fence) -> fotela_store::Result<Stores> {
-        SealedStore::open(self.root(), self.root(), Durability::Flush, fence, keys).map(Stores::sealed)
+        SealedStore::open(self.root(), self.root(), Durability::Flush, fence, keys).and_then(Stores::sealed)
     }
 
     fn journal(&self) -> PathBuf {
@@ -441,18 +441,45 @@ fn the_sidecar_of_an_external_asset_has_a_name_that_says_nothing() {
     assert!(!disk.files().iter().any(named));
 }
 
+/// The page shows an administrator what a scan could not read. Everything else that reads a photo
+/// may end in the log, which is not encrypted.
 #[test]
-fn an_external_library_is_refused() {
-    let (_disk, mut stores) = Disk::new();
-    let refused = |r: fotela_store::Result<()>| assert!(matches!(r, Err(StoreError::Unsupported(_))), "{r:?}");
-    refused(stores.create_library(&LibraryDoc {
-        external_root: Some("/photos".into()),
-        ..doc(3, "trips")
-    }));
+fn an_external_library_is_read_in_its_folder_and_no_error_names_a_file_of_it() {
+    let (disk, mut stores) = Disk::new();
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("aunt.jpg"), b"a photo").unwrap();
+    let films = LibraryDoc {
+        external_root: Some(folder.path().to_str().unwrap().into()),
+        ..doc(77, "films")
+    };
+    stores.create_library(&films).unwrap();
+    let lib = &films.library_id;
+    assert!(!disk.root().join("originals").join(lib.as_str()).exists());
+    let (there, gone) = (Locator::from_raw("x:1:aunt.jpg"), Locator::from_raw("x:1:uncle.jpg"));
+    let own = put(&stores, &disk.lib, b"of its own", 0).locator;
+    // The one that made it, one that was told of it, and one that starts later.
+    let mut told = stores.beside(disk.root(), disk.root(), Durability::Skip).unwrap();
+    told.open_library(&films);
+    for stores in [stores, told, disk.open()] {
+        assert_eq!(read(&stores, lib, &there).unwrap(), b"a photo");
+        assert!(!stores.capabilities(lib).writable && !stores.capabilities(lib).deletable);
+        assert!(stores.stage(lib, &mut &b"x"[..]).is_err());
+        assert_eq!(
+            stores.readable_at(lib, &there),
+            cfg!(unix).then(|| folder.path().join("aunt.jpg"))
+        );
+        assert_eq!(stores.readable_at(&disk.lib, &own), None);
+        for wrong in [gone.clone(), Locator::from_raw("x:1:../uncle.jpg")] {
+            let said = stores.open(lib, &wrong).map(drop).unwrap_err().to_string();
+            assert!(said.contains(lib.as_str()), "{said}");
+            assert!(
+                !said.contains("uncle") && !said.contains(folder.path().to_str().unwrap()),
+                "{said}"
+            );
+        }
+    }
 }
 
-/// Runs only where `FOTELA_PYTHON` names a Python with the package `cryptography`; with
-/// `FOTELA_TEST_VECTORS=works` it has to.
 #[test]
 fn the_second_implementation_opens_a_whole_data_directory() {
     let Some(python) = std::env::var_os("FOTELA_PYTHON") else {

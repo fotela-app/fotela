@@ -20,9 +20,9 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use fotela_core::backup::{Copying, Listed, Look, Progress, PutBack, RestoreReport, Target};
+use fotela_core::backup::{Copying, Listed, Look, Progress, PutBack, RestoreReport, Target, is_part_of};
 use fotela_core::{Error, Writer};
-use fotela_protocol::Timestamp;
+use fotela_protocol::{LibraryDoc, Timestamp};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -120,8 +120,12 @@ pub(crate) fn refresh(desk: &Arc<BackupDesk>, now: bool) {
     });
 }
 
-/// The libraries whose own files a backup holds, with the bytes of them all.
-fn external(backup: &Listed) -> (Vec<&str>, u64) {
+/// The external libraries whose files a backup holds, with the bytes of them all.
+fn external(backup: &Listed, libraries: &[LibraryDoc]) -> (Vec<String>, u64) {
+    let name = |part: &str| {
+        let lib = libraries.iter().find(|lib| is_part_of(part, lib));
+        lib.map_or_else(|| part.to_owned(), |lib| lib.slug.to_string())
+    };
     let parts = || {
         backup
             .parts
@@ -129,7 +133,7 @@ fn external(backup: &Listed) -> (Vec<&str>, u64) {
             .filter_map(|p| Some((p.part.strip_prefix("external:")?, p.bytes)))
     };
     (
-        parts().map(|(slug, _)| slug).collect(),
+        parts().map(|(part, _)| name(part)).collect(),
         parts().filter_map(|(_, bytes)| bytes).sum(),
     )
 }
@@ -142,13 +146,14 @@ pub(crate) async fn backups(State(app): State<Arc<App>>) -> Response {
     let state = app.backup.now();
     let mut out = json!({ "looking": state.restore.reading });
     if let Some(list) = &state.restore.list {
+        let now = app.libraries.now();
         let shown: Vec<Value> = (list.backups.iter())
             .map(|b| {
                 let mut one = json!({ "backup_id": b.backup_id, "time": b.time, "complete": b.complete });
                 if let Some(f) = b.figures {
                     one["figures"] = serde_json::to_value(f).expect("figures serialise");
                 }
-                let (libraries, bytes) = external(b);
+                let (libraries, bytes) = external(b, &now);
                 if !libraries.is_empty() {
                     one["external"] = json!({ "libraries": libraries, "bytes": bytes });
                 }
@@ -502,7 +507,7 @@ async fn start_copy(app: Arc<App>, job: Job, asked: Asked) -> Response {
     let checked = tokio::task::spawn_blocking(move || {
         let dir = rules.check_copy(&asked.dir)?;
         let external_dir = match &asked.external_dir {
-            Some(_) if external(&listed).0.is_empty() => {
+            Some(_) if external(&listed, &[]).0.is_empty() => {
                 return Err(Error::Rejected("this backup holds no files of external libraries".into()));
             }
             Some(external) => Some(rules.check_copy(external)?),
@@ -566,7 +571,7 @@ fn gigabytes(bytes: u64) -> String {
 /// is not known refuses nothing.
 fn room(listed: &Listed, dir: &Path, external_dir: Option<&Path>) -> fotela_core::Result<()> {
     let Some(figures) = listed.figures else { return Ok(()) };
-    let theirs = external(listed).1;
+    let theirs = external(listed, &[]).1;
     let mut needed = vec![(dir, figures.bytes.saturating_sub(theirs))];
     match external_dir {
         Some(external) if same_disk(dir, external) => needed[0].1 += theirs,

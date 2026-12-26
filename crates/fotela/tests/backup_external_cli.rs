@@ -30,10 +30,15 @@ fn restic() -> Option<PathBuf> {
     None
 }
 
-fn snapshots(tool: &std::path::Path, repo: &std::path::Path) -> Vec<Vec<String>> {
-    let out = Command::new(tool.join("restic"))
-        .env_clear()
-        .args(["--no-cache", "--insecure-no-password", "-r"])
+fn snapshots(cli: &Cli, tool: &std::path::Path, repo: &std::path::Path) -> Vec<Vec<String>> {
+    let mut restic = Command::new(tool.join("restic"));
+    restic.env_clear();
+    match cli.backup_password() {
+        Some(password) => restic.env("RESTIC_PASSWORD", password),
+        None => restic.arg("--insecure-no-password"),
+    };
+    let out = restic
+        .args(["--no-cache", "-r"])
         .arg(repo)
         .args(["snapshots", "--json"])
         .output()
@@ -81,9 +86,8 @@ fn jpeg_bytes() -> Vec<u8> {
 fn set_with_and_without_the_option_turns_it_on_and_off_and_the_push_says_what_is_not_in_it() {
     let Some((cli, _tool, repo, photos)) = world() else { return };
     let before = folder_snapshot(&photos);
-    let dir = repo.to_str().unwrap();
 
-    cli.run(&["backup", "set", dir]).ok();
+    cli.set_backup(&repo, false).ok();
     assert_eq!(cli.run(&["backup", "status", "--json"]).ok().json()["external"], false);
     let push = cli.run(&["backup", "push"]).ok();
     assert!(
@@ -92,14 +96,14 @@ fn set_with_and_without_the_option_turns_it_on_and_off_and_the_push_says_what_is
         push.stdout
     );
 
-    let set = cli.run(&["backup", "set", dir, "--external"]).ok();
+    let set = cli.set_backup(&repo, true).ok();
     assert!(set.stdout.contains("external libraries are in the backup"), "{}", set.stdout);
     assert_eq!(cli.run(&["backup", "status", "--json"]).ok().json()["external"], true);
     let push = cli.run(&["backup", "push", "--json"]).ok().json();
     assert_eq!(push["not_covered"], serde_json::json!([]));
     assert_eq!(push["external"], serde_json::json!([]));
 
-    let set = cli.run(&["backup", "set", dir]).ok();
+    let set = cli.set_backup(&repo, false).ok();
     assert!(set.stdout.contains("not in the backup"), "{}", set.stdout);
     assert_eq!(cli.run(&["backup", "status", "--json"]).ok().json()["external"], false);
     assert_eq!(folder_snapshot(&photos), before);
@@ -109,7 +113,7 @@ fn set_with_and_without_the_option_turns_it_on_and_off_and_the_push_says_what_is
 fn a_push_killed_after_an_external_part_leaves_earlier_backups_whole_and_the_next_push_succeeds() {
     let Some((cli, tool, repo, photos)) = world() else { return };
     let before = folder_snapshot(&photos);
-    cli.run(&["backup", "set", repo.to_str().unwrap(), "--external"]).ok();
+    cli.set_backup(&repo, true).ok();
     cli.run(&["backup", "push"]).ok();
     let complete = |snaps: &[Vec<String>]| {
         snaps
@@ -117,18 +121,18 @@ fn a_push_killed_after_an_external_part_leaves_earlier_backups_whole_and_the_nex
             .filter(|t| t.iter().any(|t| t == "part=cut") && t.iter().any(|t| t == "complete"))
             .count()
     };
-    assert_eq!(complete(&snapshots(&tool, &repo)), 1);
+    assert_eq!(complete(&snapshots(&cli, &tool, &repo)), 1);
 
     let crashed = cli.crash("backup.external_pushed", &["backup", "push"]);
     assert_eq!(crashed.code, EXIT_FAILPOINT, "{}", crashed.stderr);
-    let snaps = snapshots(&tool, &repo);
+    let snaps = snapshots(&cli, &tool, &repo);
     assert_eq!(complete(&snaps), 1);
     let cuts = snaps.iter().filter(|t| t.iter().any(|t| t == "part=cut")).count();
     assert_eq!(cuts, 1, "the killed backup has no cut");
 
     let next = cli.run(&["backup", "push", "--json"]).ok().json();
     assert_eq!(next["complete"], true);
-    assert_eq!(complete(&snapshots(&tool, &repo)), 2);
+    assert_eq!(complete(&snapshots(&cli, &tool, &repo)), 2);
     assert_eq!(folder_snapshot(&photos), before);
 }
 

@@ -1,7 +1,7 @@
 ---
 title: Video thumbnails
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela-media/src/video.rs, scripts/build-video-bundle.sh]
 ---
 
@@ -66,4 +66,4 @@ There is no `--enable-gpl`, `--enable-version3` or `--enable-nonfree`; the scrip
 - Transcoding (what a browser cannot play it cannot play), HDR tone mapping, AV1, import of MTS/MPG/WMV, hover preview and animated thumbnails, pre-generation.
 - A Windows decoder bundle and a macOS x86_64 bundle (the release workflow builds `linux-x86_64`, `linux-arm64` and `macos-arm64` with `scripts/build-video-bundle.sh`; the macOS archives are ad-hoc signed only), the same as for HEIC. CI has no video decoder, so the video thumbnail tests there prove nothing; the tests of `/o/`, ranges and the page need no external program and run on all three platforms.
 - Nobody has looked at the thumbnail pictures of real videos, and playback has not been tried in Safari.
-- What is written to the temp folder during decoding is plaintext. For an encrypted data directory that folder is in memory on Linux, so a video larger than the room there gets a placeholder; on macOS it is on the disk ([the encrypted mode](encrypted-mode.md)).
+- What is written to the temp folder during decoding is plaintext. For an encrypted data directory that folder is in memory on Linux, so a video larger than the room there gets a placeholder; on macOS it is on the disk. A video in an external library of such a directory is not copied but read where it lies, so neither the 4 GiB limit nor that room applies to it ([the encrypted mode](encrypted-mode.md)).

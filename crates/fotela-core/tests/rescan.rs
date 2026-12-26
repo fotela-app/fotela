@@ -10,7 +10,6 @@ use fotela_protocol::Op;
 use std::collections::BTreeMap;
 use std::fs;
 
-const SHARED: &str = "meta/shared/assets";
 const TAG: &str = "original missing";
 
 fn put(sb: &Sandbox, rel: &str, bytes: &[u8]) {
@@ -37,10 +36,9 @@ fn scan(inst: &Instance) -> ScanReport {
 
 /// Every asset sidecar of the library, by asset id.
 fn sidecars(sb: &Sandbox) -> BTreeMap<String, serde_json::Value> {
-    list(&sb.data().join(SHARED))
+    sb.sidecars_of("shared")
         .into_iter()
-        .map(|rel| {
-            let text = fs::read_to_string(sb.data().join(SHARED).join(rel)).unwrap();
+        .map(|(_, text)| {
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             (v["asset_id"].as_str().unwrap().to_owned(), v)
         })
@@ -172,7 +170,13 @@ fn a_renamed_folder_keeps_every_asset_and_its_tags() {
     let dump = inst.dump().unwrap();
     assert!(dump.contains("holiday"), "the tag is still on it: {dump}");
     assert!(tagged(&inst).is_empty());
-    assert!(!sb.data().join("meta/shared/.importing").exists());
+    assert!(
+        !sb.data()
+            .join("meta")
+            .join(sb.folder_of("shared"))
+            .join(".importing")
+            .exists()
+    );
     // And once more: nothing left to do.
     let again = scan(&inst);
     assert_eq!((again.moved, again.hashed), (0, 0), "{again:?}");
@@ -211,10 +215,7 @@ fn a_file_edited_in_place_is_a_new_asset_and_the_old_one_is_tagged_original_miss
         .map(|(id, _)| id)
         .collect();
     assert_eq!(new.len(), 1, "and the edited file is an asset of its own");
-    let journal = fs::read_dir(sb.data().join("meta/shared/journal"))
-        .unwrap()
-        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
-        .collect::<String>();
+    let journal = sb.journal_of("shared");
     assert!(
         journal.contains("\"actor\":\"scan\"") && journal.contains("\"op\":\"tag.add\""),
         "{journal}"
@@ -388,8 +389,7 @@ fn a_trashed_asset_is_tagged_and_untagged_like_any_other() {
 }
 
 fn sidecar_bytes(sb: &Sandbox, asset: &str) -> String {
-    for rel in list(&sb.data().join(SHARED)) {
-        let text = fs::read_to_string(sb.data().join(SHARED).join(rel)).unwrap();
+    for (_, text) in sb.sidecars_of("shared") {
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         if v["asset_id"] == asset && v.get("blobs").is_some() {
             return text;

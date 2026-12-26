@@ -35,15 +35,13 @@ The command line answers `Env::passphrase` from the first line of standard input
 
 `Instance::set_passphrase` holds the lock alone and replaces `keys/keyring` as a whole, so a crash leaves the old one or the new one. Nothing else is written. **An old copy of the keyring still opens with the old passphrase**, and the keys in it have not changed. Backups made before hold such copies, and the command says so.
 
-An external library is refused as a request (`Instance::needs_plain`), which a server's writer survives.
-
 ## What differs from the plaintext store
 
 - **An original's name comes from its content and from how often it was purged.** The caller passes that number in `NameHint::purged` and to `Stores::find_original`; the index counts it ([index](index.md)). So a photo imported again after a purge has a new name, and a delete carried out late does not reach it.
 - **`commit` seals the staged file a second time.** While its bytes arrive their hash is not known, and the key of an original needs its name. The container is written into `.staging/`, flushed, and renamed to its place.
 - **A file already at that place is read to its end first.** If it does not open, the new one takes its place: nothing else can have that name, so the old one is a damaged copy. If it opens, it is the same photo.
 - **`stat` gives the length of the content** worked out from the file's length, without a key. It says nothing about damage; reading does.
-- **An external library is refused** with `StoreError::Unsupported`. It is not built for this mode yet. The format has a place for what it needs: the sidecar of an external asset has a name (`Scope::external_sidecar_id`).
+- **An external library is read as in plaintext** ([external libraries](external-libraries.md)): its originals stay readable in their folder, and everything fotela knows of them is sealed. It has no folder under `originals/`. A sidecar is named by `Scope::external_sidecar_id`, so a file that moved keeps its sidecar. Unlike a plaintext store, an error about one of its files does not name the file (`Stores::told`), since most errors end in the log. The report of a scan does, and is on the page only.
 - **A watched folder works as in plaintext** ([watched folders](watched-folders.md)). `watch.json` is sealed, and what was seen in a folder is in the index. The files in the folder itself are readable until they are removed from it.
 - **`instance.json` and `config.toml` are plain**, since they are read before there is a passphrase. Any other document at the top of the data directory but `backup.json`, `watch.json` and `watch.json.restored` is refused, so that a new one cannot be left in the clear by mistake.
 
@@ -51,9 +49,9 @@ An external library is refused as a request (`Instance::needs_plain`), which a s
 
 | What | How it is kept in |
 | --- | --- |
-| The photo or video a decoder is given, and what it makes of it | The HEIC and video decoders read a file. On Linux it is written in a folder in memory: `/dev/shm`, or `FOTELA_MEMORY_DIR`. `Instance::open` looks at what kind of file system that is and refuses to open on anything but `tmpfs` or `ramfs`. `fotela_media::decode_in` sets it once for the process. DNG photos, faces and search go through pipes and write nothing |
+| The photo or video a decoder is given, and what it makes of it | The HEIC and video decoders read a file. For an original of an external library that is the file itself, through a symbolic link (`Stores::readable_at`, `fotela_media::InPlace`), since it is readable where it lies. For any other it is written, on Linux in a folder in memory: `/dev/shm`, or `FOTELA_MEMORY_DIR`. `Instance::open` looks at what kind of file system that is and refuses to open on anything but `tmpfs` or `ramfs`. `fotela_media::decode_in` sets it once for the process. DNG photos, faces and search go through pipes and write nothing |
 | The same on macOS | Not kept in. The file is in the temporary folder, on the disk, for as long as the decoder runs, and `serve` says so at each start. macOS is for trying the mode out |
-| The log | A line names a library by its id (`Instance::log_name`, `App::log_name`) and holds no account name, file name or search. An error can name a file inside the data directory, whose name is sealed, and with it the folder the directory was put in, which whoever started fotela chose. The reason why moving in failed is on the page only, since it names files of the export. So is what went wrong with a backup or with a change of the watched folders, which can name a folder (`BackupDesk::log`, `App::log`) |
+| The log | A line names a library by its id (`Instance::log_name`, `App::log_name`) and holds no account name, file name or search. An error can name a file inside the data directory, whose name is sealed, and with it the folder the directory was put in, which whoever started fotela chose. The reason why moving in failed is on the page only, since it names files of the export. So is what went wrong with a backup, a scan, a new library or a change of the watched folders, which can name a folder (`BackupDesk::log`, `App::log`) |
 | A core dump | Turned off before the passphrase is read (`passphrase::keep_memory_private`). On Linux other programs of the same user cannot read the process's memory either |
 | Swap | Not kept in. `serve` warns at each start when Linux has swap that is not compressed memory. It cannot tell encrypted swap from plain, so it warns about both |
 
@@ -83,7 +81,7 @@ The lines a command prints on a terminal still name files and libraries. They ar
 
 `crates/fotela-core/tests/encrypted.rs` and `crates/fotela/tests/encrypted.rs` do the same for a whole data directory and for the program. `crates/fotela-core/tests/encrypted_backup.rs` brings everything out of a backup with restic alone and searches it for the words, the library's name, the passphrase and the marks of a JPEG. With `FOTELA_TEST_ENCRYPTED=1` the other integration tests make encrypted data directories ([testing](../guides/testing.md)).
 
-`the_log_names_no_library_file_person_or_search` uses a server whose libraries, files, tag, album, accounts and watched folders all hold one word, one of those folders gone and the other with a file that cannot be read, then damages every original and every file of `meta/` under it, asks for a photo, an album, a verify and a new account, and searches all it printed; the same on a plaintext directory must find the word. It does not cover the lines about faces, search and photo workers, which were only read. On Linux, `a_video_is_decoded_in_a_folder_that_is_kept_in_memory` puts a stand-in in place of the video decoder that writes down where it was sent, and `a_server_that_holds_the_keys_leaves_its_memory_to_nobody` asks the kernel about core dumps. HEIC and DNG are covered by the drill only.
+`the_log_names_no_library_file_person_or_search` uses a server whose libraries, files, tag, album, accounts, watched folders and external library all hold one word. Of the watched folders one is gone and the other has a file that cannot be read; the external library has one too, and then loses its folder. The test then damages every original and every file of `meta/` under it, asks for a photo, an album, a verify and a new account, and searches all it printed; the same on a plaintext directory must find the word. It does not cover the lines about faces, search and photo workers, which were only read. On Linux, `a_video_is_decoded_in_a_folder_that_is_kept_in_memory` puts a stand-in in place of the video decoder that writes down where it was sent, and `a_server_that_holds_the_keys_leaves_its_memory_to_nobody` asks the kernel about core dumps. HEIC and DNG are covered by the drill only.
 
 A drill by hand on 2026-12-25, in a Linux container with the real HEIC, video and DNG decoders and a data directory on a disk image of its own:
 
@@ -93,4 +91,4 @@ A drill by hand on 2026-12-25, in a Linux container with the real HEIC, video an
 
 ## Not built
 
-External libraries, originals kept in another storage than the local disk, and a video's thumbnail from only the parts of the file it needs, which would do with less memory. The page still offers external libraries, and shows the refusal. It does not say yet that photos in a watched folder are not encrypted.
+Originals kept in another storage than the local disk, and a video's thumbnail from only the parts of the file it needs, which would do with less memory. The page does not say yet that photos in a watched folder or an external library are not encrypted.

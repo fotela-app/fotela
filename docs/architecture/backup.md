@@ -98,7 +98,7 @@ OpenSpec change `encrypted-parity`. Every command, route and button above works 
 - **What is checked is the content.** An original restic read is opened and hashed against its sidecar. One that does not open, or is of a length no encrypted file has, is `damaged`; it goes into the backup as it is.
 - **What was purged** leaves no name behind that says which photo it was, since a file's name comes from a key. The index's record of purges is turned into the names those photos had (`was_purged`) and compared with what the last complete backup held.
 - **Putting back** encrypts a file anew under its own name; what came out of the backup is never on the disk in the clear. A copy that does not open is passed over for the next older backup, like one with the wrong hash.
-- **The photos of external libraries** lie readable in their folder, so they go into the backup only when it has a password. Without one, choosing them is refused before a repository is made. Such a data directory cannot have an external library yet; the rule is there for when it can.
+- **The photos of external libraries** lie readable in their folder, so they go into the backup only when it has a password. Without one, choosing them is refused before a repository is made. The tag of such a snapshot (`external:<name>`) holds the library's id and not its name, since tags can be read without the library's keys. `restore` reads the name from the backup's `library.json` once it has the keys, so the files still land in a folder with that name.
 - **The log says only that a backup failed** or that its folder could not be looked at. The page says why, with the folder's name.
 
 A backup made before the passphrase was changed keeps opening with the old one, and pruning is what ends that.

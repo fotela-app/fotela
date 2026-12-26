@@ -80,10 +80,7 @@ impl BackupTool {
                 vec!["version".into(), "--json".into()],
                 None,
                 None,
-                &mut |line| {
-                    out.extend_from_slice(line);
-                    out.push(b'\n');
-                },
+                &mut |line| out.extend_from_slice(line),
                 &stop,
                 Some(VERSION_TIMEOUT),
             )
@@ -354,12 +351,7 @@ impl Repo {
                     line.clear();
                     match reader.read_until(b'\n', &mut line) {
                         Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            while matches!(line.last(), Some(b'\n' | b'\r')) {
-                                line.pop();
-                            }
-                            on_stdout(&line);
-                        }
+                        Ok(_) => on_stdout(&line),
                     }
                 }
             });
@@ -476,18 +468,7 @@ impl Repo {
         let mut args = self.base();
         args.extend(command);
         let mut out = Vec::new();
-        let ran = self.run(
-            what,
-            args,
-            None,
-            None,
-            &mut |line| {
-                out.extend_from_slice(line);
-                out.push(b'\n');
-            },
-            stop,
-            None,
-        )?;
+        let ran = self.run(what, args, None, None, &mut |line| out.extend_from_slice(line), stop, None)?;
         if ran.code == Some(0) {
             Ok(out)
         } else {

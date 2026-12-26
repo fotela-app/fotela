@@ -241,7 +241,7 @@ fn an_open_whose_recovery_fails_leaves_the_index_untrusted() {
     let sb = Sandbox::new();
     drop(sb.open());
     // An unreadable record of an interrupted merge stops recovery partway.
-    let marker = sb.data().join("meta/family/.merging");
+    let marker = sb.data().join("meta").join(sb.family_folder()).join(".merging");
     std::fs::write(&marker, "not json").unwrap();
     assert!(Instance::open(&sb.data(), env(20)).is_err());
     assert_ne!(

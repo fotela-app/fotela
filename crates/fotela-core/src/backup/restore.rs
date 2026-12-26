@@ -18,7 +18,7 @@
 
 use super::{Progress, overlaps, tool_error};
 use crate::{Error, Instance, Result, VerifyOptions, VerifyReport, failpoint, io_err};
-use fotela_protocol::{InstanceDoc, InstanceId, Mode, Slug};
+use fotela_protocol::{InstanceDoc, InstanceId, LibraryId, Mode, Slug};
 use fotela_store::backup::{BackupTool, Repo, Restoring, ToolError, complete_restored, set_aside};
 use fotela_store::{KEYRING, Keys, StoreError};
 use serde::{Deserialize, Serialize};
@@ -234,6 +234,16 @@ fn ask_for_keys(
     }
 }
 
+/// The name of the library whose files are in the part `part` of an encrypted backup, which is its id.
+fn name_in_backup(repo: &Repo, dir: &str, cut: &str, keys: &Keys, part: &Slug, stop: &AtomicBool) -> Result<Slug> {
+    let id = LibraryId::parse(&part.as_str().to_ascii_uppercase())
+        .map_err(|_| Error::Damaged(format!("the backup names the library {} badly", part.as_str())))?;
+    let file = repo
+        .read(cut, &format!("meta/{id}/library.json"), stop)
+        .map_err(|e| tool_error(dir, e))?;
+    Ok(keys.library_doc(&id, &file)?.slug)
+}
+
 /// Restore a backup into a new data directory, open it (which builds the
 /// index) and verify it. Every refusal comes before anything is created.
 pub fn restore(env: crate::Env, options: RestoreOptions) -> Result<RestoreReport> {
@@ -379,6 +389,12 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         Some(keys) => Some(keys.for_copy(&target)?),
         None => ask_for_keys(&repo, &shown, &cut, &target, recovery_code, &env, stop)?,
     };
+    if let Some(keys) = &keys {
+        for (name, _) in &mut external_parts {
+            *name = name_in_backup(&repo, &shown, &cut, keys, name, stop)?;
+        }
+        external_parts.sort();
+    }
 
     // Files first: nothing there looks like a data directory.
     if let Some(files) = &files {

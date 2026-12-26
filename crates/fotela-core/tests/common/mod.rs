@@ -242,8 +242,45 @@ impl Sandbox {
             None => IndexFile::plain(path),
         }
     }
+    /// What the folders of library `slug` are called.
+    pub fn folder_of(&self, slug: &str) -> String {
+        self.sealed_with(slug).map_or(slug.to_owned(), |(_, id)| id.to_string())
+    }
+    /// The sidecars of library `slug`: what each is called, and what it says.
+    pub fn sidecars_of(&self, slug: &str) -> Vec<(String, String)> {
+        let Some((stores, lib)) = self.sealed_with(slug) else {
+            let folder = self.data().join("meta").join(slug).join("assets");
+            let read = |rel: String| (rel.clone(), std::fs::read_to_string(folder.join(rel)).unwrap());
+            return list(&folder).into_iter().map(read).collect();
+        };
+        let read = |key: SidecarKey| String::from_utf8(stores.get_sidecar(&lib, &key).unwrap().unwrap()).unwrap();
+        let keys = stores.list_sidecars(&lib).unwrap().map(|key| key.unwrap());
+        let mut all: Vec<_> = keys.map(|key| (key.to_string(), read(key))).collect();
+        all.sort();
+        all
+    }
+    /// Where the sidecar that [`Sandbox::sidecars_of`] calls `name` lies.
+    pub fn sidecar_file(&self, slug: &str, name: &str) -> PathBuf {
+        let folder = self.data().join("meta").join(self.folder_of(slug)).join("assets");
+        self.lies(&folder, name)
+    }
+    /// The records of library `slug`'s journal, one a line.
+    pub fn journal_of(&self, slug: &str) -> String {
+        let Some((stores, lib)) = self.sealed_with(slug) else {
+            let folder = self.data().join("meta").join(slug).join("journal");
+            return list(&folder)
+                .iter()
+                .map(|rel| std::fs::read_to_string(folder.join(rel)).unwrap())
+                .collect();
+        };
+        let records = stores.journal_read(&lib, 1).unwrap().map(|entry| entry.unwrap().bytes);
+        records.map(|record| String::from_utf8(record).unwrap() + "\n").collect()
+    }
     /// For looking into an encrypted data directory beside whoever has it open.
     fn sealed(&self) -> Option<(Stores, LibraryId)> {
+        self.sealed_with("family")
+    }
+    fn sealed_with(&self, slug: &str) -> Option<(Stores, LibraryId)> {
         if !self.encrypted {
             return None;
         }
@@ -251,10 +288,10 @@ impl Sandbox {
             .keys
             .get_or_init(|| Keys::unlock(&self.data(), &Typed::new(PASSPHRASE)).unwrap());
         let (data, skip) = (self.data(), Durability::Skip);
-        let stores = Stores::sealed(SealedStore::open(&data, &data, skip, Fence::new(), keys.clone()).unwrap());
+        let stores = Stores::sealed(SealedStore::open(&data, &data, skip, Fence::new(), keys.clone()).unwrap()).unwrap();
         let libraries = stores.libraries().unwrap();
-        let family = libraries.iter().find(|l| l.slug.as_str() == "family").unwrap();
-        Some((stores, family.library_id.clone()))
+        let library = libraries.iter().find(|l| l.slug.as_str() == slug).unwrap();
+        Some((stores, library.library_id.clone()))
     }
     pub fn asset_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self

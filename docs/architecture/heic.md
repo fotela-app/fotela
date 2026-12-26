@@ -1,7 +1,7 @@
 ---
 title: HEIC decoding
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela-media/src/heif.rs, crates/fotela-media/src/icc.rs, scripts/build-heif-bundle.sh]
 ---
 
@@ -78,7 +78,7 @@ If fotela ever moves to in-process loading, only the layer `fotela-media/src/hei
 - The Linux bundle depends on the system's C/C++ runtime libraries (`libstdc++`, `libgcc_s`, `libc`), and it cannot run on a system without them, such as Alpine.
 - Colour: thumbnails now carry the original's ICC (17.8). What is not done: converting the pixels to sRGB, HEIC files that have only `nclx` code points and no ICC, HDR gain maps, wide-gamut video.
 - `image/heif`, AVIF, HEIC from other makers, Windows.
-- The temporary files are plaintext. For an encrypted data directory they are in a folder in memory on Linux, and on the disk on macOS ([the encrypted mode](encrypted-mode.md)).
+- The temporary files are plaintext. For an encrypted data directory they are in a folder in memory on Linux, and on the disk on macOS; an original of its external libraries is read where it lies instead of copied ([the encrypted mode](encrypted-mode.md)).
 
 ### 17.7 The shipped decoder
 

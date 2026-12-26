@@ -5,10 +5,9 @@ use crate::scan::ORIGINAL_MISSING;
 use crate::view::ThumbSize;
 use crate::{IndexReader, Result, Viewer};
 use fotela_index::{self as index, ArrivedPhoto, PrimaryBlob};
-use fotela_media::Stored;
+use fotela_media::{InPlace, Stored};
 use fotela_protocol::{ContentHash, LibraryId};
 use fotela_store::{BlobRead, BlobStore, DerivedStore, StoreError};
-use std::io::BufReader;
 
 /// What there is to read of a photo that was chosen.
 pub enum Opened {
@@ -21,7 +20,7 @@ pub enum Opened {
 
 /// An original, and what a decoder has to know of it.
 pub struct Original {
-    pub reader: BufReader<Box<dyn BlobRead>>,
+    pub reader: InPlace<Box<dyn BlobRead>>,
     pub mime: String,
     pub stored: Stored,
     /// The bytes of its file, as the index has them.
@@ -61,7 +60,7 @@ impl Viewer {
         let opened = self.stores().open(&blob.library_id, &blob.locator);
         match opened {
             Ok(file) => Ok(Opened::Original(Original {
-                reader: BufReader::new(file),
+                reader: InPlace::new(file, self.stores().readable_at(&blob.library_id, &blob.locator)),
                 mime: blob.mime,
                 stored: Stored {
                     orientation: blob.orientation,

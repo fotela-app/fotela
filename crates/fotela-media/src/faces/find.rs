@@ -6,10 +6,10 @@
 //! larger copy (OpenSpec `face-clustering`, decision 3).
 
 use super::{DetectedFace, FaceEngine, FaceModel, Found, found_in};
+use crate::source::Source;
 use crate::{PREVIEW_EDGE, Stored, ThumbError, upright};
 use image::RgbImage;
 use image::imageops::{self, FilterType};
-use std::io::{BufRead, Seek};
 
 /// The side of the square the recognition models take: a face shorter than
 /// this in the preview is described again from a larger copy, when there is
@@ -30,7 +30,7 @@ pub enum NotLooked {
 /// A DNG is developed at the preview's size only, and a face too small there is skipped (the
 /// user, 2026-12-17): a full-size development of each made fotela's memory grow on macOS. Other
 /// photos are decoded whole, and such a face is described from them.
-pub fn look<R: BufRead + Seek>(
+pub fn look<R: Source>(
     original: R,
     mime: &str,
     stored: Stored,

@@ -33,20 +33,13 @@ impl World {
             return None;
         };
         eprintln!("exercised {}", tool.describe());
-        // An encrypted one has no external library yet.
-        let sb = if encrypted() {
-            Sandbox::new()
-        } else {
-            Sandbox::with_external()
-        };
+        let sb = Sandbox::with_external();
         for n in 0..4 {
             sb.write(&format!("{n}.jpg"), &photo(n));
         }
         sb.open().import("family", &sb.src()).unwrap();
-        if !encrypted() {
-            fs::write(sb.external().join("theirs.jpg"), photo(50)).unwrap();
-            sb.open().scan("shared", ScanOptions::default()).unwrap();
-        }
+        fs::write(sb.external().join("theirs.jpg"), photo(50)).unwrap();
+        sb.open().scan("shared", ScanOptions::default()).unwrap();
         let world = World {
             sb,
             tool_dir,
@@ -56,7 +49,9 @@ impl World {
         let inst = world.open();
         let canonical = inst.backup_check_folder(&world.folder()).unwrap();
         let id = InstanceId::parse(&inst.status().unwrap().instance_id).unwrap();
-        let doc = backup::prepare(world.tool_dir.as_deref(), &id, &canonical, None, external && !encrypted()).unwrap();
+        // An encrypted library's photos in the clear go only into a backup with a password.
+        let password = (external && encrypted()).then_some("of the backup");
+        let doc = backup::prepare(world.tool_dir.as_deref(), &id, &canonical, password, external).unwrap();
         inst.backup_record(&doc).unwrap();
         Some(world)
     }
@@ -152,7 +147,8 @@ fn a_backup_says_what_it_holds_and_what_it_added() {
     let (new, old) = (found[0].figures.unwrap(), found[1].figures.unwrap());
     assert!(new.files > old.files && new.bytes > old.bytes, "{new:?} {old:?}");
     assert!(new.added < old.added, "only what is new is added: {new:?} {old:?}");
-    let shared = found[0].parts.iter().find(|p| p.part == "external:shared").unwrap();
+    let part = format!("external:{}", w.sb.folder_of("shared").to_ascii_lowercase());
+    let shared = found[0].parts.iter().find(|p| p.part == part).unwrap();
     assert_eq!(shared.bytes, Some(photo(50).len() as u64));
     assert!(w.target().bytes().unwrap() > 0);
 }

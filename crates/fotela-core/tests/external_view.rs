@@ -39,9 +39,8 @@ fn library() -> Sandbox {
 
 /// The id of the asset of `library` whose file was found under this name.
 fn asset_named(sb: &Sandbox, library: &str, name: &str) -> String {
-    let dir = sb.data().join("meta").join(library).join("assets");
-    for rel in list(&dir) {
-        let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join(rel)).unwrap()).unwrap();
+    for (_, text) in sb.sidecars_of(library) {
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         if v["blobs"][0]["original_name"] == name {
             return v["asset_id"].as_str().unwrap().to_owned();
         }
@@ -153,9 +152,8 @@ fn a_missing_original_of_an_internal_library_is_still_an_error() {
     let inst = sb.open();
     inst.import("family", &sb.src()).unwrap();
     let id = asset_named(&sb, "family", "a.jpg");
-    let root = sb.data().join("originals/family");
-    for rel in list(&root) {
-        fs::remove_file(root.join(rel)).unwrap();
+    for file in sb.original_files() {
+        fs::remove_file(file).unwrap();
     }
     let viewer = Viewer::beside(&inst).unwrap();
     assert!(viewer.original(&id).is_err());

@@ -10,11 +10,11 @@
 
 use crate::faces::{FaceEngine, FaceModel, Found, NotLooked, find};
 use crate::search::{HelperFailure, PHOTO_EDGE, SearchEngine};
+use crate::source::Source;
 use crate::thumb::{decode_any, encode, shown};
 use crate::{PREVIEW_EDGE, Stored, ThumbError, Thumbnail, developed_at_size};
 use image::RgbImage;
 use std::borrow::Cow;
-use std::io::{BufRead, Seek};
 
 /// What to make from a photo.
 #[derive(Debug, Clone, Copy, Default)]
@@ -49,7 +49,7 @@ pub enum NotDescribed {
 /// Makes what is `wanted` from a photo of type `mime`, and hands over each
 /// result as soon as it is there: the thumbnails first, in the order they are
 /// asked for, then the vector, then the faces.
-pub fn make<R: BufRead + Seek>(mut original: R, mime: &str, stored: Stored, wanted: &Wanted, done: &mut dyn FnMut(Made)) {
+pub fn make<R: Source>(mut original: R, mime: &str, stored: Stored, wanted: &Wanted, done: &mut dyn FnMut(Made)) {
     if developed_at_size(mime) {
         develop_each(original, mime, stored, wanted, done);
         return;
@@ -85,7 +85,7 @@ pub fn make<R: BufRead + Seek>(mut original: R, mime: &str, stored: Stored, want
 }
 
 /// [`make`] for a type developed at the size asked for.
-fn develop_each<R: BufRead + Seek>(mut original: R, mime: &str, stored: Stored, wanted: &Wanted, done: &mut dyn FnMut(Made)) {
+fn develop_each<R: Source>(mut original: R, mime: &str, stored: Stored, wanted: &Wanted, done: &mut dyn FnMut(Made)) {
     let mut at = |edge: u32| -> Result<_, ThumbError> {
         original.rewind().map_err(|e| ThumbError::Decoder(e.to_string()))?;
         let (picture, orientation, provisional) = decode_any(&mut original, mime, stored, edge)?;
@@ -156,7 +156,7 @@ mod tests {
     use crate::testkit::{JpegSpec, display_p3_heic, photo_jpeg, picture_png};
     use crate::{can_thumbnail, thumbnail, upright};
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
-    use std::io::{BufReader, Cursor, Read, SeekFrom};
+    use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
     use std::path::Path;
 
     /// Reads the picture a request announces, and writes the request and the picture's checksum

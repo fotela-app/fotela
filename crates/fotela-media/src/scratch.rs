@@ -1,8 +1,9 @@
 //! Where a decoder that wants a file gets one: a folder of its own that is removed with everything
 //! in it, in the system's temporary folder or in the one the process was told to use.
 
+use crate::source::Source;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use tempfile::TempDir;
 
@@ -25,4 +26,14 @@ pub(crate) fn scratch(prefix: &str) -> io::Result<TempDir> {
         None => builder.prefix(prefix).tempdir(),
         Some(folder) => builder.prefix(prefix).tempdir_in(folder),
     }
+}
+
+/// Puts an original at `at` for a decoder: a link to it when it may be read where it lies, or else a
+/// copy.
+pub(crate) fn hand_over<S: Source>(original: &mut S, at: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(file) = original.file() {
+        return std::os::unix::fs::symlink(file, at);
+    }
+    io::copy(original, &mut std::fs::File::create(at)?).map(drop)
 }

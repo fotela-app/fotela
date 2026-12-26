@@ -17,9 +17,10 @@
 //! decoded correctly is refused, never shown.
 
 use crate::ThumbError;
+use crate::source::Source;
 use crate::thumb::Picture;
 use image::{ImageFormat, Limits, Rgb};
-use std::io::{BufRead, BufReader, Seek};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -148,7 +149,7 @@ impl HeifDecoder {
     }
 
     /// Decode a HEIC file to an upright image, or say why not.
-    pub(crate) fn decode<R: BufRead + Seek>(&self, mut reader: R) -> Result<Picture, ThumbError> {
+    pub(crate) fn decode<S: Source>(&self, mut reader: S) -> Result<Picture, ThumbError> {
         let fail = |what: &str, e: &dyn std::fmt::Display| ThumbError::Decode(format!("{}: {what}: {e}", self.name()));
         // What is not the picture's fault.
         let ours = |what: &str, e: &dyn std::fmt::Display| ThumbError::Decoder(format!("{}: {what}: {e}", self.name()));
@@ -156,10 +157,7 @@ impl HeifDecoder {
         // it returns.
         let dir = crate::scratch::scratch("fotela-heif-").map_err(|e| ours("no temporary directory", &e))?;
         let input = dir.path().join("in.heic");
-        {
-            let mut file = std::fs::File::create(&input).map_err(|e| ours("cannot write the temporary copy", &e))?;
-            std::io::copy(&mut reader, &mut file).map_err(|e| ours("cannot write the temporary copy", &e))?;
-        }
+        crate::scratch::hand_over(&mut reader, &input).map_err(|e| ours("cannot write the temporary copy", &e))?;
         let (mut cmd, format) = self.command(&input, &dir.path().join("out"));
         let output = dir
             .path()
@@ -263,7 +261,7 @@ pub fn heif_decoder() -> Option<&'static HeifDecoder> {
 /// metadata gives, when known; a result of any other size (in either
 /// orientation) is refused. The flag says the result is provisional: the
 /// decoder cannot hand over a colour profile, whatever the picture has.
-pub(crate) fn decode<R: BufRead + Seek>(reader: R, stored: Option<(u32, u32)>) -> Result<(Picture, bool), ThumbError> {
+pub(crate) fn decode<S: Source>(reader: S, stored: Option<(u32, u32)>) -> Result<(Picture, bool), ThumbError> {
     let decoder = heif_decoder().ok_or_else(|| ThumbError::Unsupported("image/heic (no working decoder found)".into()))?;
     let picture = decoder.decode(reader)?;
     let size = (picture.image.width(), picture.image.height());

@@ -292,7 +292,7 @@ impl Stores {
 fn restored(root: &Path, keys: Option<&Keys>) -> Result<Stores> {
     match keys {
         None => Stores::open_with(root, Durability::Flush),
-        Some(keys) => SealedStore::open(root, root, Durability::Flush, Fence::new(), keys.clone()).map(Stores::sealed),
+        Some(keys) => SealedStore::open(root, root, Durability::Flush, Fence::new(), keys.clone()).and_then(Stores::sealed),
     }
 }
 

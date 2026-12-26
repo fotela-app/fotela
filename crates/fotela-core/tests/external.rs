@@ -68,8 +68,9 @@ fn creating_an_external_library_changes_nothing_in_the_folder() {
     assert_eq!(entries(&sb.external()), before);
     let root = fs::canonicalize(sb.external()).unwrap();
     assert_eq!(doc.external_root.as_deref(), root.to_str(), "the absolute path is recorded");
-    assert!(sb.data().join("meta/shared/library.json").is_file());
-    assert!(!sb.data().join("originals/shared").exists(), "no originals of its own");
+    let named = sb.folder_of("shared");
+    assert!(sb.data().join("meta").join(&named).join("library.json").is_file());
+    assert!(!sb.data().join("originals").join(&named).exists(), "no originals of its own");
 }
 
 #[test]

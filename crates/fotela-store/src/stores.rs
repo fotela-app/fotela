@@ -70,23 +70,29 @@ impl Stores {
         fence: Fence,
     ) -> Result<Self> {
         let plain = PlainStore::open_in(root, cache_dir, durability)?.with_fence(fence);
-        let mut external = HashMap::new();
-        for doc in plain.libraries()? {
-            if let Some(folder) = &doc.external_root {
-                external.insert(doc.library_id.clone(), ExternalStore::new(doc.library_id.clone(), folder));
-            }
-        }
-        Ok(Self {
-            mode: Mode::Plain(plain),
-            external,
-        })
+        Self::of(Mode::Plain(plain))
     }
 
-    /// The store of an encrypted data directory, which has no external libraries.
-    pub fn sealed(store: SealedStore) -> Self {
-        Self {
-            mode: Mode::Sealed(store),
+    /// The same for an encrypted data directory, whose external folders are read as they are.
+    pub fn sealed(store: SealedStore) -> Result<Self> {
+        Self::of(Mode::Sealed(store))
+    }
+
+    fn of(mode: Mode) -> Result<Self> {
+        let mut stores = Self {
+            mode,
             external: HashMap::new(),
+        };
+        for doc in stores.libraries()? {
+            stores.know_folder(&doc);
+        }
+        Ok(stores)
+    }
+
+    fn know_folder(&mut self, doc: &LibraryDoc) {
+        if let Some(folder) = &doc.external_root {
+            self.external
+                .insert(doc.library_id.clone(), ExternalStore::new(doc.library_id.clone(), folder));
         }
     }
 
@@ -97,7 +103,7 @@ impl Stores {
             Mode::Plain(_) => Self::open_in(root, cache_dir, durability),
             Mode::Sealed(store) => {
                 let keys = store.keys().clone();
-                SealedStore::open(root, cache_dir, durability, Fence::new(), keys).map(Self::sealed)
+                SealedStore::open(root, cache_dir, durability, Fence::new(), keys).and_then(Self::sealed)
             }
         }
     }
@@ -159,10 +165,7 @@ impl Stores {
     /// Creates the library; one with an `external_root` also gets its `ExternalStore`.
     pub fn create_library(&mut self, doc: &LibraryDoc) -> Result<()> {
         self.own().create_library(doc)?;
-        if let Some(folder) = &doc.external_root {
-            self.external
-                .insert(doc.library_id.clone(), ExternalStore::new(doc.library_id.clone(), folder));
-        }
+        self.know_folder(doc);
         Ok(())
     }
 
@@ -171,10 +174,7 @@ impl Stores {
     /// writer made): nothing is read or written.
     pub fn open_library(&mut self, doc: &LibraryDoc) {
         self.own().open_library(doc);
-        if let Some(folder) = &doc.external_root {
-            self.external
-                .insert(doc.library_id.clone(), ExternalStore::new(doc.library_id.clone(), folder));
-        }
+        self.know_folder(doc);
     }
 
     /// Uses the vector tables `other` has opened, and opens any later one
@@ -224,13 +224,41 @@ impl Stores {
         };
         match &self.mode {
             Mode::Plain(_) => Self::open_fenced(root, root, durability, fence),
-            Mode::Sealed(store) => SealedStore::open(root, root, durability, fence, store.keys().clone()).map(Self::sealed),
+            Mode::Sealed(store) => SealedStore::open(root, root, durability, fence, store.keys().clone()).and_then(Self::sealed),
         }
     }
 
     /// The external store of `lib`, if it is an external library.
     pub fn external(&self, lib: &LibraryId) -> Option<&ExternalStore> {
         self.external.get(lib)
+    }
+
+    /// Where a decoder may read an original itself, so that no copy is made for it: in an encrypted
+    /// data directory a file of an external library, which is readable where it lies. Not on
+    /// Windows, where a link needs a privilege.
+    pub fn readable_at(&self, lib: &LibraryId, loc: &Locator) -> Option<PathBuf> {
+        match &self.mode {
+            Mode::Sealed(_) if cfg!(unix) => self.external.get(lib)?.blob_path(lib, loc).ok(),
+            _ => None,
+        }
+    }
+
+    /// An error of reading an original. That of an external one has its path, which nobody who
+    /// reads the log of an encrypted library may learn.
+    fn told(&self, lib: &LibraryId, e: StoreError) -> StoreError {
+        if matches!(self.mode, Mode::Plain(_)) || !self.external.contains_key(lib) {
+            return e;
+        }
+        let what = format!("a file of external library {lib}");
+        match e {
+            StoreError::Io { source, .. } => StoreError::Io {
+                path: what.into(),
+                source,
+            },
+            StoreError::BadKey(_) => StoreError::BadKey(what),
+            StoreError::Other(_) => StoreError::Other(format!("{what} cannot be listed")),
+            other => other,
+        }
     }
 
     /// The uploads of this data directory's internal libraries.
@@ -299,16 +327,18 @@ impl BlobStore for Stores {
         self.own().discard(staged)
     }
     fn open(&self, lib: &LibraryId, loc: &Locator) -> Result<Box<dyn BlobRead>> {
-        self.blobs(lib).open(lib, loc)
+        self.blobs(lib).open(lib, loc).map_err(|e| self.told(lib, e))
     }
     fn stat(&self, lib: &LibraryId, loc: &Locator) -> Result<Option<BlobStat>> {
-        self.blobs(lib).stat(lib, loc)
+        self.blobs(lib).stat(lib, loc).map_err(|e| self.told(lib, e))
     }
     fn delete(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
         self.blobs(lib).delete(lib, loc)
     }
     fn list(&self, lib: &LibraryId) -> Result<Box<dyn Iterator<Item = Result<Locator>> + '_>> {
-        self.blobs(lib).list(lib)
+        let listed = self.blobs(lib).list(lib).map_err(|e| self.told(lib, e))?;
+        let lib = lib.clone();
+        Ok(Box::new(listed.map(move |l| l.map_err(|e| self.told(&lib, e)))))
     }
     fn sync_dirs(&self, lib: &LibraryId) -> Result<()> {
         self.blobs(lib).sync_dirs(lib)

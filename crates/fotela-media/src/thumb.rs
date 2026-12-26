@@ -6,6 +6,7 @@
 //! program (see [`crate::raw`]). Video needs ffmpeg (plan D9) and reports
 //! [`ThumbError::Unsupported`] for now.
 
+use crate::source::Source;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits, RgbImage};
 use std::borrow::Cow;
@@ -91,7 +92,7 @@ pub struct Stored {
 /// not enlarged. Of an animation, the first frame is used. A video is a
 /// frame taken by the video decoder, already upright: neither the sidecar's
 /// orientation nor anything else turns it again.
-pub fn thumbnail<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_edge: u32) -> Result<Thumbnail, ThumbError> {
+pub fn thumbnail<R: Source>(reader: R, mime: &str, stored: Stored, max_edge: u32) -> Result<Thumbnail, ThumbError> {
     let (picture, orientation, provisional) = decode_any(reader, mime, stored, max_edge)?;
     Ok(Thumbnail {
         jpeg: finish(picture, orientation, max_edge)?,
@@ -102,7 +103,7 @@ pub fn thumbnail<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_e
 /// The pixels [`thumbnail`] encodes, before they are encoded: the picture
 /// decoded the same way, upright, its longer edge at most `max_edge`, on
 /// white where it was transparent. For looking for faces.
-pub fn upright<R: BufRead + Seek>(reader: R, mime: &str, stored: Stored, max_edge: u32) -> Result<RgbImage, ThumbError> {
+pub fn upright<R: Source>(reader: R, mime: &str, stored: Stored, max_edge: u32) -> Result<RgbImage, ThumbError> {
     let (picture, orientation, _) = decode_any(reader, mime, stored, max_edge)?;
     Ok(shown(Cow::Owned(picture.image), orientation, max_edge))
 }
@@ -120,7 +121,7 @@ pub fn developed_at_size(mime: &str) -> bool {
 /// `max_edge` is the size the picture is wanted at: a DNG is developed at it
 /// already (the same pixels as scaling it here), the other decoders give the
 /// full picture.
-pub(crate) fn decode_any<R: BufRead + Seek>(
+pub(crate) fn decode_any<R: Source>(
     reader: R,
     mime: &str,
     stored: Stored,
@@ -449,6 +450,40 @@ mod tests {
         let made = thumbnail(Cursor::new(&known[..]), "image/heic", stored, 256).unwrap();
         let shown = shown_aspect("image/heic", stored.size, stored.orientation, None);
         assert_agrees(shown, &made.jpeg, 0.01, "heic");
+    }
+
+    /// The bytes given beside the place are none, so a picture can only have come from the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_decoder_reads_an_original_where_it_lies_and_leaves_it_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = crate::testkit::CLIP_QUARTERS_SIDEWAYS;
+        let heic: &[u8] = include_bytes!("../assets/tiled-rotated.heic");
+        for (bytes, mime, duration_ms, says) in [
+            (heic, "image/heic", None, "FOTELA_TEST_HEIF"),
+            (clip.bytes, clip.mime, clip.duration_ms, "FOTELA_TEST_VIDEO"),
+        ] {
+            if !can_thumbnail(mime) {
+                println!("no working decoder for {mime}: NOT TESTED");
+                assert!(
+                    !std::env::var(says).unwrap_or_default().contains("=works"),
+                    "{says} says a decoder works, but none was found"
+                );
+                continue;
+            }
+            let file = dir.path().join("a photo of theirs");
+            std::fs::write(&file, bytes).unwrap();
+            let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+            let stored = Stored {
+                duration_ms,
+                ..Default::default()
+            };
+            let there = crate::InPlace::new(Cursor::new(Vec::new()), Some(file.clone()));
+            let linked = thumbnail(there, mime, stored, 256).unwrap();
+            assert_eq!(linked, thumbnail(Cursor::new(bytes), mime, stored, 256).unwrap());
+            assert!(std::fs::read(&file).unwrap() == bytes);
+            assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before);
+        }
     }
 
     #[test]

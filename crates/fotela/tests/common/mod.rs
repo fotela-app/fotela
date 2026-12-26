@@ -262,15 +262,71 @@ impl Cli {
             .unwrap()
             .1
     }
+    /// What each sidecar of library `slug` says.
+    pub fn sidecars_of(&self, slug: &str) -> Vec<serde_json::Value> {
+        let read = |bytes: Vec<u8>| serde_json::from_slice(&bytes).unwrap();
+        let Some((stores, lib)) = self.sealed_with(slug) else {
+            let root = self.data().join("meta").join(slug).join("assets");
+            return list(&root)
+                .iter()
+                .map(|f| read(std::fs::read(root.join(f)).unwrap()))
+                .collect();
+        };
+        let keys = stores.list_sidecars(&lib).unwrap().map(|k| k.unwrap());
+        keys.map(|k| read(stores.get_sidecar(&lib, &k).unwrap().unwrap())).collect()
+    }
+    /// The records of library `slug`'s journal, one a line.
+    pub fn journal_of(&self, slug: &str) -> String {
+        let Some((stores, lib)) = self.sealed_with(slug) else {
+            let root = self.data().join("meta").join(slug).join("journal");
+            return list(&root)
+                .iter()
+                .map(|f| std::fs::read_to_string(root.join(f)).unwrap())
+                .collect();
+        };
+        let records = stores.journal_read(&lib, 1).unwrap().map(|entry| entry.unwrap().bytes);
+        records.map(|record| String::from_utf8(record).unwrap() + "\n").collect()
+    }
+    /// The record of one emptying of the trash of `family`.
+    pub fn trash_run(&self, file: &str) -> String {
+        let bytes = match self.sealed() {
+            Some((stores, lib)) => stores
+                .get_doc(&DocScope::Library(lib), &format!("trash/{file}"))
+                .unwrap()
+                .unwrap(),
+            None => std::fs::read(self.data().join("meta/family/trash").join(file)).unwrap(),
+        };
+        String::from_utf8(bytes).unwrap()
+    }
+    /// Sets the backup folder to take the files of external libraries, or not to. That of an
+    /// encrypted library takes them only with a password.
+    pub fn set_backup(&self, dir: &Path, external: bool) -> Run {
+        let mut args = vec!["backup", "set", dir.to_str().unwrap()];
+        args.extend(external.then_some("--external"));
+        match self.backup_password() {
+            None => self.run(&args),
+            Some(password) => {
+                args.push("--password-stdin");
+                self.run_with_input(&args, &format!("{password}\n"))
+            }
+        }
+    }
+    /// The password of a folder set so.
+    pub fn backup_password(&self) -> Option<&'static str> {
+        self.encrypted.then_some("of the backup")
+    }
     /// For looking into an encrypted data directory beside whoever has it open.
     fn sealed(&self) -> Option<(Stores, LibraryId)> {
+        self.sealed_with("family")
+    }
+    fn sealed_with(&self, slug: &str) -> Option<(Stores, LibraryId)> {
         if !self.encrypted {
             return None;
         }
-        let stores = Stores::sealed(sealed_store(&self.data()));
+        let stores = Stores::sealed(sealed_store(&self.data())).unwrap();
         let libraries = stores.libraries().unwrap();
-        let family = libraries.iter().find(|l| l.slug.as_str() == "family").unwrap();
-        Some((stores, family.library_id.clone()))
+        let library = libraries.iter().find(|l| l.slug.as_str() == slug).unwrap();
+        Some((stores, library.library_id.clone()))
     }
     /// What a document of the data directory at `data` says.
     pub fn document(&self, data: &Path, scope: DocScope, name: &str) -> String {

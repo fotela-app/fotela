@@ -450,8 +450,7 @@ fn no_answer_of_the_channel_holds_a_word_from_a_library() {
     ask();
 
     // Jobs that fail, and whose sentences name what they are about.
-    let original = (list(&cli.data()).into_iter()).find(|name| name.starts_with("originals/") && name.ends_with(".jpg"));
-    std::fs::remove_file(cli.data().join(original.unwrap())).unwrap();
+    std::fs::remove_file(&cli.original_paths()[0]).unwrap();
     assert_eq!(server.post("/api/admin/verify", r#"{"full": true}"#, &cookie).status, 202);
     until("the verify did not fail", || {
         state(&socket)["last_failure"]["job"] == "verify"

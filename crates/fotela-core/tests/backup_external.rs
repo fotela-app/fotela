@@ -79,7 +79,7 @@ impl World {
         let inst = world.open();
         let canonical = inst.backup_check_folder(&world.folder).unwrap();
         let id = InstanceId::parse(&inst.status().unwrap().instance_id).unwrap();
-        let doc = backup::prepare(world.tool_dir.as_deref(), &id, &canonical, None, external).unwrap();
+        let doc = backup::prepare(world.tool_dir.as_deref(), &id, &canonical, password(), external).unwrap();
         inst.backup_record(&doc).unwrap();
         Some(world)
     }
@@ -96,7 +96,7 @@ impl World {
     }
 
     fn repo(&self) -> Repo {
-        Repo::new(self.tool.clone(), &self.folder, None)
+        Repo::new(self.tool.clone(), &self.folder, password())
     }
 
     fn snapshots(&self) -> Vec<(Snapshot, BackupTags)> {
@@ -109,7 +109,8 @@ impl World {
     }
 
     fn external_snapshots(&self) -> Vec<Snapshot> {
-        let part = Part::External(Slug::parse("shared").unwrap());
+        let name = self.sb.folder_of("shared").to_ascii_lowercase();
+        let part = Part::External(Slug::parse(&name).unwrap());
         self.snapshots()
             .into_iter()
             .filter(|(_, t)| t.part == part)
@@ -120,6 +121,11 @@ impl World {
     fn photos(&self) -> Vec<(String, u64, std::time::SystemTime, Vec<u8>)> {
         folder_snapshot(&self.sb.external())
     }
+}
+
+/// The backup of an encrypted library takes photos that are not encrypted only with one.
+fn password() -> Option<&'static str> {
+    encrypted().then_some("of the backup")
 }
 
 fn files_in(root: &Path) -> Vec<(String, Vec<u8>)> {

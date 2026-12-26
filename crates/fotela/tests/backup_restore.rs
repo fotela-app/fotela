@@ -162,6 +162,16 @@ impl Set {
         args.extend_from_slice(extra);
         self.cli.run(&args)
     }
+
+    /// The same from the folder of [`externals`].
+    fn restore_externals(&self, target: &Path, extra: &[&str]) -> Run {
+        let Some(password) = self.cli.backup_password() else {
+            return self.restore(target, extra);
+        };
+        let from = ["backup", "restore", "--from", self.repo.to_str().unwrap()];
+        let args = [&from[..], &[target.to_str().unwrap(), "--password-stdin"], extra].concat();
+        self.cli.run_with_input(&args, &format!("{password}\n"))
+    }
 }
 
 /// Run a command on another data directory than the source's.
@@ -728,7 +738,7 @@ fn the_right_password_restores_and_a_missing_or_wrong_one_creates_nothing_and_is
 
 /// Photos in external libraries of their own, scanned, with the backup folder set to take their files.
 fn externals() -> Option<(Set, PathBuf, PathBuf)> {
-    let s = Set::new(None)?;
+    let s = Set::new(Cli::new().backup_password())?;
     let make = |name: &str, text: &str| {
         let dir = s.cli.dir.path().join(name);
         fs::create_dir(&dir).unwrap();
@@ -743,7 +753,7 @@ fn externals() -> Option<(Set, PathBuf, PathBuf)> {
     };
     let trips = make("trips", "trips");
     let more = make("more", "more");
-    s.cli.run(&["backup", "set", s.repo.to_str().unwrap(), "--external"]).ok();
+    s.cli.set_backup(&s.repo, true).ok();
     Some((s, trips, more))
 }
 
@@ -755,17 +765,17 @@ fn external_files_land_in_a_folder_per_library_under_external_to_and_the_origina
 
     // Without --external-to the files are named as not restored.
     let plain = s.copy("plain");
-    let run = s.restore(&plain, &["--json"]);
+    let run = s.restore_externals(&plain, &["--json"]);
     assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
     assert_eq!(run.json()["external"], json!([]));
     assert_eq!(run.json()["external_not_restored"], json!(["more", "trips"]));
     no_nulls(&run.json());
-    let human = s.restore(&s.copy("plain2"), &[]).ok();
+    let human = s.restore_externals(&s.copy("plain2"), &[]).ok();
     assert!(human.stdout.contains("--external-to"), "{}", human.stdout);
 
     let target = s.copy("copy");
     let ext = s.copy("ext");
-    let run = s.restore(&target, &["--external-to", ext.to_str().unwrap(), "--json"]);
+    let run = s.restore_externals(&target, &["--external-to", ext.to_str().unwrap(), "--json"]);
     assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
     let report = run.json();
     no_nulls(&report);
@@ -777,8 +787,9 @@ fn external_files_land_in_a_folder_per_library_under_external_to_and_the_origina
         assert_eq!(folder_files(&ext.join(slug)), theirs, "{slug}");
     }
     // library.json still names the original folder.
-    let lib: Value = serde_json::from_slice(&fs::read(target.join("meta/trips/library.json")).unwrap()).unwrap();
-    assert_eq!(lib["external_root"], fs::canonicalize(&trips).unwrap().to_str().unwrap());
+    let listed = on(&s.cli, &target, &["library", "list", "--json"]).ok().stdout;
+    let folder = json!(fs::canonicalize(&trips).unwrap()).to_string();
+    assert!(listed.contains(&folder), "{folder}: {listed}");
     assert_eq!(folder_snapshot(&trips), before_trips);
     assert_eq!(folder_snapshot(&more), before_more);
 }

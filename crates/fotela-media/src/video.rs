@@ -12,10 +12,11 @@
 //! come out washed out) and anything doubtful is an error, never a picture.
 
 use crate::ThumbError;
+use crate::source::Source;
 use crate::thumb::Picture;
 use image::{ImageFormat, Limits, Rgb};
 use std::ffi::{OsStr, OsString};
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -205,12 +206,12 @@ impl VideoDecoder {
 
     /// The frame of the video in `reader` chosen by [`frame_time_ms`],
     /// upright, as RGB with no colour profile.
-    pub(crate) fn frame<R: Read + Seek>(&self, mut reader: R, duration_ms: Option<u64>) -> Result<Picture, ThumbError> {
+    pub(crate) fn frame<S: Source>(&self, mut reader: S, duration_ms: Option<u64>) -> Result<Picture, ThumbError> {
         let fail = |what: &str, e: &dyn std::fmt::Display| ThumbError::Decode(format!("{}: {what}: {e}", self.name()));
         let size = reader
             .seek(SeekFrom::End(0))
             .map_err(|e| fail("cannot measure the video", &e))?;
-        if size > MAX_INPUT {
+        if size > MAX_INPUT && reader.file().is_none() {
             return Err(ThumbError::Decode(format!("{}: the video is larger than 4 GiB", self.name())));
         }
         reader
@@ -219,11 +220,8 @@ impl VideoDecoder {
         // Removed with everything in it when this function returns, however
         // it returns.
         let dir = crate::scratch::scratch("fotela-video-").map_err(|e| fail("no temporary directory", &e))?;
-        {
-            let mut file =
-                std::fs::File::create(dir.path().join("in.video")).map_err(|e| fail("cannot write the temporary copy", &e))?;
-            std::io::copy(&mut reader, &mut file).map_err(|e| fail("cannot write the temporary copy", &e))?;
-        }
+        crate::scratch::hand_over(&mut reader, &dir.path().join("in.video"))
+            .map_err(|e| fail("cannot write the temporary copy", &e))?;
         let output = dir.path().join("frame.ppm");
         let empty = || std::fs::metadata(&output).map(|m| m.len() == 0).unwrap_or(true);
         let at = frame_time_ms(duration_ms);
@@ -322,7 +320,7 @@ pub fn video_decoder() -> Option<&'static VideoDecoder> {
 }
 
 /// Take a frame with the process's decoder.
-pub(crate) fn frame<R: Read + Seek>(reader: R, duration_ms: Option<u64>) -> Result<Picture, ThumbError> {
+pub(crate) fn frame<S: Source>(reader: S, duration_ms: Option<u64>) -> Result<Picture, ThumbError> {
     let decoder = video_decoder().ok_or_else(|| ThumbError::Unsupported("video (no working decoder found)".into()))?;
     decoder.frame(reader, duration_ms)
 }
@@ -333,7 +331,7 @@ mod tests {
     use crate::testkit::{
         CLIP_CODECS, CLIP_GREY, CLIP_HLG, CLIP_ONE_SECOND, CLIP_ORANGE, CLIP_QUARTERS, CLIP_QUARTERS_SIDEWAYS, CLIP_TOLERANCE,
     };
-    use std::io::Cursor;
+    use std::io::{Cursor, Read, Seek};
 
     /// What the environment is expected to have, e.g.
     /// `FOTELA_TEST_VIDEO="included=works,ffmpeg=refused"` (`included` is the
@@ -811,9 +809,15 @@ mod tests {
             }
         }
         let decoder = VideoDecoder::program("/nonexistent/ffmpeg".into(), true);
-        match decoder.frame(Huge, Some(1000)) {
-            Err(ThumbError::Decode(msg)) => assert!(msg.contains("4 GiB"), "{msg}"),
+        let why = |file: Option<PathBuf>| match decoder.frame(crate::InPlace::new(Huge, file), Some(1000)) {
+            Err(ThumbError::Decode(msg)) => msg,
             other => panic!("{:?}", other.map(|_| ())),
+        };
+        assert!(why(None).contains("4 GiB"), "{}", why(None));
+        // Read where it lies, no size is too large.
+        if cfg!(unix) {
+            let msg = why(Some("/nonexistent/huge.mov".into()));
+            assert!(msg.contains("cannot be started"), "{msg}");
         }
     }
 }

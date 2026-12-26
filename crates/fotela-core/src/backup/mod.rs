@@ -15,7 +15,7 @@ mod restore;
 
 use crate::{Error, Instance, Result, io_err};
 use fotela_protocol::backup::{BACKUP_DOC, BACKUP_VERSION, BackupTags, Part};
-use fotela_protocol::{BackupDoc, InstanceId};
+use fotela_protocol::{BackupDoc, InstanceId, LibraryDoc, Mode, Slug};
 pub use fotela_store::backup::Progress;
 use fotela_store::backup::{BackupTool, Repo, ToolError};
 use fotela_store::{DocScope, Keys};
@@ -183,6 +183,22 @@ pub(crate) fn tool_error(dir: &str, e: ToolError) -> Error {
 
 fn rejected(e: impl std::fmt::Display) -> Error {
     Error::Rejected(e.to_string())
+}
+
+/// What the snapshots of an external library's files are called: its name, or its id where the
+/// name is encrypted, since the tags of a snapshot are not.
+fn part_of(lib: &LibraryDoc, mode: Mode) -> Slug {
+    match mode {
+        Mode::Plain => lib.slug.clone(),
+        Mode::Encrypted => Slug::parse(&lib.library_id.as_str().to_ascii_lowercase()).expect("an id is short enough"),
+    }
+}
+
+/// Whether the part called `part` in a backup is of `lib`.
+pub fn is_part_of(part: &str, lib: &LibraryDoc) -> bool {
+    [Mode::Plain, Mode::Encrypted]
+        .iter()
+        .any(|mode| part_of(lib, *mode).as_str() == part)
 }
 
 /// The photos of external libraries are not encrypted, and all else in the backup of an encrypted
