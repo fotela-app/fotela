@@ -66,10 +66,9 @@ fn add_big(cli: &Cli, n: u32) {
 /// How many sidecars there are, by name. Not `Cli::assets`, which reads each
 /// one it listed: the server may purge or rename one in between.
 fn sidecars(cli: &Cli) -> usize {
-    cli.files("meta/family/assets")
-        .iter()
-        .filter(|name| name.ends_with(".json"))
-        .count()
+    // The one with a name that ends otherwise is being written.
+    let whole = |path: &std::path::PathBuf| path.extension().is_none_or(|e| e == "json");
+    cli.sidecar_paths().iter().filter(|path| whole(path)).count()
 }
 
 fn status(server: &Server) -> Value {
@@ -249,12 +248,7 @@ fn a_backup_that_fails_is_shown_until_one_is_made_and_the_server_goes_on_writing
 #[test]
 fn an_incomplete_backup_names_its_problems_and_after_a_restart_only_that_it_was_incomplete() {
     let Some(cli) = world() else { return };
-    let original = cli
-        .files("originals/family")
-        .into_iter()
-        .find(|f| !f.starts_with('.'))
-        .unwrap();
-    std::fs::remove_file(cli.data().join("originals/family").join(original)).unwrap();
+    std::fs::remove_file(&cli.original_paths()[0]).unwrap();
     let server = Server::start(&cli);
     start(&server);
     let now = finished(&server);

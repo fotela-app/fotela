@@ -101,6 +101,16 @@ pub fn ask() -> fotela_core::Result<Typed> {
     }
 }
 
+/// The same for the recovery code, where that is to open a backup.
+pub fn ask_recovery_code() -> fotela_core::Result<Typed> {
+    keep_memory_private();
+    match line("Recovery code: ") {
+        Ok(Some(line)) => Ok(Typed::new(&line)),
+        Ok(None) => Err(Error::Environment("no recovery code on standard input".into())),
+        Err(Failure::Usage(why) | Failure::Data(why)) => Err(Error::Environment(why)),
+    }
+}
+
 /// The same environment with the passphrase of `data` already read, where it has one: for a command
 /// that reads something else from standard input after it.
 pub fn asked(mut env: Env, data: &Path) -> Result<Env, Failure> {
@@ -156,17 +166,13 @@ pub fn init(dir: &Path, env: &Env, json: bool) -> Result<(), Failure> {
 pub fn run(command: PassphraseCommand, data: &Path, env: &Env, json: bool) -> Result<(), Failure> {
     let old = match command {
         PassphraseCommand::Change => Opener::Passphrase(ask()?),
-        PassphraseCommand::Reset { .. } => {
-            keep_memory_private();
-            let code = line("Recovery code: ")?;
-            let code = code.ok_or_else(|| Failure::Usage("no recovery code on standard input".into()))?;
-            Opener::Recovery(Typed::new(&code))
-        }
+        PassphraseCommand::Reset { .. } => Opener::Recovery(ask_recovery_code()?),
     };
     let new = new_passphrase()?;
     Instance::set_passphrase(data, env, &old, &new)?;
     crate::print(json, &serde_json::json!({ "changed": true }), || {
         println!("the passphrase was changed; the recovery code stays the same");
+        println!("backups made before still open with the old passphrase, and so does any copy of the disk from before");
     });
     Ok(())
 }

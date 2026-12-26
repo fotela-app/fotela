@@ -325,7 +325,8 @@ async fn empty_all(app: &App, ticket: &Ticket) -> Round {
         let slug = lib.slug.as_str();
         let _purging = app.backup.purging.lock().await;
         if let Some(why) = kept_from_emptying(app) {
-            eprintln!("trash: nothing more was emptied: {why}");
+            let line = format!("trash: nothing more was emptied: {why}");
+            app.backup.log(&line, "trash: nothing more was emptied");
             round.refused = Some(why);
             break;
         }

@@ -22,9 +22,9 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::backup::{Progress, Report, Step, Target, View};
+use fotela_core::backup::{Progress, Report, Setup, Step, Target, View};
 use fotela_core::{Error, Instance, Writer};
-use fotela_protocol::{BackupDoc, InstanceId, Timestamp};
+use fotela_protocol::{BackupDoc, InstanceId, Mode, Timestamp};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -118,6 +118,8 @@ pub(crate) struct BackupDesk {
     libraries: Libraries,
     /// For the tags of a backup.
     instance: InstanceId,
+    /// Whether the data directory is encrypted, and the log so names no folder.
+    encrypted: bool,
     pub(crate) stop: Arc<AtomicBool>,
     /// The server's one desk of long jobs: a backup holds it while it runs.
     pub(crate) jobs: Arc<Jobs>,
@@ -144,6 +146,7 @@ impl BackupDesk {
     ) -> (Arc<BackupDesk>, Option<Arc<Target>>) {
         let mut now = Now::default();
         let mut target = None;
+        let mut unread = None;
         match instance.backup().and_then(|view| Ok((view, instance.backup_target()?))) {
             Ok((view, found)) => {
                 now.view = view;
@@ -152,7 +155,7 @@ impl BackupDesk {
             }
             // Not a reason to refuse to serve: it is said to the administrator.
             Err(e) => {
-                eprintln!("warning: {e}");
+                unread = Some(e.to_string());
                 now.failed = Some(Failed {
                     time: time_now(),
                     message: e.to_string(),
@@ -166,9 +169,13 @@ impl BackupDesk {
             tool_dir,
             libraries,
             instance: instance.backup_instance(),
+            encrypted: instance.mode() == Mode::Encrypted,
             stop: Arc::default(),
             jobs,
         };
+        if let Some(why) = unread {
+            desk.log(&format!("warning: {why}"), "warning: the backup's settings cannot be read");
+        }
         (Arc::new(desk), target)
     }
 
@@ -282,13 +289,22 @@ impl BackupDesk {
     }
 
     fn fail(&self, message: String) {
-        eprintln!("error: backup: {message}");
+        self.log(&format!("error: backup: {message}"), "error: the backup failed");
         let mut now = self.now();
         now.running = None;
         now.failed = Some(Failed {
             time: time_now(),
             message,
         });
+    }
+
+    /// A line of the log. What goes wrong with a backup names its folder, and often a file, so for
+    /// an encrypted data directory the line is only `what`.
+    pub(crate) fn log(&self, line: &str, what: &str) {
+        match self.encrypted {
+            true => eprintln!("{what}; the page says why"),
+            false => eprintln!("{line}"),
+        }
     }
 
     fn made(&self, report: Report) {
@@ -343,7 +359,7 @@ pub(crate) fn look(desk: Arc<BackupDesk>, target: Arc<Target>) {
             }
             Ok(None) => {}
             Err(e) => {
-                eprintln!("warning: {e}");
+                desk.log(&format!("warning: {e}"), "warning: the backup folder could not be looked at");
                 now.failed = Some(Failed {
                     time: time_now(),
                     message: e.to_string(),
@@ -603,19 +619,17 @@ async fn set_folder(app: Arc<App>, _setting: Setting, asked: Folder) -> Response
         Err(_) => return abandoned(),
     };
     let tool_dir = app.backup.tool_dir.clone();
-    let instance = app.backup.instance.clone();
+    let (instance, encrypted) = (app.backup.instance.clone(), app.backup.encrypted);
     let (external, password) = (asked.external, asked.backup_password);
     // Off the writer: a folder on a share that hangs holds only this request up.
     let prepared = tokio::task::spawn_blocking(move || {
         let folder = rules.check(&dir)?;
-        fotela_core::backup::prepare_known(
-            tool_dir.as_deref(),
-            &instance,
-            &folder,
-            password.as_deref(),
+        let setup = Setup {
+            password: password.as_deref(),
             external,
-            recorded.as_ref(),
-        )
+            encrypted,
+        };
+        fotela_core::backup::prepare_known(tool_dir.as_deref(), &instance, &folder, setup, recorded.as_ref())
     })
     .await;
     let doc: BackupDoc = match prepared {

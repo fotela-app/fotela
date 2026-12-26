@@ -137,12 +137,7 @@ impl Set {
     }
 
     fn originals(&self) -> Vec<PathBuf> {
-        self.cli
-            .files("originals/family")
-            .into_iter()
-            .filter(|f| !f.starts_with('.'))
-            .map(|f| self.cli.data().join("originals/family").join(f))
-            .collect()
+        self.cli.original_paths()
     }
 
     /// Both parts of a backup into a folder, which `verify --full` then reads as a data directory.
@@ -161,7 +156,12 @@ impl Set {
                 &["restore", &snap.id, "--target", target.to_str().unwrap()],
             );
         }
-        for dir in ["meta/family/assets", "meta/family/journal", "originals/family/.staging"] {
+        let family = self.cli.family_folder();
+        for dir in [
+            format!("meta/{family}/assets"),
+            format!("meta/{family}/journal"),
+            format!("originals/{family}/.staging"),
+        ] {
             fs::create_dir_all(target.join(dir)).unwrap();
         }
         let verify = self

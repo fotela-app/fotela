@@ -7,6 +7,7 @@
 use crate::common;
 
 use common::*;
+use fotela_store::DocScope;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -394,7 +395,7 @@ fn a_folder_is_set_a_backup_made_and_shown_and_the_backup_password_is_in_no_answ
     let output = String::from_utf8_lossy(&captured.finish()).into_owned();
     assert!(!output.contains(BACKUP_PASSWORD), "{output}");
     assert!(!output.contains(PASSWORD), "{output}");
-    let document = std::fs::read_to_string(cli.data().join("backup.json")).unwrap();
+    let document = cli.document(&cli.data(), DocScope::Instance, "backup.json");
     assert!(document.contains(BACKUP_PASSWORD));
     #[cfg(unix)]
     {
@@ -422,7 +423,7 @@ fn setting_the_same_folder_again_keeps_its_password_and_another_folder_never_get
     assert_eq!(reply.status, 200, "{}", text(&reply));
     let now = reply.json();
     assert_eq!((&now["password"], &now["external"]), (&json!(true), &json!(true)));
-    let document = std::fs::read_to_string(cli.data().join("backup.json")).unwrap();
+    let document = cli.document(&cli.data(), DocScope::Instance, "backup.json");
     assert!(document.contains(BACKUP_PASSWORD));
     // A repository of another folder with the same password is not opened with the recorded one.
     let other = empty_folder(&cli, "other");
@@ -453,7 +454,7 @@ fn backup_set_on_the_command_line_keeps_the_recorded_password_when_only_external
     cli.run(&["backup", "set", dir, "--external"]).ok();
     let shown = cli.run(&["backup", "status", "--json"]).ok().json();
     assert_eq!((&shown["password"], &shown["external"]), (&json!(true), &json!(true)));
-    let document = std::fs::read_to_string(cli.data().join("backup.json")).unwrap();
+    let document = cli.document(&cli.data(), DocScope::Instance, "backup.json");
     assert!(document.contains(BACKUP_PASSWORD));
 }
 

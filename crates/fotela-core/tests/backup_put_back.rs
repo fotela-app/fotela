@@ -33,13 +33,20 @@ impl World {
             return None;
         };
         eprintln!("exercised {}", tool.describe());
-        let sb = Sandbox::with_external();
+        // An encrypted one has no external library yet.
+        let sb = if encrypted() {
+            Sandbox::new()
+        } else {
+            Sandbox::with_external()
+        };
         for n in 0..4 {
             sb.write(&format!("{n}.jpg"), &photo(n));
         }
         sb.open().import("family", &sb.src()).unwrap();
-        fs::write(sb.external().join("theirs.jpg"), photo(50)).unwrap();
-        sb.open().scan("shared", ScanOptions::default()).unwrap();
+        if !encrypted() {
+            fs::write(sb.external().join("theirs.jpg"), photo(50)).unwrap();
+            sb.open().scan("shared", ScanOptions::default()).unwrap();
+        }
         let world = World {
             sb,
             tool_dir,
@@ -49,7 +56,7 @@ impl World {
         let inst = world.open();
         let canonical = inst.backup_check_folder(&world.folder()).unwrap();
         let id = InstanceId::parse(&inst.status().unwrap().instance_id).unwrap();
-        let doc = backup::prepare(world.tool_dir.as_deref(), &id, &canonical, None, external).unwrap();
+        let doc = backup::prepare(world.tool_dir.as_deref(), &id, &canonical, None, external && !encrypted()).unwrap();
         inst.backup_record(&doc).unwrap();
         Some(world)
     }
@@ -88,12 +95,11 @@ impl World {
     }
 
     fn original(&self, n: usize) -> PathBuf {
-        let names: Vec<String> = self.sb.originals().into_iter().filter(|p| !p.starts_with('.')).collect();
-        self.sb.data().join("originals/family").join(&names[n])
+        self.sb.original_files()[n].clone()
     }
 
     fn sidecar(&self, n: usize) -> PathBuf {
-        self.sb.data().join("meta/family/assets").join(&self.sb.sidecars()[n])
+        self.sb.sidecar_files()[n].clone()
     }
 
     fn look(&self, full: bool) -> Look {
@@ -116,12 +122,7 @@ impl World {
     }
 
     fn truth(&self) -> Vec<(String, Vec<u8>)> {
-        let data = self.sb.data();
-        ["originals", "meta"]
-            .iter()
-            .flat_map(|dir| list(&data.join(dir)).into_iter().map(move |rel| format!("{dir}/{rel}")))
-            .map(|rel| (rel.clone(), fs::read(data.join(&rel)).unwrap()))
-            .collect()
+        self.sb.truth()
     }
 
     fn verified(&self) {
@@ -181,7 +182,7 @@ fn a_look_finds_what_is_missing_or_damaged_and_changes_nothing() {
 fn what_was_lost_is_put_back_byte_for_byte_and_the_index_is_as_it_was() {
     let Some(w) = World::new(false) else { return };
     // What was decided of the photo whose sidecar is lost below.
-    let sidecar: serde_json::Value = serde_json::from_slice(&fs::read(w.sidecar(0)).unwrap()).unwrap();
+    let sidecar: serde_json::Value = serde_json::from_str(&w.sb.sidecar(&w.sb.sidecars()[0])).unwrap();
     let asset = sidecar["asset_id"].as_str().unwrap().to_owned();
     let (assets, album_id) = (vec![asset], "01JDXM0000000000000000000A".to_owned());
     for op in [
@@ -240,10 +241,10 @@ fn a_file_in_no_backup_is_named_and_stays_lost() {
     let Some(w) = World::new(false) else { return };
     w.push();
     w.sb.write("late.jpg", &photo(99));
-    let before = w.sb.originals();
+    let before = w.sb.original_files();
     w.open().import("family", &w.sb.src()).unwrap();
-    let late = w.sb.originals().into_iter().find(|p| !before.contains(p)).unwrap();
-    fs::remove_file(w.sb.data().join("originals/family").join(&late)).unwrap();
+    let late = w.sb.original_files().into_iter().find(|p| !before.contains(p)).unwrap();
+    fs::remove_file(late).unwrap();
     let look = w.look(false);
     assert_eq!((look.lost().len(), look.held()), (1, 0));
     assert_eq!(look.lost()[0].backup, None);
@@ -275,7 +276,7 @@ fn what_was_purged_after_the_look_does_not_come_back() {
 
 /// Decide things about the photo of `sidecar(n)`; its id.
 fn decide(w: &World, n: usize) -> String {
-    let sidecar: serde_json::Value = serde_json::from_slice(&fs::read(w.sidecar(n)).unwrap()).unwrap();
+    let sidecar: serde_json::Value = serde_json::from_str(&w.sb.sidecar(&w.sb.sidecars()[n])).unwrap();
     let asset = sidecar["asset_id"].as_str().unwrap().to_owned();
     let (assets, album_id) = (vec![asset.clone()], "01JDXM0000000000000000000A".to_owned());
     for op in [
@@ -339,7 +340,7 @@ fn metadata_and_photo_lost_before_a_rebuild_both_come_back() {
     for _ in 0..2 {
         let key = w.sb.sidecars()[0].clone();
         fs::remove_file(w.sidecar(0)).unwrap();
-        fs::remove_file(w.sb.data().join("originals/family").join(key.strip_suffix(".json").unwrap())).unwrap();
+        fs::remove_file(w.sb.original_of(&key)).unwrap();
     }
     rebuild(&w);
     let look = w.look(false);
@@ -393,14 +394,14 @@ fn metadata_made_again_keeps_the_facts_the_index_has_also_where_the_photo_now_re
     w.sb.write("clip.mov", &live_video(1));
     w.open().import("family", &w.sb.src()).unwrap();
     // As an older version read them: one photo without its size, with another time and place.
-    let mut sidecar: serde_json::Value = serde_json::from_slice(&fs::read(w.sidecar(0)).unwrap()).unwrap();
+    let mut sidecar: serde_json::Value = serde_json::from_str(&w.sb.sidecar(&w.sb.sidecars()[0])).unwrap();
     sidecar["extractor"] = 1.into();
     sidecar["exif"]["captured_local"] = "2001-02-03T04:05:06".into();
     sidecar["exif"]["captured_offset_min"] = 345.into();
     sidecar["exif"]["gps"] = serde_json::json!({ "lat": 27.700769, "lon": 85.300140 });
     sidecar["exif"].as_object_mut().unwrap().remove("width");
     sidecar["exif"].as_object_mut().unwrap().remove("height");
-    fs::write(w.sidecar(0), serde_json::to_vec(&sidecar).unwrap()).unwrap();
+    w.sb.put_sidecar(&w.sb.sidecars()[0], &serde_json::to_vec(&sidecar).unwrap());
     rebuild(&w);
     let asset = decide(&w, 0);
     let value = serde_json::json!({ "local": "2010-10-10T10:10:10" });
@@ -420,7 +421,7 @@ fn metadata_made_again_keeps_the_facts_the_index_has_also_where_the_photo_now_re
     sound(&w);
     let extractors: Vec<_> = (0..5)
         .map(|n| {
-            let one: serde_json::Value = serde_json::from_slice(&fs::read(w.sidecar(n)).unwrap()).unwrap();
+            let one: serde_json::Value = serde_json::from_str(&w.sb.sidecar(&w.sb.sidecars()[n])).unwrap();
             one["extractor"].as_u64().unwrap()
         })
         .collect();
@@ -457,7 +458,9 @@ fn an_original_an_interrupted_upload_left_is_the_sweeps_and_not_taken_for_a_lost
         guest: None,
     };
     desk.create(&lib, &id, &state).unwrap();
-    let staged = w.sb.data().join(format!("originals/family/.staging/u-{id}.upload"));
+    let staged =
+        w.sb.data()
+            .join(format!("originals/{}/.staging/u-{id}.upload", w.sb.family_folder()));
     drop(inst);
     let _ = fs::remove_file(staged);
     assert!(w.look(false).lost().is_empty());
@@ -477,8 +480,8 @@ fn every_sidecar_of_a_library_comes_back_whether_or_not_the_index_still_knows_th
     w.push();
     let (before, dump) = (w.truth(), w.open().dump().unwrap());
     for forgotten in [false, true] {
-        for rel in w.sb.sidecars() {
-            fs::remove_file(w.sb.data().join("meta/family/assets").join(rel)).unwrap();
+        for file in w.sb.sidecar_files() {
+            fs::remove_file(file).unwrap();
         }
         if forgotten {
             rebuild(&w);
@@ -503,8 +506,8 @@ fn a_photo_that_is_in_the_library_again_is_not_put_back_twice() {
     // Again, under another name.
     let key = w.sb.sidecars()[0].clone();
     fs::remove_file(w.sidecar(0)).unwrap();
-    let original = w.sb.data().join("originals/family").join(key.strip_suffix(".json").unwrap());
-    let bytes = fs::read(&original).unwrap();
+    let original = w.sb.original_of(&key);
+    let bytes = w.sb.original_bytes(&original);
     fs::remove_file(&original).unwrap();
     rebuild(&w);
     fs::create_dir_all(original.parent().unwrap()).unwrap();
@@ -542,7 +545,7 @@ fn metadata_given_up_still_comes_back_for_a_photo_that_is_here_and_not_for_one_t
     let before = w.truth();
     let key = w.sb.sidecars()[1].clone();
     fs::remove_file(w.sidecar(1)).unwrap();
-    fs::remove_file(w.sb.data().join("originals/family").join(key.strip_suffix(".json").unwrap())).unwrap();
+    fs::remove_file(w.sb.original_of(&key)).unwrap();
     fs::remove_file(w.sidecar(0)).unwrap();
     rebuild(&w);
     let begun = w.open().backup_begin().unwrap().accept_gone(true);
@@ -550,7 +553,7 @@ fn metadata_given_up_still_comes_back_for_a_photo_that_is_here_and_not_for_one_t
     let look = w.look(false);
     assert_eq!((look.lost().len(), look.held()), (1, 1), "{:?}", look.lost());
     assert_eq!(w.put_back(look).done, 1);
-    let gone = |(name, _): &&(String, Vec<u8>)| !name.contains(key.strip_suffix(".json").unwrap());
+    let gone = |(name, _): &&(String, Vec<u8>)| !name.contains(key.strip_suffix(".json").unwrap_or(&key));
     assert_eq!(w.truth(), before.iter().filter(gone).cloned().collect::<Vec<_>>());
     sound(&w);
 }
@@ -678,10 +681,7 @@ fn a_copy_is_a_library_of_its_own_with_its_index_in_it() {
     assert!(last.files_total > 0 && last.files_done == last.files_total, "{last:?}");
     assert!(to.join("db/index.db").exists());
     assert_eq!(fs::read(theirs.join("shared/theirs.jpg")).unwrap(), photo(50));
-    assert_eq!(
-        list(&to.join("originals/family")).len(),
-        list(&w.sb.data().join("originals/family")).len()
-    );
+    assert_eq!(list(&to.join("originals")).len(), list(&w.sb.data().join("originals")).len());
 }
 
 #[test]

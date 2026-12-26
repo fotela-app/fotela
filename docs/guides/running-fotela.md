@@ -80,7 +80,15 @@ fotela passphrase reset --recovery-code      # the recovery code, then the new o
   there is swap.
 - **On macOS use it for trying things out only**: photos and videos are on the disk in the clear for
   the moment they are decoded.
-- It cannot have a watched folder, an external library or a backup yet, and an existing library
+- Back it up like any other: `fotela backup set <dir>`, or on the page. The backup is encrypted too,
+  with or without a password of its own. To restore one you need the passphrase it had **on the day
+  of the backup**, or the recovery code (`backup restore --recovery-code`). A copy made on the page
+  opens with the passphrase of today. After a change of passphrase the older backups still open with
+  the old one: if somebody learnt it, start a new backup folder and delete the old.
+- For a program that restores with both, `backup restore --password-stdin` reads the backup's
+  password from the first line and the passphrase from the second. All other commands read the
+  passphrase first.
+- It cannot have a watched folder or an external library yet, and an existing library
   cannot be turned into one. It works on Linux and macOS, not on Windows.
 - What it does not hide from whoever runs the computer is in
   [the format](../reference/encrypted-format.md).

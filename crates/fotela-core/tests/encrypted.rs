@@ -211,7 +211,7 @@ fn a_plaintext_data_directory_has_no_passphrase_to_change_and_asks_for_none() {
 }
 
 #[test]
-fn a_folder_with_photos_in_the_clear_and_a_backup_are_refused_as_a_request() {
+fn a_folder_with_photos_in_the_clear_is_refused_as_a_request() {
     let sb = Sandbox::with(true);
     let mut inst = sb.open();
     let folder = sb.src();
@@ -220,7 +220,6 @@ fn a_folder_with_photos_in_the_clear_and_a_backup_are_refused_as_a_request() {
     let refusals = [
         inst.create_external_library("films", None, &named, &none).map(drop),
         inst.watch_add(&Named::look(&folder), "family", false, &none).map(drop),
-        inst.backup_folder_rules().map(drop),
     ];
     for refusal in refusals {
         // What is refused to a request does not stop the writer of a server.
@@ -230,6 +229,20 @@ fn a_folder_with_photos_in_the_clear_and_a_backup_are_refused_as_a_request() {
         );
     }
     assert!(inst.watch_folders().unwrap().is_empty());
+}
+
+#[test]
+fn a_photo_whose_original_was_cut_short_is_whole_again_once_it_is_imported_again() {
+    let sb = Sandbox::with(true);
+    sb.write("a.jpg", &photo(1));
+    sb.open().import("family", &sb.src()).unwrap();
+    let file = sb.original_files().remove(0);
+    // Of a length that no encrypted file has.
+    fs::write(&file, b"short").unwrap();
+    let report = sb.open().import("family", &sb.src()).unwrap();
+    assert_eq!(report.healed, 1, "{report:?}");
+    let checked = sb.open().verify(None, VerifyOptions { full: true }).unwrap();
+    assert!(checked.ok(), "{checked:?}");
 }
 
 /// The one file below `meta/` whose bytes change when `change` runs.

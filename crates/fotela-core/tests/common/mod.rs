@@ -5,8 +5,9 @@
 use fotela_core::{Clock, Env, ExternalFolder, IdSource, Instance, RecoveryCode, Resolved, Tuning, Typed};
 use fotela_index::IndexFile;
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
-use fotela_protocol::{LibraryId, SidecarKey, Timestamp};
+use fotela_protocol::{LibraryId, Locator, SidecarKey, Timestamp};
 use fotela_store::{BlobStore, Durability, Fence, Keys, MetaStore, SealedStore, Stores};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -157,6 +158,68 @@ impl Sandbox {
         };
         let key = SidecarKey::from_raw(name);
         String::from_utf8(stores.get_sidecar(&lib, &key).unwrap().unwrap()).unwrap()
+    }
+    /// Where the originals of `family` lie, in the order of [`Sandbox::originals`].
+    pub fn original_files(&self) -> Vec<PathBuf> {
+        let folder = self.data().join("originals").join(self.family_folder());
+        let names = self.originals().into_iter().filter(|name| !name.starts_with('.'));
+        names.map(|name| self.lies(&folder, name.trim_start_matches("e:"))).collect()
+    }
+    /// Where its sidecars lie, in the order of [`Sandbox::sidecars`].
+    pub fn sidecar_files(&self) -> Vec<PathBuf> {
+        let folder = self.data().join("meta").join(self.family_folder()).join("assets");
+        self.sidecars().iter().map(|name| self.lies(&folder, name)).collect()
+    }
+    /// What every file below `originals/` and `meta/` of the data directory holds. An encrypted
+    /// original or sidecar is opened: written again it has other bytes.
+    pub fn truth(&self) -> Vec<(String, Vec<u8>)> {
+        let data = self.data();
+        let mut all: std::collections::BTreeMap<String, Vec<u8>> = ["originals", "meta"]
+            .iter()
+            .flat_map(|dir| list(&data.join(dir)).into_iter().map(move |rel| format!("{dir}/{rel}")))
+            .map(|rel| (rel.clone(), std::fs::read(data.join(&rel)).unwrap()))
+            .collect();
+        let name = |path: &Path| path.strip_prefix(&data).unwrap().to_str().unwrap().to_owned();
+        if let Some((stores, lib)) = self.sealed() {
+            for (locator, file) in self.originals().iter().zip(self.original_files()) {
+                let mut content = Vec::new();
+                let read = stores.open(&lib, &Locator::from_raw(locator));
+                if read.is_ok_and(|mut r| r.read_to_end(&mut content).is_ok()) {
+                    all.insert(name(&file), content);
+                }
+            }
+            for (key, file) in self.sidecars().iter().zip(self.sidecar_files()) {
+                all.insert(name(&file), self.sidecar(key).into_bytes());
+            }
+        }
+        all.into_iter().collect()
+    }
+    /// Writes a sidecar of `family` past fotela, as [`Sandbox::sidecars`] names it.
+    pub fn put_sidecar(&self, name: &str, text: &[u8]) {
+        match self.sealed() {
+            Some((stores, lib)) => stores.put_sidecar(&lib, &SidecarKey::from_raw(name), text).unwrap(),
+            None => std::fs::write(self.data().join("meta/family/assets").join(name), text).unwrap(),
+        }
+    }
+    /// What the original at `file` holds.
+    pub fn original_bytes(&self, file: &Path) -> Vec<u8> {
+        let name = file.strip_prefix(self.data()).unwrap().to_string_lossy().replace('\\', "/");
+        self.truth().into_iter().find(|(n, _)| *n == name).unwrap().1
+    }
+    /// The original whose sidecar is `name`, where it lies.
+    pub fn original_of(&self, name: &str) -> PathBuf {
+        let folder = self.data().join("originals").join(self.family_folder());
+        self.lies(&folder, name.strip_suffix(".json").unwrap_or(name))
+    }
+    /// What the folders of `family` are called.
+    pub fn family_folder(&self) -> String {
+        self.sealed().map_or("family".to_owned(), |(_, id)| id.to_string())
+    }
+    fn lies(&self, folder: &Path, name: &str) -> PathBuf {
+        match self.encrypted {
+            true => folder.join(&name[..2]).join(name),
+            false => folder.join(name),
+        }
     }
     pub fn index_file(&self) -> IndexFile {
         let path = self.data().join("db/index.db");

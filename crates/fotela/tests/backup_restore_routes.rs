@@ -58,6 +58,8 @@ impl World {
         }
         let trips = cli.dir.path().join("trips");
         std::fs::create_dir(&trips).unwrap();
+        // An encrypted data directory has no external library yet.
+        let plain = cli.family_folder() == "family";
         let photo = fotela_media::testkit::photo_jpeg(&Default::default(), 96, 32);
         std::fs::write(trips.join("theirs.jpg"), photo).unwrap();
         for args in [
@@ -65,7 +67,9 @@ impl World {
             vec!["library", "create", "trips", "--external", trips.to_str().unwrap()],
             vec!["scan", "--library", "trips"],
         ] {
-            cli.run_with(&args, env).ok();
+            if plain || args[0] == "import" {
+                cli.run_with(&args, env).ok();
+            }
         }
         let mut all = vec![("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))];
         all.extend_from_slice(env);
@@ -148,9 +152,7 @@ impl World {
     }
 
     fn original(&self) -> PathBuf {
-        let dir = self.cli.data().join("originals/family");
-        let name = list(&dir).into_iter().find(|n| n.ends_with(".jpg")).unwrap();
-        dir.join(name)
+        self.cli.original_paths().remove(0)
     }
 }
 
@@ -213,10 +215,7 @@ fn a_copy_is_made_beside_the_running_library_also_with_a_cache_folder_of_its_own
     assert!(dir.join("instance.json").is_file() && dir.join("db/index.db").is_file());
     assert!(external.join("trips/theirs.jpg").is_file());
     assert_eq!(cached(), before, "the copy keeps its index in itself");
-    assert_eq!(
-        list(&dir.join("originals/family")),
-        list(&w.cli.data().join("originals/family"))
-    );
+    assert_eq!(list(&dir.join("originals")), list(&w.cli.data().join("originals")));
     // The server goes on with its own library.
     assert_eq!(w.backup()["backups"].as_array().unwrap().len(), 2);
 }
@@ -242,7 +241,7 @@ fn what_a_look_found_is_put_back_once_and_only_as_the_last_look_found_it() {
     w.backup();
     assert_eq!(w.get("/api/backup/look"), json!({}));
     let path = w.original();
-    let bytes = std::fs::read(&path).unwrap();
+    let bytes = w.cli.opened(&path);
     std::fs::remove_file(&path).unwrap();
     w.job("look", "/api/backup/look", json!({ "full": false }));
     let old = w.get("/api/backup/look")["look_id"].clone();
@@ -260,7 +259,7 @@ fn what_a_look_found_is_put_back_once_and_only_as_the_last_look_found_it() {
         ended["findings"],
         json!({ "done": 1, "bare": 0, "left": [], "left_count": 0 })
     );
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(w.cli.opened(&path), bytes);
     assert_eq!(put(&found["look_id"]).status, 409, "it is done once");
     assert_eq!(w.backup()["backups"][0]["complete"], true);
 }
@@ -289,9 +288,8 @@ fn a_server_killed_between_two_batches_keeps_what_was_put_back_and_the_rest_foll
     let mut w = World::new(false, &[]);
     w.backup();
     let original = w.original();
-    let sidecars = w.cli.data().join("meta/family/assets");
-    let sidecar = sidecars.join(list(&sidecars).into_iter().find(|n| n.ends_with(".json")).unwrap());
-    let (photo, words) = (std::fs::read(&original).unwrap(), std::fs::read(&sidecar).unwrap());
+    let sidecar = w.cli.sidecar_paths().remove(0);
+    let (photo, words) = (w.cli.opened(&original), w.cli.opened(&sidecar));
     let dump = |cli: &Cli| cli.run(&["debug", "dump"]).ok().stdout;
 
     w = w.again(&[("FOTELA_FAILPOINT", OsStr::new("backup.put_back_batch"))]);
@@ -303,7 +301,7 @@ fn a_server_killed_between_two_batches_keeps_what_was_put_back_and_the_rest_foll
     let body = json!({ "look_id": found["look_id"] });
     assert_eq!(w.post("/api/backup/put-back", body).status, 202);
     assert_eq!(w.server.child.wait().unwrap().code(), Some(86));
-    assert_eq!(std::fs::read(&original).unwrap(), photo, "the originals go first");
+    assert_eq!(w.cli.opened(&original), photo, "the originals go first");
     assert!(!sidecar.exists());
 
     w = w.again(&[]);
@@ -311,7 +309,7 @@ fn a_server_killed_between_two_batches_keeps_what_was_put_back_and_the_rest_foll
     let found = w.get("/api/backup/look");
     assert_eq!((&found["count"], &found["held"]), (&json!(1), &json!(1)), "{found}");
     w.job("put_back", "/api/backup/put-back", json!({ "look_id": found["look_id"] }));
-    assert_eq!(std::fs::read(&sidecar).unwrap(), words);
+    assert_eq!(w.cli.opened(&sidecar), words);
     let World { cli, server, .. } = w;
     drop(server);
     cli.run(&["verify", "--full"]).ok();
@@ -327,9 +325,8 @@ fn a_photo_the_index_forgot_is_back_after_a_kill_before_the_rows_are_built() {
     }
     let mut w = World::new(false, &[]);
     w.backup();
-    let sidecars = w.cli.data().join("meta/family/assets");
-    let sidecar = sidecars.join(list(&sidecars).into_iter().find(|n| n.ends_with(".json")).unwrap());
-    let words = std::fs::read(&sidecar).unwrap();
+    let sidecar = w.cli.sidecar_paths().remove(0);
+    let words = w.cli.opened(&sidecar);
     let dump = |cli: &Cli| cli.run(&["debug", "dump"]).ok().stdout;
     let photos = |w: &World| w.get("/api/admin/server")["libraries"][0]["assets"].clone();
     let all = photos(&w).as_u64().unwrap();
@@ -349,14 +346,14 @@ fn a_photo_the_index_forgot_is_back_after_a_kill_before_the_rows_are_built() {
     let body = json!({ "look_id": found["look_id"] });
     assert_eq!(w.post("/api/backup/put-back", body).status, 202);
     assert_eq!(w.server.child.wait().unwrap().code(), Some(86));
-    assert_eq!(std::fs::read(&sidecar).unwrap(), words);
+    assert_eq!(w.cli.opened(&sidecar), words);
 
     w = w.again(&[]);
     assert_eq!(photos(&w), all, "the start built the index again");
     let World { cli, server, .. } = w;
     drop(server);
     assert_eq!(dump(&cli), whole);
-    assert!(!cli.data().join("meta/family/.returning").exists());
+    assert!(!cli.data().join("meta").join(cli.family_folder()).join(".returning").exists());
     cli.run(&["verify", "--full"]).ok();
 }
 
@@ -370,8 +367,12 @@ fn a_photo_whose_metadata_is_nowhere_comes_back_and_the_answer_says_without_what
     let all = photos(&w);
     let World { cli, server, .. } = w;
     drop(server);
-    let sidecars = cli.data().join("meta/family/assets");
-    let sidecar = sidecars.join(list(&sidecars).into_iter().find(|n| n.ends_with(".json")).unwrap());
+    // Not that of the Live Photo, which is two files; the names of an encrypted library are in no order.
+    let one_file = |at: &PathBuf| {
+        let sidecar: Value = serde_json::from_slice(&cli.opened(at)).unwrap();
+        sidecar["blobs"].as_array().unwrap().len() == 1
+    };
+    let sidecar = cli.sidecar_paths().into_iter().find(one_file).unwrap();
     std::fs::remove_file(&sidecar).unwrap();
     cli.run(&["rebuild"]).ok();
     let server = Server::start_plain_args(&cli, &[], &[]).0;

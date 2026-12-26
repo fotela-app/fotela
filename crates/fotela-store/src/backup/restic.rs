@@ -706,6 +706,11 @@ impl Repo {
         }
     }
 
+    /// What one small file of a snapshot holds; nothing is written.
+    pub fn read(&self, snapshot: &str, name: &str, stop: &AtomicBool) -> Result<Vec<u8>, ToolError> {
+        self.simple("dump", vec!["dump".into(), snapshot.into(), format!("/{name}").into()], stop)
+    }
+
     /// The files below the folder `below` (with a leading `/`) of a snapshot,
     /// without the leading `/`. A folder that is not there has none.
     pub fn list_files(&self, snapshot: &str, below: &str) -> Result<Vec<String>, ToolError> {

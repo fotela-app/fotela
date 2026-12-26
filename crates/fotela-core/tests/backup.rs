@@ -11,6 +11,7 @@ use fotela_core::watch::config::Named;
 use fotela_core::{Env, Error, Instance, Resolved, StorageOptions, VerifyOptions};
 use fotela_protocol::{BackupTags, InstanceId, Part};
 use fotela_store::backup::{BackupTool, Repo, Snapshot, complete_restored};
+use fotela_store::{Keys, Typed};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -126,17 +127,13 @@ impl World {
             let snapshot = self.snapshot_of(backup, part).expect("the part is in the backup");
             self.repo().restore(&snapshot, &target, &stop).unwrap();
         }
-        complete_restored(&target).unwrap();
+        let keys = encrypted().then(|| Keys::unlock(&target, &Typed::new(PASSPHRASE)).unwrap());
+        complete_restored(&target, keys.as_ref()).unwrap();
         target
     }
 
     fn originals(&self) -> Vec<PathBuf> {
-        self.sb
-            .originals()
-            .into_iter()
-            .filter(|p| !p.starts_with('.'))
-            .map(|p| self.sb.data().join("originals/family").join(p))
-            .collect()
+        self.sb.original_files()
     }
 }
 
@@ -169,10 +166,9 @@ fn a_restore_of_both_parts_opens_and_passes_verify_full() {
     assert!(report.problems.is_empty());
     let restored = w.restore(&report.backup_id);
     verified(&restored, 2000);
-    assert_eq!(
-        fs::read_to_string(restored.join("meta/family/assets").join(&w.sb.sidecars()[0])).unwrap(),
-        w.sb.sidecar(&w.sb.sidecars()[0])
-    );
+    let sidecar = w.sb.sidecar_files().remove(0);
+    let there = restored.join(sidecar.strip_prefix(w.sb.data()).unwrap());
+    assert_eq!(fs::read(there).unwrap(), fs::read(sidecar).unwrap());
 }
 
 #[test]
@@ -226,7 +222,7 @@ fn a_removed_and_a_damaged_original_make_the_backup_incomplete_and_keep_the_last
         second
             .problems
             .iter()
-            .any(|p| p.file.contains("originals") || p.file.starts_with("p:"))
+            .any(|p| p.file.contains("originals") || p.file.starts_with("p:") || p.file.starts_with("e:"))
     );
     // The complete one is still whole.
     verified(&w.restore(&first.backup_id), 2000);
@@ -259,8 +255,12 @@ fn a_purge_followed_by_a_push_is_complete() {
 fn a_sidecar_removed_outside_is_named_until_the_photo_is_back_or_it_is_accepted() {
     let Some(w) = World::new(4, None) else { return };
     assert!(w.push().complete);
-    let name = w.sb.sidecars()[0].clone();
-    let path = w.sb.data().join("meta/family/assets").join(&name);
+    let path = w.sb.sidecar_files().remove(0);
+    let name = path
+        .strip_prefix(w.sb.data().join("meta"))
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
     let sidecar = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
 
@@ -268,7 +268,7 @@ fn a_sidecar_removed_outside_is_named_until_the_photo_is_back_or_it_is_accepted(
         report
             .problems
             .iter()
-            .any(|p| p.wrong == "missing" && p.asset_id.is_none() && p.file == format!("family/assets/{name}"))
+            .any(|p| p.wrong == "missing" && p.asset_id.is_none() && p.file == name)
     };
     let second = w.push();
     assert!(!second.complete && named(&second), "{second:?}");
@@ -291,7 +291,7 @@ fn a_photo_imported_again_after_its_sidecar_was_lost_makes_the_push_complete() {
     let Some(w) = World::new(4, None) else { return };
     assert!(w.push().complete);
     let name = w.sb.sidecars()[0].clone();
-    fs::remove_file(w.sb.data().join("meta/family/assets").join(&name)).unwrap();
+    fs::remove_file(w.sb.sidecar_files().remove(0)).unwrap();
     assert!(!w.push().complete);
     // A rebuilt index no longer knows the photo; the import brings its sidecar back.
     fs::remove_dir_all(w.sb.data().join("db")).unwrap();
@@ -390,7 +390,7 @@ fn a_repository_without_a_backup_is_taken_only_when_it_is_the_recorded_one() {
     assert!(matches!(error, Error::Rejected(_)), "{error:?}");
     let recorded = w.repo().id().unwrap();
     let known = inst.backup_recorded().unwrap().unwrap();
-    let doc = backup::prepare_known(w.tool_dir.as_deref(), &id, &canonical, None, false, Some(&known)).unwrap();
+    let doc = backup::prepare_known(w.tool_dir.as_deref(), &id, &canonical, Default::default(), Some(&known)).unwrap();
     assert_eq!(doc.repo_id, recorded);
 }
 

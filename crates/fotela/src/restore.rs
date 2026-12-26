@@ -229,7 +229,8 @@ impl Job {
 
     fn end(mut self, ok: bool, summary: String, findings: Option<Value>) {
         if !ok {
-            eprintln!("error: {summary}");
+            self.desk
+                .log(&format!("error: {summary}"), "error: a job with the backup went wrong");
         }
         if let Some(ticket) = self.ended() {
             ticket.end_with(ok, summary, findings);

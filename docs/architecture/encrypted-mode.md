@@ -19,6 +19,7 @@ A data directory is plaintext or encrypted as a whole. `Stores::sealed` holds a 
 | `sealed/folder.rs`, `Folder` | Files under a 64-character name, in folders of its first two characters. The place to put another kind of storage behind |
 | `sealed/mod.rs`, `SealedStore` | Originals, sidecars, documents, derived files |
 | `sealed/journal.rs` | The journal: the newest segment a file of records, the closed ones containers |
+| `sealed/backup.rs` | Where each file lies and how to open a copy of one, for [the backup](backup.md) (`Places`, which `PlainStore` has too) |
 | `waiting.rs` | Staged files and uploads, plain or sealed |
 | `vectors.rs` | The search tables, plain or sealed (one `Side` for each of a table's two files) |
 
@@ -32,9 +33,9 @@ The index, `db/index.db`, is not a sealed file but an encrypted database under t
 
 The command line answers `Env::passphrase` from the first line of standard input, for every command. There is no flag, no variable and no file for it: others on the computer can read the first two, and a file would lie beside what it opens. A wrong passphrase, or none, ends the command with exit code 2 before anything is changed, and `serve` before it listens. A command that reads a password too reads the passphrase first (`passphrase::asked`).
 
-`Instance::set_passphrase` holds the lock alone and replaces `keys/keyring` as a whole, so a crash leaves the old one or the new one. Nothing else is written. **An old copy of the keyring still opens with the old passphrase**, and the keys in it have not changed.
+`Instance::set_passphrase` holds the lock alone and replaces `keys/keyring` as a whole, so a crash leaves the old one or the new one. Nothing else is written. **An old copy of the keyring still opens with the old passphrase**, and the keys in it have not changed. Backups made before hold such copies, and the command says so.
 
-A watched folder, an external library and a backup are refused as a request (`Instance::needs_plain`), which a server's writer survives.
+A watched folder and an external library are refused as a request (`Instance::needs_plain`), which a server's writer survives.
 
 ## What differs from the plaintext store
 
@@ -42,7 +43,7 @@ A watched folder, an external library and a backup are refused as a request (`In
 - **`commit` seals the staged file a second time.** While its bytes arrive their hash is not known, and the key of an original needs its name. The container is written into `.staging/`, flushed, and renamed to its place.
 - **A file already at that place is read to its end first.** If it does not open, the new one takes its place: nothing else can have that name, so the old one is a damaged copy. If it opens, it is the same photo.
 - **`stat` gives the length of the content** worked out from the file's length, without a key. It says nothing about damage; reading does.
-- **Two things are refused** with `StoreError::Unsupported`: an external library, and the backup, whose cut works on plain files. Neither is built for this mode yet, nor are watched folders, which `Instance::needs_plain` refuses. The format has a place for what they need: `watch.json` is sealed, and the sidecar of an external asset has a name (`Scope::external_sidecar_id`).
+- **An external library is refused** with `StoreError::Unsupported`. It is not built for this mode yet, nor are watched folders, which `Instance::needs_plain` refuses. The format has a place for what they need: `watch.json` is sealed, and the sidecar of an external asset has a name (`Scope::external_sidecar_id`).
 - **`instance.json` and `config.toml` are plain**, since they are read before there is a passphrase. Any other document at the top of the data directory but `backup.json`, `watch.json` and `watch.json.restored` is refused, so that a new one cannot be left in the clear by mistake.
 
 ## What must not leave the process
@@ -51,7 +52,7 @@ A watched folder, an external library and a backup are refused as a request (`In
 | --- | --- |
 | The photo or video a decoder is given, and what it makes of it | The HEIC and video decoders read a file. On Linux it is written in a folder in memory: `/dev/shm`, or `FOTELA_MEMORY_DIR`. `Instance::open` looks at what kind of file system that is and refuses to open on anything but `tmpfs` or `ramfs`. `fotela_media::decode_in` sets it once for the process. DNG photos, faces and search go through pipes and write nothing |
 | The same on macOS | Not kept in. The file is in the temporary folder, on the disk, for as long as the decoder runs, and `serve` says so at each start. macOS is for trying the mode out |
-| The log | A line names a library by its id (`Instance::log_name`, `App::log_name`) and holds no account name, file name or search. An error can name a file inside the data directory, whose name is sealed, and with it the folder the directory was put in, which whoever started fotela chose. The reason why moving in failed is on the page only, since it names files of the export |
+| The log | A line names a library by its id (`Instance::log_name`, `App::log_name`) and holds no account name, file name or search. An error can name a file inside the data directory, whose name is sealed, and with it the folder the directory was put in, which whoever started fotela chose. The reason why moving in failed is on the page only, since it names files of the export. So is what went wrong with a backup, which names its folder (`BackupDesk::log`) |
 | A core dump | Turned off before the passphrase is read (`passphrase::keep_memory_private`). On Linux other programs of the same user cannot read the process's memory either |
 | Swap | Not kept in. `serve` warns at each start when Linux has swap that is not compressed memory. It cannot tell encrypted swap from plain, so it warns about both |
 
@@ -79,7 +80,7 @@ The lines a command prints on a terminal still name files and libraries. They ar
 - `no_file_and_no_name_on_the_disk_holds_a_word_that_was_stored` writes through every entry point of the store and searches every file and every name for a title, content hashes and a vector. A new way to write a file belongs in it.
 - `the_second_implementation_opens_a_whole_data_directory` reads one with the Python script of `fotela-seal`. It needs `FOTELA_PYTHON`, and says NOT TESTED without it.
 
-`crates/fotela-core/tests/encrypted.rs` and `crates/fotela/tests/encrypted.rs` do the same for a whole data directory and for the program. With `FOTELA_TEST_ENCRYPTED=1` the other integration tests make encrypted data directories ([testing](../guides/testing.md)).
+`crates/fotela-core/tests/encrypted.rs` and `crates/fotela/tests/encrypted.rs` do the same for a whole data directory and for the program. `crates/fotela-core/tests/encrypted_backup.rs` brings everything out of a backup with restic alone and searches it for the words, the library's name, the passphrase and the marks of a JPEG. With `FOTELA_TEST_ENCRYPTED=1` the other integration tests make encrypted data directories ([testing](../guides/testing.md)).
 
 `the_log_names_no_library_file_person_or_search` uses a server whose libraries, files, tag, album and accounts all hold one word, then damages every original and every file of `meta/` under it, asks for a photo, an album, a verify and a new account, and searches all it printed; the same on a plaintext directory must find the word. It does not cover the lines about faces, search and photo workers, which were only read. On Linux, `a_video_is_decoded_in_a_folder_that_is_kept_in_memory` puts a stand-in in place of the video decoder that writes down where it was sent, and `a_server_that_holds_the_keys_leaves_its_memory_to_nobody` asks the kernel about core dumps. HEIC and DNG are covered by the drill only.
 
@@ -91,4 +92,4 @@ A drill by hand on 2026-12-25, in a Linux container with the real HEIC, video an
 
 ## Not built
 
-The backup, originals kept in another storage than the local disk, and a video's thumbnail from only the parts of the file it needs, which would do with less memory. The page still offers watched folders, external libraries and the backup, and shows the refusal.
+Watched folders, external libraries, originals kept in another storage than the local disk, and a video's thumbnail from only the parts of the file it needs, which would do with less memory. The page still offers watched folders and external libraries, and shows the refusal.

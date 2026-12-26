@@ -4,8 +4,8 @@
 use crate::{Failure, env, human_bytes, print};
 use clap::Subcommand;
 use fotela_core::Instance;
-use fotela_core::backup::{Progress, Report, Step};
-use fotela_protocol::InstanceId;
+use fotela_core::backup::{Progress, Report, Setup, Step};
+use fotela_protocol::{InstanceId, Mode};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -70,8 +70,13 @@ pub enum BackupCommand {
         /// Where the files of external libraries go, into a folder per library; it must not exist or be empty.
         #[arg(long, value_name = "DIR")]
         external_to: Option<PathBuf>,
+        /// The first line of standard input is the backup's password. For an encrypted backup the
+        /// next line, or the first without this, is the passphrase from the day it was made.
         #[arg(long)]
         password_stdin: bool,
+        /// That line is the recovery code in place of the passphrase.
+        #[arg(long)]
+        recovery_code: bool,
         /// Hash every original when verifying. Slow.
         #[arg(long)]
         full: bool,
@@ -149,6 +154,7 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
             let tool = env.storage.backup_tool.clone();
             let inst = Instance::open(&data, env)?;
             note_recovery(&inst);
+            let encrypted = inst.mode() == Mode::Encrypted;
             let folder = inst.backup_check_folder(&dir)?;
             let recorded = inst.backup_recorded()?;
             let instance = InstanceId::parse(&inst.status()?.instance_id)
@@ -157,8 +163,11 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
                 tool.as_deref(),
                 &instance,
                 &folder,
-                password.as_deref(),
-                external,
+                Setup {
+                    password: password.as_deref(),
+                    external,
+                    encrypted,
+                },
                 recorded.as_ref(),
             )?;
             inst.backup_record(&doc)?;
@@ -169,6 +178,10 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
                 println!("backing up to {}", view.dir);
                 if view.password {
                     println!("Losing the password loses the backup: keep it somewhere else too.");
+                } else if encrypted {
+                    println!(
+                        "The backup is encrypted: it opens with the passphrase of this data directory from the day it is made."
+                    );
                 } else {
                     println!("There is no password: anyone who can read that folder can read the backup.");
                 }
@@ -308,22 +321,34 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
             at,
             external_to,
             password_stdin,
+            recovery_code,
             full,
         } => {
             let password = if password_stdin { Some(read_password(false)?) } else { None };
+            let mut env = env()?;
+            if recovery_code {
+                env.passphrase = Some(Box::new(crate::passphrase::ask_recovery_code));
+            }
             let had_external_to = external_to.is_some();
             let restored = fotela_core::backup::restore(
-                env()?,
+                env,
                 fotela_core::backup::RestoreOptions {
                     from,
                     target: target.clone(),
                     at,
                     external_to,
                     password,
+                    keys: None,
+                    recovery_code,
                     full,
                 },
             )?;
-            print(json, &restored, || print_restored(&restored, &target, had_external_to));
+            print(json, &restored, || {
+                print_restored(&restored, &target, had_external_to);
+                if recovery_code {
+                    println!("set a new passphrase for the copy with: fotela passphrase reset --recovery-code");
+                }
+            });
             return Ok(restored.verify.ok());
         }
         BackupCommand::Prune {

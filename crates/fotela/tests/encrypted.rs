@@ -404,3 +404,126 @@ fn a_server_that_holds_the_keys_leaves_its_memory_to_nobody() {
         assert_eq!(its, if encrypted { 0 } else { mine });
     }
 }
+
+/// The folder with restic; without one the tests of the backup say so.
+fn restic() -> Option<PathBuf> {
+    let dir = std::env::var_os("FOTELA_BACKUP_TOOL_DIR").map(PathBuf::from);
+    let works = |d: &PathBuf| {
+        let asked = std::process::Command::new(d.join("restic")).arg("version").output();
+        asked.is_ok_and(|o| o.status.success())
+    };
+    let found = dir.filter(works);
+    if found.is_none() {
+        eprintln!("no restic found: NOT TESTED");
+        assert_ne!(
+            std::env::var("FOTELA_TEST_BACKUP").as_deref(),
+            Ok("works"),
+            "no restic was found"
+        );
+    }
+    found
+}
+
+#[test]
+fn a_backup_is_set_made_and_restored_with_what_is_typed_in_the_documented_order() {
+    if restic().is_none() {
+        return;
+    }
+    let bare = Bare::new();
+    bare.init(&format!("{PASSPHRASE}\n")).ok();
+    let at = |name: &str| bare.0.path().join(name);
+    std::fs::create_dir(at("src")).unwrap();
+    std::fs::write(at("src/1.jpg"), photo_jpeg(&Default::default(), 320, 200)).unwrap();
+    bare.run(&["library", "create", "family"], &format!("{PASSPHRASE}\n")).ok();
+    let src = at("src");
+    let import = ["import", src.to_str().unwrap(), "--library", "family"];
+    bare.run(&import, &format!("{PASSPHRASE}\n")).ok();
+    std::fs::create_dir(at("repo")).unwrap();
+    let (repo, copy) = (at("repo"), at("copy"));
+    let (repo, copy) = (repo.to_str().unwrap(), copy.to_str().unwrap());
+    // The passphrase, then the backup's password, in every command that opens the library.
+    let set = ["backup", "set", repo, "--password-stdin"];
+    bare.run(&set, &format!("{PASSPHRASE}\n{PASSWORD}\n")).ok();
+    bare.run(&["backup", "push"], &format!("{PASSPHRASE}\n")).ok();
+    // A restore has the backup's password to open the backup, before it can ask for the passphrase.
+    let restore = ["backup", "restore", "--from", repo, copy, "--password-stdin"];
+    let swapped = bare.run(&restore, &format!("{PASSPHRASE}\n{PASSWORD}\n"));
+    assert_eq!(swapped.code, 2, "{}{}", swapped.stdout, swapped.stderr);
+    let wrong = bare.run(&restore, &format!("{PASSWORD}\nseven brown owls dance\n"));
+    assert_eq!(wrong.code, 2, "{}{}", wrong.stdout, wrong.stderr);
+    let without = bare.run(&restore, &format!("{PASSWORD}\n"));
+    assert_eq!(without.code, 2, "{}{}", without.stdout, without.stderr);
+    assert!(!at("copy").exists(), "nothing is made without the passphrase");
+    for said in [&swapped, &wrong, &without] {
+        assert!(
+            !said.stderr.contains(PASSPHRASE) && !said.stderr.contains(PASSWORD),
+            "{}",
+            said.stderr
+        );
+    }
+    bare.run(&restore, &format!("{PASSWORD}\n{PASSPHRASE}\n")).ok();
+    bare.run(&["--data", copy, "verify", "--full"], &format!("{PASSPHRASE}\n"))
+        .ok();
+}
+
+#[test]
+fn a_backup_is_restored_with_the_recovery_code() {
+    if restic().is_none() {
+        return;
+    }
+    let bare = Bare::new();
+    let at = |name: &str| bare.0.path().join(name);
+    let code = text(&bare.init(&format!("{PASSPHRASE}\n")).ok().json()["recovery_code"]);
+    std::fs::create_dir(at("repo")).unwrap();
+    let (repo, copy) = (at("repo"), at("copy"));
+    let (repo, copy) = (repo.to_str().unwrap(), copy.to_str().unwrap());
+    bare.run(&["library", "create", "family"], &format!("{PASSPHRASE}\n")).ok();
+    bare.run(&["backup", "set", repo], &format!("{PASSPHRASE}\n")).ok();
+    bare.run(&["backup", "push"], &format!("{PASSPHRASE}\n")).ok();
+    let restore = ["backup", "restore", "--from", repo, copy, "--recovery-code"];
+    let wrong = bare.run(&restore, &format!("{PASSPHRASE}\n"));
+    assert_eq!(wrong.code, 2, "{}{}", wrong.stdout, wrong.stderr);
+    assert!(!at("copy").exists());
+    let done = bare.run(&restore, &format!("{code}\n")).ok();
+    assert!(!done.stdout.contains(&code) && !done.stderr.contains(&code));
+    bare.run(&["--data", copy, "status"], &format!("{PASSPHRASE}\n")).ok();
+}
+
+/// Everything a server printed whose backup folder, named with [`WORD`], was taken away.
+fn failed_backup(encrypted: bool) -> String {
+    let cli = Cli::with(encrypted);
+    cli.import().ok();
+    let repo = cli.dir.path().join(WORD);
+    std::fs::create_dir(&repo).unwrap();
+    cli.run(&["backup", "set", repo.to_str().unwrap()]).ok();
+    let (server, said) = Server::start_captured(&cli, &[], &[]);
+    let cookie = server.setup("anna", "Anna", PASSWORD);
+    let cookie = [("Cookie", cookie.as_str())];
+    std::fs::remove_dir_all(&repo).unwrap();
+    assert_eq!(server.post("/api/backup/start", "{}", &cookie).status, 202);
+    until_said(&said, "error: ");
+    // The page still says which folder it is about.
+    let began = std::time::Instant::now();
+    loop {
+        let now = server.request("/api/backup", &cookie).json();
+        if now["failed"]["message"].as_str().is_some_and(|why| why.contains(WORD)) {
+            break;
+        }
+        assert!(began.elapsed().as_secs() < 30, "the page does not name the folder: {now}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(server);
+    String::from_utf8_lossy(&said.finish()).into_owned()
+}
+
+#[test]
+fn a_backup_that_fails_names_its_folder_on_the_page_and_not_in_the_log() {
+    if restic().is_none() {
+        return;
+    }
+    let plain = failed_backup(false);
+    assert!(plain.contains(WORD), "{plain}");
+    let sealed = failed_backup(true);
+    assert!(sealed.contains("error: the backup failed"), "{sealed}");
+    assert!(!sealed.contains(WORD), "{sealed}");
+}

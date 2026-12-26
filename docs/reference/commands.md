@@ -29,7 +29,7 @@ in use.
 | `fotela reextract --library <slug> [--apply]` | Rewrites sidecars written by an older metadata extractor (§21) |
 | `fotela merge <picture-id> <video-id> --library <slug> [--apply]` | Makes one asset out of a picture and its video (§23) |
 | `fotela trash add\|list\|empty`, `fotela restore` | The trash, see §33 |
-| `fotela backup set\|unset\|push\|status`, `backup list\|verify\|prune\|restore --from <dir>` | Backup, see §34. The second group reads the backup folder alone and needs no data directory |
+| `fotela backup set\|unset\|push\|status`, `backup list\|verify\|prune\|restore --from <dir>` | Backup, see §34. The second group reads the backup folder alone and needs no data directory. `restore` of an encrypted one asks for the passphrase of the day of the backup, or with `--recovery-code` for the recovery code |
 | `fotela verify [--full] [--library <slug>]` | Checks, see §8.1 |
 | `fotela rebuild` | Rebuilds the database from `meta/`, see §8.2 |
 | `fotela repair [--adopt-orphans] [--library <slug>] [--pair-live-photos [--apply]]` | Runs the start-up recovery once and reports it (§6.4); `--adopt-orphans` also adopts orphan originals; `--pair-live-photos` also merges the two halves of Live Photos imported apart (§23) |

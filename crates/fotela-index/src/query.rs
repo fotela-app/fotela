@@ -650,6 +650,15 @@ pub fn purged_hashes(conn: &Connection, lib: &LibraryId) -> Result<Vec<String>> 
     Ok(rows)
 }
 
+/// The same with how many times each was purged.
+pub fn purges(conn: &Connection, lib: &LibraryId) -> Result<Vec<(String, u32)>> {
+    let mut stmt = conn.prepare_cached("SELECT content_hash, times FROM purged WHERE library_id = ?1")?;
+    let rows = stmt
+        .query_map(params![lib.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// What a collection read is about; exactly one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Collection {
