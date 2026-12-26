@@ -360,7 +360,7 @@ fn clearing_a_librarys_search_removes_its_vectors_under_every_model() {
 }
 
 /// The known photos in a library, found by their descriptions with the real
-/// helper and EmbeddingGemma 2 installed in `FOTELA_SEARCH_MODELS`.
+/// helper and each pack installed in `FOTELA_SEARCH_MODELS`.
 #[test]
 fn the_real_helper_finds_each_known_photo_by_its_description() {
     let promised = std::env::var("FOTELA_TEST_SEARCH").is_ok_and(|v| v == "works");
@@ -374,9 +374,17 @@ fn the_real_helper_finds_each_known_photo_by_its_description() {
             )
             .ok_or_else(|| "no folder to look in".to_owned())
         })
-        .and_then(|helper| helper.works("eg2").map_err(String::from));
-    let engine = match found {
-        Ok(engine) => engine,
+        .and_then(|helper| {
+            let packs = helper.packs().map_err(String::from)?.into_iter().filter(|p| p.installed);
+            let engines: Vec<_> = packs.map(|p| helper.works(&p.id).unwrap()).collect();
+            if engines.is_empty() {
+                Err("no pack is installed".to_owned())
+            } else {
+                Ok(engines)
+            }
+        });
+    let engines = match found {
+        Ok(engines) => engines,
         Err(why) => {
             assert!(!promised, "FOTELA_TEST_SEARCH says the helper works: {why}");
             eprintln!("fotela-search: NOT TESTED ({why})");
@@ -387,28 +395,30 @@ fn the_real_helper_finds_each_known_photo_by_its_description() {
     let inst = sb.open();
     let ids: Vec<String> = KNOWN.iter().map(|k| import_one(&sb, &inst, k.file, k.jpeg)).collect();
     let library = Library::of(&inst);
-    let space = VectorSpace::new(engine.identity(), engine.dim() as u16).unwrap();
-    let reader = library.viewer.reader().unwrap();
-    let mut vectors = LibraryVectors::open(&library.viewer, library.lib.clone(), &space).unwrap();
-    vectors.refresh(&reader).unwrap();
-    while vectors.has_next() {
-        assert_eq!(vectors.embed(&library.viewer, &reader, &engine).unwrap(), Embedded::Stored);
-    }
-    for (known, id) in KNOWN.iter().zip(&ids) {
-        let query = engine.text(known.text).unwrap();
-        let ranked = search(
-            &library.viewer,
-            &reader,
-            &library.lib,
-            (&space, &query),
-            &Filters::default(),
-            &Page {
-                after: None,
-                size: 10,
-                limit: 100,
-            },
-        )
-        .unwrap();
-        assert_eq!(&ranked.hits[0].0, id, "{}", known.text);
+    for engine in engines {
+        let space = VectorSpace::new(engine.identity(), engine.dim() as u16).unwrap();
+        let reader = library.viewer.reader().unwrap();
+        let mut vectors = LibraryVectors::open(&library.viewer, library.lib.clone(), &space).unwrap();
+        vectors.refresh(&reader).unwrap();
+        while vectors.has_next() {
+            assert_eq!(vectors.embed(&library.viewer, &reader, &engine).unwrap(), Embedded::Stored);
+        }
+        for (known, id) in KNOWN.iter().zip(&ids) {
+            let query = engine.text(known.text).unwrap();
+            let ranked = search(
+                &library.viewer,
+                &reader,
+                &library.lib,
+                (&space, &query),
+                &Filters::default(),
+                &Page {
+                    after: None,
+                    size: 10,
+                    limit: 100,
+                },
+            )
+            .unwrap();
+            assert_eq!(&ranked.hits[0].0, id, "{}", known.text);
+        }
     }
 }

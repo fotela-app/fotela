@@ -31,3 +31,13 @@ APACHE_SHA256=cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 # Where the maintainer publishes the pack's files (approved 2026-12-17).
 # Publishing them is the maintainer's step; until then these answer 404.
 PACK_RELEASE=https://github.com/fotela-app/fotela/releases/download/search-eg2-1
+
+# The pack eg2q8: the same model with its weights in 8 bits, made from the files above by
+# crates/fotela-search/examples/quantise_pack.rs with tract 0.23.12 (the same bytes in ten runs in
+# three folders, 2026-12-26, macOS 27 on arm64). Its token table, tokenizer and licence are eg2's.
+VISION_Q8_SHA256=e73d3ce8908ac22d68976b690312c7156638eeb127a18e565122fb6689731b67
+VISION_Q8_SIZE=226876928
+BACKBONE_Q8_SHA256=2c534abe1bf31faccfd1f8487d17f4703626e2c000fbac6baa8a70fca7ea935e
+BACKBONE_Q8_SIZE=146164736
+# Where the files that are its own are published; the others stay in PACK_RELEASE.
+Q8_PACK_RELEASE=https://github.com/fotela-app/fotela/releases/download/search-eg2q8-1

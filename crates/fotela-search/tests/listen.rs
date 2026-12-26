@@ -69,7 +69,7 @@ impl Front {
 fn a_paired_fotela_is_answered_as_by_a_local_helper() {
     let front = Front::start();
     let packs = front.helper().packs().unwrap();
-    assert_eq!((packs[0].id.as_str(), packs[0].installed), ("eg2", false));
+    assert_eq!((packs[0].id.as_str(), packs[0].installed), ("eg2q8", false));
     // A refusal of the request, not of the connection.
     let failure = front.helper().works("eg2").unwrap_err();
     assert_eq!(failure.trouble, None, "{failure}");
@@ -217,33 +217,26 @@ fn the_real_pack_gives_the_same_vectors_local_and_remote() {
     };
     let installed = Path::new(&installed);
     let local = SearchHelper::stand_in(Path::new(PROGRAM), &[], installed);
-    let local = match local.works("eg2") {
-        Ok(engine) => engine,
-        Err(why) => {
-            assert!(!promised, "FOTELA_TEST_SEARCH says the helper works: {why}");
-            eprintln!("fotela-search: NOT TESTED ({why})");
-            return;
+    let packs: Vec<_> = (local.packs().unwrap().into_iter()).filter(|p| p.installed).collect();
+    if packs.is_empty() {
+        assert!(
+            !promised,
+            "FOTELA_TEST_SEARCH says the helper works, but no pack is installed"
+        );
+        eprintln!("fotela-search: NOT TESTED (no pack is installed)");
+    }
+    for pack in packs {
+        let local = local.works(&pack.id).unwrap();
+        // The pack's own folder, not a copy; the remote's identity in a folder of its own.
+        let models = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(installed.join(&pack.id), models.path().join(&pack.id)).unwrap();
+        let front = Front::with(models);
+        let remote = front.helper().works(&pack.id).unwrap();
+        assert_eq!(remote.identity(), local.identity());
+        for known in &fotela_media::search::KNOWN {
+            let picture = image::load_from_memory(known.jpeg).unwrap().into_rgb8();
+            let vectors = [&remote, &local].map(|e| (e.photo(&picture).unwrap(), e.text(known.text).unwrap()));
+            assert_eq!(vectors[0], vectors[1], "{} with {}", known.file, pack.id);
         }
-    };
-    // The pack's own folder, not a copy; the remote's identity in a folder of its own.
-    let models = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(installed.join("eg2"), models.path().join("eg2")).unwrap();
-    let front = Front::with(models);
-    let remote = front.helper().works("eg2").unwrap();
-    assert_eq!(remote.identity(), local.identity());
-    for known in &fotela_media::search::KNOWN {
-        let picture = image::load_from_memory(known.jpeg).unwrap().into_rgb8();
-        assert_eq!(
-            remote.photo(&picture).unwrap(),
-            local.photo(&picture).unwrap(),
-            "{}",
-            known.file
-        );
-        assert_eq!(
-            remote.text(known.text).unwrap(),
-            local.text(known.text).unwrap(),
-            "{}",
-            known.text
-        );
     }
 }

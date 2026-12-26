@@ -12,6 +12,7 @@ The photos are `../faces/apollo11.jpg` and `../faces/williams-2004.jpg`
 
 | File | Written |
 | --- | --- |
+| `eg2q8-86e5e51a.json` | 2026-12-26, macOS 27 on an M5, tract 0.23.12: at least 0.9999 with those of `eg2-6fdcc303` |
 | `eg2-6fdcc303.json` | 2026-12-17, macOS 27 on an M5, fotela-search 0.x with tract 0.23.11 |
 
 To write one again, with the pack installed:
@@ -21,6 +22,6 @@ FOTELA_SEARCH_DIR=$PWD/target/release FOTELA_SEARCH_MODELS=<models folder> FOTEL
   cargo test -p fotela-media --lib search::tests::write_the_known_vectors -- --ignored
 ```
 
-With EmbeddingGemma 2, the cosines of each photo with "three men" and "a woman
+With EmbeddingGemma 2, in both packs, the cosines of each photo with "three men" and "a woman
 astronaut in front of a flag" are 0.743 and 0.652 for the Apollo 11 crew, and
 0.596 and 0.798 for Sunita Williams.

@@ -1221,7 +1221,9 @@ dependencies = [
  "tempfile",
  "tokenizers",
  "tract-linalg",
+ "tract-nnef",
  "tract-onnx",
+ "tract-transformers",
  "ureq",
 ]
 

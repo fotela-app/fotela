@@ -75,7 +75,10 @@ pub const KNOWN: [KnownPair; 2] = [
 /// The vectors the known photos and texts give, by pack identity: written
 /// by the helper on the machine the pack was made on
 /// (`assets/search/README.md`). A pack without an entry is not used.
-const EXPECTED: &[(&str, &str)] = &[("eg2-6fdcc303", include_str!("../assets/search/eg2-6fdcc303.json"))];
+const EXPECTED: &[(&str, &str)] = &[
+    ("eg2q8-86e5e51a", include_str!("../assets/search/eg2q8-86e5e51a.json")),
+    ("eg2-6fdcc303", include_str!("../assets/search/eg2-6fdcc303.json")),
+];
 
 #[derive(Debug, Deserialize)]
 struct Expected {
@@ -103,6 +106,9 @@ pub struct PackInfo {
     #[serde(default)]
     pub previous: Vec<String>,
     pub installed: bool,
+    /// The pack that took its place, which is offered instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<String>,
     /// The names of its files; a helper before this said none.
     #[serde(default, skip_serializing)]
     pub files: Vec<String>,
@@ -1138,9 +1144,9 @@ mod tests {
     }
 
     /// `FOTELA_TEST_SEARCH=works` says the helper beside the test programs
-    /// (or in `FOTELA_SEARCH_DIR`) and EmbeddingGemma 2 installed in
-    /// `FOTELA_SEARCH_MODELS` must pass; without it a missing one prints NOT
-    /// TESTED.
+    /// (or in `FOTELA_SEARCH_DIR`) and every pack installed in
+    /// `FOTELA_SEARCH_MODELS`, one at least, must pass; without it a missing
+    /// one prints NOT TESTED.
     #[test]
     fn the_helper_that_comes_with_fotela_passes_its_check_when_said_to() {
         let promised = std::env::var("FOTELA_TEST_SEARCH").is_ok_and(|v| v == "works");
@@ -1154,30 +1160,41 @@ mod tests {
                 )
                 .ok_or_else(|| "no folder to look in".to_owned())
             })
-            .and_then(|helper| Ok((helper.works("eg2").map_err(String::from)?, helper)));
-        match found {
-            Ok((engine, helper)) => {
-                assert_eq!(engine.identity(), "eg2-6fdcc303");
-                // Every pipeline the helper keeps from before gives its own known vectors.
-                let previous = helper.packs().unwrap().into_iter().find(|p| p.id == "eg2").unwrap().previous;
-                for identity in &previous {
-                    let kept = helper.works_as("eg2", Some(identity)).unwrap();
-                    assert_eq!(kept.identity(), identity);
+            .and_then(|helper| {
+                let installed: Vec<PackInfo> = (helper.packs().map_err(String::from)?.into_iter())
+                    .filter(|p| p.installed)
+                    .collect();
+                match installed.is_empty() {
+                    true => Err("no pack is installed".to_owned()),
+                    false => Ok((helper, installed)),
                 }
-                eprintln!(
-                    "fotela-search: checked eg2 under {} pipeline(s) kept from before",
-                    previous.len()
-                );
-                let a = engine.text("three men").unwrap();
-                // Without its photo encoder it passes on the texts, which get the same vectors.
-                let texts = helper.clone().for_texts_only().works("eg2").unwrap();
-                assert!(dot(&a, &texts.text("three men").unwrap()) > 0.9999);
-                assert!(texts.photo(&RgbImage::new(2, 1)).is_err());
-                texts.rest();
-                engine.rest();
-                // Started again with its pack.
-                let b = engine.text("three men").unwrap();
-                assert!(dot(&a, &b) > 0.9999);
+            });
+        match found {
+            Ok((helper, installed)) => {
+                for pack in installed {
+                    let engine = helper.works(&pack.id).unwrap();
+                    assert_eq!(engine.identity(), pack.identity);
+                    // Every pipeline the helper keeps from before gives its own known vectors.
+                    for identity in &pack.previous {
+                        let kept = helper.works_as(&pack.id, Some(identity)).unwrap();
+                        assert_eq!(kept.identity(), identity);
+                    }
+                    eprintln!(
+                        "fotela-search: checked {} under {} pipeline(s) kept from before",
+                        pack.id,
+                        pack.previous.len()
+                    );
+                    let a = engine.text("three men").unwrap();
+                    // Without its photo encoder it passes on the texts, which get the same vectors.
+                    let texts = helper.clone().for_texts_only().works(&pack.id).unwrap();
+                    assert!(dot(&a, &texts.text("three men").unwrap()) > 0.9999);
+                    assert!(texts.photo(&RgbImage::new(2, 1)).is_err());
+                    texts.rest();
+                    engine.rest();
+                    // Started again with its pack.
+                    let b = engine.text("three men").unwrap();
+                    assert!(dot(&a, &b) > 0.9999);
+                }
             }
             Err(why) => {
                 assert!(!promised, "FOTELA_TEST_SEARCH says the helper works: {why}");

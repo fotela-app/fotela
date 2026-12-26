@@ -499,6 +499,7 @@ fn hello(models: &Path) -> serde_json::Value {
                 "identity": k.identity(),
                 "previous": k.previous(),
                 "installed": k.installed(models),
+                "replaced_by": k.replaced_by,
                 "files": k.files.iter().map(|f| f.name).collect::<Vec<_>>(),
             })
         })
@@ -679,7 +680,8 @@ mod tests {
             ..Request::default()
         };
         let packs = answer(dir.path(), &mut loaded, &hello, &[]).unwrap();
-        assert_eq!(packs["packs"][0]["id"], "eg2");
+        assert_eq!(packs["packs"][0]["id"], "eg2q8");
+        assert_eq!(packs["packs"][1]["replaced_by"], "eg2q8", "{packs}");
         assert_eq!(packs["packs"][0]["installed"], false);
         assert_eq!(
             packs["packs"][0]["previous"],
