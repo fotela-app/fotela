@@ -657,6 +657,15 @@ impl Auth {
             None
         }
     }
+
+    /// Whether a request the guard let in as `account` still is that account's. The guard judges the
+    /// head; whoever sends the body an hour later was let in an hour ago. A handler that gives out a
+    /// new way in asks this once the body is there, after it has read
+    /// [`Sessions::ended_at`](crate::session::Sessions::ended_at): in that order no message of the
+    /// sign-in service falls in between.
+    pub(crate) fn still(&self, headers: &HeaderMap, port: u16, account: &AccountId) -> bool {
+        matches!(self.identify(headers, port), Some(Identity::Account(now)) if &now.account_id == account)
+    }
 }
 
 #[cfg(test)]

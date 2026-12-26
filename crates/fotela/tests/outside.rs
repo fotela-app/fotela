@@ -11,6 +11,8 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyP
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 const PASSWORD: &str = "correct horse";
@@ -1761,6 +1763,72 @@ fn a_live_code_for_a_phone_and_an_approval_that_waits_are_dead_after_a_message()
         "the phone that was logged in"
     );
     assert_eq!(phone_asks(&server, &phone, "GET", "/api/v1/libraries", None).status, 200);
+}
+
+/// A request whose head the server has let in and whose body it is waiting for. `who`: the header
+/// that says who asks.
+fn let_in(server: &Server, path: &str, who: &str, body: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(&server.addr).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {0}\r\nConnection: close\r\n{who}\r\nContent-Type: application/json\r\n\
+         Content-Length: {1}\r\nExpect: 100-continue\r\n\r\n",
+        server.addr,
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    // The server asks for the body once a handler reads it, so the guard has let the request in.
+    let asks = b"HTTP/1.1 100 Continue\r\n\r\n";
+    let mut said = vec![0; asks.len()];
+    stream.read_exact(&mut said).unwrap();
+    assert_eq!(said, asks, "{}", String::from_utf8_lossy(&said));
+    stream
+}
+
+/// Its body is sent now: the status of the answer.
+fn finishes(mut stream: TcpStream, body: &str) -> u16 {
+    stream.write_all(body.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer.split(' ').nth(1).unwrap().parse().unwrap()
+}
+
+/// Somebody with a stolen session or phone could otherwise begin these, wait for the owner to sign out
+/// everywhere, and have a new way in.
+#[test]
+fn a_request_let_in_before_a_message_and_finished_after_it_makes_no_code_and_approves_nothing() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    let server = start_for_phones(&cli);
+    let anna = Browser::signs_in(&server, &signer, ID);
+    let phone = adds_a_phone(&anna, &server, "anna");
+    let page = format!(
+        "Origin: http://{}\r\nX-Fotela-Request: 1\r\nCookie: {}",
+        server.addr,
+        anna.header()
+    );
+    let bearer = format!("Authorization: Bearer {phone}");
+    let asking = |browser: &str| {
+        let asked = server.post("/api/v1/sign-in", "{}", &[("User-Agent", browser)]).json();
+        let yes = json!({ "code": asked["code"], "answer": "yes", "number": asked["number"] });
+        (asked["secret"].clone(), yes.to_string())
+    };
+    let ((of_page, page_yes), (of_phone, phone_yes)) = (asking("Firefox"), asking("Safari"));
+    let code = let_in(&server, "/api/v1/devices/code", &page, "{}");
+    let by_page = let_in(&server, "/api/v1/sign-in/approve", &page, &page_yes);
+    let by_phone = let_in(&server, "/api/v1/sign-in/approve", &bearer, &phone_yes);
+
+    let mut claims = ends(&server, ID);
+    claims["events"][DEVICES_EVENT] = json!({});
+    taken(&says_ended(&server, &signer, &claims));
+
+    assert_eq!(finishes(code, "{}"), 401, "a code for a phone");
+    assert_eq!(finishes(by_page, &page_yes), 401, "an approval by a session that has ended");
+    assert_eq!(finishes(by_phone, &phone_yes), 401, "an approval by a phone that is gone");
+    for secret in [of_page, of_phone] {
+        let waited = server.post("/api/v1/sign-in/wait", &json!({ "secret": secret }).to_string(), &[]);
+        assert!(!opens_a_session(&waited), "{}", String::from_utf8_lossy(&waited.body));
+    }
 }
 
 #[test]

@@ -602,11 +602,16 @@ pub(crate) async fn look(
     }
 }
 
+/// The guard's own answer, for a request that was let in and whose session or phone is gone since.
+pub(crate) fn logged_out() -> Response {
+    Failure(StatusCode::UNAUTHORIZED, "log in first".into()).into_response()
+}
+
 /// `POST /api/v1/sign-in/approve` `{"code", "answer": "yes", "number"}` or `{"code", "answer": "no"}`.
 pub(crate) async fn approve(
     Shared(app): Shared<Arc<App>>,
     Extension(identity): Extension<Identity>,
-    ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
+    ConnectInfo(Peer { addr: peer, local, .. }): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -643,6 +648,9 @@ pub(crate) async fn approve(
         ended_at: app.auth.sessions().ended_at(&account.account_id),
         account: account.account_id.clone(),
     };
+    if !app.auth.still(&headers, local.port(), &account.account_id) {
+        return logged_out();
+    }
     match number {
         Some(number) => match app.sign_ins.approve(&code, &approved, number, now) {
             Approval::Approved => crate::login::no_content(None),

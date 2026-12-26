@@ -3,8 +3,8 @@
 //!
 //! A session the sign-in service opened remembers when its answer was made, on the service's clock
 //! ([`ServiceTime`]). A message from that service ends the account's sessions up to the moment it
-//! names and no later one, so a message that comes late, or twice, never ends a sign-in from after
-//! the event ([the sign-in service](../../../docs/architecture/outside-sign-in.md)).
+//! names and no later one, so a message that comes late, or twice, never ends a sign-in at the service
+//! from after the event ([the sign-in service](../../../docs/architecture/outside-sign-in.md)).
 
 use crate::outside::service::ServiceTime;
 use fotela_core::accounts::proof_key;

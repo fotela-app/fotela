@@ -5,15 +5,16 @@
 //! The phone trades the code at `POST /api/v1/devices` ([`crate::devices::issue`]).
 
 use crate::auth::Identity;
+use crate::interim::Peer;
 use crate::listening::Reach;
 use crate::login::{bad_request, no_content};
 use crate::origin::Origin;
 use crate::outside::service::ServiceTime;
 use crate::serve::{App, Failure, Message, code};
-use crate::sign_in::{answer, at, hex, key_of, object, random_bytes};
+use crate::sign_in::{answer, at, hex, key_of, logged_out, object, random_bytes};
 use axum::Extension;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fotela_core::accounts::proof_key;
@@ -140,6 +141,7 @@ fn address(asked: Option<&str>, reach: &Reach) -> Option<String> {
 pub(crate) async fn make(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
+    ConnectInfo(Peer { local, .. }): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -161,6 +163,9 @@ pub(crate) async fn make(
         .into_response();
     };
     let ended_at = app.auth.sessions().ended_at(&account.account_id);
+    if !app.auth.still(&headers, local.port(), &account.account_id) {
+        return logged_out();
+    }
     let made = app
         .device_codes
         .make(&account.account_id, proof_key(&account), ended_at, app.auth.now_ms());

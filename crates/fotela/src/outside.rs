@@ -445,21 +445,32 @@ pub(crate) async fn ended(
         return answered(StatusCode::OK);
     };
     let account_id = account.account_id.clone();
-    app.auth.sessions().ended_at_service(&account_id, ending.at);
-    // Both hang on a `proof_key` that a password changed at the service does not change.
-    app.device_codes.cancel(&account_id);
-    app.sign_ins.drop_approvals(&account_id);
+    let at = ending.at;
+    let end = move |app: &App, account_id: &AccountId| {
+        app.auth.sessions().ended_at_service(account_id, at);
+        // Both hang on a `proof_key` that a password changed at the service does not change.
+        app.device_codes.cancel(account_id);
+        app.sign_ins.drop_approvals(account_id);
+    };
+    end(&app, &account_id);
     if !ending.devices {
         return answered(StatusCode::OK);
     }
     let until = ending.at.with_leeway();
     let (writer, shared) = (app.writer.clone(), app.clone());
     let written = tokio::task::spawn_blocking(move || {
-        writer.run(move |inst| Ok(inst.devices_until(&account_id, until)?.map(|doc| shared.auth.replace(doc))))
+        writer.run(move |inst| {
+            if let Some(doc) = inst.devices_until(&account_id, until)? {
+                shared.auth.replace(doc);
+                // Once more: until a moment ago such a phone could still make a code or approve.
+                end(&shared, &account_id);
+            }
+            Ok(())
+        })
     })
     .await;
     match written {
-        Ok(Ok(_)) => answered(StatusCode::OK),
+        Ok(Ok(())) => answered(StatusCode::OK),
         // The sessions have ended; the phones have not, and the service may try again.
         Ok(Err(e)) => fail_stop(&app, &e).into_response(),
         Err(_) => Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()).into_response(),

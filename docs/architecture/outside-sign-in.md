@@ -170,9 +170,9 @@ names a person and ends every session of theirs; that is what the standard asks 
 - **Sessions, by the service's clock alone.** A session an answer opened remembers that answer's `iat`
   (`Session::made`, in milliseconds). The message ends the account's sessions whose `iat` is not later than
   the event, and every session that no answer opened (one from a password, a code or a phone's approval). So
-  a message that comes late, or twice, never ends a sign-in from after the event. **No list of used `jti` is
-  needed, for the same reason**: a message that comes again ends what it ended the first time and nothing
-  else. A token says the second and no more, so a sign-in in the same second as the event is ended too, and
+  a message that comes late, or twice, never ends a sign-in at the service from after the event. It does end a
+  session a phone approved since, as nothing says when that was; the person signs in again. **No list of used
+  `jti` is needed, for the same reason**: a message sent again by somebody else can take nothing more. A token says the second and no more, so a sign-in in the same second as the event is ended too, and
   the person signs in once again.
 - **An answer from before the event that arrives after it opens nothing.** The account's latest event time
   is kept under the same lock as the sessions (`Table::ended` in `session.rs`), and making a session checks
@@ -188,6 +188,10 @@ names a person and ends every session of theirs; that is what the standard asks 
   is ordered too. An approval is read in `sign_in::wait` after the session is made and before the token is
   given out, beside the account document it is read against there, which leaves no moment for a message to
   arrive in.
+- **A request that was let in before the message and finished after it makes no code and approves nothing.** The
+  guard judges the head of a request, and its body may come an hour later. So both handlers ask once more whether
+  the session or the phone is still there (`Auth::still`), after they have read the account's latest event. Where
+  the phones go too, sessions, codes and approvals are ended once more after the phones are gone.
 - **Phones**, only with the phones event: the account's devices made no later than the event and 60 seconds
   (`Instance::devices_until`, beside `device_remove`, through the writer thread). The event is on the
   service's clock and a device's `created` on this server's, and the two are within a minute of each other. A
