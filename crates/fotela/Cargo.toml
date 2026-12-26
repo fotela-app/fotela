@@ -40,7 +40,7 @@ rustix = { workspace = true, features = ["process"] }
 sysinfo = { workspace = true, features = ["disk"] }
 
 [dev-dependencies]
-fotela-store.workspace = true
+fotela-store = { workspace = true, features = ["conformance"] }
 fotela-media = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 # A stand-in for a search helper on another computer, in `search.rs`'s tests.

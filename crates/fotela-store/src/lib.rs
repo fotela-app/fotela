@@ -13,6 +13,7 @@ mod fsutil;
 pub mod lock_state;
 mod plain;
 mod probe;
+pub mod s3;
 mod sealed;
 pub mod search_folder;
 pub mod session_file;

@@ -20,8 +20,14 @@ conformance = []
 fotela-protocol.workspace = true
 fotela-seal.workspace = true
 blake3.workspace = true
+# Originals in S3-compatible storage (`src/s3/`): the connection and its signatures. Nothing is
+# connected to unless such a storage is set up.
+ring.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+ureq.workspace = true
 walkdir.workspace = true
 zeroize.workspace = true
 
