@@ -1,7 +1,7 @@
 ---
 title: The encrypted mode
 status: draft
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-26
 applies_to: [crates/fotela-store/src/sealed/, crates/fotela-store/src/waiting.rs, crates/fotela-core/src/instance.rs, crates/fotela/src/passphrase.rs, crates/fotela-media/src/scratch.rs]
 ---
 
@@ -49,7 +49,7 @@ The command line answers `Env::passphrase` from the first line of standard input
 
 | What | How it is kept in |
 | --- | --- |
-| The photo or video a decoder is given, and what it makes of it | The HEIC and video decoders read a file. For an original of an external library that is the file itself, through a symbolic link (`Stores::readable_at`, `fotela_media::InPlace`), since it is readable where it lies. For any other it is written, on Linux in a folder in memory: `/dev/shm`, or `FOTELA_MEMORY_DIR`. `Instance::open` looks at what kind of file system that is and refuses to open on anything but `tmpfs` or `ramfs`. `fotela_media::decode_in` sets it once for the process. DNG photos, faces and search go through pipes and write nothing |
+| The photo or video a decoder is given, and what it makes of it | The HEIC and video decoders read a file. For an original of an external library that is the file itself, since it is readable where it lies: ffmpeg gets the opened file as its standard input, the HEIC decoder a symbolic link (`BlobRead::plain_file`, `Stores::readable_at`, `fotela_media::InPlace`). For any other it is written, on Linux in a folder in memory: `/dev/shm`, or `FOTELA_MEMORY_DIR`. `Instance::open` looks at what kind of file system that is and refuses to open on anything but `tmpfs` or `ramfs`. `fotela_media::decode_in` sets it once for the process. DNG photos, faces and search go through pipes and write nothing |
 | The same on macOS | Not kept in. The file is in the temporary folder, on the disk, for as long as the decoder runs, and `serve` says so at each start. macOS is for trying the mode out |
 | The log | A line names a library by its id (`Instance::log_name`, `App::log_name`) and holds no account name, file name or search. An error can name a file inside the data directory, whose name is sealed, and with it the folder the directory was put in, which whoever started fotela chose. The reason why moving in failed is on the page only, since it names files of the export. So is what went wrong with a backup, a scan, a new library or a change of the watched folders, which can name a folder (`BackupDesk::log`, `App::log`) |
 | A core dump | Turned off before the passphrase is read (`passphrase::keep_memory_private`). On Linux other programs of the same user cannot read the process's memory either |

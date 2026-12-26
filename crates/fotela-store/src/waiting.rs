@@ -322,6 +322,8 @@ impl SealedReader {
     }
 }
 
+impl BlobRead for SealedReader {}
+
 impl Read for SealedReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() || self.pos >= self.len {

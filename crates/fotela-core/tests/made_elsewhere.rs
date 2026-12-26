@@ -6,6 +6,7 @@ use common::*;
 use fotela_core::faces::{LibraryFaces, Looked};
 use fotela_core::photo::{Chosen, Opened};
 use fotela_core::{Instance, ThumbSize, Viewer, trash};
+use fotela_media::Source;
 use fotela_media::faces::FaceModel;
 use fotela_media::testkit::{JpegSpec, photo_jpeg};
 
@@ -77,7 +78,12 @@ fn a_thumbnail_made_elsewhere_is_served_as_it_came_and_none_is_kept_of_a_photo_t
     };
     assert!(!keep(turned));
     assert!(matches!(viewer.open_photo(&reader, turned).unwrap(), Opened::Gone));
-    assert!(matches!(viewer.open_photo(&reader, chosen).unwrap(), Opened::Original(o) if o.bytes == photo.bytes));
+    let Opened::Original(original) = viewer.open_photo(&reader, chosen).unwrap() else {
+        panic!("it is there");
+    };
+    assert_eq!(original.bytes, photo.bytes);
+    // A decoder gets the open file itself, unless its bytes are not the photo's.
+    assert_eq!(original.reader.opened().is_some(), !encrypted());
 
     trash::trash(&inst, "family", std::slice::from_ref(&id), "user:test").unwrap();
     trash::empty(&inst, "family", 0, "user:test").unwrap().unwrap();
