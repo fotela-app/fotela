@@ -434,7 +434,7 @@ async function stoppedFrom(server: Running, fn: () => Promise<void>): Promise<vo
   }
 }
 
-/** The whole contract: without accounts, with accounts, and with `--no-login`. */
+/** The whole contract: without accounts, with accounts, with an address for phones, and with `--no-login`. */
 export async function contract(report: Report, dir: string, bin: string): Promise<void> {
   const password = "correct horse battery";
   let data = "";
@@ -604,7 +604,28 @@ export async function contract(report: Report, dir: string, bin: string): Promis
     }
   }
 
-  // 3. accounts, and --no-login
+  // 3. accounts, and an address that a phone can reach
+  {
+    const server = await start(data, bin, ["--origin", "https://photos.example"]);
+    try {
+      await report.check("a code for a phone, and the device it adds, fit their shapes", () =>
+        stoppedFrom(server, async () => {
+          const api = client(server.url);
+          await ok(api.post("/api/v1/session", { login: "anna", password }), "login");
+          const made = await ok(api.post("/api/v1/devices/code", {}), "a code");
+          expectShape("device code", shapes.deviceCode, made);
+          await ok(client(server.url).post("/api/v1/devices", { code: (made as shapes.DeviceCode).code, name: "Phone with a code" }), "a login with the code");
+          const listed = (await ok(api.get("/api/v1/devices"), "devices")) as shapes.Devices;
+          expectShape("devices (added by a code)", shapes.devices, listed);
+          if (listed.devices.find((one) => one.name === "Phone with a code")?.by !== "code") throw new Error(`the phone's entry does not say that a code added it: ${JSON.stringify(listed)}`);
+        }),
+      );
+    } finally {
+      await server.stop();
+    }
+  }
+
+  // 4. accounts, and --no-login
   {
     const server = await start(data, bin, ["--no-login"]);
     try {

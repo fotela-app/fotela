@@ -4,6 +4,7 @@ export const outside = {
   someService: "a sign-in service",
   forgot: "Do you sign in with {name}? Then your password is there, not here.",
   passwordIsThere: "Your password is with {name}. Change it there.",
+  devicesIntro: "Phones and programs stay logged in, also after you change your password with {name}. Revoking one logs it out.",
   noReset: "Signs in with {name}, so there is no password here to reset.",
   noPassword: "This account signs in with {name}, and gets no password here. Go to the login page and choose Sign in with {name}.",
   loginPage: "Go to the login page",

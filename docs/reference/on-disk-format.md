@@ -1,7 +1,7 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -388,6 +388,7 @@ All three are in `meta/system/`, rewritten whole on every change, never in the i
 - An account's new keys come after `grants`, in alphabetical order: `ends` (a time in UTC: from then the account is as disabled), `invitation` (the id of the link it was made with), `left` (ids of libraries the account left while a group still grants them), `outside_id` (the id at the [sign-in service](../architecture/outside-sign-in.md) by which the person is signed in, 1 to 255 visible ASCII characters; it counts only while the password is the word `outside`), `removed` (true: only `account_id`, `name` and `created` still mean anything; `disabled` is true with it, the password is the text `removed` and the login is `gone-` and the id in lower case) and `seen_shared` (when the account last looked at what is shared with it).
 - An account's `password` is the PHC string of its Argon2id hash, or a word that is no hash, so that every build refuses every password: `removed`, `unset` for the first administrator until their first password is set, or `outside` for an account a sign-in service signs in. A build that does not know `outside` lets nobody log in to it, and an administrator can set a password there; from then on the password counts and the `outside_id` that stays beside it does not.
 - A grant `{library_id, level}` may carry `since`, the time it was first given.
+- A device is `{device_id, account_id, name, token, created, by?}`, `token` being the BLAKE3 hash of its token ([listening and devices](../architecture/listening-and-devices.md) §28.2). `by` (`add-a-phone`) says how the device was added when not with the password. The one value written is `code`, for a phone that logged in with a one-time code; the key is left out for a device that logged in with the password, so a document without such a phone is byte for byte what it was. Any value of `by`, one a later build writes included, is kept, and means that the device needs the account's current password to set a new one.
 - `groups` comes after `devices`: `[{"group_id", "name", "members": [account_id…], "grants": [grant…]}]`. A group's grants are its own; no account's `grants` holds what a group gives.
 
 **`links.json`** (`{"v", "links"}`). A link is `{link_id, kind, created, by?, ends?, used?, withdrawn?, token?, hash?, account_id?, name?, role?, groups?, grants?, own_library?, library_id?, relation?, account_ends?, album_id?}` in this order, each key left out while absent, empty or false. `kind` is free text: `invitation`, `reset`, `collect`, or one a later build adds, which is kept and not refused. Ids are ULIDs, times are UTC.

@@ -138,10 +138,10 @@ export async function sendJson<S extends Shape>(
   path: string,
   body: unknown,
   shape: S | null,
-  signal?: AbortSignal,
+  options: Pick<RequestInit, "signal" | "keepalive"> = {},
 ): Promise<Infer<S> | null> {
   const response = await request(method, path, {
-    signal,
+    ...options,
     headers: {
       accept: "application/json",
       "content-type": "application/json",

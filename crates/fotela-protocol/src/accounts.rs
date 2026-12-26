@@ -13,6 +13,9 @@
 //! * A device token is stored only as its BLAKE3 hash. `devices` is not
 //!   written while there is none, so a document without devices is byte for
 //!   byte what it was before devices existed.
+//! * A device's `by`, after `created`, says it was added without the password
+//!   and is left out otherwise, so a document whose devices all logged in with
+//!   the password is byte for byte what it was before `by` existed.
 //! * The keys added by `family-and-friends` (an account's `ends`,
 //!   `invitation`, `left`, `removed`, `seen_shared`; the top-level `groups`)
 //!   are left out while empty, and an account's come after `grants` in
@@ -26,6 +29,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub const ACCOUNTS_VERSION: u32 = 1;
+
+/// [`Device::by`] of a device that logged in with a one-time code.
+pub const DEVICE_BY_CODE: &str = "code";
 
 /// What stands in `password` until the account's first password is set. Setting one replaces it for
 /// good, whatever build does it, so it says that the account never had a password.
@@ -177,6 +183,11 @@ pub struct Device {
     /// token. Never the token.
     pub token: String,
     pub created: Timestamp,
+    /// How the device was added when not with the password; this build writes only
+    /// [`DEVICE_BY_CODE`]. With any value here, one this build does not know included, the
+    /// device needs the account's current password to set a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -190,6 +201,7 @@ impl fmt::Debug for Device {
             .field("name", &self.name)
             .field("token", &"<hidden>")
             .field("created", &self.created)
+            .field("by", &self.by)
             .finish_non_exhaustive()
     }
 }
@@ -430,6 +442,7 @@ mod tests {
             name: name.into(),
             token: TOKEN_HASH.into(),
             created: Timestamp::from_unix_seconds(86_400),
+            by: None,
             extra: BTreeMap::new(),
         }
     }
@@ -505,6 +518,53 @@ mod tests {
             "{written}"
         );
         assert_eq!(AccountsDoc::parse(written.as_bytes()).unwrap().to_bytes(), written.as_bytes());
+    }
+
+    /// What a device added by a code looks like, after one that logged in with the password.
+    /// Changing a byte of this means existing data directories no longer read back the same.
+    const GOLDEN_DEVICE_BY_CODE: &str = r#"  ],
+  "devices": [
+    {
+      "device_id": "0000000000000000000000000N",
+      "account_id": "00000000000000000000000001",
+      "name": "Anna's iPhone",
+      "token": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+      "created": "1970-01-02T00:00:00Z"
+    },
+    {
+      "device_id": "0000000000000000000000000P",
+      "account_id": "00000000000000000000000002",
+      "name": "本的手机",
+      "token": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+      "created": "1970-01-02T00:00:00Z",
+      "by": "code"
+    }
+  ]
+}
+"#;
+
+    fn golden_with_a_device_by_code() -> String {
+        let accounts = GOLDEN
+            .strip_suffix("  ]\n}\n")
+            .expect("the golden document ends its accounts");
+        format!("{accounts}{GOLDEN_DEVICE_BY_CODE}")
+    }
+
+    #[test]
+    fn a_device_added_by_a_code_is_written_byte_for_byte_as_pinned_and_reads_back() {
+        let mut doc = doc_with_devices();
+        doc.devices[1].by = Some(DEVICE_BY_CODE.into());
+        let golden = golden_with_a_device_by_code();
+        assert_eq!(String::from_utf8(doc.to_bytes()).unwrap(), golden);
+        assert_eq!(AccountsDoc::parse(golden.as_bytes()).unwrap(), doc);
+    }
+
+    #[test]
+    fn a_way_of_adding_a_device_this_build_does_not_know_survives_a_rewrite() {
+        let newer = golden_with_a_device_by_code().replace("\"by\": \"code\"", "\"by\": \"passkey\"");
+        let parsed = AccountsDoc::parse(newer.as_bytes()).unwrap();
+        assert_eq!(parsed.devices[1].by.as_deref(), Some("passkey"));
+        assert_eq!(String::from_utf8(parsed.to_bytes()).unwrap(), newer);
     }
 
     #[test]

@@ -1,5 +1,6 @@
-//! The device routes: an app logs in once with the password and gets a token,
-//! a person lists their devices and revokes one.
+//! The device routes: an app logs in once, with the password or with a
+//! one-time code ([`crate::device_code`]), and gets a token; a person lists
+//! their devices and revokes one.
 //!
 //! The token is in the answer to `issue` and nowhere else: only its hash is
 //! stored, and nothing here prints it. The password is checked by
@@ -7,11 +8,13 @@
 //! page's login; the document is written and replaced on the writer thread.
 
 use crate::auth::Identity;
+use crate::device_code::{CODE_KEY, dead};
 use crate::interim::Peer;
 use crate::login::{
     Attempt, attempt, bad_request, busy, client_addr, no_content, parse_strings, refusal, shown, too_many, wrong_login,
 };
 use crate::serve::{App, Failure, Message, Path, code, fail_stop};
+use crate::throttle::Verdict;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -19,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::Error;
 use fotela_core::accounts::{NewDevice, Refusal, check_device_name, device_token_hash, new_device_token, proof_key};
-use fotela_protocol::{AccountId, DeviceId};
+use fotela_protocol::{AccountId, DEVICE_BY_CODE, DeviceId};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -35,15 +38,33 @@ fn no_such_device() -> Response {
     Failure(StatusCode::NOT_FOUND, "there is no such device".into()).into_response()
 }
 
-/// `POST /api/v1/devices` `{"login", "password", "name"}`: log a device in; the answer holds its token.
+/// What a device logs in with.
+enum Proof {
+    Password { login: String, password: String },
+    Code(String),
+}
+
+/// The two bodies of a device login: `{"login", "password", "name"}` or `{"code", "name"}`, and
+/// no mixture of them.
+fn parse_login(body: &[u8]) -> Result<(Proof, String), String> {
+    if serde_json::from_slice::<Value>(body).is_ok_and(|body| body.get("code").is_some()) {
+        let [code, name] = parse_strings(body, ["code", "name"])?;
+        return Ok((Proof::Code(code), name));
+    }
+    let [login, password, name] = parse_strings(body, ["login", "password", "name"])?;
+    Ok((Proof::Password { login, password }, name))
+}
+
+/// `POST /api/v1/devices` `{"login", "password", "name"}` or `{"code", "name"}`: log a device in;
+/// the answer holds its token.
 pub(crate) async fn issue(
     State(app): State<Arc<App>>,
     ConnectInfo(Peer { addr: peer, .. }): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let [login, password, name] = match parse_strings(&body, ["login", "password", "name"]) {
-        Ok(fields) => fields,
+    let (proof, name) = match parse_login(&body) {
+        Ok(parsed) => parsed,
         Err(message) => return bad_request(message),
     };
     if app.auth.accounts().accounts.is_empty() {
@@ -53,18 +74,41 @@ pub(crate) async fn issue(
         )
         .into_response();
     }
-    // Before the password is looked at: a bad name is not a wrong password.
+    // Before the password or the code is looked at: a bad name is not a wrong password, and
+    // does not use the code up.
     let name = match check_device_name(&name) {
         Ok(name) => name,
         Err(r) => return refusal(&r).into_response(),
     };
     let addr = client_addr(&app, peer, &headers);
-    let account = match attempt(&app, addr, login.clone(), password, None).await {
-        Ok(Attempt::Right(account)) => account,
-        Ok(Attempt::Wrong) => return wrong_login(),
-        Ok(Attempt::Wait { ms }) => return too_many(ms),
-        Ok(Attempt::Busy) => return busy(),
-        Err(failure) => return failure.into_response(),
+    let by_code = matches!(proof, Proof::Code(_));
+    // The account, the proof key it must still have when the device is added, and what the
+    // throttle counts this login under.
+    let (account, verified, key) = match proof {
+        Proof::Password { login, password } => match attempt(&app, addr, login.clone(), password, None).await {
+            Ok(Attempt::Right(account)) => {
+                let verified = proof_key(&account);
+                (*account, verified, login)
+            }
+            Ok(Attempt::Wrong) => return wrong_login(),
+            Ok(Attempt::Wait { ms }) => return too_many(ms),
+            Ok(Attempt::Busy) => return busy(),
+            Err(failure) => return failure.into_response(),
+        },
+        Proof::Code(code) => {
+            let now = app.auth.now_ms();
+            if let Verdict::Wait { ms } = app.login.throttle.check(addr, CODE_KEY, now) {
+                return too_many(ms);
+            }
+            let Some((id, proof)) = app.device_codes.take(&code, now) else {
+                return dead(&app, addr);
+            };
+            let doc = app.auth.accounts();
+            let Some(account) = doc.accounts.iter().find(|a| a.account_id == id) else {
+                return dead(&app, addr);
+            };
+            (account.clone(), proof, CODE_KEY.to_owned())
+        }
     };
     let token = match new_device_token() {
         Ok(token) => token,
@@ -74,7 +118,8 @@ pub(crate) async fn issue(
         account_id: account.account_id.clone(),
         name,
         token_hash: device_token_hash(&token),
-        verified: proof_key(&account),
+        verified,
+        by: by_code.then(|| DEVICE_BY_CODE.to_owned()),
     };
     let writer = app.writer.clone();
     let shared = app.clone();
@@ -90,13 +135,15 @@ pub(crate) async fn issue(
     .await;
     match result {
         Ok(Ok(Ok(id))) => {
-            app.login.throttle.succeeded(addr, &login);
+            app.login.throttle.succeeded(addr, &key);
             answer(
                 StatusCode::CREATED,
                 serde_json::json!({ "token": token, "device_id": id.to_string(), "account": shown(&account) }),
             )
         }
-        // The password changed or the account was disabled while this request was being checked.
+        // The password changed or the account was disabled while this request was being checked,
+        // or since the code was made.
+        Ok(Ok(Err(Refusal::NotVerified))) if by_code => dead(&app, addr),
         Ok(Ok(Err(Refusal::NotVerified))) => wrong_login(),
         Ok(Ok(Err(r))) => refusal(&r).into_response(),
         Ok(Err(Error::Rejected(message))) => bad_request(message),
@@ -150,6 +197,9 @@ pub(crate) fn device_views(app: &App, account_id: &AccountId) -> Vec<Value> {
         });
         if let Some(at) = app.auth.last_used(&d.device_id) {
             device["last_used"] = at.to_string().into();
+        }
+        if let Some(by) = &d.by {
+            device["by"] = by.as_str().into();
         }
         devices.push(device);
     }
