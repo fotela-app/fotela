@@ -3704,6 +3704,26 @@ while (my $line = <STDIN>) {
     }
 
     #[test]
+    fn choosing_the_model_from_before_ends_the_move_also_while_the_smaller_one_is_downloaded() {
+        let w = World::from_before(By::Helper);
+        w.touch("download-hold");
+        w.use_by_choice(None);
+        w.check_again();
+        w.until("the download", |m| m["download"]["model"] == "eg2q8");
+        assert_eq!(w.choose("eg2").0, 200);
+        w.untouch("download-hold");
+        w.until("the download over", |m| m.get("download").is_none());
+        w.check_again();
+        std::thread::sleep(Duration::from_secs(2));
+        w.serving("eg2-1");
+        let model = w.model();
+        assert_eq!((&model["model"], model.get("switch")), (&"eg2".into(), None), "{model}");
+        assert_eq!(w.settings()["model"], "eg2");
+        assert_eq!(w.described("eg2q8-1"), Vec::<String>::new());
+        assert_eq!(w.search("").0, 200);
+    }
+
+    #[test]
     fn a_chosen_model_is_kept_when_the_default_changes() {
         let w = World::from_before(By::Helper);
         w.check_again();
