@@ -5,7 +5,7 @@ use crate::common::{PASSPHRASE, Sandbox, env, folder_snapshot, live_video, photo
 use fotela_core::accounts::{NewAccount, PasswordCost, hash_password};
 use fotela_core::{
     AskPassphrase, Env, Error, ExternalFolder, Instance, Opener, Passphrase, RecoveryCode, Resolved, ScanOptions, ThumbSize,
-    Typed, VerifyOptions, Viewer,
+    Typed, VerifyOptions, Viewer, trash,
 };
 use fotela_media::testkit::{JpegSpec, display_p3_heic, photo_jpeg};
 use fotela_protocol::{Op, Role};
@@ -280,6 +280,12 @@ fn an_external_library_leaves_no_word_of_its_folder_and_its_folder_stays_as_it_i
     op("tag.add", json!({"assets": all, "tag": WORD}));
     op("asset.trash", json!({"assets": all[..1]}));
     op("asset.purge", json!({"asset": all[0], "content_hashes": []}));
+    trash::trash(&inst, &slug, &all[1..2], ACTOR).unwrap();
+    let emptied = trash::empty(&inst, &slug, 0, ACTOR).unwrap().unwrap();
+    assert_eq!(emptied.purged, 1, "{emptied:?}");
+    let lib = inst.library(&slug).unwrap().library_id.clone();
+    let refused = inst.import_staged(&lib, Vec::new());
+    assert!(matches!(refused, Err(Error::Rejected(_))), "{refused:?}");
     let checked = inst.verify(None, VerifyOptions { full: true }).unwrap();
     let kinds: Vec<&str> = checked.errors.iter().map(|e| e.kind).collect();
     assert_eq!(kinds, ["external-missing"], "{checked:#?}");
@@ -288,11 +294,12 @@ fn an_external_library_leaves_no_word_of_its_folder_and_its_folder_stays_as_it_i
     assert_eq!(with_word(&sb.data(), WORD.as_bytes()), Vec::<String>::new());
     assert_eq!(folder_snapshot(&folder), before);
 
-    // With the index and the folder gone, everything but the originals is still known: one is in the trash.
+    // With the index and the folder gone, everything but the originals is still known: one was purged and one
+    // emptied from the trash.
     fs::remove_file(sb.data().join("db/index.db")).unwrap();
     fs::rename(&folder, sb.dir.path().join("unmounted")).unwrap();
     let viewer = Viewer::beside(&sb.open()).unwrap();
-    assert_eq!(viewer.timeline(&slug, true, None, 50).unwrap().items.len() as u64, shown - 1);
+    assert_eq!(viewer.timeline(&slug, true, None, 50).unwrap().items.len() as u64, shown - 2);
 }
 
 #[test]

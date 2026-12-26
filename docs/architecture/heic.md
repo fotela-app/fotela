@@ -1,7 +1,7 @@
 ---
 title: HEIC decoding
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela-media/src/heif.rs, crates/fotela-media/src/icc.rs, scripts/build-heif-bundle.sh]
 ---
 

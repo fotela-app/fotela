@@ -1,7 +1,7 @@
 ---
 title: Video thumbnails
 status: current
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela-media/src/video.rs, scripts/build-video-bundle.sh]
 ---
 

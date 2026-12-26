@@ -172,6 +172,18 @@ fn an_encrypted_library_is_served() {
     let thumb = server.request(&address, &cookie);
     assert_eq!((thumb.status, thumb.header("content-type")), (200, Some("image/jpeg")));
     assert_eq!(server.request(&address, &cookie).body, thumb.body);
+    let body = json!({"slug": "films", "external_root": cli.src(), "password": PASSWORD}).to_string();
+    assert_eq!(server.post("/api/admin/libraries", &body, &cookie).status, 201);
+    let before = files(&cli.src());
+    let headers = [
+        cookie[0],
+        ("Content-Type", "application/octet-stream"),
+        ("Fotela-Name", "sent.jpg"),
+    ];
+    let refused = server.post_bytes("/api/v1/libraries/films/uploads", &photo_jpeg(&spec, 32, 32), &headers);
+    assert_eq!(refused.status / 100, 4, "{}", String::from_utf8_lossy(&refused.body));
+    assert!(files(&cli.src()) == before, "an upload wrote into the folder");
+    // The writer is still there.
     let made = server.post("/api/admin/libraries", r#"{"slug": "trips"}"#, &cookie);
     assert_eq!(made.status, 201, "{}", String::from_utf8_lossy(&made.body));
 }
