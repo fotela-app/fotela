@@ -1,8 +1,8 @@
 // What the console's four sections share: the page an administrator alone gets, the password asked
 // again, and a job that runs or has ended.
 import { useNavigate } from "@tanstack/react-router";
-import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useEffect } from "react";
+import { type UseMutationResult, type UseQueryResult, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
 import { type Fixable, useIsEncrypted, useIsFixed, useSession } from "../../api/queries";
 import type { Ended, Jobs, JobKind } from "../../api/shapes";
@@ -145,6 +145,60 @@ export function OwnPassword({
       )}
     </Field>
   );
+}
+
+/**
+ * The person's own password with a change that gives power over the server away: the field to show, empty (null) when
+ * there is nobody to ask (no account, or --no-login); of a person who has none, the way to sign in again. `send` makes the change and forgets it whatever came
+ * back: the mutation cache holds what a change was sent with, the password too, for as long as its dialog is open. So
+ * the answer goes to `done`, and `error` is the failure to show. A wrong password is said at the field instead, which is
+ * emptied and focused; it is told by its code, since a 403 is also the answer to who is no administrator any more.
+ */
+export function useOwnPassword() {
+  const session = useSession().data;
+  const asks = session?.account !== undefined && !session.no_login;
+  const again = useSignInAgain();
+  const lack = useLack();
+  const [typed, setTyped] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [error, setError] = useState<Error | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+
+  /** What the change is to carry, or null while the person has yet to say who they are. */
+  const current = (): { current?: string } | null => {
+    if (!asks) return {};
+    const missing = lack(typed);
+    if (missing === null) return again === null ? { current: typed } : {};
+    setProblem(missing);
+    input.current?.focus();
+    return null;
+  };
+  const send = <A, V>(change: UseMutationResult<A, Error, V>, variables: V, done: (answer: A) => void) => {
+    setProblem(null);
+    setError(null);
+    change.mutate(variables, {
+      onSuccess: (answer) => {
+        setTyped("");
+        done(answer);
+      },
+      onError: (failure) => {
+        if (!(failure instanceof ApiError && failure.code === "wrong_current")) {
+          setError(failure);
+          return;
+        }
+        setTyped("");
+        setProblem(t("jobs.yourPasswordWrong"));
+        input.current?.focus();
+      },
+      onSettled: () => change.reset(),
+    });
+  };
+  const type = (value: string) => {
+    setTyped(value);
+    setProblem(null);
+  };
+  const field = asks ? <OwnPassword value={typed} onChange={type} inputRef={input} error={problem} /> : null;
+  return { field, current, send, error };
 }
 
 export function Moment({ iso }: { iso: string }) {

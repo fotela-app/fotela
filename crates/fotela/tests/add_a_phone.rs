@@ -295,7 +295,11 @@ fn a_password_change_voids_a_code() {
     is_dead(&trade(&server, &by_bea, "phone"));
 
     let before_the_reset = code_for(&server, &bea);
-    change_bea(&server, &anna, &json!({ "password": "bea's third password" }));
+    change_bea(
+        &server,
+        &anna,
+        &json!({ "password": "bea's third password", "current": ANNA }),
+    );
     is_dead(&trade(&server, &before_the_reset, "phone"));
     let bea = server.login("bea", "bea's third password");
     assert!(devices(&server, &bea).is_empty());
@@ -390,6 +394,7 @@ fn a_phone_added_by_a_code_needs_the_old_password_to_set_a_new_one() {
     assert_eq!(refused.json()["code"], "current_needed");
     let wrong = set_password(&server, &phone, &json!({ "current": "not it", "new": new }));
     assert_eq!(wrong.status, 403, "{}", text(&wrong));
+    assert_eq!(wrong.json()["code"], "wrong_current");
     // Nothing changed: the old password logs in, every device and session stays.
     let again = server.login("bea", BEA);
     for token in [&phone, &other] {
@@ -412,6 +417,51 @@ fn a_phone_added_by_a_code_needs_the_old_password_to_set_a_new_one() {
     // It is still a phone a code added.
     let second = set_password(&server, &phone, &json!({ "new": "bea's password once more" }));
     assert_eq!(second.status, 400, "{}", text(&second));
+}
+
+#[test]
+fn a_phone_a_code_added_to_an_administrators_account_cannot_take_the_server_without_the_password() {
+    let cli = people();
+    let server = serve(&cli, QUIET);
+    let anna = server.login("anna", ANNA);
+    let phone = phone_by_code(&server, &anna, "by a code");
+    let bearer = format!("Bearer {phone}");
+    let listed = by_token(&server, "/api/v1/accounts", &phone).json();
+    let id = |login: &str| {
+        let accounts = listed["accounts"].as_array().unwrap();
+        let found = accounts.iter().find(|a| a["login"] == login).unwrap();
+        found["account_id"].as_str().unwrap().to_owned()
+    };
+    let (own, beas) = (id("anna"), id("bea"));
+    let meta = cli.data().join("meta/system");
+    let written = || ["accounts.json", "links.json"].map(|name| std::fs::read(meta.join(name)).ok());
+    let before = written();
+    for (path, body) in [
+        (
+            format!("/api/v1/accounts/{own}"),
+            json!({ "password": "anna's, from the phone" }),
+        ),
+        (
+            format!("/api/v1/accounts/{beas}"),
+            json!({ "password": "bea's, from the phone" }),
+        ),
+        (format!("/api/v1/accounts/{beas}"), json!({ "role": "administrator" })),
+        (format!("/api/v1/accounts/{own}/reset"), json!({})),
+        (
+            "/api/v1/invitations".to_owned(),
+            json!({ "name": "Mallory", "role": "administrator" }),
+        ),
+        (
+            "/api/v1/accounts".to_owned(),
+            json!({ "login": "mallory", "name": "Mallory", "role": "administrator", "password": "mallory's own" }),
+        ),
+    ] {
+        let refused = server.bare("POST", &path, &[("Authorization", &bearer)], Some(&body.to_string()));
+        assert_eq!(refused.status, 400, "{path} {body}: {}", text(&refused));
+        assert_eq!(refused.json()["code"], "current_needed", "{path} {body}");
+    }
+    assert_eq!(written(), before);
+    server.login("anna", ANNA);
 }
 
 #[test]

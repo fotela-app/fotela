@@ -341,8 +341,9 @@ export const invitation = object({
 });
 export type Invitation = Infer<typeof invitation>;
 export const invitations = object({ invitations: list(invitation) });
-/** `POST /api/v1/invitations` (201) answers the token once with the invitation; `GET …/{link_id}` answers it while the invitation is live. */
+/** `POST /api/v1/invitations` (201) answers the token with the invitation; `GET …/{link_id}` answers it again while the invitation is live, but never one for an administrator. */
 export const madeInvitation = object({ invitation, token: str });
+export type MadeInvitation = Infer<typeof madeInvitation>;
 export const oneInvitation = object({ invitation, "token?": str });
 export const withdrawnInvitation = object({ invitation });
 /** A collect link of an album as the contract gives it; `ends` absent means never. */

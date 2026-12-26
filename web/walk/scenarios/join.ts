@@ -70,7 +70,7 @@ export async function join(report: Report, ctx: Ctx): Promise<void> {
             const designed = await byDesign(ctx);
             const anna = await setUpAdministrator(server.url);
             const dan = await addMember(anna, "dan", "Dan", [SLUG]);
-            const made = succeeded(await anna.post(`/api/v1/accounts/${dan}/reset`, {}), "reset link") as { token: string };
+            const made = succeeded(await anna.post(`/api/v1/accounts/${dan}/reset`, { current: PASSWORD }), "reset link") as { token: string };
             const page = await pageOf(browser, server.url, "no session");
             listen(page, asked);
             await page.goto(`${server.url}/reset#${made.token}`);

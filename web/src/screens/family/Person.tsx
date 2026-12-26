@@ -18,6 +18,7 @@ import { endAfterDays, localDay, startOfLocalDay, tomorrowDay } from "../../shar
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { ErrorPage, LoadingPage, NotFound } from "../../shell/states";
 import { Button, Field, inputClass } from "../../ui";
+import { AdministratorDialog } from "./AdministratorDialog";
 import { Avatar } from "./Avatar";
 import { InPhotos } from "./InPhotos";
 import { RelateForm } from "./RelateForm";
@@ -297,6 +298,8 @@ function EndsRow({ account, locked }: { account: ManagedAccount; locked: boolean
 
 function RoleRow({ account, locked }: { account: ManagedAccount; locked: boolean }) {
   const change = useChangeAccount();
+  // The select stays on the role the account has until the dialog's change is made.
+  const [promoting, setPromoting] = useState(false);
   return (
     <Row title={t("person.role")} hint={t("person.roleHint")}>
       <select
@@ -304,12 +307,16 @@ function RoleRow({ account, locked }: { account: ManagedAccount; locked: boolean
         className={`${inputClass} w-auto`}
         value={account.role}
         disabled={locked || change.isPending}
-        onChange={(event) => change.mutate({ id: account.account_id, role: event.target.value })}
+        onChange={(event) => {
+          if (event.target.value === "administrator") setPromoting(true);
+          else change.mutate({ id: account.account_id, role: event.target.value });
+        }}
       >
         <option value="member">{t("person.member")}</option>
         <option value="administrator">{t("person.administrator")}</option>
       </select>
       <ErrorText error={change.error} />
+      {promoting ? <AdministratorDialog accountId={account.account_id} name={account.name} onClose={() => setPromoting(false)} /> : null}
     </Row>
   );
 }

@@ -9,6 +9,7 @@ import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
 import { login as words } from "../../src/i18n/en/login.ts";
 import { maintenance as maintenanceWords } from "../../src/i18n/en/maintenance.ts";
 import { outside as outsideWords } from "../../src/i18n/en/outside.ts";
+import { person as personWords } from "../../src/i18n/en/person.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
 import type { RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
@@ -166,6 +167,48 @@ export async function outside(report: Report, ctx: Ctx): Promise<void> {
             });
             await quiet(page);
             // The refused answer is one the page is told of by its address, not by a status.
+            page.expectClean(await allowed());
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "An administrator is made after signing in again",
+        async () => {
+          const server = await world();
+          try {
+            const page = await pageOf(browser, server.url, "making an administrator without a password");
+            service.asksFirst = false;
+            await page.goto(`${server.url}/sign-in/start`);
+            await waitForAccount(page, "Anna");
+            await quiet(page);
+            const anna = client(server.url, (await cookiesOf(page)).map((one) => `${one.name}=${one.value}`).join("; "));
+            const made = succeeded(await anna.post("/api/v1/accounts", { login: "cara", name: "Cara", role: "member", password: "a long made-up password" }), "making Cara") as { account: { account_id: string } };
+            const roleNow = async () => {
+              const { accounts } = succeeded(await anna.get("/api/v1/accounts"), "the accounts") as { accounts: { login: string; role: string }[] };
+              return accounts.find((one) => one.login === "cara")?.role;
+            };
+            const dialog = page.getByRole("dialog", { name: say(personWords.makeAdminTitle, { name: "Cara" }) });
+            const open = async () => {
+              await page.goto(`${server.url}/family/${made.account.account_id}`);
+              await page.getByLabel(personWords.role, { exact: true }).selectOption({ label: personWords.administrator });
+              await dialog.waitFor();
+            };
+            await open();
+            if ((await dialog.getByLabel(jobsWords.yourPassword, { exact: true }).count()) !== 0) throw new Error("a password is asked of a person who has none");
+            await dialog.getByRole("button", { name: personWords.makeAdmin, exact: true }).click();
+            await dialog.getByText(say(outsideWords.againFirst, { name: NAME })).waitFor();
+            if ((await roleNow()) !== "member") throw new Error("an administrator was made before Anna signed in again");
+            await dialog.getByRole("link", { name: say(outsideWords.againLink, { name: NAME }) }).click();
+            await page.waitForURL(`${server.url}/family`);
+            await quiet(page);
+            await open();
+            await dialog.getByText(say(outsideWords.againDone, { name: NAME })).waitFor();
+            await dialog.getByRole("button", { name: personWords.makeAdmin, exact: true }).click();
+            await dialog.waitFor({ state: "detached" });
+            if ((await roleNow()) !== "administrator") throw new Error("Cara is not an administrator");
+            await quiet(page);
             page.expectClean(await allowed());
           } finally {
             await server.stop();

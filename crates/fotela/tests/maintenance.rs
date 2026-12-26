@@ -257,6 +257,7 @@ fn the_page_is_shown_what_emptying_removes_and_emptying_removes_only_what_has_be
     }
     let wrong = empty(&server, &admin, "not the password");
     assert_eq!((wrong.status, error_of(&wrong).as_str()), (403, "the password is wrong"));
+    assert_eq!(wrong.json()["code"], "wrong_current");
     assert_eq!(trashed(&server, &admin).len(), 4, "nothing was emptied");
     assert_eq!(jobs(&server, &admin), json!({ "last": {} }), "nothing ran");
 

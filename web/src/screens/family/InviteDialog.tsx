@@ -1,11 +1,12 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useState } from "react";
 import { type InvitationRequest, useFamily, useGroups, useLibraries, useMakeInvitation, useOwnMember } from "../../api/queries";
+import type { MadeInvitation } from "../../api/shapes";
 import { formatEndDay, t } from "../../i18n";
 import { endAfterDays, startOfLocalDay, tomorrowDay } from "../../sharing/ends";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, Field, inputClass } from "../../ui";
 import { QrCode } from "../../ui/QrCode";
-import { useFixed } from "../console/parts";
+import { useFixed, useOwnPassword } from "../console/parts";
 import { LinkBox, linkFor } from "./LinkBox";
 import { firstOther, othersOf, useHasAccount } from "./RelateForm";
 
@@ -18,15 +19,15 @@ function accountEnds(end: End, date: string): string | undefined {
   return undefined;
 }
 
-/** Makes an invitation, then shows its link and QR code once. */
+/** Makes an invitation, for an administrator with one's own password, then shows its link and QR code. */
 export function InviteDialog({ onClose }: { onClose: () => void }) {
   const make = useMakeInvitation();
   const libraries = useLibraries();
   const groups = useGroups();
   const family = useFamily();
   const ownMember = useOwnMember();
-  const { reset } = make;
-  useEffect(() => reset, [reset]);
+  const password = useOwnPassword();
+  const [made, setMade] = useState<MadeInvitation | null>(null);
   const [name, setName] = useState("");
   const [role, setRole] = useState("member");
   const [levels, setLevels] = useState<Record<string, string>>({});
@@ -44,7 +45,9 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const body: InvitationRequest = { name: name.trim(), role, own_library: own && !librariesFixed };
+    const current = role === "administrator" ? password.current() : {};
+    if (current === null) return;
+    const body: InvitationRequest = { name: name.trim(), role, own_library: own && !librariesFixed, ...current };
     const grants = Object.entries(levels).map(([library, level]) => ({ library, level }));
     if (role === "member" && grants.length > 0) body.grants = grants;
     if (ticked.length > 0) body.groups = ticked;
@@ -66,11 +69,10 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
       }
       body.relation = { kind, of: target };
     }
-    make.mutate(body);
+    password.send(make, body, setMade);
   };
 
-  const made = make.data;
-  if (made !== undefined && made !== null) {
+  if (made !== null) {
     const link = linkFor("join", made.token);
     const ends = made.invitation.ends;
     return (
@@ -83,6 +85,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
           <p>{t("invite.readyLead")}</p>
           <LinkBox link={link} />
           <p className="text-muted">{ends ? t("invite.readyNote", { date: formatEndDay(ends) ?? ends }) : t("invite.worksOnce")}</p>
+          {made.invitation.role === "administrator" ? <p className="font-semibold">{t("invite.shownOnce")}</p> : null}
           <div className="flex flex-wrap justify-end gap-3">
             <Button variant="go" onClick={onClose}>
               {t("invite.done")}
@@ -211,7 +214,8 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
             {(props) => <input {...props} type="date" className={inputClass} min={tomorrow} value={date} onChange={(event) => setDate(event.target.value)} required />}
           </Field>
         ) : null}
-        <ErrorText error={make.error ?? ownMember.error} />
+        {role === "administrator" ? password.field : null}
+        <ErrorText error={password.error ?? ownMember.error} />
         <div className="flex flex-wrap justify-end gap-3">
           <Button onClick={onClose}>{t("invite.cancel")}</Button>
           <Button type="submit" variant="go" disabled={make.isPending}>

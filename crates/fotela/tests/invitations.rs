@@ -535,10 +535,15 @@ fn an_invitation_taken_back_is_404() {
 
 // ---- A forgotten password is replaced through a reset link ------------------------------------
 
-/// Make a reset link for `id`; its token. Panics unless the answer is 201.
+/// The body that makes a reset link: anna's own password.
+fn own_password() -> String {
+    json!({ "current": ANNA }).to_string()
+}
+
+/// Make a reset link for `id` as anna; its token. Panics unless the answer is 201.
 #[track_caller]
 fn reset_link(server: &Server, cookie: &str, id: &str) -> String {
-    let reply = server.post(&format!("/api/v1/accounts/{id}/reset"), "{}", &with(cookie));
+    let reply = server.post(&format!("/api/v1/accounts/{id}/reset"), &own_password(), &with(cookie));
     assert_eq!(reply.status, 201, "making a reset link: {}", text(&reply));
     assert_eq!(reply.header("cache-control"), Some("no-store"));
     let said = reply.json();
@@ -610,13 +615,97 @@ fn a_reset_link_for_a_disabled_ended_or_removed_account_is_refused_and_none_is_m
     assert_eq!(removed.status, 200, "{}", text(&removed));
     let before = links_file(&cli);
     for id in [&ben, &cleo, &eve] {
-        let reply = server.post(&format!("/api/v1/accounts/{id}/reset"), "{}", &with(&anna));
+        let reply = server.post(&format!("/api/v1/accounts/{id}/reset"), &own_password(), &with(&anna));
         assert_eq!(reply.status, 409, "{}", text(&reply));
         assert!(reply.json().get("token").is_none());
     }
-    let unknown = server.post(&format!("/api/v1/accounts/{GHOST}/reset"), "{}", &with(&anna));
+    let unknown = server.post(&format!("/api/v1/accounts/{GHOST}/reset"), &own_password(), &with(&anna));
     assert_eq!(unknown.status, 404, "{}", text(&unknown));
     assert_eq!(links_file(&cli), before);
+}
+
+// ---- Both ask for the administrator's own password --------------------------------------------
+
+#[test]
+fn inviting_an_administrator_and_making_a_reset_link_need_the_administrators_own_password() {
+    let cli = library();
+    let (server, anna) = served(&cli, QUIET, &[]);
+    let ben = member(&server, &anna, "ben", BEN);
+    let (device, _) = server.device_login("anna", ANNA, "phone");
+    let bearer = format!("Bearer {device}");
+    let actions = [
+        (
+            "/api/v1/invitations".to_owned(),
+            json!({ "name": "Cleo", "role": "administrator" }),
+        ),
+        (format!("/api/v1/accounts/{ben}/reset"), json!({})),
+    ];
+    for door in ["a session", "a device token"] {
+        for (path, body) in &actions {
+            let send = |current: Option<Value>| {
+                let mut body = body.clone();
+                if let Some(current) = current {
+                    body["current"] = current;
+                }
+                if door == "a session" {
+                    server.post(path, &body.to_string(), &with(&anna))
+                } else {
+                    let headers = [("Authorization", bearer.as_str())];
+                    server.bare("POST", path, &headers, Some(&body.to_string()))
+                }
+            };
+            let before = links_file(&cli);
+            for (current, status, code) in [
+                (None, 400, "current_needed"),
+                (Some(json!(7)), 400, "bad_request"),
+                (Some(json!("not it")), 403, "wrong_current"),
+                (Some(json!(BEN)), 403, "wrong_current"),
+            ] {
+                let refused = send(current.clone());
+                assert_eq!(refused.status, status, "{path}, {door}, {current:?}: {}", text(&refused));
+                assert_eq!(refused.json()["code"], code, "{path}, {door}, {current:?}");
+                assert!(refused.json().get("token").is_none(), "{path}, {door}");
+            }
+            assert_eq!(links_file(&cli), before, "{path}, {door}: something was written");
+            let made = send(Some(json!(ANNA)));
+            assert_eq!(made.status, 201, "{path}, {door}: {}", text(&made));
+            assert!(made.json()["token"].is_string());
+            assert!(!holds(&made.body, ANNA), "{path}, {door}: the answer holds the password");
+        }
+    }
+    assert!(!holds(&links_file(&cli), ANNA));
+}
+
+#[test]
+fn an_administrators_invitation_is_read_again_without_its_token_which_still_works() {
+    let cli = library();
+    let (server, anna) = served(&cli, QUIET, &[]);
+    let asked = json!({ "name": "Cleo", "role": "administrator", "own_library": false, "current": ANNA });
+    let (id, token) = invite(&server, &anna, asked);
+    let again = read_invitation(&server, &anna, &id);
+    assert_eq!(again.status, 200, "{}", text(&again));
+    let said = again.json();
+    assert_eq!(said["invitation"]["state"], "live");
+    assert_eq!(said["invitation"]["role"], "administrator");
+    assert!(said.get("token").is_none() && !holds(&again.body, &token), "{said}");
+    let listed = server.request("/api/v1/invitations", &with(&anna));
+    assert!(!holds(&listed.body, &token), "{}", text(&listed));
+    // The link shown when it was made joins.
+    assert_eq!(join(&server, &token, "cleo", BEN).status, 201);
+    assert_eq!(account_named(&server, &anna, "cleo")["role"], "administrator");
+}
+
+#[test]
+fn inviting_a_member_asks_for_no_password_and_does_not_look_at_one() {
+    let cli = library();
+    let (server, anna) = served(&cli, QUIET, &[]);
+    invite(&server, &anna, reader_invitation());
+    let mut body = reader_invitation();
+    body["current"] = json!("not it");
+    invite(&server, &anna, body.clone());
+    body["current"] = json!(7);
+    let odd = server.post("/api/v1/invitations", &body.to_string(), &with(&anna));
+    assert_eq!(odd.status, 400, "{}", text(&odd));
 }
 
 // ---- Guessing a link is slowed like guessing a password ---------------------------------------

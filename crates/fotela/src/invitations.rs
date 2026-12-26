@@ -1,18 +1,22 @@
 //! Invitations, joining with one, and reset links (OpenSpec change `family-and-friends`).
 //!
 //! An administrator makes, lists, reads again and takes back invitations, and makes reset links;
-//! the guard has already refused anyone else, and these handlers check nothing of their own.
+//! the guard has already refused anyone else. These handlers check one thing of their own: a
+//! reset link and an invitation for an administrator need the administrator's own password again
+//! (`current`, [`current_again`]).
 //! Whoever holds a link joins or sets a password without a session: the token in the body is the
 //! credential, checked here as a login checks a password, and wrong ones are slowed as wrong
 //! passwords are, under one throttle key per address for every link. A token is never in a path
-//! or a query and never printed; it is answered only when an invitation is made or read again
-//! while it is live, and when a reset link is made. `links.json` is written only on the writer
-//! thread, and the copy [`App::links`] reads is replaced in the same job.
+//! or a query and never printed; it is answered only when an invitation is made, or a member's
+//! read again while it is live, and when a reset link is made. `links.json` is written only on the
+//! writer thread, and the copy [`App::links`] reads is replaced in the same job.
 
-use crate::admin::{grants_of, parse_object, role_of, string_of};
+use crate::admin::{current_of, grants_of, parse_object, role_of, string_of};
 use crate::auth::{Identity, now};
 use crate::interim::Peer;
-use crate::login::{bad_request, client_addr, from_https, hash, no_content, parse_strings, refusal, session_opened, too_many};
+use crate::login::{
+    bad_request, client_addr, current_again, from_https, hash, no_content, parse_strings, refusal, session_opened, too_many,
+};
 use crate::serve::{App, Failure, Path, fail_stop, only_keys};
 use crate::throttle::Verdict;
 use axum::body::Bytes;
@@ -176,6 +180,7 @@ struct Asked {
     ends: Option<Timestamp>,
     account_ends: Option<Timestamp>,
     relation: Option<(String, MemberId)>,
+    current: Option<String>,
 }
 
 fn parse_invitation(body: &[u8]) -> Result<Asked, String> {
@@ -194,6 +199,7 @@ fn parse_invitation(body: &[u8]) -> Result<Asked, String> {
             "ends",
             "account_ends",
             "relation",
+            "current",
         ],
     )?;
     let get = |name: &str| object.get(name).ok_or(format!("\"{name}\" is missing"));
@@ -215,6 +221,7 @@ fn parse_invitation(body: &[u8]) -> Result<Asked, String> {
             .transpose()?
             .flatten(),
         relation,
+        current: current_of(&object)?,
     })
 }
 
@@ -255,9 +262,16 @@ pub(crate) async fn list(State(app): State<Arc<App>>) -> Response {
     answer(StatusCode::OK, serde_json::json!({ "invitations": views }))
 }
 
-/// `POST /api/v1/invitations` `{"name", "role", "grants"?, "groups"?, "own_library"?, "ends"?, "account_ends"?, "relation"?}`:
-/// a new invitation, and its token, which the page makes a link of.
-pub(crate) async fn create(State(app): State<Arc<App>>, Extension(identity): Extension<Identity>, body: Bytes) -> Response {
+/// `POST /api/v1/invitations` `{"name", "role", "grants"?, "groups"?, "own_library"?, "ends"?, "account_ends"?, "relation"?, "current"?}`:
+/// a new invitation, and its token, which the page makes a link of. One for an administrator needs
+/// `current`, the asking administrator's own password.
+pub(crate) async fn create(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let asked = match parse_invitation(&body) {
         Ok(asked) => asked,
         Err(message) => return bad_request(message),
@@ -266,6 +280,11 @@ pub(crate) async fn create(State(app): State<Arc<App>>, Extension(identity): Ext
         && let Err(fixed) = app.refuse_fixed(Fixable::Libraries)
     {
         return fixed.into_response();
+    }
+    if asked.role == Role::Administrator
+        && let Some(refusal) = current_again(&app, &identity, &peer, &headers, asked.current).await
+    {
+        return refusal;
     }
     let token = match new_link_token(INVITATION_PREFIX) {
         Ok(token) => token,
@@ -306,7 +325,9 @@ pub(crate) async fn create(State(app): State<Arc<App>>, Extension(identity): Ext
     }
 }
 
-/// `GET /api/v1/invitations/{link_id}`: one invitation, and its token while it is live.
+/// `GET /api/v1/invitations/{link_id}`: one invitation, and its token while it is live. An
+/// administrator's is answered only when it is made: read again here, it would give an
+/// administrator away without the password that making it asks for.
 pub(crate) async fn read(State(app): State<Arc<App>>, Path(link_id): Path<String>) -> Response {
     let Ok(id) = LinkId::parse(&link_id) else {
         return link_refusal(&LinkRefusal::NoSuchLink);
@@ -314,8 +335,9 @@ pub(crate) async fn read(State(app): State<Arc<App>>, Path(link_id): Path<String
     let Some(view) = view_of(&app, &id) else {
         return link_refusal(&LinkRefusal::NoSuchLink);
     };
+    let shown_again = view.role != Role::Administrator;
     let mut body = serde_json::json!({ "invitation": view });
-    if let Some(token) = invitation_token(&app.links(), &app.auth.accounts(), &id, now()) {
+    if shown_again && let Some(token) = invitation_token(&app.links(), &app.auth.accounts(), &id, now()) {
         body["token"] = token.into();
     }
     answer(StatusCode::OK, body)
@@ -348,19 +370,26 @@ pub(crate) async fn withdraw(State(app): State<Arc<App>>, Path(link_id): Path<St
     }
 }
 
-/// `POST /api/v1/accounts/{account_id}/reset` `{}`: a reset link for an account that can be used.
-/// Its token is answered this once; only its hash is kept.
+/// `POST /api/v1/accounts/{account_id}/reset` `{"current"?}`: a reset link for an account that can
+/// be used, with `current`, the asking administrator's own password. Its token is answered this
+/// once; only its hash is kept.
 pub(crate) async fn reset_create(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
     Path(account_id): Path<String>,
     body: Bytes,
 ) -> Response {
     let Ok(id) = AccountId::parse(&account_id) else {
         return link_refusal(&LinkRefusal::NoSuchAccount);
     };
-    if let Err(message) = parse_object(&body, &[]) {
-        return bad_request(message);
+    let current = match parse_object(&body, &["current"]).and_then(|object| current_of(&object)) {
+        Ok(current) => current,
+        Err(message) => return bad_request(message),
+    };
+    if let Some(refusal) = current_again(&app, &identity, &peer, &headers, current).await {
+        return refusal;
     }
     let token = match new_link_token(RESET_PREFIX) {
         Ok(token) => token,

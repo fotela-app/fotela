@@ -339,7 +339,7 @@ fn changing_a_password_needs_the_current_one() {
     assert_eq!(reply.status, 403, "{}", String::from_utf8_lossy(&reply.body));
     assert_eq!(
         reply.json(),
-        serde_json::json!({ "error": "the current password is wrong", "code": "not_allowed" })
+        serde_json::json!({ "error": "the current password is wrong", "code": "wrong_current" })
     );
     assert_eq!(server.request("/api/v1/libraries", &[("Cookie", &cookie)]).status, 200);
     server.login("anna", PASSWORD);

@@ -844,7 +844,7 @@ fn a_session_ends_on_logout_on_disable_and_on_reset_but_not_on_restart() {
     // Reset by the administrator.
     let reset = server.post(
         &format!("/api/v1/accounts/{}", people.dan.id),
-        &json!({ "password": "dan's reset password" }).to_string(),
+        &json!({ "password": "dan's reset password", "current": "anna's new password" }).to_string(),
         &with(&anna),
     );
     assert_eq!(reset.status, 200, "{}", text(&reset));
@@ -941,10 +941,25 @@ fn no_password_and_no_token_is_in_the_data_directory_or_the_servers_output() {
     secrets.push(reset.into());
     let done = server.post(
         &format!("/api/v1/accounts/{}", people.cleo.id),
-        &json!({ "password": reset }).to_string(),
+        &json!({ "password": reset, "current": ANNA }).to_string(),
         &with(&people.anna.cookie),
     );
     assert_eq!(done.status, 200, "{}", text(&done));
+    // Her own password again, right and wrong, with a reset link and an invitation for an administrator.
+    let wrong = "wrong-RV4-distinctive-current";
+    secrets.push(wrong.into());
+    for (path, body) in [
+        (format!("/api/v1/accounts/{}/reset", people.cleo.id), json!({})),
+        (
+            "/api/v1/invitations".to_owned(),
+            json!({ "name": "Hal", "role": "administrator" }),
+        ),
+    ] {
+        for (current, status) in [(wrong, 403), (ANNA, 201)] {
+            let reply = server.post(&path, &with_current(&body, current), &with(&people.anna.cookie));
+            assert_eq!(reply.status, status, "{path}: {}", text(&reply));
+        }
+    }
     let again = server.login("ben", new);
     secrets.push(token_of(&again).to_owned());
     assert_eq!(ask(&server, "DELETE", "/api/v1/session", "{}", &again).status, 204);
@@ -1081,6 +1096,240 @@ fn guessing_one_persons_password_does_not_lock_another_person_out() {
     is_told_to_wait(&attempt(&server, "ben", BEN), "ben, locked");
     let reply = attempt(&server, "anna", ANNA);
     assert_eq!(reply.status, 200, "anna: {}", text(&reply));
+}
+
+// ---- An administrator's password is asked again before giving power away ----------------------
+
+/// Cheap hashes, and wrong passwords never slowed.
+const PATIENT: &str = "password_memory_kib=64,password_passes=1,login_delay_after=1000,login_lock_after=1000";
+
+/// `anna`, an administrator, and `ben`, a member, served with `tuning`; their account ids.
+fn anna_and_ben(tuning: &str, args: &[&str]) -> (Cli, Server, String, String) {
+    let cli = Cli::new();
+    create_account(&cli, "anna", ANNA, true);
+    create_account(&cli, "ben", BEN, false);
+    let listed = cli.run(&["account", "list", "--json"]).ok().json();
+    let id_of = |login: &str| {
+        let accounts = listed["accounts"].as_array().unwrap();
+        let found = accounts.iter().find(|a| a["login"] == login).unwrap();
+        found["account_id"].as_str().unwrap().to_owned()
+    };
+    let (anna, ben) = (id_of("anna"), id_of("ben"));
+    let (server, _) = Server::start_plain_args(&cli, args, &[("FOTELA_DEBUG_TUNING", OsStr::new(tuning))]);
+    (cli, server, anna, ben)
+}
+
+/// `body` with `current` in it.
+fn with_current(body: &Value, current: impl Into<Value>) -> String {
+    let mut body = body.clone();
+    body["current"] = current.into();
+    body.to_string()
+}
+
+fn status_and_code(reply: &Reply) -> (u16, String) {
+    (reply.status, reply.json()["code"].as_str().unwrap_or_default().to_owned())
+}
+
+#[test]
+fn setting_a_password_and_making_an_administrator_need_the_administrators_own_password_from_a_page_and_from_a_phone() {
+    for door in ["a session", "a device token"] {
+        let (cli, server, anna, ben) = anna_and_ben(PATIENT, &[]);
+        let (token, _) = server.device_login("anna", ANNA, "phone");
+        let cookie = server.login("anna", ANNA);
+        let send = |path: &str, body: &str| {
+            if door == "a session" {
+                ask(&server, "POST", path, body, &cookie)
+            } else {
+                by_token(&server, "POST", path, body, &token)
+            }
+        };
+        let (new_ben, new_anna) = ("ben's password from anna", "anna's password from her open browser");
+        // One's own password last: it ends the session and the token that ask.
+        let actions = [
+            (
+                "making an account that is an administrator",
+                "/api/v1/accounts".to_owned(),
+                json!({ "login": "cleo", "name": "Cleo", "role": "administrator", "password": CLEO }),
+                201,
+            ),
+            (
+                "making a member an administrator",
+                format!("/api/v1/accounts/{ben}"),
+                json!({ "role": "administrator" }),
+                200,
+            ),
+            (
+                "setting someone's password",
+                format!("/api/v1/accounts/{ben}"),
+                json!({ "password": new_ben }),
+                200,
+            ),
+            (
+                "setting one's own password",
+                format!("/api/v1/accounts/{anna}"),
+                json!({ "password": new_anna }),
+                200,
+            ),
+        ];
+        let before = accounts_file(&cli);
+        for (what, path, body, _) in &actions {
+            let what = format!("{what}, by {door}");
+            let without = send(path, &body.to_string());
+            assert_eq!(
+                status_and_code(&without),
+                (400, "current_needed".into()),
+                "{what}: {}",
+                text(&without)
+            );
+            let odd = send(path, &with_current(body, 7));
+            assert_eq!(status_and_code(&odd), (400, "bad_request".into()), "{what}: {}", text(&odd));
+            for wrong in ["not it", "", BEN] {
+                let refused = send(path, &with_current(body, wrong));
+                assert_eq!(
+                    status_and_code(&refused),
+                    (403, "wrong_current".into()),
+                    "{what}: {}",
+                    text(&refused)
+                );
+            }
+            assert_eq!(accounts_file(&cli), before, "{what}: something was written");
+        }
+        for (login, password) in [("ben", BEN), ("anna", ANNA)] {
+            assert_eq!(
+                attempt(&server, login, password).status,
+                200,
+                "{login}'s old password, {door}"
+            );
+        }
+        for (what, path, body, status) in &actions {
+            let done = send(path, &with_current(body, ANNA));
+            assert_eq!(done.status, *status, "{what}, by {door}: {}", text(&done));
+            assert!(!reply_holds(&done, ANNA), "{what}: the answer holds the password");
+        }
+        for (login, password) in [("ben", new_ben), ("anna", new_anna), ("cleo", CLEO)] {
+            let cookie = server.login(login, password);
+            assert_eq!(
+                ask(&server, "GET", "/api/v1/accounts", "", &cookie).status,
+                200,
+                "{login}, {door}"
+            );
+        }
+    }
+}
+
+#[test]
+fn everyday_changes_to_an_account_ask_for_no_password_and_do_not_look_at_one() {
+    let (_cli, server, anna, ben) = anna_and_ben(GUESSING, &[]);
+    let cookie = server.login("anna", ANNA);
+    let (anna, ben) = (format!("/api/v1/accounts/{anna}"), format!("/api/v1/accounts/{ben}"));
+    let (anna, ben) = (anna.as_str(), ben.as_str());
+    let everyday = [
+        (
+            "/api/v1/accounts",
+            json!({ "login": "cleo", "name": "Cleo", "role": "member", "password": CLEO }),
+            201,
+        ),
+        (ben, json!({ "name": "Benjamin" }), 200),
+        (ben, json!({ "ends": from_now(3600) }), 200),
+        (ben, json!({ "ends": null }), 200),
+        (ben, json!({ "grants": [{ "library": "family", "level": "reader" }] }), 200),
+        (ben, json!({ "role": "member" }), 200),
+        (ben, json!({ "disabled": true }), 200),
+        (ben, json!({ "disabled": false }), 200),
+        // An administrator already: nothing is given away.
+        (anna, json!({ "role": "administrator" }), 200),
+    ];
+    // Seven wrong ones would lock anna out under this tuning, if they were looked at.
+    for (path, body, status) in &everyday {
+        let odd = server.post(path, &with_current(body, 7), &with(&cookie));
+        assert_eq!(odd.status, 400, "{body}: {}", text(&odd));
+        let reply = server.post(path, &with_current(body, "not it"), &with(&cookie));
+        assert_eq!(reply.status, *status, "{body}: {}", text(&reply));
+    }
+    for (path, body, _) in everyday.iter().skip(1) {
+        let reply = server.post(path, &body.to_string(), &with(&cookie));
+        assert_eq!(reply.status, 200, "{body}: {}", text(&reply));
+    }
+    assert_eq!(attempt(&server, "anna", ANNA).status, 200);
+}
+
+#[test]
+fn a_wrong_own_password_is_counted_as_a_failed_login_of_that_administrator() {
+    let (_cli, server, _, ben) = anna_and_ben(GUESSING, &[]);
+    let cookie = server.login("anna", ANNA);
+    let path = format!("/api/v1/accounts/{ben}");
+    let body = json!({ "password": "ben's password from anna" });
+    for n in 1..=6 {
+        // Longer than any delay under this tuning, so that every attempt is checked and counts.
+        std::thread::sleep(Duration::from_millis(250));
+        let refused = server.post(&path, &with_current(&body, "not it"), &with(&cookie));
+        assert_eq!(
+            status_and_code(&refused),
+            (403, "wrong_current".into()),
+            "failure {n}: {}",
+            text(&refused)
+        );
+    }
+    let locked = server.post(&path, &with_current(&body, ANNA), &with(&cookie));
+    is_told_to_wait(&locked, "the right password, locked");
+    is_told_to_wait(&attempt(&server, "anna", ANNA), "anna's login, locked");
+    assert_eq!(attempt(&server, "ben", BEN).status, 200, "ben's password was not changed");
+}
+
+#[test]
+fn with_no_account_and_with_no_login_giving_power_away_asks_for_no_password() {
+    let administrator = |login: &str| json!({ "login": login, "name": login, "role": "administrator", "password": CLEO });
+    {
+        let cli = Cli::new();
+        let server = Server::start(&cli);
+        let made = server.post("/api/v1/accounts", &administrator("cleo").to_string(), &[]);
+        assert_eq!(made.status, 201, "no account: {}", text(&made));
+    }
+    let (_cli, server, anna, ben) = anna_and_ben(PATIENT, &["--no-login"]);
+    // Nobody, and anna by a session and by a device token: there is no password to ask any of them for. Each round ends
+    // by setting anna's password, which ends her session and tokens, so she logs in at the start of her own.
+    for who in ["nobody", "session", "device"] {
+        let (cookie, bearer) = match who {
+            "session" => (server.login("anna", ANNA), String::new()),
+            "device" => (
+                String::new(),
+                format!("Bearer {}", server.device_login("anna", ANNA, "phone").0),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        let headers = if bearer.is_empty() {
+            with(&cookie)
+        } else {
+            vec![("Authorization", bearer.as_str())]
+        };
+        let seen = server.request("/api/v1/session", &headers).json();
+        assert_eq!(
+            seen["account"]["login"].as_str(),
+            (who != "nobody").then_some("anna"),
+            "{who}: {seen}"
+        );
+        let made = server.post("/api/v1/accounts", &administrator(&format!("by-{who}")).to_string(), &headers);
+        assert_eq!(made.status, 201, "{who}: {}", text(&made));
+        let actions = [
+            (format!("/api/v1/accounts/{ben}"), json!({ "role": "administrator" }), 200),
+            (
+                format!("/api/v1/accounts/{ben}"),
+                json!({ "role": "member", "password": "ben's third" }),
+                200,
+            ),
+            (format!("/api/v1/accounts/{ben}/reset"), json!({}), 201),
+            (
+                "/api/v1/invitations".to_owned(),
+                json!({ "name": "Dan", "role": "administrator" }),
+                201,
+            ),
+            (format!("/api/v1/accounts/{anna}"), json!({ "password": ANNA }), 200),
+        ];
+        for (path, body, status) in actions {
+            let reply = server.post(&path, &body.to_string(), &headers);
+            assert_eq!(reply.status, status, "{who}, {body}: {}", text(&reply));
+        }
+    }
 }
 
 // ---- Without accounts, and without login ----------------------------------------------------

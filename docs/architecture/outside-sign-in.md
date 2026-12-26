@@ -145,16 +145,21 @@ fingerprint of the id where that of another account's is of its password.
 Nine requests ask an administrator for their password once more (`login::password_again`):
 `POST /api/admin/listen`, `/api/admin/libraries` with `external_root`, `/api/admin/migrate`,
 `/api/admin/watch`, `/api/admin/watch/change` when it turns deletion on, `/api/admin/search/helper`,
-`/api/admin/trash/empty`, `/api/backup/folder` and `/api/backup/copy`.
+`/api/admin/trash/empty`, `/api/backup/folder` and `/api/backup/copy`. Four changes that give power over the
+server away ask for it too ([accounts](accounts.md) §27.4, `login::current_again`): setting an account's
+password, making an administrator, inviting one and making a reset link.
 
 A tied person signs in again at the service instead: `GET /sign-in/start?again=1&to=<screen>`. The answer
 must also have an `auth_time` not older than 5 minutes, and be about the account of the session that asked.
 **It opens no session**: the one that asked counts as confirmed for 5 minutes (`confirmed_s` in
-`GET /api/v1/session` says for how long yet), and those nine take that in place of the password, whatever
-`password` says. Without it they answer 403 `sign_in_again`. It is for a tied account only. It is kept in
+`GET /api/v1/session` says for how long yet), and all of these take that in place of the password, whatever
+`password` or `current` says. Without it they answer 403 `sign_in_again`. It is for a tied account only. It is kept in
 memory only, so a restart asks once more, and it is that session's alone.
 
-`to` is one of eight names of the page's screens, and the server has the address of each. Anything else leads
+**So a tied administrator does none of these from a phone.** The other everyday changes to accounts, such as
+inviting a member or turning an account off, ask for nothing and go on from there.
+
+`to` is one of nine names of the page's screens, and the server has the address of each. Anything else leads
 to `/`.
 
 The page shows the way to sign in again where the password field would be. It leaves the page, so what was

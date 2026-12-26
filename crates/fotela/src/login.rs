@@ -298,17 +298,59 @@ pub(crate) async fn attempt(
     Ok(found.map_or(Attempt::Wrong, |account| Attempt::Right(Box::new(account))))
 }
 
-/// The password of the account a request is from, asked again in the same
-/// request before a change that reaches outside the data directory or
-/// destroys (OpenSpec `admin-console`, D2): checked and throttled as a login.
-/// The answer that refuses the request, or `None` when the password is right:
-/// 403 saying `refused` when there is no account to ask (no account exists,
-/// or `--no-login`, where there is no password), 403 for a wrong password,
-/// 429 or 503 as for a login.
+/// The account that can be asked again who it is: none while no account exists, and none under
+/// `--no-login`, where there is no password.
+pub(crate) fn asked_account<'a>(app: &App, identity: &'a Identity) -> Option<&'a Account> {
+    match identity {
+        Identity::Account(account) if !app.auth.no_login() => Some(account),
+        _ => None,
+    }
+}
+
+/// 400: the change needs the current password of the account that asks for it.
+fn current_needed() -> Failure {
+    Failure(
+        StatusCode::BAD_REQUEST,
+        Message::coded(code::CURRENT_NEEDED, "the current password is needed"),
+    )
+}
+
+/// What a request of `account` that gives no password is refused with where it must say again who
+/// asks: 400 `current_needed`.
 ///
 /// A person who signs in with the sign-in service has no password: they sign in there again
-/// (`/sign-in/start?again=1`), and for some minutes the session that asked then does instead. What
-/// `password` says is not looked at; without that the answer is 403 `sign_in_again`.
+/// (`/sign-in/start?again=1`), and for some minutes the session that asked then does instead
+/// (`None`). Without that it is 403 `sign_in_again`.
+pub(crate) fn unproved(app: &App, account: &Account, peer: &Peer, headers: &HeaderMap) -> Option<Failure> {
+    if !account.is_outside() {
+        return Some(current_needed());
+    }
+    if confirmed_for(app, headers, peer.local.port()).is_some() {
+        return None;
+    }
+    let message = Message::coded(code::SIGN_IN_AGAIN, "sign in again with the sign-in service first");
+    Some(Failure(StatusCode::FORBIDDEN, message))
+}
+
+/// `current`, the administrator's own password, on a change that gives power over the server
+/// away: any account's password, an administrator, a reset link. The answer that refuses the
+/// request, as [`check_again`] gives it. `None` when it is right, and when there is nobody to ask
+/// ([`asked_account`]): then these routes ask for nothing.
+pub(crate) async fn current_again(
+    app: &Arc<App>,
+    identity: &Identity,
+    peer: &Peer,
+    headers: &HeaderMap,
+    current: Option<String>,
+) -> Option<Response> {
+    check_again(app, asked_account(app, identity)?, peer, headers, current).await
+}
+
+/// The password of the account a request is from, asked again in the same
+/// request before a change that reaches outside the data directory or
+/// destroys (OpenSpec `admin-console`, D2). The answer that refuses the request, or `None` when
+/// the password is right: 403 saying `refused` when there is no account to ask
+/// ([`asked_account`]), else as [`check_again`].
 pub(crate) async fn password_again(
     app: &Arc<App>,
     identity: &Identity,
@@ -317,24 +359,25 @@ pub(crate) async fn password_again(
     password: String,
     refused: &str,
 ) -> Option<Response> {
-    let Identity::Account(account) = identity else {
-        return Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response());
+    match asked_account(app, identity) {
+        Some(account) => check_again(app, account, peer, headers, Some(password)).await,
+        None => Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response()),
+    }
+}
+
+/// `password` checked and throttled as a login of `account`; the answer that refuses it, if any:
+/// [`unproved`] without one, 403 `wrong_current` for a wrong one, 429 or 503 as for a login. What it
+/// says is not looked at for a person who has none.
+async fn check_again(
+    app: &Arc<App>,
+    account: &Account,
+    peer: &Peer,
+    headers: &HeaderMap,
+    password: Option<String>,
+) -> Option<Response> {
+    let Some(password) = password.filter(|_| !account.is_outside()) else {
+        return unproved(app, account, peer, headers).map(IntoResponse::into_response);
     };
-    if app.auth.no_login() {
-        return Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response());
-    }
-    if account.is_outside() {
-        return match confirmed_for(app, headers, peer.local.port()) {
-            Some(_) => None,
-            None => Some(
-                Failure(
-                    StatusCode::FORBIDDEN,
-                    Message::coded(code::SIGN_IN_AGAIN, "sign in again with the sign-in service first"),
-                )
-                .into_response(),
-            ),
-        };
-    }
     let addr = client_addr(app, peer.addr, headers);
     let login = account.login.clone();
     match attempt(app, addr, login, password, Some(account.account_id.clone())).await {
@@ -342,7 +385,10 @@ pub(crate) async fn password_again(
             app.login.throttle.succeeded(addr, &account.login);
             None
         }
-        Ok(Attempt::Wrong) => Some(Failure(StatusCode::FORBIDDEN, "the password is wrong".into()).into_response()),
+        Ok(Attempt::Wrong) => {
+            let message = Message::coded(code::WRONG_CURRENT, "the password is wrong");
+            Some(Failure(StatusCode::FORBIDDEN, message).into_response())
+        }
         Ok(Attempt::Wait { ms }) => Some(too_many(ms)),
         Ok(Attempt::Busy) => Some(busy()),
         Err(failure) => Some(failure.into_response()),
@@ -586,7 +632,8 @@ pub(crate) async fn change_password(
                 // for this address and login name are forgotten.
                 Ok(Attempt::Right(_)) => app.login.throttle.succeeded(addr, &account.login),
                 Ok(Attempt::Wrong) => {
-                    return Failure(StatusCode::FORBIDDEN, "the current password is wrong".into()).into_response();
+                    let message = Message::coded(code::WRONG_CURRENT, "the current password is wrong");
+                    return Failure(StatusCode::FORBIDDEN, message).into_response();
                 }
                 Ok(Attempt::Wait { ms }) => return too_many(ms),
                 Ok(Attempt::Busy) => return busy(),
@@ -597,13 +644,7 @@ pub(crate) async fn change_password(
         // not, nor a phone added from one: a minute at someone's open browser would be enough
         // to add a phone and take the account with it.
         None if device.as_ref().is_some_and(|d| d.by.is_none()) => {}
-        None => {
-            return Failure(
-                StatusCode::BAD_REQUEST,
-                Message::coded(code::CURRENT_NEEDED, "the current password is needed"),
-            )
-            .into_response();
-        }
+        None => return current_needed().into_response(),
     }
     if let Err(r) = check_password(&new) {
         return refusal(&r).into_response();

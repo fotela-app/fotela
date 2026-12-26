@@ -895,7 +895,12 @@ fn nothing_gives_a_tied_account_a_password_while_the_server_runs() {
     let ids: Vec<String> = (accounts["accounts"].as_array().unwrap().iter())
         .map(|a| a["account_id"].as_str().unwrap().to_owned())
         .collect();
-    let made = server.post(&format!("/api/v1/accounts/{}/reset", ids[2]), "{}", &[("Cookie", &cleo)]);
+    let own_password = json!({ "current": PASSWORD }).to_string();
+    let made = server.post(
+        &format!("/api/v1/accounts/{}/reset", ids[2]),
+        &own_password,
+        &[("Cookie", &cleo)],
+    );
     let link = made.json()["token"].as_str().unwrap().to_owned();
     let (phone, _) = server.device_login("ben", PASSWORD, "Phone");
     let device = accounts_file(&cli)["devices"].clone();
@@ -928,13 +933,16 @@ fn nothing_gives_a_tied_account_a_password_while_the_server_runs() {
     refused(&reply, 409, "outside_account", "a phone, which needs no old one");
     let by_cleo = |path: String, body: Value| server.post(&path, &body.to_string(), &[("Cookie", &cleo)]);
     refused(
-        &by_cleo(format!("/api/v1/accounts/{}", ids[2]), json!({ "password": new })),
+        &by_cleo(
+            format!("/api/v1/accounts/{}", ids[2]),
+            json!({ "password": new, "current": PASSWORD }),
+        ),
         409,
         "outside_account",
         "an administrator",
     );
     refused(
-        &by_cleo(format!("/api/v1/accounts/{}/reset", ids[2]), json!({})),
+        &by_cleo(format!("/api/v1/accounts/{}/reset", ids[2]), json!({ "current": PASSWORD })),
         409,
         "outside_account",
         "a new link",
@@ -1146,8 +1154,86 @@ fn where_the_password_is_asked_again_a_tied_person_signs_in_again_and_for_five_m
     let question = cleo.asks(&server, "/sign-in/start?again=1&to=maintenance");
     assert_eq!(question.asked.get("prompt"), None, "to them it is an ordinary sign-in");
     let empty = |password: &str| cleo.posts(&server, "/api/admin/trash/empty", &json!({ "password": password }));
-    refused(&empty(""), 403, "not_allowed", "no password");
+    refused(&empty(""), 403, "wrong_current", "no password");
     assert_eq!(empty(PASSWORD).status, 202);
+}
+
+#[test]
+fn a_tied_administrator_gives_power_away_only_where_they_have_just_signed_in_again() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    for login in ["dora", "emil"] {
+        create(&cli, &[login]);
+    }
+    let ids: Vec<String> = (accounts_file(&cli)["accounts"].as_array().unwrap().iter())
+        .map(|a| a["account_id"].as_str().unwrap().to_owned())
+        .collect();
+    let [_, dora, emil] = &ids[..] else { panic!("{ids:?}") };
+    let new = "one the administrator sets";
+    let changes = [
+        (
+            "/api/v1/invitations".to_owned(),
+            json!({ "name": "Finn", "role": "administrator" }),
+            201,
+        ),
+        (format!("/api/v1/accounts/{dora}/reset"), json!({}), 201),
+        (format!("/api/v1/accounts/{dora}"), json!({ "password": new }), 200),
+        (format!("/api/v1/accounts/{emil}"), json!({ "role": "administrator" }), 200),
+        (
+            "/api/v1/accounts".to_owned(),
+            json!({ "login": "gus", "name": "Gus", "role": "administrator", "password": new }),
+            201,
+        ),
+    ];
+    let server = start_for_phones(&cli);
+    let mut anna = Browser::signs_in(&server, &signer, ID);
+    let phone = adds_a_phone(&anna, &server);
+    let before = accounts_file(&cli);
+    let all_refused = |send: &dyn Fn(&str, &Value) -> Reply, what: &str| {
+        for (path, body, _) in &changes {
+            refused(&send(path, body), 403, "sign_in_again", &format!("{what}: {path}"));
+            // More than a login takes before it makes an address wait: it is no password that is tried.
+            for current in ["", "outside", ID, PASSWORD, new] {
+                let mut body = body.clone();
+                body["current"] = current.into();
+                refused(
+                    &send(path, &body),
+                    403,
+                    "sign_in_again",
+                    &format!("{what}, {current:?}: {path}"),
+                );
+            }
+        }
+        assert_eq!(accounts_file(&cli)["accounts"], before["accounts"], "{what}");
+    };
+    all_refused(&|path, body| anna.posts(&server, path, body), "not confirmed");
+    assert_eq!(landed(&anna.confirms(&server, &signer, ID, "family")), "/family");
+    all_refused(
+        &|path, body| phone_asks(&server, &phone, "POST", path, Some(body)),
+        "a phone of hers, while the browser is confirmed",
+    );
+    // What gives nothing away goes on from the phone.
+    let member = json!({ "name": "Hugo", "role": "member" });
+    let invited = phone_asks(&server, &phone, "POST", "/api/v1/invitations", Some(&member));
+    assert_eq!(invited.status, 201, "{}", String::from_utf8_lossy(&invited.body));
+
+    assert!(anna.session(&server)["confirmed_s"].is_u64());
+    for (path, body, status) in &changes {
+        let reply = anna.posts(&server, path, body);
+        assert_eq!(reply.status, *status, "{path}: {}", String::from_utf8_lossy(&reply.body));
+    }
+    server.login("dora", new);
+    let role = |login: &str| {
+        let doc = accounts_file(&cli);
+        let of = doc["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["login"] == login)
+            .cloned();
+        of.unwrap()["role"].clone()
+    };
+    assert_eq!((role("emil"), role("gus")), (json!("administrator"), json!("administrator")));
 }
 
 #[test]
@@ -1160,6 +1246,7 @@ fn a_person_comes_back_to_a_screen_of_the_page_and_nowhere_else() {
         ("backup", "/settings/backup"),
         ("welcome", "/welcome?step=photos"),
         ("from-another-service", "/settings/from-another-service"),
+        ("family", "/family"),
         ("//evil.example", "/"),
         ("https://evil.example/", "/"),
         ("%2F%2Fevil.example", "/"),

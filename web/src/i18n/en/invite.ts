@@ -18,8 +18,10 @@ export const invite = {
   panelTitle: "{name}'s invitation", worksUntil: "Works once, until {date}.", worksOnce: "Works once.",
   takeBack: "Take it back", takeBackAsk: "Take back the invitation for {name}? The link stops working.",
   noLonger: "This invitation no longer works.",
-  resetTitle: "A new password for {name}", resetMaking: "Making the link…",
+  linkGone: "The link of an invitation for an administrator is shown once, when it is made. If it is lost, take the invitation back and make a new one.",
+  shownOnce: "This link is shown only now: it cannot be shown again.",
+  resetTitle: "A new password for {name}", resetMake: "Make the link",
+  resetAsk: "You get a link to send them. It works once, for a day, and they choose a new password there.",
   resetLead: "Send them this link. They choose a new password there; their phone and browsers are signed out when they do.",
   resetNote: "Works once, until {date}. Their old password keeps working until they use it.",
-  resetOnce: "This link is shown only now: it cannot be shown again.",
 } as const;

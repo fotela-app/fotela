@@ -7,20 +7,20 @@ import { Button, Dialog } from "../../ui";
 import { QrCode } from "../../ui/QrCode";
 import { LinkBox, linkFor } from "./LinkBox";
 
-/** A live invitation shown again, with its link, and the way to take it back. */
+/** A live invitation shown again, with its link (an administrator's has none any more), and the way to take it back. */
 export function InvitationPanel({ linkId, onClose }: { linkId: string; onClose: () => void }) {
   const read = useInvitation(linkId);
   const withdraw = useWithdrawInvitation();
   const [asking, setAsking] = useState(false);
   const answer = read.data;
-  const live = answer !== undefined && answer.invitation.state === "live" && answer.token !== undefined;
+  const live = answer !== undefined && answer.invitation.state === "live";
   const name = answer?.invitation.name ?? "";
   const title = answer ? t("invite.panelTitle", { name }) : t("invite.title");
 
   let body;
   if (read.isPending) {
     body = <output>{t("invite.loading")}</output>;
-  } else if (!live || answer?.token === undefined) {
+  } else if (!live) {
     const unreadable = read.isError && !(read.error instanceof ApiError && read.error.status === 404);
     body = (
       <>
@@ -46,14 +46,20 @@ export function InvitationPanel({ linkId, onClose }: { linkId: string; onClose: 
       </>
     );
   } else {
-    const link = linkFor("join", answer.token);
+    const link = answer.token === undefined ? null : linkFor("join", answer.token);
     const ends = answer.invitation.ends;
     body = (
       <>
-        <div className="flex justify-center">
-          <QrCode text={link} label={t("invite.qrLabel")} />
-        </div>
-        <LinkBox link={link} />
+        {link === null ? (
+          <p>{t("invite.linkGone")}</p>
+        ) : (
+          <>
+            <div className="flex justify-center">
+              <QrCode text={link} label={t("invite.qrLabel")} />
+            </div>
+            <LinkBox link={link} />
+          </>
+        )}
         <p className="text-muted">{ends ? t("invite.worksUntil", { date: formatEndDay(ends) ?? ends }) : t("invite.worksOnce")}</p>
         <div className="flex flex-wrap justify-end gap-3">
           <Button variant="bad" onClick={() => setAsking(true)}>

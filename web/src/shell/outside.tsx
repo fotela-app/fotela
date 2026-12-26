@@ -79,8 +79,10 @@ export function SignInAgain({ again, error }: { again: Again; error: string | nu
     const timer = setTimeout(() => void client.invalidateQueries({ queryKey: ["session"] }), left * 1000);
     return () => clearTimeout(timer);
   }, [client, left, read]);
-  // `/settings/<section>` or `/welcome`: the server knows the screens it sends a person back to by these names.
-  const to = window.location.pathname.split("/").at(-1) ?? "";
+  // `/settings/<section>`, `/welcome` or `/family`: the server knows the screens it sends a person back to by these names,
+  // and a person's own page by none.
+  const [first = "", second = ""] = window.location.pathname.split("/").slice(1);
+  const to = first === "settings" ? second : first;
   return (
     <fieldset className="flex min-w-0 flex-col gap-1.5">
       <legend className="mb-1.5 font-semibold">{t("outside.again")}</legend>

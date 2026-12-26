@@ -1,21 +1,24 @@
 //! The administrator's account routes, and an account's own name.
 //!
 //! The guard has already refused anyone who is not an administrator (anyone
-//! not logged in, for the name); these handlers check nothing of their own.
+//! not logged in, for the name). These handlers check one thing of their own:
+//! before a password is set or an administrator made, the administrator's own
+//! password is asked again (`current`, [`current_again`]).
 //! The document is written only on the writer thread, and the copy the guard
 //! reads is replaced in the same closure.
 
 use crate::auth::Identity;
-use crate::login::{hash, refusal};
+use crate::interim::Peer;
+use crate::login::{asked_account, current_again, hash, refusal, unproved};
 use crate::serve::{App, Failure, Path, fail_stop, only_keys};
 use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::Error;
 use fotela_core::accounts::{self, AccountChange, AccountView, NewAccount, check_login, check_name, check_password};
-use fotela_protocol::{AccountId, Level, Role, Timestamp};
+use fotela_protocol::{AccountId, AccountsDoc, Level, Role, Timestamp};
 use std::sync::Arc;
 
 fn abandoned() -> Failure {
@@ -116,9 +119,27 @@ pub(crate) async fn list(State(app): State<Arc<App>>) -> Response {
     answer(StatusCode::OK, serde_json::json!({ "accounts": views }))
 }
 
-/// `POST /api/v1/accounts` `{"login", "name", "role", "password"}`: a new account.
-pub(crate) async fn create(State(app): State<Arc<App>>, body: Bytes) -> Response {
-    let object = match parse_object(&body, &["login", "name", "role", "password"]) {
+/// `"current"`, the administrator's own password, when the body has it.
+pub(crate) fn current_of(object: &serde_json::Map<String, serde_json::Value>) -> Result<Option<String>, String> {
+    object.get("current").map(|v| string_of(v, "current")).transpose()
+}
+
+/// Whether `role` makes the account `id` an administrator that is not one in `doc`.
+fn makes_administrator(doc: &AccountsDoc, id: &AccountId, role: Option<Role>) -> bool {
+    let is_one = (doc.accounts.iter()).any(|a| &a.account_id == id && a.role == Role::Administrator);
+    role == Some(Role::Administrator) && !is_one
+}
+
+/// `POST /api/v1/accounts` `{"login", "name", "role", "password", "current"?}`: a new account.
+/// An administrator needs `current`, the asking administrator's own password.
+pub(crate) async fn create(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let object = match parse_object(&body, &["login", "name", "role", "password", "current"]) {
         Ok(object) => object,
         Err(message) => return bad_request(message),
     };
@@ -129,12 +150,18 @@ pub(crate) async fn create(State(app): State<Arc<App>>, body: Bytes) -> Response
             string_of(get("name")?, "name")?,
             role_of(get("role")?)?,
             string_of(get("password")?, "password")?,
+            current_of(&object)?,
         ))
     })();
-    let (login, name, role, password) = match fields {
+    let (login, name, role, password, current) = match fields {
         Ok(fields) => fields,
         Err(message) => return bad_request(message),
     };
+    if role == Role::Administrator
+        && let Some(refusal) = current_again(&app, &identity, &peer, &headers, current).await
+    {
+        return refusal;
+    }
     let checked = check_login(&login).and_then(|login| {
         check_name(&name)?;
         check_password(&password)?;
@@ -178,17 +205,27 @@ pub(crate) async fn create(State(app): State<Arc<App>>, body: Bytes) -> Response
 }
 
 /// `POST /api/v1/accounts/{account_id}`: change what the body names; an empty object changes
-/// nothing. `"ends"` is a time (`…Z`) or `null`, which takes the end away.
-pub(crate) async fn change(State(app): State<Arc<App>>, Path(account_id): Path<String>, body: Bytes) -> Response {
+/// nothing. `"ends"` is a time (`…Z`) or `null`, which takes the end away. Setting a password and
+/// making an administrator need `"current"`, the asking administrator's own password.
+pub(crate) async fn change(
+    State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Path(account_id): Path<String>,
+    body: Bytes,
+) -> Response {
     let Ok(id) = AccountId::parse(&account_id) else {
         return Failure(StatusCode::NOT_FOUND, "no such account".into()).into_response();
     };
-    let object = match parse_object(&body, &["name", "role", "disabled", "password", "grants", "ends"]) {
+    let known = ["name", "role", "disabled", "password", "grants", "ends", "current"];
+    let object = match parse_object(&body, &known) {
         Ok(object) => object,
         Err(message) => return bad_request(message),
     };
     let mut change = AccountChange::default();
     let mut password = None;
+    let mut current = None;
     let parsed = (|| {
         if let Some(v) = object.get("name") {
             change.name = Some(string_of(v, "name")?);
@@ -208,11 +245,26 @@ pub(crate) async fn change(State(app): State<Arc<App>>, Path(account_id): Path<S
         if let Some(v) = object.get("ends") {
             change.ends = Some(ends_of(v)?);
         }
+        current = current_of(&object)?;
         Ok::<_, String>(())
     })();
     if let Err(message) = parsed {
         return bad_request(message);
     }
+    // While the server is look only an account can be turned off or on, and no more. Said before the
+    // password is asked for, and once more on the writer thread.
+    let more_than_off = object.keys().any(|key| key != "disabled");
+    if more_than_off && app.look_only.is_on() {
+        return Failure::from(Error::LookOnly).into_response();
+    }
+    let needed = password.is_some() || makes_administrator(&app.auth.accounts(), &id, change.role);
+    if needed && let Some(refusal) = current_again(&app, &identity, &peer, &headers, current).await {
+        return refusal;
+    }
+    // What this request would have been refused with, had it needed to say who asks.
+    let unasked = asked_account(&app, &identity)
+        .filter(|_| !needed)
+        .and_then(|account| unproved(&app, account, &peer, &headers));
     if let Some(password) = password {
         if let Err(r) = check_password(&password) {
             return refusal(&r).into_response();
@@ -222,8 +274,6 @@ pub(crate) async fn change(State(app): State<Arc<App>>, Path(account_id): Path<S
             Err(failure) => return failure.into_response(),
         };
     }
-    // While the server is look only an account can be turned off or on, and no more.
-    let more_than_off = object.keys().any(|key| key != "disabled");
     let writer = app.writer.clone();
     let shared = app.clone();
     let target = id.clone();
@@ -236,8 +286,14 @@ pub(crate) async fn change(State(app): State<Arc<App>>, Path(account_id): Path<S
                 return Err(Error::LookOnly);
             }
             // Read on the writer thread, before the change, so that no other change comes
-            // between. An account whose end has passed keeps nothing from before it: a new
-            // end, or none, lets it log in again, but its old sessions stay ended.
+            // between: an administrator when the request came may be a member by now.
+            if let Some(refusal) = unasked
+                && makes_administrator(&shared.auth.accounts(), &target, change.role)
+            {
+                return Ok(Err(refusal));
+            }
+            // An account whose end has passed keeps nothing from before it: a new end, or
+            // none, lets it log in again, but its old sessions stay ended.
             let now = crate::auth::now();
             let ended = shared
                 .auth
@@ -249,14 +305,15 @@ pub(crate) async fn change(State(app): State<Arc<App>>, Path(account_id): Path<S
                 || change.password_hash.is_some()
                 || matches!(change.ends, Some(Some(end)) if end <= now)
                 || (ended && change.ends.is_some());
-            Ok(inst.account_change(&target, change)?.map(|doc| {
+            let changed = inst.account_change(&target, change)?.map(|doc| {
                 shared.auth.replace(doc);
                 if ends_sessions {
                     shared.auth.sessions().end_account(&target, None);
                     // A code the account made before does not come back with it either.
                     shared.device_codes.cancel(&target);
                 }
-            }))
+            });
+            Ok(changed.map_err(|r| refusal(&r)))
         })
     })
     .await;
@@ -265,7 +322,7 @@ pub(crate) async fn change(State(app): State<Arc<App>>, Path(account_id): Path<S
             Some(view) => answer(StatusCode::OK, serde_json::json!({ "account": view })),
             None => abandoned().into_response(),
         },
-        Ok(Ok(Err(r))) => refusal(&r).into_response(),
+        Ok(Ok(Err(failure))) => failure.into_response(),
         Ok(Err(Error::Rejected(message))) => bad_request(message),
         Ok(Err(e)) => fail_stop(&app, &e).into_response(),
         Err(_) => abandoned().into_response(),
@@ -360,5 +417,75 @@ pub(crate) async fn own_name(State(app): State<Arc<App>>, Extension(identity): E
         Ok(Err(Error::Rejected(message))) => bad_request(message),
         Ok(Err(e)) => fail_stop(&app, &e).into_response(),
         Err(_) => abandoned().into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serve::tests::Library;
+    use fotela_core::accounts::{PasswordCost, hash_password};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn an_administrator_made_a_member_while_the_request_waited_is_not_made_one_again_without_the_password() {
+        let lib = Library::new(vec![]);
+        let cost = PasswordCost {
+            memory_kib: 64,
+            passes: 1,
+        };
+        let password_hash = hash_password("a long password", cost).unwrap();
+        let administrator = |login: &str| NewAccount {
+            login: login.into(),
+            name: login.into(),
+            role: Role::Administrator,
+            password_hash: password_hash.clone(),
+        };
+        let (anna, bea, app) = (administrator("anna"), administrator("bea"), lib.app.clone());
+        let (doc, bea) = (lib.app.writer)
+            .run(move |inst| {
+                inst.account_setup(anna)?.unwrap();
+                Ok(inst.account_create(bea)?.unwrap())
+            })
+            .unwrap();
+        let session = app.auth.sessions().create(&doc.accounts[0], app.auth.now_ms());
+        app.auth.replace(doc);
+
+        // The writer is busy: bea is an administrator when the request comes, so it needs no
+        // password, and a member by the time the writer gets to it.
+        let (busy, is_busy) = mpsc::channel();
+        let (go, may_go) = mpsc::channel::<()>();
+        let (shared, target) = (app.clone(), bea.clone());
+        let demoting = std::thread::spawn(move || {
+            shared.clone().writer.run(move |inst| {
+                busy.send(()).unwrap();
+                may_go.recv().unwrap();
+                let member = AccountChange {
+                    role: Some(Role::Member),
+                    ..Default::default()
+                };
+                shared.auth.replace(inst.account_change(&target, member)?.unwrap());
+                Ok(())
+            })
+        });
+        is_busy.recv().unwrap();
+        let path = format!("/api/v1/accounts/{bea}");
+        let (status, body) = std::thread::scope(|scope| {
+            let asked = scope.spawn(|| lib.send("POST", &path, &session, Some(r#"{"role":"administrator"}"#)));
+            // Long enough for the request to be waiting for the writer.
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(!asked.is_finished());
+            go.send(()).unwrap();
+            asked.join().unwrap()
+        });
+        demoting.join().unwrap().unwrap();
+
+        let said: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!((status, said["code"].as_str()), (400, Some("current_needed")), "{said}");
+        let role = |doc: &AccountsDoc| doc.accounts.iter().find(|a| a.account_id == bea).unwrap().role;
+        assert_eq!(role(&app.auth.accounts()), Role::Member);
+        assert_eq!(role(&app.writer.run(|inst| inst.accounts()).unwrap()), Role::Member);
+        assert!(!app.writer.stopped());
     }
 }

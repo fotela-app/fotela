@@ -235,7 +235,8 @@ fn while_look_only_nobody_is_locked_out_and_an_account_can_be_turned_off_and_no_
     reload(&cli, true);
 
     // A forgotten password, and then the photos.
-    let made = server.post(&format!("/api/v1/accounts/{ben}/reset"), "{}", &cookie);
+    let own = json!({ "current": PASSWORD }).to_string();
+    let made = server.post(&format!("/api/v1/accounts/{ben}/reset"), &own, &cookie);
     assert_eq!(made.status, 201, "{}", text(&made));
     let token = made.json()["token"].clone();
     let looked = server.post("/api/reset/look", &json!({ "token": token }).to_string(), &[]);
