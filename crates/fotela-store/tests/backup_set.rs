@@ -112,7 +112,7 @@ impl World {
             sources: Vec::new(),
             extra: BTreeMap::new(),
         };
-        let key = self.stores.sidecar_key(locator, &asset_id);
+        let key = self.stores.sidecar_key(lib, locator, &asset_id).unwrap();
         self.stores.put_sidecar(lib, &key, &sidecar.to_bytes()).unwrap();
         asset_id
     }

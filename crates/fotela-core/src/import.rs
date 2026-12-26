@@ -589,7 +589,7 @@ impl Instance {
         let mut sidecars: Vec<(SidecarKey, SidecarFile)> = Vec::new();
         for (blobs, exif) in written {
             let asset_id = AssetId::from_u128(self.env.new_id());
-            let key = self.meta().sidecar_key(&blobs[0].locator, &asset_id);
+            let key = self.meta().sidecar_key(id, &blobs[0].locator, &asset_id)?;
             // The index had no row for this content, yet a sidecar may sit at
             // its key: an index restored from an older copy, say. That
             // sidecar is the truth; replacing it would change the asset's id

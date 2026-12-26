@@ -18,7 +18,7 @@ use crate::fsutil::{
     atomic_write, atomic_write_private, clear_staging, folders, io_err, list_folder, read_optional, remove_optional, safe_join,
     sync_dir, unique_name, valid_kind,
 };
-use crate::plain::{LIBRARY_DOC, STAGING};
+use crate::plain::{EXTERNAL_LOCATOR_PREFIX, LIBRARY_DOC, STAGING};
 use crate::stores::Own;
 use crate::upload::Area;
 use crate::waiting::stage_in;
@@ -175,7 +175,7 @@ impl SealedStore {
             DocScope::Instance => {
                 let sealed = match name {
                     "instance.json" | "config.toml" => None,
-                    BACKUP_DOC => Some((self.keys.system().clone(), name.to_owned())),
+                    BACKUP_DOC | "watch.json" | "watch.json.restored" => Some((self.keys.system().clone(), name.to_owned())),
                     _ => return Err(StoreError::Unsupported("this document in an encrypted data directory")),
                 };
                 Ok((safe_join(&self.root, name)?, sealed))
@@ -443,8 +443,13 @@ impl SealedStore {
 }
 
 impl MetaStore for SealedStore {
-    fn sidecar_key(&self, primary: &Locator, _asset: &AssetId) -> SidecarKey {
-        SidecarKey::from_raw(primary.as_str().strip_prefix(LOCATOR_PREFIX).unwrap_or(primary.as_str()))
+    fn sidecar_key(&self, lib: &LibraryId, primary: &Locator, asset: &AssetId) -> Result<SidecarKey> {
+        if primary.as_str().starts_with(EXTERNAL_LOCATOR_PREFIX) {
+            return Ok(SidecarKey::from_raw(self.library(lib)?.scope.external_sidecar_id(asset)));
+        }
+        Ok(SidecarKey::from_raw(
+            primary.as_str().strip_prefix(LOCATOR_PREFIX).unwrap_or(primary.as_str()),
+        ))
     }
 
     fn put_sidecar(&self, lib: &LibraryId, key: &SidecarKey, bytes: &[u8]) -> Result<()> {

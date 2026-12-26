@@ -299,8 +299,8 @@ impl BlobStore for Stores {
 }
 
 impl MetaStore for Stores {
-    fn sidecar_key(&self, primary: &Locator, asset: &AssetId) -> SidecarKey {
-        self.own().sidecar_key(primary, asset)
+    fn sidecar_key(&self, lib: &LibraryId, primary: &Locator, asset: &AssetId) -> Result<SidecarKey> {
+        self.own().sidecar_key(lib, primary, asset)
     }
     fn put_sidecar(&self, lib: &LibraryId, key: &SidecarKey, bytes: &[u8]) -> Result<()> {
         self.own().put_sidecar(lib, key, bytes)

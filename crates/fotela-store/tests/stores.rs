@@ -72,7 +72,9 @@ fn an_external_library_keeps_its_sidecars_and_journal_in_the_data_directory() {
     stores.create_library(&d).unwrap();
     let lib = &d.library_id;
 
-    let key = stores.sidecar_key(&Locator::from_raw("x:1:a.jpg"), &AssetId::from_u128(7));
+    let key = stores
+        .sidecar_key(lib, &Locator::from_raw("x:1:a.jpg"), &AssetId::from_u128(7))
+        .unwrap();
     stores.put_sidecar(lib, &key, b"{}").unwrap();
     stores.journal_append(lib, &[b"{\"op\":\"x\"}".to_vec()]).unwrap();
 
@@ -86,10 +88,10 @@ fn an_external_library_keeps_its_sidecars_and_journal_in_the_data_directory() {
 fn the_sidecar_key_of_an_external_asset_is_its_id() {
     let data = tempfile::tempdir().unwrap();
     let stores = Stores::open_with(data.path(), Durability::Skip).unwrap();
-    let id = AssetId::from_u128(7);
-    let key = stores.sidecar_key(&Locator::from_raw("x:1:Trips/a.jpg"), &id);
+    let (lib, id) = (LibraryId::from_u128(1), AssetId::from_u128(7));
+    let key = stores.sidecar_key(&lib, &Locator::from_raw("x:1:Trips/a.jpg"), &id).unwrap();
     assert_eq!(key.as_str(), format!("by-id/{id}.json"));
-    let key = stores.sidecar_key(&Locator::from_raw("p:2019/06/x.heic"), &id);
+    let key = stores.sidecar_key(&lib, &Locator::from_raw("p:2019/06/x.heic"), &id).unwrap();
     assert_eq!(key.as_str(), "2019/06/x.heic.json");
 }
 

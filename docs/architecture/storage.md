@@ -100,7 +100,7 @@ pub struct NameHint {
 ```rust
 pub trait MetaStore: Send + Sync {
     // Sidecars: the key is fixed when the asset is created and never changes after that. Writes are atomic (temporary file + fsync + rename).
-    fn sidecar_key(&self, primary: &Locator, asset: &AssetId) -> SidecarKey;
+    fn sidecar_key(&self, lib: &LibraryId, primary: &Locator, asset: &AssetId) -> Result<SidecarKey>;
     fn put_sidecar(&self, lib: &LibraryId, key: &SidecarKey, bytes: &[u8]) -> Result<()>;
     fn get_sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<Option<Vec<u8>>>;
     fn delete_sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<()>;

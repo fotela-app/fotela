@@ -42,8 +42,8 @@ A watched folder, an external library and a backup are refused as a request (`In
 - **`commit` seals the staged file a second time.** While its bytes arrive their hash is not known, and the key of an original needs its name. The container is written into `.staging/`, flushed, and renamed to its place.
 - **A file already at that place is read to its end first.** If it does not open, the new one takes its place: nothing else can have that name, so the old one is a damaged copy. If it opens, it is the same photo.
 - **`stat` gives the length of the content** worked out from the file's length, without a key. It says nothing about damage; reading does.
-- **Three things are refused** with `StoreError::Unsupported`: external libraries, the document `watch.json` of the watched folders, and the backup, whose cut works on plain files and is not built for this mode.
-- **`instance.json` and `config.toml` are plain**, since they are read before there is a passphrase. Any other document at the top of the data directory but `backup.json` is refused, so that a new one cannot be left in the clear by mistake.
+- **Two things are refused** with `StoreError::Unsupported`: an external library, and the backup, whose cut works on plain files. Neither is built for this mode yet, nor are watched folders, which `Instance::needs_plain` refuses. The format has a place for what they need: `watch.json` is sealed, and the sidecar of an external asset has a name (`Scope::external_sidecar_id`).
+- **`instance.json` and `config.toml` are plain**, since they are read before there is a passphrase. Any other document at the top of the data directory but `backup.json`, `watch.json` and `watch.json.restored` is refused, so that a new one cannot be left in the clear by mistake.
 
 ## What must not leave the process
 

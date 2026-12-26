@@ -82,8 +82,8 @@ impl PutBackSource {
     }
 
     /// Where the sidecar of a new asset with this original would be.
-    pub fn sidecar_key(&self, locator: &Locator) -> SidecarKey {
-        self.stores.sidecar_key(locator, &AssetId::from_u128(0))
+    pub fn sidecar_key(&self, lib: &LibraryId, locator: &Locator) -> Result<SidecarKey> {
+        self.stores.sidecar_key(lib, locator, &AssetId::from_u128(0))
     }
 
     /// For reading originals.

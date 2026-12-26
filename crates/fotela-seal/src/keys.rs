@@ -1,6 +1,6 @@
 //! Keys and names (A.1).
 
-use fotela_protocol::ids::{LibraryId, ulid_value};
+use fotela_protocol::ids::{AssetId, LibraryId, ulid_value};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::header::Kind;
@@ -101,21 +101,26 @@ impl Scope {
 
     /// The name of an original with this content, in a library that purged it `purged` times before.
     pub fn blob_id(&self, content_hash: &[u8; 32], purged: u32) -> String {
-        self.name("fotela v1 blob name", content_hash, &purged.to_be_bytes())
+        self.name("fotela v1 blob name", &[content_hash, &purged.to_be_bytes()])
     }
 
     /// The name of what was derived from this content: a thumbnail, its faces.
     pub fn derived_id(&self, content_hash: &[u8; 32], derived_kind: &str) -> String {
-        self.name("fotela v1 derived name", content_hash, derived_kind.as_bytes())
+        self.name("fotela v1 derived name", &[content_hash, derived_kind.as_bytes()])
     }
 
-    fn name(&self, context: &str, content_hash: &[u8; 32], more: &[u8]) -> String {
+    /// The name of the sidecar of an asset in an external library, whose original has no `blob_id`.
+    pub fn external_sidecar_id(&self, asset: &AssetId) -> String {
+        let id = ulid_value(asset.as_str()).expect("an AssetId is a ULID");
+        self.name("fotela v1 external sidecar name", &[&id.to_be_bytes()])
+    }
+
+    fn name(&self, context: &str, of: &[&[u8]]) -> String {
         let key = derive(context, &[&self.key.0]);
-        blake3::Hasher::new_keyed(&key.0)
-            .update(content_hash)
-            .update(more)
-            .finalize()
-            .to_hex()
-            .to_string()
+        let mut hasher = blake3::Hasher::new_keyed(&key.0);
+        for part in of {
+            hasher.update(part);
+        }
+        hasher.finalize().to_hex().to_string()
     }
 }

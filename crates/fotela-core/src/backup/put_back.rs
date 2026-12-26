@@ -494,7 +494,7 @@ pub fn look(
     let backups = target.backups()?;
     let trouble = |e| tool_error(&target.doc.dir, e);
     // What the index does not know: told by the backups' lists alone.
-    let mut seeker = Seeker::new(&source, &libraries, &there);
+    let mut seeker = Seeker::new(&source, &libraries, &there)?;
     let newest_complete = backups.iter().position(|b| b.complete).unwrap_or(usize::MAX);
     let room = Scratch::new(&scratch)?;
     for (n, backup) in backups.iter().enumerate() {
@@ -684,7 +684,7 @@ struct Seeker<'a> {
 }
 
 impl<'a> Seeker<'a> {
-    fn new(source: &'a PutBackSource, libraries: &'a [Library], there: &HashMap<LibraryId, Vec<Locator>>) -> Self {
+    fn new(source: &'a PutBackSource, libraries: &'a [Library], there: &HashMap<LibraryId, Vec<Locator>>) -> Result<Self> {
         let mut keys = HashSet::new();
         let mut loose = HashSet::new();
         for lib in libraries {
@@ -692,10 +692,10 @@ impl<'a> Seeker<'a> {
             keys.extend(lib.aliases.iter().map(|(_, key)| (&lib.id, key)));
             let named: HashSet<&Locator> = lib.blobs.iter().map(|b| &b.locator).collect();
             for locator in there[&lib.id].iter().filter(|l| !named.contains(l)) {
-                loose.insert((lib.id.clone(), source.sidecar_key(locator)));
+                loose.insert((lib.id.clone(), source.sidecar_key(&lib.id, locator)?));
             }
         }
-        Seeker {
+        Ok(Seeker {
             source,
             libraries: libraries.iter().map(|l| (&l.id, l)).collect(),
             keys,
@@ -703,7 +703,7 @@ impl<'a> Seeker<'a> {
             read: Vec::new(),
             done: HashSet::new(),
             unread: BTreeMap::new(),
-        }
+        })
     }
 
     fn any_loose(&self) -> bool {

@@ -400,6 +400,9 @@ def main():
         got = keyed_hash(derive_key("fotela v1 derived name", dek),
                          bytes.fromhex(one["content_hash"]) + one["kind"].encode())
         same(got.hex(), one["derived_id"], "a derived_id")
+    for one in v["external_sidecar_names"]:
+        got = keyed_hash(derive_key("fotela v1 external sidecar name", dek), ulid_bytes(one["asset_id"]))
+        same(got.hex(), one["name"], "the name of an external library's sidecar")
 
     for one in v["containers"]:
         what, plain = f"container {one['kind']} of {one['length']} bytes", content(one["length"])

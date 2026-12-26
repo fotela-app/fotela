@@ -34,6 +34,7 @@ From these, BLAKE3's `derive_key` mode makes the keys that are used. `K` is the 
 | File key | `fotela v1 file key` | `K` ‖ the file's salt (16) ‖ BLAKE3(kind (1) ‖ name) |
 | Naming key `K_name` | `fotela v1 blob name` | `DEK` |
 | Naming key `K_derived` | `fotela v1 derived name` | `DEK` |
+| Naming key `K_external` | `fotela v1 external sidecar name` | `DEK` |
 | Header check | `fotela v1 header check` | the file key ‖ the header's first 48 bytes; the first 16 bytes of the result |
 | Database key | `fotela v1 index db` | `SK` |
 
@@ -44,16 +45,17 @@ The `v1` in these texts is part of their names and does not follow the format's 
 | Kind | Name | Example |
 |---|---|---|
 | Original | its `blob_id` | `9f3c…` (64 characters) |
-| Sidecar | the `blob_id` of the asset's primary original | `9f3c…` |
+| Sidecar | the `blob_id` of the asset's primary original, or in an external library its `external_id` | `9f3c…` |
 | Derived file | its kind ‖ `/` ‖ its `derived_id` | `256/0b71…` |
 | Document of a library | its path inside the library's folder under `meta/` | `library.json`, `trash/01J….json` |
-| Document of no library | its path inside the data directory (inside the cache folder for `db/`) | `meta/system/accounts.json`, `db/sessions.json` |
+| Document of no library | its path inside the data directory (inside the cache folder for `db/`) | `meta/system/accounts.json`, `watch.json`, `db/sessions.json` |
 | Journal segment | `seg-` ‖ its first record's number, 12 digits | `seg-000000004097` |
 | Upload, or another file that waits to become an original | its name in the staging folder: `u-` ‖ its id, with `.upload` for the bytes and `.json` for the state; or `s-` and what follows | `u-5c0f….upload` |
 | Vector table | `vectors-` ‖ the model's identity ‖ `/rows` or `/vectors` | `vectors-eg2-768/rows` |
 
 - `blob_id = keyed_hash(K_name, content_hash (32) ‖ n (4))`, 32 bytes in lowercase hexadecimal. `content_hash` is the BLAKE3 hash of the plaintext, and `n` is how many times this content was purged from the library before, 0 at first, counted from the journal by whoever calls the store. A purged name is therefore never used again, and a delete that a storage carries out late cannot hit the same photo imported anew.
 - `derived_id = keyed_hash(K_derived, content_hash (32) ‖ the derived file's kind)`, written likewise.
+- `external_id = keyed_hash(K_external, asset_id (16))`, written likewise. The original of an asset in an external library lies in a folder of the user's, so it has no `blob_id`. An asset's id stands in the addresses of the page, and so in the log of a proxy; the key keeps a request from being matched to a file on the disk.
 
 The folders these files lie in are in A.7.
 
@@ -150,14 +152,14 @@ L       sealed text ‖ tag (16)
 <data>/
   instance.json, config.toml        plain: an id and the mode; what whoever runs the server set
   keys/keyring                      A.5
-  backup.json                       document of no library
+  backup.json, watch.json           documents of no library; so is watch.json.restored, which a restore leaves
   originals/<library_id>/
     xx/<blob_id>                    original
     .staging/                       uploads and what waits to become an original
   meta/system/<name>                document of no library
   meta/<library_id>/
     library.json, trash/…, …        document of that library; also the markers of an interrupted import
-    assets/xx/<blob_id>             sidecar, by the blob_id of the asset's primary original
+    assets/xx/<blob_id>             sidecar, by the blob_id of the asset's primary original or by its external_id
     journal/seg-000000000001        journal segment
 <cache>/                            the data directory unless it was given its own
   derived/<library_id>/<kind>/xx/<derived_id>
@@ -166,3 +168,5 @@ L       sealed text ‖ tag (16)
 ```
 
 A file being written has a name that begins with `.tmp-`, or lies in `.staging/`, and holds nothing in the clear. The locator of an original is `e:` ‖ its `blob_id`.
+
+**An external library** (its `library.json` names a folder, `external_root`) has no folder under `originals/`. Its originals stay in that folder as they are, readable, under locators that begin with `x:`. Everything else of it is sealed as above. The missing folder tells whoever has the disk that the library is an external one.

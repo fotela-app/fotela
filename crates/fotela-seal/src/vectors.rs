@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
-use fotela_protocol::ids::LibraryId;
+use fotela_protocol::ids::{AssetId, LibraryId};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -118,6 +118,12 @@ fn all() -> Value {
         .map(|kind| json!({"content_hash": hex(&hash(1)), "kind": kind, "derived_id": library.derived_id(&hash(1), kind)}))
         .collect();
 
+    let external: Vec<Value> = [1, u128::MAX]
+        .into_iter()
+        .map(AssetId::from_u128)
+        .map(|id| json!({"asset_id": id, "name": library.external_sidecar_id(&id)}))
+        .collect();
+
     let blob = library.blob_id(&hash(1), 0);
     let thumbnail = format!("256/{}", library.derived_id(&hash(1), "256"));
     let mut containers = Vec::new();
@@ -179,7 +185,8 @@ fn all() -> Value {
         "version": crate::VERSION,
         "library_id": library_id(), "library_key": hex(&DEK), "system_key": hex(&SK),
         "database_key": hex(&*SystemKey(Secret(SK)).database_key()),
-        "names": names, "derived_names": derived, "containers": containers, "records": records, "ends": ends, "keyring": keyring,
+        "names": names, "derived_names": derived, "external_sidecar_names": external,
+        "containers": containers, "records": records, "ends": ends, "keyring": keyring,
     })
 }
 
