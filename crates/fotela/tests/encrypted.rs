@@ -57,10 +57,10 @@ fn a_program_makes_one_and_is_told_the_recovery_code_once() {
     let status = bare.run(&["status"], &format!("{PASSPHRASE}\n")).ok();
     assert!(status.stderr.contains("draft"), "each start says so: {}", status.stderr);
     for (name, bytes) in files(&bare.data()) {
-        for secret in [PASSPHRASE, &code] {
+        for (what, secret) in [("the passphrase", PASSPHRASE), ("the recovery code", &code)] {
             assert!(
                 !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
-                "{secret} in {name}"
+                "{what} is in {name}"
             );
         }
     }
