@@ -2,7 +2,7 @@
 //! in it, in the system's temporary folder or in the one the process was told to use.
 
 use crate::source::Source;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use tempfile::TempDir;
@@ -26,6 +26,21 @@ pub(crate) fn scratch(prefix: &str) -> io::Result<TempDir> {
         None => builder.prefix(prefix).tempdir(),
         Some(folder) => builder.prefix(prefix).tempdir_in(folder),
     }
+}
+
+/// Writes `parts` (offset, length) of an original to `at`, each at its own place in a file of the
+/// original's length. What lies between them is a hole, which takes no room.
+pub(crate) fn copy_parts<S: Source>(original: &mut S, parts: &[(u64, u64)], at: &Path) -> io::Result<()> {
+    let mut file = std::fs::File::create(at)?;
+    file.set_len(original.seek(SeekFrom::End(0))?)?;
+    for (place, length) in parts {
+        original.seek(SeekFrom::Start(*place))?;
+        file.seek(SeekFrom::Start(*place))?;
+        if io::copy(&mut original.by_ref().take(*length), &mut file)? != *length {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
+    Ok(())
 }
 
 /// Puts an original at `at` for a decoder: a link to it when it may be read where it lies, or else a

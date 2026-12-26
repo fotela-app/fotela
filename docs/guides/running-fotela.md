@@ -1,7 +1,7 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-26
 applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs, scripts/build-search-pack.sh]
 ---
 
@@ -71,8 +71,9 @@ fotela passphrase reset --recovery-code      # the recovery code, then the new o
 - Without the passphrase and the recovery code the photos are lost. Nobody can open them, fotela's
   makers included.
 - After a restart of the computer nothing is served until someone hands the passphrase in.
-- **On Linux, give it room in memory.** HEIC photos and videos are decoded in `/dev/shm`, so that no
-  plain copy reaches the disk. A video larger than the room there gets no thumbnail. Name another
+- **On Linux, give it room in memory.** HEIC photos and parts of videos are decoded in `/dev/shm`,
+  so that nothing readable reaches the disk. A video of high quality can need 60 MB there for a
+  moment, and several are decoded at once; one that does not fit gets no thumbnail. Name another
   folder kept in memory with `FOTELA_MEMORY_DIR`; fotela does not open the library when the folder
   is on a disk. In a container the room is 64 MB unless you ask for more
   ([installing](installing.md)).

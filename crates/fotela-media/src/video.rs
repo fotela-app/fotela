@@ -1,10 +1,11 @@
 //! One frame of a video through an external ffmpeg.
 //!
 //! Like HEIC, video is decoded by a separate program, never by code linked
-//! into this one: ffmpeg is only ever run as a child process, given the opened
-//! original as its standard input, or a temporary copy where there is no such
-//! file, and told to read nothing but local files. A
-//! release carries its own ffmpeg in a folder named `fotela-video` next to the
+//! into this one: ffmpeg is only ever run as a child process and told to read
+//! nothing but what it is given ([`Input`]): the opened original as its
+//! standard input, or, where there is no such file, the parts of it that one
+//! picture needs, or the video from its beginning. A whole video is never
+//! copied. A release carries its own ffmpeg in a folder named `fotela-video` next to the
 //! executable; what is on `PATH` is only a fallback.
 //!
 //! A decoder is used only after it has taken the right frame of a known clip
@@ -13,14 +14,15 @@
 //! come out washed out) and anything doubtful is an error, never a picture.
 
 use crate::ThumbError;
+use crate::isobmff::{self, Needed};
 use crate::source::Source;
 use crate::thumb::Picture;
 use image::{ImageFormat, Limits, Rgb};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufReader, Seek, SeekFrom};
+use std::io::{BufReader, ErrorKind, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -31,14 +33,10 @@ pub const DIR_ENV: &str = "FOTELA_VIDEO_DIR";
 pub const BUNDLE_DIR: &str = "fotela-video";
 /// For a decoder that hangs, not for a slow file.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
-/// Larger videos are not copied, and get a thumbnail only when they can be
-/// read in place (user decision, 2026-11-25).
-pub const MAX_INPUT: u64 = 4 << 30;
-/// How a program names its own standard input when it has to be a file it can
-/// move about in. ffmpeg's `pipe:` cannot seek, even in a file.
-const STANDARD_INPUT: &str = "/dev/fd/0";
 /// The clip a decoder must get right before it is used. See assets/README.md.
 pub const KNOWN_CLIP: &[u8] = include_bytes!("../assets/quarters-sideways.mov");
+/// The same with its index in front, so that it can be read from its beginning.
+pub const KNOWN_CLIP_FRONT: &[u8] = include_bytes!("../assets/quarters-sideways-front.mov");
 /// Its length, upright size, the moment asked for, and the colour in the
 /// middle of each quarter at that moment (blue, red, yellow, green).
 pub const KNOWN_CLIP_DURATION_MS: u64 = 3000;
@@ -51,8 +49,31 @@ pub const KNOWN_CLIP_QUARTERS: [((u32, u32), [u8; 3]); 4] = [
 ];
 pub const KNOWN_CLIP_TOLERANCE: u8 = 32;
 
-/// The temporary copy's name in its folder.
-const COPY: &str = "in.video";
+/// What ffmpeg reads.
+pub enum Input<'a> {
+    /// An open file as its standard input, in which it can move about.
+    Opened(&'a File),
+    /// A file with the parts of the video that the picture needs and holes
+    /// between them.
+    Parts(&'a Path),
+    /// The video from its beginning, through a pipe, until it has the picture.
+    FromTheStart(&'a mut dyn Source),
+}
+
+/// Why there is no picture.
+enum Missed {
+    /// Another way of reading the video may give one.
+    ThisWay(ThumbError),
+    /// None will.
+    Any(ThumbError),
+}
+
+impl From<Missed> for ThumbError {
+    fn from(missed: Missed) -> Self {
+        let (Missed::ThisWay(e) | Missed::Any(e)) = missed;
+        e
+    }
+}
 
 fn executable(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
@@ -112,61 +133,57 @@ impl VideoDecoder {
     }
 
     /// The exact arguments for taking the frame at `at_ms` of `input` into
-    /// `output`. Only local files are readable; rotation is applied by ffmpeg
+    /// `output`. Nothing but `input` is readable; rotation is applied by ffmpeg
     /// by default. `-ss` before `-i` makes it decode up to the exact moment
-    /// rather than stop at the nearest keyframe.
-    pub fn arguments(&self, input: &Path, output: &Path, at_ms: u64) -> Vec<OsString> {
-        let mut args: Vec<OsString> = [
-            "-hide_banner",
-            "-nostdin",
-            "-nostats",
-            "-loglevel",
-            "info",
-            "-y",
-            "-protocol_whitelist",
-            "file",
-            "-ss",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-        args.push(format!("{}.{:03}", at_ms / 1000, at_ms % 1000).into());
-        args.push("-i".into());
-        let mut input_arg = OsString::from("file:");
-        input_arg.push(input);
-        args.push(input_arg);
-        args.extend(
-            [
-                "-map",
-                "0:v:0",
-                "-an",
-                "-sn",
-                "-dn",
-                "-frames:v",
-                "1",
-                "-pix_fmt",
-                "rgb24",
-                "-c:v",
-                "ppm",
-                "-f",
-                "image2pipe",
-            ]
-            .into_iter()
-            .map(OsString::from),
-        );
-        let mut output_arg = OsString::from("file:");
-        output_arg.push(output);
-        args.push(output_arg);
+    /// rather than stop at the nearest keyframe. In a pipe it cannot move
+    /// about: there `-ss` comes after, and it decodes from the start.
+    pub fn arguments(&self, input: &Input, output: &Path, at_ms: u64) -> Vec<OsString> {
+        let at = format!("{}.{:03}", at_ms / 1000, at_ms % 1000);
+        let mut args: Vec<OsString> = Vec::new();
+        let mut add = |more: &[&str]| args.extend(more.iter().map(OsString::from));
+        add(&["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-y"]);
+        match input {
+            // `pipe:` cannot seek, even in a file. `fd:` can, but is not in the
+            // ffmpeg that comes with fotela; on Windows none does, and there is
+            // no `/dev/fd`.
+            Input::Opened(_) if cfg!(windows) => add(&["-protocol_whitelist", "fd", "-ss", &at, "-i", "fd:"]),
+            Input::Opened(_) => add(&["-protocol_whitelist", "file", "-ss", &at, "-i", "file:/dev/fd/0"]),
+            Input::FromTheStart(_) => add(&["-protocol_whitelist", "pipe", "-i", "pipe:0", "-ss", &at]),
+            Input::Parts(file) => {
+                // Without the first three it makes a wrong picture of what is
+                // missing, and says that all is well.
+                add(&[
+                    "-xerror",
+                    "-err_detect",
+                    "explode",
+                    "-protocol_whitelist",
+                    "file",
+                    "-ss",
+                    &at,
+                    "-i",
+                ]);
+                args.push(local(file));
+            }
+        }
+        let mut add = |more: &[&str]| args.extend(more.iter().map(OsString::from));
+        add(&["-map", "0:v:0", "-an", "-sn", "-dn", "-frames:v", "1"]);
+        add(&["-pix_fmt", "rgb24", "-c:v", "ppm", "-f", "image2pipe"]);
+        args.push(local(output));
         args
     }
 
-    /// Run the decoder once at `at_ms`, on `original` or else on the copy in
-    /// `dir`, leaving what it wrote in `dir`.
-    fn run(&self, original: Option<&File>, dir: &Path, at_ms: u64) -> Result<(), ThumbError> {
-        let fail = |what: &str, e: &dyn std::fmt::Display| ThumbError::Decode(format!("{}: {what}: {e}", self.name()));
-        let (input, stdin) = match original {
-            None => (dir.join(COPY), Stdio::null()),
-            Some(file) => {
+    fn failed(&self, what: &str, e: &dyn std::fmt::Display) -> ThumbError {
+        ThumbError::Decode(format!("{}: {what}: {e}", self.name()))
+    }
+
+    /// Run the decoder once at `at_ms`, leaving what it wrote in `dir`.
+    fn run(&self, input: &mut Input, dir: &Path, at_ms: u64) -> Result<(), Missed> {
+        let any = |what: &str, e: &dyn std::fmt::Display| Missed::Any(self.failed(what, e));
+        let args = self.arguments(input, &dir.join(PICTURE), at_ms);
+        let stdin = match input {
+            Input::Parts(_) => Stdio::null(),
+            Input::FromTheStart(_) => Stdio::piped(),
+            Input::Opened(file) => {
                 // Where `/dev/fd/0` is this very file and not a new opening
                 // of it (macOS), it goes on from where the last reader was.
                 let from_the_start = || {
@@ -174,35 +191,33 @@ impl VideoDecoder {
                     file.rewind()?;
                     Ok::<_, std::io::Error>(file)
                 };
-                let file = from_the_start().map_err(|e| fail("cannot read the video", &e))?;
-                (PathBuf::from(STANDARD_INPUT), Stdio::from(file))
+                Stdio::from(from_the_start().map_err(|e| any("cannot read the video", &e))?)
             }
         };
-        let output = dir.join("frame.ppm");
         let complaints = dir.join("stderr.txt");
         // What the decoder has to say goes to a file: a pipe nobody reads
         // would stall it once full.
-        let stderr = std::fs::File::create(&complaints).map_err(|e| fail("cannot write its log", &e))?;
+        let stderr = File::create(&complaints).map_err(|e| any("cannot write its log", &e))?;
         let mut child = Command::new(&self.program)
-            .args(self.arguments(&input, &output, at_ms))
+            .args(args)
             .stdin(stdin)
             .stdout(Stdio::null())
             .stderr(stderr)
             .spawn()
-            .map_err(|e| fail("cannot be started", &e))?;
-        let started = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if started.elapsed() > self.timeout => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(fail("gave up", &format!("no result after {} s", self.timeout.as_secs())));
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(4)),
-                Err(e) => return Err(fail("cannot be waited for", &e)),
-            }
-        };
+            .map_err(|e| any("cannot be started", &e))?;
+        let pipe = child.stdin.take();
+        let (status, sent) = std::thread::scope(|threads| {
+            let ended = threads.spawn(|| self.wait_for(child));
+            // It ends when the decoder has what it wants or is killed.
+            let sent = match (input, pipe) {
+                (Input::FromTheStart(video), Some(pipe)) => send(*video, pipe),
+                _ => Ok(()),
+            };
+            (ended.join().expect("waiting for the decoder does not panic"), sent)
+        });
+        let status = status.map_err(Missed::Any)?;
+        // A video that breaks off gives a damaged picture, not none.
+        sent.map_err(|e| any("cannot read the video", &e))?;
         let said = std::fs::read(&complaints)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
@@ -215,80 +230,119 @@ impl VideoDecoder {
             .take_while(|l| !l.starts_with("Stream mapping:") && !l.starts_with("Output #"))
             .any(|l| l.contains("Video:") && (l.contains("arib-std-b67") || l.contains("smpte2084")))
         {
-            return Err(ThumbError::Decode(format!(
+            return Err(Missed::Any(ThumbError::Decode(format!(
                 "{}: HDR video (HLG or PQ) is not shown",
                 self.name()
-            )));
+            ))));
         }
         if !status.success() {
             let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-            return Err(fail("failed", &format!("{status}: {last}")));
+            return Err(Missed::ThisWay(self.failed("failed", &format!("{status}: {last}"))));
         }
         Ok(())
+    }
+
+    /// Kills it when it has not ended after the timeout.
+    fn wait_for(&self, mut child: Child) -> Result<ExitStatus, ThumbError> {
+        let started = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) if started.elapsed() > self.timeout => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(self.failed("gave up", &format!("no result after {} s", self.timeout.as_secs())));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(4)),
+                Err(e) => return Err(self.failed("cannot be waited for", &e)),
+            }
+        }
     }
 
     /// The frame of the video in `reader` chosen by [`frame_time_ms`],
     /// upright, as RGB with no colour profile.
     pub(crate) fn frame<S: Source>(&self, mut reader: S, duration_ms: Option<u64>) -> Result<Picture, ThumbError> {
-        let fail = |what: &str, e: &dyn std::fmt::Display| ThumbError::Decode(format!("{}: {what}: {e}", self.name()));
-        let size = reader
-            .seek(SeekFrom::End(0))
-            .map_err(|e| fail("cannot measure the video", &e))?;
-        let in_place = cfg!(unix) && reader.opened().is_some();
-        if size > MAX_INPUT && !in_place {
-            return Err(ThumbError::Decode(format!("{}: the video is larger than 4 GiB", self.name())));
-        }
         // Removed with everything in it when this function returns, however
         // it returns.
-        let dir = crate::scratch::scratch("fotela-video-").map_err(|e| fail("no temporary directory", &e))?;
-        if !in_place {
-            reader
-                .seek(SeekFrom::Start(0))
-                .and_then(|_| crate::scratch::hand_over(&mut reader, &dir.path().join(COPY)))
-                .map_err(|e| fail("cannot write the temporary copy", &e))?;
+        let dir = crate::scratch::scratch("fotela-video-").map_err(|e| self.failed("no temporary directory", &e))?;
+        let (dir, at) = (dir.path(), frame_time_ms(duration_ms));
+        if let Some(file) = reader.opened() {
+            return Ok(self.take(Input::Opened(file), dir, at)?);
         }
-        let original = reader.opened().filter(|_| in_place);
-        let output = dir.path().join("frame.ppm");
+        match isobmff::needed(&mut reader, at) {
+            Needed::FromTheStart => Ok(self.take(Input::FromTheStart(&mut reader), dir, at)?),
+            Needed::Unknown => Err(self.failed("cannot read the video", &"its index is damaged or of an unknown kind")),
+            Needed::Parts { parts, index_first } => match self.take_parts(&mut reader, &parts, dir, at) {
+                Err(Missed::ThisWay(_)) if index_first => Ok(self.take(Input::FromTheStart(&mut reader), dir, at)?),
+                other => Ok(other?),
+            },
+        }
+    }
+
+    fn take_parts<S: Source>(&self, reader: &mut S, parts: &[(u64, u64)], dir: &Path, at: u64) -> Result<Picture, Missed> {
+        let file = dir.join("in.video");
+        let taken = crate::scratch::copy_parts(reader, parts, &file)
+            .map_err(|e| Missed::ThisWay(self.failed("cannot write the parts of the video", &e)))
+            .and_then(|()| self.take(Input::Parts(&file), dir, at));
+        // It may be in memory, where the next try needs the room.
+        let _ = std::fs::remove_file(file);
+        taken
+    }
+
+    fn take(&self, mut input: Input, dir: &Path, at: u64) -> Result<Picture, Missed> {
+        let output = dir.join(PICTURE);
         let empty = || std::fs::metadata(&output).map(|m| m.len() == 0).unwrap_or(true);
-        let at = frame_time_ms(duration_ms);
-        self.run(original, dir.path(), at)?;
+        // Left by a try that failed.
+        let _ = std::fs::remove_file(&output);
+        self.run(&mut input, dir, at)?;
         if empty() && at != 0 {
             // A moment past the last frame gives nothing; the start always has one.
             let _ = std::fs::remove_file(&output);
-            self.run(original, dir.path(), 0)?;
+            self.run(&mut input, dir, 0)?;
         }
         if empty() {
-            return Err(ThumbError::Decode(format!("{}: no picture came out", self.name())));
+            let none = ThumbError::Decode(format!("{}: no picture came out", self.name()));
+            return Err(Missed::ThisWay(none));
         }
-        let file = std::fs::File::open(&output).map_err(|e| fail("wrote no picture", &e))?;
-        let mut limits = Limits::default();
-        limits.max_alloc = Some(crate::thumb::MAX_DECODE_BYTES);
-        limits.max_image_width = Some(crate::thumb::MAX_DIMENSION);
-        limits.max_image_height = Some(crate::thumb::MAX_DIMENSION);
-        let mut picture = crate::thumb::decode_picture(BufReader::new(file), ImageFormat::Pnm, limits)
-            .map_err(|e| fail("wrote something unreadable", &e))?;
+        let read = || {
+            let file = File::open(&output).map_err(|e| self.failed("wrote no picture", &e))?;
+            let mut limits = Limits::default();
+            limits.max_alloc = Some(crate::thumb::MAX_DECODE_BYTES);
+            limits.max_image_width = Some(crate::thumb::MAX_DIMENSION);
+            limits.max_image_height = Some(crate::thumb::MAX_DIMENSION);
+            crate::thumb::decode_picture(BufReader::new(file), ImageFormat::Pnm, limits)
+                .map_err(|e| self.failed("wrote something unreadable", &e))
+        };
+        let mut picture = read().map_err(Missed::Any)?;
         picture.profile = None;
         Ok(picture)
     }
 
     /// Whether this decoder takes the frame at 1 s of [`KNOWN_CLIP`] at the
-    /// right size with every quarter the right colour, from a copy and, where
-    /// originals are read in place, from an open file.
+    /// right size with every quarter the right colour, in each of the ways a
+    /// video is read.
     pub fn works(&self) -> Result<(), String> {
-        self.gets_right(std::io::Cursor::new(KNOWN_CLIP))?;
-        if cfg!(unix) {
-            let clip = known_clip_in_a_file().map_err(|e| format!("{}: cannot write the test clip: {e}", self.name()))?;
-            let opened = clip.try_clone().map_err(|e| e.to_string())?;
-            self.gets_right(crate::InPlace::new(clip, None).with_opened(Some(opened)))
-                .map_err(|e| format!("reading an open file: {e}"))?;
+        let dir = crate::scratch::scratch("fotela-video-").map_err(|e| format!("no temporary directory: {e}"))?;
+        let clip = dir.path().join("clip");
+        let opened = std::fs::write(&clip, KNOWN_CLIP)
+            .and_then(|()| File::open(&clip))
+            .map_err(|e| format!("cannot write the test clip: {e}"))?;
+        let at = frame_time_ms(Some(KNOWN_CLIP_DURATION_MS));
+        let mut front = std::io::Cursor::new(KNOWN_CLIP_FRONT);
+        for (way, input) in [
+            ("in place", Input::Opened(&opened)),
+            ("in parts", Input::Parts(&clip)),
+            ("from its start", Input::FromTheStart(&mut front)),
+        ] {
+            self.take(input, dir.path(), at)
+                .map_err(|e| ThumbError::from(e).to_string())
+                .and_then(|picture| self.is_right(picture))
+                .map_err(|e| format!("reading a video {way}: {e}"))?;
         }
         Ok(())
     }
 
-    fn gets_right<S: Source>(&self, known_clip: S) -> Result<(), String> {
-        let picture = self
-            .frame(known_clip, Some(KNOWN_CLIP_DURATION_MS))
-            .map_err(|e| e.to_string())?;
+    fn is_right(&self, picture: Picture) -> Result<(), String> {
         let picture = picture.image;
         let size = (picture.width(), picture.height());
         if size != KNOWN_CLIP_SIZE {
@@ -316,12 +370,29 @@ impl VideoDecoder {
     }
 }
 
-/// Without a name: it is gone when it is closed.
-fn known_clip_in_a_file() -> std::io::Result<File> {
-    let dir = crate::scratch::scratch("fotela-video-")?;
-    let path = dir.path().join("clip");
-    std::fs::write(&path, KNOWN_CLIP)?;
-    File::open(path)
+/// The picture's name in the temporary folder.
+const PICTURE: &str = "frame.ppm";
+
+fn local(file: &Path) -> OsString {
+    let mut name = OsString::from("file:");
+    name.push(file);
+    name
+}
+
+/// Sends `video` from its beginning for as long as somebody reads. An error is
+/// one of reading the video.
+fn send(video: &mut dyn Source, mut pipe: impl Write) -> std::io::Result<()> {
+    video.seek(SeekFrom::Start(0))?;
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        match video.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(n) if pipe.write_all(&buffer[..n]).is_err() => return Ok(()),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Where to look, in order: when `set` (the value of FOTELA_VIDEO_DIR) is
@@ -375,7 +446,8 @@ pub(crate) fn frame<S: Source>(reader: S, duration_ms: Option<u64>) -> Result<Pi
 mod tests {
     use super::*;
     use crate::testkit::{
-        CLIP_CODECS, CLIP_GREY, CLIP_HLG, CLIP_ONE_SECOND, CLIP_ORANGE, CLIP_QUARTERS, CLIP_QUARTERS_SIDEWAYS, CLIP_TOLERANCE,
+        CLIP_CODECS, CLIP_FRAGMENTS, CLIP_GREY, CLIP_HLG, CLIP_ONE_SECOND, CLIP_ORANGE, CLIP_QUARTERS, CLIP_QUARTERS_SIDEWAYS,
+        CLIP_TOLERANCE, CLIP_TRIMMED,
     };
     use std::io::{Cursor, Read, Seek};
 
@@ -673,32 +745,35 @@ mod tests {
     }
 
     #[test]
-    fn a_decoder_is_never_given_anything_but_a_local_file() {
+    fn a_decoder_may_read_nothing_but_what_it_is_given() {
         let decoder = VideoDecoder::on_path();
-        let args: Vec<String> = decoder
-            .arguments(Path::new("/x/in.video"), Path::new("/x/frame.ppm"), 1000)
-            .into_iter()
-            .map(|a| a.into_string().unwrap())
-            .collect();
-        let at = |name: &str| args.iter().position(|a| a == name).unwrap();
-        assert_eq!(args[at("-protocol_whitelist") + 1], "file");
-        assert!(at("-protocol_whitelist") < at("-i"));
-        assert_eq!(args[at("-i") + 1], "file:/x/in.video");
-        assert_eq!(args.last().unwrap(), "file:/x/frame.ppm");
-        assert!(args.iter().any(|a| a == "-nostdin"));
-        assert_eq!(args[at("-ss") + 1], "1.000");
-        assert!(at("-ss") < at("-i"));
-        for arg in &args {
-            for bad in ["http", "tcp", "udp", "rtmp", "://"] {
-                assert!(!arg.contains(bad), "{arg}");
+        let file = tempfile::tempfile().unwrap();
+        let mut video = Cursor::new(KNOWN_CLIP);
+        let (whitelist, opened) = match cfg!(windows) {
+            true => ("fd", "fd:"),
+            false => ("file", "file:/dev/fd/0"),
+        };
+        for (input, protocol, name, before) in [
+            (Input::Opened(&file), whitelist, opened, true),
+            (Input::Parts(Path::new("/x/in.video")), "file", "file:/x/in.video", true),
+            (Input::FromTheStart(&mut video), "pipe", "pipe:0", false),
+        ] {
+            let args = |ms| -> Vec<String> {
+                let args = decoder.arguments(&input, Path::new("/x/frame.ppm"), ms);
+                args.into_iter().map(|a| a.into_string().unwrap()).collect()
+            };
+            let given = args(1000);
+            let at = |name: &str| given.iter().position(|a| a == name).unwrap();
+            assert_eq!(given[at("-protocol_whitelist") + 1], protocol);
+            assert!(at("-protocol_whitelist") < at("-i"));
+            assert_eq!(given[at("-i") + 1], name);
+            assert_eq!(given.last().unwrap(), "file:/x/frame.ppm");
+            assert!(given.iter().any(|a| a == "-nostdin"));
+            assert_eq!(at("-ss") < at("-i"), before, "{name}");
+            for (ms, seconds) in [(1000, "1.000"), (500, "0.500"), (0, "0.000")] {
+                assert_eq!(args(ms)[at("-ss") + 1], seconds);
             }
         }
-        let seconds = |ms| {
-            let args = decoder.arguments(Path::new("/x/in.video"), Path::new("/x/frame.ppm"), ms);
-            args[args.iter().position(|a| a == "-ss").unwrap() + 1].clone()
-        };
-        assert_eq!(seconds(500), "0.500");
-        assert_eq!(seconds(0), "0.000");
     }
 
     #[cfg(unix)]
@@ -843,68 +918,182 @@ mod tests {
 
     /// `bytes` in a file, opened, beside a reader that has nothing: a picture
     /// can only have come from the open file.
-    #[cfg(unix)]
     fn opened(bytes: &[u8]) -> crate::InPlace<Cursor<Vec<u8>>> {
-        use std::io::Write;
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(bytes).unwrap();
         crate::InPlace::new(Cursor::new(Vec::new()), None).with_opened(Some(file))
     }
 
-    #[cfg(unix)]
+    /// Bytes with a gap of zeros in them, which says how much of it was read.
+    struct Counted<'a> {
+        bytes: &'a [u8],
+        gap: std::ops::Range<u64>,
+        at: u64,
+        read: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl Read for Counted<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            let whole = self.bytes.len() as u64 + (self.gap.end - self.gap.start);
+            let n = (into.len() as u64).min(whole.saturating_sub(self.at)) as usize;
+            for (byte, at) in into[..n].iter_mut().zip(self.at..) {
+                *byte = match at {
+                    at if at < self.gap.start => self.bytes[at as usize],
+                    at if at < self.gap.end => 0,
+                    at => self.bytes[(at - (self.gap.end - self.gap.start)) as usize],
+                };
+            }
+            self.at += n as u64;
+            self.read.set(self.read.get() + n as u64);
+            Ok(n)
+        }
+    }
+
+    impl Seek for Counted<'_> {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            let whole = self.bytes.len() as u64 + (self.gap.end - self.gap.start);
+            self.at = match to {
+                SeekFrom::Start(at) => at,
+                SeekFrom::End(by) => whole.checked_add_signed(by).unwrap(),
+                SeekFrom::Current(by) => self.at.checked_add_signed(by).unwrap(),
+            };
+            Ok(self.at)
+        }
+    }
+
     #[test]
-    fn a_video_read_in_place_gives_the_same_pixels_as_a_copy() {
+    fn a_video_gives_the_same_pixels_in_whichever_way_it_is_read() {
         let decoders = working();
         if decoders.is_empty() {
             eprintln!("no working video decoder: NOT TESTED");
         }
-        // The last one is said to be longer than it is, so the decoder runs twice.
-        let wrong_length = (CLIP_ONE_SECOND.name, CLIP_ONE_SECOND.bytes, Some(60_000));
-        let clips = [CLIP_QUARTERS_SIDEWAYS, CLIP_ONE_SECOND].into_iter().chain(CLIP_CODECS);
-        let clips: Vec<_> = clips
-            .map(|c| (c.name, c.bytes, c.duration_ms))
-            .chain([wrong_length])
-            .collect();
+        let all = [CLIP_QUARTERS_SIDEWAYS, CLIP_ONE_SECOND, CLIP_TRIMMED, CLIP_FRAGMENTS];
         for decoder in decoders {
             eprintln!("tested with {}", decoder.describe());
-            for (name, bytes, duration_ms) in &clips {
-                let copied = decoder.frame(Cursor::new(*bytes), *duration_ms).unwrap();
-                let in_place = decoder
-                    .frame(opened(bytes), *duration_ms)
-                    .unwrap_or_else(|e| panic!("{name}: {e}"));
-                assert!(copied.image == in_place.image, "{name}");
+            for clip in all.into_iter().chain(CLIP_CODECS) {
+                // The last one is past the end, so the decoder runs twice.
+                for duration_ms in [clip.duration_ms, Some(3000), Some(1200), None, Some(60_000)] {
+                    let taken =
+                        |r: Result<Picture, ThumbError>| r.unwrap_or_else(|e| panic!("{} {duration_ms:?}: {e}", clip.name)).image;
+                    let in_place = taken(decoder.frame(opened(clip.bytes), duration_ms));
+                    let elsewhere = taken(decoder.frame(Cursor::new(clip.bytes), duration_ms));
+                    assert!(in_place == elsewhere, "{} {duration_ms:?}", clip.name);
+                }
             }
         }
     }
 
-    #[cfg(unix)]
+    /// ffmpeg conceals what is missing with a picture that looks nearly right, and reports success.
     #[test]
-    fn a_video_of_more_than_four_gib_gives_a_picture_when_it_is_read_in_place() {
+    fn a_picture_whose_data_is_missing_from_the_parts_is_never_a_wrong_one() {
         let decoders = working();
         if decoders.is_empty() {
             eprintln!("no working video decoder: NOT TESTED");
         }
-        // A box nobody reads, of 5 GiB, which is a hole in the file.
-        let room: u64 = 5 << 30;
-        let mut bytes = CLIP_QUARTERS_SIDEWAYS.bytes.to_vec();
-        bytes.extend(1u32.to_be_bytes());
-        bytes.extend(b"free");
-        bytes.extend(room.to_be_bytes());
-        let whole = CLIP_QUARTERS_SIDEWAYS.bytes.len() as u64 + room;
-        assert!(whole > MAX_INPUT);
         for decoder in decoders {
             eprintln!("tested with {}", decoder.describe());
-            let video = opened(&bytes);
-            video.opened().unwrap().set_len(whole).unwrap();
-            let picture = decoder.frame(video, CLIP_QUARTERS_SIDEWAYS.duration_ms).unwrap();
+            for clip in [CLIP_TRIMMED, CLIP_QUARTERS_SIDEWAYS, CLIP_CODECS[0]] {
+                let right = decoder.frame(opened(clip.bytes), clip.duration_ms).unwrap().image;
+                let kind = |k: &[u8]| clip.bytes.windows(4).position(|w| w == k).unwrap();
+                let pictures = kind(b"mdat") + 4..kind(b"moov") - 4;
+                let mut refused = 0;
+                for from in pictures.clone().step_by(pictures.len() / 40) {
+                    let mut bytes = clip.bytes.to_vec();
+                    let to = (from + 150).min(pictures.end);
+                    bytes[from..to].fill(0);
+                    match decoder.frame(Cursor::new(bytes), clip.duration_ms) {
+                        Ok(picture) => assert!(picture.image == right, "{} without {from}..{to}", clip.name),
+                        Err(_) => refused += 1,
+                    }
+                }
+                assert!(refused > 0, "{}: nothing that was needed was taken out", clip.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_video_of_more_than_four_gib_gives_a_picture_and_is_hardly_read() {
+        let decoders = working();
+        if decoders.is_empty() {
+            eprintln!("no working video decoder: NOT TESTED");
+        }
+        // A box nobody reads, of 5 GiB, before the index.
+        let clip = CLIP_QUARTERS_SIDEWAYS;
+        let room: u64 = 5 << 30;
+        let index = clip.bytes.windows(4).position(|w| w == b"moov").unwrap() - 4;
+        let mut bytes = clip.bytes[..index].to_vec();
+        bytes.extend(1u32.to_be_bytes());
+        bytes.extend(b"free");
+        bytes.extend((room + 16).to_be_bytes());
+        let gap = bytes.len() as u64..bytes.len() as u64 + room;
+        bytes.extend(&clip.bytes[index..]);
+        for decoder in decoders {
+            eprintln!("tested with {}", decoder.describe());
+            let read = std::rc::Rc::default();
+            let video = Counted {
+                bytes: &bytes,
+                gap: gap.clone(),
+                at: 0,
+                read: std::rc::Rc::clone(&read),
+            };
+            let picture = decoder.frame(BufReader::new(video), clip.duration_ms).unwrap();
             assert!(close(quarters(&picture), CLIP_QUARTERS), "{}", decoder.describe());
+            assert!(read.get() < 1 << 20, "{} bytes were read", read.get());
+            // On Windows the hole would be written.
+            if cfg!(unix) {
+                let mut video = opened(&bytes[..gap.start as usize]);
+                let mut file = video.opened().unwrap();
+                file.seek(SeekFrom::Start(gap.end)).unwrap();
+                file.write_all(&clip.bytes[index..]).unwrap();
+                let picture = decoder.frame(&mut video, clip.duration_ms).unwrap();
+                assert!(close(quarters(&picture), CLIP_QUARTERS), "{}", decoder.describe());
+            }
+        }
+    }
+
+    #[test]
+    fn a_video_that_cannot_be_read_to_the_end_of_what_is_needed_gives_no_picture() {
+        /// Fails after `left` bytes.
+        struct Breaks<R>(R, usize);
+        impl<R: Read> Read for Breaks<R> {
+            fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+                if self.1 == 0 {
+                    return Err(std::io::Error::other("damaged"));
+                }
+                let most = into.len().min(self.1);
+                let n = self.0.read(&mut into[..most])?;
+                self.1 -= n;
+                Ok(n)
+            }
+        }
+        impl<R: Seek> Seek for Breaks<R> {
+            fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(to)
+            }
+        }
+        let decoders = working();
+        if decoders.is_empty() {
+            eprintln!("no working video decoder: NOT TESTED");
+        }
+        for decoder in decoders {
+            eprintln!("tested with {}", decoder.describe());
+            let bytes = CLIP_FRAGMENTS.bytes;
+            let video = |left| BufReader::with_capacity(16, Breaks(Cursor::new(bytes), left));
+            // Longer than it is as often as it takes to tell the format.
+            assert!(decoder.frame(video(3 * bytes.len()), Some(5000)).is_ok());
+            for left in (100..bytes.len() / 4).step_by(300) {
+                match decoder.frame(video(left), Some(5000)) {
+                    Err(ThumbError::Decode(_)) => {}
+                    other => panic!("{left}: {:?}", other.map(|_| ())),
+                }
+            }
         }
     }
 
     /// The stand-in writes down what is in the folder it was given.
     #[cfg(unix)]
     #[test]
-    fn nothing_of_a_video_read_in_place_is_written_out() {
+    fn nothing_of_a_video_is_written_out_but_the_parts_it_needs() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("ffmpeg");
         let seen = dir.path().join("seen");
@@ -922,36 +1111,33 @@ mod tests {
             assert!(r.is_err());
             std::fs::read_to_string(&seen).unwrap()
         };
+        let webm = CLIP_CODECS.iter().find(|c| c.name.ends_with("webm")).unwrap();
         assert_eq!(files(decoder.frame(opened(KNOWN_CLIP), Some(3000))), "stderr.txt\n");
+        assert_eq!(files(decoder.frame(Cursor::new(webm.bytes), Some(3000))), "stderr.txt\n");
         assert_eq!(
             files(decoder.frame(Cursor::new(KNOWN_CLIP), Some(3000))),
             "in.video\nstderr.txt\n"
         );
     }
 
+    /// Nothing is remembered of a video without a picture, so each look at one would cost the most.
+    #[cfg(unix)]
     #[test]
-    fn a_video_larger_than_four_gib_is_not_copied() {
-        struct Huge;
-        impl Read for Huge {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                Ok(0)
-            }
-        }
-        impl Seek for Huge {
-            fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
-                Ok(if from == SeekFrom::End(0) { MAX_INPUT + 1 } else { 0 })
-            }
-        }
-        let decoder = VideoDecoder::program("/nonexistent/ffmpeg".into(), true);
-        let why = |opened: Option<File>| match decoder.frame(crate::InPlace::new(Huge, None).with_opened(opened), Some(1000)) {
-            Err(ThumbError::Decode(msg)) => msg,
-            other => panic!("{:?}", other.map(|_| ())),
-        };
-        assert!(why(None).contains("4 GiB"), "{}", why(None));
-        // Read in place, no size is too large.
-        if cfg!(unix) {
-            let msg = why(Some(tempfile::tempfile().unwrap()));
-            assert!(msg.contains("cannot be started"), "{msg}");
+    fn a_refused_video_is_not_tried_in_another_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("ffmpeg");
+        let count = dir.path().join("count");
+        let decoder = VideoDecoder::program(script.clone(), true);
+        for (says, tries) in [("Stream #0:0: Video: h264, arib-std-b67", 1), ("no idea", 2)] {
+            std::fs::write(
+                &script,
+                format!("#!/bin/sh\necho >> '{}'\necho '{says}' >&2\nexit 1\n", count.display()),
+            )
+            .unwrap();
+            make_executable(&script);
+            let _ = std::fs::remove_file(&count);
+            assert!(decoder.frame(Cursor::new(KNOWN_CLIP_FRONT), Some(3000)).is_err());
+            assert_eq!(std::fs::read(&count).unwrap().len(), tries, "{says}");
         }
     }
 }

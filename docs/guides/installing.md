@@ -1,7 +1,7 @@
 ---
 title: Installing fotela
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-26
 applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml, docker/compose.worker.yaml, docker/compose.households.yaml, scripts/build-mac-app.sh]
 ---
 
@@ -147,7 +147,7 @@ An administrator who forgot their password stops the container and sets a new on
 - **Upgrading.** `docker compose pull && docker compose up -d`.
 - **An encrypted data directory** ([running fotela](running-fotela.md); a draft, keep no photo only
   there) needs two more lines under the service: `stdin_open: true`, since the passphrase comes on
-  standard input, and `shm_size: 2gb`, since videos are decoded in memory and a container has 64 MB
+  standard input, and `shm_size: 2gb`, since photos and parts of videos are decoded in memory and a container has 64 MB
   for that unless told. Make it with `docker compose run --rm -it fotela init --encrypted /data`.
   After each start fotela waits, and nothing is served, until it gets the passphrase:
   `docker attach --sig-proxy=false <container>`, the passphrase and Enter (it shows on

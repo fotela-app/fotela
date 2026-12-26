@@ -657,6 +657,27 @@ pub const CLIP_ONE_SECOND: Clip = Clip {
     upright: (64, 48),
     duration_ms: Some(1000),
 };
+/// H.264 in MP4 with AAC beside it, 64 x 48: the first 1.3 s were cut off
+/// without encoding it again, so it has an edit list. Pictures out of order,
+/// key frames 24 apart, and every picture is another one.
+pub const CLIP_TRIMMED: Clip = Clip {
+    name: "trimmed.mp4",
+    bytes: include_bytes!("../assets/trimmed.mp4"),
+    mime: "video/mp4",
+    codec: "h264",
+    upright: (64, 48),
+    duration_ms: Some(3700),
+};
+/// The same before it was cut and without sound, five seconds in fragments.
+/// Import reads a duration of 0 from it: the index in front is empty.
+pub const CLIP_FRAGMENTS: Clip = Clip {
+    name: "fragments.mp4",
+    bytes: include_bytes!("../assets/fragments.mp4"),
+    mime: "video/mp4",
+    codec: "h264",
+    upright: (64, 48),
+    duration_ms: Some(0),
+};
 /// H.264 in MP4, two seconds of quarters, 64 x 48, tagged as HLG (BT.2020
 /// primaries, ARIB STD-B67 transfer) like an HDR phone video.
 pub const CLIP_HLG: Clip = Clip {
@@ -720,9 +741,15 @@ mod clip_tests {
 
     #[test]
     fn every_clip_is_imported_as_the_video_it_is() {
-        let all = [CLIP_QUARTERS_SIDEWAYS, CLIP_ONE_SECOND, CLIP_HLG]
-            .into_iter()
-            .chain(CLIP_CODECS);
+        let all = [
+            CLIP_QUARTERS_SIDEWAYS,
+            CLIP_ONE_SECOND,
+            CLIP_HLG,
+            CLIP_TRIMMED,
+            CLIP_FRAGMENTS,
+        ]
+        .into_iter()
+        .chain(CLIP_CODECS);
         for clip in all {
             let mut reader = Cursor::new(clip.bytes);
             let Sniff::Supported(kind) = sniff(&mut reader).unwrap() else {

@@ -67,6 +67,9 @@ the colours of the HEIC and DNG pictures above.
 | File | What it is | For |
 |---|---|---|
 | `quarters-sideways.mov` | H.264 in MOV, 3 s, stored 96 x 64 turned a quarter clockwise, display matrix 90 degrees; upright 64 x 96. One keyframe, at 0 s | The clip a video decoder must get right before it is used: at 1 s, upright, four colours. A decoder that ignores rotation returns 96 x 64; one that seeks only to keyframes returns grey |
+| `quarters-sideways-front.mov` | The same with its index in front | The same, read from its beginning through a pipe |
+| `trimmed.mp4` | H.264 with AAC in MP4, 64 x 48, 5 s of ffmpeg's `testsrc2` of which the first 1.3 s were cut off without encoding again: an edit list, pictures out of order, a key frame every 24 | A picture taken from only the parts of a file it needs |
+| `fragments.mp4` | The same 5 s, not cut, without sound, in fragments | A picture taken from a file read from its beginning |
 | `one-second.mp4` | H.264 in MP4, 1 s, 64 x 48: orange from 0.25 s to 0.75 s, grey before and after | The frame at half the length of a short clip |
 | `hlg.mp4` | H.264 in MP4, 2 s of quarters, 64 x 48, tagged BT.2020 / ARIB STD-B67 (HLG) | HDR refusal |
 | `hevc.mp4` | HEVC (`hvc1`) in MP4, 3 s of quarters, 64 x 48 | One per codec |

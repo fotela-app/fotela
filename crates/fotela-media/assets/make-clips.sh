@@ -42,3 +42,16 @@ ff -f lavfi -i "nullsrc=s=128x96:r=10:d=3,format=gbrp,geq=$quarters,format=yuv42
    -c:v h263 -q:v 3 -g 300 "${plain[@]}" h263.3gp
 ff -f lavfi -i "nullsrc=s=64x48:r=10:d=3,format=gbrp,geq=$quarters,format=yuv420p" \
    -c:v libvpx-vp9 -crf 20 -b:v 0 -g 300 "${plain[@]}" vp9.webm
+
+# The known clip with its index in front, so that it can be read from its
+# beginning without going back.
+ff -i quarters-sideways.mov -c copy -map_metadata -1 -fflags +bitexact -movflags +faststart quarters-sideways-front.mov
+
+# What the index of a video can have in it that the clips above have not: sound
+# between the pictures, pictures out of order, several key frames, and a
+# beginning that was cut off (an edit list). Every picture is another one.
+ff -f lavfi -i "testsrc2=s=64x48:r=30:d=5" -f lavfi -i "sine=frequency=440:sample_rate=8000:d=5" \
+   -c:v libx264 -crf 30 -g 24 -bf 3 -pix_fmt yuv420p -c:a aac -b:a 8k -map_metadata -1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact whole.mp4
+ff -ss 1.3 -i whole.mp4 -c copy -map_metadata -1 -fflags +bitexact trimmed.mp4
+ff -i whole.mp4 -an -c copy -map_metadata -1 -fflags +bitexact -movflags frag_keyframe+empty_moov fragments.mp4
+rm whole.mp4
