@@ -386,7 +386,7 @@ fn draw_number(not: &[u8]) -> u8 {
     }
 }
 
-fn key_of(text: &str) -> [u8; 32] {
+pub(crate) fn key_of(text: &str) -> [u8; 32] {
     *blake3::hash(text.as_bytes()).as_bytes()
 }
 
@@ -409,7 +409,7 @@ const START_KEY: &str = "\u{0}sign-in-start";
 /// The one answer for a code or secret that is unknown, used or ended.
 const DEAD: &str = "this sign-in does not work";
 
-fn answer(status: StatusCode, body: serde_json::Value) -> Response {
+pub(crate) fn answer(status: StatusCode, body: serde_json::Value) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
@@ -430,7 +430,7 @@ fn throttled(app: &App, addr: IpAddr) -> Option<Response> {
     }
 }
 
-fn object(body: &[u8], keys: &[&str]) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+pub(crate) fn object(body: &[u8], keys: &[&str]) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
     let serde_json::Value::Object(object) = value else {
         return Err("the body is not a JSON object".into());
@@ -447,7 +447,7 @@ fn text(object: &serde_json::Map<String, serde_json::Value>, name: &str) -> Resu
     }
 }
 
-fn at(ms: u64) -> Timestamp {
+pub(crate) fn at(ms: u64) -> Timestamp {
     Timestamp::from_unix_seconds(i64::try_from(ms / 1000).unwrap_or(i64::MAX))
 }
 

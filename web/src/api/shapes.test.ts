@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  access, backup, bool, collectAnswer, collectLink, movedAssets, oneCollectLink, waiting, family, groups, invitation, jobs, joinLook, list, madeInvitation, mismatch, namedPeople, oneMember, num, object, oneGroup, oneInvitation, orNull, resetLink, serverState, signInStart, signInWaited, str,
+  access, backup, bool, collectAnswer, collectLink, deviceCode, devices, movedAssets, oneCollectLink, waiting, family, groups, invitation, jobs, joinLook, list, madeInvitation, mismatch, namedPeople, oneMember, num, object, oneGroup, oneInvitation, orNull, resetLink, serverState, signInStart, signInWaited, str,
 } from "./shapes.ts";
 import type { Infer } from "./shapes.ts";
 
@@ -211,6 +211,15 @@ describe("the shapes of family and friends", () => {
     expect(mismatch(waiting, { assets: [] })).toBeNull();
     expect(mismatch(waiting, { assets: [{ id: "a1" }] })).not.toBeNull();
     expect(mismatch(movedAssets, { assets: ["a1", "a2"] })).toBeNull();
+  });
+});
+
+describe("the device shapes", () => {
+  it("accepts a device that logged in with its password, one a code added, and the answer that makes a code", () => {
+    const phone = { device_id: "d", name: "Anna's iPhone", created: "2026-12-21T10:00:00Z" };
+    expect(mismatch(devices, { devices: [phone, { ...phone, last_used: "2026-12-21T10:05:00Z", by: "code" }] })).toBeNull();
+    expect(mismatch(deviceCode, { code: `pc1_${"a".repeat(64)}`, origin: "https://photos.example", ends: "2026-12-21T10:05:00Z" })).toBeNull();
+    expect(mismatch(deviceCode, { code: "pc1_", ends: "2026-12-21T10:05:00Z" })).not.toBeNull();
   });
 });
 

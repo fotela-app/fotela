@@ -337,7 +337,14 @@ impl Server {
     /// Like [`Server::start_plain_args`], and everything the server writes to its standard
     /// output and error from now on is kept: [`Captured::finish`] hands it over once the server is dead.
     pub fn start_captured(cli: &Cli, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> (Self, Captured) {
-        let mut command = vec!["serve", "--port", "0"];
+        let mut all = vec!["--port", "0"];
+        all.extend_from_slice(args);
+        Self::start_captured_listening(cli, &all, env)
+    }
+
+    /// Like [`Server::start_captured`], with no `--port`: pass `--listen` on a loopback address yourself.
+    pub fn start_captured_listening(cli: &Cli, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> (Self, Captured) {
+        let mut command = vec!["serve"];
         command.extend_from_slice(args);
         let mut server = Self {
             child: cli.spawn_with(&command, env),

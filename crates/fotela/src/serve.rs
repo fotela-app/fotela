@@ -17,6 +17,7 @@
 
 use crate::admin;
 use crate::auth::{self, Access, Auth, Body as BodyKind, Decision, GuestCheck, Identity, Needs, Route, UploadOwner, Where};
+use crate::device_code;
 use crate::devices;
 use crate::embedded;
 use crate::family;
@@ -155,6 +156,8 @@ pub(crate) struct App {
     pub(crate) login: Login,
     /// Browsers waiting for a phone to sign them in; in memory only.
     pub(crate) sign_ins: crate::sign_in::SignIns,
+    /// One-time codes that log a phone in; in memory only.
+    pub(crate) device_codes: device_code::DeviceCodes,
     /// The sign-in service of `config.toml`, when it names one, and the browsers sent to it.
     pub(crate) outside: Option<crate::outside::Outside>,
     /// How long one `wait` is held, in milliseconds.
@@ -379,6 +382,10 @@ pub(crate) mod code {
     pub(crate) const NO_ACCOUNT: &str = "no_account";
     /// 409 on the device login when the account has 50 devices already.
     pub(crate) const TOO_MANY_DEVICES: &str = "too_many_devices";
+    /// 409 when a code for a phone is asked for and no phone can reach the server.
+    pub(crate) const NO_ADDRESS: &str = "no_address";
+    /// 400 on a password change that needs the account's current password and has none.
+    pub(crate) const CURRENT_NEEDED: &str = "current_needed";
     /// 409 when a login name is already an account's: the page tells it from the other 409s of joining.
     pub(crate) const LOGIN_TAKEN: &str = "login_taken";
     /// 409 where an account would get a password, or say its own, that signs in with the sign-in
@@ -1750,6 +1757,13 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
         goes_on(entry("DELETE", "/api/v1/session", Session, delete(login::log_out))),
         goes_on(for_devices("POST", "/api/v1/devices", Nothing, post(devices::issue))),
         entry("GET", "/api/v1/devices", Session, get(interface::devices)),
+        goes_on(entry("POST", "/api/v1/devices/code", Session, post(device_code::make))),
+        goes_on(entry(
+            "POST",
+            "/api/v1/devices/code/cancel",
+            Session,
+            post(device_code::cancel),
+        )),
         goes_on(entry(
             "DELETE",
             "/api/v1/devices/{device_id}",
@@ -2148,6 +2162,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     let login = Login::new(instance.tuning()).map_err(std::io::Error::other)?;
     let sign_ins = crate::sign_in::SignIns::new(instance.tuning().sign_in_life_ms);
     let sign_in_wait_ms = instance.tuning().sign_in_wait_ms;
+    let device_codes = device_code::DeviceCodes::new(instance.tuning().sign_in_life_ms);
     let outside = match instance.sign_in_settings().map_err(std::io::Error::other)? {
         Some(settings) => {
             let service = crate::outside::service::Service::new(settings);
@@ -2284,6 +2299,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             auth: Auth::with_sessions(accounts, libraries.clone(), no_login, sessions.clone()),
             login,
             sign_ins,
+            device_codes,
             outside,
             sign_in_wait_ms,
             uploads: RwLock::new(uploads),
@@ -2461,6 +2477,8 @@ pub(crate) mod tests {
             code::WRONG_HOST,
             code::NO_ACCOUNT,
             code::TOO_MANY_DEVICES,
+            code::NO_ADDRESS,
+            code::CURRENT_NEEDED,
             code::UPLOAD_IN_USE,
             code::UPLOAD_COMPLETE,
             code::UPLOAD_OFFSET,
@@ -2700,6 +2718,7 @@ pub(crate) mod tests {
                 sign_ins: crate::sign_in::SignIns::new(quick_env().tuning.sign_in_life_ms),
                 outside: None,
                 sign_in_wait_ms: quick_env().tuning.sign_in_wait_ms,
+                device_codes: device_code::DeviceCodes::new(quick_env().tuning.sign_in_life_ms),
                 uploads: RwLock::new(uploads),
                 fixed: FixedSettings::default(),
                 look_only: Default::default(),
@@ -2841,6 +2860,7 @@ pub(crate) mod tests {
                 name: format!("Phone {n}"),
                 token: fotela_core::accounts::device_token_hash(&token),
                 created: Timestamp::from_unix_seconds(0),
+                by: None,
                 extra: BTreeMap::new(),
             });
             self.app.auth.replace(doc);
@@ -3394,7 +3414,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 168 * 4 + 168 * 3);
+        assert_eq!(cases, 170 * 4 + 170 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3490,7 +3510,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (74, 2));
+        assert_eq!((changes, for_devices), (76, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3618,7 +3638,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 168);
+        assert_eq!(listed.len(), 170);
     }
 
     #[test]

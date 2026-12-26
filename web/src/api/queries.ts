@@ -38,6 +38,7 @@ import {
   type MigrateState,
   ids,
   conversion,
+  deviceCode,
   devices,
   family,
   faceQueue,
@@ -73,7 +74,7 @@ import {
   searchState,
   type CollectAnswer,
 } from "./shapes.ts";
-import type { SignInStart, SignInWaited, Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
+import type { DeviceCode, SignInStart, SignInWaited, Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
 
 export function createQueryClient(): QueryClient {
   const client: QueryClient = new QueryClient({
@@ -435,11 +436,16 @@ export function useAsset(id: string, { enabled = true }: Options = {}) {
   });
 }
 
+/** What reading the account's own devices is, for a hook or for client.fetchQuery. */
+export const devicesQuery = {
+  queryKey: ["devices"] as const,
+  queryFn: () => getJson("/api/v1/devices", devices),
+};
+
 export function useDevices({ enabled = true }: Options = {}) {
   return useQuery({
-    queryKey: ["devices"],
+    ...devicesQuery,
     enabled,
-    queryFn: () => getJson("/api/v1/devices", devices),
     select: (answer) => answer.devices,
   });
 }
@@ -682,7 +688,7 @@ export function useFolderDialog() {
   return useMutation({
     gcTime: 0,
     mutationFn: ({ signal, ...asked }: { prompt: string; start?: string; signal: AbortSignal }) =>
-      sendJson("POST", "/api/admin/folder-dialog", asked, folderChosen, signal),
+      sendJson("POST", "/api/admin/folder-dialog", asked, folderChosen, { signal }),
   });
 }
 
@@ -806,12 +812,12 @@ export function useAfterSignIn() {
 
 // Plain calls, not queries: the secret must not sit in the query cache.
 export function startSignIn(signal?: AbortSignal) {
-  return sendJson("POST", "/api/v1/sign-in", {}, signInStart, signal) as Promise<SignInStart>;
+  return sendJson("POST", "/api/v1/sign-in", {}, signInStart, { signal }) as Promise<SignInStart>;
 }
 
 /** Held by the server for up to 25 s: `account` when signed in, else `state` "waiting". */
 export function waitSignIn(secret: string, signal?: AbortSignal) {
-  return sendJson("POST", "/api/v1/sign-in/wait", { secret }, signInWaited, signal) as Promise<SignInWaited>;
+  return sendJson("POST", "/api/v1/sign-in/wait", { secret }, signInWaited, { signal }) as Promise<SignInWaited>;
 }
 
 export function cancelSignIn(secret: string) {
@@ -844,6 +850,26 @@ export function useChangePassword() {
       sendJson("POST", "/api/v1/account/password", body, null),
     onSuccess: () => client.invalidateQueries({ queryKey: ["devices"] }),
   });
+}
+
+// The server keeps one code per account, and a cancel ends whichever that is. So these are sent one at a time, in the
+// order they were asked for: a cancel that arrived late would end the code made after it.
+let codeTurn: Promise<unknown> = Promise.resolve();
+function inTurn<T>(ask: () => Promise<T>): Promise<T> {
+  const answer = codeTurn.then(ask);
+  codeTurn = answer.catch(() => {});
+  return answer;
+}
+
+// Plain calls, not queries: the code must not sit in the query cache.
+/** A one-time code that logs a phone in as this account. It replaces the code the account had. */
+export function makeDeviceCode() {
+  return inTurn(() => sendJson("POST", "/api/v1/devices/code", {}, deviceCode) as Promise<DeviceCode>);
+}
+
+/** Ends the account's code, when it has one; sent also while the page is being closed. */
+export function cancelDeviceCode() {
+  return inTurn(() => sendJson("POST", "/api/v1/devices/code/cancel", {}, null, { keepalive: true }));
 }
 
 export function useRevokeDevice() {
