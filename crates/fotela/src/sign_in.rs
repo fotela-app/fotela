@@ -4,6 +4,7 @@
 use crate::auth::Identity;
 use crate::interim::Peer;
 use crate::login::{bad_request, client_addr, from_https, session_opened, too_many};
+use crate::outside::service::ServiceTime;
 use crate::serve::{App, Failure, Message, code, only_keys};
 use crate::throttle::Verdict;
 use axum::body::Bytes;
@@ -34,10 +35,22 @@ const HEX_LEN: usize = 64;
 
 enum State {
     Waiting,
-    /// The account that approved, and its [`proof_key`] then.
-    Approved(AccountId, [u8; 32]),
+    Approved(Approved),
     Refused,
     Taken,
+}
+
+/// What a phone's approval gives the browser that waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approved {
+    pub account: AccountId,
+    /// The account's [`proof_key`] when the phone approved: a password set since shuts the browser
+    /// out.
+    pub proof: [u8; 32],
+    /// The sign-in service's last message about the account then
+    /// ([`crate::session::Sessions::ended_at`]). One that came since shuts it out too, for
+    /// `proof_key` does not change when a password changes there.
+    pub ended_at: Option<ServiceTime>,
 }
 
 /// One request. Neither the code nor the secret is here: the table is keyed by the code's hash.
@@ -118,8 +131,7 @@ pub enum Approval {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Waited {
-    /// The account that approved, and its [`proof_key`] then.
-    Approved(AccountId, [u8; 32]),
+    Approved(Approved),
     Refused,
     Waiting,
     Unknown,
@@ -204,10 +216,9 @@ impl SignIns {
         })
     }
 
-    /// The right number approves for `account`, a wrong one refuses.
-    /// `proof` is the approving account's [`proof_key`]: a session is given only while it is still
-    /// the account's when the browser collects the approval.
-    pub fn approve(&self, code: &str, account: &AccountId, proof: [u8; 32], number: u8, now_ms: u64) -> Approval {
+    /// The right number approves as `approved` says, a wrong one refuses. A session is given only
+    /// while what the approval hangs on is still so when the browser collects it.
+    pub fn approve(&self, code: &str, approved: &Approved, number: u8, now_ms: u64) -> Approval {
         if !well_formed_code(code) {
             return Approval::Unknown;
         }
@@ -220,7 +231,7 @@ impl SignIns {
             return Approval::Unknown;
         }
         let answer = if request.number == number {
-            request.state = State::Approved(account.clone(), proof);
+            request.state = State::Approved(approved.clone());
             Approval::Approved
         } else {
             request.state = State::Refused;
@@ -260,10 +271,10 @@ impl SignIns {
         };
         match &request.state {
             State::Waiting => Waited::Waiting,
-            State::Approved(account, password) => {
-                let (account, password) = (account.clone(), *password);
+            State::Approved(approved) => {
+                let approved = approved.clone();
                 request.state = State::Taken;
-                Waited::Approved(account, password)
+                Waited::Approved(approved)
             }
             State::Refused => {
                 table.by_code.remove(&key);
@@ -309,6 +320,15 @@ impl SignIns {
             }
             let _ = tokio::time::timeout(hold, notified).await;
         }
+    }
+
+    /// Drop every approval of `account` that no browser has collected yet, for a message from the
+    /// sign-in service that ends the person's sessions. A request still waiting is nobody's.
+    pub fn drop_approvals(&self, account: &AccountId) {
+        let mut table = self.lock();
+        table
+            .by_code
+            .retain(|_, r| !matches!(&r.state, State::Approved(a) if &a.account == account));
     }
 
     /// Drop the request the secret names.
@@ -498,7 +518,8 @@ pub(crate) async fn wait(
     }
     let held = Duration::from_millis(app.sign_in_wait_ms);
     match app.sign_ins.wait(&secret, || app.auth.now_ms(), held).await {
-        Waited::Approved(id, approved_with) => {
+        Waited::Approved(approved) => {
+            let (id, approved_with) = (approved.account, approved.proof);
             let now = app.auth.now_ms();
             let doc = app.auth.accounts();
             let account = doc
@@ -514,10 +535,13 @@ pub(crate) async fn wait(
             let token = app.auth.sessions().create(account, now);
             // As a login does: a disabling, an end, a removal or a new password written between
             // the read above and `create` has already ended the account's sessions, but not this
-            // one, made after: end it too.
+            // one, made after: end it too. A message from the sign-in service that ends the
+            // person's sessions is read here as well, for it leaves `proof_key` as it was, and
+            // reading it after the session is made leaves no moment for one to arrive in.
             let current = app.auth.accounts();
             let still = current.accounts.iter().find(|a| a.account_id == id);
-            if !still.is_some_and(|a| usable(a, crate::auth::now()) && proof_key(a) == approved_with) {
+            let as_approved = approved.ended_at == app.auth.sessions().ended_at(&id);
+            if !as_approved || !still.is_some_and(|a| usable(a, crate::auth::now()) && proof_key(a) == approved_with) {
                 app.auth.sessions().end(&token);
                 return dead(&app, addr);
             }
@@ -614,11 +638,13 @@ pub(crate) async fn approve(
         return wait;
     }
     let now = app.auth.now_ms();
+    let approved = Approved {
+        proof: proof_key(&account),
+        ended_at: app.auth.sessions().ended_at(&account.account_id),
+        account: account.account_id.clone(),
+    };
     match number {
-        Some(number) => match app
-            .sign_ins
-            .approve(&code, &account.account_id, proof_key(&account), number, now)
-        {
+        Some(number) => match app.sign_ins.approve(&code, &approved, number, now) {
             Approval::Approved => crate::login::no_content(None),
             Approval::WrongNumber => Failure(
                 StatusCode::FORBIDDEN,
@@ -645,6 +671,15 @@ mod tests {
 
     fn address(n: u8) -> IpAddr {
         IpAddr::from([10, 0, 0, n])
+    }
+
+    /// What a phone of account `n` approves with, and what the browser then collects.
+    fn approved(n: u128) -> Approved {
+        Approved {
+            account: account(n),
+            proof: key_of("p"),
+            ended_at: None,
+        }
     }
 
     fn runtime() -> tokio::runtime::Runtime {
@@ -693,10 +728,26 @@ mod tests {
         let table = SignIns::new(LIFE);
         let started = table.start("Firefox", address(1), 0);
         assert_eq!(table.poll(&started.secret, 1), Waited::Waiting);
-        let approval = table.approve(&started.code, &account(7), key_of("p"), started.number, 2);
+        let approval = table.approve(&started.code, &approved(7), started.number, 2);
         assert_eq!(approval, Approval::Approved);
-        assert_eq!(table.poll(&started.secret, 3), Waited::Approved(account(7), key_of("p")));
+        assert_eq!(table.poll(&started.secret, 3), Waited::Approved(approved(7)));
         assert_eq!(table.poll(&started.secret, 4), Waited::Unknown);
+    }
+
+    #[test]
+    fn a_message_from_the_service_drops_that_accounts_approvals_and_leaves_the_rest() {
+        let table = SignIns::new(LIFE);
+        let mine = table.start("Firefox", address(1), 0);
+        let somebody = table.start("Safari", address(2), 0);
+        let waiting = table.start("Chrome", address(3), 0);
+        table.approve(&mine.code, &approved(7), mine.number, 1);
+        table.approve(&somebody.code, &approved(8), somebody.number, 1);
+
+        table.drop_approvals(&account(7));
+
+        assert_eq!(table.poll(&mine.secret, 2), Waited::Unknown, "the approval is gone");
+        assert_eq!(table.poll(&somebody.secret, 2), Waited::Approved(approved(8)));
+        assert_eq!(table.poll(&waiting.secret, 2), Waited::Waiting, "nobody's yet");
     }
 
     #[test]
@@ -704,12 +755,9 @@ mod tests {
         let table = SignIns::new(LIFE);
         let started = table.start("Firefox", address(1), 0);
         let wrong = if started.number == 10 { 11 } else { 10 };
+        assert_eq!(table.approve(&started.code, &approved(7), wrong, 1), Approval::WrongNumber);
         assert_eq!(
-            table.approve(&started.code, &account(7), key_of("p"), wrong, 1),
-            Approval::WrongNumber
-        );
-        assert_eq!(
-            table.approve(&started.code, &account(7), key_of("p"), started.number, 2),
+            table.approve(&started.code, &approved(7), started.number, 2),
             Approval::Unknown
         );
         assert_eq!(table.poll(&started.secret, 3), Waited::Refused);
@@ -755,7 +803,7 @@ mod tests {
         assert_eq!(table.poll(&started.secret, 100 + LIFE), Waited::Unknown);
         let second = table.start("Firefox", address(1), 100);
         assert_eq!(
-            table.approve(&second.code, &account(1), key_of("p"), second.number, 100 + LIFE),
+            table.approve(&second.code, &approved(1), second.number, 100 + LIFE),
             Approval::Unknown
         );
         assert!(!table.refuse(&second.code, 100 + LIFE));
@@ -796,12 +844,12 @@ mod tests {
         let table = SignIns::new(LIFE);
         let started = table.start("Firefox", address(1), 0);
         assert_eq!(
-            table.approve(&started.code, &account(7), key_of("p"), started.number, 1),
+            table.approve(&started.code, &approved(7), started.number, 1),
             Approval::Approved
         );
         assert_eq!(table.poll(&started.code, 2), Waited::Unknown);
         assert_eq!(table.poll(&started.code[CODE_PREFIX.len()..], 2), Waited::Unknown);
-        assert_eq!(table.poll(&started.secret, 3), Waited::Approved(account(7), key_of("p")));
+        assert_eq!(table.poll(&started.secret, 3), Waited::Approved(approved(7)));
     }
 
     #[test]
@@ -822,11 +870,11 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let now = u64::try_from(clock.elapsed().as_millis()).unwrap();
             assert_eq!(
-                table.approve(&started.code, &account(3), key_of("p"), started.number, now),
+                table.approve(&started.code, &approved(3), started.number, now),
                 Approval::Approved
             );
             let answer = waiter.await.unwrap();
-            assert_eq!(answer, Waited::Approved(account(3), key_of("p")));
+            assert_eq!(answer, Waited::Approved(approved(3)));
             assert!(clock.elapsed() < Duration::from_secs(1));
         });
     }
@@ -854,7 +902,7 @@ mod tests {
         assert_eq!(table.poll(&started.secret, 1), Waited::Unknown);
         assert!(table.look(&started.code, 1).is_none());
         assert_eq!(
-            table.approve(&started.code, &account(1), key_of("p"), started.number, 1),
+            table.approve(&started.code, &approved(1), started.number, 1),
             Approval::Unknown
         );
         table.cancel("not a secret");

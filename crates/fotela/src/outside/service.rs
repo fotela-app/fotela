@@ -1,13 +1,18 @@
-//! The sign-in service of `[sign_in]` in `config.toml`, and whether an answer is its own: a signed
-//! OpenID Connect ID token (a JWT) checked with the keys written there. Nothing is ever fetched.
+//! The sign-in service of `[sign_in]` in `config.toml`, and whether a token is its own: a signed
+//! OpenID Connect ID token or logout token (a JWT) checked with the keys written there. Nothing is
+//! ever fetched.
 //!
 //! The key says which algorithm it is for. A token that names another is refused, so neither `none`
 //! nor a signature made with the public key as a shared secret is ever looked at.
+//!
+//! Both kinds go through [`Service::signed`] and [`Service::for_us`]; what each must say besides is
+//! its own, and neither passes for the other.
 
 use crate::origin::Origin;
 use base64ct::{Base64UrlUnpadded, Encoding};
 use fotela_core::SignInSettings;
 use fotela_core::accounts::check_name;
+use fotela_protocol::Timestamp;
 use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -24,6 +29,31 @@ const FRESH_S: f64 = 300.0;
 const RSA_BITS: std::ops::RangeInclusive<usize> = 2048..=8192;
 /// The members of a JWK that only a private or a shared key has.
 const PRIVATE: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
+/// The member of `events` that says a token is one that ends sessions (Back-Channel Logout 1.0).
+const LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
+/// The member that asks for the account's phones to go with its sessions. Ours: the standard has
+/// no such thing, and a service that does not know it ends sessions alone.
+const DEVICES_EVENT: &str = "https://fotela.app/events/end-devices";
+
+/// A moment on the service's clock, in milliseconds: what its tokens say (`iat`, `toe`). It is
+/// never compared with this server's own clock, which may be a minute away from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize)]
+pub(crate) struct ServiceTime(i64);
+
+impl ServiceTime {
+    /// A time of the standard (seconds since the epoch, perhaps with a fraction) in milliseconds,
+    /// so that two of them an instant apart stay apart.
+    pub(crate) fn of(seconds: f64) -> Self {
+        ServiceTime((seconds * 1000.0).clamp(i64::MIN as f64, i64::MAX as f64) as i64)
+    }
+
+    /// The same moment on this server's clock, with the leeway between the two: the service's is
+    /// within [`LEEWAY_S`] of this one, so nothing made before this can be newer than the event.
+    pub(crate) fn with_leeway(self) -> Timestamp {
+        let ms = self.0.saturating_add((LEEWAY_S * 1000.0) as i64);
+        Timestamp::from_unix_seconds(ms.div_euclid(1000))
+    }
+}
 
 /// A public key, as the check of a signature takes it.
 enum Public {
@@ -90,14 +120,24 @@ pub(crate) struct Expected<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wrong {
     NoToken,
+    /// A message that ends sessions without its `logout_token`, or one that is no form at all.
+    NoMessage,
     TooLong,
     NotAToken,
     Algorithm,
     Signature,
     Claims,
+    /// A message that ends sessions lacking what it must say.
+    MessageClaims,
     Issuer,
     Audience,
     Nonce,
+    /// A `nonce` in a message that ends sessions: an id token is not one of those.
+    NonceHere,
+    /// Its `events` do not say that it ends sessions: a token for something else.
+    NotAnEnding,
+    /// It says the event happened later than the message was made.
+    Happened,
     Expired,
     Issued,
     NotFresh,
@@ -105,25 +145,35 @@ pub(crate) enum Wrong {
     Nobody,
     /// Asked to prove it again, somebody else did, or the session that asked is gone.
     SomebodyElse,
+    /// The service said that this person's sessions end, after the answer was made.
+    SinceEnded,
 }
 
 impl std::fmt::Display for Wrong {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Wrong::NoToken => "it has no id_token",
+            Wrong::NoMessage => "it has no logout_token",
             Wrong::TooLong => "its token is 8 KiB or longer",
             Wrong::NotAToken => "its token is not a signed one of three parts",
             Wrong::Algorithm => "no key in jwks is for the algorithm (alg) and key id (kid) its token names",
             Wrong::Signature => "no key in jwks made its signature",
             Wrong::Claims => "its token lacks iss, sub, aud, exp, iat or nonce, or one of them is not what it should be",
+            Wrong::MessageClaims => {
+                "its token lacks iss, sub, aud, exp, iat, jti or events, or one of them is not what it should be"
+            }
             Wrong::Issuer => "it is from another issuer than the one set",
             Wrong::Audience => "it is for another client than this server, or for others too",
             Wrong::Nonce => "it answers another question than the one asked (nonce)",
+            Wrong::NonceHere => "its token has a nonce, which no message that ends sessions has: an id token is not one",
+            Wrong::NotAnEnding => "its token does not say that it ends sessions (events)",
+            Wrong::Happened => "it says the event happened later than the token was made (toe, iat)",
             Wrong::Expired => "it has expired (exp), or is not valid yet; compare the clocks",
             Wrong::Issued => "it was made more than 10 minutes ago, or later than now (iat); compare the clocks",
             Wrong::NotFresh => "the person was to sign in again, and it does not say they did in the last 5 minutes (auth_time)",
             Wrong::Nobody => "no account that can log in is tied to the id it names",
             Wrong::SomebodyElse => "the person was to sign in again, and it names somebody else, or their session has ended",
+            Wrong::SinceEnded => "it was made before the service said that this person's sessions end: they sign in there again",
         })
     }
 }
@@ -155,6 +205,68 @@ struct Claims {
     iat: f64,
     nbf: Option<f64>,
     auth_time: Option<f64>,
+}
+
+/// Whether a claim is there at all, whatever its value. An `Option` would read a `null` as nothing,
+/// and a `nonce` of any kind makes a token no message that ends sessions.
+#[derive(Default)]
+struct There(bool);
+
+impl<'de> Deserialize<'de> for There {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(reader).map(|_| There(true))
+    }
+}
+
+/// What a message that ends sessions says (Back-Channel Logout 1.0 §2.4). A name that is there
+/// twice is an error, as in [`Claims`]; a name this version does not know is passed over.
+#[derive(Deserialize)]
+struct Logout {
+    iss: String,
+    sub: String,
+    aud: Audience,
+    azp: Option<String>,
+    exp: f64,
+    iat: f64,
+    /// When the event happened (RFC 8417 §2.2); without it, `iat` is.
+    toe: Option<f64>,
+    /// It must be there, and nothing more is done with it: the time comparison already makes a
+    /// message that comes twice end nothing it did not end the first time.
+    #[serde(default)]
+    jti: There,
+    /// The standard forbids it, so that a message cannot be taken for an answer.
+    #[serde(default)]
+    nonce: There,
+    events: Map<String, Value>,
+}
+
+/// What a message that ends sessions asks for.
+pub(crate) struct Ending {
+    /// The id at the service whose sessions end (`sub`).
+    pub(crate) id: String,
+    /// When it happened, on the service's clock.
+    pub(crate) at: ServiceTime,
+    /// It asks for the account's phones too.
+    pub(crate) devices: bool,
+}
+
+/// Whether `events` has that member with an object for its value, as every member of a security
+/// event token has (RFC 8417 §2.2). Anything else is a member this version does not understand.
+fn event(events: &Map<String, Value>, name: &str) -> bool {
+    events.get(name).is_some_and(Value::is_object)
+}
+
+/// `exp`, `nbf` and `iat` against this server's clock, with the leeway. Both an answer and a
+/// message that ends sessions are held to it.
+fn in_time(exp: f64, nbf: Option<f64>, iat: f64, now_ms: u64) -> Result<(), Wrong> {
+    let now = now_ms as f64 / 1000.0;
+    if exp + LEEWAY_S <= now || nbf.is_some_and(|from| from > now + LEEWAY_S) {
+        return Err(Wrong::Expired);
+    }
+    if iat < now - ISSUED_MAX_S - LEEWAY_S || iat > now + LEEWAY_S {
+        return Err(Wrong::Issued);
+    }
+    Ok(())
 }
 
 impl Service {
@@ -201,9 +313,53 @@ impl Service {
     }
 
     /// Whether `token` is this service's answer to what was asked, at `now_ms`: the id it names
-    /// (`sub`). Nothing it says is read before its signature is found to be the service's, save which
-    /// key to try.
-    pub(crate) fn check(&self, token: &str, expected: &Expected, now_ms: u64) -> Result<String, Wrong> {
+    /// (`sub`), and when it was made on the service's clock, which the session it opens remembers.
+    pub(crate) fn check(&self, token: &str, expected: &Expected, now_ms: u64) -> Result<(String, ServiceTime), Wrong> {
+        let said: Claims = serde_json::from_slice(&self.signed(token)?).map_err(|_| Wrong::Claims)?;
+        self.for_us(&said.iss, &said.aud, said.azp.as_deref(), expected.client_id)?;
+        if &super::key_of(&said.nonce) != expected.nonce {
+            return Err(Wrong::Nonce);
+        }
+        in_time(said.exp, said.nbf, said.iat, now_ms)?;
+        let now = now_ms as f64 / 1000.0;
+        let fresh = |at: f64| at >= now - FRESH_S && at <= now + LEEWAY_S;
+        if expected.fresh && !said.auth_time.is_some_and(fresh) {
+            return Err(Wrong::NotFresh);
+        }
+        Ok((said.sub, ServiceTime::of(said.iat)))
+    }
+
+    /// Whether `token` is this service's message that a person's sessions end, at `now_ms`, sent to
+    /// a server it knows as `client_id`: who it is about, when it happened, and what else it asks
+    /// for. An answer is no such message: it has a `nonce` and no `events`.
+    pub(crate) fn ending(&self, token: &str, client_id: &str, now_ms: u64) -> Result<Ending, Wrong> {
+        let said: Logout = serde_json::from_slice(&self.signed(token)?).map_err(|_| Wrong::MessageClaims)?;
+        self.for_us(&said.iss, &said.aud, said.azp.as_deref(), client_id)?;
+        if !said.jti.0 {
+            return Err(Wrong::MessageClaims);
+        }
+        if said.nonce.0 {
+            return Err(Wrong::NonceHere);
+        }
+        if !event(&said.events, LOGOUT_EVENT) {
+            return Err(Wrong::NotAnEnding);
+        }
+        // A `nbf` is not read: the standard names iss, aud, iat and exp, and the rest is passed over.
+        in_time(said.exp, None, said.iat, now_ms)?;
+        // An old one is fine: a service may try again for days, each time with a new token.
+        if said.toe.is_some_and(|toe| toe > said.iat + LEEWAY_S) {
+            return Err(Wrong::Happened);
+        }
+        Ok(Ending {
+            id: said.sub,
+            at: ServiceTime::of(said.toe.unwrap_or(said.iat)),
+            devices: event(&said.events, DEVICES_EVENT),
+        })
+    }
+
+    /// The claims of `token`, once its signature is found to be the service's. Nothing it says is
+    /// read before that, save which key to try.
+    fn signed(&self, token: &str) -> Result<Vec<u8>, Wrong> {
         if token.len() >= TOKEN_MAX {
             return Err(Wrong::TooLong);
         }
@@ -231,33 +387,22 @@ impl Service {
         if !fits.any(|key| key.public.signed(message, &signature)) {
             return Err(Wrong::Signature);
         }
+        read(claims)
+    }
 
-        let said: Claims = serde_json::from_slice(&read(claims)?).map_err(|_| Wrong::Claims)?;
-        if said.iss != self.issuer {
+    /// Whether a token the service signed was made for this server, reached as `client_id`.
+    fn for_us(&self, iss: &str, aud: &Audience, azp: Option<&str>, client_id: &str) -> Result<(), Wrong> {
+        if iss != self.issuer {
             return Err(Wrong::Issuer);
         }
-        let for_us = match &said.aud {
-            Audience::One(one) => one == expected.client_id,
-            Audience::Many(many) => matches!(many.as_slice(), [one] if one == expected.client_id),
+        let for_us = match aud {
+            Audience::One(one) => one == client_id,
+            Audience::Many(many) => matches!(many.as_slice(), [one] if one == client_id),
         };
-        if !for_us || said.azp.is_some_and(|azp| azp != expected.client_id) {
+        if !for_us || azp.is_some_and(|azp| azp != client_id) {
             return Err(Wrong::Audience);
         }
-        if &super::key_of(&said.nonce) != expected.nonce {
-            return Err(Wrong::Nonce);
-        }
-        let now = now_ms as f64 / 1000.0;
-        if said.exp + LEEWAY_S <= now || said.nbf.is_some_and(|from| from > now + LEEWAY_S) {
-            return Err(Wrong::Expired);
-        }
-        if said.iat < now - ISSUED_MAX_S - LEEWAY_S || said.iat > now + LEEWAY_S {
-            return Err(Wrong::Issued);
-        }
-        let fresh = |at: f64| at >= now - FRESH_S && at <= now + LEEWAY_S;
-        if expected.fresh && !said.auth_time.is_some_and(fresh) {
-            return Err(Wrong::NotFresh);
-        }
-        Ok(said.sub)
+        Ok(())
     }
 }
 

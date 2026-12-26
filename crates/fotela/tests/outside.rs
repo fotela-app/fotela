@@ -21,6 +21,9 @@ const QUIET: &str = "durable=0,password_memory_kib=64,password_passes=1,login_de
 /// Made for these tests with `openssl genpkey` and used nowhere else: ring signs with an RSA key, and
 /// makes none.
 const RSA_KEY: &[u8] = include_bytes!("fixtures/sign-in/test-only-rsa-2048.pk8");
+/// The member of `events` that says a person's sessions end, and ours that asks for the phones too.
+const LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
+const DEVICES_EVENT: &str = "https://fotela.app/events/end-devices";
 
 fn b64(bytes: &[u8]) -> String {
     Base64UrlUnpadded::encode_string(bytes)
@@ -101,6 +104,15 @@ impl Signer {
     /// As the service signs it: the header names the algorithm and the key.
     fn answers(&self, claims: &Value) -> String {
         self.token(&json!({ "alg": self.alg(), "kid": "k1", "typ": "JWT" }), &claims.to_string())
+    }
+    /// As the service signs a message that ends sessions. Its `typ` is the one the standard
+    /// recommends; this server passes `typ` over, and takes the message by what it says.
+    fn message(&self, claims: &Value) -> String {
+        self.message_of(&claims.to_string())
+    }
+    /// The same, of claims written out by hand: a name can be there twice.
+    fn message_of(&self, claims: &str) -> String {
+        self.token(&json!({ "alg": self.alg(), "kid": "k1", "typ": "logout+jwt" }), claims)
     }
 }
 
@@ -274,6 +286,52 @@ impl Question {
             "iat": now(), "exp": now() + 300,
         })
     }
+}
+
+/// What a service that does all it should says when the sessions of the person `id` names end.
+fn ends(server: &Server, id: &str) -> Value {
+    json!({
+        "iss": ISSUER, "sub": id, "aud": format!("http://{}", server.addr),
+        "iat": now(), "exp": now() + 300, "jti": "a-made-up-one",
+        "events": { LOGOUT_EVENT: {} },
+    })
+}
+
+/// The service's own server sends the form: no cookie, no `Origin` and no device token.
+fn sends_ended(server: &Server, form: &[(&str, &str)]) -> Reply {
+    let body: Vec<String> = (form.iter())
+        .map(|(name, value)| format!("{name}={}", escaped(value)))
+        .collect();
+    let kind = [("Content-Type", "application/x-www-form-urlencoded")];
+    server.bare("POST", "/sign-in/ended", &kind, Some(&body.join("&")))
+}
+
+fn says_ended(server: &Server, signer: &Signer, claims: &Value) -> Reply {
+    sends_ended(server, &[("logout_token", &signer.message(claims))])
+}
+
+/// It was taken: nothing in the body, and no cache keeps the answer.
+#[track_caller]
+fn taken(reply: &Reply) {
+    let body = String::from_utf8_lossy(&reply.body);
+    assert_eq!(
+        (reply.status, reply.header("cache-control")),
+        (200, Some("no-store")),
+        "{body}"
+    );
+    assert!(reply.body.is_empty(), "{body}");
+}
+
+/// It does not hold: 400, and no reason that tells a stranger which part was wrong.
+#[track_caller]
+fn not_held(reply: &Reply, what: &str) {
+    let body = String::from_utf8_lossy(&reply.body);
+    assert_eq!(
+        (reply.status, reply.header("cache-control")),
+        (400, Some("no-store")),
+        "{what}: {body}"
+    );
+    assert!(reply.body.is_empty(), "{what}: {body}");
 }
 
 #[track_caller]
@@ -852,6 +910,17 @@ fn people_who_may_not_log_in_get_the_answer_that_nobody_gets() {
     }
     assert!(answers.iter().all(|answer| answer == &answers[0]), "{answers:?}");
     assert_eq!(answers[0].0, 303);
+
+    // A message that ends their sessions is answered the same way for each of them, and for an id
+    // nobody here has: that it is done, saying nothing of whether this library knows the person.
+    let mut told = Vec::new();
+    for who in ["id-off", "id-over", "id-gone", "id-untied", "id-nobody"] {
+        let reply = says_ended(&server, &signer, &ends(&server, who));
+        taken(&reply);
+        let headers: Vec<_> = reply.headers.into_iter().filter(|(name, _)| name != "date").collect();
+        told.push(headers);
+    }
+    assert!(told.iter().all(|answer| answer == &told[0]), "{told:?}");
 }
 
 #[test]
@@ -1119,7 +1188,7 @@ fn where_the_password_is_asked_again_a_tied_person_signs_in_again_and_for_five_m
     assert!(!opens_a_session(&reply), "it is the session there was");
     all_refused(&elsewhere, "confirmed in another session");
     // Nor is a phone she adds from the session that is confirmed.
-    let phone = adds_a_phone(&anna, &server);
+    let phone = adds_a_phone(&anna, &server, "anna");
     for (path, body, _) in &routes {
         let reply = phone_asks(&server, &phone, "POST", path, Some(body));
         refused(&reply, 403, "sign_in_again", &format!("a phone: {path}"));
@@ -1187,7 +1256,7 @@ fn a_tied_administrator_gives_power_away_only_where_they_have_just_signed_in_aga
     ];
     let server = start_for_phones(&cli);
     let mut anna = Browser::signs_in(&server, &signer, ID);
-    let phone = adds_a_phone(&anna, &server);
+    let phone = adds_a_phone(&anna, &server, "anna");
     let before = accounts_file(&cli);
     let all_refused = |send: &dyn Fn(&str, &Value) -> Reply, what: &str| {
         for (path, body, _) in &changes {
@@ -1316,8 +1385,8 @@ fn start_for_phones(cli: &Cli) -> Server {
     Server::start_captured_listening(cli, &args, &[("FOTELA_DEBUG_TUNING", OsStr::new(QUIET))]).0
 }
 
-/// The token of a phone that logs in with a code from `browser`'s page.
-fn adds_a_phone(browser: &Browser, server: &Server) -> String {
+/// The token of a phone that logs in with a code from `browser`'s page, whose person is `login`.
+fn adds_a_phone(browser: &Browser, server: &Server, login: &str) -> String {
     let made = browser.posts(server, "/api/v1/devices/code", &json!({}));
     assert_eq!(made.status, 201, "{}", String::from_utf8_lossy(&made.body));
     let made = made.json();
@@ -1328,7 +1397,7 @@ fn adds_a_phone(browser: &Browser, server: &Server) -> String {
     let logged_in = reply.json();
     assert_eq!(
         (&logged_in["account"]["login"], &logged_in["account"]["outside"]),
-        (&json!("anna"), &json!(true))
+        (&json!(login), &json!(true))
     );
     logged_in["token"].as_str().unwrap().to_owned()
 }
@@ -1346,7 +1415,7 @@ fn a_tied_person_adds_a_phone_with_a_code_and_it_stays_until_the_tie_changes() {
     let phone = {
         let server = start_for_phones(&cli);
         let mut anna = Browser::signs_in(&server, &signer, ID);
-        let phone = adds_a_phone(&anna, &server);
+        let phone = adds_a_phone(&anna, &server, "anna");
         let listed = anna.get(&server, "/api/v1/devices", &server.addr.clone()).json();
         assert_eq!(
             (&listed["devices"][0]["by"], listed["devices"].as_array().unwrap().len()),
@@ -1376,7 +1445,7 @@ fn a_tied_person_adds_a_phone_while_the_server_is_look_only() {
     operated(&cli, &signer, true);
     let server = start_for_phones(&cli);
     let anna = Browser::signs_in(&server, &signer, ID);
-    let phone = adds_a_phone(&anna, &server);
+    let phone = adds_a_phone(&anna, &server, "anna");
     assert_eq!(phone_asks(&server, &phone, "GET", "/api/v1/libraries", None).status, 200);
     let cancelled = anna.posts(&server, "/api/v1/devices/code/cancel", &json!({}));
     assert_eq!(cancelled.status, 204, "{}", String::from_utf8_lossy(&cancelled.body));
@@ -1426,10 +1495,24 @@ fn neither_the_log_nor_an_answer_holds_a_token_a_state_a_cookie_or_an_id() {
         anna.get(&server, "/api/v1/accounts", &host).json()["accounts"][0]["outside"],
         true
     );
+    // And a message that ends sessions, one refused and one taken: nothing of either is logged.
+    let mut no_events = ends(&server, ID);
+    no_events["events"] = json!({});
+    for claims in [no_events, ends(&server, "user-0002")] {
+        let token = signer.message(&claims);
+        secrets.extend(token.split('.').map(str::to_owned));
+        let reply = sends_ended(&server, &[("logout_token", &token)]);
+        said.extend_from_slice(&reply.body);
+    }
     let _ = server.child.kill();
     let _ = server.child.wait();
     let log = captured.finish();
-    assert!(String::from_utf8_lossy(&log).contains("sign-in: an answer from the sign-in service was refused"));
+    let text = String::from_utf8_lossy(&log);
+    assert!(text.contains("sign-in: an answer from the sign-in service was refused"));
+    assert!(
+        text.contains("sign-in: a message that ends sessions was refused: its token does not say that it ends sessions"),
+        "{text}"
+    );
     said.extend_from_slice(&log);
     said.extend_from_slice(cli.run(&["account", "list"]).stdout.as_bytes());
     said.extend_from_slice(cli.run(&["account", "list", "--json"]).stdout.as_bytes());
@@ -1532,4 +1615,409 @@ fn a_service_that_cannot_be_used_as_written_stops_serve_and_says_why_without_the
     until("the log to name the missing service", || {
         captured.has_said("config.toml names none ([sign_in])")
     });
+}
+
+#[test]
+fn a_message_from_the_service_signs_the_persons_browsers_out_and_nobody_elses() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    create(&cli, &["ben"]);
+    create(&cli, &["cleo", "--outside-id", "user-0002"]);
+    let server = start(&cli);
+    let mut one = Browser::signs_in(&server, &signer, ID);
+    let mut two = Browser::signs_in(&server, &signer, ID);
+    let mut cleo = Browser::signs_in(&server, &signer, "user-0002");
+    let ben = server.login("ben", PASSWORD);
+
+    taken(&says_ended(&server, &signer, &ends(&server, ID)));
+
+    assert!(!one.is_signed_in(&server), "the browser that had the library open");
+    assert!(!two.is_signed_in(&server), "and the other one");
+    assert!(cleo.is_signed_in(&server), "another id at the same service");
+    let ben_now = server.request("/api/v1/session", &[("Cookie", &ben)]).json();
+    assert_eq!(ben_now["account"]["login"], "ben", "an account with a password");
+
+    // The person signs in again at once: a password changed there is no reason to keep them out.
+    // A token says the second and no more, so the answer has to be of a second after the event.
+    let mut again = Browser::default();
+    let question = again.asks(&server, "/sign-in/start");
+    let mut made_after = question.claims(ID);
+    made_after["iat"] = (now() + 1).into();
+    assert_eq!(landed(&again.sends(&server, &question, &signer.answers(&made_after))), "/");
+    assert!(again.is_signed_in(&server));
+
+    // A session cookie on the message changes nothing: the signature is what it is judged by.
+    let mut later = ends(&server, ID);
+    later["toe"] = (now() + 1).into();
+    let cookies = again.header();
+    let sent = [
+        ("Content-Type", "application/x-www-form-urlencoded"),
+        ("Cookie", cookies.as_str()),
+    ];
+    let body = format!("logout_token={}", escaped(&signer.message(&later)));
+    taken(&server.bare("POST", "/sign-in/ended", &sent, Some(&body)));
+    assert!(!again.is_signed_in(&server));
+}
+
+#[test]
+fn a_message_ends_the_sessions_up_to_the_moment_it_names_and_no_later_one() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    let server = start(&cli);
+    let mut early = Browser::default();
+    let question = early.asks(&server, "/sign-in/start");
+    let mut made_long_ago = question.claims(ID);
+    made_long_ago["iat"] = (now() - 60).into();
+    assert_eq!(landed(&early.sends(&server, &question, &signer.answers(&made_long_ago))), "/");
+    let mut late = Browser::signs_in(&server, &signer, ID);
+
+    // It happened after the first sign-in and before the second (`toe`, RFC 8417).
+    let mut claims = ends(&server, ID);
+    claims["toe"] = (now() - 30).into();
+    taken(&says_ended(&server, &signer, &claims));
+
+    assert!(!early.is_signed_in(&server), "signed in before it happened");
+    assert!(late.is_signed_in(&server), "signed in after it happened");
+    // A moment outside every clock is taken for what it says, and ends nothing from after it.
+    let mut absurd = ends(&server, ID);
+    absurd["toe"] = json!(-1e300);
+    taken(&says_ended(&server, &signer, &absurd));
+    assert!(late.is_signed_in(&server), "a message about the beginning of time");
+    // The same message again, and one about a moment before it, leave that session alone.
+    taken(&says_ended(&server, &signer, &claims));
+    assert!(late.is_signed_in(&server), "a message that comes twice ends no more");
+}
+
+#[test]
+fn an_answer_made_before_a_message_opens_no_session() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    let server = start(&cli);
+    let mut browser = Browser::default();
+    let question = browser.asks(&server, "/sign-in/start");
+    let answer = signer.answers(&question.claims(ID));
+
+    // The service answered, and said the sessions end, before the browser came back with it.
+    taken(&says_ended(&server, &signer, &ends(&server, ID)));
+
+    let reply = browser.sends(&server, &question, &answer);
+    assert_eq!(landed(&reply), "/login#sign-in=refused");
+    assert!(!opens_a_session(&reply), "an answer from before it opens nothing");
+    assert!(!browser.is_signed_in(&server));
+}
+
+#[test]
+fn a_live_code_for_a_phone_and_an_approval_that_waits_are_dead_after_a_message() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    let server = start_for_phones(&cli);
+    let anna = Browser::signs_in(&server, &signer, ID);
+    let phone = adds_a_phone(&anna, &server, "anna");
+    // A code read by a phone that has not sent it yet, and a sign-in a phone has approved.
+    let made = anna.posts(&server, "/api/v1/devices/code", &json!({}));
+    assert_eq!(made.status, 201, "{}", String::from_utf8_lossy(&made.body));
+    let code = made.json()["code"].as_str().unwrap().to_owned();
+    let asking = server
+        .post("/api/v1/sign-in", "{}", &[("User-Agent", "Firefox on a test")])
+        .json();
+    let seen = phone_asks(
+        &server,
+        &phone,
+        "POST",
+        "/api/v1/sign-in/look",
+        Some(&json!({ "code": asking["code"] })),
+    );
+    assert_eq!(seen.status, 200, "{}", String::from_utf8_lossy(&seen.body));
+    let yes = json!({ "code": asking["code"], "answer": "yes", "number": asking["number"] });
+    let approved = phone_asks(&server, &phone, "POST", "/api/v1/sign-in/approve", Some(&yes));
+    assert_eq!(approved.status, 204, "{}", String::from_utf8_lossy(&approved.body));
+
+    // No phones event: the phone that is logged in already stays, and both of these still go.
+    taken(&says_ended(&server, &signer, &ends(&server, ID)));
+
+    let sent = json!({ "code": code, "name": "Anna's phone" }).to_string();
+    let traded = server.bare("POST", "/api/v1/devices", &[], Some(&sent));
+    assert_eq!(
+        traded.status,
+        404,
+        "a code made before the message: {}",
+        String::from_utf8_lossy(&traded.body)
+    );
+    let waited = server.post(
+        "/api/v1/sign-in/wait",
+        &json!({ "secret": asking["secret"] }).to_string(),
+        &[],
+    );
+    assert_eq!(
+        waited.status,
+        404,
+        "an approval from before it: {}",
+        String::from_utf8_lossy(&waited.body)
+    );
+    assert!(!opens_a_session(&waited));
+    assert_eq!(
+        accounts_file(&cli)["devices"].as_array().unwrap().len(),
+        1,
+        "the phone that was logged in"
+    );
+    assert_eq!(phone_asks(&server, &phone, "GET", "/api/v1/libraries", None).status, 200);
+}
+
+#[test]
+fn the_phones_end_only_when_the_message_asks_and_one_added_later_stays() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    create(&cli, &["cleo", "--outside-id", "user-0002"]);
+    let server = start_for_phones(&cli);
+    let anna = Browser::signs_in(&server, &signer, ID);
+    let phone = adds_a_phone(&anna, &server, "anna");
+    let cleo = Browser::signs_in(&server, &signer, "user-0002");
+    let cleos_phone = adds_a_phone(&cleo, &server, "cleo");
+    let works = |phone: &str| phone_asks(&server, phone, "GET", "/api/v1/libraries", None).status;
+
+    // A member of `events` whose value is no object is no event at all: every one of them is an
+    // object, and this one asks for nothing.
+    let mut claims = ends(&server, ID);
+    claims["events"][DEVICES_EVENT] = json!(false);
+    taken(&says_ended(&server, &signer, &claims));
+    assert_eq!(accounts_file(&cli)["devices"].as_array().unwrap().len(), 2, "both phones");
+    assert_eq!((works(&phone), works(&cleos_phone)), (200, 200));
+
+    claims["events"][DEVICES_EVENT] = json!({});
+    // A member we do not know is passed over.
+    claims["events"]["https://id.example/event/something-else"] = json!({});
+
+    taken(&says_ended(&server, &signer, &claims));
+
+    let left = accounts_file(&cli)["devices"].clone();
+    assert_eq!(left.as_array().unwrap().len(), 1, "the other person's phone is left");
+    assert_eq!(works(&phone), 401, "the phone's token is not its account's any more");
+    assert_eq!(works(&cleos_phone), 200, "another id at the same service");
+
+    // The same message once more, with no phone of hers to remove: the same 200, nothing written.
+    taken(&says_ended(&server, &signer, &claims));
+    assert_eq!(accounts_file(&cli)["devices"], left);
+
+    // The person signs in again and adds another phone. The service then says the same thing once
+    // more, in a new token of an event two minutes old, as one that tries again for days does: it
+    // takes nothing away that came after that event and the minute of leeway, and ends no session.
+    let mut anna = Browser::default();
+    let question = anna.asks(&server, "/sign-in/start");
+    let mut made_after = question.claims(ID);
+    made_after["iat"] = (now() + 1).into();
+    assert_eq!(landed(&anna.sends(&server, &question, &signer.answers(&made_after))), "/");
+    let again = adds_a_phone(&anna, &server, "anna");
+    claims["toe"] = (now() - 120).into();
+    taken(&says_ended(&server, &signer, &claims));
+    assert_eq!(
+        accounts_file(&cli)["devices"].as_array().unwrap().len(),
+        2,
+        "the phone added since, and the other person's"
+    );
+    assert_eq!((works(&again), works(&cleos_phone)), (200, 200));
+    assert!(anna.is_signed_in(&server), "and the session opened since");
+}
+
+#[test]
+fn an_id_token_is_no_message_and_a_message_is_no_answer() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    let server = start(&cli);
+    let mut browser = Browser::default();
+    let question = browser.asks(&server, "/sign-in/start");
+    let mut signed_in = Browser::signs_in(&server, &signer, ID);
+
+    // The service's answer, sent to the address that takes a message: it has no `events`.
+    let answer = signer.answers(&question.claims(ID));
+    not_held(&sends_ended(&server, &[("logout_token", &answer)]), "an id token");
+    assert!(signed_in.is_signed_in(&server), "it ends nothing");
+
+    // And the message, sent to the address that takes an answer: it has no `nonce`.
+    let message = signer.message(&ends(&server, ID));
+    let reply = browser.sends(&server, &question, &message);
+    assert_eq!(landed(&reply), "/login#sign-in=refused");
+    assert!(!opens_a_session(&reply), "a message opens no session");
+    assert!(signed_in.is_signed_in(&server));
+}
+
+#[test]
+fn a_message_that_does_not_hold_is_refused_and_ends_nothing() {
+    let signer = Signer::p256();
+    let somebody_else = Signer::ed25519();
+    let cli = tied(&signer);
+    let server = start(&cli);
+    let mut anna = Browser::signs_in(&server, &signer, ID);
+    let good = ends(&server, ID);
+    let without = |name: &str| {
+        let mut claims = good.clone();
+        claims.as_object_mut().unwrap().remove(name);
+        claims
+    };
+    let with = |name: &str, value: Value| {
+        let mut claims = good.clone();
+        claims[name] = value;
+        claims
+    };
+    let plain = |claims: &Value| {
+        let header = json!({ "alg": "none" });
+        format!(
+            "{}.{}.",
+            b64(header.to_string().as_bytes()),
+            b64(claims.to_string().as_bytes())
+        )
+    };
+    let hashed = |claims: &Value| {
+        // `HS256` is refused for what it says it is, before anything is verified.
+        let header = json!({ "alg": "HS256", "kid": "k1" });
+        let signed = format!(
+            "{}.{}",
+            b64(header.to_string().as_bytes()),
+            b64(claims.to_string().as_bytes())
+        );
+        format!("{signed}.{}", b64(b"no shared key is ever read"))
+    };
+    let doubled = {
+        let once = good.to_string();
+        let twice = format!("{{\"jti\":\"one\",{}", &once[1..]);
+        signer.message_of(&twice)
+    };
+    let long = "a".repeat(20 * 1024);
+    for (what, token) in [
+        ("another key", somebody_else.message(&good)),
+        (
+            "another issuer",
+            signer.message(&with("iss", "https://id.example.net".into())),
+        ),
+        (
+            "another audience",
+            signer.message(&with("aud", "https://somebody.example".into())),
+        ),
+        ("no signature at all", plain(&good)),
+        ("a shared key", hashed(&good)),
+        ("expired", signer.message(&with("exp", (now() - 120).into()))),
+        ("made too long ago", signer.message(&with("iat", (now() - 3600).into()))),
+        ("no sub", signer.message(&without("sub"))),
+        ("no jti", signer.message(&without("jti"))),
+        ("no events", signer.message(&without("events"))),
+        (
+            "another event only",
+            signer.message(&with("events", json!({ "https://id.example/other": {} }))),
+        ),
+        (
+            "an event that is no object",
+            signer.message(&with("events", json!({ LOGOUT_EVENT: true }))),
+        ),
+        ("a nonce", signer.message(&with("nonce", "a-made-up-one".into()))),
+        ("a nonce of nothing", signer.message(&with("nonce", Value::Null))),
+        (
+            "it happened after it was made",
+            signer.message(&with("toe", (now() + 300).into())),
+        ),
+        ("it happened after every clock", signer.message(&with("toe", json!(1e300)))),
+        ("a claim twice", doubled),
+        ("not a token at all", "nonsense".to_owned()),
+    ] {
+        not_held(&sends_ended(&server, &[("logout_token", &token)]), what);
+        assert!(anna.is_signed_in(&server), "{what} ended a session");
+    }
+    // A form without the field, and one too big for the address to read.
+    not_held(&sends_ended(&server, &[]), "no logout_token");
+    not_held(&sends_ended(&server, &[("logout_token", &long)]), "a body over the limit");
+    assert!(anna.is_signed_in(&server));
+}
+
+#[test]
+fn a_refused_message_is_not_counted_by_the_login_throttle() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    create(&cli, &["ben"]);
+    let tuning =
+        "durable=0,password_memory_kib=64,password_passes=1,login_delay_after=3,login_delay_max_ms=60000,login_lock_after=3";
+    let (server, _) = start_with(&cli, &[], tuning);
+    for _ in 0..6 {
+        not_held(&sends_ended(&server, &[("logout_token", "nonsense")]), "nonsense");
+    }
+    // Nobody is kept waiting by what a stranger sent: not a password, and not the service.
+    server.login("ben", PASSWORD);
+    assert!(Browser::signs_in(&server, &signer, ID).is_signed_in(&server));
+}
+
+#[test]
+fn a_message_about_nobody_is_taken_and_a_server_with_no_service_has_no_such_address() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    let server = start(&cli);
+    let mut anna = Browser::signs_in(&server, &signer, ID);
+    taken(&says_ended(&server, &signer, &ends(&server, "user-9999")));
+    assert!(anna.is_signed_in(&server), "it is about somebody else");
+    // Nothing says whether the id is one this library knows: the same answer either way.
+    assert_eq!(says_ended(&server, &signer, &ends(&server, ID)).body, b"");
+    drop(server);
+
+    configure(&cli, "");
+    create(&cli, &["ben"]);
+    let server = start(&cli);
+    let reply = sends_ended(&server, &[("logout_token", "nonsense")]);
+    assert_eq!(
+        reply.status,
+        404,
+        "no service is set: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+}
+
+#[test]
+fn an_older_builds_file_loads_and_what_a_message_ended_is_still_ended_after_a_restart() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    let server = start(&cli);
+    // The port names the cookies: the same one again, as a server that is started again has.
+    let listen = format!("127.0.0.1:{}", server.addr.split(':').nth(1).unwrap());
+    let again = || Server::start_listening(&cli, &["--listen", &listen], &[("FOTELA_DEBUG_TUNING", OsStr::new(QUIET))]);
+    let mut browser = Browser::signs_in(&server, &signer, ID);
+    drop(server);
+
+    // As a build that does not know when an answer was made wrote it.
+    let path = cli.data().join("db/sessions.json");
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for session in file["sessions"].as_array_mut().unwrap() {
+        assert!(session["made"].is_number(), "this build says when the answer was made");
+        session.as_object_mut().unwrap().remove("made");
+    }
+    std::fs::write(&path, file.to_string()).unwrap();
+
+    let server = again();
+    assert!(browser.is_signed_in(&server), "a file an older build wrote still loads");
+    // Nothing says when it was made, so a message about long ago ends it all the same.
+    let mut claims = ends(&server, ID);
+    claims["toe"] = (now() - 3600).into();
+    taken(&says_ended(&server, &signer, &claims));
+    assert!(!browser.is_signed_in(&server));
+    drop(server);
+
+    let server = again();
+    assert!(
+        !browser.is_signed_in(&server),
+        "the file is written at once, not at the next save"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn a_message_ends_the_sessions_and_the_phones_while_the_server_is_look_only() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    operated(&cli, &signer, true);
+    let server = start_for_phones(&cli);
+    let mut anna = Browser::signs_in(&server, &signer, ID);
+    let phone = adds_a_phone(&anna, &server, "anna");
+    assert_eq!(anna.session(&server)["look_only"], true);
+    let mut claims = ends(&server, ID);
+    claims["events"][DEVICES_EVENT] = json!({});
+
+    taken(&says_ended(&server, &signer, &claims));
+
+    assert!(!anna.is_signed_in(&server));
+    assert_eq!(accounts_file(&cli).get("devices"), None);
+    assert_eq!(phone_asks(&server, &phone, "GET", "/api/v1/libraries", None).status, 401);
 }

@@ -135,6 +135,10 @@ pub enum From {
     /// browser send. For that one route alone, which judges what the form holds and does nothing
     /// without a question this browser asked (`outside.rs`).
     SignInService,
+    /// No page at all: how that service's own server says that a person's sessions end. For that
+    /// one route alone, which does nothing without a message the service signed; a request with an
+    /// `Origin` is refused, since no page has any business with it (`outside.rs`).
+    SignInMessage,
 }
 
 impl From {
@@ -144,6 +148,7 @@ impl From {
             From::PageOrDevice => "page or device",
             From::ThisComputer => "this computer",
             From::SignInService => "sign-in service",
+            From::SignInMessage => "sign-in service's message",
         }
     }
 }

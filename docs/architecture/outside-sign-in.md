@@ -2,7 +2,7 @@
 title: Signing in with a sign-in service
 status: current
 last_reviewed: 2026-12-25
-applies_to: [crates/fotela/src/outside.rs, crates/fotela/src/outside/, crates/fotela/src/login.rs, crates/fotela/src/session.rs, crates/fotela-core/src/config.rs, crates/fotela-core/src/accounts.rs, crates/fotela/tests/outside.rs, web/src/shell/outside.tsx, web/walk/service.ts, web/walk/scenarios/outside.ts]
+applies_to: [crates/fotela/src/outside.rs, crates/fotela/src/outside/, crates/fotela/src/login.rs, crates/fotela/src/session.rs, crates/fotela/src/sign_in.rs, crates/fotela/src/device_code.rs, crates/fotela-core/src/config.rs, crates/fotela-core/src/accounts.rs, crates/fotela/tests/outside.rs, web/src/shell/outside.tsx, web/walk/service.ts, web/walk/scenarios/outside.ts]
 ---
 
 # Signing in with a sign-in service
@@ -17,11 +17,18 @@ back, and what checks the answer, the service's public keys, is in `config.toml`
 token request and no fetching of keys. So it works where a server has no way out, and "zero outbound
 connections by default" holds.
 
+The service can speak to the server: one address takes a signed message that says a person's sessions end
+([below](#when-the-service-ends-a-persons-sessions)). Nothing is fetched to check it either, and the server
+answers it and stays silent.
+
 ## Setting it up
 
 1. At the service, register the library as a client that may ask for an ID token by itself
    (`response_type=id_token`, often called the implicit flow), with the redirect address
    `https://photos.example/sign-in/back`: the address people open the library at, and `/sign-in/back`.
+   Where the service can end sessions ("back-channel logout"), register
+   `https://photos.example/sign-in/ended` as its back-channel logout address as well
+   ([below](#when-the-service-ends-a-persons-sessions)).
 2. In the data directory's `config.toml`:
 
    ```toml
@@ -120,6 +127,80 @@ things stand in for that check:
 And what the form can do is only to sign in the person the service names. The session's cookie does not
 come with it (`SameSite=Strict`), and it needs none.
 
+## When the service ends a person's sessions
+
+A person who changes their password at the service, or signs out everywhere there, is signed out of this
+library too when the service sends this message: every later request of theirs is refused at once, while a
+page that is already open learns of it at its next request, which may be as late as their next action. It is
+OpenID Connect Back-Channel Logout 1.0; a service that does not send it changes nothing here, and nothing
+waits for it.
+
+**`POST /sign-in/ended`** takes a form (`application/x-www-form-urlencoded`, under 16 KiB) with one field,
+`logout_token`: a JWT the service signed. Other fields are passed over. The service's own server sends it,
+so it carries no cookie, no `Origin` and no device token; it is the one route with `from` =
+`sign-in service's message` in the route table (`auth::From::SignInMessage`,
+[listening and devices](listening-and-devices.md)). A request with an `Origin` is refused there, whoever
+sends it, as no page has any business with it; a cookie or a device token on it is not refused and decides
+nothing, since the signature does.
+
+The token goes through the same code as an answer as far as the signature (`crit`, `alg`, `kid`, the key:
+`Service::signed`) and `iss` and `aud` (`Service::for_us`), where `aud` is the `client_id` for the origin the
+request came to, as a question's is. Then:
+
+| | |
+| --- | --- |
+| What it must say | `sub` (the id), `iat`, `exp`, `jti`, and `events` with the member `http://schemas.openid.net/event/backchannel-logout` and an object for its value. No claim twice |
+| What it must not say | `nonce`, of any value at all: the standard forbids it so that a message cannot pass for an answer, and an answer cannot pass for a message |
+| Its times | `iat` not more than 10 minutes old and `exp` not passed, with the 60 seconds of leeway, as an answer's are |
+| When it happened | `toe` (RFC 8417 §2.2) when it is there, else `iat`. A `toe` later than `iat` and the leeway is refused; an old one is fine, since a service may try again for days, each time with a new token |
+| Phones too | Only with the member `https://fotela.app/events/end-devices`, and an object for its value. That member is ours; the standard has none, so a service that does not know it ends sessions alone. Any other member is passed over |
+
+The answers carry `Cache-Control: no-store` and nothing in the body: 200 when it is done, and the same 200
+when no account that can be used is tied to that `sub`, which is what the standard asks for a person who is
+signed out already; 400, with no reason in it, when the token does not hold; 404 when `config.toml` names no
+service. The log gets one line for a refusal, with the reason in our own words and nothing of the token or of
+an id. **A refusal is not counted by the login throttle**: a stranger who sends bad messages must not be able
+to lock an address out of logging in.
+
+A `sid` is a claim this version does not know. The server keeps no session id of the service, so a message
+names a person and ends every session of theirs; that is what the standard asks of a message without a `sid`.
+
+### What it ends
+
+- **Sessions, by the service's clock alone.** A session an answer opened remembers that answer's `iat`
+  (`Session::made`, in milliseconds). The message ends the account's sessions whose `iat` is not later than
+  the event, and every session that no answer opened (one from a password, a code or a phone's approval). So
+  a message that comes late, or twice, never ends a sign-in from after the event. **No list of used `jti` is
+  needed, for the same reason**: a message that comes again ends what it ended the first time and nothing
+  else. A token says the second and no more, so a sign-in in the same second as the event is ended too, and
+  the person signs in once again.
+- **An answer from before the event that arrives after it opens nothing.** The account's latest event time
+  is kept under the same lock as the sessions (`Table::ended` in `session.rs`), and making a session checks
+  it there, so there is no moment in between. In memory only is enough: an answer is bound to a question,
+  and the questions are in memory only too.
+- **`auth_time` is not compared with the event.** Somebody who changes their password stays signed in at the
+  service, and must get in to the library again at once.
+- **A live code for a phone, and an approval that waits**, with the phones event and without it. Both hang
+  on the account's `proof_key`, which a password changed at the service does not change, so each remembers
+  the account's latest event as well (`device_code::Live::ended_at`, `sign_in::Approved::ended_at`) and is
+  dead once that has changed. A code taken an instant before the message therefore adds no phone after it:
+  the comparison is inside the writer closure of `devices::issue`, where the message's own removal of phones
+  is ordered too. An approval is read in `sign_in::wait` after the session is made and before the token is
+  given out, beside the account document it is read against there, which leaves no moment for a message to
+  arrive in.
+- **Phones**, only with the phones event: the account's devices made no later than the event and 60 seconds
+  (`Instance::devices_until`, beside `device_remove`, through the writer thread). The event is on the
+  service's clock and a device's `created` on this server's, and the two are within a minute of each other. A
+  phone added after that minute stays, so a message that comes again days later takes nothing new away; one
+  added inside that minute goes with a message that comes again, which is the price of the leeway.
+- **An open stream or a running upload** of a session that has ended goes on to its end: the guard decides
+  once per request, as it does when an account is turned off, and every later request is a 401. Nothing new
+  was built for it.
+- **Look only** ([the operator's channel](operator-channel.md)): all of it goes on. Sessions, codes and
+  approvals are not the data directory's, and a phone is removed there as `DELETE /api/v1/devices/{id}`
+  removes one. With no phone to remove nothing is written at all, and where a write fails the answer is the
+  usual one for a change that could not be recorded, after the sessions have ended.
+
 ## A tied account has no password
 
 Its `password` in `accounts.json` is the word `outside`, which no password verifies, and the id is in
@@ -134,7 +215,8 @@ and to a reset link made before the account was tied. `fotela operator first-lin
 **A phone is added with a code** from Settings, Devices ([listening and devices](listening-and-devices.md)
 §28.11), since a tied person has no password to log in to an app with. The phone is then logged in until it is
 revoked, the account is turned off, or the tie changes. **A password changed at the service does not log it
-out**, as it ends no session here, and Devices says so. A phone never counts as confirmed (below): it gets
+out** by itself, as it ends no phone here; a service that says so when somebody signs out everywhere there
+does end it ([above](#what-it-ends)). Devices says both. A phone never counts as confirmed (below): it gets
 `sign_in_again` whatever the browser did.
 
 Tying signs the account's sessions and devices out, and so do another id and untying: a session remembers a
@@ -188,7 +270,11 @@ views say `outside: true` and not which id. The id is only in `accounts.json`, a
 - Tried in Chrome alone, over https on two registrable names. Safari and Firefox were not tried. The one
   thing asked of a browser that others have been stricter about is a `SameSite=None` cookie on a form sent
   from another site.
-- Signing out here does not sign out at the service, and the service has no way to end a session here.
-  Turning the account off here does.
+- Signing out here does not sign out at the service. The other way about, the service ends the sessions here
+  when it sends the message ([above](#when-the-service-ends-a-persons-sessions)); turning the account off
+  here ends them too.
+- No real service has sent that message: only stand-ins made for the tests. Whether a service sends it at a
+  password change as well as at a sign-out everywhere is the service's own to say, and the services differ.
+  A browser that is open learns at its next request, which may be as late as the person's next action.
 - Only one service; no accounts made by signing in; no groups or roles from a token.
-- A real phone. The phone apps cannot read the code yet.
+- A real phone.

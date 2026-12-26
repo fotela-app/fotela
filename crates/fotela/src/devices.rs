@@ -82,6 +82,10 @@ pub(crate) async fn issue(
     };
     let addr = client_addr(&app, peer, &headers);
     let by_code = matches!(proof, Proof::Code(_));
+    // The sign-in service's last message about the account when the code was made, for a login
+    // with one. The device is added only while it is still the last: a message that came in
+    // between ends the code, which hangs on a `proof_key` that such a message does not change.
+    let mut was_ended = None;
     // The account, the proof key it must still have when the device is added, and what the
     // throttle counts this login under.
     let (account, verified, key) = match proof {
@@ -100,14 +104,15 @@ pub(crate) async fn issue(
             if let Verdict::Wait { ms } = app.login.throttle.check(addr, CODE_KEY, now) {
                 return too_many(ms);
             }
-            let Some((id, proof)) = app.device_codes.take(&code, now) else {
+            let Some(taken) = app.device_codes.take(&code, now) else {
                 return dead(&app, addr);
             };
             let doc = app.auth.accounts();
-            let Some(account) = doc.accounts.iter().find(|a| a.account_id == id) else {
+            let Some(account) = doc.accounts.iter().find(|a| a.account_id == taken.account) else {
                 return dead(&app, addr);
             };
-            (account.clone(), proof, CODE_KEY.to_owned())
+            was_ended = Some(taken.ended_at);
+            (account.clone(), taken.proof, CODE_KEY.to_owned())
         }
     };
     let token = match new_device_token() {
@@ -123,9 +128,15 @@ pub(crate) async fn issue(
     };
     let writer = app.writer.clone();
     let shared = app.clone();
+    let owner = new.account_id.clone();
     // The document the guard reads is replaced inside the closure that wrote it.
     let result = tokio::task::spawn_blocking(move || {
         writer.run(move |inst| {
+            // On the writer thread, where the message's own removal of phones is ordered too: a
+            // code taken an instant before the message adds no phone after it.
+            if was_ended.is_some_and(|ended| ended != shared.auth.sessions().ended_at(&owner)) {
+                return Ok(Err(Refusal::NotVerified));
+            }
             Ok(inst.device_add(new)?.map(|(doc, id)| {
                 shared.auth.replace(doc);
                 id
