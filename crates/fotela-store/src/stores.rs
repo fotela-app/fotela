@@ -6,7 +6,7 @@ use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
-    JournalEntry, JournalInfo, Keys, MetaStore, NameHint, PlainStore, Result, SealedStore, SearchFolder, SegmentText,
+    JournalEntry, JournalInfo, Keys, MetaStore, Moved, NameHint, PlainStore, Result, SealedStore, SearchFolder, SegmentText,
     SessionsFile, Staged, StoreError, UploadArea, UploadId,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
@@ -103,7 +103,9 @@ impl Stores {
             Mode::Plain(_) => Self::open_in(root, cache_dir, durability),
             Mode::Sealed(store) => {
                 let keys = store.keys().clone();
-                SealedStore::open(root, cache_dir, durability, Fence::new(), keys).and_then(Self::sealed)
+                SealedStore::open(root, cache_dir, durability, Fence::new(), keys)
+                    .and_then(|new| new.with_storage(store.storage()))
+                    .and_then(Self::sealed)
             }
         }
     }
@@ -224,7 +226,9 @@ impl Stores {
         };
         match &self.mode {
             Mode::Plain(_) => Self::open_fenced(root, root, durability, fence),
-            Mode::Sealed(store) => SealedStore::open(root, root, durability, fence, store.keys().clone()).and_then(Self::sealed),
+            Mode::Sealed(store) => SealedStore::open(root, root, durability, fence, store.keys().clone())
+                .and_then(|new| new.with_storage(store.storage()))
+                .and_then(Self::sealed),
         }
     }
 
@@ -290,6 +294,19 @@ impl Stores {
     ) -> Result<Option<Locator>> {
         self.refuse_external(lib)?;
         self.own().find_original(lib, hash, purged, near)
+    }
+
+    /// Moves an original of an encrypted data directory to its storage, see
+    /// [`SealedStore::move_original`]. Refused for an external library, whose files stay where
+    /// they are.
+    pub fn move_original(&self, lib: &LibraryId, loc: &Locator) -> Result<Moved> {
+        self.refuse_external(lib)?;
+        match &self.mode {
+            Mode::Plain(_) => Err(StoreError::Unsupported(
+                "moving originals of a data directory that is not encrypted",
+            )),
+            Mode::Sealed(store) => store.move_original(lib, loc),
+        }
     }
 
     fn refuse_external(&self, lib: &LibraryId) -> Result<()> {

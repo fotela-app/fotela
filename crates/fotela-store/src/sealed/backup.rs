@@ -37,7 +37,7 @@ impl Places for SealedStore {
     }
 
     fn original_path(&self, lib: &LibraryId, loc: &Locator) -> Result<PathBuf> {
-        self.library(lib)?.originals.path(blob_id(loc)?)
+        self.library(lib)?.originals.local.path(blob_id(loc)?)
     }
 
     fn sidecar_path(&self, lib: &LibraryId, key: &SidecarKey) -> Result<PathBuf> {

@@ -1,16 +1,18 @@
 //! Encrypted store: every file sealed as `docs/reference/encrypted-format.md` says, under names
-//! that say nothing (A.7 there). Everything lies in the local data directory.
+//! that say nothing (A.7 there). Everything lies in the local data directory, but for originals that
+//! were moved to a storage.
 
 mod backup;
 mod folder;
 mod journal;
 mod keys;
+mod originals;
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use fotela_protocol::{AssetId, BACKUP_DOC, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
 use fotela_seal::{ContainerReader, ContainerWriter, Kind, Scope, SealError, plain_len};
@@ -20,6 +22,7 @@ use crate::fsutil::{
     sync_dir, unique_name, valid_kind,
 };
 use crate::plain::{EXTERNAL_LOCATOR_PREFIX, LIBRARY_DOC, STAGING};
+use crate::s3::Client;
 use crate::stores::Own;
 use crate::upload::Area;
 use crate::waiting::stage_in;
@@ -29,6 +32,8 @@ use crate::{
 };
 use folder::Folder;
 pub use keys::{KEYRING, Keys};
+pub use originals::Moved;
+use originals::{Originals, SealedFile};
 
 const LOCATOR_PREFIX: &str = "e:";
 
@@ -38,6 +43,8 @@ pub struct SealedStore {
     flush: bool,
     fence: Fence,
     keys: Keys,
+    /// Where originals are moved to, when that is set up.
+    storage: Option<Arc<Client>>,
     libs: RwLock<HashMap<LibraryId, Library>>,
     journal: Mutex<HashMap<LibraryId, journal::Tail>>,
     vector_tables: crate::vectors::Tables,
@@ -47,7 +54,7 @@ pub struct SealedStore {
 #[derive(Clone)]
 struct Library {
     scope: Scope,
-    originals: Folder,
+    originals: Originals,
     sidecars: Folder,
     staging: PathBuf,
     meta: PathBuf,
@@ -136,6 +143,7 @@ impl SealedStore {
             flush: durability == Durability::Flush,
             fence,
             keys,
+            storage: None,
             libs: RwLock::default(),
             journal: Mutex::default(),
             vector_tables: Default::default(),
@@ -144,6 +152,25 @@ impl SealedStore {
             store.know(&doc.library_id)?;
         }
         Ok(store)
+    }
+
+    /// Has the originals in this storage too, below `client`'s folder.
+    pub fn with_storage(mut self, client: Option<Arc<Client>>) -> Result<Self> {
+        self.storage = client;
+        let known: Vec<_> = self.libs.read().unwrap().keys().cloned().collect();
+        known.iter().try_for_each(|id| self.know(id))?;
+        Ok(self)
+    }
+
+    pub(crate) fn storage(&self) -> Option<Arc<Client>> {
+        self.storage.clone()
+    }
+
+    /// Moves an original to the storage. It can be read at every moment. Waits for the network.
+    pub fn move_original(&self, lib: &LibraryId, loc: &Locator) -> Result<Moved> {
+        self.fence.check()?;
+        let library = self.library(lib)?;
+        library.originals.move_out(&library.scope, blob_id(loc)?)
     }
 
     fn know(&self, id: &LibraryId) -> Result<()> {
@@ -158,7 +185,7 @@ impl SealedStore {
         Ok(Library {
             scope: self.keys.library(id)?,
             staging: originals.join(STAGING),
-            originals: Folder::new(originals),
+            originals: Originals::new(Folder::new(originals), id.as_str(), self.storage.clone()),
             sidecars: Folder::new(meta.join("assets")),
             derived: self.derived_root.join(id.as_str()),
             meta,
@@ -216,16 +243,15 @@ impl SealedStore {
         Ok(made)
     }
 
-    fn open_original(&self, library: &Library, id: &str) -> Result<ContainerReader<fs::File>> {
-        let file = library.originals.open(id)?;
-        let path = library.originals.path(id)?;
-        ContainerReader::open(&library.scope, Kind::Original, id, file).map_err(io_err(&path))
+    fn open_original(&self, library: &Library, id: &str) -> Result<ContainerReader<SealedFile>> {
+        library.originals.open(&library.scope, id)
     }
 
     /// Whether the original `id` is there whole. Read to its end: it is asked about a file that
-    /// the index does not know, which is rare.
+    /// the index does not know, which is rare. Such a file was never moved to a storage, and one
+    /// that is there all the same is found when this one is moved, so only the folder is looked at.
     fn holds(&self, library: &Library, id: &str) -> Result<bool> {
-        if library.originals.len(id)?.is_none() {
+        if library.originals.local.len(id)?.is_none() {
             return Ok(false);
         }
         let read = self.open_original(library, id).map(|mut r| io::copy(&mut r, &mut io::sink()));
@@ -327,7 +353,7 @@ impl Own for SealedStore {
     fn areas(&self) -> HashMap<LibraryId, Area> {
         let libs = self.libs.read().unwrap();
         let area = |l: &Library| Area {
-            originals: l.originals.root().to_owned(),
+            originals: l.originals.local.root().to_owned(),
             seal: Some(l.scope.clone()),
         };
         libs.iter().map(|(id, l)| (id.clone(), area(l))).collect()
@@ -411,14 +437,13 @@ impl BlobStore for SealedStore {
         let Some(size) = library.originals.len(id)? else {
             return Ok(None);
         };
-        let len = plain_len(size).map_err(seal_err(&library.originals.path(id)?))?;
+        let len = plain_len(size).map_err(seal_err(&library.originals.local.path(id)?))?;
         Ok(Some(BlobStat { len }))
     }
 
     fn delete(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
         self.fence.check()?;
-        self.library(lib)?.originals.delete(blob_id(loc)?)?;
-        Ok(())
+        self.library(lib)?.originals.delete(blob_id(loc)?)
     }
 
     fn list(&self, lib: &LibraryId) -> Result<Box<dyn Iterator<Item = Result<Locator>> + '_>> {
@@ -429,7 +454,7 @@ impl BlobStore for SealedStore {
     }
 
     fn sync_dirs(&self, lib: &LibraryId) -> Result<()> {
-        self.library(lib)?.originals.sync(self.flush)
+        self.library(lib)?.originals.local.sync(self.flush)
     }
 
     fn clear_staging(&self, lib: &LibraryId) -> Result<()> {
@@ -449,7 +474,7 @@ impl SealedStore {
     /// Puts the staged content at `id`, where nothing is or a damaged file, in one step.
     fn replace(&self, library: &Library, staged: &Staged, id: &str) -> Result<()> {
         let sealed = self.seal_original(library, staged, id)?;
-        library.originals.put(id, &sealed.0)
+        library.originals.local.put(id, &sealed.0)
     }
 }
 

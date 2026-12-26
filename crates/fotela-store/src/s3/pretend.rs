@@ -60,6 +60,7 @@ struct State {
     trouble: Trouble,
     /// `PUT name`, one for each request that was understood.
     asked: Vec<String>,
+    connections: usize,
 }
 
 pub struct Pretend {
@@ -135,6 +136,11 @@ impl Pretend {
     /// How many files were begun in parts and neither finished nor given up.
     pub fn unfinished(&self) -> usize {
         self.state().uploads.len()
+    }
+
+    /// How many connections were made to it.
+    pub fn connections(&self) -> usize {
+        self.state().connections
     }
 
     /// What was asked since the last call: the method, the name and the query.
@@ -276,8 +282,12 @@ fn wait(stop: &AtomicBool) {
 fn serve(stream: TcpStream, state: &Mutex<State>, stop: &AtomicBool) -> io::Result<()> {
     let mut from = BufReader::new(stream.try_clone()?);
     let mut to = stream;
-    if state.lock().unwrap().trouble.away {
-        return Ok(());
+    {
+        let mut state = state.lock().unwrap();
+        state.connections += 1;
+        if state.trouble.away {
+            return Ok(());
+        }
     }
     while let Some(asked) = read_head(&mut from)? {
         let trouble = state.lock().unwrap().trouble.clone();
@@ -424,16 +434,18 @@ fn act(asked: &Asked, body: Vec<u8>, state: &mut State) -> Answer {
             {
                 *byte ^= 1;
             }
-            let from = asked
-                .header("range")
-                .and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok());
-            match from {
-                Some(from) if from >= file.len() => refusal(416, "InvalidRange"),
-                Some(from) => Answer {
-                    status: 206,
-                    headers: vec![("content-range", format!("bytes {from}-{}/{}", file.len() - 1, file.len()))],
-                    body: file.split_off(from),
-                },
+            let range = asked.header("range").and_then(|r| r.strip_prefix("bytes=")?.split_once('-'));
+            let range = range.and_then(|(from, to)| Some((from.parse::<usize>().ok()?, to.parse::<usize>().ok())));
+            match range {
+                Some((from, _)) if from >= file.len() => refusal(416, "InvalidRange"),
+                Some((from, to)) => {
+                    let to = to.map_or(file.len(), |to| file.len().min(to + 1));
+                    Answer {
+                        status: 206,
+                        headers: vec![("content-range", format!("bytes {from}-{}/{}", to - 1, file.len()))],
+                        body: file[from..to].to_vec(),
+                    }
+                }
                 None => Answer {
                     status: 200,
                     headers: vec![("content-length", file.len().to_string())],

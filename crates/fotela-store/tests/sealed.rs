@@ -14,10 +14,10 @@ use fotela_store::{
 
 const PASSPHRASE: &str = "nine green bicycles sing";
 
-struct Disk {
+pub struct Disk {
     dir: tempfile::TempDir,
-    keys: Keys,
-    lib: LibraryId,
+    pub keys: Keys,
+    pub lib: LibraryId,
 }
 
 fn doc(n: u128, slug: &str) -> LibraryDoc {
@@ -32,7 +32,7 @@ fn doc(n: u128, slug: &str) -> LibraryDoc {
 }
 
 impl Disk {
-    fn new() -> (Self, Stores) {
+    pub fn new() -> (Self, Stores) {
         let dir = tempfile::tempdir().unwrap();
         let passphrase = Typed::new(PASSPHRASE).new_passphrase().unwrap();
         let keys = Keys::create(dir.path(), &passphrase, &RecoveryCode::random().unwrap()).unwrap();
@@ -48,7 +48,7 @@ impl Disk {
         (disk, stores)
     }
 
-    fn root(&self) -> &Path {
+    pub fn root(&self) -> &Path {
         self.dir.path()
     }
 
@@ -68,7 +68,7 @@ impl Disk {
         self.journal().join(format!("seg-{first:012}"))
     }
 
-    fn original(&self, loc: &Locator) -> PathBuf {
+    pub fn original(&self, loc: &Locator) -> PathBuf {
         let id = loc.as_str().strip_prefix("e:").unwrap();
         self.root().join("originals").join(self.lib.as_str()).join(&id[..2]).join(id)
     }
@@ -91,7 +91,7 @@ fn hint(purged: u32) -> NameHint {
     }
 }
 
-fn put(stores: &Stores, lib: &LibraryId, bytes: &[u8], purged: u32) -> fotela_store::Committed {
+pub fn put(stores: &Stores, lib: &LibraryId, bytes: &[u8], purged: u32) -> fotela_store::Committed {
     let staged: Staged = stores.stage(lib, &mut &bytes[..]).unwrap();
     stores.sync_staged(&[&staged]).unwrap();
     let done = stores.commit(lib, staged, &hint(purged)).unwrap();
@@ -99,7 +99,7 @@ fn put(stores: &Stores, lib: &LibraryId, bytes: &[u8], purged: u32) -> fotela_st
     done
 }
 
-fn read(stores: &Stores, lib: &LibraryId, loc: &Locator) -> std::io::Result<Vec<u8>> {
+pub fn read(stores: &Stores, lib: &LibraryId, loc: &Locator) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut from = stores.open(lib, loc).map_err(std::io::Error::other)?;
     from.read_to_end(&mut out)?;

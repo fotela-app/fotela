@@ -45,6 +45,15 @@ The command line answers `Env::passphrase` from the first line of standard input
 - **A watched folder works as in plaintext** ([watched folders](watched-folders.md)). `watch.json` is sealed, and what was seen in a folder is in the index. The files in the folder itself are readable until they are removed from it.
 - **`instance.json` and `config.toml` are plain**, since they are read before there is a passphrase. Any other document at the top of the data directory but `backup.json`, `watch.json` and `watch.json.restored` is refused, so that a new one cannot be left in the clear by mistake.
 
+## Originals in a storage
+
+`SealedStore::with_storage` gives the store an S3-compatible storage (`crates/fotela-store/src/s3/`, [the client](storage.md#45-the-client-for-s3-compatible-storage)) for its originals. **Nothing calls it yet**: no command can set such a storage up. Everything else, sidecars and journal included, stays in the data directory, and so do the files of external libraries.
+
+- **An original is written to the data directory first, always.** `Stores::move_original` sends the sealed file as it lies there, and removes it here once the storage has it. When the answer is lost, or something has the name already, the file there is opened at its head and its end before the one here goes. Another file under that name is not replaced (`Moved::Differs`).
+- **Whoever reads looks in the folder first and in the storage second** (`sealed/originals.rs`), so a move changes no locator, no sidecar and no row. In the storage an original is `<folder>/<library id>/<first two characters>/<name>`.
+- **A `RemoteFile` reads like a file on a disk.** Opening one takes two requests, one for a small file. Reading on needs no further request; a jump of more than 1 MiB does. A connection that breaks is made anew once.
+- **`StoreError::Unreachable` is neither missing nor damaged.** It is a refusal (`Error::is_refusal`): it does not stop the writer, and nothing may conclude from it that an original is gone.
+
 ## What must not leave the process
 
 | What | How it is kept in |

@@ -107,7 +107,10 @@ pub enum Error {
 impl Error {
     /// What was asked is refused and nothing was done: no reason for a server's writer to stop.
     pub fn is_refusal(&self) -> bool {
-        matches!(self, Error::Rejected(_) | Error::LookOnly)
+        matches!(
+            self,
+            Error::Rejected(_) | Error::LookOnly | Error::Store(fotela_store::StoreError::Unreachable(_))
+        )
     }
 }
 

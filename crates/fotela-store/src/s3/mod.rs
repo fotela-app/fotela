@@ -6,6 +6,7 @@
 //! lost answer means is for the caller to find out ([`Client::len`]).
 
 mod check;
+mod file;
 #[cfg(any(test, feature = "conformance"))]
 pub mod pretend;
 mod sign;
@@ -24,6 +25,7 @@ use ureq::{Agent, Body, SendBody};
 use zeroize::Zeroizing;
 
 pub use check::{Finding, Grade, SENDS, check};
+pub(crate) use file::{RemoteFile, fault_in};
 
 /// The SHA-256 of nothing.
 const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -125,6 +127,8 @@ impl Default for Patience {
     }
 }
 
+/// A clone uses the same connections.
+#[derive(Clone)]
 pub struct Client {
     agent: Agent,
     access: Access,
@@ -486,29 +490,60 @@ impl Client {
 
     /// The file from byte `from` on. Reading ends in an error when the connection breaks.
     pub fn open(&self, name: &str, from: u64) -> Result<Reader> {
-        let range = [("range", format!("bytes={from}-"))];
-        let more = if from == 0 { &[][..] } else { &range };
-        let answer = fine(self.ask("GET", Some(name), &[], more, Sent::Nothing)?)?;
-        let header = |name| answer.headers().get(name).and_then(|v| v.to_str().ok());
-        let left = header("content-length").and_then(|l| l.parse().ok());
-        let left = left.ok_or_else(|| Fault::Strange("a file has no length".into()))?;
-        if from > 0 {
-            let begins = header("content-range").and_then(|r| r.strip_prefix("bytes ")?.split_once('-')?.0.parse().ok());
-            if answer.status() != 206 || begins != Some(from) {
-                return Err(Fault::Strange("it does not give a piece of a file".into()));
+        self.open_piece(name, from, None)
+    }
+
+    /// The same, and no more than `most` bytes of it.
+    pub(crate) fn open_piece(&self, name: &str, from: u64, most: Option<u64>) -> Result<Reader> {
+        let to = most.map(|most| (from + most - 1).to_string()).unwrap_or_default();
+        let range = [("range", format!("bytes={from}-{to}"))];
+        let whole = from == 0 && most.is_none();
+        let more = if whole { &[][..] } else { &range };
+        let answer = match fine(self.ask("GET", Some(name), &[], more, Sent::Nothing)?) {
+            // An empty file has no first byte to give.
+            Err(Fault::Refused { status: 416, .. }) if from == 0 => {
+                return Ok(Reader {
+                    body: Box::new(io::empty()),
+                    left: 0,
+                    len: 0,
+                });
             }
-        }
+            other => other?,
+        };
+        let header = |name| answer.headers().get(name).and_then(|v| v.to_str().ok());
+        let left: Option<u64> = header("content-length").and_then(|l| l.parse().ok());
+        let left = left.ok_or_else(|| Fault::Strange("a file has no length".into()))?;
+        let len = if whole {
+            left
+        } else {
+            // `bytes 100-199/5000`
+            let range: Option<(u64, u64)> = header("content-range").and_then(|r| {
+                let (piece, len) = r.strip_prefix("bytes ")?.split_once('/')?;
+                Some((piece.split_once('-')?.0.parse().ok()?, len.parse().ok()?))
+            });
+            match range {
+                Some((begins, len)) if answer.status() == 206 && begins == from => len,
+                _ => return Err(Fault::Strange("it does not give a piece of a file".into())),
+            }
+        };
         Ok(Reader {
             body: Box::new(answer.into_body().into_reader()),
             left,
+            len,
         })
     }
 
-    /// How long the file is. `None`: it is not there, or its bucket is not, for S3 answers this
-    /// request without a word about which. A listing tells.
+    /// How long the file is. `None`: it is not there.
     pub fn len(&self, name: &str) -> Result<Option<u64>> {
         let answer = match fine(self.ask("HEAD", Some(name), &[], &[], Sent::Nothing)?) {
-            Err(Fault::Missing) => return Ok(None),
+            // S3 does not say here whether the file is missing or the whole bucket. It does when
+            // it is asked for the file.
+            Err(Fault::Missing) => {
+                return match self.open_piece(name, 0, Some(1)) {
+                    Err(Fault::Missing) => Ok(None),
+                    other => other.map(|file| Some(file.len())),
+                };
+            }
             other => other?,
         };
         let length = answer
@@ -525,7 +560,8 @@ impl Client {
 
     /// Every file under the folder `under`, or all, with its length. What was made or removed a
     /// moment ago may be told wrong: some storages list late.
-    pub fn list(&self, under: Option<&str>) -> impl Iterator<Item = Result<(String, u64)>> {
+    pub fn list(&self, under: Option<&str>) -> impl Iterator<Item = Result<(String, u64)>> + use<> {
+        let this = self.clone();
         let folder = format!("{}/", self.access.folder);
         let prefix = under.map_or(folder.clone(), |under| format!("{folder}{under}/"));
         let mut page = Vec::new().into_iter();
@@ -537,7 +573,7 @@ impl Client {
                     return Some(Ok(entry));
                 }
                 let mark = std::mem::replace(&mut next, Err(())).ok()?;
-                match self.list_page(&folder, &prefix, mark.as_deref()) {
+                match this.list_page(&folder, &prefix, mark.as_deref()) {
                     Err(fault) => return Some(Err(fault)),
                     Ok((entries, mark)) => {
                         page = entries.into_iter();
@@ -577,12 +613,18 @@ impl Client {
 pub struct Reader {
     body: Box<dyn Read + Send>,
     left: u64,
+    len: u64,
 }
 
 impl Reader {
     /// How many bytes are still to come.
     pub fn left(&self) -> u64 {
         self.left
+    }
+
+    /// How long the whole file is.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
     }
 }
 
