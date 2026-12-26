@@ -368,7 +368,9 @@ fn a_front_ended_ends_its_model_process() {
         .status()
         .is_ok_and(|s| s.success())
     {
-        assert!(began.elapsed() < Duration::from_secs(20), "the model process still runs");
+        // It sees that the front is gone once the model is loaded: ten seconds in a debug build, and
+        // more beside other tests.
+        assert!(began.elapsed() < Duration::from_secs(90), "the model process still runs");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
