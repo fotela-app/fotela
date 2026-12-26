@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LOGGED_OUT, makeRecorder } from "./browser.ts";
+import { LOGGED_OUT, makeLeaving, makeRecorder } from "./browser.ts";
 import { makeReport, NotTested } from "./report.ts";
 import { announcementReader } from "./server.ts";
 
@@ -107,6 +107,29 @@ describe("what a page records", () => {
       "failed request: /t/abc/256: net::ERR_ABORTED",
       "failed request: /o/def: net::ERR_FAILED",
     ]);
+  });
+
+  it("tells a request dropped by leaving the page from one the page gave up while it stayed", () => {
+    const leaving = makeLeaving<{ name: string }>();
+    const request = (name: string) => ({ name });
+    const [first, before, done, next] = [request("first"), request("before"), request("done"), request("next")];
+    const [between, after, file, beside] = [request("between"), request("after"), request("file"), request("beside")];
+    leaving.asked(first, true);
+    leaving.arrived();
+    leaving.finished(first);
+    leaving.asked(before, false);
+    leaving.asked(done, false);
+    expect(leaving.dropped(done)).toBe(false);
+    leaving.asked(next, true);
+    leaving.asked(between, false);
+    leaving.arrived();
+    leaving.asked(after, false);
+    expect([before, between, after].map((one) => leaving.dropped(one))).toEqual([true, true, false]);
+    // A download is asked for as a document and then is none: the page stays.
+    leaving.asked(file, true);
+    expect(leaving.dropped(file)).toBe(false);
+    leaving.asked(beside, false);
+    expect(leaving.dropped(beside)).toBe(false);
   });
 
   it("lets through, on every page, the 404 that says a library has no faces for this account, and its console line", () => {

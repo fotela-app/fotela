@@ -149,8 +149,7 @@ export async function addPhone(report: Report, ctx: Ctx): Promise<void> {
               if (status !== 404) throw new Error(`after ${what} the code was answered ${status}, not 404`);
             }
             await quiet(page);
-            // A page that is left drops the list it was still asking for.
-            page.expectClean([{ status: "aborted", path: /^\/api\/v1\/devices$/ }]);
+            page.expectClean();
           } finally {
             await server.stop();
           }
