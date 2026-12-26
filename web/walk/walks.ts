@@ -18,6 +18,7 @@ import { signIn } from "./scenarios/signIn.ts";
 import { backup } from "./scenarios/backup.ts";
 import { app } from "./scenarios/app.ts";
 import { adminConsole } from "./scenarios/console.ts";
+import { addPhone } from "./scenarios/addPhone.ts";
 import { devices } from "./scenarios/devices.ts";
 import { faces } from "./scenarios/faces.ts";
 import { language } from "./scenarios/language.ts";
@@ -358,6 +359,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["outside", outside],
   ["zones", zones],
   ["devices", devices],
+  ["add-a-phone", addPhone],
   ["app", app],
   ["language", language],
   ["layout", layout],
