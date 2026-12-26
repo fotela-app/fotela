@@ -9,7 +9,7 @@
 use crate::scan::ORIGINAL_MISSING;
 use crate::{Env, Error, Instance, Result};
 pub use fotela_index::Collection;
-use fotela_index::{self as index, Index, TimelineCursor};
+use fotela_index::{self as index, Index, IndexFile, TimelineCursor};
 use fotela_media::{THUMB_VERSION, ThumbError};
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Timestamp};
 use fotela_store::{BlobStore, DerivedStore, Stores};
@@ -28,7 +28,7 @@ pub struct Viewer {
     /// Sorted by slug, as the instance keeps them; written only by [`Viewer::add_library`].
     libraries: RwLock<Vec<LibraryDoc>>,
     /// For [`Viewer::reader`].
-    index_path: std::path::PathBuf,
+    index_file: IndexFile,
     /// `None` for a viewer beside a writer in the same process.
     _lock: Option<crate::dirlock::DirLock>,
 }
@@ -423,13 +423,13 @@ impl Viewer {
                 "the index is not up to date ({why}); run `fotela repair` first"
             )));
         }
-        let index_path = instance.index_path();
+        let index_file = instance.index_file().clone();
         let (store, index, libraries, lock) = instance.into_parts();
         Ok(Self {
             store: RwLock::new(store),
             index: Mutex::new(index.expect("checked by index_lag")),
             libraries: RwLock::new(libraries),
-            index_path,
+            index_file,
             _lock: Some(lock),
         })
     }
@@ -443,15 +443,15 @@ impl Viewer {
         } else {
             fotela_store::Durability::Skip
         };
-        let mut store = Stores::open_in(&instance.root, &instance.cache_dir, durability)?;
+        let mut store = instance.store.beside(&instance.root, &instance.cache_dir, durability)?;
         store.share_vectors_with(&instance.store);
-        let index = Index::open_read_only(&instance.index_path())?
+        let index = Index::open_read_only(instance.index_file())?
             .ok_or_else(|| Error::Environment("the index is missing or from another version".into()))?;
         Ok(Self {
             store: RwLock::new(store),
             index: Mutex::new(index),
             libraries: RwLock::new(instance.libraries.clone()),
-            index_path: instance.index_path(),
+            index_file: instance.index_file().clone(),
             _lock: None,
         })
     }
@@ -477,7 +477,7 @@ impl Viewer {
     /// A read-only connection to the index of its own, for work that runs
     /// beside the requests (finding faces) and must not hold up theirs.
     pub fn reader(&self) -> Result<IndexReader> {
-        let index = Index::open_read_only(&self.index_path)?
+        let index = Index::open_read_only(&self.index_file)?
             .ok_or_else(|| Error::Environment("the index is missing or from another version".into()))?;
         Ok(IndexReader { index, seen: None })
     }
@@ -525,7 +525,7 @@ impl Viewer {
         let index = ["", "-wal", "-shm"]
             .into_iter()
             .filter_map(|suffix| {
-                let mut path = self.index_path.clone().into_os_string();
+                let mut path = self.index_file.path().as_os_str().to_owned();
                 path.push(suffix);
                 std::fs::metadata(path).ok()
             })

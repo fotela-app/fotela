@@ -34,7 +34,7 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | Image decoding and scaling (`fast_image_resize` is not used), see §16 | `image` | media, `fotela-raw` | MIT OR Apache-2.0 |
 | HTTP, see §16 (`axum` with its `form` feature, for the form a browser brings from a sign-in service) | `axum`, `tokio`, `futures-util` | `fotela` | MIT; MIT; MIT OR Apache-2.0 |
 | Password hashing (Argon2id), see §27; the encrypted mode's passphrase, see [Appendix A](encrypted-format.md) | `argon2` | core, `fotela-seal` | MIT OR Apache-2.0 |
-| Sealing the encrypted mode's files (ChaCha20-Poly1305, and XChaCha20-Poly1305 for records and keys); the chunked layout; wiping keys from memory | `chacha20poly1305`, `aead-stream`, `zeroize` | `fotela-seal` | MIT OR Apache-2.0 |
+| Sealing the encrypted mode's files (ChaCha20-Poly1305, and XChaCha20-Poly1305 for records and keys); the chunked layout; wiping keys from memory | `chacha20poly1305`, `aead-stream`, `zeroize` | `fotela-seal`; `zeroize` also store, index | MIT OR Apache-2.0 |
 | The signature of a sign-in service's token (RS256, ES256, EdDSA), see [signing in with a sign-in service](../architecture/outside-sign-in.md) (linked in already, under `rustls`; direct since 2026-12-25) | `ring` 0.17 | `fotela` | Apache-2.0 AND ISC |
 | The base64url of that token and of its keys (in the lock file already, under `argon2`; direct since 2026-12-25) | `base64ct` | `fotela` | Apache-2.0 OR MIT |
 | Random numbers for salts, nonces, keys, tokens and upload ids | `getrandom` | core, `fotela`, `fotela-seal` | MIT OR Apache-2.0 |

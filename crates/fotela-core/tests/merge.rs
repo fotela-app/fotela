@@ -37,7 +37,7 @@ fn asset_named(sb: &Sandbox, name: &str) -> (String, String) {
 }
 
 fn sidecar(sb: &Sandbox, rel: &str) -> Value {
-    serde_json::from_slice(&fs::read(sb.data().join("meta/family/assets").join(rel)).unwrap()).unwrap()
+    serde_json::from_slice(&sb.sidecar(rel).into_bytes()).unwrap()
 }
 
 /// A picture and a short video imported apart, plus a bystander.
@@ -141,7 +141,7 @@ fn merging_leaves_one_asset_with_both_files_where_they_were() {
         expected["blobs"].as_array_mut().unwrap().push(entry);
         assert_eq!(kept, expected);
         // The stub, byte for byte.
-        let stub = fs::read_to_string(a.sb.data().join("meta/family/assets").join(&a.video_rel)).unwrap();
+        let stub = a.sb.sidecar(&a.video_rel);
         assert_eq!(
             stub,
             format!(

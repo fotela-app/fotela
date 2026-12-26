@@ -214,6 +214,22 @@ pub(crate) struct App {
 }
 
 impl App {
+    /// Whether the log must name no library, file, person or search: the data directory is
+    /// encrypted, and the log is not.
+    pub(crate) fn names_nothing(&self) -> bool {
+        self.started.mode == fotela_protocol::Mode::Encrypted
+    }
+
+    /// What a line of the log calls the library `slug`: that, or its id where the log must name nothing.
+    pub(crate) fn log_name(&self, slug: &str) -> String {
+        if !self.names_nothing() {
+            return slug.to_owned();
+        }
+        let libraries = self.auth.libraries();
+        let lib = libraries.iter().find(|l| l.slug.as_str() == slug);
+        lib.map_or_else(|| "?".to_owned(), |l| l.library_id.to_string())
+    }
+
     /// `Err` when whoever runs the server has fixed `setting`: for the guard, by the route table,
     /// and for the handlers where only part of what a request asks is fixed.
     pub(crate) fn refuse_fixed(&self, setting: Fixable) -> Result<(), Failure> {

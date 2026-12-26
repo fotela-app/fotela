@@ -14,6 +14,7 @@ mod brought;
 mod detail;
 mod dump;
 mod feed;
+mod file;
 mod query;
 
 pub use apply::{Applied, apply_record, missing_assets, parse_field_value, prune_ops, validate_op};
@@ -21,6 +22,7 @@ pub use brought::{Brought, brings, brought_album, brought_on};
 pub use detail::{DetailFile, DetailRow, asset_detail};
 pub use dump::dump;
 pub use feed::{Change, ChangeKind, album, can_continue, changes_after, feed_head, newest_open, open_feed};
+pub use file::IndexFile;
 pub use query::{
     AlbumRow, ArrivedPhoto, AssetValues, CollectRow, Collection, CollectionCursor, Expired, FaceCandidate, FaceDecision,
     FaceDecisions, FaceSettings, Filters, GuestAsset, MonthCount, MonthCursor, NamedBlob, NamedFile, PersonRow, PrimaryBlob,
@@ -35,8 +37,8 @@ pub use query::{
 };
 
 use fotela_protocol::{ContentHash, Exif, Exposure, Gps, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
-use rusqlite::{Connection, OptionalExtension, params};
-use std::path::{Path, PathBuf};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::path::Path;
 
 /// Bump on any schema change, and on any change to what a journal record does to the index:
 /// a build that skips a record must not keep an index made by one that applied it. A mismatch
@@ -62,24 +64,7 @@ pub type Result<T> = std::result::Result<T, IndexError>;
 
 pub struct Index {
     conn: Connection,
-}
-
-/// The path SQLite is given for a database file.
-///
-/// SQLite calls Windows itself, and Windows refuses an ordinary path longer
-/// than 260 characters; the standard library, which the rest of fotela goes
-/// through, does not have that limit. So on Windows the folder is resolved to
-/// its `\\?\` form, which has no limit and which SQLite passes on as written.
-/// The folder must exist, as it does wherever an index is opened or created;
-/// if it cannot be resolved the path is used as given and SQLite reports it.
-fn for_sqlite(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    if let (Some(dir), Some(name)) = (path.parent(), path.file_name())
-        && let Ok(dir) = std::fs::canonicalize(dir)
-    {
-        return dir.join(name);
-    }
-    path.to_owned()
+    file: IndexFile,
 }
 
 /// What sidecars and journal make, parents before children.
@@ -119,7 +104,7 @@ mod replace_tests {
     #[test]
     fn every_table_is_replaced_or_known_to_stay() {
         let dir = tempfile::tempdir().unwrap();
-        let index = Index::create(&dir.path().join("index.db"), true).unwrap();
+        let index = Index::create(&IndexFile::plain(dir.path().join("index.db")), true).unwrap();
         let mut stmt = index
             .conn()
             .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
@@ -136,58 +121,64 @@ mod replace_tests {
     }
 }
 
+fn init(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.execute_batch(include_str!("schema.sql"))?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
+
 impl Index {
     /// Create a new, empty index file. Fails if the file exists.
     /// With `bulk`, durability is traded for speed: meant for building a
     /// fresh file that is renamed into place only once complete.
-    pub fn create(path: &Path, bulk: bool) -> Result<Self> {
-        if path.exists() {
-            return Err(IndexError::Other(format!("{} already exists", path.display())));
+    pub fn create(file: &IndexFile, bulk: bool) -> Result<Self> {
+        if file.path().exists() {
+            return Err(IndexError::Other(format!("{} already exists", file.path().display())));
         }
-        let conn = Connection::open(for_sqlite(path))?;
+        let conn = file.connect(OpenFlags::default())?;
         if bulk {
             conn.pragma_update(None, "journal_mode", "OFF")?;
             conn.pragma_update(None, "synchronous", "OFF")?;
         } else {
             conn.pragma_update(None, "journal_mode", "WAL")?;
         }
-        Self::init(conn)
-    }
-
-    pub fn create_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
-    }
-
-    fn init(conn: Connection) -> Result<Self> {
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.execute_batch(include_str!("schema.sql"))?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        Ok(Self { conn })
+        init(&conn)?;
+        file.check_sealed()?;
+        Ok(Self {
+            conn,
+            file: file.clone(),
+        })
     }
 
     /// Open an existing index. `None` if there is no usable one (missing
-    /// file, damaged file, or another schema version): the caller rebuilds.
+    /// file, damaged file, one under another key or in the clear where there
+    /// should be a key, or another schema version): the caller rebuilds.
     ///
     /// Without `durable` a commit is not flushed; a power loss can then leave
     /// the file damaged, which only costs a rebuild.
-    pub fn open(path: &Path, durable: bool) -> Result<Option<Self>> {
-        if !path.exists() {
+    pub fn open(file: &IndexFile, durable: bool) -> Result<Option<Self>> {
+        if !file.path().exists() {
             return Ok(None);
         }
-        let opened = (|| -> rusqlite::Result<Option<Connection>> {
-            let conn = Connection::open(for_sqlite(path))?;
+        let conn = file.connect(OpenFlags::default())?;
+        let usable = (|| -> rusqlite::Result<bool> {
             let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             if version != SCHEMA_VERSION {
-                return Ok(None);
+                return Ok(false);
             }
             conn.pragma_update(None, "journal_mode", "WAL")?;
             conn.pragma_update(None, "synchronous", if durable { "FULL" } else { "OFF" })?;
             conn.pragma_update(None, "foreign_keys", "ON")?;
             let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-            Ok(if check == "ok" { Some(conn) } else { None })
+            Ok(check == "ok")
         })();
-        match opened {
-            Ok(conn) => Ok(conn.map(|conn| Self { conn })),
+        match usable {
+            Ok(true) => Ok(Some(Self {
+                conn,
+                file: file.clone(),
+            })),
+            Ok(false) => Ok(None),
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if matches!(
                     e.code,
@@ -203,20 +194,31 @@ impl Index {
     /// Open an existing index without writing to it. `None` as for [`open`].
     ///
     /// [`open`]: Self::open
-    pub fn open_read_only(path: &Path) -> Result<Option<Self>> {
-        if !path.exists() {
+    pub fn open_read_only(file: &IndexFile) -> Result<Option<Self>> {
+        if !file.path().exists() {
             return Ok(None);
         }
-        let opened = (|| -> rusqlite::Result<Option<Connection>> {
-            let conn = Connection::open_with_flags(for_sqlite(path), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-            Ok((version == SCHEMA_VERSION).then_some(conn))
-        })();
-        match opened {
-            Ok(conn) => Ok(conn.map(|conn| Self { conn })),
-            Err(rusqlite::Error::SqliteFailure(..)) => Ok(None),
+        let conn = match file.connect(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            Err(IndexError::Sqlite(rusqlite::Error::SqliteFailure(..))) => return Ok(None),
+            conn => conn?,
+        };
+        match conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)) {
+            Ok(SCHEMA_VERSION) => Ok(Some(Self {
+                conn,
+                file: file.clone(),
+            })),
+            Ok(_) | Err(rusqlite::Error::SqliteFailure(..)) => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+
+    pub fn create_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        init(&conn)?;
+        Ok(Self {
+            conn,
+            file: IndexFile::plain(":memory:"),
+        })
     }
 
     pub fn conn(&self) -> &Connection {
@@ -235,17 +237,13 @@ impl Index {
         Ok(out)
     }
 
-    /// Take every row a rebuild makes from `fresh`, an index just built and
-    /// closed, in one transaction: a reader beside this connection sees the
+    /// Take every row a rebuild makes from `fresh`, an index just built (under
+    /// this one's key) and closed, in one transaction: a reader beside this connection sees the
     /// rows of before or those of after. What a rebuild leaves empty
     /// (`external_seen`, the watched folders) stays. `opens` are the new opens
     /// of the feeds: no position given before can be continued.
     pub fn replace_from(&self, fresh: &Path, opens: &[(LibraryId, String)]) -> Result<()> {
-        let path = for_sqlite(fresh);
-        let path = path
-            .to_str()
-            .ok_or_else(|| IndexError::Other(format!("non-UTF-8 file name: {}", path.display())))?;
-        self.conn.execute("ATTACH DATABASE ?1 AS fresh", [path])?;
+        self.file.attach(&self.conn, fresh)?;
         let replaced = self.tx(|conn| -> Result<()> {
             conn.pragma_update(None, "defer_foreign_keys", "ON")?;
             for table in FED.iter().chain(REBUILT.iter().rev()) {

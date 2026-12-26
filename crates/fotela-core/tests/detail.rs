@@ -19,7 +19,7 @@ fn op(name: &str, args: Value) -> Op {
 }
 
 fn sidecar_of(sb: &Sandbox, rel: &str) -> Value {
-    serde_json::from_slice(&fs::read(sb.data().join("meta/family/assets").join(rel)).unwrap()).unwrap()
+    serde_json::from_slice(&sb.sidecar(rel).into_bytes()).unwrap()
 }
 
 /// The asset imported under `name`: its id and its sidecar's path below `meta/family/assets`.
@@ -258,9 +258,7 @@ fn an_asset_without_a_primary_file_is_not_found() {
     let id = sb.asset_ids().remove(0);
     assert!(viewer(&sb).asset(&id).unwrap().is_some());
     {
-        let ix = fotela_index::Index::open(&sb.data().join("db/index.db"), false)
-            .unwrap()
-            .unwrap();
+        let ix = fotela_index::Index::open(&sb.index_file(), false).unwrap().unwrap();
         let n = ix
             .conn()
             .execute("DELETE FROM blob WHERE asset_id = ?1 AND role = 'primary'", [&id])
@@ -368,9 +366,7 @@ fn the_query_reads_exactly_the_id_given_and_only_in_the_library_given() {
         absorbed: absorbed.clone(),
     };
     inst.merge("family", &[pair], true).unwrap();
-    let ix = fotela_index::Index::open_read_only(&sb.data().join("db/index.db"))
-        .unwrap()
-        .unwrap();
+    let ix = fotela_index::Index::open_read_only(&sb.index_file()).unwrap().unwrap();
     let family = fotela_index::asset_library(ix.conn(), &kept).unwrap().unwrap();
     let found = |lib, id: &str| fotela_index::asset_detail(ix.conn(), lib, id).unwrap().is_some();
     assert!(found(&family, &kept));

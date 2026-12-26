@@ -1,7 +1,7 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs, scripts/build-search-pack.sh]
 ---
 
@@ -52,6 +52,38 @@ Which way in is for what:
 
 `fotela migrate --from` takes `takeout` (an unpacked Google Takeout of Google Photos), the one
 service there is. It never writes in the export. Without `--apply` it only says what would come.
+
+**A library is not encrypted unless you ask for it**, and at home you do not need it: the photos are
+plain files on your own computer. An encrypted data directory is for a rented server or another
+computer whose owner must not be able to read the photos. Against a stolen disk at home, use the
+disk encryption of the system.
+
+```sh
+fotela init --encrypted <dir>                # asks for a passphrase of 16 characters or more, which you choose; shows the recovery code once
+fotela serve                                 # asks for the passphrase before it opens anything or listens
+printf '%s\n' "$PASSPHRASE" | fotela serve   # a program hands it in: the first line of standard input, for every command
+fotela passphrase change                     # the current one, then the new one; nothing else may be using the directory
+fotela passphrase reset --recovery-code      # the recovery code, then the new one
+```
+
+- **The format is a draft that no cryptographer has reviewed.** Keep no photo only there; a later
+  fotela may refuse to open it. Each start says so.
+- Without the passphrase and the recovery code the photos are lost. Nobody can open them, fotela's
+  makers included.
+- After a restart of the computer nothing is served until someone hands the passphrase in.
+- **On Linux, give it room in memory.** HEIC photos and videos are decoded in `/dev/shm`, so that no
+  plain copy reaches the disk. A video larger than the room there gets no thumbnail. Name another
+  folder kept in memory with `FOTELA_MEMORY_DIR`; fotela does not open the library when the folder
+  is on a disk. In a container the room is 64 MB unless you ask for more
+  ([installing](installing.md)).
+- Turn swap off, or encrypt it: photos and keys in memory can be written there. `serve` warns when
+  there is swap.
+- **On macOS use it for trying things out only**: photos and videos are on the disk in the clear for
+  the moment they are decoded.
+- It cannot have a watched folder, an external library or a backup yet, and an existing library
+  cannot be turned into one. It works on Linux and macOS, not on Windows.
+- What it does not hide from whoever runs the computer is in
+  [the format](../reference/encrypted-format.md).
 
 Where the data directory lives (design §29; read by every command):
 

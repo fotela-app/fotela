@@ -144,9 +144,10 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
             password_stdin,
             external,
         } => {
+            let (data, env) = (data()?, crate::passphrase::asked(env()?, &data()?)?);
             let password = if password_stdin { Some(read_password(true)?) } else { None };
-            let tool = env()?.storage.backup_tool;
-            let inst = Instance::open(&data()?, env()?)?;
+            let tool = env.storage.backup_tool.clone();
+            let inst = Instance::open(&data, env)?;
             note_recovery(&inst);
             let folder = inst.backup_check_folder(&dir)?;
             let recorded = inst.backup_recorded()?;

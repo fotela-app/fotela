@@ -36,6 +36,7 @@
 
 use crate::import::Skipped;
 use crate::instance::IMPORTING;
+use crate::rebuild::read_sidecar;
 use crate::{Error, GroupItem, Instance, Result, failpoint};
 use fotela_index::{self as index, PutOutcome, Seen};
 use fotela_media::{Kind, Sniff};
@@ -683,7 +684,7 @@ impl ScanRun {
                 continue;
             }
             let shown = format!("sidecar {key}");
-            let parsed = inst.meta().get_sidecar(id, key)?.map(|b| SidecarFile::parse(&b));
+            let parsed = read_sidecar(inst.meta(), id, key)?;
             let Some(Ok(SidecarFile::Asset(mut sidecar))) = parsed else {
                 self.report.failed.push(Skipped {
                     path: shown,

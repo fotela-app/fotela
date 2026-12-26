@@ -103,6 +103,10 @@ fn blob_id(loc: &Locator) -> Result<&str> {
 }
 
 impl SealedStore {
+    pub(crate) fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
     /// Opens the store of an encrypted data directory whose keyring was unlocked as `keys`.
     pub fn open(
         root: impl Into<PathBuf>,

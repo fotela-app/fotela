@@ -135,6 +135,7 @@ fn everything_is_read_again_after_a_restart_with_the_passphrase_and_nothing_with
     let (disk, stores) = Disk::new();
     let original = put(&stores, &disk.lib, b"a photo", 0).locator;
     append(&stores, &disk.lib, "{\"n\":1}");
+    let database = stores.database_key().unwrap();
     drop(stores);
     assert!(Keys::unlock(disk.root(), &Typed::new("nine green bicycles sang")).is_err());
 
@@ -144,9 +145,11 @@ fn everything_is_read_again_after_a_restart_with_the_passphrase_and_nothing_with
     assert_eq!(read(&stores, &disk.lib, &original).unwrap(), b"a photo");
     assert_eq!(records(&stores, &disk.lib).unwrap(), ["{\"n\":1}"]);
     assert_eq!(append(&stores, &disk.lib, "{\"n\":2}"), 2);
+    assert_eq!(stores.database_key().unwrap(), database);
 
     // Another keyring is never written over this one, and does not open these files.
     let (stranger, _) = Disk::new();
+    assert_ne!(stranger.keys.database_key(), database);
     let passphrase = Typed::new(PASSPHRASE).new_passphrase().unwrap();
     assert!(Keys::create(disk.root(), &passphrase, &RecoveryCode::random().unwrap()).is_err());
     assert!(disk.open_with(stranger.keys.clone(), Fence::new()).is_err());

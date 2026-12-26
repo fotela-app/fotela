@@ -15,6 +15,7 @@ mod collect;
 mod common;
 mod config;
 mod detail;
+mod encrypted;
 mod external;
 mod external_purge;
 mod external_verify;

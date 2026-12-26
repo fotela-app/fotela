@@ -124,7 +124,7 @@ impl Instance {
         let mut results = Vec::with_capacity(items.len());
         let mut items = items.into_iter().peekable();
         while items.peek().is_some() {
-            self.submit_part(slug, &lib, &mut items, &mut results)?;
+            self.submit_part(&lib, &mut items, &mut results)?;
         }
         Ok(results)
     }
@@ -133,7 +133,6 @@ impl Instance {
     /// them: one index transaction, one append.
     fn submit_part(
         &self,
-        slug: &str,
         lib: &LibraryId,
         items: &mut std::iter::Peekable<std::vec::IntoIter<GroupItem>>,
         results: &mut Vec<ItemResult>,
@@ -228,7 +227,7 @@ impl Instance {
             if seq != pos.last_seq {
                 self.journal.borrow_mut().remove(lib);
                 return Err(Error::Damaged(format!(
-                    "journal of {slug} moved underneath us: expected to write up to record {}, wrote up to {seq}",
+                    "journal of library {lib} moved underneath us: expected to write up to record {}, wrote up to {seq}",
                     pos.last_seq
                 )));
             }
@@ -276,7 +275,7 @@ impl Instance {
             purged.dedup();
             self.notes.push(format!(
                 "library {}: {} file(s) of purged assets could not be removed; the next emptying of the trash tries again",
-                lib.slug,
+                self.log_name(&lib),
                 leftovers.len()
             ));
             let run = TrashRun {
@@ -299,7 +298,7 @@ impl Instance {
             if let Err(e) = self.meta().put_doc(&scope, &run.doc_name(), &run.to_bytes()) {
                 self.env.warning(&format!(
                     "library {}: what is left of a purge could not be recorded: {e}",
-                    lib.slug
+                    self.log_name(&lib)
                 ));
             }
         }

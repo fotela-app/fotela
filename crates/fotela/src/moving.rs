@@ -169,6 +169,7 @@ impl Moves {
         source: Box<dyn Source>,
         what: What,
         apply: bool,
+        names_nothing: bool,
         free: impl FnOnce() -> Option<u64> + Send + 'static,
     ) -> Result<(), String> {
         let shared = Arc::new(Shared::default());
@@ -220,6 +221,8 @@ impl Moves {
             if let End::Failed(why) = &end
                 && !crate::signals::stopping()
             {
+                // It names files of the export.
+                let why = if names_nothing { "the page says why" } else { why.as_str() };
                 eprintln!("error: moving in: {why}");
             }
             moves.finish(end, free());
@@ -420,7 +423,14 @@ pub(crate) async fn start(
     let data_dir = PathBuf::from(&app.started.data_dir);
     let hidden = app.fixed.holds(fotela_core::Fixable::Computer);
     let free = move || crate::resources::disk(&data_dir).filter(|_| !hidden).map(|(_, free)| free);
-    match app.moves.start(app.writer.clone(), (entry.open)(&folder), what, apply, free) {
+    match app.moves.start(
+        app.writer.clone(),
+        (entry.open)(&folder),
+        what,
+        apply,
+        app.names_nothing(),
+        free,
+    ) {
         Ok(()) => answered(StatusCode::ACCEPTED, json!({})),
         Err(running) => Failure(StatusCode::CONFLICT, running.into()).into_response(),
     }
@@ -540,7 +550,9 @@ mod tests {
             go: Arc::new(Mutex::new(wait)),
         };
         let moves = Arc::new(Moves::default());
-        moves.start(writer.clone(), Box::new(source), what(), true, || None).unwrap();
+        moves
+            .start(writer.clone(), Box::new(source), what(), true, false, || None)
+            .unwrap();
         at_the_second.recv_timeout(Duration::from_secs(30)).unwrap();
 
         let running = moves.answer()["running"].clone();
@@ -551,7 +563,7 @@ mod tests {
             reached: Mutex::new(channel().0),
             go: Arc::new(Mutex::new(channel().1)),
         };
-        let second = moves.start(writer.clone(), Box::new(other), what(), true, || None);
+        let second = moves.start(writer.clone(), Box::new(other), what(), true, false, || None);
         assert!(second.unwrap_err().contains("already"));
         let args = json!({ "album_id": "01HZZZZZZZZZZZZZZZZZZZZZZZ", "title": "Meanwhile" });
         let op = Op::parse("album.create", &args).unwrap().unwrap();
@@ -589,7 +601,9 @@ mod tests {
         let (_dir, writer) = library();
         let moves = Arc::new(Moves::default());
         for n in 1..3 {
-            moves.start(writer.clone(), Box::new(Panics), what(), true, || None).unwrap();
+            moves
+                .start(writer.clone(), Box::new(Panics), what(), true, false, || None)
+                .unwrap();
             let last = until_ended(&moves);
             assert_eq!(last["run"], n);
             assert!(last["failed"].as_str().unwrap().contains("unexpected"), "{last}");

@@ -57,7 +57,7 @@ fn sidecar_facts(sb: &Sandbox) -> Vec<serde_json::Value> {
         .sidecars()
         .iter()
         .map(|rel| {
-            let text = std::fs::read_to_string(sb.data().join("meta/family/assets").join(rel)).unwrap();
+            let text = sb.sidecar(rel);
             let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
             let o = v.as_object_mut().unwrap();
             o.remove("asset_id");
@@ -74,7 +74,7 @@ fn sources_kinds(sb: &Sandbox) -> Vec<String> {
     sb.sidecars()
         .iter()
         .map(|rel| {
-            let text = std::fs::read_to_string(sb.data().join("meta/family/assets").join(rel)).unwrap();
+            let text = sb.sidecar(rel);
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             v["sources"][0]["kind"].as_str().unwrap().to_owned()
         })

@@ -2,12 +2,12 @@
 title: The encrypted mode
 status: draft
 last_reviewed: 2026-12-25
-applies_to: [crates/fotela-store/src/sealed/, crates/fotela-store/src/waiting.rs]
+applies_to: [crates/fotela-store/src/sealed/, crates/fotela-store/src/waiting.rs, crates/fotela-core/src/instance.rs, crates/fotela/src/passphrase.rs, crates/fotela-media/src/scratch.rs]
 ---
 
 # The encrypted mode
 
-An encrypted data directory keeps everything a person put in it sealed, so that whoever holds the disk learns no picture, name or date from it. **The store is built, and no command makes or opens such a directory yet.** The format ([encrypted-format](../reference/encrypted-format.md)) is version 0 until a cryptographer has reviewed it. This page is about the store; the bytes, the names, the folders and what the encryption does not hide are on that page.
+An encrypted data directory keeps everything a person put in it sealed, so that whoever holds the disk learns no picture, name or date from it. **The format ([encrypted-format](../reference/encrypted-format.md)) is a draft, version 0, until a cryptographer has reviewed it: keep no photo only there.** fotela says so each time it opens such a directory. How to make and open one is in [running fotela](../guides/running-fotela.md). This page is about the code; the bytes, the names, the folders and what the encryption does not hide are on that page.
 
 ## How it fits in
 
@@ -22,7 +22,19 @@ A data directory is plaintext or encrypted as a whole. `Stores::sealed` holds a 
 | `waiting.rs` | Staged files and uploads, plain or sealed |
 | `vectors.rs` | The search tables, plain or sealed (one `Side` for each of a table's two files) |
 
-`SessionsFile::sealed` and `SearchFolder::sealed` seal `db/sessions.json` and `db/models/settings.json` under the system key. Whoever opens the instance has to call them.
+The index, `db/index.db`, is not a sealed file but an encrypted database under the keyring's database key (`Keys::database_key`, `Stores::database_key`), see [the index](index.md#71-one-database-file).
+
+`Stores::sessions_file` and `Stores::search_folder` give out `db/sessions.json` and `db/models/settings.json`, sealed under the system key when the store is.
+
+## Opening one
+
+`instance.json` says in the clear that the directory is encrypted. `Instance::open` then asks `Env::passphrase`, before it takes the lock, since a person may be slow to type; opens the keyring after it; and passes the one `Keys` to everything that opens files. The viewer and `verify` open their stores with `Stores::beside`, which shares it, so a library made by one is known to the others.
+
+The command line answers `Env::passphrase` from the first line of standard input, for every command. There is no flag, no variable and no file for it: others on the computer can read the first two, and a file would lie beside what it opens. A wrong passphrase, or none, ends the command with exit code 2 before anything is changed, and `serve` before it listens. A command that reads a password too reads the passphrase first (`passphrase::asked`).
+
+`Instance::set_passphrase` holds the lock alone and replaces `keys/keyring` as a whole, so a crash leaves the old one or the new one. Nothing else is written. **An old copy of the keyring still opens with the old passphrase**, and the keys in it have not changed.
+
+A watched folder, an external library and a backup are refused as a request (`Instance::needs_plain`), which a server's writer survives.
 
 ## What differs from the plaintext store
 
@@ -33,11 +45,25 @@ A data directory is plaintext or encrypted as a whole. `Stores::sealed` holds a 
 - **Three things are refused** with `StoreError::Unsupported`: external libraries, the document `watch.json` of the watched folders, and the backup, whose cut works on plain files and is not built for this mode.
 - **`instance.json` and `config.toml` are plain**, since they are read before there is a passphrase. Any other document at the top of the data directory but `backup.json` is refused, so that a new one cannot be left in the clear by mistake.
 
+## What must not leave the process
+
+| What | How it is kept in |
+| --- | --- |
+| The photo or video a decoder is given, and what it makes of it | The HEIC and video decoders read a file. On Linux it is written in a folder in memory: `/dev/shm`, or `FOTELA_MEMORY_DIR`. `Instance::open` looks at what kind of file system that is and refuses to open on anything but `tmpfs` or `ramfs`. `fotela_media::decode_in` sets it once for the process. DNG photos, faces and search go through pipes and write nothing |
+| The same on macOS | Not kept in. The file is in the temporary folder, on the disk, for as long as the decoder runs, and `serve` says so at each start. macOS is for trying the mode out |
+| The log | A line names a library by its id (`Instance::log_name`, `App::log_name`) and holds no account name, file name or search. An error can name a file inside the data directory, whose name is sealed, and with it the folder the directory was put in, which whoever started fotela chose. The reason why moving in failed is on the page only, since it names files of the export |
+| A core dump | Turned off before the passphrase is read (`passphrase::keep_memory_private`). On Linux other programs of the same user cannot read the process's memory either |
+| Swap | Not kept in. `serve` warns at each start when Linux has swap that is not compressed memory. It cannot tell encrypted swap from plain, so it warns about both |
+
+A file too large for the folder in memory gets no thumbnail: the page shows a placeholder, and nothing is recorded, so it gets one once there is room. **A new place that writes a photo to a file has to take its folder from `scratch`**, and a new line of the log has to go through `log_name`.
+
+The lines a command prints on a terminal still name files and libraries. They are for the person who typed the passphrase.
+
 ## Damage and crashes
 
 | What is found | What the store does |
 | --- | --- |
-| A damaged original, sidecar or document | An error, never an empty answer |
+| A damaged original, sidecar or document | An error, never an empty answer. `StoreError::is_damage` tells it from a disk that fails: a document is then `Error::Damaged`, and a sidecar counts as one that does not parse, so `verify` reports it and the index is built from the others (`rebuild::read_sidecar`) |
 | A damaged thumbnail or face file | It is removed and counts as absent, so it is made again |
 | A search vector or its row that does not open | It is skipped, killed, and made again |
 | A damaged `db/sessions.json` or search settings | Read as if there were none |
@@ -53,6 +79,16 @@ A data directory is plaintext or encrypted as a whole. `Stores::sealed` holds a 
 - `no_file_and_no_name_on_the_disk_holds_a_word_that_was_stored` writes through every entry point of the store and searches every file and every name for a title, content hashes and a vector. A new way to write a file belongs in it.
 - `the_second_implementation_opens_a_whole_data_directory` reads one with the Python script of `fotela-seal`. It needs `FOTELA_PYTHON`, and says NOT TESTED without it.
 
+`crates/fotela-core/tests/encrypted.rs` and `crates/fotela/tests/encrypted.rs` do the same for a whole data directory and for the program. With `FOTELA_TEST_ENCRYPTED=1` the other integration tests make encrypted data directories ([testing](../guides/testing.md)).
+
+`the_log_names_no_library_file_person_or_search` uses a server whose libraries, files, tag, album and accounts all hold one word, then damages every original and every file of `meta/` under it, asks for a photo, an album, a verify and a new account, and searches all it printed; the same on a plaintext directory must find the word. It does not cover the lines about faces, search and photo workers, which were only read. On Linux, `a_video_is_decoded_in_a_folder_that_is_kept_in_memory` puts a stand-in in place of the video decoder that writes down where it was sent, and `a_server_that_holds_the_keys_leaves_its_memory_to_nobody` asks the kernel about core dumps. HEIC and DNG are covered by the drill only.
+
+A drill by hand on 2026-12-25, in a Linux container with the real HEIC, video and DNG decoders and a data directory on a disk image of its own:
+
+- Every file any of the processes opened for writing was traced. Outside the data directory they were in `/dev/shm`, or `/dev/null`.
+- The image, searched as raw bytes, held neither the word that was in every name, nor the passphrase, nor the recovery code. The same search found the word once a plain file was copied there.
+- A copy of the data directory passed `verify --full` elsewhere with the passphrase, and again after `passphrase reset --recovery-code`.
+
 ## Not built
 
-Making and unlocking such a directory (`fotela init`), the key of the index database, the decoders' temporary files, which are still plaintext ([heic](heic.md)), the backup, and originals kept in another storage than the local disk.
+The backup, originals kept in another storage than the local disk, and a video's thumbnail from only the parts of the file it needs, which would do with less memory. The page still offers watched folders, external libraries and the backup, and shows the refusal.

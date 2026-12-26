@@ -5,14 +5,15 @@ use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
-    JournalEntry, JournalInfo, MetaStore, NameHint, PlainStore, Result, SealedStore, SegmentText, Staged, StoreError, UploadArea,
-    UploadId,
+    JournalEntry, JournalInfo, MetaStore, NameHint, PlainStore, Result, SealedStore, SearchFolder, SegmentText, SessionsFile,
+    Staged, StoreError, UploadArea, UploadId,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 
 /// A store of the data directory's own files, plain or encrypted. The whole directory is one or
 /// the other.
@@ -88,6 +89,36 @@ impl Stores {
         }
     }
 
+    /// Another store on the same data directory, for reading beside this one. An encrypted one
+    /// shares the keys, so that each reads the libraries the other makes.
+    pub fn beside(&self, root: &Path, cache_dir: &Path, durability: Durability) -> Result<Self> {
+        match &self.mode {
+            Mode::Plain(_) => Self::open_in(root, cache_dir, durability),
+            Mode::Sealed(store) => {
+                let keys = store.keys().clone();
+                SealedStore::open(root, cache_dir, durability, Fence::new(), keys).map(Self::sealed)
+            }
+        }
+    }
+
+    /// Where `serve` keeps its sessions, sealed when the data directory is.
+    pub fn sessions_file(&self, cache_dir: &Path, flush: bool) -> SessionsFile {
+        let file = SessionsFile::in_cache(cache_dir, flush);
+        match &self.mode {
+            Mode::Plain(_) => file,
+            Mode::Sealed(store) => file.sealed(store.keys()),
+        }
+    }
+
+    /// The search packs and settings, these sealed when the data directory is.
+    pub fn search_folder(&self, cache_dir: &Path, flush: bool) -> SearchFolder {
+        let folder = SearchFolder::in_cache(cache_dir, flush);
+        match &self.mode {
+            Mode::Plain(_) => folder,
+            Mode::Sealed(store) => folder.sealed(store.keys()),
+        }
+    }
+
     fn own(&self) -> &dyn Own {
         match &self.mode {
             Mode::Plain(store) => store,
@@ -154,6 +185,14 @@ impl Stores {
         match &mut self.mode {
             Mode::Plain(store) => store.share_vector_tables(tables),
             Mode::Sealed(store) => store.share_vector_tables(tables),
+        }
+    }
+
+    /// The key of `index.db`, which is encrypted when the data directory is.
+    pub fn database_key(&self) -> Option<Zeroizing<[u8; 32]>> {
+        match &self.mode {
+            Mode::Plain(_) => None,
+            Mode::Sealed(store) => Some(store.keys().database_key()),
         }
     }
 

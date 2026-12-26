@@ -1,7 +1,7 @@
 //! Keys and names (A.1).
 
 use fotela_protocol::ids::{LibraryId, ulid_value};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::header::Kind;
 use crate::{Dice, Result, roll, system_dice};
@@ -60,8 +60,8 @@ root_key!(
 
 impl SystemKey {
     /// The key of `index.db`.
-    pub fn database_key(&self) -> [u8; 32] {
-        derive("fotela v1 index db", &[&self.0.0]).0
+    pub fn database_key(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(derive("fotela v1 index db", &[&self.0.0]).0)
     }
 }
 

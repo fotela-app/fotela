@@ -217,14 +217,10 @@ fn purge_deletes_files_and_is_remembered() {
     let live = sb
         .sidecars()
         .iter()
-        .position(|s| {
-            fs::read_to_string(sb.data().join("meta/family/assets").join(s))
-                .unwrap()
-                .contains("live_video")
-        })
+        .position(|s| sb.sidecar(s).contains("live_video"))
         .unwrap();
     let ids = {
-        let text = fs::read_to_string(sb.data().join("meta/family/assets").join(&sb.sidecars()[live])).unwrap();
+        let text = sb.sidecar(&sb.sidecars()[live]);
         serde_json::from_str::<serde_json::Value>(&text).unwrap()["asset_id"]
             .as_str()
             .unwrap()
@@ -648,7 +644,7 @@ impl Blocked {
 /// The asset of the first original, and that original's path.
 fn first_asset(sb: &Sandbox) -> (String, String) {
     let sidecar = sb.sidecars().remove(0);
-    let text = fs::read_to_string(sb.data().join("meta/family/assets").join(&sidecar)).unwrap();
+    let text = sb.sidecar(&sidecar);
     let id = serde_json::from_str::<serde_json::Value>(&text).unwrap()["asset_id"]
         .as_str()
         .unwrap()

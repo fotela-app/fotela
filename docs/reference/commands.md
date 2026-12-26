@@ -1,7 +1,7 @@
 ---
 title: Commands (P0)
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela/src/main.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs]
 ---
 
@@ -15,7 +15,8 @@ in use.
 
 | Command | What it does |
 |---|---|
-| `fotela init <data-dir>` | Creates the data directory and writes `instance.json`. An `--encrypted` option is planned for P5 and not built |
+| `fotela init <data-dir> [--encrypted]` | Creates the data directory and writes `instance.json`. With `--encrypted` everything in it is encrypted, in a draft of the format ([the encrypted mode](../architecture/encrypted-mode.md)): the first line of standard input is the passphrase, 16 characters or more, and without one nothing is made; the recovery code is answered once. Refused on Windows |
+| `fotela passphrase change`, `passphrase reset --recovery-code` | Sets another passphrase of an encrypted data directory. Standard input holds the current one, or the recovery code, and the new one on the next line, without which nothing changes |
 | `fotela library create <slug> [--name …] [--external <dir>]`, `fotela library list` | Creates a library; with `--external`, one whose originals stay in `<dir>` and are never written to (§24). Lists the libraries. While `serve` runs, an administrator creates one from the page (§24.6) |
 | `fotela import <path> --library <slug>` | Imports a folder recursively, or a single file. It only copies and never changes the source folder; it does not follow symbolic links; it skips hidden files. Refuses an external library |
 | `fotela scan --library <slug> [--full] [--accept-empty]` | Indexes the folder of an external library (§24). While `serve` runs, an administrator scans from the page, as a job (§24.6) |
@@ -46,7 +47,8 @@ in use.
 
 The data directory is given with `--data <dir>` or the environment variable `FOTELA_DATA`.
 Where its index and thumbnails live and how it is locked are set by `FOTELA_CACHE`,
-`FOTELA_LOCK` and `FOTELA_FS_CHECKS` (§29).
+`FOTELA_LOCK` and `FOTELA_FS_CHECKS` (§29). `FOTELA_MEMORY_DIR` names the folder in memory where the
+photos of an encrypted data directory are decoded on Linux.
 
 Exit codes: 0 success; 1 a problem found in the data (`verify` or `backup verify` found errors, a file could not be read during an import, a sidecar could not be used during a rebuild, `backup push` made an incomplete backup); 2 a usage or environment error. Every command supports `--json` output, for scripts.
 
