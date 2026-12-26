@@ -469,6 +469,9 @@ fn an_external_library_is_read_in_its_folder_and_no_error_names_a_file_of_it() {
             cfg!(unix).then(|| folder.path().join("aunt.jpg"))
         );
         assert_eq!(stores.readable_at(&disk.lib, &own), None);
+        // The file is lent only where its bytes are the original's.
+        assert!(stores.open(lib, &there).unwrap().plain_file().is_some());
+        assert!(stores.open(&disk.lib, &own).unwrap().plain_file().is_none());
         for wrong in [gone.clone(), Locator::from_raw("x:1:../uncle.jpg")] {
             let said = stores.open(lib, &wrong).map(drop).unwrap_err().to_string();
             assert!(said.contains(lib.as_str()), "{said}");

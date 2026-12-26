@@ -38,7 +38,8 @@ pub use upload::{GuestMark, UPLOAD_PREFIX, UploadArea, UploadEntry, UploadId, Up
 pub use vectors::{MAX_DIM, Slot, VectorSpace, VectorStore, VectorTable};
 
 use fotela_protocol::{AssetId, ContentHash, FormatError, LibraryId, LocalDateTime, Locator, SidecarKey};
-use fotela_seal::Scope;
+use fotela_seal::{ContainerReader, Scope};
+use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::PathBuf;
 
@@ -81,8 +82,22 @@ impl StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
-pub trait BlobRead: Read + Seek + Send {}
-impl<T: Read + Seek + Send> BlobRead for T {}
+/// An original or a staged file, opened for reading.
+pub trait BlobRead: Read + Seek + Send {
+    /// The open file itself, when its bytes are the bytes of the original, so that a decoder can
+    /// read it without a copy. It shares its position with this reader.
+    fn plain_file(&self) -> Option<&File> {
+        None
+    }
+}
+
+impl BlobRead for File {
+    fn plain_file(&self) -> Option<&File> {
+        Some(self)
+    }
+}
+/// The file of an encrypted original is never lent: its bytes are not the original's.
+impl BlobRead for ContainerReader<File> {}
 
 /// Data written to the staging area, hashed, not yet named.
 /// Dropping it removes the staged file.

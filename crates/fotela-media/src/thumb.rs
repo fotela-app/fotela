@@ -478,7 +478,8 @@ mod tests {
                 duration_ms,
                 ..Default::default()
             };
-            let there = crate::InPlace::new(Cursor::new(Vec::new()), Some(file.clone()));
+            let opened = std::fs::File::open(&file).unwrap();
+            let there = crate::InPlace::new(Cursor::new(Vec::new()), Some(file.clone())).with_opened(Some(opened));
             let linked = thumbnail(there, mime, stored, 256).unwrap();
             assert_eq!(linked, thumbnail(Cursor::new(bytes), mime, stored, 256).unwrap());
             assert!(std::fs::read(&file).unwrap() == bytes);

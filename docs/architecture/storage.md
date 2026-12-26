@@ -1,7 +1,7 @@
 ---
 title: The storage layer
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-26
 applies_to: [crates/fotela-store/src/]
 ---
 
@@ -47,7 +47,7 @@ pub trait BlobStore: Send + Sync {
     fn stage(&self, lib: &LibraryId, src: &mut dyn Read) -> Result<Staged>;
 
     /// Read the staged data back, to sniff the type and extract metadata.
-    fn open_staged(&self, staged: &Staged) -> Result<Box<dyn BlobRead>>;   // BlobRead: Read + Seek
+    fn open_staged(&self, staged: &Staged) -> Result<Box<dyn BlobRead>>;   // BlobRead: Read + Seek, and the open file itself where its bytes are the original's
 
     /// Flush the content of a batch of staged files to disk. Must be called before commit, see §6.2.
     fn sync_staged(&self, staged: &[&Staged]) -> Result<()>;

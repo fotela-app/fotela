@@ -6,7 +6,7 @@ use crate::view::ThumbSize;
 use crate::{IndexReader, Result, Viewer};
 use fotela_index::{self as index, ArrivedPhoto, PrimaryBlob};
 use fotela_media::{InPlace, Stored};
-use fotela_protocol::{ContentHash, LibraryId};
+use fotela_protocol::{ContentHash, LibraryId, Locator};
 use fotela_store::{BlobRead, BlobStore, DerivedStore, StoreError};
 
 /// What there is to read of a photo that was chosen.
@@ -48,6 +48,13 @@ impl Chosen<'_> {
 }
 
 impl Viewer {
+    /// Opens an original so that a decoder may read it itself where that is possible.
+    pub(crate) fn open_in_place(&self, lib: &LibraryId, loc: &Locator) -> fotela_store::Result<InPlace<Box<dyn BlobRead>>> {
+        let file = self.stores().open(lib, loc)?;
+        let opened = file.plain_file().and_then(|f| f.try_clone().ok());
+        Ok(InPlace::new(file, self.stores().readable_at(lib, loc)).with_opened(opened))
+    }
+
     /// Opens the original of a photo.
     pub fn open_photo(&self, reader: &IndexReader, photo: Chosen) -> Result<Opened> {
         let conn = reader.conn();
@@ -57,10 +64,9 @@ impl Viewer {
         if index::asset_has_tag(conn, &blob.asset_id, ORIGINAL_MISSING)? || self.no_longer_that_file(&blob)? {
             return Ok(Opened::Unreadable("the original is missing".into()));
         }
-        let opened = self.stores().open(&blob.library_id, &blob.locator);
-        match opened {
-            Ok(file) => Ok(Opened::Original(Original {
-                reader: InPlace::new(file, self.stores().readable_at(&blob.library_id, &blob.locator)),
+        match self.open_in_place(&blob.library_id, &blob.locator) {
+            Ok(reader) => Ok(Opened::Original(Original {
+                reader,
                 mime: blob.mime,
                 stored: Stored {
                     orientation: blob.orientation,
