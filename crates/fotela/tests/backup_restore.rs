@@ -799,12 +799,9 @@ fn a_restore_killed_at_either_point_leaves_a_folder_no_command_takes_for_a_data_
         let Some(s) = Set::new(None) else { return };
         let watched = s.cli.dir.path().join("phone");
         fs::create_dir(&watched).unwrap();
-        // An encrypted data directory has no watched folder yet.
-        if s.cli.family_folder() == "family" {
-            s.cli
-                .run(&["watch", "add", watched.to_str().unwrap(), "--library", "family"])
-                .ok();
-        }
+        s.cli
+            .run(&["watch", "add", watched.to_str().unwrap(), "--library", "family"])
+            .ok();
         s.push();
         let target = s.copy("copy");
         let crashed = s.cli.crash(

@@ -131,7 +131,7 @@ async fn commit(
         Ok(Ok(Ok(folder))) => Ok(folder),
         Ok(Ok(Err(Error::Rejected(message)))) => Err(Failure(StatusCode::BAD_REQUEST, message.into())),
         Ok(Ok(Err(e))) => {
-            eprintln!("error: {e}");
+            app.log(&format!("error: {e}"), "error: the watched folders could not be changed");
             Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().into()))
         }
         // Only a writer that had stopped before.

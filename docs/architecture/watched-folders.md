@@ -1,7 +1,7 @@
 ---
 title: Watched folders
 status: current
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-25
 applies_to: [crates/fotela-core/src/watch/]
 ---
 
@@ -70,6 +70,8 @@ Skipped and failed files are never deleted; directories are never deleted. If th
 
 **Sync tools and deletion**: a tool that syncs both ways will pass this deletion back to the phone. The command's help says so.
 
+In [an encrypted data directory](encrypted-mode.md) nothing here differs. The hash is that of the stored original once it was opened, so a file whose encrypted copy is damaged stays. What was removed can often still be recovered from the disk, which [the guide](../guides/running-fotela.md) says.
+
 ### 26.7 Seeing what happens
 
 `fotela watch list [--json]` (while the server is stopped) and `GET /api/watch` (while the server runs, for administrators) give, for each folder: the library, the switch, whether it can be reached now, counts by result, and the skipped and failed files with their reasons. A running watcher also gives the number of files that are not yet stable, whether notifications work, and the time of the last scan. `GET /api/watch` answers `{"folders": [...], "problem"?}`: `problem` is there when the last reload could not read `watch.json` or the watcher has stopped, with no folder watched as well. `fotela watch run --once` scans until no file is waiting and then exits: 0; 1 when there are failed files, or a folder is unreachable or in trouble (for example its library is gone); 2 when no watched folder is configured.
@@ -108,6 +110,6 @@ No test depends on a notification really arriving: in the tests the scan interva
 - **Linux and Windows have run only in CI**, where the tests pass on all three platforms; the maintainer's machine has only macOS. The backends of `notify` on Linux (inotify) and Windows run only in CI tests, and since the tests do not depend on notifications arriving, it is not verified that notifications really work with those two backends. The test in `settle.rs` that "a name that is not valid UTF-8 must be reported" can run only on Linux.
 - With the switch, a source file whose content is an asset in the trash is not deleted and is listed as skipped (§33.5).
 - Watched folders on a network drive; how long each listing of a folder takes when it has tens of thousands of files (not measured).
-- Not done: a settings and status section in the page (the routes it will call are built); importing a few pictures from a new folder first and continuing after a person has looked (decided by the user on 2026-11-28 not to do); an ignore list per folder; watched import into an external library; a watched folder in encrypted mode (plan §3.8, off by default).
+- Not done: a settings and status section in the page (the routes it will call are built); importing a few pictures from a new folder first and continuing after a person has looked (decided by the user on 2026-11-28 not to do); an ignore list per folder; watched import into an external library.
 
 ---

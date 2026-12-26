@@ -50,9 +50,9 @@ impl Phone {
         remove_sources(&self.inst, &self.lib, &self.dir, files).unwrap()
     }
     fn stored(&self) -> PathBuf {
-        let originals = self.sandbox.originals();
+        let mut originals = self.sandbox.original_files();
         assert_eq!(originals.len(), 1);
-        self.sandbox.data().join("originals/family").join(&originals[0])
+        originals.remove(0)
     }
 }
 
@@ -63,7 +63,7 @@ fn a_file_is_removed_once_its_stored_original_reads_back_the_same() {
     assert_eq!(phone.remove(&[file]), [Removal::Removed]);
     assert!(!phone.dir.join("2026/a.jpg").exists());
     assert_eq!(
-        std::fs::read(phone.stored()).unwrap(),
+        phone.sandbox.original_bytes(&phone.stored()),
         photo(1),
         "the library holds its bytes"
     );

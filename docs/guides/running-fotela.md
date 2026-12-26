@@ -88,7 +88,10 @@ fotela passphrase reset --recovery-code      # the recovery code, then the new o
 - For a program that restores with both, `backup restore --password-stdin` reads the backup's
   password from the first line and the passphrase from the second. All other commands read the
   passphrase first.
-- It cannot have a watched folder or an external library yet, and an existing library
+- **Photos in a watched folder are not encrypted** until they are imported and removed from it, which
+  fotela does only with `--delete-after-import`. A removed file can often still be recovered from
+  the disk, above all from an SSD. Photos sent with the app or the page leave no readable copy.
+- It cannot have an external library yet, and an existing library
   cannot be turned into one. It works on Linux and macOS, not on Windows.
 - What it does not hide from whoever runs the computer is in
   [the format](../reference/encrypted-format.md).

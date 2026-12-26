@@ -174,9 +174,8 @@ fn a_reload_that_cannot_read_watch_json_says_why_and_the_folders_and_the_writer_
     let sb = Sandbox::new();
     let (writer, handle, phone) = start(&sb, 51);
     wait_for_quiet(&handle);
-    let doc = sb.data().join("watch.json");
-    let kept = fs::read(&doc).unwrap();
-    fs::write(&doc, b"{ not json").unwrap();
+    let kept = sb.document("watch.json");
+    sb.put_document("watch.json", b"{ not json");
     assert!(handle.reload());
     let said = |handle: &WatchHandle| {
         handle.status()[0]
@@ -198,7 +197,7 @@ fn a_reload_that_cannot_read_watch_json_says_why_and_the_folders_and_the_writer_
     put(&phone, "a.jpg", &photo(1));
     wait_for_assets(&sb, &handle, 1);
 
-    fs::write(&doc, kept).unwrap();
+    sb.put_document("watch.json", &kept);
     assert!(handle.reload());
     wait_until(
         "the reason to go",
@@ -216,8 +215,7 @@ fn with_no_folder_a_reload_that_cannot_read_watch_json_is_said_on_the_handle() {
     let writer = Writer::start(inst);
     let handle = WatchHandle::start(writer.clone()).unwrap();
     assert_eq!(handle.problem(), None);
-    let doc = sb.data().join("watch.json");
-    fs::write(&doc, b"{ not json").unwrap();
+    sb.put_document("watch.json", b"{ not json");
     assert!(handle.reload());
     wait_until(
         "the reason on the handle",
@@ -230,7 +228,7 @@ fn with_no_folder_a_reload_that_cannot_read_watch_json_is_said_on_the_handle() {
     );
     assert!(handle.status().is_empty());
     assert!(!writer.stopped());
-    fs::remove_file(&doc).unwrap();
+    fs::remove_file(sb.data().join("watch.json")).unwrap();
     assert!(handle.reload());
     wait_until(
         "the reason to go",
@@ -306,7 +304,7 @@ fn a_folder_removed_while_its_files_are_imported_gets_nothing_more_and_the_watch
     let writer = Writer::start(inst);
     let handle = WatchHandle::start(writer.clone()).unwrap();
     first_batch_in(&sb);
-    let (dir, assets) = (phone.clone(), sb.data().join("meta/family/assets"));
+    let (dir, assets) = (phone.clone(), sb.data().join("meta").join(sb.family_folder()).join("assets"));
     let imported = writer
         .run(move |inst| {
             let imported = list(&assets).len();
@@ -385,12 +383,9 @@ fn a_file_still_growing_is_not_imported_until_it_stops() {
         }
     }
     wait_for_assets(&sb, &handle, 1);
-    let originals = sb.originals();
+    let originals = sb.original_files();
     assert_eq!(originals.len(), 1);
-    let stored = fs::metadata(sb.data().join("originals/family").join(&originals[0]))
-        .unwrap()
-        .len();
-    assert_eq!(stored, fs::metadata(&path).unwrap().len());
+    assert_eq!(sb.original_bytes(&originals[0]), fs::read(&path).unwrap());
 }
 
 #[test]
