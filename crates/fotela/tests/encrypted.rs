@@ -57,10 +57,10 @@ fn a_program_makes_one_and_is_told_the_recovery_code_once() {
     let status = bare.run(&["status"], &format!("{PASSPHRASE}\n")).ok();
     assert!(status.stderr.contains("draft"), "each start says so: {}", status.stderr);
     for (name, bytes) in files(&bare.data()) {
-        for secret in [PASSPHRASE, &code] {
+        for (what, secret) in [("the passphrase", PASSPHRASE), ("the recovery code", &code)] {
             assert!(
                 !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
-                "{secret} in {name}"
+                "{what} is in {name}"
             );
         }
     }
@@ -73,12 +73,14 @@ fn files(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
-fn without_a_passphrase_one_is_made_that_opens_it() {
+fn without_a_passphrase_nothing_is_made() {
     let bare = Bare::new();
-    let made = bare.init("").ok().json();
-    let passphrase = text(&made["passphrase"]);
-    assert_ne!(passphrase, text(&made["recovery_code"]));
-    bare.run(&["status"], &passphrase).ok();
+    for none in ["", "\n", "\r\n", "                    \n"] {
+        let refused = bare.init(none);
+        assert_eq!((refused.code, refused.stdout.as_str()), (2, ""), "{}", refused.stderr);
+        assert!(refused.stderr.contains("no new passphrase was given"), "{}", refused.stderr);
+        assert!(!bare.data().exists());
+    }
 }
 
 #[test]
@@ -136,19 +138,25 @@ fn the_passphrase_is_changed_and_reset_with_the_recovery_code() {
         .ok();
     assert_eq!(bare.run(&["status"], PASSPHRASE).code, 2);
     bare.run(&["status"], "eleven quiet herons").ok();
-    // A weak one changes nothing, a wrong one neither.
-    assert_eq!(bare.run(&["passphrase", "change"], "eleven quiet herons\nshort\n").code, 2);
+    // None or a weak one changes nothing, a wrong one neither.
+    for new in ["", "\n", "short\n"] {
+        let typed = format!("eleven quiet herons\n{new}");
+        assert_eq!(bare.run(&["passphrase", "change"], &typed).code, 2, "{new:?}");
+    }
     assert_eq!(
         bare.run(&["passphrase", "change"], "eleven loud herons\nnine herons and one\n")
             .code,
         2
     );
-    let reset = bare.run(
-        &["passphrase", "reset", "--recovery-code", "--json"],
-        &text(&made["recovery_code"]),
-    );
-    let passphrase = text(&reset.ok().json()["passphrase"]);
-    bare.run(&["status"], &passphrase).ok();
+    let reset = |new: &str| {
+        let typed = format!("{}\n{new}", text(&made["recovery_code"]));
+        bare.run(&["passphrase", "reset", "--recovery-code", "--json"], &typed)
+    };
+    assert_eq!(reset("").code, 2);
+    bare.run(&["status"], "eleven quiet herons").ok();
+    let answer = reset("twelve calm bitterns\n").ok().json();
+    assert_eq!(answer, serde_json::json!({ "changed": true }), "the new one is not repeated");
+    bare.run(&["status"], "twelve calm bitterns").ok();
     assert_eq!(bare.run(&["status"], "eleven quiet herons").code, 2);
 }
 

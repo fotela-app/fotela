@@ -66,9 +66,9 @@ struct LibraryEntry {
 /// Why a passphrase that a person chose is not taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum WeakPassphrase {
-    #[error("a passphrase of your own needs at least {LEAST} characters")]
+    #[error("a passphrase needs at least {LEAST} characters")]
     Short,
-    #[error("a passphrase of your own can hold only the letters, digits and signs of an English keyboard")]
+    #[error("a passphrase can hold only the letters, digits and signs of an English keyboard")]
     Characters,
 }
 
@@ -96,7 +96,7 @@ impl Typed {
     }
 }
 
-/// A passphrase that may be set: one that [`Typed::new_passphrase`] took, or a code.
+/// A passphrase that may be set: one that [`Typed::new_passphrase`] took.
 #[derive(Clone)]
 pub struct Passphrase(Typed);
 
@@ -118,7 +118,7 @@ fn as_code(line: &str) -> Option<String> {
     None
 }
 
-/// 128 random bits for a person to write down: the recovery code, or a passphrase fotela made.
+/// 128 random bits for a person to write down.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct RecoveryCode(String);
 
@@ -139,11 +139,6 @@ impl RecoveryCode {
 
     pub fn typed(&self) -> Typed {
         Typed(self.0.clone())
-    }
-
-    /// Such a code as the passphrase fotela makes when a person gives none.
-    pub fn passphrase(&self) -> Passphrase {
-        Passphrase(self.typed())
     }
 }
 
