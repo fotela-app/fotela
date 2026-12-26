@@ -51,7 +51,7 @@ fn the_document_is_the_documented_json() {
     let inst = sb.open();
     let added = inst.watch_add(&Named::look(&dir), "family", false, &roots(&inst)).unwrap();
     drop(inst);
-    let text = fs::read_to_string(sb.data().join("watch.json")).unwrap();
+    let text = String::from_utf8(sb.document("watch.json")).unwrap();
     assert!(text.ends_with("}\n"));
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["v"], 1);
@@ -372,7 +372,7 @@ fn turning_deletion_on_for_a_folder_inside_an_external_library_is_refused_and_tu
     let watched = inst.watch_add(&Named::look(&drop), "family", false, &roots(&inst)).unwrap();
     fs::rename(&mnt, base.join("old")).unwrap();
     std::os::unix::fs::symlink(&disk, &mnt).unwrap();
-    let before = fs::read(sb.data().join("watch.json")).unwrap();
+    let before = sb.document("watch.json");
 
     for asked in [Named::look(&drop), named(&inst, &drop)] {
         let why = rejected(inst.watch_change(&asked, true, &roots(&inst)));
@@ -381,7 +381,7 @@ fn turning_deletion_on_for_a_folder_inside_an_external_library_is_refused_and_tu
             format!("{} overlaps the folder of the external library trips", watched.dir)
         );
     }
-    assert_eq!(fs::read(sb.data().join("watch.json")).unwrap(), before, "nothing written");
+    assert_eq!(sb.document("watch.json"), before, "nothing written");
     let off = inst.watch_change(&named(&inst, &drop), false, &Resolved::default()).unwrap();
     assert_eq!(off, watched);
 }
@@ -393,12 +393,12 @@ fn changing_a_folder_that_is_not_watched_is_refused_and_writes_nothing() {
     let watched = inst
         .watch_add(&Named::look(&phone(&sb, "phone")), "family", false, &roots(&inst))
         .unwrap();
-    let before = fs::read(sb.data().join("watch.json")).unwrap();
+    let before = sb.document("watch.json");
     let other = phone(&sb, "other");
     let why = rejected(inst.watch_change(&named(&inst, &other), true, &roots(&inst)));
     assert_eq!(why, format!("{} is not a watched folder", other.display()));
     assert_eq!(inst.watch_folders().unwrap(), vec![watched]);
-    assert_eq!(fs::read(sb.data().join("watch.json")).unwrap(), before);
+    assert_eq!(sb.document("watch.json"), before);
 }
 
 #[test]
@@ -422,12 +422,12 @@ fn a_read_only_instance_can_list_but_not_change() {
 #[test]
 fn a_document_that_does_not_parse_is_reported_as_damaged() {
     let sb = Sandbox::new();
-    fs::write(sb.data().join("watch.json"), b"{ not json").unwrap();
+    sb.put_document("watch.json", b"{ not json");
     match sb.open().watch_folders() {
         Err(Error::Damaged(why)) => assert!(why.starts_with("watch.json cannot be read: "), "{why}"),
         other => panic!("expected damaged, got {other:?}"),
     }
-    fs::write(sb.data().join("watch.json"), b"{\"v\": 2, \"folders\": []}\n").unwrap();
+    sb.put_document("watch.json", b"{\"v\": 2, \"folders\": []}\n");
     assert!(matches!(sb.open().watch_folders(), Err(Error::Damaged(_))));
 }
 

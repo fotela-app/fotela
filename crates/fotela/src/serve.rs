@@ -220,6 +220,15 @@ impl App {
         self.started.mode == fotela_protocol::Mode::Encrypted
     }
 
+    /// A line of the log about something whose name or folder it says; where the log must name
+    /// nothing, only `what`. For what the page says too.
+    pub(crate) fn log(&self, line: &str, what: &str) {
+        match self.names_nothing() {
+            true => eprintln!("{what}; the page says why"),
+            false => eprintln!("{line}"),
+        }
+    }
+
     /// What a line of the log calls the library `slug`: that, or its id where the log must name nothing.
     pub(crate) fn log_name(&self, slug: &str) -> String {
         if !self.names_nothing() {

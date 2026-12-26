@@ -6,7 +6,7 @@ use fotela_core::{Clock, Env, ExternalFolder, IdSource, Instance, RecoveryCode, 
 use fotela_index::IndexFile;
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
 use fotela_protocol::{LibraryId, Locator, SidecarKey, Timestamp};
-use fotela_store::{BlobStore, Durability, Fence, Keys, MetaStore, SealedStore, Stores};
+use fotela_store::{BlobStore, DocScope, Durability, Fence, Keys, MetaStore, SealedStore, Stores};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -193,6 +193,20 @@ impl Sandbox {
             }
         }
         all.into_iter().collect()
+    }
+    /// What a document at the top of the data directory says.
+    pub fn document(&self, name: &str) -> Vec<u8> {
+        match self.sealed() {
+            Some((stores, _)) => stores.get_doc(&DocScope::Instance, name).unwrap().unwrap(),
+            None => std::fs::read(self.data().join(name)).unwrap(),
+        }
+    }
+    /// Writes one past fotela.
+    pub fn put_document(&self, name: &str, text: &[u8]) {
+        match self.sealed() {
+            Some((stores, _)) => stores.put_doc(&DocScope::Instance, name, text).unwrap(),
+            None => std::fs::write(self.data().join(name), text).unwrap(),
+        }
     }
     /// Writes a sidecar of `family` past fotela, as [`Sandbox::sidecars`] names it.
     pub fn put_sidecar(&self, name: &str, text: &[u8]) {

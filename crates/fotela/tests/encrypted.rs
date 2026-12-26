@@ -181,21 +181,11 @@ fn an_encrypted_library_is_served_and_what_would_lie_in_the_clear_is_refused() {
     assert_eq!((thumb.status, thumb.header("content-type")), (200, Some("image/jpeg")));
     assert_eq!(server.request(&address, &cookie).body, thumb.body);
     let folder = cli.src();
-    for (path, body) in [
-        (
-            "/api/admin/watch",
-            json!({"dir": folder, "library": "family", "delete_after_import": false, "password": PASSWORD}),
-        ),
-        (
-            "/api/admin/libraries",
-            json!({"slug": "films", "external_root": folder, "password": PASSWORD}),
-        ),
-    ] {
-        let refused = server.post(path, &body.to_string(), &cookie);
-        let said = String::from_utf8_lossy(&refused.body).into_owned();
-        assert_eq!(refused.status, 400, "{path}: {said}");
-        assert!(said.contains("encrypted"), "{path}: {said}");
-    }
+    let body = json!({"slug": "films", "external_root": folder, "password": PASSWORD});
+    let refused = server.post("/api/admin/libraries", &body.to_string(), &cookie);
+    let said = String::from_utf8_lossy(&refused.body).into_owned();
+    assert_eq!(refused.status, 400, "{said}");
+    assert!(said.contains("encrypted"), "{said}");
     // The writer is still there.
     let made = server.post("/api/admin/libraries", r#"{"slug": "trips"}"#, &cookie);
     assert_eq!(made.status, 201, "{}", String::from_utf8_lossy(&made.body));
@@ -227,7 +217,7 @@ fn told_and_failed(encrypted: bool) -> String {
     let env = [(
         "FOTELA_DEBUG_TUNING",
         std::ffi::OsStr::new(
-            "durable=0,password_memory_kib=64,password_passes=1,trash_empty_first_ms=0,trash_empty_every_ms=100,trash_retention_s=0",
+            "durable=0,password_memory_kib=64,password_passes=1,watch_settle_ms=100,watch_scan_every_ms=200,trash_empty_first_ms=0,trash_empty_every_ms=100,trash_retention_s=0",
         ),
     )];
     let (server, said) = Server::start_captured(&cli, &["--empty-trash"], &env);
@@ -255,6 +245,29 @@ fn told_and_failed(encrypted: bool) -> String {
         ..Default::default()
     };
     assert_eq!(send(&format!("{WORD}.jpg"), &photo_jpeg(&spec, 32, 32)) / 100, 2);
+    // A watched folder with a photo that cannot be read, and one that is gone.
+    let watched = cli.dir.path().join(format!("{WORD}-phone"));
+    let gone = cli.dir.path().join(format!("{WORD}-tablet"));
+    for folder in [&watched, &gone] {
+        std::fs::create_dir(folder).unwrap();
+        let body = json!({"dir": folder, "library": slug, "delete_after_import": true, "password": PASSWORD});
+        let added = server.post("/api/admin/watch", &body.to_string(), &cookie);
+        assert_eq!(added.status, 201, "{}", String::from_utf8_lossy(&added.body));
+    }
+    std::fs::remove_dir(&gone).unwrap();
+    let closed = watched.join(format!("{WORD}.jpg"));
+    std::fs::write(&closed, WORD).unwrap();
+    std::fs::set_permissions(&closed, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    std::fs::write(watched.join(format!("{WORD}.txt")), WORD).unwrap();
+    let began = std::time::Instant::now();
+    loop {
+        let now = server.request("/api/watch", &cookie).json().to_string();
+        if now.contains(&format!("{WORD}.txt")) && now.contains("cannot be read") {
+            break;
+        }
+        assert!(began.elapsed().as_secs() < 60, "the page does not say what went wrong: {now}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     op(2, "asset.trash", json!({"assets": [photo]}));
     until_said(&said, "purged 1");
     let timeline = server.request(&format!("{base}/timeline?undated=1"), &cookie).json();
@@ -283,6 +296,10 @@ fn told_and_failed(encrypted: bool) -> String {
             std::fs::write(cli.data().join(top).join(name), WORD).unwrap();
         }
     }
+    std::fs::write(cli.data().join("watch.json"), WORD).unwrap();
+    let body = json!({"dir": watched, "delete_after_import": false, "password": PASSWORD}).to_string();
+    assert_eq!(server.post("/api/admin/watch/change", &body, &cookie).status, 500);
+    until_said(&broken, "error: ");
     server.request(&format!("/o/{photo}"), &cookie);
     server.request(&format!("/t/{photo}/1440"), &cookie);
     // Broken off, perhaps before its first byte.
@@ -315,6 +332,7 @@ fn the_log_names_no_library_file_person_or_search() {
     assert!(!sealed.to_lowercase().contains(WORD), "{sealed}");
     assert!(!sealed.contains(PASSPHRASE), "{sealed}");
     assert!(sealed.contains("error: taking an album whole"), "{sealed}");
+    assert!(sealed.contains("error: the watched folders could not be changed"), "{sealed}");
     assert_eq!(
         sealed.contains("on macOS a photo or video is written"),
         cfg!(target_os = "macos"),

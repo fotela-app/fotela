@@ -93,7 +93,14 @@ fn ready_files_become_the_assets_a_folder_import_gives() {
     }
     other.open().import("family", &other.src()).unwrap();
     assert_eq!(sb.sidecars().len(), other.sidecars().len());
-    assert_eq!(sb.originals(), other.originals());
+    // The names too, where they do not come from a key of the library's own.
+    let held = |sb: &Sandbox| {
+        let mut held: Vec<Vec<u8>> = sb.original_files().iter().map(|file| sb.original_bytes(file)).collect();
+        held.sort();
+        held
+    };
+    assert!(held(&sb) == held(&other), "not the same photos");
+    assert!(encrypted() || sb.originals() == other.originals());
 }
 
 #[test]
@@ -200,11 +207,7 @@ fn with_the_switch_imported_files_are_gone_and_the_library_holds_their_bytes() {
     assert_eq!(report.imported, 2);
     assert!(report.recorded.is_empty());
     assert!(!dir.join("a.jpg").exists() && !dir.join("b.jpg").exists());
-    let stored: Vec<Vec<u8>> = sb
-        .originals()
-        .iter()
-        .map(|rel| fs::read(sb.data().join("originals/family").join(rel)).unwrap())
-        .collect();
+    let stored: Vec<Vec<u8>> = sb.original_files().iter().map(|file| sb.original_bytes(file)).collect();
     assert!(stored.contains(&photo(1)) && stored.contains(&photo(2)));
 }
 

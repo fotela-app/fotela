@@ -4,7 +4,8 @@
 
 use crate::common::{PASSPHRASE, Sandbox, env, folder_snapshot, list, photo};
 use fotela_core::backup::{self, Copying, Report, RestoreOptions, RestoreReport, Setup};
-use fotela_core::{Env, Error, Instance, Opener, RecoveryCode, Result, StorageOptions, Typed, VerifyOptions, trash};
+use fotela_core::watch::config::Named;
+use fotela_core::{Env, Error, Instance, Opener, RecoveryCode, Resolved, Result, StorageOptions, Typed, VerifyOptions, trash};
 use fotela_media::testkit::{JpegSpec, photo_jpeg};
 use fotela_protocol::{InstanceId, Op};
 use fotela_store::backup::{BackupTool, Repo};
@@ -336,16 +337,19 @@ fn a_keyring_damaged_on_the_disk_is_named_and_whole_in_the_backup() {
 #[test]
 fn the_watched_folders_of_the_original_are_set_aside_sealed() {
     let Some(w) = World::new() else { return };
-    let library = w.open(PASSPHRASE).libraries()[0].library_id.clone();
-    let folders = json!({"v": 1, "folders": [{"dir": "/phone", "library_id": library, "delete_after_import": true}]});
-    let folders = folders.to_string().into_bytes();
-    w.store(&w.sb.data())
-        .put_doc(&DocScope::Instance, "watch.json", &folders)
+    let phone = w.to("phone");
+    fs::create_dir(&phone).unwrap();
+    let none = Resolved::default();
+    let folder = w
+        .open(PASSPHRASE)
+        .watch_add(&Named::look(&phone), "family", true, &none)
         .unwrap();
+    let folders = w.sb.document("watch.json");
+    assert!(!has(&fs::read(w.sb.data().join("watch.json")).unwrap(), b"phone"));
     w.push(PASSPHRASE);
     let copy = w.restore("copy", PASSPHRASE, false).unwrap();
     assert_eq!(copy.watched.len(), 1, "{copy:?}");
-    assert_eq!(copy.watched[0].dir, "/phone");
+    assert_eq!(copy.watched[0].dir, folder.dir);
     let store = w.store(&w.to("copy"));
     assert_eq!(store.get_doc(&DocScope::Instance, "watch.json").unwrap(), None);
     let aside = store.get_doc(&DocScope::Instance, "watch.json.restored").unwrap();

@@ -123,14 +123,19 @@ fn wait_until(what: &str, mut done: impl FnMut() -> (bool, String)) {
     }
 }
 
+/// Counts the sidecars by name. Not `Cli::assets`: it reads files that a running watcher may still
+/// be renaming.
+fn counting(cli: &Cli) -> impl Fn() -> usize {
+    let folder = format!("meta/{}/assets", cli.family_folder());
+    // An encrypted one has no extension.
+    let whole = |name: &String| !name.contains("/.") && Path::new(name).extension().is_none_or(|e| e == "json");
+    move || cli.files(&folder).iter().filter(|name| whole(name)).count()
+}
+
 fn wait_for_assets(cli: &Cli, what: &str, enough: impl Fn(usize) -> bool) {
+    let sidecars = counting(cli);
     wait_until(what, || {
-        // Not `Cli::assets`: it reads files that a running watcher may still be renaming.
-        let n = cli
-            .files("meta/family/assets")
-            .iter()
-            .filter(|name| name.ends_with(".json") && !name.contains("/."))
-            .count();
+        let n = sidecars();
         (enough(n), format!("{n} assets"))
     });
 }
@@ -178,12 +183,7 @@ fn bulk_with_a_kill(cli: &Cli, dir: &Path, total: u32) {
     drop_files(dir, 0..total * 2 / 5);
     let (dropped, tenth) = ((total * 2 / 5) as usize, (total / 10) as usize);
     // Looked at often, so that the kill lands while files are still being imported.
-    let sidecars = || {
-        cli.files("meta/family/assets")
-            .iter()
-            .filter(|name| name.ends_with(".json") && !name.contains("/."))
-            .count()
-    };
+    let sidecars = counting(cli);
     let deadline = Instant::now() + Duration::from_secs(120);
     while sidecars() < tenth {
         assert!(
@@ -228,7 +228,17 @@ fn a_thousand_files_are_all_imported_once_although_the_watcher_is_killed_in_the_
     reference
         .run(&["import", ref_dir.to_str().unwrap(), "--library", "family"])
         .ok();
-    assert_eq!(cli.files("originals/family"), reference.files("originals/family"));
+    // The names too, where they do not come from a key of the library's own.
+    let originals = |cli: &Cli| {
+        let sealed = cli.family_folder() != "family";
+        let named = cli.originals().into_iter();
+        let mut all: Vec<_> = named
+            .map(|(name, bytes)| (if sealed { String::new() } else { name }, bytes))
+            .collect();
+        all.sort();
+        all
+    };
+    assert!(originals(&cli) == originals(&reference), "not the same originals");
     assert_eq!(blobs_per_asset(&cli), blobs_per_asset(&reference));
     assert_eq!(blobs_per_asset(&cli).iter().filter(|n| **n == 2).count(), 1);
 

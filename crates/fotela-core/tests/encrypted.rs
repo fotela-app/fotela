@@ -4,7 +4,6 @@
 
 use crate::common::{PASSPHRASE, Sandbox, env, folder_snapshot, live_video, photo};
 use fotela_core::accounts::{NewAccount, PasswordCost, hash_password};
-use fotela_core::watch::config::Named;
 use fotela_core::{
     AskPassphrase, Env, Error, ExternalFolder, Instance, Opener, Passphrase, RecoveryCode, Resolved, ThumbSize, Typed,
     VerifyOptions, Viewer,
@@ -211,24 +210,18 @@ fn a_plaintext_data_directory_has_no_passphrase_to_change_and_asks_for_none() {
 }
 
 #[test]
-fn a_folder_with_photos_in_the_clear_is_refused_as_a_request() {
+fn an_external_library_is_refused_as_a_request() {
     let sb = Sandbox::with(true);
     let mut inst = sb.open();
     let folder = sb.src();
     let none = Resolved::default();
     let named = ExternalFolder::check(&folder).unwrap();
-    let refusals = [
-        inst.create_external_library("films", None, &named, &none).map(drop),
-        inst.watch_add(&Named::look(&folder), "family", false, &none).map(drop),
-    ];
-    for refusal in refusals {
-        // What is refused to a request does not stop the writer of a server.
-        assert!(
-            matches!(&refusal, Err(Error::Rejected(why)) if why.contains("encrypted")),
-            "{refusal:?}"
-        );
-    }
-    assert!(inst.watch_folders().unwrap().is_empty());
+    let refusal = inst.create_external_library("films", None, &named, &none).map(drop);
+    // What is refused to a request does not stop the writer of a server.
+    assert!(
+        matches!(&refusal, Err(Error::Rejected(why)) if why.contains("encrypted")),
+        "{refusal:?}"
+    );
 }
 
 #[test]
