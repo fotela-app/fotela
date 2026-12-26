@@ -11,6 +11,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyP
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::time::{Duration, Instant};
 
 const PASSWORD: &str = "correct horse";
 const ID: &str = "user-0001";
@@ -28,6 +29,15 @@ fn b64(bytes: &[u8]) -> String {
 fn now() -> i64 {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     since.unwrap().as_secs() as i64
+}
+
+#[track_caller]
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 enum Signer {
@@ -1432,5 +1442,7 @@ fn a_service_that_cannot_be_used_as_written_stops_serve_and_says_why_without_the
     create(&cli, &["ben"]);
     let (server, captured) = start_with(&cli, &[], QUIET);
     server.login("ben", PASSWORD);
-    assert!(captured.has_said("config.toml names none ([sign_in])"));
+    until("the log to name the missing service", || {
+        captured.has_said("config.toml names none ([sign_in])")
+    });
 }
