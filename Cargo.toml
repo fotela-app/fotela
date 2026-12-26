@@ -45,6 +45,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # What a sign-in service signed (`fotela/src/outside/service.rs`): rustls brings the same crate for the
 # connection above, so naming it adds none. Only its signature checks are used, never a key of ours.
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
+# HTTPS out, over the same rustls and ring: the download of a search pack, and originals in
+# S3-compatible storage. The certificates are checked against the system's own store.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
+rustls-native-certs = "0.8"
 # The remote helper's own key and self-signed certificate, made at its first start.
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 # The certificate's fingerprint, and a pack's files.
