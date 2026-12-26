@@ -26,6 +26,7 @@ pub mod conformance;
 
 pub use external::{ExternalEntry, ExternalStore};
 pub use fence::{Fence, LEASE_LOST, STOPPING_TEXT};
+pub use fotela_seal::{Passphrase, RecoveryCode, SealError, Typed, WeakPassphrase};
 pub use fskind::{FsFamily, FsKind, fs_kind};
 pub use plain::{Durability, PlainStore};
 pub use probe::{FsChecks, PROBE_PREFIX, ProbeCheck, ProbeOps, RealOps, probe_dir};
@@ -61,9 +62,21 @@ pub enum StoreError {
     Format(#[from] FormatError),
     #[error("{0}")]
     Other(String),
+    #[error("the passphrase or the recovery code is wrong")]
+    WrongPassphrase,
     /// The fence is closed: this process must not write the truth any more.
     #[error("{0}")]
     Fenced(&'static str),
+}
+
+impl StoreError {
+    /// A sealed file is there and does not open. In a plaintext library the same damage shows only
+    /// when the bytes are parsed, so whoever goes on past a file that does not parse asks this too.
+    pub fn is_damage(&self) -> bool {
+        let StoreError::Io { source, .. } = self else { return false };
+        let seal = source.get_ref().and_then(|e| e.downcast_ref::<SealError>());
+        seal.is_some_and(|e| !matches!(e, SealError::Random | SealError::WrongPassphrase))
+    }
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;

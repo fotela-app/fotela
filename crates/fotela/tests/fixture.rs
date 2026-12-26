@@ -29,9 +29,7 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// A copy of the checked-in data directory, where commands may write.
 fn copy_of_the_fixture() -> Cli {
-    let cli = Cli {
-        dir: tempfile::tempdir().unwrap(),
-    };
+    let cli = Cli::empty();
     copy_tree(&fixtures().join("plain-v1"), &cli.data());
     cli
 }

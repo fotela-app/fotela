@@ -33,6 +33,7 @@ mod operator;
 mod operator_cli;
 mod origin;
 mod outside;
+mod passphrase;
 mod quiet;
 mod range;
 mod resources;
@@ -73,7 +74,19 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Create a new, empty data directory.
-    Init { dir: PathBuf },
+    Init {
+        dir: PathBuf,
+        /// Encrypt everything in it. The passphrase, which you choose, is the first line of
+        /// standard input. The recovery code is shown once, and nothing else opens the photos when
+        /// the passphrase is lost.
+        #[arg(long)]
+        encrypted: bool,
+    },
+    /// Change the passphrase of an encrypted data directory. Nothing else may be using it.
+    Passphrase {
+        #[command(subcommand)]
+        command: passphrase::PassphraseCommand,
+    },
     /// Manage libraries.
     Library {
         #[command(subcommand)]
@@ -578,6 +591,7 @@ fn env() -> Result<Env, Failure> {
     env.storage.command = COMMAND.get().cloned();
     // In lease mode only: a signal then stops writing and releases the lease.
     env.on_lease = Some(Box::new(signals::install));
+    env.passphrase = Some(Box::new(passphrase::ask));
     if let Ok(spec) = std::env::var("FOTELA_DEBUG_TUNING") {
         for pair in spec.split(',').filter(|p| !p.is_empty()) {
             let bad = || Failure::Usage(format!("FOTELA_DEBUG_TUNING: cannot use {pair:?}"));
@@ -647,6 +661,10 @@ fn env() -> Result<Env, Failure> {
         let path = std::path::absolute(&value).map_err(|e| Failure::Usage(format!("FOTELA_CACHE: {e}")))?;
         env.storage.cache_root = Some(path);
     }
+    if let Some(value) = std::env::var_os("FOTELA_MEMORY_DIR").filter(|v| !v.is_empty()) {
+        let path = std::path::absolute(&value).map_err(|e| Failure::Usage(format!("FOTELA_MEMORY_DIR: {e}")))?;
+        env.storage.memory_dir = Some(path);
+    }
     if let Some(value) = set("FOTELA_FS_CHECKS") {
         env.storage.fs_checks = match value.as_str() {
             "warn" => FsChecks::Warn,
@@ -686,26 +704,12 @@ fn print<T: Serialize>(json: bool, value: &T, human: impl FnOnce()) {
     }
 }
 
-/// The first line of standard input without its line end, checked as a password.
+/// The next line of standard input, checked as a password.
 fn read_password() -> Result<String, Failure> {
-    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        use std::io::Write;
-        eprint!("Password (it will be shown as you type): ");
-        let _ = std::io::stderr().flush();
-    }
-    let mut line = String::new();
-    std::io::stdin()
-        .read_line(&mut line)
-        .map_err(|e| Failure::Usage(format!("cannot read standard input: {e}")))?;
-    let password = match line.strip_suffix('\n') {
-        Some(rest) => rest.strip_suffix('\r').unwrap_or(rest),
-        None => line.as_str(),
-    };
-    if password.is_empty() {
-        return Err(Failure::Usage("no password on standard input".into()));
-    }
-    fotela_core::accounts::check_password(password).map_err(|r| Failure::Usage(r.to_string()))?;
-    Ok(password.to_owned())
+    let line = passphrase::line("Password (it will be shown as you type): ")?;
+    let password = line.ok_or_else(|| Failure::Usage("no password on standard input".into()))?;
+    fotela_core::accounts::check_password(&password).map_err(|r| Failure::Usage(r.to_string()))?;
+    Ok(password.to_string())
 }
 
 /// `-300` as `UTC-05:00`.
@@ -790,7 +794,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
     };
 
     match cli.command {
-        Command::Init { dir } => {
+        Command::Init { dir, encrypted: true } => passphrase::init(&dir, &env()?, json)?,
+        Command::Passphrase { command } => passphrase::run(command, &data()?, &env()?, json)?,
+        Command::Init { dir, encrypted: false } => {
             let doc = Instance::init(&dir, &env()?)?;
             print(json, &doc, || {
                 println!("created data directory {} (plain mode)", dir.display())
@@ -995,12 +1001,13 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 } else {
                     fotela_protocol::Role::Member
                 };
+                let (data, env) = (data()?, passphrase::asked(env()?, &data()?)?);
                 let password = if no_password || outside_id.is_some() {
                     None
                 } else {
                     Some(read_password()?)
                 };
-                let inst = Instance::open(&data()?, env()?)?;
+                let inst = Instance::open(&data, env)?;
                 note_recovery(&inst);
                 let created = match (password, &outside_id) {
                     (None, Some(id)) => inst.account_outside(login, name, role, id)?,
@@ -1047,8 +1054,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             }
             AccountCommand::Password { login } => {
                 let login = fotela_core::accounts::check_login(&login).map_err(|r| Failure::Usage(r.to_string()))?;
+                let (data, env) = (data()?, passphrase::asked(env()?, &data()?)?);
                 let password = read_password()?;
-                let inst = Instance::open(&data()?, env()?)?;
+                let inst = Instance::open(&data, env)?;
                 note_recovery(&inst);
                 let doc = inst.accounts()?;
                 let Some(account) = doc.accounts.iter().find(|a| a.login.to_ascii_lowercase() == login) else {
@@ -1604,6 +1612,9 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 }
                 (None, None) => None,
             };
+            if instance.mode() == fotela_protocol::Mode::Encrypted {
+                passphrase::say_what_may_reach_the_disk();
+            }
             let listen = setting.listen;
             let local_only = setting.listen.ip().is_loopback() && setting.origins.is_empty();
             let backup_tool_dir = env()?.storage.backup_tool;

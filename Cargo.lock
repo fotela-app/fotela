@@ -1073,6 +1073,7 @@ dependencies = [
  "fotela-media",
  "fotela-protocol",
  "fotela-sources",
+ "fotela-store",
  "futures-util",
  "getrandom 0.4.3",
  "rcgen",
@@ -1084,6 +1085,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "tokio",
+ "zeroize",
  "zip",
 ]
 
@@ -1133,6 +1135,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -1245,6 +1248,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "walkdir",
+ "zeroize",
 ]
 
 [[package]]

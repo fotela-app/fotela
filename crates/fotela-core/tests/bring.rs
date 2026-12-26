@@ -146,7 +146,7 @@ fn a_library_comes_with_what_the_service_knew() {
 
     // Nothing says where the photo came from but the journal's actor.
     for name in sb.sidecars() {
-        let text = std::fs::read_to_string(sb.data().join("meta/family/assets").join(name)).unwrap();
+        let text = sb.sidecar(name);
         let sidecar: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(sidecar["sources"][0]["kind"], "dir");
         assert!(!text.to_lowercase().contains("shoebox") && !text.contains("example"));

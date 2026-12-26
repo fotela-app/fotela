@@ -215,7 +215,7 @@ fn all_facts(sandbox: &Sandbox) -> Vec<String> {
         .sidecars()
         .iter()
         .map(|name| {
-            let bytes = std::fs::read(sandbox.data().join("meta/family/assets").join(name)).unwrap();
+            let bytes = sandbox.sidecar(name).into_bytes();
             facts(&serde_json::from_slice(&bytes).unwrap()).to_string()
         })
         .collect();

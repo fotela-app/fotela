@@ -68,7 +68,12 @@ fn position(folders: &[WatchFolder], dir: &Named) -> Result<usize> {
 
 impl Instance {
     /// The watched folders, sorted by `dir`. Works on a read-only instance.
+    ///
+    /// An encrypted data directory has none, and its store no place to record one.
     pub fn watch_folders(&self) -> Result<Vec<WatchFolder>> {
+        if self.needs_plain("a watched folder").is_err() {
+            return Ok(Vec::new());
+        }
         let Some(bytes) = self.meta().get_doc(&DocScope::Instance, WATCH)? else {
             return Ok(Vec::new());
         };
@@ -90,6 +95,7 @@ impl Instance {
     /// here, so a share that hangs does not hold up the writer.
     pub fn watch_add(&self, dir: &Named, slug: &str, delete_after_import: bool, around: &Resolved) -> Result<WatchFolder> {
         self.writable()?;
+        self.needs_plain("a watched folder, whose photos lie in it in the clear")?;
         let lib = self.library(slug)?.clone();
         if !self.blobs().capabilities(&lib.library_id).writable {
             return Err(Error::Rejected(format!(

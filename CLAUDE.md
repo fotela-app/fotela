@@ -43,6 +43,7 @@ FOTELA_VIDEO_DIR=$PWD/target/release/fotela-video FOTELA_TEST_VIDEO=included=wor
 FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test --workspace   # the face helper and both models (scripts/fetch-face-models.sh, scripts/convert-edgeface.sh); without them the face tests print NOT TESTED
 FOTELA_SEARCH_DIR=$PWD/target/release FOTELA_SEARCH_MODELS=<models folder with eg2> FOTELA_TEST_SEARCH=works cargo test --workspace   # the search helper and its pack (scripts/build-search-pack.sh, or downloaded); without them the search tests print NOT TESTED
 FOTELA_PYTHON=<python with cryptography> FOTELA_TEST_VECTORS=works cargo test -p fotela-seal   # the encrypted format's second implementation; without it that test prints NOT TESTED
+FOTELA_TEST_ENCRYPTED=1 cargo nextest run -p fotela-core -p fotela --test integration --profile encrypted   # the tests that hold on an encrypted data directory, on one (about 2.5 min)
 FOTELA_TEST_DOWNLOAD=works cargo test -p fotela-search download   # the one download test that goes out to the network
 ```
 
@@ -59,7 +60,7 @@ FOTELA_REQUIRE_WEB=1 cargo build                       # fails when the page was
 FOTELA_TEST_WEB=works cargo test -p fotela --test page # fails when the stand-in is embedded; without it those tests say NOT TESTED
 ```
 
-Running the program (every command, the data-directory variables `FOTELA_CACHE`, `FOTELA_LOCK`, `FOTELA_FS_CHECKS`, and building the HEIC, video and restic helpers) is in `docs/guides/running-fotela.md`; CI, which platforms are tested where, and making a release are in `docs/guides/ci-and-releases.md`. Every command takes `--json`. Exit codes: 0 fine, 1 a problem found in the data, 2 usage or environment.
+Running the program (every command, the data-directory variables `FOTELA_CACHE`, `FOTELA_LOCK`, `FOTELA_FS_CHECKS`, `FOTELA_MEMORY_DIR`, and building the HEIC, video and restic helpers) is in `docs/guides/running-fotela.md`; CI, which platforms are tested where, and making a release are in `docs/guides/ci-and-releases.md`. Every command takes `--json`. Exit codes: 0 fine, 1 a problem found in the data, 2 usage or environment.
 
 ## Architecture in brief
 
@@ -75,7 +76,7 @@ Layers: `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `
 | The on-disk format, identifiers, what must never change | `docs/reference/on-disk-format.md`, `docs/reference/identifiers.md`, `docs/reference/what-must-never-change.md` |
 | `fotela-store`, `Locator`, `BlobStore`, `MetaStore` | `docs/architecture/storage.md` |
 | `fotela-seal`, the encrypted mode's format and its vectors | `docs/reference/encrypted-format.md`, `crates/fotela-seal/README.md` |
-| The encrypted store (`crates/fotela-store/src/sealed/`), what is sealed where, damage and crashes | `docs/architecture/encrypted-mode.md` |
+| The encrypted store (`crates/fotela-store/src/sealed/`), how such a data directory is opened, what is sealed where, what must not reach the disk or the log, damage and crashes | `docs/architecture/encrypted-mode.md` |
 | Import order, recovery, failpoints | `docs/architecture/write-order-and-recovery.md` |
 | `fotela-index`, rebuild, the changes feed tables | `docs/architecture/index.md` |
 | Opening a data directory, locks, leases, NFS, `FOTELA_CACHE` | `docs/architecture/locking.md` |

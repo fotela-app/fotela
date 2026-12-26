@@ -121,9 +121,7 @@ fn account(inst: &Instance, n: u8, bytes: &[u8]) -> String {
 }
 
 fn detail(sb: &Sandbox, lib: &LibraryId, asset: &str) -> fotela_index::DetailRow {
-    let ix = fotela_index::Index::open_read_only(&sb.data().join("db/index.db"))
-        .unwrap()
-        .unwrap();
+    let ix = fotela_index::Index::open_read_only(&sb.index_file()).unwrap().unwrap();
     fotela_index::asset_detail(ix.conn(), lib, asset).unwrap().unwrap()
 }
 
@@ -336,9 +334,7 @@ fn the_halves_of_a_guests_live_photo_become_one_asset() {
     assert_eq!(d.albums, vec![ALBUM.to_owned()]);
     assert!(staging(&sb).is_empty(), "{:?}", staging(&sb));
     // Two files were sent, and the link has taken two.
-    let ix = fotela_index::Index::open_read_only(&sb.data().join("db/index.db"))
-        .unwrap()
-        .unwrap();
+    let ix = fotela_index::Index::open_read_only(&sb.index_file()).unwrap().unwrap();
     assert_eq!(fotela_index::collect_file_count(ix.conn(), LINK).unwrap(), 2);
 }
 
@@ -373,9 +369,7 @@ fn a_link_full_by_files_or_by_bytes_refuses_in_guest_room() {
     assert_eq!(room(&inst, &sb, &loose(2, 1_000_000), Some(10)), Err(GuestRefusal::LinkFull));
     assert_eq!(room(&inst, &sb, &loose(3, 1_000_000), Some(10)), Ok(()));
     let used = {
-        let ix = fotela_index::Index::open_read_only(&sb.data().join("db/index.db"))
-            .unwrap()
-            .unwrap();
+        let ix = fotela_index::Index::open_read_only(&sb.index_file()).unwrap().unwrap();
         fotela_index::collect_usage(ix.conn(), LINK).unwrap().1
     };
     assert!(used > 0);

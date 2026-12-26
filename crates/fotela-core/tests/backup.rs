@@ -171,7 +171,7 @@ fn a_restore_of_both_parts_opens_and_passes_verify_full() {
     verified(&restored, 2000);
     assert_eq!(
         fs::read_to_string(restored.join("meta/family/assets").join(&w.sb.sidecars()[0])).unwrap(),
-        fs::read_to_string(w.sb.data().join("meta/family/assets").join(&w.sb.sidecars()[0])).unwrap()
+        w.sb.sidecar(&w.sb.sidecars()[0])
     );
 }
 

@@ -22,6 +22,7 @@
 //! this: reading the sidecars of a half-done merge again does not finish it.
 
 use crate::instance::MERGING;
+use crate::rebuild::read_sidecar;
 use crate::{Error, Instance, Result, failpoint};
 use fotela_index as index;
 use fotela_protocol::sidecar::{SIDECAR_VERSION, role};
@@ -221,12 +222,12 @@ impl Instance {
         if trashed.unwrap_or(false) {
             return Err(Error::Rejected(format!("{asset} is in the trash; restore it before merging")));
         }
-        let bytes = self.meta().get_sidecar(&lib.library_id, &files.sidecar_key)?;
-        match bytes.as_deref().map(SidecarFile::parse) {
+        match read_sidecar(self.meta(), &lib.library_id, &files.sidecar_key)? {
             Some(Ok(SidecarFile::Asset(sidecar))) if sidecar.asset_id.as_str() == asset => Ok((files.sidecar_key, *sidecar)),
             _ => Err(Error::Damaged(format!(
                 "library {}: sidecar {} is not the sidecar of asset {asset} the index says it is; run `fotela verify`",
-                lib.slug, files.sidecar_key
+                self.log_name(lib),
+                files.sidecar_key
             ))),
         }
     }
@@ -243,10 +244,10 @@ impl Instance {
             let Some(bytes) = self.meta().get_doc(&DocScope::Library(id.clone()), MERGING)? else {
                 continue;
             };
+            let shown = self.log_name(&lib);
             let unreadable = |why: String| {
                 Error::Damaged(format!(
-                    "library {}: the record of an interrupted merge (meta/{}/{MERGING}) cannot be used: {why}",
-                    lib.slug, lib.slug
+                    "library {shown}: the record of an interrupted merge (meta/{shown}/{MERGING}) cannot be used: {why}"
                 ))
             };
             let marker: Marker = serde_json::from_slice(&bytes).map_err(|e| unreadable(e.to_string()))?;
@@ -260,8 +261,7 @@ impl Instance {
                 })?;
             }
             self.notes.push(format!(
-                "library {}: a merge was interrupted; finished {}",
-                lib.slug,
+                "library {shown}: a merge was interrupted; finished {}",
                 marker.pairs.len()
             ));
             marked.push(id.clone());
@@ -276,10 +276,10 @@ impl Instance {
         let kept_key = SidecarKey::from_raw(pair.kept_key.clone());
         let absorbed_key = SidecarKey::from_raw(pair.absorbed_key.clone());
         let read = |key: &SidecarKey| -> Result<SidecarFile> {
-            let Some(bytes) = self.meta().get_sidecar(id, key)? else {
+            let Some(file) = read_sidecar(self.meta(), id, key)? else {
                 return Err(Error::Rejected(format!("sidecar {key} is gone")));
             };
-            SidecarFile::parse(&bytes).map_err(|e| Error::Rejected(format!("sidecar {key}: {e}")))
+            file.map_err(|e| Error::Rejected(format!("sidecar {key}: {e}")))
         };
         let absorbed = match read(&absorbed_key)? {
             SidecarFile::Stub(stub) if stub.asset_id.as_str() == pair.absorbed && stub.merged_into.as_str() == pair.kept => {

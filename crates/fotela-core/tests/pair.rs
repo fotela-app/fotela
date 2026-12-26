@@ -8,7 +8,6 @@ use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov};
 use fotela_protocol::Op;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::fs;
 
 const ACTOR: &str = "user:test";
 const ONE: &str = "5A1B2C3D-0000-4000-8000-000000000001";
@@ -44,7 +43,7 @@ fn import_one(sb: &Sandbox, folder: &str, name: &str, bytes: &[u8]) -> String {
 
 fn asset_named(sb: &Sandbox, name: &str) -> String {
     for rel in sb.sidecars() {
-        let text = fs::read_to_string(sb.data().join("meta/family/assets").join(rel)).unwrap();
+        let text = sb.sidecar(rel);
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         if v["blobs"][0]["original_name"] == name {
             return v["asset_id"].as_str().unwrap().to_owned();
@@ -57,7 +56,7 @@ fn sidecars(sb: &Sandbox) -> BTreeMap<String, Vec<u8>> {
     sb.sidecars()
         .into_iter()
         .map(|rel| {
-            let bytes = fs::read(sb.data().join("meta/family/assets").join(&rel)).unwrap();
+            let bytes = sb.sidecar(&rel).into_bytes();
             (rel, bytes)
         })
         .collect()

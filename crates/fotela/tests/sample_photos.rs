@@ -13,9 +13,7 @@ use std::collections::BTreeSet;
 /// A data directory with the library `samples`, holding the samples imported as the page is walked over them:
 /// `family` and `flagged` imported, then `takeout` applied.
 fn samples_library() -> Cli {
-    let cli = Cli {
-        dir: tempfile::tempdir().unwrap(),
-    };
+    let cli = Cli::empty();
     let samples = cli.dir.path().join("samples");
     example::write_all(&samples).unwrap();
     cli.run(&["init", cli.data().to_str().unwrap()]).ok();

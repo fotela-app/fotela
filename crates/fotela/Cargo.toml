@@ -28,16 +28,19 @@ serde.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
 tokio.workspace = true
+zeroize.workspace = true
 zip.workspace = true
 
 # The size of the file system that holds the data directory: `statvfs` on Unix, sysinfo's disks on Windows.
+# And keeping an encrypted library's keys out of core dumps.
 [target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
 sysinfo = { workspace = true, features = ["disk"] }
 
 [dev-dependencies]
+fotela-store.workspace = true
 fotela-media = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 # A stand-in for a search helper on another computer, in `search.rs`'s tests.

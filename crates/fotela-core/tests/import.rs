@@ -135,12 +135,7 @@ fn live_photos_pair_by_name_and_duration() {
         .filter(|m| originals.contains(&m.replace(".mov", ".jpg")))
         .collect();
     assert_eq!(borrowed.len(), 1, "{originals:?}");
-    let sidecar = fs::read_to_string(
-        sb.data()
-            .join("meta/family/assets")
-            .join(borrowed[0].replace(".mov", ".jpg.json")),
-    )
-    .unwrap();
+    let sidecar = sb.sidecar(borrowed[0].replace(".mov", ".jpg.json"));
     assert!(
         sidecar.contains("\"role\": \"live_video\"") && sidecar.contains("\"original_name\": \"IMG_1.MOV\""),
         "{sidecar}"
@@ -167,19 +162,11 @@ fn a_missing_or_damaged_original_is_healed_by_importing_it_again() {
     let kinds: Vec<&str> = report.errors.iter().map(|e| e.kind).collect();
     assert_eq!(kinds, ["missing-blob", "size-mismatch"], "{report:#?}");
 
-    let sidecars_before: Vec<Vec<u8>> = sb
-        .sidecars()
-        .iter()
-        .map(|s| fs::read(sb.data().join("meta/family/assets").join(s)).unwrap())
-        .collect();
+    let sidecars_before: Vec<Vec<u8>> = sb.sidecars().iter().map(|s| sb.sidecar(s).into_bytes()).collect();
     let healed = sb.open().import("family", &sb.src()).unwrap();
     assert_eq!((healed.healed, healed.assets, healed.duplicates), (2, 0, 0));
     assert_eq!(sb.originals(), originals);
-    let sidecars_after: Vec<Vec<u8>> = sb
-        .sidecars()
-        .iter()
-        .map(|s| fs::read(sb.data().join("meta/family/assets").join(s)).unwrap())
-        .collect();
+    let sidecars_after: Vec<Vec<u8>> = sb.sidecars().iter().map(|s| sb.sidecar(s).into_bytes()).collect();
     assert_eq!(sidecars_before, sidecars_after, "healing does not touch sidecars");
     assert!(sb.open_read_only().verify(None, FULL).unwrap().ok());
 }

@@ -8,7 +8,7 @@
 use crate::ops::delete_asset_files;
 use crate::{Error, Instance, Result, io_err};
 use fotela_index::{self as index, Index, PutOutcome};
-use fotela_protocol::{LibraryDoc, Op, Record, SidecarFile};
+use fotela_protocol::{LibraryDoc, LibraryId, Op, Record, SidecarFile, SidecarKey};
 use fotela_store::MetaStore;
 use rusqlite::Connection;
 use std::fs;
@@ -58,16 +58,29 @@ pub struct RebuildReport {
     pub elapsed_ms: u64,
 }
 
+/// The sidecar at `key`, or why what is there cannot be used: it does not parse, or does not open.
+pub(crate) fn read_sidecar(
+    meta: &dyn MetaStore,
+    lib: &LibraryId,
+    key: &SidecarKey,
+) -> Result<Option<std::result::Result<SidecarFile, String>>> {
+    Ok(match meta.get_sidecar(lib, key) {
+        Ok(bytes) => bytes.map(|bytes| SidecarFile::parse(&bytes).map_err(|e| e.to_string())),
+        Err(e) if e.is_damage() => Some(Err(e.to_string())),
+        Err(e) => return Err(e.into()),
+    })
+}
+
 /// Write every sidecar of a library into the index, in key order.
 /// A sidecar that cannot be used is left out and noted; `verify` reports it.
 pub(crate) fn load_sidecars(meta: &dyn MetaStore, conn: &Connection, lib: &LibraryDoc) -> Result<Loaded> {
     let mut out = Loaded::default();
     for key in meta.list_sidecars(&lib.library_id)? {
         let key = key?;
-        let Some(bytes) = meta.get_sidecar(&lib.library_id, &key)? else {
+        let Some(file) = read_sidecar(meta, &lib.library_id, &key)? else {
             continue;
         };
-        let file = match SidecarFile::parse(&bytes) {
+        let file = match file {
             Ok(f) => f,
             Err(e) => {
                 out.problems.push(format!("sidecar {key}: {e}"));
@@ -106,13 +119,16 @@ pub(crate) fn replay(inst: &Instance, index: &Index, lib: &LibraryDoc, from: u64
                 let record = Record::parse(&entry.bytes).map_err(|e| {
                     Error::Damaged(format!(
                         "library {}: journal record {} is unreadable: {e}",
-                        lib.slug, entry.seq
+                        inst.log_name(lib),
+                        entry.seq
                     ))
                 })?;
                 if record.seq != entry.seq {
                     return Err(Error::Damaged(format!(
                         "library {}: journal record at position {} says it is number {}",
-                        lib.slug, entry.seq, record.seq
+                        inst.log_name(lib),
+                        entry.seq,
+                        record.seq
                     )));
                 }
                 if files == PurgeFiles::Delete
@@ -147,11 +163,8 @@ pub(crate) fn replay(inst: &Instance, index: &Index, lib: &LibraryDoc, from: u64
 /// as a hint about where to look, never as authority to delete: the sidecar
 /// must still be there and must still carry the purged asset's id.
 fn finish_purge(inst: &Instance, lib: &fotela_protocol::LibraryId, row: &index::AssetFiles) -> Result<bool> {
-    let Some(bytes) = inst.meta().get_sidecar(lib, &row.sidecar_key)? else {
-        // Blobs go first, the sidecar last: no sidecar means nothing is left.
-        return Ok(false);
-    };
-    let Ok(SidecarFile::Asset(sidecar)) = SidecarFile::parse(&bytes) else {
+    // Blobs go first, the sidecar last: no sidecar means nothing is left.
+    let Some(Ok(SidecarFile::Asset(sidecar))) = read_sidecar(inst.meta(), lib, &row.sidecar_key)? else {
         return Ok(false);
     };
     if sidecar.asset_id.as_str() != row.asset_id {
@@ -159,8 +172,7 @@ fn finish_purge(inst: &Instance, lib: &fotela_protocol::LibraryId, row: &index::
     }
     let mut alias_keys = Vec::new();
     for key in &row.alias_keys {
-        if let Some(bytes) = inst.meta().get_sidecar(lib, key)?
-            && let Ok(SidecarFile::Stub(stub)) = SidecarFile::parse(&bytes)
+        if let Some(Ok(SidecarFile::Stub(stub))) = read_sidecar(inst.meta(), lib, key)?
             && stub.merged_into == sidecar.asset_id
         {
             alias_keys.push(key.clone());
@@ -213,8 +225,9 @@ impl Instance {
         if let Some(old) = self.index.take() {
             old.close()?;
         }
-        let path = self.index_path();
-        let tmp = path.with_extension("db.rebuild");
+        let file = self.index_file().clone();
+        let fresh_file = file.with_extension("db.rebuild");
+        let (path, tmp) = (file.path(), fresh_file.path());
         let side_files = |p: &std::path::Path| {
             ["-wal", "-shm", "-journal"].map(|suffix| {
                 let mut name = p.as_os_str().to_owned();
@@ -224,28 +237,28 @@ impl Instance {
         };
         // What a kill left of a refresh goes too.
         let refresh = path.with_extension("db.refresh");
-        for stale in [tmp.clone(), refresh].into_iter().chain(side_files(&tmp)) {
+        for stale in [tmp.to_owned(), refresh].into_iter().chain(side_files(tmp)) {
             match fs::remove_file(&stale) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(io_err(&stale)(e)),
             }
         }
-        let fresh = Index::create(&tmp, true)?;
+        let fresh = Index::create(&fresh_file, true)?;
         let report = build(self, &fresh, PurgeFiles::Delete)?;
         fresh.close()?;
         // Opened for writing: Windows refuses to flush a read-only handle.
         fs::File::options()
             .write(true)
-            .open(&tmp)
+            .open(tmp)
             .and_then(|f| f.sync_all())
-            .map_err(io_err(&tmp))?;
+            .map_err(io_err(tmp))?;
 
-        for stale in side_files(&path) {
+        for stale in side_files(path) {
             let _ = fs::remove_file(stale);
         }
-        fs::rename(&tmp, &path).map_err(io_err(&path))?;
-        self.index = Index::open(&path, self.env.tuning.durable)?;
+        fs::rename(tmp, path).map_err(io_err(path))?;
+        self.index = Index::open(&file, self.env.tuning.durable)?;
         if self.index.is_none() {
             return Err(Error::Environment(format!(
                 "the freshly built index at {} cannot be opened",
@@ -268,16 +281,17 @@ impl Instance {
     /// once, so that what reads beside the writer goes on. Deletes no file.
     pub fn refresh_index(&self) -> Result<()> {
         self.writable()?;
-        let tmp = self.index_path().with_extension("db.refresh");
-        let clear = || match fs::remove_file(&tmp) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err(&tmp)(e)),
+        let file = self.index_file().with_extension("db.refresh");
+        let tmp = file.path();
+        let clear = || match fs::remove_file(tmp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err(tmp)(e)),
             _ => Ok(()),
         };
         clear()?;
-        let fresh = Index::create(&tmp, true)?;
+        let fresh = Index::create(&file, true)?;
         build(self, &fresh, PurgeFiles::Leave)?;
         fresh.close()?;
-        let replaced = self.index().replace_from(&tmp, &self.new_opens());
+        let replaced = self.index().replace_from(tmp, &self.new_opens());
         clear()?;
         Ok(replaced?)
     }

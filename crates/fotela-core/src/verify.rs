@@ -15,6 +15,7 @@
 //! one thread: there is one verify.
 
 use crate::accounts::ACCOUNTS_SHOWN;
+use crate::rebuild::read_sidecar;
 use crate::rebuild::{self, PurgeFiles};
 use crate::{Error, Instance, Result};
 use fotela_index::{self as index, Index};
@@ -200,7 +201,7 @@ impl Instance {
             done: 0,
             total: 0,
             suspects: Vec::new(),
-            stores: Stores::open_in(&self.root, &self.cache_dir, Durability::Skip)?,
+            stores: self.store.beside(&self.root, &self.cache_dir, Durability::Skip)?,
             report,
         })
     }
@@ -230,14 +231,14 @@ impl Instance {
         };
         for key in self.meta().list_sidecars(id)? {
             let key = key?;
-            let Some(bytes) = self.meta().get_sidecar(id, &key)? else {
+            let Some(file) = read_sidecar(self.meta(), id, &key)? else {
                 continue;
             };
             sink.report.sidecars += 1;
-            let file = match SidecarFile::parse(&bytes) {
+            let file = match file {
                 Ok(f) => f,
                 Err(e) => {
-                    sink.error("bad-sidecar", &key, e.to_string());
+                    sink.error("bad-sidecar", &key, e);
                     continue;
                 }
             };
@@ -662,10 +663,10 @@ impl VerifyRun {
 /// Whether the sidecar of a suspect still lists its original. A sidecar
 /// that cannot be read any more still does: what was found stays.
 fn still_listed(inst: &Instance, suspect: &Suspect) -> Result<bool> {
-    let Some(bytes) = inst.meta().get_sidecar(&suspect.lib, &suspect.key)? else {
+    let Some(file) = read_sidecar(inst.meta(), &suspect.lib, &suspect.key)? else {
         return Ok(false);
     };
-    Ok(match SidecarFile::parse(&bytes) {
+    Ok(match file {
         Ok(SidecarFile::Asset(sidecar)) => {
             (sidecar.blobs.iter()).any(|b| b.locator == suspect.locator && b.content_hash == suspect.content_hash)
         }

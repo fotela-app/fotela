@@ -217,6 +217,12 @@ jobs:
           FOTELA_TEST_RAW: works
           # The photo worker is built by the same cargo run as well.
           FOTELA_TEST_WORKER: works
+      # The tests that hold on an encrypted data directory, on one: the
+      # profile names them.
+      - if: matrix.doc
+        run: cargo nextest run -p fotela-core -p fotela --test integration --profile encrypted
+        env:
+          FOTELA_TEST_ENCRYPTED: 1
       # nextest does not run doc tests. There are none yet; this keeps the first
       # one from going unrun.
       - if: matrix.doc

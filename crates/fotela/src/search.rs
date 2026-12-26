@@ -1290,7 +1290,7 @@ impl Worker {
                 Ok(0) => {}
                 Ok(n) => eprintln!(
                     "search: removed the vectors of {n} model(s) no longer installed in {}",
-                    doc.slug
+                    app.log_name(doc.slug.as_str())
                 ),
                 Err(e) => {
                     eprintln!("search: {e}");

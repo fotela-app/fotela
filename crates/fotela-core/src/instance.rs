@@ -5,10 +5,13 @@ use crate::dirlock::{DirLock, LockMode};
 use crate::lease::PreviousIndex;
 use crate::rebuild::{self, PurgeFiles};
 use crate::{Env, Error, Result, io_err};
-use fotela_index::{self as index, Index};
+use fotela_index::{self as index, Index, IndexFile};
 use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, LibraryId, Mode, Slug};
 use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_path, read_epoch, record_epoch};
-use fotela_store::{BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, MetaStore, RealOps, Stores, fs_kind};
+use fotela_store::{
+    BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, Keys, MetaStore, Passphrase, RealOps, RecoveryCode, SealedStore,
+    Stores, Typed, fs_kind,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
@@ -47,6 +50,7 @@ pub struct Instance {
     pub(crate) store: Stores,
     /// `None` only in a read-only instance whose index is missing or stale.
     pub(crate) index: Option<Index>,
+    index_file: IndexFile,
     pub(crate) env: Env,
     pub(crate) libraries: Vec<LibraryDoc>,
     pub(crate) journal: RefCell<HashMap<LibraryId, JournalPos>>,
@@ -247,22 +251,70 @@ fn read_instance_doc(root: &Path) -> Result<InstanceDoc> {
         }
         Err(e) => return Err(io_err(&path)(e)),
     };
-    let doc = InstanceDoc::parse(&bytes)?;
-    if doc.mode != Mode::Plain {
-        return Err(Error::Environment(
-            "this data directory is encrypted; this build only supports plain mode".into(),
-        ));
-    }
-    Ok(doc)
+    Ok(InstanceDoc::parse(&bytes)?)
 }
 
-fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence) -> Result<Stores> {
+/// Said at every start until the format is version 1.
+const DRAFT: &str = "this data directory is encrypted in a draft of the format, which no cryptographer has reviewed and a later fotela may not open: keep no photo only here";
+
+/// What opens the data directory: nothing for a plain one. Asked before the lock is taken, so
+/// that nobody waits for a person who types; used after, when no other process changes the keyring.
+fn ask_passphrase(doc: &InstanceDoc, env: &Env) -> Result<Option<Typed>> {
+    if doc.mode == Mode::Plain {
+        return Ok(None);
+    }
+    let ask = env.passphrase.as_ref().ok_or_else(|| {
+        Error::Environment("this data directory is encrypted, and nothing here can ask for its passphrase".into())
+    })?;
+    ask().map(Some)
+}
+
+fn unlock(root: &Path, passphrase: Option<Typed>, env: &Env) -> Result<Option<Keys>> {
+    let Some(passphrase) = passphrase else { return Ok(None) };
+    let keys = Keys::unlock(root, &passphrase)?;
+    #[cfg(target_os = "linux")]
+    decode_in_memory(env)?;
+    env.say(DRAFT);
+    Ok(Some(keys))
+}
+
+/// Keeps the files the decoders are given off the disk.
+#[cfg(target_os = "linux")]
+fn decode_in_memory(env: &Env) -> Result<()> {
+    let dir = env.storage.memory_dir.clone().unwrap_or_else(|| "/dev/shm".into());
+    let refused = |why: String| {
+        let named = "photos of an encrypted data directory are decoded in a folder that is kept in memory";
+        Error::Environment(format!(
+            "{named}, and {} {why}; name another with FOTELA_MEMORY_DIR",
+            dir.display()
+        ))
+    };
+    let kind = fs_kind(&dir).map_err(|e| refused(format!("cannot be looked at ({e})")))?;
+    if !kind.is_memory() {
+        return Err(refused(format!("is on a disk ({})", kind.name)));
+    }
+    fotela_media::decode_in(dir.clone()).map_err(|e| refused(format!("cannot be written in ({e})")))
+}
+
+fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Option<Keys>) -> Result<Stores> {
     let durability = if env.tuning.durable {
         Durability::Flush
     } else {
         Durability::Skip
     };
-    Ok(Stores::open_fenced(root, cache_dir, durability, fence)?)
+    Ok(match keys {
+        None => Stores::open_fenced(root, cache_dir, durability, fence)?,
+        Some(keys) => Stores::sealed(SealedStore::open(root, cache_dir, durability, fence, keys)?),
+    })
+}
+
+/// The index in `cache_dir`, encrypted when the data directory is.
+fn index_file(store: &Stores, cache_dir: &Path) -> IndexFile {
+    let path = cache_dir.join("db").join("index.db");
+    match store.database_key() {
+        Some(key) => IndexFile::encrypted(path, key),
+        None => IndexFile::plain(path),
+    }
 }
 
 /// In lease mode, why the index in `cache_dir` is not the one the previous
@@ -362,9 +414,30 @@ fn place(root: &Path, instance: &InstanceId, env: &Env, create: bool) -> Result<
     Ok(Placement { data_kind, cache_dir })
 }
 
+/// What opens a keyring.
+pub enum Opener {
+    Passphrase(Typed),
+    Recovery(Typed),
+}
+
 impl Instance {
     /// Create a new, empty data directory in plain mode.
     pub fn init(root: &Path, env: &Env) -> Result<InstanceDoc> {
+        Self::init_in(root, env, None)
+    }
+
+    /// Create one in encrypted mode, which `passphrase` opens, and `recovery` when that is lost.
+    pub fn init_encrypted(root: &Path, env: &Env, passphrase: &Passphrase, recovery: &RecoveryCode) -> Result<InstanceDoc> {
+        if cfg!(windows) {
+            return Err(Error::Environment(
+                "an encrypted data directory cannot be made on Windows: photos being decoded would lie on the disk in the clear"
+                    .into(),
+            ));
+        }
+        Self::init_in(root, env, Some((passphrase, recovery)))
+    }
+
+    fn init_in(root: &Path, env: &Env, encrypted: Option<(&Passphrase, &RecoveryCode)>) -> Result<InstanceDoc> {
         fs::create_dir_all(root).map_err(io_err(root))?;
         if root.join(INSTANCE_DOC).exists() {
             return Err(Error::Environment(format!(
@@ -378,17 +451,18 @@ impl Instance {
         let doc = InstanceDoc {
             format_version: FORMAT_VERSION,
             instance_id: InstanceId::from_u128(env.new_id()),
-            mode: Mode::Plain,
+            mode: if encrypted.is_some() { Mode::Encrypted } else { Mode::Plain },
             created_at: env.clock.now(),
         };
         let Placement { cache_dir, .. } = place(root, &doc.instance_id, env, true)?;
-        let store = open_store(root, &cache_dir, env, Fence::new())?;
+        let keys = encrypted.map(|(p, r)| Keys::create(root, p, r)).transpose()?;
+        let store = open_store(root, &cache_dir, env, Fence::new(), keys)?;
         for dir in ["db", "derived"] {
             let p = cache_dir.join(dir);
             fs::create_dir_all(&p).map_err(io_err(&p))?;
         }
         store.put_doc(&DocScope::Instance, CONFIG, DEFAULT_CONFIG.as_bytes())?;
-        Index::create(&cache_dir.join("db").join("index.db"), false)?.close()?;
+        Index::create(&index_file(&store, &cache_dir), false)?.close()?;
         // Written last: its presence is what makes the directory an instance.
         store.put_doc(&DocScope::Instance, INSTANCE_DOC, &doc.to_bytes())?;
         Ok(doc)
@@ -398,12 +472,20 @@ impl Instance {
     /// interrupted run left behind (design doc §6.4).
     pub fn open(root: &Path, env: Env) -> Result<Self> {
         let doc = read_instance_doc(root)?;
+        let passphrase = ask_passphrase(&doc, &env)?;
         let placement = place(root, &doc.instance_id, &env, true)?;
         let lock = DirLock::acquire(root, &placement.data_kind, &env, true)?;
-        let store = open_store(root, &placement.cache_dir, &env, lock.fence())?;
+        let store = open_store(
+            root,
+            &placement.cache_dir,
+            &env,
+            lock.fence(),
+            unlock(root, passphrase, &env)?,
+        )?;
         let libraries = store.libraries()?;
         let lease = lock.mode() == LockMode::Lease;
         let data_dir = Located::at(fs::canonicalize(root).map_err(io_err(root))?);
+        let index_file = index_file(&store, &placement.cache_dir);
         let mut this = Self {
             root: root.to_owned(),
             data_dir,
@@ -412,6 +494,7 @@ impl Instance {
             doc,
             store,
             index: None,
+            index_file,
             env,
             libraries,
             journal: RefCell::new(HashMap::new()),
@@ -459,6 +542,7 @@ impl Instance {
     /// Fails if a writer holds the directory.
     pub fn open_read_only(root: &Path, env: Env) -> Result<Self> {
         let doc = read_instance_doc(root)?;
+        let passphrase = ask_passphrase(&doc, &env)?;
         let placement = place(root, &doc.instance_id, &env, false)?;
         let lock = DirLock::acquire(root, &placement.data_kind, &env, false)?;
         if let Some(previous) = lock.previous()
@@ -469,9 +553,16 @@ impl Instance {
                 placement.cache_dir.join("db").display()
             )));
         }
-        let store = open_store(root, &placement.cache_dir, &env, lock.fence())?;
+        let store = open_store(
+            root,
+            &placement.cache_dir,
+            &env,
+            lock.fence(),
+            unlock(root, passphrase, &env)?,
+        )?;
         let libraries = store.libraries()?;
-        let index = Index::open_read_only(&placement.cache_dir.join("db").join("index.db"))?;
+        let index_file = index_file(&store, &placement.cache_dir);
+        let index = Index::open_read_only(&index_file)?;
         let epoch_stale = epoch_differs(root, &placement.cache_dir)?;
         if epoch_stale && index.is_some() {
             env.warning(&format!(
@@ -486,6 +577,7 @@ impl Instance {
             data_kind: placement.data_kind,
             doc,
             store,
+            index_file,
             index,
             env,
             libraries,
@@ -524,28 +616,31 @@ impl Instance {
                 .get_doc(&DocScope::Library(lib.library_id.clone()), IMPORTING)?
                 .is_some()
             {
-                return Ok(Some(format!("an import into library {} did not finish", lib.slug)));
+                return Ok(Some(format!("an import into library {} did not finish", self.log_name(lib))));
             }
             if self
                 .meta()
                 .get_doc(&DocScope::Library(lib.library_id.clone()), MERGING)?
                 .is_some()
             {
-                return Ok(Some(format!("a merge in library {} did not finish", lib.slug)));
+                return Ok(Some(format!("a merge in library {} did not finish", self.log_name(lib))));
             }
             if self
                 .meta()
                 .get_doc(&DocScope::Library(lib.library_id.clone()), RETURNING)?
                 .is_some()
             {
-                return Ok(Some(format!("putting back into library {} did not finish", lib.slug)));
+                return Ok(Some(format!(
+                    "putting back into library {} did not finish",
+                    self.log_name(lib)
+                )));
             }
             let applied = index::applied_seq(ix.conn(), &lib.library_id)?;
             let last = self.journal_pos(&lib.library_id)?.last_seq;
             if applied < last {
                 return Ok(Some(format!(
                     "library {} has {} journal records the index has not seen",
-                    lib.slug,
+                    self.log_name(lib),
                     last - applied
                 )));
             }
@@ -583,8 +678,8 @@ impl Instance {
     pub(crate) fn index(&self) -> &Index {
         self.index.as_ref().expect("a writable instance always has an index")
     }
-    pub(crate) fn index_path(&self) -> PathBuf {
-        self.cache_dir.join("db").join("index.db")
+    pub(crate) fn index_file(&self) -> &IndexFile {
+        &self.index_file
     }
 
     /// How an index issue names the index: relative to the data directory
@@ -593,7 +688,7 @@ impl Instance {
         if self.env.storage.cache_root.is_none() {
             "db/index.db".to_owned()
         } else {
-            self.index_path().display().to_string()
+            self.index_file.path().display().to_string()
         }
     }
 
@@ -611,6 +706,46 @@ impl Instance {
         self.doc.mode
     }
 
+    /// What a line of the log calls `lib`: its name, or its id where the log must name nothing.
+    pub fn log_name(&self, lib: &LibraryDoc) -> String {
+        match self.doc.mode {
+            Mode::Plain => lib.slug.to_string(),
+            Mode::Encrypted => lib.library_id.to_string(),
+        }
+    }
+
+    /// Refuses what an encrypted data directory has no room for.
+    pub(crate) fn needs_plain(&self, what: &str) -> Result<()> {
+        match self.doc.mode {
+            Mode::Plain => Ok(()),
+            Mode::Encrypted => Err(Error::Rejected(format!("an encrypted data directory cannot have {what}"))),
+        }
+    }
+
+    /// Whether opening `root` asks for a passphrase.
+    pub fn is_encrypted(root: &Path) -> Result<bool> {
+        Ok(read_instance_doc(root)?.mode == Mode::Encrypted)
+    }
+
+    /// Set another passphrase for the encrypted data directory `root`. `old` opens it: the
+    /// passphrase, or the recovery code. Only the keyring is written, so nothing may be using it.
+    pub fn set_passphrase(root: &Path, env: &Env, old: &Opener, new: &Passphrase) -> Result<()> {
+        let doc = read_instance_doc(root)?;
+        if doc.mode == Mode::Plain {
+            return Err(Error::Rejected(format!(
+                "{} is not encrypted and has no passphrase",
+                root.display()
+            )));
+        }
+        let placement = place(root, &doc.instance_id, env, false)?;
+        let _lock = DirLock::acquire(root, &placement.data_kind, env, true)?;
+        let keys = match old {
+            Opener::Passphrase(typed) => Keys::unlock(root, typed)?,
+            Opener::Recovery(typed) => Keys::recover(root, typed)?,
+        };
+        Ok(keys.set_passphrase(new)?)
+    }
+
     /// How the data directory is held: `flock`, `lease` or `none` (§29).
     pub fn lock_mode(&self) -> &'static str {
         self._lock.mode().text()
@@ -623,12 +758,12 @@ impl Instance {
 
     /// The file where `serve` keeps its sessions, beside the index.
     pub fn sessions_file(&self) -> fotela_store::SessionsFile {
-        fotela_store::SessionsFile::in_cache(&self.cache_dir, self.env.tuning.durable)
+        self.store.sessions_file(&self.cache_dir, self.env.tuning.durable)
     }
 
     /// The search packs and settings, beside the index.
     pub fn search_folder(&self) -> fotela_store::SearchFolder {
-        fotela_store::SearchFolder::in_cache(&self.cache_dir, self.env.tuning.durable)
+        self.store.search_folder(&self.cache_dir, self.env.tuning.durable)
     }
 
     /// What recovery did while this instance was opened.
@@ -710,6 +845,7 @@ impl Instance {
         around: &Resolved,
     ) -> Result<LibraryDoc> {
         self.writable()?;
+        self.needs_plain("an external library, whose photos lie in the clear in their folder")?;
         let dir = &folder.found;
         if dir.overlaps(&self.data_dir) {
             return Err(Error::Rejected(
@@ -772,7 +908,7 @@ impl Instance {
             if cut > 0 {
                 self.notes.push(format!(
                     "library {}: dropped {cut} bytes of an unfinished journal record",
-                    lib.slug
+                    self.log_name(lib)
                 ));
             }
             self.refresh_journal_pos(&lib.library_id)?;
@@ -784,7 +920,7 @@ impl Instance {
 
         let db_dir = self.cache_dir.join("db");
         fs::create_dir_all(&db_dir).map_err(io_err(&db_dir))?;
-        self.index = Index::open(&self.index_path(), self.env.tuning.durable)?;
+        self.index = Index::open(&self.index_file, self.env.tuning.durable)?;
         let stale = match &self.index {
             None => Some("the index is missing or from another version".to_owned()),
             Some(ix) => epoch_stale.map_or_else(|| self.index_is_stale(ix), |why| Ok(Some(why)))?,
@@ -813,7 +949,8 @@ impl Instance {
                 self.meta().delete_doc(&scope, IMPORTING)?;
                 self.notes.push(format!(
                     "library {}: an import was interrupted; re-read {} sidecars",
-                    lib.slug, loaded.sidecars
+                    self.log_name(&lib),
+                    loaded.sidecars
                 ));
             }
             let from = index::applied_seq(self.index().conn(), &lib.library_id)? + 1;
@@ -821,7 +958,8 @@ impl Instance {
             if replayed.records > 0 {
                 self.notes.push(format!(
                     "library {}: applied {} journal records the index had not seen",
-                    lib.slug, replayed.records
+                    self.log_name(&lib),
+                    replayed.records
                 ));
             }
         }

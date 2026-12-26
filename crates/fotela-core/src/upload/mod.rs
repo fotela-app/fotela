@@ -17,6 +17,7 @@ pub use sweep::SweepReport;
 
 use crate::import::{HASH_MISMATCH, ImportSource};
 use crate::ops::GroupItem;
+use crate::rebuild::read_sidecar;
 use crate::{Error, FileOutcome, Instance, Result, Tuning, Viewer};
 use fotela_index as index;
 use fotela_media::{Class, Sniff};
@@ -514,7 +515,7 @@ impl Instance {
         let settled: Vec<UploadId> = std::iter::once(id.clone())
             .chain(other.as_ref().map(|(o, _)| o.clone()))
             .collect();
-        if self.meta().get_sidecar(lib, &key)?.is_some() {
+        if read_sidecar(self.meta(), lib, &key)?.is_some() {
             forget(&settled.iter().collect::<Vec<_>>());
             return Ok(None);
         }

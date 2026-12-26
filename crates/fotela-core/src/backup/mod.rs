@@ -250,6 +250,11 @@ impl Instance {
     /// What a backup folder must keep clear of, to be checked elsewhere: looking
     /// at a folder on a share that hangs must not hold the writer up.
     pub fn backup_folder_rules(&self) -> Result<FolderRules> {
+        self.needs_plain("a backup yet")?;
+        self.folders_in_use()
+    }
+
+    fn folders_in_use(&self) -> Result<FolderRules> {
         let mut clear = vec![
             (Near::Own("the data directory"), self.root.clone()),
             (Near::Own("the cache folder"), self.cache_dir.clone()),
@@ -268,9 +273,10 @@ impl Instance {
         Ok(FolderRules { clear })
     }
 
-    /// What a copy of a backup must keep clear of: the same, and the backup folder.
+    /// What a copy of a backup, or the operator's socket, must keep clear of: the same, and the
+    /// backup folder.
     pub fn copy_folder_rules(&self) -> Result<FolderRules> {
-        let mut rules = self.backup_folder_rules()?;
+        let mut rules = self.folders_in_use()?;
         if let Some(doc) = self.backup_doc().map_err(rejected)? {
             rules.clear.push((Near::Own("the backup folder"), doc.dir.into()));
         }
@@ -280,6 +286,7 @@ impl Instance {
     /// Write `backup.json`; on Unix only its owner can read it.
     pub fn backup_record(&self, doc: &BackupDoc) -> Result<()> {
         self.writable().map_err(rejected)?;
+        self.needs_plain("a backup yet")?;
         if doc.v != BACKUP_VERSION {
             return Err(Error::Rejected(format!("{BACKUP_DOC}: version {} is not known", doc.v)));
         }

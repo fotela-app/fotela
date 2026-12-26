@@ -23,6 +23,11 @@ impl FsKind {
         self.family == FsFamily::Local
     }
 
+    /// What is written there stays in memory, and in swap where there is one.
+    pub fn is_memory(&self) -> bool {
+        matches!(self.name.as_str(), "tmpfs" | "ramfs")
+    }
+
     /// The kind a file system type name stands for. Used for the macOS
     /// `f_fstypename` and for test overrides.
     pub fn from_name(name: &str) -> FsKind {
@@ -72,6 +77,7 @@ fn from_linux_magic(magic: u32) -> FsKind {
         0x5846_5342 => kind(FsFamily::Local, "xfs"),
         0x9123_683E => kind(FsFamily::Local, "btrfs"),
         0x0102_1994 => kind(FsFamily::Local, "tmpfs"),
+        0x8584_58F6 => kind(FsFamily::Local, "ramfs"),
         0x794C_7630 => kind(FsFamily::Local, "overlay"),
         0x2FC1_2FC1 => kind(FsFamily::Local, "zfs"),
         other => kind(FsFamily::Local, &format!("0x{other:x}")),
