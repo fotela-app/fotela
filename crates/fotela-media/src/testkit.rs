@@ -678,6 +678,17 @@ pub const CLIP_FRAGMENTS: Clip = Clip {
     upright: (64, 48),
     duration_ms: Some(0),
 };
+/// HEVC as an iPhone writes it: a decoder that begins at a later key frame
+/// finds pictures that need what came before it, though the file is whole.
+/// Three seconds, key frames 24 apart, and every picture is another one.
+pub const CLIP_LEADING: Clip = Clip {
+    name: "leading.mov",
+    bytes: include_bytes!("../assets/leading.mov"),
+    mime: "video/quicktime",
+    codec: "hevc",
+    upright: (64, 48),
+    duration_ms: Some(3000),
+};
 /// H.264 in MP4, two seconds of quarters, 64 x 48, tagged as HLG (BT.2020
 /// primaries, ARIB STD-B67 transfer) like an HDR phone video.
 pub const CLIP_HLG: Clip = Clip {
@@ -747,6 +758,7 @@ mod clip_tests {
             CLIP_HLG,
             CLIP_TRIMMED,
             CLIP_FRAGMENTS,
+            CLIP_LEADING,
         ]
         .into_iter()
         .chain(CLIP_CODECS);
