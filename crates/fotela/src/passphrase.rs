@@ -14,7 +14,7 @@ use crate::Failure;
 #[derive(Subcommand)]
 pub enum PassphraseCommand {
     /// Set another passphrase. Standard input holds the current one, and the new one on the next
-    /// line; without that line fotela makes it.
+    /// line.
     Change,
     /// Set another passphrase when the current one is lost
     Reset {
@@ -121,40 +121,29 @@ pub fn asked(mut env: Env, data: &Path) -> Result<Env, Failure> {
     Ok(env)
 }
 
-/// A new passphrase: the one given, or one fotela makes and has to tell.
-fn new_passphrase(prompt: &str) -> Result<(Passphrase, Option<Zeroizing<String>>), Failure> {
-    match line(prompt)? {
-        Some(line) => {
-            let taken = Typed::new(&line).new_passphrase();
-            let taken = taken
-                .map_err(|why| Failure::Usage(format!("{why}; leave the line empty and fotela makes one, which is safer")))?;
-            Ok((taken, None))
-        }
-        None => {
-            let made = code()?;
-            Ok((made.passphrase(), Some(made.grouped())))
-        }
-    }
+/// The new passphrase, which is always the person's own: fotela makes none.
+fn new_passphrase() -> Result<Passphrase, Failure> {
+    let prompt = "New passphrase, 16 characters or more (it will be shown as you type): ";
+    let missing = "no new passphrase was given: it is needed, 16 characters or more";
+    let given = line(prompt)?.filter(|line| !line.trim().is_empty());
+    let line = given.ok_or_else(|| Failure::Usage(missing.into()))?;
+    let taken = Typed::new(&line).new_passphrase();
+    taken.map_err(|why| Failure::Usage(why.to_string()))
 }
 
 fn code() -> Result<RecoveryCode, Failure> {
     RecoveryCode::random().map_err(|e| Failure::Usage(e.to_string()))
 }
 
-const NEW: &str = "New passphrase, 16 characters or more (it will be shown as you type; empty: fotela makes one): ";
-
 pub fn init(dir: &Path, env: &Env, json: bool) -> Result<(), Failure> {
     keep_memory_private();
-    let (passphrase, made) = new_passphrase(NEW)?;
+    let passphrase = new_passphrase()?;
     let recovery = code()?;
     let shown = recovery.grouped();
     if at_a_terminal() {
-        if let Some(made) = &made {
-            eprintln!("The passphrase, needed at every start:  {}", **made);
-        }
-        eprintln!("The recovery code, for when it is lost: {}", *shown);
+        eprintln!("The recovery code, for when the passphrase is lost: {}", *shown);
         eprintln!(
-            "Write them down and keep them apart from this computer. They are not shown again, and without one of them every photo in {} is lost.",
+            "Write both down and keep them apart from this computer. The code is not shown again, and without one of the two every photo in {} is lost.",
             dir.display()
         );
         let back = line("Type the recovery code back: ")?;
@@ -165,15 +154,9 @@ pub fn init(dir: &Path, env: &Env, json: bool) -> Result<(), Failure> {
     let doc = Instance::init_encrypted(dir, env, &passphrase, &recovery)?;
     let mut answer = serde_json::to_value(&doc).expect("the document serialises");
     answer["recovery_code"] = shown.as_str().into();
-    if let Some(made) = &made {
-        answer["passphrase"] = made.as_str().into();
-    }
     crate::print(json, &answer, || {
         println!("created data directory {} (encrypted mode)", dir.display());
         if !at_a_terminal() {
-            if let Some(made) = &made {
-                println!("passphrase: {}", **made);
-            }
             println!("recovery code: {}", *shown);
         }
     });
@@ -185,18 +168,11 @@ pub fn run(command: PassphraseCommand, data: &Path, env: &Env, json: bool) -> Re
         PassphraseCommand::Change => Opener::Passphrase(ask()?),
         PassphraseCommand::Reset { .. } => Opener::Recovery(ask_recovery_code()?),
     };
-    let (new, made) = new_passphrase(NEW)?;
+    let new = new_passphrase()?;
     Instance::set_passphrase(data, env, &old, &new)?;
-    let mut answer = serde_json::json!({ "changed": true });
-    if let Some(made) = &made {
-        answer["passphrase"] = made.as_str().into();
-    }
-    crate::print(json, &answer, || {
+    crate::print(json, &serde_json::json!({ "changed": true }), || {
         println!("the passphrase was changed; the recovery code stays the same");
         println!("backups made before still open with the old passphrase, and so does any copy of the disk from before");
-        if let Some(made) = &made {
-            println!("passphrase: {}", **made);
-        }
     });
     Ok(())
 }
