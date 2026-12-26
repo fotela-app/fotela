@@ -1,7 +1,7 @@
 ---
 title: Faces
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-26
 applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-media/src/faces/, crates/fotela-media/src/photo.rs, crates/fotela-media/src/helper.rs, crates/fotela/src/quiet.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-core/examples/face_proposal.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
 ---
 
@@ -69,9 +69,11 @@ It was checked against OpenCV and onnxruntime on 2026-12-05, on seven photograph
 faces each: the same faces, boxes and landmarks within 0.0001 pixels, scores within 1e-7, and every
 vector's cosine to the reference's at least 0.999999, for both recognition models.
 
-`tract-onnx` is pinned to 0.23.11, which needs Rust 1.91, the workspace's `rust-version` since
+`tract-onnx` is pinned to 0.23.12, which needs Rust 1.91, the workspace's `rust-version` since
 faces. Version 0.22.1, which builds on 1.89, ran the recognition models 3.3 times slower and gave
 wrong EdgeFace vectors (cosine 0.70 to the reference) when the batch size was left symbolic.
+Version 0.23.11 takes an M6 Mac for one with Apple's AMX unit, and its kernels for that unit crash
+there, as tract's own list of changes for 0.23.12 says (not tried here: no M6 Mac was at hand).
 
 ## The faces of a photo
 

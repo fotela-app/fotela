@@ -22,10 +22,12 @@ workspace = true
 blake3.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# Pinned to the version the models were checked against (2026-12-04): every
-# output of YuNet, SFace and EdgeFace-base matched onnxruntime. Single-threaded
-# (no multithread feature): fotela runs the helper in the background.
-tract-onnx = "=0.23.11"
+# Pinned: with 0.23.11 every output of YuNet, SFace and EdgeFace-base matched
+# onnxruntime (2026-12-04), and 0.23.12 finds the same faces with the same
+# vectors (2026-12-26). 0.23.11 crashes on M6 Macs (tract's own changes list).
+# Single-threaded (no multithread feature): fotela runs the helper in the
+# background.
+tract-onnx = "=0.23.12"
 
 [dev-dependencies]
 tempfile.workspace = true
